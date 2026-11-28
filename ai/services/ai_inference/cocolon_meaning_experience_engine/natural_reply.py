@@ -1550,12 +1550,28 @@ _BOUND_INITIAL_REASON_SEEKING = re.compile(r'(?:なぜ|どうして)[^。．.!�
 _BOUND_ANSWER_CONFIDENCE_IN_TRAIT = re.compile(r'勇気を信じ')
 _BOUND_LISTENER_STOCK_FOLLOW = re.compile(
     r'[^。．.!！\r\n]*(?:そのまま|大切に)\s*受け止めたいです[。．.!！]?\Z')
+_BOUND_LISTENER_NAMED_FEELING = re.compile(
+    r'という\s*(?:感じ方|お気持ち|気持ち)ですね[。．.!！]?\Z')
+_BOUND_LISTENER_ANSWER_RECEPTION = re.compile(
+    r'(?:その[^。．.!！\r\n、,]{1,32}[、,]\s*)?Emlis\s*(?:は|も|が)\s*'
+    r'(?:確かに|ちゃんと)\s*受け止め(?:ています|ました)[。．.!！]?\Z')
+_BOUND_RECEIVED_INVITATION = re.compile(r'誘われ(?:た|ました)')
 _BOUND_ANSWER_MOVED_DISCLOSURE = re.compile(
     r'(?:場面|瞬間|とき|時)で[、, \t]*(?:あなた自身で|ご自身で)?(?:言葉|ことば)にできた')
 _BOUND_ANSWER_REVERSED_DISCLOSURE = re.compile(
     r'(?:あなた|ご本人)に(?:言葉|ことば)として届けた')
 _BOUND_ANSWER_ASSERTED_FEELING = re.compile(
     r'(?:気持ち|重さ)[^。．.!！\r\n]{0,64}確かに(?:あった|存在した)(?:のです|んです)[。．.!！]?\Z')
+
+
+def _reverses_received_invitation(source, follow):
+    for relation in _BOUND_INITIAL_RECEIVED_FROM.finditer(source):
+        if not _BOUND_RECEIVED_INVITATION.match(source, relation.end()):
+            continue
+        inviter = re.escape(relation['person'])
+        if re.search(rf'{inviter}(?:への(?:お)?誘い|を\s*誘(?:った|いました))', follow):
+            return True
+    return False
 
 
 def _can_quote_answer_scene(scene):
@@ -1588,7 +1604,11 @@ def _validate_bound_answer_follow(text, writer):
         if any(pattern.search(follow) and not pattern.search(answer) for pattern in (
                 _BOUND_ANSWER_MOVED_DISCLOSURE, _BOUND_ANSWER_REVERSED_DISCLOSURE)):
             raise _NaturalReplyValidationError('bound_answer_disclosure_scope')
-        if _BOUND_ANSWER_ASSERTED_FEELING.search(follow):
+        if (_reverses_received_invitation(scene['asked_event'], follow)
+                and not _reverses_received_invitation(scene['asked_event'], answer)):
+            raise _NaturalReplyValidationError('bound_answer_follow_event_direction')
+        if (_BOUND_ANSWER_ASSERTED_FEELING.search(follow)
+                or _BOUND_LISTENER_ANSWER_RECEPTION.fullmatch(follow.strip())):
             raise _NaturalReplyValidationError('bound_answer_follow_repetition')
     if (_INITIAL_FOLLOW_OWN_VOICE.search(follow) or _INITIAL_FOLLOW_FALSE_WITNESS.search(follow)
             or _BOUND_ANSWER_SELF_MEMORY.search(follow)
@@ -1643,8 +1663,13 @@ def _validate_bound_initial_scene(text, scene, *, context_version):
                 raise _NaturalReplyValidationError('bound_initial_scene_location')
             if _BOUND_INITIAL_GENERIC_RECEPTION.search(follow):
                 raise _NaturalReplyValidationError('bound_initial_scene_repetition')
-    if context_version == LISTENER_INTENT_BOUND_INITIAL_VERSION and _BOUND_LISTENER_STOCK_FOLLOW.fullmatch(follow):
-        raise _NaturalReplyValidationError('bound_initial_scene_repetition')
+    if context_version == LISTENER_INTENT_BOUND_INITIAL_VERSION:
+        event = scene['source']['場面']
+        if _reverses_received_invitation(event, follow):
+            raise _NaturalReplyValidationError('bound_initial_scene_event_direction')
+        if (_BOUND_LISTENER_STOCK_FOLLOW.fullmatch(follow)
+                or (event in follow and feeling in follow and _BOUND_LISTENER_NAMED_FEELING.search(follow))):
+            raise _NaturalReplyValidationError('bound_initial_scene_repetition')
     if (_INITIAL_FOLLOW_OWN_VOICE.search(follow) or _INITIAL_FOLLOW_FALSE_WITNESS.search(follow)
             or _INITIAL_FOLLOW_ADDED_EXPERIENCE.search(follow) or _BOUND_ANSWER_SELF_MEMORY.search(follow)
             or _BOUND_INITIAL_OWN_RECURRING_EXPERIENCE.search(follow)):

@@ -149,6 +149,22 @@ def test_new_bound_answer_checks_unwritten_courage_in_receipts(answer_text, supp
      'bound_answer_follow_repetition'),
     ('praise_answer', 'その重さを、あなたに言葉として届けた喜びを Emlis は感じています。',
      'bound_answer_disclosure_scope'),
+    ('invitation', '先生への誘いに対して、嬉しさから少しの怖さへと気持ちが移り変わっているのですね。',
+     'bound_initial_scene_event_direction'),
+    ('invitation_answer', '先生を誘った時の気がかりも、ここで聞かせていただけました。',
+     'bound_answer_follow_event_direction'),
+    ('invitation_answer', 'その不安な気持ち、Emlis も確かに受け止めています。',
+     'bound_answer_follow_repetition'),
+    ('invitation_answer', 'その時の不安、Emlis は確かに受け止めました。',
+     'bound_answer_follow_repetition'),
+    ('invitation_answer', 'その不安、Emlis も確かに受け止めています。',
+     'bound_answer_follow_repetition'),
+    ('praise_answer', 'その重さを、Emlis も確かに受け止めています。',
+     'bound_answer_follow_repetition'),
+    ('praise', '褒められたのに嬉しくなかったという感じ方ですね。',
+     'bound_initial_scene_repetition'),
+    ('invitation', '先生からの誘いをどう感じたか、そのまま言葉にしてくださったのがEmlisに伝わりました。', None),
+    ('invitation_answer', '先生からの誘いについて、今ここで話してくださったことを大切にしたいです。', None),
     ('invitation_answer', '今ここで話してくださったことを、Emlisは大切にしたいです。', None),
     ('praise', '他の気持ちに言い替えずに話してくださったことが、Emlisには伝わりました。', None),
 ])
@@ -180,6 +196,25 @@ def test_listener_intent_rejects_replayed_restatement_and_disclosure_errors(scen
         with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
             validate_reply(received, request)
         assert error.value.reason == reason
+
+
+def test_listener_answer_can_ground_an_invitation_the_user_explicitly_made_later():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, LISTENER_INTENT_BOUND_ANSWER_VERSION,
+        QWEN_9B_NATURAL_ALIAS, validate_reply,
+    )
+
+    event = '先生に誘われた'
+    answer = 'その時は不安だった。後日、先生を誘った。'
+    writer = {'source_context_version': LISTENER_INTENT_BOUND_ANSWER_VERSION,
+              'focused_answer_scene': {'asked_event': event, 'current_answer': answer}}
+    request = NaturalReplyInput('scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps(writer))
+    reply = NaturalReply(
+        f'「{event}」場面のことを、「{answer}」と教えてくださったんですね。\n\n'
+        '後日先生を誘ったことまで、ここで聞かせてくださったのですね。',
+        QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert validate_reply(reply, request) == reply
 
 
 @pytest.mark.parametrize('memo,action,expected', [
