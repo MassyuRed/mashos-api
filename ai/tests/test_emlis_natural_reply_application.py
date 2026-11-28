@@ -101,6 +101,8 @@ def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, actio
      'あなたのその感情のありのままを尊重します。', 'bound_initial_scene_location'),
     ('褒められたことへの嬉しさよりも、そのときのことを今聞けたのが大切です。', 'bound_initial_scene_location'),
     ('その言葉がもたらした重さを、Emlisは大切に聞いています。', 'bound_initial_scene_location'),
+    ('褒められた言葉が嬉しくなかったというその重み、Emlis は確かに受け止めました。', 'bound_initial_scene_location'),
+    ('その複雑な感情が伝わってきました。', 'bound_initial_scene_location'),
     ('その瞬間に感じた重さを、今ここでお聞きしています。', 'bound_initial_scene_location'),
     ('その時だけ嬉しくなかったのですね。', 'bound_initial_scene_location'),
     ('友人に褒められたときのことを話してくださったのですね。', 'bound_initial_scene_location'),
@@ -140,9 +142,39 @@ def test_bound_initial_scene_allows_weight_in_the_persons_own_feeling():
              'other_scene_terms': [], 'closing': False}
     request = NaturalReplyInput('written-weight', '{}', writer_material_json=json.dumps({
         'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_VERSION, 'initial_scene': scene}))
-    text = observation + '\n\nその瞬間に感じた重さを、話せる言葉で伝えてくださったことを大切にしたいです。'
+    text = observation + '\n\nその重みを、話せる言葉で伝えてくださったことを大切にしたいです。'
     reply = NaturalReply(text, 'synthetic', request.source_prefix_ref)
     assert validate_reply(reply, request) == reply
+
+
+@pytest.mark.parametrize('follow', [
+    '先生からの誘いという温かいお誘いに対し、それでも少し怖さを感じておられたのですね。'
+    'その繊細な心の動きを、Emlis は静かに受け止めさせていただきます。',
+    '少しの不安を抱えながらも先生の誘いを受け止めたのですね。',
+])
+def test_bound_initial_scene_preserves_invitation_and_feeling_as_written(follow):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        BOUND_INITIAL_SCENE_CONTEXT_VERSION, PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION, validate_reply,
+    )
+
+    observation = '先生に誘われたけど、少し怖かったんですね。'
+    scene = {'source': {'場面': '先生に誘われた', 'その場で書いた気持ち': '少し怖かった'},
+             'source_clause': '先生に誘われたけど、少し怖かった。', 'observation': observation,
+             'other_scene_terms': ['友人に頼まれた', '寂しかった'], 'closing': False}
+
+    def request_for(version, scene):
+        return NaturalReplyInput('written-invitation', '{}', writer_material_json=json.dumps({
+            'source_context_version': version, 'initial_scene': scene}))
+
+    request = request_for(BOUND_INITIAL_SCENE_CONTEXT_VERSION, scene)
+    reply = NaturalReply(f'{observation}\n\n{follow}', 'synthetic', request.source_prefix_ref)
+    with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
+        validate_reply(reply, request)
+    assert error.value.reason == 'bound_initial_scene_location'
+    assert validate_reply(reply, request_for(PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION, scene)) == reply
+
+    grounded = {**scene, 'source_clause': '先生からの温かいお誘いだったけど、不安を抱え、少し怖かった。'}
+    assert validate_reply(reply, request_for(BOUND_INITIAL_SCENE_CONTEXT_VERSION, grounded)) == reply
 
 
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,

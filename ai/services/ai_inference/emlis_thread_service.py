@@ -1087,6 +1087,7 @@ class EmlisThreadService:
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
             ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+            BOUND_INITIAL_SCENE_CONTEXT_VERSIONS,
             QWEN_9B_NATURAL_ALIAS,
             FOCUSED_RECIPIENT_VOICE_VERSION, FOCUSED_RECIPIENT_VOICE_VERSIONS,
             RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
@@ -1150,7 +1151,7 @@ class EmlisThreadService:
         if context_version not in {None, SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
                                    ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
-                                   BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+                                   *BOUND_INITIAL_SCENE_CONTEXT_VERSIONS,
                                    UNSPECIFIED_CONCERN_CONTEXT_VERSION,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
@@ -1174,6 +1175,12 @@ class EmlisThreadService:
                 and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
                 and t['issued_count'] == 1 and not t.get('latest_answer_event_id') and not correcting
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
+        initial_scene_context_version = None
+        if context_version in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS:
+            initial_scene_context_version = context_version
+        elif (prior is None and voice_version == FOCUSED_RECIPIENT_VOICE_VERSION
+                and not t.get('latest_answer_event_id') and not correcting):
+            initial_scene_context_version = BOUND_INITIAL_SCENE_CONTEXT_VERSION
         material, safety = prepare_natural_reply(_request(snapshot), response_stage=response_stage,
             bind_writer_context=context_version is not None,
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,
@@ -1194,9 +1201,7 @@ class EmlisThreadService:
             bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
                 or (prior is None and voice_version == FOCUSED_RECIPIENT_VOICE_VERSION
                     and t.get('latest_answer_event_id') and not correcting)),
-            bind_initial_scene=(context_version == BOUND_INITIAL_SCENE_CONTEXT_VERSION
-                or (prior is None and voice_version == FOCUSED_RECIPIENT_VOICE_VERSION
-                    and not t.get('latest_answer_event_id') and not correcting)),
+            initial_scene_context_version=initial_scene_context_version,
             direct_feeling_correction_context_version=direct_version,
             prepared_meaning=prepared_meaning,
             meaning_profile=t['data'].get('natural_meaning_profile'), owner_scope=user_id,
@@ -1222,7 +1227,7 @@ class EmlisThreadService:
         premium_guard = None
         bound_current_scene = (material.writer_material_json is not None
             and json.loads(material.writer_material_json).get('source_context_version') in {
-                BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, BOUND_INITIAL_SCENE_CONTEXT_VERSION})
+                BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, *BOUND_INITIAL_SCENE_CONTEXT_VERSIONS})
         if prior_guard or (prior is None and self.premium_context_enabled and snapshot['tier'] == 'premium'
                            and not current_only and not correcting and not bound_current_scene):
             context, guard = await self._read_premium_context(user_id, snapshot)
