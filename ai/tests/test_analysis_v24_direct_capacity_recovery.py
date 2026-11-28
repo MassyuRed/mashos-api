@@ -10,7 +10,7 @@ import analysis_cumulative_service as cumulative
 import analysis_merge_wire as wire
 import analysis_model_source as sources
 import analysis_semantic_map as maps
-from analysis_job_progress import map_job_progress
+from analysis_job_progress import MapHistoryProgress, map_job_progress
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
@@ -67,8 +67,11 @@ def bind_reply(messages):
     return material.get('history_stage', {}).get('kind', 'DIRECT'), phase, codec.encode(packet) if codec else packet
 
 
-@pytest.mark.parametrize('rejected_phase', ['NODES', 'RELATIONS', 'PROVIDER', 'TOKEN_BUDGET', 'PROMPT_BUILD'])
-def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase):
+@pytest.mark.parametrize(('rejected_phase', 'retry_merge'), [
+    ('NODES', False), ('RELATIONS', False), ('PROVIDER', False), ('TOKEN_BUDGET', False),
+    ('PROMPT_BUILD', False), ('NODES', True),
+])
+def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
     db, db_rpc = sql_source
     sql_script(db, '20261107071033_analysis_semantic_map_wire.sql')
     snapshot = source_snapshot(2, tier='premium')
@@ -100,12 +103,15 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         params = [original['id'], OWNER, original['created_at'], original['memo'], '',
             original['category'], original['emotions'], '[]']
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)', params)
-    seen, commits, ownership_checks = [], [], []
+    seen, commits, ownership_checks, snapshots = [], [], [], []
 
     async def tracked_rpc(name, payload):
         if name == 'analysis_cumulative_commit':
             commits.append(payload)
-        return await db_rpc(name, payload)
+        value = await db_rpc(name, payload)
+        if name == 'analysis_cumulative_source_snapshot':
+            snapshots.append((value['guard'], value['period_end']))
+        return value
 
     async def check():
         ownership_checks.append(list(seen))
@@ -115,6 +121,8 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         kind, phase, packet = bind_reply(body['messages'])
         seen.append((kind, phase))
         if rejected_phase == 'PROVIDER':
+            return httpx.Response(503)
+        if retry_merge and (kind, phase) == ('MERGE', 'PLAN') and seen.count((kind, phase)) == 1:
             return httpx.Response(503)
         completion = body['max_tokens'] if rejected_phase == 'TOKEN_BUDGET' and phase == 'NODES' else 20
         return httpx.Response(200, json=dict(model='synthetic-v24', usage=dict(completion_tokens=completion),
@@ -134,17 +142,27 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
                         else [('DIRECT', 'PLAN'), ('DIRECT', 'NODES')])
         assert not ownership_checks and not commits
         return
-    with map_job_progress(check, check):
+    with map_job_progress(check, check, history=MapHistoryProgress() if retry_merge else None):
+        if retry_merge:
+            with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
+                asyncio.run(cumulative.ensure_map(OWNER, model_source=source))
+            assert not commits
         result = asyncio.run(cumulative.ensure_map(OWNER, model_source=source))
         readback = asyncio.run(cumulative.read_maps(OWNER, limit=1))
 
     phases = core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES
     direct_phases = phases[:phases.index(rejected_phase)]
     assert seen == ([('DIRECT', phase) for phase in direct_phases]
-        + [(kind, phase) for kind in ('LEAF', 'LEAF', 'MERGE') for phase in phases])
+        + [('LEAF', phase) for _ in range(2) for phase in phases]
+        + ([('MERGE', 'PLAN')] if retry_merge else [])
+        + [('MERGE', phase) for phase in phases])
     assert ownership_checks[0] == seen[:len(direct_phases)]
     assert ownership_checks[-1] == seen
     assert len(commits) == 1
+    if retry_merge:
+        assert len(snapshots) == 2
+        assert snapshots[0][0] == snapshots[1][0] and snapshots[0][1] != snapshots[1][1]
+        assert commits[0]['p_end'] == snapshots[0][1]
     assert commits[0]['p_private_evidence']['coverage']['source_count'] == 2
     assert set(commits[0]['p_private_evidence']['source_record_refs']) == set(leaf_refs)
     assert result['refreshed'] and readback['items'][0]['id'] == result['report_id']

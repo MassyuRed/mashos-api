@@ -121,7 +121,7 @@ def _install_optional_perf_runtime_stubs() -> None:
 
 _install_optional_perf_runtime_stubs()
 
-from analysis_job_progress import MapJobClaimChanged, MapJobClaimUnavailable, map_job_progress
+from analysis_job_progress import MapHistoryProgress, MapJobClaimChanged, MapJobClaimUnavailable, map_job_progress
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
     fetch_next_queued_job,
@@ -3611,9 +3611,36 @@ async def _run_deep_insight_record_assessment(claimed):
     return status if result["settled"] else "claim_changed"
 
 
+# Keep accepted leaves only between ordinary retry attempts on this worker.
+_map_history_retries = {}
+_map_history_retry_limit = 4
+_map_history_retry_ttl_seconds = 1200
+
+
 async def _run_map_job(claimed, handler, **kwargs):
-    with map_job_progress(partial(renew_map_job_progress, claimed), partial(check_map_job_owner, claimed)):
-        return await handler(user_id=claimed.user_id, **kwargs)
+    key = claimed.job_type, claimed.job_key, claimed.user_id
+    previous = _map_history_retries.pop(key, None)
+    history = MapHistoryProgress()
+    if previous is not None:
+        attempts, payload, saved, expiry = previous
+        expiry.cancel()
+        if claimed.attempts == attempts + 1 and claimed.payload == payload:
+            history = saved
+    try:
+        with map_job_progress(partial(renew_map_job_progress, claimed),
+                              partial(check_map_job_owner, claimed), history=history):
+            return await handler(user_id=claimed.user_id, **kwargs)
+    except HTTPException as exc:
+        if (history.responses and claimed.attempts < claimed.max_attempts
+                and (exc.status_code, exc.detail) in ((429, 'analysis_model_rate_limited'),
+                    (503, 'analysis_model_source_unavailable'), (504, 'analysis_model_source_timeout'))):
+            if len(_map_history_retries) == _map_history_retry_limit:
+                _, _, _, expiry = _map_history_retries.pop(next(iter(_map_history_retries)))
+                expiry.cancel()
+            expiry = asyncio.get_running_loop().call_later(_map_history_retry_ttl_seconds,
+                _map_history_retries.pop, key, None)
+            _map_history_retries[key] = claimed.attempts, claimed.payload, history, expiry
+        raise
 
 
 async def _worker_loop() -> None:

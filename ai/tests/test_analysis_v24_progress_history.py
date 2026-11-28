@@ -61,6 +61,74 @@ def test_progress_can_span_an_hour_without_reusing_any_response(monkeypatch):
     assert seen == [*leaves, merge] and elapsed[0] == 4095
 
 
+@pytest.mark.parametrize(('changed', 'expected'), [
+    ('none', ['merge']), ('guard', ['left', 'right', 'merge']),
+    ('owner', ['left', 'right', 'merge']), ('enqueue', ['left', 'right', 'merge']),
+    ('lease', []),
+])
+def test_worker_retries_merge_only_with_same_accepted_history(monkeypatch, changed, expected):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    import astor_job_queue as queue
+    import astor_worker as worker
+    from analysis_job_progress import MapJobClaimChanged
+
+    job = queue._row_to_job(dict(job_key='map:test', job_type='myprofile_latest_refresh_v1',
+        user_id='owner', attempts=1, max_attempts=8, payload={'requested_at': 'first'}))
+    provider = source()
+    parent = SimpleNamespace(source_guard='guard', request_ref='parent')
+    leaves = [SimpleNamespace(request_ref='left'), SimpleNamespace(request_ref='right')]
+    merge = SimpleNamespace(request_ref='merge', prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    sent, checked = [], []
+    monkeypatch.setattr(worker, '_map_history_retries', {})
+    monkeypatch.setattr(worker, 'check_map_job_owner', AsyncMock(side_effect=(
+        MapJobClaimChanged('new claim') if changed == 'lease' else None)))
+    monkeypatch.setattr(cumulative, 'prepare_semantic_history_batches', lambda _: leaves)
+    monkeypatch.setattr(sources, 'semantic_analysis_input_fits', lambda _: True)
+    monkeypatch.setattr(core, 'prepare_semantic_merge', lambda *_: merge)
+    monkeypatch.setattr(cumulative, '_require_model_write_active', lambda: None)
+
+    def compile_stage(stage, response):
+        assert response == stage.request_ref
+        checked.append(response)
+        return SimpleNamespace(artifact='map', coverage='complete')
+
+    async def acquire(_, stage, **_kwargs):
+        sent.append(stage.request_ref)
+        if sent == ['left', 'right', 'merge'] and not retried:
+            raise HTTPException(503, 'analysis_model_source_unavailable')
+        return stage.request_ref
+
+    async def handler(**_kwargs):
+        return await cumulative._semantic_history_map(provider, parent, per_phase=True)
+
+    async def exercise():
+        nonlocal retried
+        with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
+            await worker._run_map_job(job, handler)
+        assert sent == ['left', 'right', 'merge']
+        assert checked == ['left', 'right']
+        retried = True
+        if changed == 'guard':
+            parent.source_guard = 'new guard'
+        next_job = replace(job, attempts=2,
+            user_id='other owner' if changed == 'owner' else job.user_id,
+            payload={'requested_at': 'second'} if changed == 'enqueue' else job.payload)
+        if changed == 'lease':
+            with pytest.raises(MapJobClaimChanged):
+                await worker._run_map_job(next_job, handler)
+        else:
+            assert await worker._run_map_job(next_job, handler) == ('map', 'complete')
+            assert checked == ['left', 'right', 'left', 'right', 'merge']
+        assert sent[3:] == expected
+
+    retried = False
+    monkeypatch.setattr(maps, 'build_semantic_history_stage', compile_stage)
+    monkeypatch.setattr(cumulative, '_model_response', acquire)
+    asyncio.run(exercise())
+
+
 def test_phase_policy_stalled_preparation_never_enters_model(monkeypatch):
     parent = SimpleNamespace(prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
         frozen=SimpleNamespace(members=range(2)))

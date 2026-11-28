@@ -962,6 +962,7 @@ async def _v24_history_uses_per_phase(source, parent):
 
 
 async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting_parent=False):
+    from analysis_job_progress import check_map_job_owner, map_history_responses
     from analysis_model_source import (semantic_analysis_input_fits,
         SEMANTIC_PIPELINE_TIMEOUT_SECONDS, SEMANTIC_REQUEST_TIMEOUT_SECONDS)
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
@@ -1006,10 +1007,17 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
                 result = await cpu_step(build_semantic_map, parent, response)
             else:
                 with semantic_history_parent_scope():
+                    completed = map_history_responses(source, parent) if per_phase else None
+                    if completed:
+                        await check_map_job_owner()
                     receipts = []
                     for stage in stages:
-                        response = await _model_response(source, stage, **options)
+                        response = completed.get(stage.request_ref) if completed is not None else None
+                        if response is None:
+                            response = await _model_response(source, stage, **options)
                         await cpu_step(build_semantic_history_stage, stage, response)
+                        if completed is not None:
+                            completed[stage.request_ref] = response
                         receipts.append((stage, response))
                     merged = await cpu_step(prepare_semantic_merge, parent, tuple(receipts))
                     _semantic_map_require(semantic_analysis_input_fits(merged),
@@ -1042,6 +1050,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     Saved reads do not acquire responses. During a rebuild, a v24 whole-history
     prompt overflow can switch once to source-bound leaves and their merge.
     """
+    from analysis_job_progress import check_map_job_owner, map_history_responses, resume_map_history_snapshot
+
     owner = _owner(user_id)
     from datetime import datetime, timezone, timedelta
     this_month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
@@ -1082,6 +1092,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             try:
                 if semantic_source:
                     from analysis_semantic_map import prepare_semantic_map, SemanticMapNoMaterial
+                    snapshot = resume_map_history_snapshot(model_source, snapshot)
                     try:
                         from analysis_model_source import analysis_model_prompt_version, analysis_model_primary_structure_reading
                         version = analysis_model_primary_structure_reading(model_source)
@@ -1093,16 +1104,22 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:
                         per_phase = await _v24_history_uses_per_phase(model_source, prepared)
-                        try:
-                            artifact, coverage = await _semantic_history_map(model_source, prepared, per_phase=per_phase)
-                        except AnalysisDirectHistoryPromptTooLarge:
-                            # Retry exactly once using the existing full-history
-                            # route, before any artifact is saved or notified.
-                            from analysis_job_progress import check_map_job_owner
-                            await check_map_job_owner()
+                        if not per_phase and map_history_responses(model_source, prepared):
+                            # This fitting parent overflowed in a later direct phase
+                            # on the previous attempt and already has admitted leaves.
                             per_phase = True
                             artifact, coverage = await _semantic_history_map(model_source, prepared,
                                 per_phase=per_phase, split_fitting_parent=True)
+                        else:
+                            try:
+                                artifact, coverage = await _semantic_history_map(model_source, prepared, per_phase=per_phase)
+                            except AnalysisDirectHistoryPromptTooLarge:
+                                # Retry exactly once using the existing full-history
+                                # route, before any artifact is saved or notified.
+                                await check_map_job_owner()
+                                per_phase = True
+                                artifact, coverage = await _semantic_history_map(model_source, prepared,
+                                    per_phase=per_phase, split_fitting_parent=True)
                 elif model_source is None:
                     artifact, coverage = await asyncio.to_thread(build_cumulative_map, owner, snapshot)
                 else:
@@ -1153,7 +1170,6 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 return _response(None if monthly else current_row, monthly=monthly, coverage=coverage, tier=tier,
                                  analysis_unavailable=True)
             if per_phase:
-                from analysis_job_progress import check_map_job_owner
                 await check_map_job_owner()
                 _require_model_write_active()
             # A bounded recovery can fill an empty current slot. The SQL lock
