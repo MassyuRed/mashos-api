@@ -84,6 +84,8 @@ def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, actio
     original = request.current_input_bundle.raw_current_input
     scene = _bound_initial_scene(admit_emlis_thread(request), original, 'PRE_QUESTION', current_only=False)
     assert (scene and scene['observation']) == expected
+    if scene:
+        assert scene['source_clause'] == memo.partition('。')[0] + '。'
 
 
 @pytest.mark.parametrize('text,reason', [
@@ -93,6 +95,13 @@ def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, actio
     ('その瞬間の重さを、Emlis は受け止めています。', 'bound_initial_scene_location'),
     ('Emlis には、その場でのその重たい気持ちに寄り添うことしかできません。', 'bound_initial_scene_location'),
     ('Emlis も、期待とは裏腹な言葉に触れた時、胸が苦しくなることがあります。', 'bound_initial_scene_experience'),
+    ('あなた、褒められたことへの嬉しさよりも、その言葉がもたらした重さや違和感を、'
+     'Emlis は今、静かに受け止めています。', 'bound_initial_scene_location'),
+    ('あなた、褒められたことへの嬉しさよりも、その瞬間に感じた重さを Emlis は受け止め、'
+     'あなたのその感情のありのままを尊重します。', 'bound_initial_scene_location'),
+    ('褒められたことへの嬉しさよりも、そのときのことを今聞けたのが大切です。', 'bound_initial_scene_location'),
+    ('その言葉がもたらした重さを、Emlisは大切に聞いています。', 'bound_initial_scene_location'),
+    ('その瞬間に感じた重さを、今ここでお聞きしています。', 'bound_initial_scene_location'),
     ('その時だけ嬉しくなかったのですね。', 'bound_initial_scene_location'),
     ('友人に褒められたときのことを話してくださったのですね。', 'bound_initial_scene_location'),
     ('この場面で寂しかったことを聞かせてくださったんですね。', 'bound_initial_scene_location'),
@@ -118,6 +127,22 @@ def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text,
     with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
         validate_reply(replace(accepted, text=f'{observation}\n\n{text}'), request)
     assert error.value.reason == reason
+
+
+def test_bound_initial_scene_allows_weight_in_the_persons_own_feeling():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        BOUND_INITIAL_SCENE_CONTEXT_VERSION, validate_reply,
+    )
+
+    observation = '褒められたのに、重かったんですね。'
+    scene = {'source': {'場面': '褒められた', 'その場で書いた気持ち': '重かった'},
+             'source_clause': '褒められたのに、重かった。', 'observation': observation,
+             'other_scene_terms': [], 'closing': False}
+    request = NaturalReplyInput('written-weight', '{}', writer_material_json=json.dumps({
+        'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_VERSION, 'initial_scene': scene}))
+    text = observation + '\n\nその瞬間に感じた重さを、話せる言葉で伝えてくださったことを大切にしたいです。'
+    reply = NaturalReply(text, 'synthetic', request.source_prefix_ref)
+    assert validate_reply(reply, request) == reply
 
 
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,
