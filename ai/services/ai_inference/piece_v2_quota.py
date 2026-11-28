@@ -75,7 +75,7 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
                                     subscriber_customization: bool = False,
                                     visual_editor: bool = False, visual_alignment: bool = False,
                                     visual_text_size: bool = False, visual_background_style: bool = False,
-                                    visual_decorations: bool = False) -> dict:
+                                    visual_decorations: bool = False, visual_custom_colors: bool = False) -> dict:
     """PCE-6 plan display only; eligible formats remain the artifact's list.
 
     The new client negotiates subscriber customization separately from the
@@ -114,4 +114,6 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
     if visual_decorations:
         capabilities['frame_styles'] = list(FRAME_STYLES) if server_tier == 'premium' else []
         capabilities['accent_styles'] = list(ACCENT_STYLES) if server_tier == 'premium' else []
+    if visual_custom_colors:
+        capabilities['custom_colors'] = server_tier == 'premium'
     return capabilities

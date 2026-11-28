@@ -634,3 +634,46 @@ def test_subscriber_settings_negotiation_preserves_older_clients_and_saved_repla
     assert recovered.json()['visual_recipe_hash'] == payload['visual_recipe_hash']
     assert recovered.json()['preview_revision'] == 2
     assert len(s['posts']) == 1
+
+
+def test_premium_color_patch_round_trips_each_channel_and_legacy_recipe(harness):
+    s = harness
+    s['row']['renderer_version'] = 'piece.rn_bitmap_renderer.ios.v2'
+    legacy_recipe = deepcopy(s['row']['visual_recipe'])
+    legacy_hash = s['row']['visual_recipe_hash']
+    headers = {'Authorization': AUTH, 'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8'}
+    error(send(s, body=mutation(dict(choice(), text_color='#c0ffee')), headers=headers),
+          422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+
+    headers['X-Piece-Color-Palette'] = '9'
+    selections = [
+        ({'text_color': '#c0ffee'}, '#C0FFEE', None),
+        ({'background_color': '#182a3c'}, '#C0FFEE', '#182A3C'),
+        ({'text_color': None}, None, '#182A3C'),
+        ({'background_color': None}, None, None),
+    ]
+    for revision, (selection, text, background) in enumerate(selections, start=1):
+        response = send(s, body=mutation(dict(choice(), **selection), revision), headers=headers)
+        assert response.status_code == 200, response.json()
+        body = response.json()
+        assert body['preview_revision'] == revision + 1
+        assert body['plan_capabilities']['custom_colors'] is True
+        assert body['piece_text'] == s['original']['piece_text']
+        recipe = s['row']['visual_recipe']
+        assert recipe == body['visual_recipe']
+        assert recipe['font_style'].get('text_color') == text
+        assert recipe['theme'].get('background_color') == background
+        assert body['visual_recipe_hash'] == canonical_sha256_hex(recipe)
+    assert s['row']['visual_recipe'] == legacy_recipe
+    assert s['row']['visual_recipe_hash'] == legacy_hash
+
+
+@pytest.mark.parametrize('selection', [{'text_color': '#ABC'}, {'background_color': '#12345678'},
+                                      {'text_color': '#12XYZ3'}, {'background_color': ' #123456'}])
+def test_invalid_custom_color_has_no_preview_write(harness, selection):
+    s = harness
+    s['row']['renderer_version'] = 'piece.rn_bitmap_renderer.ios.v2'
+    headers = {'Authorization': AUTH, 'X-Piece-Palette': '7',
+               'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9'}
+    error(send(s, body=mutation(dict(choice(), **selection)), headers=headers), 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+    assert s['posts'] == []

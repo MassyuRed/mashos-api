@@ -218,3 +218,33 @@ def test_short_final_line_is_balanced_without_deletion():
     p = render(c)
     assert len(p['lines'][-1]['text']) > 2
     assert ''.join(l['text'] for l in p['lines']) == c['piece_text']
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('channel', ['text_color', 'background_color'])
+def test_arbitrary_piece_colors_are_premium_only(tier, channel):
+    with pytest.raises(PieceContractError):
+        build_visual_recipe('short_essay', tier=tier, **{channel: '#1080E0'})
+
+
+def test_custom_background_automatic_ink_and_gradient_are_independent_of_text_override():
+    options = {'tier': 'premium', 'background_color': '#204060', 'background_style': 'gradient',
+               'text_color_id': 'neutral_ink'}
+    automatic = resolve_visual(build_visual_recipe('short_essay', **options))
+    assert automatic['colors']['text'] == '#F1F5F9'
+    assert automatic['background_gradient'] == {'start': '#204060', 'end': '#1A344F'}
+    manual = resolve_visual(build_visual_recipe('short_essay', text_color='#DDBB99', **options))
+    assert manual == dict(automatic, colors=dict(automatic['colors'], text='#DDBB99'))
+    text_only = resolve_visual(build_visual_recipe('short_essay', tier='premium', text_color='#2F2911'))
+    legacy = resolve_visual(build_visual_recipe('short_essay', tier='premium'))
+    assert text_only == dict(legacy, colors=dict(legacy['colors'], text='#2F2911'))
+
+
+@pytest.mark.parametrize(('background', 'end'), [
+    ('#000000', '#2E2E2E'), ('#070707', '#343434'),
+    ('#FEFEFE', '#D0D0D0'), ('#FFFFFF', '#D1D1D1'),
+])
+def test_custom_near_extreme_background_keeps_distinct_native_gradient_stops(background, end):
+    recipe = build_visual_recipe('short_essay', tier='premium', background_color=background,
+                                 background_style='gradient')
+    assert resolve_visual(recipe)['background_gradient'] == {'start': background, 'end': end}

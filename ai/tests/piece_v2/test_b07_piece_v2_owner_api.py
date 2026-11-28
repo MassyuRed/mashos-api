@@ -89,6 +89,11 @@ def _memory_rows(rows, params):
         if key in params:
             assert params[key] == 'is.null'
             rows = [r for r in rows if field not in r['visual_recipe']['theme']]
+    for section, field in (('theme', 'background_color'), ('font_style', 'text_color')):
+        key = f'visual_recipe->{section}->>{field}'
+        if key in params:
+            assert params[key] == 'is.null'
+            rows = [r for r in rows if field not in r['visual_recipe'][section]]
     if 'not.and' in params:
         assert params['not.and'] == ('(visual_recipe->theme->>theme_id.eq.quiet_night,'
             'visual_recipe->branding->>branding_mode.eq.required_small)')
@@ -684,3 +689,32 @@ def test_old_client_never_receives_new_free_dark_recipe_if_backend_ignores_filte
         json=[{key: row[key] for key in params['select'].split(',')}])
     _error(call(), 503, 'PIECE_TEMPORARILY_UNAVAILABLE')
     _error(call(row['id']), 404, 'PIECE_NOT_FOUND')
+
+
+def test_saved_custom_colors_remain_readable_to_compatible_owner_and_export_client(harness):
+    from piece_v2_contract import canonical_sha256_hex
+    from piece_v2_visual import build_visual_recipe
+
+    call, state = harness
+    selections = ({}, {'text_color': '#AF8363'}, {'background_color': '#123456'})
+    rows = []
+    for day, selection in enumerate(selections, start=17):
+        row = _row(stamp=f'2026-10-{day}T00:00:00+00:00')
+        recipe = build_visual_recipe(row['format_type'], tier='premium',
+            language=row['content_payload']['language'], **selection)
+        row.update(visual_recipe=recipe, visual_recipe_hash=canonical_sha256_hex(recipe),
+                   renderer_version='piece.rn_bitmap_renderer.ios.v2')
+        rows.append(row)
+    state['rows'] = rows
+    v8 = {'Authorization': 'Bearer synthetic-owner', 'X-Piece-Palette': '7',
+          'X-Piece-Decoration-Palette': '8'}
+    v9 = dict(v8, **{'X-Piece-Color-Palette': '9'})
+    legacy = call(query={'limit': '1'}, headers=v8).json()
+    assert [item['piece_id'] for item in legacy['items']] == [rows[0]['id']]
+    assert legacy['next_cursor'] is None
+    assert [item['piece_id'] for item in call(headers=v9).json()['items']] == [row['id'] for row in rows[::-1]]
+    for row in rows[1:]:
+        _error(call(row['id'], headers=v8), 404, 'PIECE_NOT_FOUND')
+        _error(call(row['id'] + '/export', headers=v8), 404, 'PIECE_NOT_FOUND')
+        _detail(call(row['id'], headers=v9).json(), row)
+        _detail(call(row['id'] + '/export', headers=v9).json(), row)

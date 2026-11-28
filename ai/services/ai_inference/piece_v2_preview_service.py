@@ -46,7 +46,7 @@ _SOURCE_FIELDS = frozenset({
 _VISUAL_FIELDS = frozenset({'theme_id', 'aspect_ratio', 'branding_mode'})
 _OPTIONAL_VISUAL_FIELDS = frozenset({
     'font_style_id', 'text_color_id', 'text_alignment', 'text_size',
-    'background_style', 'frame_style', 'accent_style',
+    'background_style', 'frame_style', 'accent_style', 'text_color', 'background_color',
 })
 _REQUEST_FIELDS = frozenset({'source_ref', 'requested_format', 'visual_selection'})
 _COMMITMENT = re.compile(r'sha256:[0-9a-f]{64}')
@@ -534,6 +534,7 @@ class PiecePreviewService:
         visual_text_size: bool = False,
         visual_background_style: bool = False,
         visual_decorations: bool = False,
+        visual_custom_colors: bool = False,
     ) -> dict:
         """Revise only the visual recipe of an owned, persisted draft.
 
@@ -592,7 +593,8 @@ class PiecePreviewService:
                                                visual_alignment=visual_alignment and capable_renderer,
                                                visual_text_size=visual_text_size and capable_renderer,
                                                visual_background_style=visual_background_style and capable_renderer,
-                                               visual_decorations=visual_decorations and capable_renderer)
+                                               visual_decorations=visual_decorations and capable_renderer,
+                                               visual_custom_colors=visual_custom_colors and capable_renderer)
             handoff = await _resolve_handoff(self._source_adapter, authorization,
                 _source_ref_from_lineage(row['source_lineage']))
             if (type(handoff) not in _HANDOFF_TYPES

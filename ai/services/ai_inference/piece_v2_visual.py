@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from collections.abc import Mapping
+import re
 from piece_v2_contract import PieceContractError, canonical_sha256_hex
 
 TEMPLATES = {'short_essay': 'essay_frame', 'quote': 'focus_frame', 'declaration': 'stance_frame'}
@@ -78,12 +79,13 @@ SCALES = {
 }
 LINE_HEIGHT = {'short_essay': 1.55, 'quote': 1.35, 'declaration': 1.42}
 CANVASES = {'4:5': (1080, 1350, 96, 72), '9:16': (1080, 1920, 108, 84)}
+_HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 
 
 def require_piece_visual_selection(selection: Mapping, *, expanded_palette: bool,
                                    visual_editor: bool = False, visual_alignment: bool = False,
                                    visual_text_size: bool = False, visual_background_style: bool = False,
-                                   visual_decorations: bool = False) -> None:
+                                   visual_decorations: bool = False, visual_custom_colors: bool = False) -> None:
     """Guard client compatibility separately from the current plan."""
     themes = EDITOR_THEME_IDS if visual_editor else THEME_IDS if expanded_palette else LEGACY_THEME_IDS
     theme = selection['theme_id']
@@ -92,6 +94,7 @@ def require_piece_visual_selection(selection: Mapping, *, expanded_palette: bool
             or not visual_alignment and 'text_alignment' in selection
             or not visual_text_size and 'text_size' in selection
             or not visual_background_style and 'background_style' in selection
+            or not visual_custom_colors and ('text_color' in selection or 'background_color' in selection)
             or not visual_decorations and (
                 selection.get('background_style') in DECORATED_BACKGROUND_STYLES
                 or 'frame_style' in selection or 'accent_style' in selection)):
@@ -111,7 +114,8 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
                         branding: str | None = None, font_style_id: str | None = None,
                         text_color_id: str | None = None, text_alignment: str | None = None,
                         text_size: str | None = None, background_style: str | None = None,
-                        frame_style: str | None = None, accent_style: str | None = None) -> dict:
+                        frame_style: str | None = None, accent_style: str | None = None,
+                        text_color: str | None = None, background_color: str | None = None) -> dict:
     if tier not in ('free', 'plus', 'premium') or format_type not in TEMPLATES:
         raise invalid()
     if language not in ('ja', 'en', 'mixed'):
@@ -121,6 +125,9 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
     default_mark = 'required_small' if tier == 'free' else 'required_subtle'
     branding = default_mark if branding is None else branding
     font_style_id = FONT_STYLE_IDS[0] if font_style_id is None else font_style_id
+    for color in (text_color, background_color):
+        if color is not None and (tier != 'premium' or type(color) is not str or not _HEX_COLOR.fullmatch(color)):
+            raise invalid()
     if (theme not in THEMES or aspect_ratio not in CANVASES
             or font_style_id not in FONT_STYLE_IDS
             or text_color_id is not None and text_color_id not in TEXT_COLOR_IDS
@@ -138,11 +145,15 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
     font_style = {'font_style_id': font_style_id, 'font_style_version': 1}
     if text_color_id is not None:
         font_style['text_color_id'] = text_color_id
+    if text_color is not None:
+        font_style['text_color'] = text_color.upper()
     if text_alignment is not None and text_alignment != default_text_alignment(format_type):
         font_style['text_alignment'] = text_alignment
     if text_size not in (None, 'standard'):
         font_style['text_size'] = text_size
     theme_settings = {'theme_id': theme, 'theme_version': 1}
+    if background_color is not None:
+        theme_settings['background_color'] = background_color.upper()
     if background_style not in (None, 'solid'):
         theme_settings['background_style'] = background_style
     if frame_style not in (None, 'none'):
@@ -171,11 +182,13 @@ def visual_selection_from_recipe(recipe: Mapping) -> dict:
         selection['font_style_id'] = style['font_style_id']
     if 'text_color_id' in style:
         selection['text_color_id'] = style['text_color_id']
+    if 'text_color' in style:
+        selection['text_color'] = style['text_color']
     if 'text_alignment' in style:
         selection['text_alignment'] = style['text_alignment']
     if 'text_size' in style:
         selection['text_size'] = style['text_size']
-    for field in ('background_style', 'frame_style', 'accent_style'):
+    for field in ('background_style', 'frame_style', 'accent_style', 'background_color'):
         if field in recipe['theme']:
             selection[field] = recipe['theme'][field]
     return selection
@@ -188,7 +201,8 @@ def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
         branding=selection['branding_mode'], font_style_id=selection.get('font_style_id'),
         text_color_id=selection.get('text_color_id'), text_alignment=selection.get('text_alignment'),
         text_size=selection.get('text_size'), background_style=selection.get('background_style'),
-        frame_style=selection.get('frame_style'), accent_style=selection.get('accent_style'))
+        frame_style=selection.get('frame_style'), accent_style=selection.get('accent_style'),
+        text_color=selection.get('text_color'), background_color=selection.get('background_color'))
 
 
 def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
@@ -216,6 +230,15 @@ def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
         raise invalid() from exc
 
 
+def _color_components(color: str) -> tuple[int, ...]:
+    return tuple(int(color[start:start + 2], 16) for start in (1, 3, 5))
+
+
+def _mix_color(start: str, end: str, percent: int) -> str:
+    return '#' + ''.join(f'{(a * (100 - percent) + b * percent + 50) // 100:02X}'
+                         for a, b in zip(_color_components(start), _color_components(end)))
+
+
 def resolve_visual(recipe: Mapping) -> dict:
     """For an already validated recipe; returns copies, not mutable catalog refs."""
     fmt, ratio = recipe['format_type'], recipe['aspect_ratio']
@@ -224,6 +247,22 @@ def resolve_visual(recipe: Mapping) -> dict:
     colors = deepcopy(THEMES[theme])
     if recipe['font_style'].get('text_color_id') == 'neutral_ink':
         colors['text'] = '#F1F5F9' if theme in DARK_THEME_IDS else '#334155'
+    background = recipe['theme'].get('background_color')
+    if background is not None:
+        red, green, blue = _color_components(background)
+        # Match the bitmap renderer's luminance threshold and channel rounding.
+        dark = 299 * red + 587 * green + 114 * blue < 150000
+        ink = '#F1F5F9' if dark else '#334155'
+        tint_target = '#000000' if dark else '#FFFFFF'
+        middle = _mix_color(background, tint_target, 8)
+        end = _mix_color(background, tint_target, 18)
+        if middle == background or end == middle:
+            # Native gradients and patterns require distinct palette colors.
+            end = _mix_color(background, '#FFFFFF' if dark else '#000000', 18)
+        colors.update(canvas=background, surface=background, text=ink, secondary=ink, accent=ink,
+                      branding=ink, border=_mix_color(background, ink, 26), vector_end=end)
+    if 'text_color' in recipe['font_style']:
+        colors['text'] = recipe['font_style']['text_color']
     sizes = SCALES[fmt][ratio]
     text_size = recipe['font_style'].get('text_size')
     if text_size == 'small':
@@ -237,5 +276,6 @@ def resolve_visual(recipe: Mapping) -> dict:
             'colors': colors}
     if recipe['theme'].get('background_style') == 'gradient':
         visual['background_gradient'] = {'start': colors['surface'],
-                                         'end': GRADIENT_ENDS.get(theme, colors['vector_end'])}
+                                         'end': (colors['vector_end'] if background is not None else
+                                                 GRADIENT_ENDS.get(theme, colors['vector_end']))}
     return visual

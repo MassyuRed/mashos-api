@@ -514,3 +514,28 @@ def test_expanded_palette_save_requires_advertised_reader_and_current_paid_plan(
     response = call(headers=expanded)
     assert response.status_code == 200
     assert len(state['posts']) == 1
+
+
+@pytest.mark.parametrize(('tier', 'color_capability', 'admitted'), [
+    ('premium', True, True), ('premium', False, False), ('plus', True, False), ('free', True, False),
+])
+def test_http_save_binds_custom_color_recipe_to_current_premium_and_client(harness, tier, color_capability, admitted):
+    call, state = harness
+    row = _row('premium')
+    recipe = build_visual_recipe(row['format_type'], tier='premium',
+                                 text_color='#B9EAFE', background_color='#143641')
+    row.update(visual_recipe=recipe, visual_recipe_hash=canonical_sha256_hex(recipe),
+               renderer_version='piece.rn_bitmap_renderer.ios.v2')
+    state.update(row=row, handoff=_handoff(row, tier))
+    headers = {'Authorization': 'Bearer synthetic-owner', 'Idempotency-Key': 'synthetic-save',
+               'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8'}
+    if color_capability:
+        headers['X-Piece-Color-Palette'] = '9'
+    response = call(headers=headers)
+    if admitted:
+        assert response.status_code == 200, response.json()
+        assert state['posts'][0]['p_visual_recipe_hash'] == row['visual_recipe_hash']
+        assert state['posts'][0]['p_expected_subscription_tier'] == 'premium'
+    else:
+        _error(response, 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+        assert state['posts'] == []

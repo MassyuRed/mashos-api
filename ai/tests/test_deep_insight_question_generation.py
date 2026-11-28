@@ -1994,22 +1994,25 @@ def test_theme_preserves_a_new_scope_in_an_opening_about_asking_for_help():
 
 
 @pytest.mark.parametrize("opening", [
-    "大切な話をメッセージにするか、直接伝えるか迷うときに",
-    "大切な話をメッセージで伝えるか、直接話すか迷ったとき",
+    "",
+    "大切な話をメッセージにするか、直接伝えるか迷うときに、",
+    "大切な話をメッセージで伝えるか、直接話すか迷ったとき、",
 ])
 def test_theme_does_not_repeat_the_choice_of_contact_channel(opening):
     choose = select_theme_angle("contact_channel", "priority")
-    body = "どちらにするかは、何を決め手にしますか？"
-    result, calls = theme_run("人間関係", f"{opening}、{body}", choose_theme=choose)
+    body = "何を決め手にしますか？"
+    result, calls = theme_run("人間関係", f"{opening}どちらにするかは、{body}", choose_theme=choose)
+    assert [prompt for prompt, _ in calls] == [_THEME_WRITE_SYSTEM_MESSAGE, _THEME_READ_SYSTEM_MESSAGE]
+    assert calls[0][1]["form"] == f"どちらにするかは、{body}"
     assert calls[1][1]["body"] == body
     assert result.candidate.text == f"大切な話をメッセージにするか直接伝えるか迷ったとき、{body}"
 
 
 @pytest.mark.parametrize(("draft", "body"), [
     ("メッセージにするか直接伝えるかは、どちらにするかを何を決め手にしますか？",
-     "どちらにするかは、何を決め手にしますか？"),
+     "何を決め手にしますか？"),
     ("メッセージで伝えるか、直接話すかは、どちらを選ぶかを、何を基準に決めますか？",
-     "どちらを選ぶかは、何を基準に決めますか？"),
+     "何を基準に決めますか？"),
     ("相手とすぐには会えないとき、どちらにするかは何を決め手にしますか？",
      "相手とすぐには会えないとき、どちらにするかは何を決め手にしますか？"),
 ])
