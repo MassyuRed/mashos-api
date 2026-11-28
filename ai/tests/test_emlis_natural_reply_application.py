@@ -34,6 +34,7 @@ BODY = "会議を終えて、少し安心できたのですね。\n\n資料を�
      'bound_answer_follow_repetition'),
     ('話してくださってありがとうございます。', 'bound_answer_follow_repetition'),
     ('Emlisも、今この話を聞いて胸が詰まりました。', None),
+    ('その重さを、Emlis はあなたに寄り添って受け止めたいです。', None),
 ])
 def test_bound_answer_follow_rejects_recorded_reply_defects(raw, reason):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -85,15 +86,19 @@ def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, actio
     assert (scene and scene['observation']) == expected
 
 
-@pytest.mark.parametrize('text', [
-    '褒められたり誘われたり頼まれたりしても、その時だけ嬉しくなかったり悲しくなったり寂しくなったりするその事実を、そのまま受け止めています。',
-    'Emlisはその気持ちの重さをそのまま受け止めました。',
-    'その時だけ嬉しくなかったのですね。',
-    '友人に褒められたときのことを話してくださったのですね。',
-    'この場面で寂しかったことを聞かせてくださったんですね。',
-    '褒められたのに、嬉しくなかったんですね。',
+@pytest.mark.parametrize('text,reason', [
+    ('褒められたり誘われたり頼まれたりしても、その時だけ嬉しくなかったり悲しくなったり寂しくなったりするその事実を、そのまま受け止めています。',
+     'bound_initial_scene_location'),
+    ('Emlisはその気持ちの重さをそのまま受け止めました。', 'bound_initial_scene_location'),
+    ('その瞬間の重さを、Emlis は受け止めています。', 'bound_initial_scene_location'),
+    ('Emlis には、その場でのその重たい気持ちに寄り添うことしかできません。', 'bound_initial_scene_location'),
+    ('Emlis も、期待とは裏腹な言葉に触れた時、胸が苦しくなることがあります。', 'bound_initial_scene_experience'),
+    ('その時だけ嬉しくなかったのですね。', 'bound_initial_scene_location'),
+    ('友人に褒められたときのことを話してくださったのですね。', 'bound_initial_scene_location'),
+    ('この場面で寂しかったことを聞かせてくださったんですね。', 'bound_initial_scene_location'),
+    ('褒められたのに、嬉しくなかったんですね。', 'bound_initial_scene_repetition'),
 ])
-def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text):
+def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text, reason):
     from cocolon_meaning_experience_engine.natural_reply import (
         ACTIVE_MEANING_PROFILE, BOUND_INITIAL_SCENE_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION,
         validate_reply,
@@ -110,8 +115,9 @@ def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text)
     follow = '褒め言葉をどう受け取ったか、ご自身の言葉で聞けたことを大切にしたいです。'
     accepted = NaturalReply(f'{observation}\n\n{follow}', 'synthetic', request.source_prefix_ref)
     assert validate_reply(accepted, request) == accepted
-    with pytest.raises(NaturalReplyError, match='natural_reply_invalid'):
+    with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
         validate_reply(replace(accepted, text=f'{observation}\n\n{text}'), request)
+    assert error.value.reason == reason
 
 
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,

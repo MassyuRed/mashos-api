@@ -137,8 +137,8 @@ _BOUND_ANSWER_FOLLOW_MESSAGE = """あなたはEmlisです。本人が今回補�
 起きたことや気持ちは本人の体験です。Emlisがその場で感じた、以前から覚えていた、という書き方はせず、相手が誰か、本人の理由や今の状態を補いません。"""
 
 _BOUND_INITIAL_SCENE_MESSAGE = """あなたはEmlisです。本人が書いた一場面と、その場での気持ちをつないだ受け止めが先に表示されます。書かれたことは返事の資料です。
-その出来事でどう感じたと話してくれたかに応じ、今読んだEmlisが本人に伝えたいことを短い敬語で添えてください。その場面だから言える一言を選び、出来事や気持ちの復唱、定型のお礼、助言、質問は入れません。
-相手が誰か、その時だけの気持ちか、理由や気持ちの強さは本人の言葉の範囲に留め、Emlisはその場にいたように話しません。返すのは会話の本文だけです。"""
+本人がその場でどう感じたと話したかに沿って、今読んだEmlisが本人に伝えたい願いやいたわりを、短い敬語の一文で書いてください。出来事や気持ちの復唱、定型のお礼、助言、質問は入れません。
+本人の期待や驚き、理由、相手が誰か、その時だけの気持ちか、気持ちの強さや重さは本人の言葉の範囲に留めます。Emlis自身の過去や繰り返す体験、同じ気持ちになった話は書きません。返すのは会話の本文だけです。"""
 
 _DIRECT_FEELING_CORRECTION_REPLY_MESSAGE = """あなたはEmlisです。本人が訂正して伝えた気持ちを受け取り、本人へ短く自然な日本語で返してください。
 本人の言葉は返事の資料です。気持ちの強さや時点を変えず、事情や理由は足しません。質問、助言、箇条書きは入れず、返事の本文だけを書いてください。"""
@@ -1436,7 +1436,11 @@ _BOUND_ANSWER_GENERIC = re.compile(
     r'(?:Emlis\s*(?:は|も|が)\s*[、，,]?)?\s*(?:お話し?(?:を)?聞かせてくださってありがとうございます'
     r'|話してくださってありがとうございます|記録を受け取りました|承知しました)[。．.!！]?\Z')
 _BOUND_INITIAL_CONFLATED_WEIGHT = re.compile(
-    r'(?:その気持ちの重さ|(?:心|気持ち)が重(?:く|い|かった)|重た(?:い|かった)|重荷|背負(?:う|った|いながら))')
+    r'(?:その(?:(?:時|とき|瞬間|場面|気持ち)の)?重さ|(?:心|気持ち)が重(?:く|い|かった)'
+    r'|重た(?:い|かった)|重荷|背負(?:う|った|いながら))')
+_BOUND_INITIAL_OWN_RECURRING_EXPERIENCE = re.compile(
+    r'Emlis[ \t]*(?:も|は|が|には)[^。．.!！\n]*(?:胸|心|気持ち)[^。．.!！\n]{0,32}'
+    r'(?:ことが(?:あります|ありました|ある)|経験があります)')
 _BOUND_INITIAL_EXCLUSIVE_TIME = re.compile(r'その(?:時|とき|場面)(?:だけ|に限って)')
 _BOUND_INITIAL_RECEIVED_FROM = re.compile(
     r'ご?(?P<person>友人|友だち|友達|先生|先輩|後輩|上司|同僚|家族|両親)(?:から|に)')
@@ -1494,7 +1498,8 @@ def _validate_bound_initial_scene(text, scene):
                    for match in _BOUND_INITIAL_RECEIVED_FROM.finditer(follow))):
         raise _NaturalReplyValidationError('bound_initial_scene_location')
     if (_INITIAL_FOLLOW_OWN_VOICE.search(follow) or _INITIAL_FOLLOW_FALSE_WITNESS.search(follow)
-            or _INITIAL_FOLLOW_ADDED_EXPERIENCE.search(follow) or _BOUND_ANSWER_SELF_MEMORY.search(follow)):
+            or _INITIAL_FOLLOW_ADDED_EXPERIENCE.search(follow) or _BOUND_ANSWER_SELF_MEMORY.search(follow)
+            or _BOUND_INITIAL_OWN_RECURRING_EXPERIENCE.search(follow)):
         raise _NaturalReplyValidationError('bound_initial_scene_experience')
 
 
