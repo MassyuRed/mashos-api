@@ -20,7 +20,7 @@ _callbacks = ContextVar('analysis_map_job_callbacks', default=None)
 
 @dataclass(eq=False)
 class MapHistoryProgress:
-    """Completed leaves from one job, held until a retry."""
+    """Accepted parts of one history generation, held until a retry."""
 
     source: object = field(default=None, repr=False)
     source_identity: tuple[str, str] | None = None
@@ -28,6 +28,12 @@ class MapHistoryProgress:
     period_end: str | None = None
     responses: dict = field(default_factory=dict, repr=False)
     restored: set = field(default_factory=set, repr=False)
+    merge_request_ref: str | None = None
+    merge_phases: dict = field(default_factory=dict, repr=False)
+
+    def clear_merge(self):
+        self.merge_request_ref = None
+        self.merge_phases.clear()
 
 
 @contextmanager
@@ -52,6 +58,7 @@ async def resume_map_history_snapshot(source, snapshot):
         return dict(snapshot, period_end=history.period_end)
     history.responses.clear()
     history.restored.clear()
+    history.clear_merge()
     history.snapshot_scope, history.period_end = scope, snapshot['period_end']
     if callbacks[3] is not None:
         from analysis_model_source import analysis_history_resume_binding
@@ -114,8 +121,22 @@ def map_history_responses(source, parent):
     if history.source is not source or history.source_identity != identity:
         history.responses.clear()
         history.restored.clear()
+        history.clear_merge()
         history.source, history.source_identity = source, identity
     return history.responses
+
+
+def map_merge_phase_responses(prepared):
+    """Keep the admitted MERGE phases within the same worker's retry window."""
+    callbacks = _callbacks.get()
+    history = callbacks[2] if callbacks is not None else None
+    if (history is None or not history.responses
+            or history.source_identity != (prepared.source_guard, prepared.parent.request_ref)):
+        return None
+    if history.merge_request_ref != prepared.request_ref:
+        history.clear_merge()
+        history.merge_request_ref = prepared.request_ref
+    return history.merge_phases
 
 
 def map_history_response_restored(ref):

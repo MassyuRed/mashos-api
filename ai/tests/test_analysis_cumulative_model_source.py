@@ -381,7 +381,7 @@ def test_real_loopback_https_keeps_certificate_verification_and_exact_model_pack
 
 @pytest.mark.parametrize('defect', ['redirect', 'unauthorized', 'busy', 'unavailable', 'model', 'choices',
     'finish', 'role', 'tool', 'function', 'reasoning', 'content', 'json', 'oversize', 'timeout', 'connection'])
-def test_provider_contract_failure_never_retries_redirects_or_exposes_body(defect):
+def test_provider_contract_failure_never_retries_redirects_or_exposes_body(defect, caplog):
     prepared = service.prepare_cumulative_category_units(OWNER, material('pair'), prompt_version='selected_material.v4')
     calls = []
     def handler(request):
@@ -390,8 +390,11 @@ def test_provider_contract_failure_never_retries_redirects_or_exposes_body(defec
         if defect == 'connection': raise httpx.ConnectError('private provider address')
         packet = provider_packet(synthetic_response(prepared).raw)
         if defect in {'redirect', 'unauthorized', 'busy', 'unavailable'}:
+            headers = {'Location': 'https://other.invalid/'}
+            if defect == 'busy':
+                headers['Retry-After'] = '180'
             return httpx.Response({'redirect':302,'unauthorized':401,'busy':429,'unavailable':503}[defect],
-                content=b'private provider failure', headers={'Location':'https://other.invalid/'})
+                content=b'private provider failure', headers=headers)
         if defect == 'model': packet['model'] = 'unselected-model'
         if defect == 'choices': packet['choices'] *= 2
         if defect == 'finish': packet['choices'][0]['finish_reason'] = 'length'
@@ -405,10 +408,16 @@ def test_provider_contract_failure_never_retries_redirects_or_exposes_body(defec
         return httpx.Response(200, json=packet)
     source = model_sources.SelfHostedAnalysisModelSource(endpoint=provider_environment()['COCOLON_ANALYSIS_MODEL_ENDPOINT'],
         model='synthetic-analysis-4b', api_key='synthetic-analysis-private-key', transport=httpx.MockTransport(handler))
-    with pytest.raises(TimeoutError if defect == 'timeout' else RuntimeError) as error:
+    expected = {'timeout': (TimeoutError, 'analysis_model_source_timeout'),
+        'busy': (model_sources.AnalysisModelRateLimited, 'analysis_model_rate_limited')}
+    error_type, detail = expected.get(defect, (RuntimeError, 'analysis_model_source_unavailable'))
+    with pytest.raises(error_type) as error:
         run(source(prepared))
-    assert str(error.value) == ('analysis_model_source_timeout' if defect == 'timeout' else 'analysis_model_source_unavailable')
+    assert str(error.value) == detail
+    if defect == 'busy':
+        assert error.value.retry_after == 180
     assert len(calls) == 1
+    assert 'private provider' not in caplog.text
 
 
 @pytest.mark.parametrize('endpoint', ['http://synthetic.invalid/v1/chat/completions',
@@ -504,27 +513,42 @@ def test_factory_off_never_reuses_emlis_provider(monkeypatch, selector):
 
 
 def test_implicit_application_updates_share_factory_identity_and_keep_saved_reads(model_lifecycle, monkeypatch):
+    import fcm_push_queue
+
     select_provider(monkeypatch)
-    received = []
+    received, notifications = [], []
     async def handler(request):
+        assert str(request.url) == provider_environment()['COCOLON_ANALYSIS_MODEL_ENDPOINT']
         received.append(json.loads(request.content))
         await asyncio.sleep(0)
         prepared = service.prepare_cumulative_category_units(OWNER, model_lifecycle['snapshot'], prompt_version='selected_material.v4')
         return httpx.Response(200, json=provider_packet(synthetic_response(prepared).raw))
+
+    async def queue_post(path, *, json, params, prefer, timeout):
+        assert path == '/rest/v1/' + fcm_push_queue.JOBS_TABLE and params == {'on_conflict': 'job_key'}
+        assert prefer == 'resolution=ignore-duplicates,return=representation' and timeout > 0
+        notifications.append(json)
+        return httpx.Response(201, json=[json])
+
     mock_provider(monkeypatch, handler)
+    monkeypatch.setattr(fcm_push_queue, 'ensure_supabase_config', lambda: None)
+    monkeypatch.setattr(fcm_push_queue, 'sb_post', queue_post)
     source = model_sources.application_analysis_model_source()
     assert source is model_sources.application_analysis_model_source()
     async def scenario():
         results = await asyncio.gather(*(service.ensure_map(OWNER, force=True) for _ in range(3)))
         assert results[0] == results[1] == results[2]
-        assert len(received) == len(model_lifecycle['commits']) == 1
+        assert len(received) == len(model_lifecycle['commits']) == len(notifications) == 1
+        assert notifications[0]['user_id'] == OWNER and notifications[0]['job_type'] == 'send_fcm_push_v1'
+        assert notifications[0]['payload']['data']['report_id'] == results[0]['report_id']
         monkeypatch.delenv('COCOLON_ANALYSIS_MODEL_API_KEY')
         assert source is not model_sources.application_analysis_model_source()
         saved = await service.ensure_map(OWNER)
         assert saved['meta'] == results[0]['meta'] and saved['content_text'] == results[0]['content_text']
         with pytest.raises(HTTPException) as error:
             await service.ensure_map(OWNER, force=True)
-        assert error.value.status_code == 503 and len(received) == 1 and len(model_lifecycle['commits']) == 1
+        assert error.value.status_code == 503
+        assert len(received) == len(model_lifecycle['commits']) == len(notifications) == 1
     run(scenario())
 
 
