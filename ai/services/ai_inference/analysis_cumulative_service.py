@@ -1156,10 +1156,14 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 from analysis_job_progress import check_map_job_owner
                 await check_map_job_owner()
                 _require_model_write_active()
+            # A witnessed single scene can fill an empty current slot. Let the
+            # existing SQL lock preserve any map that already covers this source.
+            bounded_scene = semantic_source and private['graph'].get('meaning_review', {}).get(
+                'witnessed_request_acceptance')
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
-                p_force=force or refresh_category_policy))
+                p_force=(force or refresh_category_policy) and not bounded_scene))
             refreshed = rid == artifact_id
         # An ID lookup can select a monthly capture of the same artifact.
         # Read the current slot again before confirming a current refresh.

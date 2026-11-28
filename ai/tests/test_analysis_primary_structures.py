@@ -51,6 +51,101 @@ def v3_reading():
                 heading='引き受ける前のひと言')
 
 
+def test_same_observed_action_can_have_two_bound_reasons():
+    first = '自分で準備できたので、私は資料確認を引き受けた。'
+    second = '相手が困っていたので、私は資料確認を引き受けた。'
+    p, plan, bodies = scenario(first, second, version='karen.v3')
+    material = json.loads(p.material_json)
+    nodes = core._semantic_v4_join(plan, bodies)
+    axis = dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records', decision_factor='引き受ける理由',
+        criterion='同じ資料確認でも、引き受ける理由は場面ごとに違っています。',
+        case_reading='引き受ける理由が自分で準備できたことだった日も、相手が困っていた日も、資料確認を引き受けました。',
+        heading='同じ手伝いを選んだ二つの場面')
+    # The authored contrast must pair each source condition with its own action.
+    assert core._read_primary_structures(p, material, nodes, [axis]) == []
+    axis['case_reading'] = ('自分で準備できたときは資料確認を引き受けました。'
+                            '相手が困っていたときも資料確認を引き受け、引き受ける理由が異なっています。')
+    assert core._read_primary_structures(p, material, nodes, [axis])[0]['criterion'] == axis['criterion']
+
+
+@pytest.mark.parametrize('statement,should_admit', [
+    ('提出に間に合う日には連絡も引き受けた。', True),
+    ('提出に間に合う日には連絡も引き受ける。', False),
+    ('提出に間に合う日には同僚が連絡も引き受けた。', False),
+])
+def test_case_071_deadline_condition_highlights_the_two_actual_choices(statement, should_admit):
+    first = '翌日の提出に遅れる見込みだったので仕事を断った。'
+    prepared, plan, bodies = scenario(first, statement, version='karen.v3')
+    nodes = core._semantic_v4_join(plan, bodies)
+    axis = dict(scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'], decision_factor='提出',
+        criterion='提出への影響を見て、手伝える範囲を決めています。',
+        case_reading='翌日の提出に遅れる見込みだったため仕事を断りました。提出に間に合う日は連絡も引き受けました。',
+        heading='手伝える範囲')
+    material = json.loads(prepared.material_json)
+    axes = core._read_primary_structures(prepared, material, nodes, [axis])
+    if not should_admit:
+        assert not axes
+        return
+    admitted, = axes
+    assert admitted['criterion'] == axis['criterion']
+    assert admitted['node_refs'] == ['n1', 'n2']
+    assert admitted['description'].endswith(axis['case_reading'])
+    edge = core._v3_source_contrast_edge(material, nodes, axes, [])
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+    assert edge['label'] == '翌日の提出に遅れる見込みだった → 仕事を断った／提出に間に合う → 連絡も引き受けた'
+
+
+def test_case_071_thought_conditions_still_draw_a_map_with_separate_action_fields():
+    from test_analysis_cumulative import source_snapshot
+
+    sources = (
+        ('翌日の提出に遅れる見込みだったので仕事を断った。', '相手へ代わりの相談先だけ伝えた。'),
+        ('提出に間に合う日には連絡も引き受けた。', '資料確認と連絡案を作った。'),
+    )
+    snapshot = source_snapshot(2)
+    for member, (thought, action) in zip(snapshot['members'], sources, strict=True):
+        member['original'].update(memo=thought, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot, prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+                                         primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    thought_refs = []
+    raw_plan, raw_nodes = [], {}
+    for record in material['records']:
+        node_id = 'n' + str(len(raw_plan) + 1)
+        plan_units, body_units = [], {}
+        for field in material['fields']:
+            if field['record'] != record['record']:
+                continue
+            unit_id = 'u' + str(len(plan_units) + 1)
+            if field['field_path'] == 'memo':
+                thought_refs.append(node_id)
+            quote = field['text']
+            roots = [dict(quote=quote, field=field['field'])]
+            plan_units.append(dict(evidence=roots))
+            body_units[unit_id] = dict(evidence_ref=f'{node_id}.{unit_id}', source_mode='RECORDED',
+                fact_parts={core._semantic_fact_part_key(roots, 0): quote}, unknowns=[])
+        raw_plan.append(dict(node_id=node_id, units=plan_units))
+        title = plan_units[0]['evidence'][0]['quote']
+        raw_nodes[node_id] = dict(units=body_units, node_kind='STATE_CONTEXT',
+                                 perspective='SELF', title=title, meaning='')
+    plan = dict(schema_version=core._semantic_v4_schema('PLAN'), nodes=raw_plan)
+    bodies = dict(schema_version=core._semantic_v4_schema('NODES'),
+                  plan_sha256=core.semantic_map_hash(plan), nodes=raw_nodes)
+    axis = dict(scope='across_records', anchors=[ref + '.u1.e1' for ref in thought_refs], decision_factor='提出',
+        criterion='提出への影響を見て、手伝える範囲を決めています。',
+        case_reading='翌日の提出に遅れる見込みだったため仕事を断りました。提出に間に合う日は連絡も引き受けました。',
+        heading='手伝える範囲')
+    joined = core._semantic_v4_join(plan, bodies)
+    relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'),
+        nodes_sha256=core.semantic_map_hash(joined), qualification_review={}, primary_structures=[axis], edges=[],
+        overview=dict(node_refs=list(raw_nodes), title_proposal='', title='2件の記録を振り返って'))
+    accepted = core.semantic_node_local_v4_relations(prepared, plan, bodies, relations)
+    assert accepted['overview']['primary_structures'][0]['criterion'] == axis['criterion']
+    edge, = accepted['edges']
+    assert [edge['from'], edge['to']] == thought_refs
+    assert '→ 連絡も引き受けた' in edge['label']
+    assert [len(node['units']) for node in accepted['nodes']] == [2, 2]
+
 def observed_v2_repeated_conclusion():
     # The complete, authored axis from the second fictional RELATIONS run.
     return dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records',
@@ -65,11 +160,14 @@ def v3_renamed_previous_response():
                 criterion=previous['criterion'], case_reading=previous['case_reading'], heading='自分の返事')
 
 
-@pytest.mark.parametrize('version, authored, publish', [
-    ('karen.v1', reading, True), ('karen.v2', v2_reading, True), ('karen.v2', observed_v2_repeated_conclusion, False),
-    ('karen.v3', v3_reading, True), ('karen.v3', v3_renamed_previous_response, False),
+@pytest.mark.parametrize('version, authored, publish, current_prompt', [
+    ('karen.v1', reading, True, True), ('karen.v2', v2_reading, True, True),
+    ('karen.v2', observed_v2_repeated_conclusion, False, True),
+    ('karen.v3', v3_reading, True, True), ('karen.v3', v3_renamed_previous_response, False, True),
+    ('karen.v3', v3_reading, True, False),
 ])
-def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(version, authored, publish, monkeypatch):
+def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(
+        version, authored, publish, current_prompt, monkeypatch):
     p, plan, bodies = scenario(FIRST, SECOND, version=version)
     axis = authored()
     description = axis.get('reading') or axis['criterion'] + axis['case_reading']
@@ -86,7 +184,7 @@ def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hi
     for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
                             (plan_wire, wire(p, plan, bodies), rel), strict=True):
         messages = core.semantic_node_local_v4_messages(p, phase, plan=plan if phase != 'PLAN' else None,
-                                                       nodes=bodies if phase == 'RELATIONS' else None)
+            nodes=bodies if phase == 'RELATIONS' else None, direct_structure_reading=current_prompt)
         if phase == 'RELATIONS':
             assert json.loads(messages[1]['content'])['primary_structure_reading'] == version
             assert accepts(value, messages)
@@ -203,6 +301,74 @@ def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_sel
     assert core._read_primary_structures(prepared, material, nodes, [invented]) == []
     material['records'][0]['selected_emotions'] = ['喜び']
     assert core._read_primary_structures(prepared, material, nodes, [axis]) == []
+
+
+def test_direct_v3_uses_only_admitted_sources_to_suggest_choice_anchors():
+    accepted = '自分の集計が終わっていて、できる範囲も先に聞いてくれたので引き受けた。'
+    spoken = '返却本の整理を全部引き受けると間に合わないので、棚一列ならできると伝えた。'
+    realized = '一列を片づけてから集計を提出した。'
+    realization = '時間があるかだけで決めていないと気づいた。'
+    prepared, plan, nodes = scenario(accepted, spoken, realized, realization, version='karen.v3')
+    plan_prompt, _ = core.semantic_node_local_v4_messages(prepared)
+    relation_prompt, _ = core.semantic_node_local_v4_messages(prepared, 'RELATIONS', plan=plan, nodes=nodes)
+    assert 'その一文を丸ごと引用します' in plan_prompt['content']
+    assert '実際に一部を引き受けた場面にはその範囲を書き' in relation_prompt['content']
+    assert '出典番号はanchorsだけに書きます' in relation_prompt['content']
+    assert '自己理解を選択した記録がないので、self_reportは使いません' in relation_prompt['content']
+    assert '条件と実際の選択が原文一文にある出典の候補は n1.u1.e1（記録1） です。' in relation_prompt['content']
+    assert 'その場面に限定したin_this_recordを検討します' in relation_prompt['content']
+
+    material = json.loads(prepared.material_json)
+    joined = core._semantic_v4_join(plan, nodes)
+    across = dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records',
+        decision_factor='集計提出の優先度と時間的余裕', criterion='自分の集計が終わっているか、閉館までに提出できるか',
+        case_reading=('n1 では集計が完了しており余裕があったため、同僚の頼みを「できる範囲」で引き受けた。'
+                      'n2 では集計提出の約束があり時間的制約があったため、頼みを「一列だけ」という条件付きで引き受けた。'),
+        heading='手伝える範囲を決める要因')
+    assert core._read_primary_structures(prepared, material, joined, [across]) == []
+    single = dict(anchors=['n1.u1.e1'], scope='in_this_record', decision_factor='できる範囲',
+        criterion='集計が終わり、できる範囲を先に聞いてもらえたこの場面では引き受けました。',
+        case_reading='自分の集計が終わっていて、できる範囲も先に聞いてくれたので引き受けました。',
+        heading='整理を引き受けた場面')
+    assert core._read_primary_structures(prepared, material, joined, [single])[0]['criterion'] == single['criterion']
+
+    prepared, plan, nodes = scenario(realization, accepted, self_report=True, version='karen.v3')
+    relation_prompt, _ = core.semantic_node_local_v4_messages(prepared, 'RELATIONS', plan=plan, nodes=nodes)
+    assert '自己理解を選択した一記録に本人が明記した気づき' in relation_prompt['content']
+
+
+@pytest.mark.parametrize('action,admitted', [
+    ('一緒に申請書を二枚確認した。', True),
+    ('同僚が申請書を二枚確認した。', False),
+    ('一緒に領収書を二枚確認した。', False),
+    ('一緒に申請書を二枚確認しようと思った。', False),
+    ('一緒に申請書を二枚確認しなかった。', False),
+    ('申請書を運んで領収書を二枚確認した。', False),
+])
+def test_recover_only_a_completed_action_for_the_same_recorded_request(action, admitted):
+    from test_analysis_cumulative import source_snapshot
+
+    request = '同僚に申請書の確認を頼まれた。'
+    reason = '時間が空いていたので引き受けた。'
+    snapshot = source_snapshot(1)
+    snapshot['members'][0]['original'].update(memo=request + reason, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+        recover_witnessed_structures=True)
+    material = json.loads(prepared.material_json)
+    nodes = [dict(node_id='n1', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+        evidence=[dict(field=1, quote=request), dict(field=1, quote=reason), dict(field=2, quote=action)])])]
+    retained = []
+    axes = core._v3_read_witnessed_request_acceptance(prepared, material, nodes,
+        [dict(scope='across_records', anchors=['n1.u1.e2'])], retained)
+    if admitted:
+        axis, = axes
+        assert axis['scope'] == 'in_this_record' and axis['node_refs'] == ['n1']
+        assert axis['criterion'] == '時間が空いていたので、申請書の確認を引き受けました。'
+        assert axis['description'] == axis['criterion'] + '一緒に申請書を二枚確認しました。'
+        assert retained[0][1]['anchors'] == ['n1.u1.e1', 'n1.u1.e2', 'n1.u1.e3']
+    else:
+        assert not axes and not retained
 
 
 @pytest.mark.parametrize('version', ['karen.v1', 'karen.v2', 'karen.v3'])

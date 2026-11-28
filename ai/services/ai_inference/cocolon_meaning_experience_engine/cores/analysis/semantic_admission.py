@@ -3570,6 +3570,33 @@ _PRIMARY_STRUCTURE_V3_INSTRUCTION = (
 _PRIMARY_STRUCTURE_VERSIONS = ('karen.v1', 'karen.v2', 'karen.v3')
 
 
+_DIRECT_STRUCTURE_PLAN_INSTRUCTION = (
+    ' 本人が実際にした選択と、本人がその選択に結びつけた条件を一文で書いていれば、その一文を丸ごと引用します。'
+    '一部を引き受けた行動、提案しただけの行動、見送った行動を別々の事実として読みます。'
+    '自己理解を選んだ記録では、本人が何に気づいたかを末尾まで含めて一文で引用します。')
+
+
+def _direct_structure_relation_guidance(material):
+    sentences = _semantic_display_sentences(material)
+    origins = _primary_structure_origins(material, material['candidate_nodes'])
+    choices = [(anchor, origin[2]['record']) for anchor, origin in origins.items()
+               if _choice_from_origin(origin, sentences) is not None]
+    insight = _primary_self_insight_records(material)
+    guidance = ('\n出典番号はanchorsだけに書きます。実際に一部を引き受けた場面にはその範囲を書き、'
+        'すべて断った場面として扱いません。出典の各条件と選択は同じ文か節に置きます。'
+        'in_this_recordのcase_readingは、その記録の条件と選択の原文を保ち、選択を丁寧な過去形で書きます。'
+        'criterionにもその選択とdecision_factorを書きます。'
+        + ('self_reportは自己理解を選択した一記録に本人が明記した気づきです。'
+           '気づきの文をanchorsに選び、criterionとcase_readingには本人の気づきの言葉を保った別々の敬語の文を書きます。'
+           if insight else '自己理解を選択した記録がないので、self_reportは使いません。'))
+    if 0 < len(choices) <= 12:
+        guidance += (' 条件と実際の選択が原文一文にある出典の候補は '
+                     + ', '.join(f'{anchor}（記録{record}）' for anchor, record in choices) + ' です。')
+        if len({record for _, record in choices}) == 1:
+            guidance += ' 比べる候補が一記録に限られるので、その場面に限定したin_this_recordを検討します。'
+    return guidance
+
+
 def _primary_structure_guidance(material, *, merge_source_reading=False):
     version = material.get('primary_structure_reading')
     if version == 'karen.v3':
@@ -3591,6 +3618,9 @@ _PRIMARY_STRUCTURE_STRONG_CLAIM = re.compile(
     r'唯一の基準|唯一.{0,8}判断|最も重要|もっとも重要|いつでも最優先|常に最優先|決定的な要因|強制|奪われ'
     r'|(?:問題|支障)(?:が|は)?(?:ない|なかった)|(?:確認|考慮)(?:せず|しなかった|の有無)')
 _CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,])')
+_CHOICE_TIME_CONDITION = re.compile(
+    r'(?<=[ぁ-ゖ])(?:日|とき|時)には')
+_CHOICE_SELF_ACTOR = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*')
 _CHOICE_ACTION = (
     ('引き受け', '引き受けた', '引き受けました', '引き受けなかった', '引き受けませんでした'),
     ('断り', '断った', '断りました', '断らなかった', '断りませんでした'),
@@ -3637,13 +3667,20 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False):
     if (quote not in sentences.get(field['field'], ())
             or not source_context_allows_finite_hints(*context)):
         return None
-    link = _CHOICE_LINK.search(quote)
+    causal_link = _CHOICE_LINK.search(quote)
+    link = causal_link or _CHOICE_TIME_CONDITION.search(quote)
     if link is None:
         return None
     condition = _CHOICE_LOCATION.sub('', quote[:link.start()]).strip()
     action = quote[link.end():].strip('、，, \t。．.')
     if not condition or not action or _CHOICE_LINK.search(action):
         return None
+    if causal_link is None:
+        # A time clause states the recorded scope. In this bounded reading
+        # a following subject marker can only belong to an explicit first person.
+        bare_action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+        if 'が' in bare_action or 'は' in bare_action:
+            return None
     reading = _proposition(action)
     if (reading is not None and reading.actor in ('SELF', 'UNSPECIFIED')
             and (reading.modality, reading.temporal_scope) == ('fact', 'past')
@@ -3659,8 +3696,14 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False):
     # past host. This does not parse a new standalone action or its actor.
     for continuative, positive, polite, negative, negative_polite in _CHOICE_ACTION:
         for forms in ((positive, polite), (negative, negative_polite)):
-            if any(action.endswith(form) and _CHOICE_ARGUMENT.fullmatch(action[:-len(form)]) for form in forms):
-                return condition, action, forms, continuative if forms[0] == positive else ''
+            for form in forms:
+                if not action.endswith(form):
+                    continue
+                argument = action[:-len(form)]
+                if causal_link is None and argument.endswith('も'):
+                    argument = argument[:-1] + 'を'
+                if _CHOICE_ARGUMENT.fullmatch(argument):
+                    return condition, action, forms, continuative if forms[0] == positive else ''
     return None
 
 
@@ -3685,12 +3728,13 @@ def _choice_from_origin(origin, sentences, *, allow_written_negative=False):
     return None
 
 
-def _choice_pairs(origins, sentences, *, allow_written_negative=False):
+def _choice_pairs(origins, sentences, *, allow_written_negative=False, allow_same_action=False):
     choices = [(origin[2]['record'], choice) for origin in origins
                if (choice := _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative)) is not None]
     for i, (record, left) in enumerate(choices):
         for other, right in choices[i + 1:]:
-            if record != other and left[0] != right[0] and left[1] != right[1]:
+            if (record != other and left[0] != right[0]
+                    and (allow_same_action or left[1] != right[1])):
                 yield left, right
 
 
@@ -3765,7 +3809,7 @@ def _v3_decision_edges(edges, material, nodes):
             if (all(claim in first[3] or claim in second[3]
                     for claim in _PRIMARY_STRUCTURE_STRONG_CLAIM.findall(edge['label']))
                     and any(_choice_comparison_covers(edge['label'], left, right)
-                            for left, right in _choice_pairs((first, second), sentences))):
+                            for left, right in _choice_pairs((first, second), sentences, allow_same_action=True))):
                 retained.append(edge)
                 break
     return retained
@@ -3800,7 +3844,7 @@ def _v3_source_contrast_edge(material, nodes, axes, edges):
     origins = _v3_source_contrast_origins(material, nodes)
     if origins is None:
         return None
-    pair = next(_choice_pairs(origins, _semantic_display_sentences(material)), None)
+    pair = next(_choice_pairs(origins, _semantic_display_sentences(material), allow_same_action=True), None)
     if pair is None:
         return None
     return _v3_choice_contrast_edge(refs, pair, edges)
@@ -3818,7 +3862,7 @@ def _v3_choice_contrast_edge(refs, pair, edges, *, units=None):
             'label': label, 'relation_kind': 'CONTEXT_CONTRAST'}
 
 
-def _v3_merge_choice_contrast_edges(material, nodes, bindings, edges):
+def _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges, *, written_time_only=False):
     """Draw only the unique complete choice pair already used by an admitted reading."""
     origins = _primary_structure_origins(material, nodes)
     sentences = _semantic_display_sentences(material)
@@ -3828,13 +3872,17 @@ def _v3_merge_choice_contrast_edges(material, nodes, bindings, edges):
         supported = []
         for left, right in combinations(axis['anchors'], 2):
             first, second = origins[left], origins[right]
-            pair = next(_choice_pairs((first, second), sentences), None)
+            pair = next(_choice_pairs((first, second), sentences, allow_same_action=True), None)
             if pair is not None and _choice_comparison_covers(axis['case_reading'], *pair):
                 supported.append((left, right, pair))
         if len(supported) != 1:
             continue
         left, right, pair = supported[0]
-        refs = [origins[anchor][0]['node_id'] for anchor in (left, right)]
+        pair_origins = [origins[anchor] for anchor in (left, right)]
+        if written_time_only and not any(not _CHOICE_LINK.search(quote) and _CHOICE_TIME_CONDITION.search(quote)
+                                         for *_, quote in pair_origins):
+            continue
+        refs = [node['node_id'] for node, *_ in pair_origins]
         if len(set(refs)) != 2 or any(len(origins[anchor][1]['evidence']) != 1 for anchor in (left, right)):
             continue
         units = [anchor.rsplit('.', 1)[0] for anchor in (left, right)]
@@ -3999,7 +4047,8 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
             continue
         if field['field_path'] == 'memo_action' and (factors := written_structure_factors(quote)):
             settlements.append(factors)
-        if field['field_path'] == 'memo' and (choice := _bound_choice(field, quote, sentences, allow_written_negative=True)):
+        if (field['field_path'] == 'memo' and _CHOICE_LINK.search(quote)
+                and (choice := _bound_choice(field, quote, sentences, allow_written_negative=True))):
             condition, action, _, _ = choice
             if (quote.startswith(condition) and action.startswith('私は')
                     and unit['fact'] == quote and node['title'] == quote):
@@ -4057,6 +4106,81 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
     if retained is not None:
         retained.extend((visible, dict(source, witnessed_choice_fallback=True)) for visible, source in bindings)
     return axes
+
+
+_REQUESTED_NOUN_ACTION = re.compile(
+    r'(?:[一-鿿々ぁ-ゖァ-ヺ]{1,16}?に)?(?P<target>[一-鿿々ぁ-ゖァ-ヺ0-9ー]{2,20})'
+    r'の(?P<activity>[一-鿿々ァ-ヺ]{2,8})を頼まれ(?:た|ました)。')
+_COMPLETED_ACTION_COUNT = r'(?:[0-9０-９〇零一二三四五六七八九十百]{1,8}[つ列段行人部件冊枚個本箱束回点])?'
+
+
+def _v3_read_witnessed_request_acceptance(prepared, material, nodes, authored_axes, retained):
+    """Keep one admitted acceptance and its separately written, matching action."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    if (prepared.map_correction_sources_json or any(field['source_role'] != 'ORIGINAL_INPUT'
+            for field in material['fields'])):
+        return []
+    cited = {anchor for axis in authored_axes if axis['scope'] == 'across_records' for anchor in axis['anchors']}
+    if not cited:
+        return []
+    origins = _primary_structure_origins(material, nodes)
+    sentences = _semantic_display_sentences(material)
+    witnessed = {}
+    for anchor in sorted(cited):
+        origin = origins[anchor]
+        _, unit, thought, quote = origin
+        if unit['source_mode'] != 'RECORDED' or unit['unknowns'] or len(unit['evidence']) != 3:
+            continue
+        choice = _choice_from_origin(origin, sentences)
+        link = _CHOICE_LINK.search(quote)
+        if choice is None or link is None or choice[1] != '引き受けた':
+            continue
+        condition, _, _, _ = choice
+        if not quote.startswith(condition) or not _semantic_map_text(condition, 32):
+            continue
+        prefix = anchor.rsplit('.', 1)[0]
+        peers = [f'{prefix}.e{index}' for index in range(1, 4) if f'{prefix}.e{index}' != anchor]
+        request_keys = [key for key in peers if origins[key][2]['field'] == thought['field']]
+        actions = [key for key in peers if origins[key][2]['field_path'] == 'memo_action'
+                   and origins[key][2]['record'] == thought['record']]
+        if len(request_keys) != 1 or len(actions) != 1:
+            continue
+        request_key, = request_keys
+        _, _, field, request_text = origins[request_key]
+        request = _REQUESTED_NOUN_ACTION.fullmatch(request_text)
+        action_key, = actions
+        _, _, action_field, action = origins[action_key]
+        if (request is None or request_text not in sentences.get(field['field'], ())
+                or thought['text'] != request_text + quote
+                or action_field['text'] != action or action not in sentences.get(action_field['field'], ())
+                or not source_context_allows_finite_hints(action)):
+            continue
+        target, activity = request['target'], request['activity']
+        target_pattern = re.escape(target) + r'(?:の[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,16})?'
+        ending = re.fullmatch(r'(?:一緒に|自分で|私は[、，]?)?' + target_pattern + r'を'
+            + _COMPLETED_ACTION_COUNT + re.escape(activity) + r'し(?P<tense>た|ました)。', action)
+        if ending is None:
+            continue
+        task = f'{target}の{activity}'
+        reason = quote[:link.end()]
+        axis = dict(scope='in_this_record', heading=f'{task}を引き受けたとき', decision_factor=condition,
+            criterion=f'{reason}、{task}を引き受けました。', case_reading=f'{reason}引き受けました。',
+            anchors=[request_key, anchor, action_key])
+        finished = action[:ending.start('tense')] + 'ました。'
+        witnessed[(thought['field'], quote, action_field['field'], action)] = axis, finished
+    if len(witnessed) != 1:
+        return []
+    (axis, action), = witnessed.values()
+    admitted = _read_primary_structures(prepared, material, nodes, [axis])
+    if admitted:
+        visible, = admitted
+        visible['description'] = visible['criterion'] + action
+        _semantic_v14_visible_text(prepared, (visible['title'], visible['description']),
+                                  (origins[key][3] for key in axis['anchors']))
+        if retained is not None:
+            retained.append((visible, dict(axis, witnessed_request_acceptance=True)))
+    return admitted
 
 
 def _v3_grounded_choice_meanings(material, nodes):
@@ -4119,7 +4243,9 @@ def _v3_single_choice_matches(axis, factor, origins, sentences, *, allow_written
         context = '(?:' + re.escape(source_prefix) + ')?' if source_prefix else ''
         outcomes = '|'.join(re.escape(prefix + form) for prefix in dict.fromkeys((argument, bare_argument))
                             for form in forms)
-        case = rf'{context}{re.escape(condition)}(?:なので|ので|だったため|ため)[、，, ]*(?:{outcomes})[。．.]'
+        connector = (r'(?:なので|ので|だったため|ため)' if _CHOICE_LINK.search(origin[3])
+                     else r'(?:日|とき|時)には')
+        case = rf'{context}{re.escape(condition)}{connector}[、，, ]*(?:{outcomes})[。．.]'
         outcome_text = axis['criterion'].replace(condition, '', 1)
         unsupported_outcome = any(form in outcome_text for _, *variants in _CHOICE_ACTION
                                   for form in variants if form not in forms)
@@ -4215,7 +4341,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
             continue
         _semantic_map_require(bool(mental), reason)
         if axis['scope'] == 'across_records' and independently_compared:
-            decisions = tuple(_choice_pairs(selected, sentences, allow_written_negative=allow_written_negative))
+            decisions = tuple(_choice_pairs(selected, sentences, allow_written_negative=allow_written_negative,
+                                            allow_same_action=True))
             if not decisions:
                 continue
         elif axis['scope'] == 'across_records':
@@ -4282,7 +4409,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
 
 
 def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_titles=False, retained_axes=None,
-        merge_source_reading=False):
+        merge_source_reading=False, direct_structure_reading=True):
     semantic_node_local_v4_nodes(prepared, plan, bodies, ordered_titles=ordered_titles)
     nodes = _semantic_v4_join(plan, bodies)
     ids = {node['node_id'] for node in nodes}
@@ -4419,14 +4546,15 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
              for edge in raw_edges] if source_cued else raw_edges
     if 'primary_structures' in packet:
-        derive_merge_edges = (merge_source_reading and not received_plan
-            and material.get('history_stage', {}).get('kind') == 'MERGE'
+        stage = material.get('history_stage', {}).get('kind')
+        derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
-        bindings = [] if derive_merge_edges else retained_axes
+        bindings = [] if derive_contrast_edges else retained_axes
         axes = _read_primary_structures(
             prepared, material, nodes, packet['primary_structures'], retained=bindings)
-        if derive_merge_edges and bindings:
-            _v3_merge_choice_contrast_edges(material, nodes, bindings, edges)
+        if derive_contrast_edges and bindings:
+            _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges,
+                                                 written_time_only=stage is None)
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
@@ -4436,6 +4564,9 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     axes.append(comparison)
                 elif prepared.recover_witnessed_structures:
                     axes = _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained_axes)
+                    if not axes and direct_structure_reading:
+                        axes = _v3_read_witnessed_request_acceptance(
+                            prepared, material, nodes, packet['primary_structures'], retained_axes)
             derived = _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
                 edges.append(derived)
@@ -4948,7 +5079,8 @@ _SEMANTIC_RECORD_PLAN_FORMAT = (
 _SEMANTIC_RECORD_FIRST_PLAN = _SEMANTIC_RECORD_READING + _SEMANTIC_RECORD_GROUPING + _SEMANTIC_RECORD_PLAN_FORMAT
 
 
-def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, merge_source_reading=False):
+def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, merge_source_reading=False,
+        direct_structure_reading=True):
     # The same originals and correction cohorts remain available in all phases.
     # Give the relation author a direct address for each *actual* prior fact.
     if phase == 'RELATIONS':
@@ -5364,8 +5496,14 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
                 'RELATIONS': '独立した行動と補足済みの思考の間に経緯や関係を加えません。'}[phase])
     guidance = _semantic_v4_view(prepared)._source_instruction(_SEMANTIC_V4_COMMON + '\n' + guidance + lesson, material)
     guidance += scoped_guidance
+    direct_structure = (direct_structure_reading and stage is None
+        and material.get('primary_structure_reading') == 'karen.v3')
+    if phase == 'PLAN' and direct_structure:
+        guidance += _DIRECT_STRUCTURE_PLAN_INSTRUCTION
     if phase == 'RELATIONS' and stage != 'LEAF':
         guidance += _primary_structure_guidance(material, merge_source_reading=merge_source_reading)
+        if direct_structure:
+            guidance += _direct_structure_relation_guidance(material)
     messages = [dict(role='system', content=guidance), dict(role='user', content=_semantic_occurrence_message(material))]
     if prepared.prompt_version in SEMANTIC_MAP_FACT_REFERENCE_PROFILES and phase == 'RELATIONS':
         maximum = SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES if stage == 'MERGE' else SEMANTIC_MAP_MAX_PROMPT_BYTES
@@ -5374,7 +5512,7 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
 
 
 def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=None, ordered_titles=False,
-        merge_source_reading=False):
+        merge_source_reading=False, direct_structure_reading=True):
     _semantic_map_require(prepared.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
         and phase in SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, 'analysis_semantic_node_local_v4_phase_invalid')
     material = json.loads(prepared.material_json)
@@ -5392,7 +5530,7 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
         material['candidate_nodes'] = _semantic_v4_join(plan, nodes)
     if prepared.prompt_version in SEMANTIC_MAP_FACT_ENDPOINT_PROFILES:
         return _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
-            merge_source_reading=merge_source_reading)
+            merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
     stage = material.get('history_stage', {}).get('kind')
     refs_first = prepared.prompt_version in {SEMANTIC_MAP_NODE_LOCAL_V4_BOUND_V2_PROFILE, *SEMANTIC_MAP_OCCURRENCE_PROFILES}
     instruction = _semantic_v4_instruction(phase, bound=bound, refs_first=refs_first,
@@ -5505,6 +5643,8 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
     ordered_titles = compact and source_ordered_merge(packet['merge_wire_version'])
     wire_options = {'wire_version': packet['merge_wire_version']} if compact else {}
     merge_source_reading = compact and _merge_primary_source_reading(prepared, packet['merge_wire_version'])
+    direct_structure_reading = (not compact and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+        and json.loads(getattr(prepared, 'material_json', '{}')).get('primary_structure_reading') == 'karen.v3')
     r(prepared.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
         and _semantic_map_keys(packet, packet_keys)
         and packet['schema_version'] == semantic_node_local_v4_artifact_schema(prepared)
@@ -5525,6 +5665,10 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             # PLAN binding selects one reading for every subsequent phase.
             merge_source_reading = False
             wire_options['merge_source_reading'] = False
+            messages = make_messages(prepared, phase, **wire_options)
+        if phase == 'PLAN' and direct_structure_reading and row['messages_sha256'] != semantic_map_hash(messages):
+            # The PLAN binding fixes which guidance authored the direct artifact.
+            wire_options['direct_structure_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
         if compact:
             r(row['logical_messages_sha256'] == semantic_map_hash(legacy_messages(messages)), reason)
@@ -5551,7 +5695,9 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             authored_nodes = value
         else:
             joined = semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=ordered_titles,
-                retained_axes=retained_axes, **({'merge_source_reading': True} if merge_source_reading else {}))
+                retained_axes=retained_axes, direct_structure_reading=direct_structure_reading
+                and wire_options.get('direct_structure_reading', True),
+                **({'merge_source_reading': True} if merge_source_reading else {}))
     return joined, authored_nodes
 
 

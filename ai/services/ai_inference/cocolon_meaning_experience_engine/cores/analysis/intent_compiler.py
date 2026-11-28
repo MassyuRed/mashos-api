@@ -4609,6 +4609,27 @@ def _semantic_node_local_review(graph, prepared, original, expanded):
     return replace(graph, meaning_review_json=semantic_map_canonical(review))
 
 
+def _witnessed_request_graph(graph, prepared, joined, visible, source):
+    """Publish only the proven scene to the map, the question, and the IF route."""
+    from .semantic_admission import (_primary_structure_origins, _semantic_map_evidence,
+        semantic_map_canonical)
+
+    material = json.loads(prepared.material_json)
+    origins = _primary_structure_origins(material, joined['nodes'])
+    root_keys = source['anchors']
+    roots = [_semantic_map_evidence(prepared, {'field': origins[key][2]['field'], 'quote': origins[key][3]})
+             for key in root_keys]
+    refs = list(dict.fromkeys(ref for ref, _ in roots))
+    request = origins[root_keys[0]][3]
+    node = dict(node_ref='n1', node_kind='CHOICE_OUTPUT', perspective='SELF', title=request,
+                summary=visible['criterion'], explanation=visible['description'], context=[], unknowns=[],
+                evidence_badge_count=len(refs), record_refs=refs, evidence_refs=[root for _, root in roots])
+    coverage = json.loads(graph.coverage_json)
+    coverage.update(mapped_count=len(refs), unparsed_count=coverage['processed_count'] - len(refs))
+    return replace(graph, nodes_json=semantic_map_canonical([node]), edges_json='[]',
+                   coverage_json=semantic_map_canonical(coverage))
+
+
 def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_parent=None):
     from .semantic_admission import SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
     if getattr(prepared, 'prompt_version', None) in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES:
@@ -4632,6 +4653,14 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                 if rejected:
                     axes = [axis for axis in axes if rejected not in (
                         axis['title'], axis['description'], axis.get('criterion'))]
+            bounded = [(visible, raw) for visible, raw in retained_axes
+                       if raw.get('witnessed_request_acceptance') and visible in axes]
+            if bounded:
+                (visible, raw), = bounded
+                graph = _witnessed_request_graph(graph, prepared, joined, visible, raw)
+                axes = [dict(visible, node_refs=['n1'])]
+                overview.update(title=visible['title'], summary=visible['criterion'])
+                review['witnessed_request_acceptance'] = raw['anchors']
             overview['primary_structures'] = axes
             recovered = [raw['anchors'] for visible, raw in retained_axes
                          if raw.get('witnessed_choice_fallback') and visible in axes]
