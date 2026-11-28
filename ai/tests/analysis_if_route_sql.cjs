@@ -118,12 +118,12 @@ async function run() {
   const code = [
     'import json, sys',
     'from ai.tests.test_analysis_if_service import sql_fixture',
-    'print(json.dumps(sql_fixture(guard=sys.argv[1], base=json.load(sys.stdin)), ensure_ascii=False))',
+    'print(json.dumps(sql_fixture(guard=sys.argv[1], base=json.load(sys.stdin), conditional=sys.argv[2] == "true"), ensure_ascii=False))',
   ].join('\n');
   const pythonPath = [root, path.join(root, 'ai'), path.join(root, 'ai/services'),
     path.join(root, 'ai/services/ai_inference'), path.join(root, 'ai/tests'), process.env.PYTHONPATH]
     .filter(Boolean).join(path.delimiter);
-  const fx = JSON.parse(execFileSync(python, ['-c', code, snap.guard], {
+  const fx = JSON.parse(execFileSync(python, ['-c', code, snap.guard, String(initial.conditional === true)], {
     cwd: root, env: { ...process.env, PYTHONPATH: pythonPath }, timeout: 60000,
     input: JSON.stringify(initial.base), maxBuffer: 32 * 1024 * 1024, encoding: 'utf8',
   }));
@@ -138,6 +138,13 @@ async function run() {
   const savedId = uuidOf(fx.saved_storage.safe_projection.projection_of);
   const setRef = fx.set_storage.bundle.primary_artifact.candidate_set_id + '@1';
   const chosen = fx.saved_storage.bundle.primary_artifact.selected_scenario_ref;
+  if (fx.conditional) {
+    const [first, second] = fx.set_storage.safe_projection.scenarios;
+    assert.deepEqual(first.edges[1].visible_condition_labels, ['提出までに資料に目を通せる時間が残っている。']);
+    assert.deepEqual(second.edges[1].visible_condition_labels, ['相手が提出後まで待てる。']);
+    assert.equal(first.nodes[2].visible_label, '確認できた箇所だけ伝えて、残りは相手に返す。');
+    assert.equal(second.nodes[2].visible_label, '提出後に依頼の範囲と期限を一緒に確認する。');
+  }
   const base = await context(baseRef);
   assert.equal(base.base_observed_map_ref, baseRef);
   assert.equal(base.base_source_guard, snap.guard);
