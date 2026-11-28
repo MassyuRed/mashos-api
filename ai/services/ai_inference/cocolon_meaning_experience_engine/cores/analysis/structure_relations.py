@@ -42,6 +42,7 @@ class WitnessedStructureRelation:
 _FACTOR_PATTERN = r'[\w・ ]{2,32}'
 _FACTOR = re.compile(_FACTOR_PATTERN)
 _OPTION = r'(?P<option>[\w・ ]{2,40})'
+_OBSERVED_OUTCOME_LINK = r'(?:、実際に|ました。(?:実際に)?)'
 
 
 def _original_field(fields, span):
@@ -66,14 +67,14 @@ def _match_choice(text, first=None, second=None):
     second_factor = rf'(?P<second>{re.escape(second) if second is not None else _FACTOR_PATTERN})'
     coexistence = re.fullmatch(
         rf'私は、{first_factor}と{second_factor}を両立できると判断して、'
-        rf'{_OPTION}を選び、実際に(?P<outcome>(?P=first)と(?P=second)を両立できました)。', text)
+        rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=first)と(?P=second)を両立できました)。', text)
     if coexistence:
         return 'COEXISTENCE', coexistence
 
     # For priority, the first structure is the one favored in this choice.
     priority = re.fullmatch(
         rf'私は、{second_factor}より{first_factor}を優先して、{_OPTION}を選び'
-        r'(?:ました|、実際に(?P<outcome>(?P=second)を確保できませんでした))。', text)
+        rf'(?:ました|{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=second)を確保できませんでした))。', text)
     return ('PRIORITY', priority) if priority else (None, None)
 
 
@@ -131,6 +132,19 @@ def admit_witnessed_structure_relation(fields, first, second, settlement):
         located_span('option'), located_span('outcome') if match['outcome'] is not None else None)
 
 
+def _complete_two_sentence_settlements(fields, action_fields, roots):
+    """Pair adjacent, independently cited choice and outcome from one action field."""
+    for number in action_fields:
+        text = fields[number]['text']
+        if text.count('。') != 2 or not text.endswith('。'):
+            continue
+        boundary = text.index('。') + 1
+        choice = OriginalSpan(number, 0, boundary, text[:boundary])
+        outcome = OriginalSpan(number, boundary, len(text), text[boundary:])
+        if choice in roots and outcome in roots:
+            yield OriginalSpan(number, 0, len(text), text)
+
+
 def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes):
     """Review only finally accepted axes, in their corrected public index order."""
     if len(shown_axes) < 2 or json.loads(prepared.map_correction_sources_json or '[]'):
@@ -172,6 +186,11 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
                         if entry['source_role'] == 'ORIGINAL_INPUT' and entry['field_path'] == 'memo_action'
                         and entry.get('fragment_is_complete_field', True)}
     candidates = set(span for span in origins.values() if span and span.field_number in complete_actions)
+    confirmed = {origins.get(f"{node['node_id']}.u{i}.e{j}")
+                 for node in nodes for i, unit in enumerate(node['units'], 1)
+                 if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
+                 for j in range(1, len(unit['evidence']) + 1)}
+    candidates.update(_complete_two_sentence_settlements(fields, complete_actions, confirmed))
     pairs = tuple(combinations(structures, 2))
     views, witnesses = [], []
     for settlement in sorted(candidates, key=lambda span: (span.field_number, span.start), reverse=True):

@@ -27,6 +27,8 @@ COEXISTENCE = ('私は、提出期限と手伝いの時間を両立できると�
                '実際に提出期限と手伝いの時間を両立できました。')
 PRIORITY = ('私は、手伝いの時間より提出期限を優先して、取引先への連絡を断る方法を選び、'
             '実際に手伝いの時間を確保できませんでした。')
+SEPARATE_PRIORITY = PRIORITY.replace('を選び、実際に', 'を選びました。')
+SEPARATE_COEXISTENCE = COEXISTENCE.replace('を選び、実際に', 'を選びました。')
 REVERSE = '私は、提出期限より手伝いの時間を優先して、取引先への連絡を選びました。'
 UNRELATED = '提出期限を確認し、手伝いの時間に伝票を見ました。'
 ADDED_RESULT = '資料の確認が期限内に終わりました。'
@@ -43,7 +45,8 @@ def _snapshot(action):
     return snapshot
 
 
-def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_structures=False):
+def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_structures=False,
+              separate_outcome=False, cite_outcome=True):
     snapshot = _snapshot(action) if snapshot is None else snapshot
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
@@ -58,14 +61,22 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
         quote = original['memo'] or original['memo_action']
         node_id = f'n{i}'
         row = [(by_text[quote], quote)]
+        title = quote
+        if quote == action and separate_outcome:
+            first, _, second = quote.partition('。')
+            title = first + '。'
+            row = [(by_text[quote], title)]
+            if cite_outcome:
+                row.append((by_text[quote], second))
         by_root.append([row])
         evidence = [dict(field=field, quote=text) for field, text in row]
         plan['nodes'].append(dict(node_id=node_id, units=[dict(evidence=evidence)]))
         unit = dict(evidence_ref=node_id + '.u1', source_mode='RECORDED', unknowns=[],
-                    fact_parts={core._semantic_fact_part_key(evidence, 0): quote})
+                    fact_parts={core._semantic_fact_part_key(evidence, index): source
+                                for index, (_, source) in enumerate(row)})
         meaning = ADDED_RESULT if i == 1 and not authored_axes else ''
         bodies['nodes'][node_id] = dict(units={'u1': unit}, node_kind='CHOICE_OUTPUT',
-                                        perspective='SELF', title=quote, meaning=meaning)
+                                        perspective='SELF', title=title, meaning=meaning)
     bodies['plan_sha256'] = core.semantic_map_hash(plan)
     nodes = core._semantic_v4_join(plan, bodies)
     axes = [dict(scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'], heading='提出との兼ね合い',
@@ -119,6 +130,39 @@ def test_private_review_uses_both_admitted_axes_and_exact_actual_choice(action, 
         assert action[span['start']:span['end']] == span['quote']
     assert (witness['confirmed_outcome'] or {}).get('quote') == outcome
     assert len({witness[key]['record_ref'] for key in ('settlement', 'first_grounding', 'second_grounding')}) == 3
+
+
+@pytest.mark.parametrize('action,expected_kind,outcome', [
+    (SEPARATE_PRIORITY, 'PRIORITY', '手伝いの時間を確保できませんでした'),
+    (SEPARATE_COEXISTENCE, 'COEXISTENCE', '提出期限と手伝いの時間を両立できました'),
+    (SEPARATE_PRIORITY.replace('。手伝いの時間', '。実際に手伝いの時間', 1),
+     'PRIORITY', '手伝いの時間を確保できませんでした'),
+    (SEPARATE_COEXISTENCE.replace('両立できました。', '両立できると思いました。'), None, None),
+    (SEPARATE_COEXISTENCE.replace('両立できました。', '両立できませんでした。'), None, None),
+    (SEPARATE_COEXISTENCE.replace('と手伝いの時間を両立できました。', 'と印刷費を両立できました。'), None, None),
+    (SEPARATE_PRIORITY.replace('手伝いの時間を確保できませんでした。', '提出期限を確保できませんでした。'), None, None),
+])
+def test_premium_recovers_separately_recorded_choice_and_outcome(action, expected_kind, outcome):
+    artifact, _, _ = _artifact(action, separate_outcome=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert len(graph['overview']['primary_structures']) == 2
+    review = artifact.private_evidence()['graph']['meaning_review'].get('structure_relations')
+    if expected_kind is None:
+        assert review is None
+        return
+    assert review['views'] == [dict(kind=expected_kind, first_index=0, second_index=1, description=action)]
+    witness, = review['witnesses']
+    assert witness['settlement']['quote'] == action
+    confirmed = witness['confirmed_outcome']
+    assert action[confirmed['start']:confirmed['end']] == confirmed['quote'] == outcome
+    assert confirmed['start'] > action.index('。') and confirmed['field'] == 'memo_action'
+
+
+def test_premium_does_not_pair_an_outcome_outside_the_admitted_quotes():
+    artifact, _, _ = _artifact(SEPARATE_COEXISTENCE, separate_outcome=True, cite_outcome=False)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert len(graph['overview']['primary_structures']) == 2
+    assert 'structure_relations' not in artifact.private_evidence()['graph']['meaning_review']
 
 
 @pytest.mark.parametrize('action, expected', [
@@ -507,10 +551,14 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     assert get.await_args.kwargs['params']['select'] == 'status,job_type,last_error'
 
 
-def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source):
+@pytest.mark.parametrize('action', (COEXISTENCE, SEPARATE_COEXISTENCE))
+def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source, monkeypatch, action):
     db, rpc, other, originals, snapshot = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
-    artifact, coverage, _ = _artifact(COEXISTENCE, snapshot)
+    if action == SEPARATE_COEXISTENCE:
+        assert 'code' not in db.query('update public.emotions set memo_action=$1 where id=$2', [action, originals[-1]['id']])
+        snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
+    artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action == SEPARATE_COEXISTENCE)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     private = artifact.private_evidence()
     private.update(coverage=coverage, source_record_refs=[x['id'] for x in originals])
@@ -519,6 +567,8 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
         p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
         p_start=snapshot['period_start'], p_end=snapshot['period_end'])))
     expected = private['graph']['meaning_review']['structure_relations']['views']
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
 
     for tier in ('free', 'plus', 'premium', 'plus', 'free', 'premium'):
         assert 'code' not in db.query('update public.profiles set subscription_tier=$1 where id=$2', [tier, OWNER])
@@ -532,6 +582,10 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
             assert 'confirmed_outcome' not in json.dumps(row)
         summary, = asyncio.run(service.read_maps(OWNER, history=True, metadata_only=True))['items']
         assert summary['id'] == rid and 'content_json' not in summary
+        rendered = service.map_response_for_renderer(asyncio.run(service.ensure_map(OWNER, ensure=False)), 'semantic.v3', 'v1')
+        assert rendered['report_id'] == rid
+        assert (action in rendered['content_text']) is (tier == 'premium')
+        assert rendered['meta']['overview'].get('structure_relations') == (expected if tier == 'premium' else None)
     assert not asyncio.run(service.read_maps(other, report_id=rid))['items']
 
     changed = db.query("update public.analysis_observed_artifacts set private_evidence="
