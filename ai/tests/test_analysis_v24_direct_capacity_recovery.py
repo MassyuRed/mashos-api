@@ -1,5 +1,6 @@
 """Use bound synthetic responses to exercise direct-PLAN growth and recovery."""
 import asyncio
+from dataclasses import replace
 import json
 
 import httpx
@@ -10,7 +11,7 @@ import analysis_cumulative_service as cumulative
 import analysis_merge_wire as wire
 import analysis_model_source as sources
 import analysis_semantic_map as maps
-from analysis_job_progress import MapHistoryProgress, map_job_progress
+from analysis_job_progress import map_job_progress
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
@@ -142,13 +143,39 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
                         else [('DIRECT', 'PLAN'), ('DIRECT', 'NODES')])
         assert not ownership_checks and not commits
         return
-    with map_job_progress(check, check, history=MapHistoryProgress() if retry_merge else None):
-        if retry_merge:
+    if retry_merge:
+        import astor_job_queue as queue
+        import astor_worker as worker
+
+        first = queue._row_to_job(dict(job_key='myprofile_latest_refresh:' + OWNER,
+            job_type='myprofile_latest_refresh_v1', user_id=OWNER, attempts=1, max_attempts=8))
+        claims = []
+
+        async def verify_claim(claim):
+            claims.append(claim.attempts)
+            await check()
+
+        async def generate(user_id):
+            return await cumulative.ensure_map(user_id, model_source=source)
+
+        async def worker_retry():
             with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
-                asyncio.run(cumulative.ensure_map(OWNER, model_source=source))
+                await worker._run_map_job(first, generate)
             assert not commits
-        result = asyncio.run(cumulative.ensure_map(OWNER, model_source=source))
-        readback = asyncio.run(cumulative.read_maps(OWNER, limit=1))
+            assert set(claims) == {1}
+            claims.clear()
+            result = await worker._run_map_job(replace(first, attempts=2), generate)
+            assert set(claims) == {2} and not worker._map_history_retries
+            return result
+
+        monkeypatch.setattr(worker, '_map_history_retries', {})
+        monkeypatch.setattr(worker, 'check_map_job_owner', verify_claim)
+        monkeypatch.setattr(worker, 'renew_map_job_progress', verify_claim)
+        result = asyncio.run(worker_retry())
+    else:
+        with map_job_progress(check, check):
+            result = asyncio.run(cumulative.ensure_map(OWNER, model_source=source))
+    readback = asyncio.run(cumulative.read_maps(OWNER, limit=1))
 
     phases = core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES
     direct_phases = phases[:phases.index(rejected_phase)]
