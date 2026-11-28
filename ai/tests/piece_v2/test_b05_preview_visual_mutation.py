@@ -31,7 +31,7 @@ from piece_v2_contract import PieceContractError, canonical_json_bytes, canonica
 from piece_v2_runtime_control import PIECE_FEATURE_NAMES
 from piece_v2_store import _PREVIEW_RESPONSE_FIELDS
 from piece_v2_visual import build_visual_recipe
-from test_b05b_piece_visual_change import Adapter, INPUT, OWNER, choice, request
+from test_b05b_piece_visual_change import Adapter, INPUT, OWNER, choice, request as preview_request
 
 AUTH = 'Bearer synthetic-owner'
 VIEWER = '40000000-0000-4000-8000-000000000099'
@@ -68,7 +68,7 @@ def persisted_result(row, *, replay=False):
 
 
 @pytest.fixture
-def harness(monkeypatch):
+def harness(monkeypatch, request):
     adapter = Adapter('premium')
     # The pre-issuance helper's fixture intentionally has only control refs.
     # Add the full synthetic persisted lineage before any artifact is created.
@@ -84,7 +84,7 @@ def harness(monkeypatch):
             'decision': 'eligible', 'reason_codes': []}, body_free=True)
     adapter.handoff = replace(adapter.handoff, _lineage_json=canonical_json_bytes(lineage))
     owner = service.PiecePreviewService(source_adapter=adapter)
-    original_request = request(adapter.handoff)
+    original_request = preview_request(adapter.handoff, getattr(request, 'param', None))
     prepared = run(owner.prepare_original(AUTH, original_request))
     artifact = prepared.artifact_payload()
     assert run(safety.review_prepared_original(prepared)) == 'ready'
@@ -677,3 +677,52 @@ def test_invalid_custom_color_has_no_preview_write(harness, selection):
                'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9'}
     error(send(s, body=mutation(dict(choice(), **selection)), headers=headers), 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
     assert s['posts'] == []
+
+
+@pytest.mark.parametrize('harness', ['short_essay'], indirect=True)
+def test_premium_body_layout_patch_commits_and_resets_each_control(harness):
+    s = harness
+    s['row']['renderer_version'] = 'piece.rn_bitmap_renderer.ios.v2'
+    original_recipe = deepcopy(s['row']['visual_recipe'])
+    original_hash = s['row']['visual_recipe_hash']
+    headers = {'Authorization': AUTH, 'X-Piece-Palette': '7',
+               'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9'}
+    choices = {'line_spacing': 'compact', 'paragraph_spacing': 'relaxed',
+               'content_margin': 'wide', 'text_position': 'top'}
+    error(send(s, body=mutation(dict(choice(), **choices)), headers=headers),
+          422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+    headers['X-Piece-Layout-Edit'] = '10'
+    changed = send(s, body=mutation(dict(choice(), **choices)), headers=headers)
+    assert changed.status_code == 200, changed.json()
+    response = changed.json()
+    caps = response['plan_capabilities']
+    assert caps['line_spacing_ids'] == ['compact', 'default', 'relaxed']
+    assert caps['paragraph_spacing_ids'] == ['compact', 'default', 'relaxed']
+    assert caps['content_margin_ids'] == ['narrow', 'default', 'wide']
+    assert caps['text_position_ids'] == ['top', 'center', 'bottom']
+    assert {key: response['visual_recipe']['font_style'][key] for key in choices} == choices
+    assert {k: s['row'][k] for k in UNCHANGED} == {k: s['original'][k] for k in UNCHANGED} | {
+        'renderer_version': 'piece.rn_bitmap_renderer.ios.v2'}
+    reset_one = send(s, body=mutation(dict(choice(), content_margin=None), revision=2), headers=headers)
+    assert reset_one.status_code == 200, reset_one.json()
+    font = reset_one.json()['visual_recipe']['font_style']
+    assert 'content_margin' not in font
+    assert {key: font[key] for key in choices if key != 'content_margin'} == {
+        key: val for key, val in choices.items() if key != 'content_margin'}
+    reset_all = send(s, body=mutation(dict(choice(), **dict.fromkeys(choices)), revision=3), headers=headers)
+    assert reset_all.status_code == 200, reset_all.json()
+    assert reset_all.json()['visual_recipe'] == original_recipe
+    assert reset_all.json()['visual_recipe_hash'] == original_hash
+
+
+@pytest.mark.parametrize('harness', ['quote'], indirect=True)
+def test_premium_quote_has_no_paragraph_spacing_control(harness):
+    harness['row']['renderer_version'] = 'piece.rn_bitmap_renderer.ios.v2'
+    headers = {'Authorization': AUTH, 'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8',
+               'X-Piece-Color-Palette': '9', 'X-Piece-Layout-Edit': '10'}
+    error(send(harness, body=mutation(dict(choice(), paragraph_spacing='relaxed')), headers=headers),
+          422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+    assert not harness['posts']
+    response = send(harness, body=mutation(dict(choice(), line_spacing='relaxed')), headers=headers)
+    assert response.status_code == 200, response.json()
+    assert response.json()['plan_capabilities']['paragraph_spacing_ids'] == []

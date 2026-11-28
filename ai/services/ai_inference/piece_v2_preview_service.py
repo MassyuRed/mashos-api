@@ -34,7 +34,8 @@ from piece_v2_source_adapter import (
     project_saved_refined_lineage, project_saved_refined_fence,
     project_saved_corrected_source,
 )
-from piece_v2_visual import (EXPANDED_PALETTE_RENDERERS, build_selected_visual_recipe, require_piece_visual_selection,
+from piece_v2_visual import (BODY_LAYOUT_OPTIONS, EXPANDED_PALETTE_RENDERERS,
+                             build_selected_visual_recipe, require_piece_visual_selection,
                              validate_visual_recipe, visual_selection_from_recipe)
 from request_metrics import set_metric
 
@@ -47,6 +48,7 @@ _VISUAL_FIELDS = frozenset({'theme_id', 'aspect_ratio', 'branding_mode'})
 _OPTIONAL_VISUAL_FIELDS = frozenset({
     'font_style_id', 'text_color_id', 'text_alignment', 'text_size',
     'background_style', 'frame_style', 'accent_style', 'text_color', 'background_color',
+    *BODY_LAYOUT_OPTIONS,
 })
 _REQUEST_FIELDS = frozenset({'source_ref', 'requested_format', 'visual_selection'})
 _COMMITMENT = re.compile(r'sha256:[0-9a-f]{64}')
@@ -535,6 +537,7 @@ class PiecePreviewService:
         visual_background_style: bool = False,
         visual_decorations: bool = False,
         visual_custom_colors: bool = False,
+        visual_body_layout: bool = False,
     ) -> dict:
         """Revise only the visual recipe of an owned, persisted draft.
 
@@ -594,7 +597,8 @@ class PiecePreviewService:
                                                visual_text_size=visual_text_size and capable_renderer,
                                                visual_background_style=visual_background_style and capable_renderer,
                                                visual_decorations=visual_decorations and capable_renderer,
-                                               visual_custom_colors=visual_custom_colors and capable_renderer)
+                                               visual_custom_colors=visual_custom_colors and capable_renderer,
+                                               visual_body_layout=visual_body_layout and capable_renderer)
             handoff = await _resolve_handoff(self._source_adapter, authorization,
                 _source_ref_from_lineage(row['source_lineage']))
             if (type(handoff) not in _HANDOFF_TYPES

@@ -66,6 +66,12 @@ FONT_STYLE_IDS = ('system_readable', 'serif_readable')
 TEXT_COLOR_IDS = ('neutral_ink',)
 TEXT_ALIGNMENTS = ('left', 'center')
 TEXT_SIZES = ('small', 'standard', 'large')
+BODY_LAYOUT_OPTIONS = {
+    'line_spacing': ('compact', 'default', 'relaxed'),
+    'paragraph_spacing': ('compact', 'default', 'relaxed'),
+    'content_margin': ('narrow', 'default', 'wide'),
+    'text_position': ('top', 'center', 'bottom'),
+}
 BACKGROUND_STYLES = ('solid', 'gradient')
 DECORATED_BACKGROUND_STYLES = ('color_bands', 'color_wash', 'dot_pattern', 'stripe_pattern')
 FRAME_STYLES = ('none', 'line', 'double_line')
@@ -77,7 +83,13 @@ SCALES = {
     'quote': {'4:5': (72, 64, 56), '9:16': (80, 72, 64)},
     'declaration': {'4:5': (64, 56, 48), '9:16': (72, 64, 56)},
 }
-LINE_HEIGHT = {'short_essay': 1.55, 'quote': 1.35, 'declaration': 1.42}
+LINE_HEIGHT = {
+    'short_essay': {'compact': 1.40, 'default': 1.55, 'relaxed': 1.75},
+    'quote': {'compact': 1.25, 'default': 1.35, 'relaxed': 1.55},
+    'declaration': {'compact': 1.30, 'default': 1.42, 'relaxed': 1.62},
+}
+PARAGRAPH_SPACING = {'compact': 0.30, 'default': 0.65, 'relaxed': 0.95}
+CONTENT_MARGIN_ADJUSTMENTS = {'narrow': -24, 'default': 0, 'wide': 24}
 CANVASES = {'4:5': (1080, 1350, 96, 72), '9:16': (1080, 1920, 108, 84)}
 _HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 
@@ -85,7 +97,8 @@ _HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 def require_piece_visual_selection(selection: Mapping, *, expanded_palette: bool,
                                    visual_editor: bool = False, visual_alignment: bool = False,
                                    visual_text_size: bool = False, visual_background_style: bool = False,
-                                   visual_decorations: bool = False, visual_custom_colors: bool = False) -> None:
+                                   visual_decorations: bool = False, visual_custom_colors: bool = False,
+                                   visual_body_layout: bool = False) -> None:
     """Guard client compatibility separately from the current plan."""
     themes = EDITOR_THEME_IDS if visual_editor else THEME_IDS if expanded_palette else LEGACY_THEME_IDS
     theme = selection['theme_id']
@@ -95,6 +108,7 @@ def require_piece_visual_selection(selection: Mapping, *, expanded_palette: bool
             or not visual_text_size and 'text_size' in selection
             or not visual_background_style and 'background_style' in selection
             or not visual_custom_colors and ('text_color' in selection or 'background_color' in selection)
+            or not visual_body_layout and BODY_LAYOUT_OPTIONS.keys() & selection.keys()
             or not visual_decorations and (
                 selection.get('background_style') in DECORATED_BACKGROUND_STYLES
                 or 'frame_style' in selection or 'accent_style' in selection)):
@@ -115,7 +129,9 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
                         text_color_id: str | None = None, text_alignment: str | None = None,
                         text_size: str | None = None, background_style: str | None = None,
                         frame_style: str | None = None, accent_style: str | None = None,
-                        text_color: str | None = None, background_color: str | None = None) -> dict:
+                        text_color: str | None = None, background_color: str | None = None,
+                        line_spacing: str | None = None, paragraph_spacing: str | None = None,
+                        content_margin: str | None = None, text_position: str | None = None) -> dict:
     if tier not in ('free', 'plus', 'premium') or format_type not in TEMPLATES:
         raise invalid()
     if language not in ('ja', 'en', 'mixed'):
@@ -143,6 +159,17 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
             or branding not in ((default_mark,) if tier == 'free' else (default_mark, 'off'))):
         raise invalid()
     font_style = {'font_style_id': font_style_id, 'font_style_version': 1}
+    body_layout = {'line_spacing': line_spacing, 'paragraph_spacing': paragraph_spacing,
+                   'content_margin': content_margin, 'text_position': text_position}
+    for key, value in body_layout.items():
+        if value is None:
+            continue
+        choices = BODY_LAYOUT_OPTIONS[key]
+        if (tier != 'premium' or value not in choices
+                or key == 'paragraph_spacing' and format_type != 'short_essay'):
+            raise invalid()
+        if value != choices[1]:
+            font_style[key] = value
     if text_color_id is not None:
         font_style['text_color_id'] = text_color_id
     if text_color is not None:
@@ -188,6 +215,9 @@ def visual_selection_from_recipe(recipe: Mapping) -> dict:
         selection['text_alignment'] = style['text_alignment']
     if 'text_size' in style:
         selection['text_size'] = style['text_size']
+    for field in BODY_LAYOUT_OPTIONS:
+        if field in style:
+            selection[field] = style[field]
     for field in ('background_style', 'frame_style', 'accent_style', 'background_color'):
         if field in recipe['theme']:
             selection[field] = recipe['theme'][field]
@@ -202,7 +232,9 @@ def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
         text_color_id=selection.get('text_color_id'), text_alignment=selection.get('text_alignment'),
         text_size=selection.get('text_size'), background_style=selection.get('background_style'),
         frame_style=selection.get('frame_style'), accent_style=selection.get('accent_style'),
-        text_color=selection.get('text_color'), background_color=selection.get('background_color'))
+        text_color=selection.get('text_color'), background_color=selection.get('background_color'),
+        line_spacing=selection.get('line_spacing'), paragraph_spacing=selection.get('paragraph_spacing'),
+        content_margin=selection.get('content_margin'), text_position=selection.get('text_position'))
 
 
 def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
@@ -269,11 +301,16 @@ def resolve_visual(recipe: Mapping) -> dict:
         sizes = sizes[1:]
     elif text_size == 'large':
         sizes = (sizes[0] + (sizes[0] - sizes[1]), *sizes)
+    style = recipe['font_style']
+    margin += CONTENT_MARGIN_ADJUSTMENTS[style.get('content_margin', 'default')]
     visual = {'width': w, 'height': h, 'margin': margin, 'branding_zone': brand_zone,
-            'font_sizes': list(sizes), 'line_height_ratio': LINE_HEIGHT[fmt],
-            'paragraph_spacing_ratio': 0.65 if fmt == 'short_essay' else 0.0,
-            'alignment': recipe['font_style'].get('text_alignment', default_text_alignment(fmt)),
-            'colors': colors}
+              'font_sizes': list(sizes),
+              'line_height_ratio': LINE_HEIGHT[fmt][style.get('line_spacing', 'default')],
+              'paragraph_spacing_ratio': (PARAGRAPH_SPACING[style.get('paragraph_spacing', 'default')]
+                                          if fmt == 'short_essay' else 0.0),
+              'alignment': style.get('text_alignment', default_text_alignment(fmt)),
+              'text_position': style.get('text_position', 'center'),
+              'colors': colors}
     if recipe['theme'].get('background_style') == 'gradient':
         visual['background_gradient'] = {'start': colors['surface'],
                                          'end': (colors['vector_end'] if background is not None else

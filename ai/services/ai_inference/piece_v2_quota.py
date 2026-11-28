@@ -75,7 +75,8 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
                                     subscriber_customization: bool = False,
                                     visual_editor: bool = False, visual_alignment: bool = False,
                                     visual_text_size: bool = False, visual_background_style: bool = False,
-                                    visual_decorations: bool = False, visual_custom_colors: bool = False) -> dict:
+                                    visual_decorations: bool = False, visual_custom_colors: bool = False,
+                                    visual_body_layout: bool = False, format_type: str | None = None) -> dict:
     """PCE-6 plan display only; eligible formats remain the artifact's list.
 
     The new client negotiates subscriber customization separately from the
@@ -86,7 +87,7 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
     """
     if type(server_tier) is not str or server_tier not in SAVE_LIMITS:
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
-    from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, DECORATED_BACKGROUND_STYLES,
+    from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, BODY_LAYOUT_OPTIONS, DECORATED_BACKGROUND_STYLES,
                                 EDITOR_THEME_IDS, FONT_STYLE_IDS, FRAME_STYLES, LEGACY_THEME_IDS,
                                 TEXT_ALIGNMENTS, TEXT_COLOR_IDS, TEXT_SIZES, THEME_IDS)
     capabilities = {
@@ -116,4 +117,8 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
         capabilities['accent_styles'] = list(ACCENT_STYLES) if server_tier == 'premium' else []
     if visual_custom_colors:
         capabilities['custom_colors'] = server_tier == 'premium'
+    if visual_body_layout:
+        for key, choices in BODY_LAYOUT_OPTIONS.items():
+            available = server_tier == 'premium' and (key != 'paragraph_spacing' or format_type == 'short_essay')
+            capabilities[f'{key}_ids'] = list(choices) if available else []
     return capabilities

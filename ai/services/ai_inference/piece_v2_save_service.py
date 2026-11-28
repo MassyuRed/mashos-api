@@ -81,7 +81,7 @@ class PieceSaveService:
                    expanded_palette: bool = False, visual_editor: bool = False,
                    visual_alignment: bool = False, visual_text_size: bool = False,
                    visual_background_style: bool = False, visual_decorations: bool = False,
-                   visual_custom_colors: bool = False) -> dict:
+                   visual_custom_colors: bool = False, visual_body_layout: bool = False) -> dict:
         """The HTTP owner authenticates every call, including committed replay.
 
         For a first save, B5 rechecks current source eligibility without calling
@@ -142,7 +142,8 @@ class PieceSaveService:
                                            visual_text_size=visual_text_size and capable_renderer,
                                            visual_background_style=visual_background_style and capable_renderer,
                                            visual_decorations=visual_decorations and capable_renderer,
-                                           visual_custom_colors=visual_custom_colors and capable_renderer)
+                                           visual_custom_colors=visual_custom_colors and capable_renderer,
+                                           visual_body_layout=visual_body_layout and capable_renderer)
             lineage = row['source_lineage']
             current = await _resolve_handoff(self._source_adapter, authorization,
                 _source_ref_from_lineage(lineage))

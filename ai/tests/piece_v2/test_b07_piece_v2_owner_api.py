@@ -89,7 +89,9 @@ def _memory_rows(rows, params):
         if key in params:
             assert params[key] == 'is.null'
             rows = [r for r in rows if field not in r['visual_recipe']['theme']]
-    for section, field in (('theme', 'background_color'), ('font_style', 'text_color')):
+    for section, field in (('theme', 'background_color'), ('font_style', 'text_color'),
+                           ('font_style', 'line_spacing'), ('font_style', 'paragraph_spacing'),
+                           ('font_style', 'content_margin'), ('font_style', 'text_position')):
         key = f'visual_recipe->{section}->>{field}'
         if key in params:
             assert params[key] == 'is.null'
@@ -718,3 +720,30 @@ def test_saved_custom_colors_remain_readable_to_compatible_owner_and_export_clie
         _error(call(row['id'] + '/export', headers=v8), 404, 'PIECE_NOT_FOUND')
         _detail(call(row['id'], headers=v9).json(), row)
         _detail(call(row['id'] + '/export', headers=v9).json(), row)
+
+
+def test_owner_history_detail_and_export_use_body_layout_compatibility_before_limit(harness):
+    from piece_v2_contract import canonical_sha256_hex
+    from piece_v2_visual import build_visual_recipe
+
+    call, state = harness
+    previous = _row(stamp='2026-10-17T00:00:00+00:00')
+    edited = _row(stamp='2026-10-18T00:00:00+00:00')
+    recipe = build_visual_recipe(edited['format_type'], tier='premium',
+        language=edited['content_payload']['language'], line_spacing='compact',
+        paragraph_spacing='relaxed', content_margin='wide', text_position='bottom')
+    edited.update(visual_recipe=recipe, visual_recipe_hash=canonical_sha256_hex(recipe),
+                  renderer_version='piece.rn_bitmap_renderer.ios.v2')
+    state['rows'] = [previous, edited]
+    v9 = {'Authorization': 'Bearer synthetic-owner', 'X-Piece-Palette': '7',
+          'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9'}
+    v10 = dict(v9, **{'X-Piece-Layout-Edit': '10'})
+    expect_old = call(query={'limit': '1'}, headers=v9).json()
+    assert [item['piece_id'] for item in expect_old['items']] == [previous['id']]
+    assert expect_old['next_cursor'] is None
+    expect_new = call(query={'limit': '1'}, headers=v10).json()
+    assert [item['piece_id'] for item in expect_new['items']] == [edited['id']]
+    assert expect_new['next_cursor']
+    for suffix in ('', '/export'):
+        _error(call(edited['id'] + suffix, headers=v9), 404, 'PIECE_NOT_FOUND')
+        _detail(call(edited['id'] + suffix, headers=v10).json(), edited)

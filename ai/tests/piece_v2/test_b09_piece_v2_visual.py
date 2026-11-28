@@ -248,3 +248,40 @@ def test_custom_near_extreme_background_keeps_distinct_native_gradient_stops(bac
     recipe = build_visual_recipe('short_essay', tier='premium', background_color=background,
                                  background_style='gradient')
     assert resolve_visual(recipe)['background_gradient'] == {'start': background, 'end': end}
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('selection', [
+    {'line_spacing': 'relaxed'}, {'paragraph_spacing': 'compact'},
+    {'content_margin': 'wide'}, {'text_position': 'bottom'},
+])
+def test_body_layout_is_premium_only(tier, selection):
+    with pytest.raises(PieceContractError):
+        build_visual_recipe('short_essay', tier=tier, **selection)
+
+
+def test_body_layout_controls_preserve_legacy_default_and_track_independent_rhythm():
+    baseline = build_visual_recipe('short_essay', tier='premium', aspect_ratio='9:16')
+    defaults = build_visual_recipe('short_essay', tier='premium', aspect_ratio='9:16',
+        line_spacing='default', paragraph_spacing='default', content_margin='default', text_position='center')
+    assert defaults == baseline
+    compact = build_visual_recipe('short_essay', tier='premium', aspect_ratio='9:16',
+        line_spacing='compact', paragraph_spacing='relaxed', content_margin='wide', text_position='top')
+    settings = resolve_visual(compact)
+    assert (settings['line_height_ratio'], settings['paragraph_spacing_ratio']) == (1.40, 0.95)
+    assert (settings['margin'], settings['text_position']) == (132, 'top')
+    assert validate_visual_recipe(compact, format_type='short_essay', language='ja',
+        expected_hash=canonical_sha256_hex(compact)) == compact
+    for fmt in ('quote', 'declaration'):
+        with pytest.raises(PieceContractError):
+            build_visual_recipe(fmt, tier='premium', paragraph_spacing='relaxed')
+
+
+def test_body_layout_placement_relocates_exact_text_in_reserved_zone():
+    value = candidate(text='今日のことを覚えておきたい。')
+    layouts = [render(value, build_visual_recipe('short_essay', tier='premium', text_position=pos,
+                      content_margin='narrow')) for pos in ('top', 'center', 'bottom')]
+    baselines = [layout['lines'][0]['baseline'] for layout in layouts]
+    assert baselines[0] < baselines[1] < baselines[2]
+    assert all(layout['margin'] == 72 and
+               ''.join(line['text'] for line in layout['lines']) == value['piece_text'] for layout in layouts)

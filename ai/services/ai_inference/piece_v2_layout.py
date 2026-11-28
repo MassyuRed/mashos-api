@@ -687,9 +687,10 @@ def build_measured_layout(candidate: dict, recipe: dict, recipe_hash: str,
             if groups is None:
                 continue
             height = sum(map(len, groups)) * line_height + (len(groups) - 1) * gap
-        # Center the complete composition in the reserved content zone. Every
-        # line retains its exact substring; layout does not rewrite text.
-        top = v['margin'] + (available_height - height) / 2
+        # Place the complete composition inside the reserved content zone.
+        # Every line retains its exact substring.
+        placement = {'top': 0, 'center': 0.5, 'bottom': 1}[v['text_position']]
+        top = v['margin'] + (available_height - height) * placement
         lines = []
         for index, group in enumerate(groups):
             for line, m in group:

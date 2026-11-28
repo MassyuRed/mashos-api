@@ -539,3 +539,31 @@ def test_http_save_binds_custom_color_recipe_to_current_premium_and_client(harne
     else:
         _error(response, 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
         assert state['posts'] == []
+
+
+@pytest.mark.parametrize(('tier', 'layout_version', 'admitted'), [
+    ('premium', '10', True), ('premium', None, False), ('premium', '11', False),
+    ('plus', '10', False), ('free', '10', False),
+])
+def test_http_save_binds_body_layout_to_current_premium_and_compatible_client(
+    harness, tier, layout_version, admitted,
+):
+    call, state = harness
+    row = _row('premium')
+    recipe = build_visual_recipe(row['format_type'], tier='premium',
+        line_spacing='compact', paragraph_spacing='relaxed', content_margin='wide', text_position='bottom')
+    row.update(visual_recipe=recipe, visual_recipe_hash=canonical_sha256_hex(recipe),
+               renderer_version='piece.rn_bitmap_renderer.ios.v2')
+    state.update(row=row, handoff=_handoff(row, tier))
+    headers = {'Authorization': 'Bearer synthetic-owner', 'Idempotency-Key': 'synthetic-save',
+               'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9'}
+    if layout_version is not None:
+        headers['X-Piece-Layout-Edit'] = layout_version
+    response = call(headers=headers)
+    if admitted:
+        assert response.status_code == 200, response.json()
+        assert state['posts'][0]['p_visual_recipe_hash'] == row['visual_recipe_hash']
+        assert state['posts'][0]['p_expected_subscription_tier'] == 'premium'
+    else:
+        _error(response, 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+        assert state['posts'] == []
