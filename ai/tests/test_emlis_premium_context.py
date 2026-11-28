@@ -213,8 +213,10 @@ def test_entitled_context_in_active_thread_phases(
     if focused_reply:
         assert [receipt['recipient_voice_version'] for receipt in receipts] == [FOCUSED_RECIPIENT_VOICE_VERSION] * 3
         assert receipts[0]['writer_context_version'] == BOUND_INITIAL_SCENE_CONTEXT_VERSION
-        assert materials[0] == {'本人が書いた一場面': '褒められたのに、嬉しくなかった。'}
-        assert initial['current_observation']['text'].startswith('褒められたのに、嬉しくなかったんですね。\n\n')
+        first_sentence = '褒められたのに、嬉しくなかったんですね。'
+        assert materials[0] == {'本人が書いた一場面': '褒められたのに、嬉しくなかった。',
+            '先に表示する受け止め': first_sentence}
+        assert initial['current_observation']['text'].startswith(first_sentence + '\n\n')
         assert materials[1:] == [{'問いが指す場面': '褒められた', '今回の本人の言葉': 'その時は重かった。'}] * 2
         assert [e['writer_context_version'] for e in receipts[1:]] == [BOUND_ANSWER_FOLLOW_CONTEXT_VERSION] * 2
         assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts)
@@ -279,9 +281,10 @@ def test_first_unanswered_skip_keeps_the_same_grounded_observation(natural_quest
         operation_id=pending['operation_id']))
     assert final['state'] == 'COMPLETED' and final['pending_question'] is None
     assert run(service.get(user, parent)) == final
+    first_sentence = '褒められたのに、嬉しくなかったんですね。'
     assert [json.loads(message[-1]['content']) for message in messages] == [
-        {'本人が書いた一場面': '褒められたのに、嬉しくなかった。'}] * 2
-    assert all('あなた、' not in message[0]['content'] and 'Emlisも' not in message[0]['content']
+        {'本人が書いた一場面': '褒められたのに、嬉しくなかった。', '先に表示する受け止め': first_sentence}] * 2
+    assert all('あなた、' not in message[0]['content'] and '名前で呼ぶ' not in message[0]['content']
                and '重さ' not in message[0]['content'] for message in messages)
     assert '回答を見送った' not in messages[0][0]['content']
     assert '回答を見送った' in messages[1][0]['content']
