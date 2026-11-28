@@ -574,6 +574,19 @@ def analysis_model_prompt_version(source):
     return source.prompt_version if type(source) is SelfHostedAnalysisModelSource else DEFAULT_PROMPT_VERSION
 
 
+def analysis_history_resume_binding(source):
+    """Bind work across processes without retaining transport credentials."""
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
+        SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, semantic_map_hash)
+    if not is_semantic_analysis_model_source(source) or source.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE:
+        return None
+    if type(source) is _ApplicationSemanticAnalysisSource:
+        selector, endpoint, model = source._settings[:3]
+    else:
+        selector, endpoint, model = SEMANTIC_SELECTOR, source.endpoint, source.model
+    return semantic_map_hash([selector, endpoint, model, source.prompt_version])
+
+
 def _settings():
     return (os.environ.get('COCOLON_ANALYSIS_MODEL_SOURCE', '').strip(),
         os.environ.get('COCOLON_ANALYSIS_MODEL_ENDPOINT', ''),

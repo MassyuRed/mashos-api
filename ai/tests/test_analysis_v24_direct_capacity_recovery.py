@@ -1,6 +1,8 @@
 """Use bound synthetic responses to exercise direct-PLAN growth and recovery."""
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 
 import httpx
@@ -18,6 +20,16 @@ from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_node_local_native_profile import probe
 from test_analysis_occurrence_v17_record_owners import packet as plan_packet
+
+
+def stage_resume_storage(db):
+    result = db.query('''create table public.astor_jobs (
+        job_key text primary key, user_id uuid, job_type text, payload jsonb default '{}',
+        status text, attempts integer, worker_id text, started_at timestamptz,
+        updated_at timestamptz, run_after timestamptz, last_error text, finished_at timestamptz,
+        max_attempts integer default 8)''')
+    assert 'code' not in result, result
+    sql_script(db, '20261128215500_analysis_map_stage_resume.sql')
 
 
 def bind_reply(messages):
@@ -70,7 +82,8 @@ def bind_reply(messages):
 
 @pytest.mark.parametrize(('rejected_phase', 'retry_merge'), [
     ('NODES', False), ('RELATIONS', False), ('PROVIDER', False), ('TOKEN_BUDGET', False),
-    ('PROMPT_BUILD', False), ('NODES', True),
+    ('PROMPT_BUILD', False), ('NODES', 'same-process'), ('NODES', 'restart'),
+    ('NODES', 'restart-invalid'), ('NODES', 'storage-unavailable'),
 ])
 def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
     db, db_rpc = sql_source
@@ -105,6 +118,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             original['category'], original['emotions'], '[]']
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)', params)
     seen, commits, ownership_checks, snapshots = [], [], [], []
+    new_worker = retry_merge and retry_merge.startswith('restart')
 
     async def tracked_rpc(name, payload):
         if name == 'analysis_cumulative_commit':
@@ -124,15 +138,20 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         if rejected_phase == 'PROVIDER':
             return httpx.Response(503)
         if retry_merge and (kind, phase) == ('MERGE', 'PLAN') and seen.count((kind, phase)) == 1:
+            if new_worker:
+                raise asyncio.CancelledError()
             return httpx.Response(503)
         completion = body['max_tokens'] if rejected_phase == 'TOKEN_BUDGET' and phase == 'NODES' else 20
         return httpx.Response(200, json=dict(model='synthetic-v24', usage=dict(completion_tokens=completion),
             choices=[dict(finish_reason='stop', message=dict(role='assistant',
                 content=json.dumps(packet, ensure_ascii=False, separators=(',', ':'))))]))
 
-    source = sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://synthetic.invalid/chat/completions',
-        model='synthetic-v24', api_key='synthetic-only', transport=httpx.MockTransport(handler),
-        semantic_prompt_version=initial.prompt_version)
+    def new_source():
+        return sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://synthetic.invalid/chat/completions',
+            model='synthetic-v24', api_key='synthetic-only', transport=httpx.MockTransport(handler),
+            semantic_prompt_version=initial.prompt_version)
+
+    source = new_source()
     monkeypatch.setattr(cumulative, '_rpc', tracked_rpc)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     if rejected_phase in {'PROVIDER', 'TOKEN_BUDGET', 'PROMPT_BUILD'}:
@@ -149,9 +168,74 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
 
         first = queue._row_to_job(dict(job_key='myprofile_latest_refresh:' + OWNER,
             job_type='myprofile_latest_refresh_v1', user_id=OWNER, attempts=1, max_attempts=8))
-        claims = []
+        claims, storage_calls = [], []
+        if new_worker or retry_merge == 'storage-unavailable':
+            first = replace(first, status='running', worker_id='worker-one',
+                started_at='2026-11-28T21:00:00+00:00', updated_at='2026-11-28T21:00:00+00:00',
+                run_after='2026-11-28T21:00:00+00:00')
+        if new_worker:
+            stage_resume_storage(db)
+            result = db.query('''insert into public.astor_jobs
+                (job_key,user_id,job_type,status,attempts,worker_id,started_at,updated_at,run_after)
+                values ($1,$2,$3,$4,$5,$6,$7,$8,$9)''',
+                [first.job_key, OWNER, first.job_type, first.status, first.attempts, first.worker_id,
+                 first.started_at, first.updated_at, first.run_after])
+            assert 'code' not in result, result
+
+            async def checkpoint_rpc(name, payload, **kwargs):
+                value = await db_rpc(name, payload)
+                return httpx.Response(200, content=json.dumps(value, ensure_ascii=False))
+
+            class WatchdogClock(datetime):
+                instant = datetime.fromisoformat(first.started_at)
+
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.instant.astimezone(tz or timezone.utc)
+
+            async def queue_get(path, **kwargs):
+                assert path == '/rest/v1/astor_jobs'
+                return httpx.Response(200, json=db.query(
+                    'select * from public.astor_jobs where status=\'running\'')['rows'])
+
+            async def queue_patch(path, json, params, **kwargs):
+                assert path == '/rest/v1/astor_jobs'
+                changes, conditions = [], []
+                args = []
+                for key, value in json.items():
+                    args.append(value)
+                    changes.append(f'{key} = ${len(args)}')
+                for key, value in params.items():
+                    if key == 'select':
+                        continue
+                    if value == 'is.null':
+                        conditions.append(f'{key} is null')
+                        continue
+                    assert value.startswith('eq.')
+                    args.append(value[3:])
+                    conditions.append(f'{key} = ${len(args)}')
+                sql = 'update public.astor_jobs set ' + ', '.join(changes) + ' where ' + ' and '.join(
+                    conditions) + ' returning *'
+                result = db.query(sql, args, error_message=True)
+                assert 'code' not in result, result
+                return httpx.Response(200, json=result['rows'])
+
+            monkeypatch.setattr(queue, 'sb_post_rpc', checkpoint_rpc)
+            monkeypatch.setattr(queue, 'sb_get', queue_get)
+            monkeypatch.setattr(queue, 'sb_patch', queue_patch)
+            monkeypatch.setattr(queue, 'ensure_supabase_config', lambda: None)
+            monkeypatch.setattr(queue, 'datetime', WatchdogClock)
+        elif retry_merge == 'storage-unavailable':
+            async def checkpoint_rpc(name, payload, **kwargs):
+                assert name == 'analysis_map_stage_resume_v1'
+                storage_calls.append('refresh' if payload.get('p_refresh') else 'write')
+                return httpx.Response(503)
+
+            monkeypatch.setattr(queue, 'sb_post_rpc', checkpoint_rpc)
 
         async def verify_claim(claim):
+            if new_worker:
+                await queue.renew_map_job_progress(claim)
             claims.append(claim.attempts)
             await check()
 
@@ -159,13 +243,55 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             return await cumulative.ensure_map(user_id, model_source=source)
 
         async def worker_retry():
-            with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
-                await worker._run_map_job(first, generate)
+            nonlocal source
+            if new_worker:
+                with pytest.raises(asyncio.CancelledError):
+                    await worker._run_map_job(first, generate)
+            else:
+                with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
+                    await worker._run_map_job(first, generate)
             assert not commits
             assert set(claims) == {1}
             claims.clear()
-            result = await worker._run_map_job(replace(first, attempts=2), generate)
+            second = replace(first, attempts=2)
+            if new_worker:
+                assert not worker._map_history_retries
+                source = new_source()
+                saved = db.query('select leaves from analysis_history_internal.map_stage_resume')['rows'][0]['leaves']
+                assert len(saved) == 2
+                if retry_merge == 'restart-invalid':
+                    ref = next(iter(saved))
+                    result = db.query('''update analysis_history_internal.map_stage_resume
+                        set leaves=jsonb_set(leaves, array[$1,'messages_sha256'], to_jsonb(repeat('f',64)))''', [ref])
+                    assert 'code' not in result, result
+                for role in ('anon', 'authenticated', 'service_role'):
+                    denied = db.query('select leaves from analysis_history_internal.map_stage_resume', role=role)
+                    assert denied['code'] == '42501'
+                # Advance the actual watchdog's clock past the live 30-minute
+                # threshold. Age the SQL row by the same time in this fixture.
+                WatchdogClock.instant += timedelta(seconds=1799)
+                assert await queue.requeue_stale_running_jobs(stale_running_seconds=1800) == 0
+                WatchdogClock.instant += timedelta(seconds=61)
+                aged = db.query("""update analysis_history_internal.map_stage_resume
+                    set expires_at=expires_at-interval '31 minutes'
+                    returning extract(epoch from expires_at-clock_timestamp()) as tolerance""")
+                assert 500 < float(aged['rows'][0]['tolerance']) <= 540
+                assert await queue.requeue_stale_running_jobs(stale_running_seconds=1800) == 1
+                queued = queue._row_to_job(db.query('select * from public.astor_jobs')['rows'][0])
+                assert queued.status == 'queued' and queued.attempts == 1
+                second = await queue.claim_job(job_key=queued.job_key, worker_id='worker-two',
+                    attempts=queued.attempts, candidate=queued)
+                assert second and second.worker_id == 'worker-two' and second.attempts == 2
+            result = await worker._run_map_job(second, generate)
             assert set(claims) == {2} and not worker._map_history_retries
+            if retry_merge == 'storage-unavailable':
+                assert storage_calls == ['write', *['refresh'] * 3, 'write', 'write', 'write', *['refresh'] * 3]
+            if new_worker:
+                persisted = commits[0]['p_private_evidence']['graph']['meaning_review']['history_synthesis']
+                assert {item['leaf_request_ref']: item['raw'] for item in persisted['leaf_candidates']} == {
+                    key: payload['raw'] for key, payload in saved.items()}
+                assert 'code' not in db.query("update public.astor_jobs set status='done'")
+                assert db.query('select leaves from analysis_history_internal.map_stage_resume')['rows'] == []
             return result
 
         monkeypatch.setattr(worker, '_map_history_retries', {})
@@ -182,6 +308,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     assert seen == ([('DIRECT', phase) for phase in direct_phases]
         + [('LEAF', phase) for _ in range(2) for phase in phases]
         + ([('MERGE', 'PLAN')] if retry_merge else [])
+        + ([('LEAF', phase) for phase in phases] if retry_merge == 'restart-invalid' else [])
         + [('MERGE', phase) for phase in phases])
     assert ownership_checks[0] == seen[:len(direct_phases)]
     assert ownership_checks[-1] == seen
@@ -193,6 +320,63 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     assert commits[0]['p_private_evidence']['coverage']['source_count'] == 2
     assert set(commits[0]['p_private_evidence']['source_record_refs']) == set(leaf_refs)
     assert result['refreshed'] and readback['items'][0]['id'] == result['report_id']
+
+
+def test_storage_rejects_revised_claim_and_material_and_deletes_expired_leaves(sql_source):
+    db, rpc = sql_source
+    stage_resume_storage(db)
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    at = '2026-11-28T21:00:00+00:00'
+    job = 'myprofile_latest_refresh:' + OWNER
+    job_type = 'myprofile_latest_refresh_v1'
+    assert 'code' not in db.query('''insert into public.astor_jobs
+        (job_key,user_id,job_type,status,attempts,worker_id,started_at,updated_at,run_after)
+        values ($1,$2,$3,'running',1,'current',$4,$4,$4)''', [job, OWNER, job_type, at])
+    read = dict(p_job_key=job, p_user_id=OWNER, p_job_type=job_type, p_worker_id='current',
+        p_attempt=1, p_started_at=at, p_updated_at=at, p_run_after=at,
+        p_source_guard='analysis-db-cumulative-v1:' + 'a' * 64, p_tier='premium',
+        p_period_start='2026-11-28T20:00:00+00:00', p_model_binding='b' * 64)
+    body = '入力とは別に生成された受理済み応答'
+    leaf = 'analysis-semantic-stage:' + 'c' * 64
+    write = dict(p_period_end=at, p_parent_ref='analysis-semantic-request:' + 'd' * 64,
+        p_leaf_ref=leaf, p_receipt=dict(raw=body, raw_sha256=sha256(body.encode()).hexdigest(),
+            messages_sha256='e' * 64))
+    async def check_storage():
+        async def checkpoint(**changes):
+            return await rpc('analysis_map_stage_resume_v1', {**read, **changes})
+
+        def expires_at():
+            return db.query('select expires_at from analysis_history_internal.map_stage_resume')['rows'][0]['expires_at']
+
+        assert await checkpoint(**write) == {}
+        expires = expires_at()
+        assert await checkpoint(**write) == {}
+        assert (await checkpoint())['leaves'][leaf]['raw'] == body
+        assert expires_at() == expires
+        assert await checkpoint(p_parent_ref='analysis-semantic-request:' + 'a' * 64, p_refresh=True) is None
+        assert expires_at() == expires
+        assert await checkpoint(p_parent_ref=write['p_parent_ref'], p_refresh=True) == {}
+        assert expires_at() > expires
+        assert await checkpoint(p_worker_id='old') is None
+        assert await checkpoint(p_user_id='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee') is None
+        assert (await checkpoint())['leaves'][leaf]['raw'] == body
+        assert await checkpoint(p_model_binding='f' * 64) is None
+        assert await checkpoint() is None
+        assert await checkpoint(**write) == {}
+        assert await checkpoint(p_source_guard='analysis-db-cumulative-v1:' + 'f' * 64) is None
+        assert await checkpoint() is None
+        assert await checkpoint(**write) == {}
+        rs = db.query("update analysis_history_internal.map_stage_resume set expires_at=now()-interval '1 second'")
+        assert 'code' not in rs, rs
+        await rpc('purge_analysis_map_stage_resume_v1', {})
+        assert db.query('select job_key from analysis_history_internal.map_stage_resume')['rows'] == []
+        assert await checkpoint(**write) == {}
+        assert 'code' not in db.query(
+            "update public.astor_jobs set last_error='map_updated_while_running'")
+        assert await checkpoint(**write) is None
+        assert db.query('select job_key from analysis_history_internal.map_stage_resume')['rows'] == []
+
+    asyncio.run(check_storage())
 
 
 def test_later_prompt_can_exceed_limit_when_plan_fits_without_exhausting_output_tokens(caplog):

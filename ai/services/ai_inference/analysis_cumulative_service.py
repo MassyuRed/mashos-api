@@ -962,7 +962,8 @@ async def _v24_history_uses_per_phase(source, parent):
 
 
 async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting_parent=False):
-    from analysis_job_progress import check_map_job_owner, map_history_responses
+    from analysis_job_progress import (check_map_job_owner, map_history_responses,
+        map_history_response_restored, remember_map_history_response)
     from analysis_model_source import (semantic_analysis_input_fits,
         SEMANTIC_PIPELINE_TIMEOUT_SECONDS, SEMANTIC_REQUEST_TIMEOUT_SECONDS)
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
@@ -1015,9 +1016,15 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
                         response = completed.get(stage.request_ref) if completed is not None else None
                         if response is None:
                             response = await _model_response(source, stage, **options)
-                        await cpu_step(build_semantic_history_stage, stage, response)
+                        try:
+                            await cpu_step(build_semantic_history_stage, stage, response)
+                        except (ValueError, TypeError, KeyError, AttributeError):
+                            if not map_history_response_restored(stage.request_ref):
+                                raise
+                            response = await _model_response(source, stage, **options)
+                            await cpu_step(build_semantic_history_stage, stage, response)
                         if completed is not None:
-                            completed[stage.request_ref] = response
+                            await remember_map_history_response(source, parent, stage, response)
                         receipts.append((stage, response))
                     merged = await cpu_step(prepare_semantic_merge, parent, tuple(receipts))
                     _semantic_map_require(semantic_analysis_input_fits(merged),
@@ -1050,7 +1057,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     Saved reads do not acquire responses. During a rebuild, a v24 whole-history
     prompt overflow can switch once to source-bound leaves and their merge.
     """
-    from analysis_job_progress import check_map_job_owner, map_history_responses, resume_map_history_snapshot
+    from analysis_job_progress import (check_map_job_owner, map_history_responses,
+        reject_map_history_window, resume_map_history_snapshot)
 
     owner = _owner(user_id)
     from datetime import datetime, timezone, timedelta
@@ -1092,14 +1100,19 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             try:
                 if semantic_source:
                     from analysis_semantic_map import prepare_semantic_map, SemanticMapNoMaterial
-                    snapshot = resume_map_history_snapshot(model_source, snapshot)
+                    fresh_snapshot = snapshot
+                    snapshot = await resume_map_history_snapshot(model_source, snapshot)
                     try:
                         from analysis_model_source import analysis_model_prompt_version, analysis_model_primary_structure_reading
                         version = analysis_model_primary_structure_reading(model_source)
-                        prepared = await asyncio.to_thread(prepare_semantic_map, owner, snapshot,
+                        prepare = partial(prepare_semantic_map, owner,
                             prompt_version=analysis_model_prompt_version(model_source),
                             primary_structures=version, recover_witnessed_structures=(
                                 version == 'karen.v3' and analysis_premium_structure_relations_enabled()))
+                        prepared = await asyncio.to_thread(prepare, snapshot)
+                        if snapshot is not fresh_snapshot and not map_history_responses(model_source, prepared):
+                            snapshot = reject_map_history_window(fresh_snapshot)
+                            prepared = await asyncio.to_thread(prepare, snapshot)
                     except SemanticMapNoMaterial as excluded:
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:

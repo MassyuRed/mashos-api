@@ -2,6 +2,9 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
+from hashlib import sha256
+import re
 
 
 class MapJobClaimChanged(Exception):
@@ -17,25 +20,26 @@ _callbacks = ContextVar('analysis_map_job_callbacks', default=None)
 
 @dataclass(eq=False)
 class MapHistoryProgress:
-    """Completed leaves from one job, held in the worker until a retry."""
+    """Completed leaves from one job, held until a retry."""
 
     source: object = field(default=None, repr=False)
     source_identity: tuple[str, str] | None = None
     snapshot_scope: tuple[str, str, str] | None = None
     period_end: str | None = None
     responses: dict = field(default_factory=dict, repr=False)
+    restored: set = field(default_factory=set, repr=False)
 
 
 @contextmanager
-def map_job_progress(progress, check, *, history=None):
-    token = _callbacks.set((progress, check, history))
+def map_job_progress(progress, check, *, history=None, restore=None, save=None):
+    token = _callbacks.set((progress, check, history, restore, save))
     try:
         yield
     finally:
         _callbacks.reset(token)
 
 
-def resume_map_history_snapshot(source, snapshot):
+async def resume_map_history_snapshot(source, snapshot):
     """Reuse the admitted history's original upper bound on a valid retry."""
     callbacks = _callbacks.get()
     if callbacks is None or callbacks[2] is None:
@@ -47,8 +51,58 @@ def resume_map_history_snapshot(source, snapshot):
         # read time used for source validation, forms part of the receipt identity.
         return dict(snapshot, period_end=history.period_end)
     history.responses.clear()
+    history.restored.clear()
     history.snapshot_scope, history.period_end = scope, snapshot['period_end']
+    if callbacks[3] is not None:
+        from analysis_model_source import analysis_history_resume_binding
+        binding = analysis_history_resume_binding(source)
+        if binding is not None:
+            saved = await callbacks[3](scope, binding)
+            if _restore_history(history, source, saved):
+                return dict(snapshot, period_end=history.period_end)
     return snapshot
+
+
+def _restore_history(history, source, saved):
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
+        AnalysisModelQuotedParentUnitsResponse)
+
+    if not isinstance(saved, dict):
+        return False
+    end = saved.get('period_end')
+    parent = saved.get('parent_ref')
+    leaves = saved.get('leaves')
+    if (not isinstance(end, str) or not isinstance(parent, str)
+            or not re.fullmatch(r'analysis-semantic-request:[0-9a-f]{64}', parent)
+            or not isinstance(leaves, dict) or not 1 <= len(leaves) <= 16):
+        return False
+    try:
+        end_date = datetime.fromisoformat(end)
+        if not datetime.fromisoformat(history.snapshot_scope[2]) < end_date <= datetime.fromisoformat(history.period_end):
+            return False
+    except (TypeError, ValueError):
+        return False
+    for ref, leaf in leaves.items():
+        if not re.fullmatch(r'analysis-semantic-stage:[0-9a-f]{64}', ref) or not isinstance(leaf, dict):
+            continue
+        raw, raw_hash, messages_hash = (leaf.get(key) for key in ('raw', 'raw_sha256', 'messages_sha256'))
+        if not all(isinstance(value, str) for value in (raw, raw_hash, messages_hash)):
+            continue
+        try:
+            encoded = raw.encode('utf-8')
+        except UnicodeError:
+            continue
+        if (len(encoded) > 65536 or sha256(encoded).hexdigest() != raw_hash
+                or not re.fullmatch(r'[0-9a-f]{64}', messages_hash)):
+            continue
+        history.responses[ref] = AnalysisModelQuotedParentUnitsResponse(ref, messages_hash, raw_hash, 'stop', raw)
+    if not history.responses:
+        return False
+    history.restored.update(history.responses)
+    history.period_end = end
+    history.source = source
+    history.source_identity = history.snapshot_scope[0], parent
+    return True
 
 
 def map_history_responses(source, parent):
@@ -59,14 +113,57 @@ def map_history_responses(source, parent):
     identity = parent.source_guard, parent.request_ref
     if history.source is not source or history.source_identity != identity:
         history.responses.clear()
+        history.restored.clear()
         history.source, history.source_identity = source, identity
     return history.responses
+
+
+def map_history_response_restored(ref):
+    callbacks = _callbacks.get()
+    return callbacks is not None and callbacks[2] is not None and ref in callbacks[2].restored
+
+
+def reject_map_history_window(snapshot):
+    history = _callbacks.get()[2]
+    history.period_end = snapshot['period_end']
+    return snapshot
+
+
+async def remember_map_history_response(source, parent, stage, response):
+    callbacks = _callbacks.get()
+    history = callbacks[2]
+    if stage.request_ref in history.restored and history.responses.get(stage.request_ref) is response:
+        return
+    history.responses[stage.request_ref] = response
+    history.restored.discard(stage.request_ref)
+    if callbacks[4] is None or history.snapshot_scope is None:
+        return
+    from analysis_model_source import analysis_history_resume_binding
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
+        AnalysisModelQuotedParentUnitsResponse)
+
+    binding = analysis_history_resume_binding(source)
+    if binding is not None and type(response) is AnalysisModelQuotedParentUnitsResponse:
+        if len(response.raw.encode('utf-8')) <= 65536:
+            await callbacks[4](history.snapshot_scope, binding,
+                p_period_end=history.period_end, p_parent_ref=parent.request_ref, p_leaf_ref=stage.request_ref,
+                p_receipt=dict(raw=response.raw, raw_sha256=response.raw_sha256,
+                    messages_sha256=response.messages_sha256))
 
 
 async def checkpoint_v24_phase():
     callbacks = _callbacks.get()
     if callbacks is not None:
         await callbacks[0]()
+        history, save = callbacks[2], callbacks[4]
+        # This callback follows actual model admission. Restoring a leaf and
+        # checking its claim never reaches it.
+        if (save is not None and history is not None and history.responses
+                and history.snapshot_scope is not None):
+            from analysis_model_source import analysis_history_resume_binding
+            binding = analysis_history_resume_binding(history.source)
+            if binding is not None:
+                await save(history.snapshot_scope, binding, p_parent_ref=history.source_identity[1], p_refresh=True)
 
 
 async def check_map_job_owner():

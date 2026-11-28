@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from analysis_job_progress import MapJobClaimChanged, MapJobClaimUnavailable
-from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_patch
+from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_patch, sb_post_rpc
 
 logger = logging.getLogger("astor_job_queue")
 
@@ -427,6 +427,31 @@ async def check_map_job_owner(job: AstorJob) -> None:
     # Final artifact assembly is verified progress. Renew and confirm ownership
     # immediately before persistence, so a stale scan cannot reclaim this commit.
     await renew_map_job_progress(job)
+
+
+async def map_history_checkpoint(job: AstorJob, scope, model_binding, **write):
+    # Optional storage failure leaves the existing in-process retry intact.
+    if JOBS_TABLE != 'astor_jobs' or not (job.started_at and job.updated_at and job.worker_id):
+        return None
+    guard, tier, period_start = scope
+    try:
+        response = await sb_post_rpc('analysis_map_stage_resume_v1',
+            dict(p_job_key=job.job_key, p_job_type=job.job_type, p_user_id=job.user_id,
+                p_worker_id=job.worker_id, p_attempt=job.attempts, p_started_at=job.started_at,
+                p_updated_at=job.updated_at, p_run_after=job.run_after,
+                p_source_guard=guard, p_tier=tier, p_period_start=period_start,
+                p_model_binding=model_binding, **write), timeout=3.0)
+        return response.json() if response.status_code == 200 else None
+    except (httpx.TransportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+async def prune_map_history_checkpoints():
+    if JOBS_TABLE == 'astor_jobs':
+        try:
+            await sb_post_rpc('purge_analysis_map_stage_resume_v1', {}, timeout=3.0)
+        except (httpx.TransportError, OSError, RuntimeError):
+            pass
 
 
 async def _patch_claim_settlement(*, params, patch, prefer):

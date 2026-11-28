@@ -124,6 +124,7 @@ _install_optional_perf_runtime_stubs()
 from analysis_job_progress import MapHistoryProgress, MapJobClaimChanged, MapJobClaimUnavailable, map_job_progress
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
+    map_history_checkpoint, prune_map_history_checkpoints,
     fetch_next_queued_job,
     claim_job,
     enqueue_job,
@@ -564,6 +565,9 @@ async def _run_worker_maintenance(
                 )
         except Exception as exc:
             logger.warning("stale running maintenance failed. worker_id=%s err=%s", worker_id, exc)
+
+    if MAP_JOB_TYPES.intersection(job_types):
+        await prune_map_history_checkpoints()
 
     if "send_fcm_push_v1" in job_types:
         try:
@@ -3627,8 +3631,10 @@ async def _run_map_job(claimed, handler, **kwargs):
         if claimed.attempts == attempts + 1 and claimed.payload == payload:
             history = saved
     try:
+        store = partial(map_history_checkpoint, claimed)
         with map_job_progress(partial(renew_map_job_progress, claimed),
-                              partial(check_map_job_owner, claimed), history=history):
+                              partial(check_map_job_owner, claimed), history=history,
+                              restore=store if claimed.attempts > 1 else None, save=store):
             return await handler(user_id=claimed.user_id, **kwargs)
     except HTTPException as exc:
         if (history.responses and claimed.attempts < claimed.max_attempts
