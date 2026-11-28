@@ -160,11 +160,14 @@ def v3_renamed_previous_response():
                 criterion=previous['criterion'], case_reading=previous['case_reading'], heading='自分の返事')
 
 
-@pytest.mark.parametrize('version, authored, publish', [
-    ('karen.v1', reading, True), ('karen.v2', v2_reading, True), ('karen.v2', observed_v2_repeated_conclusion, False),
-    ('karen.v3', v3_reading, True), ('karen.v3', v3_renamed_previous_response, False),
+@pytest.mark.parametrize('version, authored, publish, current_prompt', [
+    ('karen.v1', reading, True, True), ('karen.v2', v2_reading, True, True),
+    ('karen.v2', observed_v2_repeated_conclusion, False, True),
+    ('karen.v3', v3_reading, True, True), ('karen.v3', v3_renamed_previous_response, False, True),
+    ('karen.v3', v3_reading, True, False),
 ])
-def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(version, authored, publish, monkeypatch):
+def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(
+        version, authored, publish, current_prompt, monkeypatch):
     p, plan, bodies = scenario(FIRST, SECOND, version=version)
     axis = authored()
     description = axis.get('reading') or axis['criterion'] + axis['case_reading']
@@ -181,7 +184,7 @@ def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hi
     for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
                             (plan_wire, wire(p, plan, bodies), rel), strict=True):
         messages = core.semantic_node_local_v4_messages(p, phase, plan=plan if phase != 'PLAN' else None,
-                                                       nodes=bodies if phase == 'RELATIONS' else None)
+            nodes=bodies if phase == 'RELATIONS' else None, direct_structure_reading=current_prompt)
         if phase == 'RELATIONS':
             assert json.loads(messages[1]['content'])['primary_structure_reading'] == version
             assert accepts(value, messages)
@@ -298,6 +301,40 @@ def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_sel
     assert core._read_primary_structures(prepared, material, nodes, [invented]) == []
     material['records'][0]['selected_emotions'] = ['喜び']
     assert core._read_primary_structures(prepared, material, nodes, [axis]) == []
+
+
+def test_direct_v3_uses_only_admitted_sources_to_suggest_choice_anchors():
+    accepted = '自分の集計が終わっていて、できる範囲も先に聞いてくれたので引き受けた。'
+    spoken = '返却本の整理を全部引き受けると間に合わないので、棚一列ならできると伝えた。'
+    realized = '一列を片づけてから集計を提出した。'
+    realization = '時間があるかだけで決めていないと気づいた。'
+    prepared, plan, nodes = scenario(accepted, spoken, realized, realization, version='karen.v3')
+    plan_prompt, _ = core.semantic_node_local_v4_messages(prepared)
+    relation_prompt, _ = core.semantic_node_local_v4_messages(prepared, 'RELATIONS', plan=plan, nodes=nodes)
+    assert 'その一文を丸ごと引用します' in plan_prompt['content']
+    assert '実際に一部を引き受けた場面にはその範囲を書き' in relation_prompt['content']
+    assert '出典番号はanchorsだけに書きます' in relation_prompt['content']
+    assert '自己理解を選択した記録がないので、self_reportは使いません' in relation_prompt['content']
+    assert '条件と実際の選択が原文一文にある出典の候補は n1.u1.e1（記録1） です。' in relation_prompt['content']
+    assert 'その場面に限定したin_this_recordを検討します' in relation_prompt['content']
+
+    material = json.loads(prepared.material_json)
+    joined = core._semantic_v4_join(plan, nodes)
+    across = dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records',
+        decision_factor='集計提出の優先度と時間的余裕', criterion='自分の集計が終わっているか、閉館までに提出できるか',
+        case_reading=('n1 では集計が完了しており余裕があったため、同僚の頼みを「できる範囲」で引き受けた。'
+                      'n2 では集計提出の約束があり時間的制約があったため、頼みを「一列だけ」という条件付きで引き受けた。'),
+        heading='手伝える範囲を決める要因')
+    assert core._read_primary_structures(prepared, material, joined, [across]) == []
+    single = dict(anchors=['n1.u1.e1'], scope='in_this_record', decision_factor='できる範囲',
+        criterion='集計が終わり、できる範囲を先に聞いてもらえたこの場面では引き受けました。',
+        case_reading='自分の集計が終わっていて、できる範囲も先に聞いてくれたので引き受けました。',
+        heading='整理を引き受けた場面')
+    assert core._read_primary_structures(prepared, material, joined, [single])[0]['criterion'] == single['criterion']
+
+    prepared, plan, nodes = scenario(realization, accepted, self_report=True, version='karen.v3')
+    relation_prompt, _ = core.semantic_node_local_v4_messages(prepared, 'RELATIONS', plan=plan, nodes=nodes)
+    assert '自己理解を選択した一記録に本人が明記した気づき' in relation_prompt['content']
 
 
 @pytest.mark.parametrize('version', ['karen.v1', 'karen.v2', 'karen.v3'])

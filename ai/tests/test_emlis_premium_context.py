@@ -8,7 +8,8 @@ import pytest
 
 import kokoro_weather_service as weather
 from cocolon_meaning_experience_engine.natural_reply import (
-    INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, NaturalReply, QWEN_9B_NATURAL_ALIAS,
+    FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
+    NaturalReply, QWEN_9B_NATURAL_ALIAS,
     build_natural_reply_messages,
 )
 from test_analysis_cumulative import OWNER
@@ -142,10 +143,12 @@ def test_graph_uses_only_prior_dated_non_secret_emotion_records(monkeypatch):
     assert len(run(weather.build_prior_kokoro_observation(OWNER, cutoff))[0]['recorded_days']) == 1
 
 
+@pytest.mark.parametrize('focused_reply', [False, True])
 @pytest.mark.parametrize('tier,related_history', [
     ('free', True), ('plus', True), ('premium', True), ('premium', False),
 ])
-def test_entitled_context_in_active_thread_phases(natural_questions, qdb, monkeypatch, tier, related_history):
+def test_entitled_context_in_active_thread_phases(
+        natural_questions, qdb, monkeypatch, tier, related_history, focused_reply):
     from cocolon_meaning_experience_engine.natural_reply import (
         ISSUED_ANSWER_RECEPTION_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource)
 
@@ -184,6 +187,8 @@ def test_entitled_context_in_active_thread_phases(natural_questions, qdb, monkey
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
     monkeypatch.setenv('COCOLON_EMLIS_PREMIUM_CONTEXT', 'true')
+    if focused_reply:
+        monkeypatch.setenv('COCOLON_EMLIS_FOCUSED_REPLY', 'true')
     service = _active_application_owner(monkeypatch, provider, 'paid')
     monkeypatch.setattr(service.store, 'prior_map_context', prior_map)
     monkeypatch.setattr(service.store, 'related_deep_insight_answer', no_deep_insight)
@@ -200,6 +205,20 @@ def test_entitled_context_in_active_thread_phases(natural_questions, qdb, monkey
     assert len(messages) == 3
     materials = [json.loads(row[-1]['content']) for row in messages]
     assert (past_memo in messages[0][-1]['content']) is (tier != 'free' and related_history)
+    receipts = None
+    if focused_reply or not related_history:
+        saved = run(service.store.read(user, input_id=parent))
+        receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    if focused_reply:
+        assert [receipt['recipient_voice_version'] for receipt in receipts] == [FOCUSED_RECIPIENT_VOICE_VERSION] * 3
+        if related_history:
+            for instruction, source in zip(messages[1:], materials[1:], strict=True):
+                assert source['current']['answered_scene'] == {
+                    'asked_event': '褒められた', 'current_answer': 'その時は重かった。'}
+                assert 'current.answered_sceneだけ' in instruction[0]['content']
+                if tier != 'free':
+                    assert source['past_user_records'][0]['active_fields'][0]['text'] == past_memo
+                    assert '以前の相手、出来事、理由、気持ちを' in instruction[0]['content']
     if tier != 'premium':
         assert not read_attempts and all('prior_premium_context' not in row for row in materials)
         return
@@ -210,8 +229,6 @@ def test_entitled_context_in_active_thread_phases(natural_questions, qdb, monkey
     assert all('その時は重かった。' in row[-1]['content'] for row in messages[1:])
     assert all('昨日は白い鳥を見に行った。' not in row[-1]['content'] for row in messages)
     if not related_history:
-        saved = run(service.store.read(user, input_id=parent))
-        receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
         assert [e['writer_context_version'] for e in receipts[1:]] == [ISSUED_ANSWER_RECEPTION_VERSION] * 2
         assert all(material['本人の補足'] == 'その時は重かった。' for material in materials[1:])
 

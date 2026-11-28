@@ -3570,6 +3570,33 @@ _PRIMARY_STRUCTURE_V3_INSTRUCTION = (
 _PRIMARY_STRUCTURE_VERSIONS = ('karen.v1', 'karen.v2', 'karen.v3')
 
 
+_DIRECT_STRUCTURE_PLAN_INSTRUCTION = (
+    ' 本人が実際にした選択と、本人がその選択に結びつけた条件を一文で書いていれば、その一文を丸ごと引用します。'
+    '一部を引き受けた行動、提案しただけの行動、見送った行動を別々の事実として読みます。'
+    '自己理解を選んだ記録では、本人が何に気づいたかを末尾まで含めて一文で引用します。')
+
+
+def _direct_structure_relation_guidance(material):
+    sentences = _semantic_display_sentences(material)
+    origins = _primary_structure_origins(material, material['candidate_nodes'])
+    choices = [(anchor, origin[2]['record']) for anchor, origin in origins.items()
+               if _choice_from_origin(origin, sentences) is not None]
+    insight = _primary_self_insight_records(material)
+    guidance = ('\n出典番号はanchorsだけに書きます。実際に一部を引き受けた場面にはその範囲を書き、'
+        'すべて断った場面として扱いません。出典の各条件と選択は同じ文か節に置きます。'
+        'in_this_recordのcase_readingは、その記録の条件と選択の原文を保ち、選択を丁寧な過去形で書きます。'
+        'criterionにもその選択とdecision_factorを書きます。'
+        + ('self_reportは自己理解を選択した一記録に本人が明記した気づきです。'
+           '気づきの文をanchorsに選び、criterionとcase_readingには本人の気づきの言葉を保った別々の敬語の文を書きます。'
+           if insight else '自己理解を選択した記録がないので、self_reportは使いません。'))
+    if 0 < len(choices) <= 12:
+        guidance += (' 条件と実際の選択が原文一文にある出典の候補は '
+                     + ', '.join(f'{anchor}（記録{record}）' for anchor, record in choices) + ' です。')
+        if len({record for _, record in choices}) == 1:
+            guidance += ' 比べる候補が一記録に限られるので、その場面に限定したin_this_recordを検討します。'
+    return guidance
+
+
 def _primary_structure_guidance(material, *, merge_source_reading=False):
     version = material.get('primary_structure_reading')
     if version == 'karen.v3':
@@ -4974,7 +5001,8 @@ _SEMANTIC_RECORD_PLAN_FORMAT = (
 _SEMANTIC_RECORD_FIRST_PLAN = _SEMANTIC_RECORD_READING + _SEMANTIC_RECORD_GROUPING + _SEMANTIC_RECORD_PLAN_FORMAT
 
 
-def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, merge_source_reading=False):
+def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, merge_source_reading=False,
+        direct_structure_reading=True):
     # The same originals and correction cohorts remain available in all phases.
     # Give the relation author a direct address for each *actual* prior fact.
     if phase == 'RELATIONS':
@@ -5390,8 +5418,14 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
                 'RELATIONS': '独立した行動と補足済みの思考の間に経緯や関係を加えません。'}[phase])
     guidance = _semantic_v4_view(prepared)._source_instruction(_SEMANTIC_V4_COMMON + '\n' + guidance + lesson, material)
     guidance += scoped_guidance
+    direct_structure = (direct_structure_reading and stage is None
+        and material.get('primary_structure_reading') == 'karen.v3')
+    if phase == 'PLAN' and direct_structure:
+        guidance += _DIRECT_STRUCTURE_PLAN_INSTRUCTION
     if phase == 'RELATIONS' and stage != 'LEAF':
         guidance += _primary_structure_guidance(material, merge_source_reading=merge_source_reading)
+        if direct_structure:
+            guidance += _direct_structure_relation_guidance(material)
     messages = [dict(role='system', content=guidance), dict(role='user', content=_semantic_occurrence_message(material))]
     if prepared.prompt_version in SEMANTIC_MAP_FACT_REFERENCE_PROFILES and phase == 'RELATIONS':
         maximum = SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES if stage == 'MERGE' else SEMANTIC_MAP_MAX_PROMPT_BYTES
@@ -5400,7 +5434,7 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
 
 
 def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=None, ordered_titles=False,
-        merge_source_reading=False):
+        merge_source_reading=False, direct_structure_reading=True):
     _semantic_map_require(prepared.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
         and phase in SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, 'analysis_semantic_node_local_v4_phase_invalid')
     material = json.loads(prepared.material_json)
@@ -5418,7 +5452,7 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
         material['candidate_nodes'] = _semantic_v4_join(plan, nodes)
     if prepared.prompt_version in SEMANTIC_MAP_FACT_ENDPOINT_PROFILES:
         return _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
-            merge_source_reading=merge_source_reading)
+            merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
     stage = material.get('history_stage', {}).get('kind')
     refs_first = prepared.prompt_version in {SEMANTIC_MAP_NODE_LOCAL_V4_BOUND_V2_PROFILE, *SEMANTIC_MAP_OCCURRENCE_PROFILES}
     instruction = _semantic_v4_instruction(phase, bound=bound, refs_first=refs_first,
@@ -5531,6 +5565,8 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
     ordered_titles = compact and source_ordered_merge(packet['merge_wire_version'])
     wire_options = {'wire_version': packet['merge_wire_version']} if compact else {}
     merge_source_reading = compact and _merge_primary_source_reading(prepared, packet['merge_wire_version'])
+    direct_structure_reading = (not compact and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+        and json.loads(getattr(prepared, 'material_json', '{}')).get('primary_structure_reading') == 'karen.v3')
     r(prepared.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
         and _semantic_map_keys(packet, packet_keys)
         and packet['schema_version'] == semantic_node_local_v4_artifact_schema(prepared)
@@ -5551,6 +5587,10 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             # PLAN binding selects one reading for every subsequent phase.
             merge_source_reading = False
             wire_options['merge_source_reading'] = False
+            messages = make_messages(prepared, phase, **wire_options)
+        if phase == 'PLAN' and direct_structure_reading and row['messages_sha256'] != semantic_map_hash(messages):
+            # The PLAN binding fixes which guidance authored the direct artifact.
+            wire_options['direct_structure_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
         if compact:
             r(row['logical_messages_sha256'] == semantic_map_hash(legacy_messages(messages)), reason)

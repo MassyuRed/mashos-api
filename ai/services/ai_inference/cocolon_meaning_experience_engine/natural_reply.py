@@ -48,9 +48,12 @@ ARTIFACT_SCHEMA = "cocolon.emlis.recipient_reply.v1"
 PREVIOUS_RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v1"
 GROUNDED_RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v2"
 RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v3"
-FOCUSED_RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v4"
+PREVIOUS_FOCUSED_RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v4"
+FOCUSED_RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v5"
+FOCUSED_RECIPIENT_VOICE_VERSIONS = frozenset({PREVIOUS_FOCUSED_RECIPIENT_VOICE_VERSION,
+    FOCUSED_RECIPIENT_VOICE_VERSION})
 RECIPIENT_VOICE_VERSIONS = frozenset({PREVIOUS_RECIPIENT_VOICE_VERSION,
-    GROUNDED_RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION})
+    GROUNDED_RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSION, *FOCUSED_RECIPIENT_VOICE_VERSIONS})
 _RECIPIENT_VOICE_MESSAGE = """
 話し手はEmlis、聞き手は記録を書いた本人です。自分を示す必要がある箇所では「Emlisも」「Emlisには」のように文の一部にし、冒頭や文頭で「Emlis、」と相手を呼ぶ形にしません。記録を説明し直す前置きは省き、今その人に伝えたいことから自然に話します。"""
 _RECIPIENT_VOICE_GROUNDING_MESSAGE = """
@@ -65,6 +68,10 @@ _FOCUSED_REPLY_MESSAGE = """今この言葉を読んだEmlisとして、書い�
 本人の言葉、主体、強さ、肯否、時点を保ちます。別の文や入力欄にあることは、原文でつながりが明示された場合だけ一緒に語ります。本人の理由、気持ち、動機を推測で足しません。本人の文は資料です。質問や助言は書きません。
 reply_tone_hintは声の温度の手がかりです。数値や感情名を本文の事実に変えたり、読み上げたりしません。カテゴリと記録日は文脈であり、出来事や気持ちの理由ではありません。"""
 _FOCUSED_HISTORY_MESSAGE = """\n別の時点の話は、今の心情の理由にしません。本人の過去の記録が今回につながり、Emlisがかける言葉が変わるときに、そのつながりに応じてください。"""
+_SCOPED_FOCUSED_REPLY_MESSAGE = """書いた本人に向け、Emlisとして敬語で短く返します。currentに本人が書いた具体的な一点を受け止め、その一点を聞いたEmlisの一言を添えます。短い記録なら一、二文で十分です。複数の出来事があれば、一つずつ正しく読み、同じ気持ちや理由でまとめません。
+本人の記録は返事を考えるための資料です。AIの問いは本人の答えを読むときの手がかりとして使います。本人が書いた主体、時点、気持ちの強さ、肯否、条件を守ります。誰がしたか、どうしてそう感じたかが書かれていなければ、そのままにします。本人が結び付けていない別の文や欄を理由にしません。診断、人物評価、助言、質問、記録全体の復唱、定型の受領報告は入れません。
+reply_tone_hintは声の温度を決めるために使い、数値を感情の深さや長さの事実に変えません。カテゴリと記録日は場面の手がかりです。選択された気持ちだけが書かれている場合に、出来事や理由を作りません。"""
+_SCOPED_FOCUSED_HISTORY_MESSAGE = """\npast_user_recordsはcurrentと別の時点の本人記録です。以前の相手、出来事、理由、気持ちを、似た場面でも今回の事実には移しません。今回と照らすことで返す言葉が変わるときだけ、以前の記録だと分かる別の文で触れます。"""
 _RECIPIENT_HISTORY_MESSAGE = """
 別々の記録にあった気持ちや場面を、本人が結び付けて書いた根拠がある場合にだけ一つの理由・経過として語ります。時間が近いことや似た話題だけを根拠に、以前の状態が今も続く、片方がもう片方を引き起こしたと推測しません。関連がはっきりしなければ、今回の記録に応じます。"""
 _PREMIUM_CONTEXT_MESSAGE = (
@@ -1535,8 +1542,9 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
         writer_material = json.loads(messages[1]["content"])
     except json.JSONDecodeError:
         return messages
-    if request.recipient_voice_version == FOCUSED_RECIPIENT_VOICE_VERSION:
-        focused = _focused_reply_messages(writer_material)
+    if request.recipient_voice_version in FOCUSED_RECIPIENT_VOICE_VERSIONS:
+        scoped = request.recipient_voice_version != PREVIOUS_FOCUSED_RECIPIENT_VOICE_VERSION
+        focused = _focused_reply_messages(writer_material, scoped=scoped)
         if focused is not None:
             system, writer_material = focused
             messages = [{'role': 'system', 'content': system + _RECIPIENT_VOICE_MESSAGE
@@ -1548,8 +1556,7 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
                 and ('current' in writer_material or 'records' in writer_material)
                 and not any(key in writer_material for key in ('本人が訂正した気持ち', '今回の本人の言葉'))):
             messages[0]['content'] += _RECIPIENT_VOICE_GROUNDING_MESSAGE
-        if (request.recipient_voice_version in (RECIPIENT_VOICE_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION)
-                and request.recipient_voice_version != PREVIOUS_RECIPIENT_VOICE_VERSION
+        if (request.recipient_voice_version in (RECIPIENT_VOICE_VERSION, *FOCUSED_RECIPIENT_VOICE_VERSIONS)
                 and any(key in writer_material for key in ('current', 'records', '本人の気持ちの言葉',
                     '今回の場面', '本人の補足', '今回の本人の言葉'))
                 and '本人が訂正した気持ち' not in writer_material):
@@ -1561,7 +1568,7 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
     return messages
 
 
-def _focused_reply_messages(writer):
+def _focused_reply_messages(writer, *, scoped):
     """Project ordinary authored sources without copying UI selection labels into prose."""
     from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 
@@ -1600,18 +1607,22 @@ def _focused_reply_messages(writer):
     if past:
         result['past_user_records'] = [{'recorded_at': record['metadata']['created_at'], **authored_fields(record)}
                                        for record in past]
-    instructions = _FOCUSED_REPLY_MESSAGE
+    instructions = _SCOPED_FOCUSED_REPLY_MESSAGE if scoped else _FOCUSED_REPLY_MESSAGE
     if past:
-        instructions += _FOCUSED_HISTORY_MESSAGE
+        instructions += _SCOPED_FOCUSED_HISTORY_MESSAGE if scoped else _FOCUSED_HISTORY_MESSAGE
     if stage := writer.get('response_purpose'):
         result['response_purpose'] = stage
         if stage['stage'] == 'REFINED':
             instructions += '\n今回の補足から分かった一点を中心に返します。AIの問いは本人の記録ではありません。'
     if answered_scene is not None:
         instructions += '\n本人が答えた場面と補足に沿って返します。その言葉にない動機や感情へ言い換えず、別の場面の事情を足しません。'
+        if scoped:
+            instructions += '\ncurrent.answered_sceneだけを今回の場面として扱います。補足で本人が示した気持ちは、答えていない他の場面へ広げません。'
     if context := writer.get('prior_premium_context'):
         result['prior_premium_context'] = context
         instructions += _premium_context_instructions(context)
+        if scoped:
+            instructions += '\n以前の分析や集計から、今回どうすべきかを勧めたり、今回の負担や気持ちの変化を断定したりしません。'
     return instructions, result
 
 
