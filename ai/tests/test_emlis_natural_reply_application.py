@@ -24,6 +24,96 @@ from cocolon_meaning_experience_engine.natural_reply import (
 BODY = "会議を終えて、少し安心できたのですね。\n\n資料を読み直したことも、今日の記録に残っています。"
 
 
+@pytest.mark.parametrize('raw,reason', [
+    ('褒められた時は、その重さを Emlis も感じました。', 'bound_answer_follow_experience'),
+    ('その時は重かった。Emlis も、褒められたのに嬉しくなかったあの気持ちを、今でもよく覚えています。',
+     'bound_answer_follow_repetition'),
+    ('その時は重かった。\n友人に褒められたのに、あの時は嬉しくなかった。\n'
+     'Emlis も、その重さを Emlis はよく分かります。', 'bound_answer_follow_repetition'),
+    ('その時は重かった。\n友人に褒められたのに嬉しくなかったあの時、Emlis もその重さを分かります。',
+     'bound_answer_follow_repetition'),
+    ('話してくださってありがとうございます。', 'bound_answer_follow_repetition'),
+    ('Emlisも、今この話を聞いて胸が詰まりました。', None),
+])
+def test_bound_answer_follow_rejects_recorded_reply_defects(raw, reason):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION,
+        QWEN_9B_NATURAL_ALIAS,
+    )
+
+    scene = {'asked_event': '褒められた', 'current_answer': 'その時は重かった。'}
+    request = NaturalReplyInput('answer-scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({'source_context_version': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                                        'focused_answer_scene': scene}),
+        recipient_voice_version=FOCUSED_RECIPIENT_VOICE_VERSION)
+
+    def transport(http_request):
+        assert json.loads(json.loads(http_request.content)['messages'][-1]['content']) == {
+            '問いが指す場面': scene['asked_event'], '今回の本人の言葉': scene['current_answer']}
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    if reason is not None:
+        with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
+            run(provider(request))
+        assert error.value.reason == reason
+    else:
+        text = run(provider(request)).text
+        assert text == '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。\n\n' + raw
+
+
+@pytest.mark.parametrize('memo,action,expected', [
+    ('褒められたのに、嬉しくなかった。誘われたのに、悲しかった。頼まれたのに、寂しかった。', '',
+     '褒められたのに、嬉しくなかったんですね。'),
+    ('先生に褒められたけど、少し寂しかった。友人に誘われたのに、悲しかった。', '',
+     '先生に褒められたけど、少し寂しかったんですね。'),
+    ('彼は褒められたのに、嬉しくなかった。友人に誘われたのに、悲しかった。', '', None),
+    ('褒められたのに、嬉しくなかった。次は返事をしたい。友人に誘われたのに、悲しかった。', '', None),
+    ('褒められたのに、嬉しくなかった。友人に誘われたのに、悲しかった。', '資料を書いた。', None),
+    ('褒められたのに、嬉しくなかった。', '', None),
+])
+def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, action, expected):
+    from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread
+    from cocolon_meaning_experience_engine.natural_reply import _bound_initial_scene
+    from test_cmee_emlis_q1_thread import initial
+
+    request = initial(memo, action)
+    original = request.current_input_bundle.raw_current_input
+    scene = _bound_initial_scene(admit_emlis_thread(request), original, 'PRE_QUESTION', current_only=False)
+    assert (scene and scene['observation']) == expected
+
+
+@pytest.mark.parametrize('text', [
+    '褒められたり誘われたり頼まれたりしても、その時だけ嬉しくなかったり悲しくなったり寂しくなったりするその事実を、そのまま受け止めています。',
+    'Emlisはその気持ちの重さをそのまま受け止めました。',
+    'その時だけ嬉しくなかったのですね。',
+    '友人に褒められたときのことを話してくださったのですね。',
+    'この場面で寂しかったことを聞かせてくださったんですね。',
+    '褒められたのに、嬉しくなかったんですね。',
+])
+def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_INITIAL_SCENE_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION,
+        validate_reply,
+    )
+
+    source = {'場面': '褒められた', 'その場で書いた気持ち': '嬉しくなかった'}
+    observation = '褒められたのに、嬉しくなかったんですね。'
+    scene = {'source': source, 'observation': observation,
+             'other_scene_terms': ['誘われ', '頼まれ', '悲しかった', '寂しかった'], 'closing': False}
+    request = NaturalReplyInput('initial-scene-scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+                                        'initial_scene': scene}),
+        recipient_voice_version=FOCUSED_RECIPIENT_VOICE_VERSION)
+    follow = '褒め言葉をどう受け取ったか、ご自身の言葉で聞けたことを大切にしたいです。'
+    accepted = NaturalReply(f'{observation}\n\n{follow}', 'synthetic', request.source_prefix_ref)
+    assert validate_reply(accepted, request) == accepted
+    with pytest.raises(NaturalReplyError, match='natural_reply_invalid'):
+        validate_reply(replace(accepted, text=f'{observation}\n\n{text}'), request)
+
+
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,
                               display_name=None, profile_gets=None):
     from emlis_thread_factory import application_thread_service
@@ -292,6 +382,26 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
     assert all(x not in public for x in ("source_prefix_ref", "material_json", "NATURAL_REPLY", "self-hosted-test-4b"))
 
 
+def test_current_writer_receives_factual_and_follow_guidance_with_same_source(natural_case):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        GROUNDED_RECIPIENT_VOICE_VERSION, PREVIOUS_RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSION,
+        build_natural_reply_messages)
+
+    user, parent, service, calls = natural_case
+    initial = run(service.start(user, parent))
+    previous, grounded, current = [build_natural_reply_messages(replace(calls[0], recipient_voice_version=version))
+        for version in (PREVIOUS_RECIPIENT_VOICE_VERSION, GROUNDED_RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSION)]
+    assert previous[1] == grounded[1] == current[1]
+    for guidance in ('伝聞にするのは', '因果を結ばない', '強度は言葉の温度', 'Emlisが本人に伝えたい言葉'):
+        assert guidance not in previous[0]['content']
+        assert guidance in grounded[0]['content'] and guidance in current[0]['content']
+    for guidance in ('時を示す語は本人が結びつけた', '選択欄の感情は出来事と別に', '今聞いたEmlis'):
+        assert guidance not in grounded[0]['content']
+        assert guidance in current[0]['content']
+    assert run(service.get(user, parent)) == initial
+    assert len(calls) == 1
+
+
 def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_address(natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import RECIPIENT_VOICE_VERSION
 
@@ -340,14 +450,16 @@ def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_addr
     assert len(calls) == 1
 
 
-def test_prechange_receipt_retries_with_original_prompt_and_reader_keeps_a_correctable_suffix(natural_case, qdb, monkeypatch):
+@pytest.mark.parametrize('prior_voice', [None, 'emlis_recipient_voice.v1', 'emlis_recipient_voice.v2'])
+def test_prechange_receipt_retries_with_original_prompt_and_reader_keeps_a_correctable_suffix(
+        natural_case, qdb, monkeypatch, prior_voice):
     import cocolon_meaning_experience_engine.natural_reply as natural_reply
 
     user, parent, service, calls = natural_case
     before = f'Emlis、{BODY}'
 
     async def old_source(material):
-        assert material.recipient_voice_version is None
+        assert material.recipient_voice_version == prior_voice
         calls.append(material)
         return NaturalReply(before, 'synthetic-old-reply', material.source_prefix_ref)
 
@@ -363,16 +475,19 @@ def test_prechange_receipt_retries_with_original_prompt_and_reader_keeps_a_corre
 
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
     with monkeypatch.context() as prechange:
-        prechange.setattr(natural_reply, 'RECIPIENT_VOICE_VERSION', None)
+        prechange.setattr(natural_reply, 'RECIPIENT_VOICE_VERSION', prior_voice)
+        prechange.setattr(natural_reply, '_RECIPIENT_FOCUS_MESSAGE', '')
         pending = run(service.start(user, parent))
     assert pending['can_retry']
     reopened = run(service.action(user, pending['thread_id'], action='retry_response',
         expected_revision=pending['revision'], idempotency_key='save-legacy-reply', operation_id=pending['operation_id']))
     original = run(service.store.read(user, input_id=parent))
     receipt, = [e['payload'] for e in original['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert 'recipient_voice_version' not in receipt and receipt['reply']['text'] == before
+    persisted_text = BODY if prior_voice else before
+    assert receipt.get('recipient_voice_version') == prior_voice
+    assert receipt['reply']['text'] == persisted_text
     saved, = [e for e in original['events'] if e['kind'] == 'OBSERVATION']
-    assert saved['payload']['text'] == saved['payload']['artifact']['text'] == before
+    assert saved['payload']['text'] == saved['payload']['artifact']['text'] == persisted_text
     assert reopened['current_observation'] == {'event_id': saved['id'], 'text': BODY}
     assert run(service.get(user, parent))['current_observation'] == reopened['current_observation']
     corrected = run(service.correct_interpretation(user, reopened['thread_id'], target_event_id=saved['id'],
