@@ -84,6 +84,8 @@ def bind_reply(messages):
     ('NODES', False), ('RELATIONS', False), ('PROVIDER', False), ('TOKEN_BUDGET', False),
     ('PROMPT_BUILD', False), ('NODES', 'same-process'), ('NODES', 'restart'),
     ('NODES', 'restart-invalid'), ('NODES', 'storage-unavailable'),
+    ('NODES', 'merge-nodes'), ('NODES', 'merge-relations'), ('NODES', 'restart-relations'),
+    ('NODES', 'merge-relations-invalid-cache'), ('NODES', 'merge-relations-rate-limited'),
 ])
 def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
     db, db_rpc = sql_source
@@ -118,7 +120,10 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             original['category'], original['emotions'], '[]']
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)', params)
     seen, commits, ownership_checks, snapshots = [], [], [], []
+    merge_hashes = {}
     new_worker = retry_merge and retry_merge.startswith('restart')
+    interrupted_phase = 'NODES' if retry_merge == 'merge-nodes' else (
+        'RELATIONS' if retry_merge and 'relations' in retry_merge else 'PLAN')
 
     async def tracked_rpc(name, payload):
         if name == 'analysis_cumulative_commit':
@@ -137,14 +142,18 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         seen.append((kind, phase))
         if rejected_phase == 'PROVIDER':
             return httpx.Response(503)
-        if retry_merge and (kind, phase) == ('MERGE', 'PLAN') and seen.count((kind, phase)) == 1:
+        if retry_merge and (kind, phase) == ('MERGE', interrupted_phase) and seen.count((kind, phase)) == 1:
             if new_worker:
                 raise asyncio.CancelledError()
+            if retry_merge == 'merge-relations-rate-limited':
+                return httpx.Response(429, headers={'Retry-After': '180'})
             return httpx.Response(503)
         completion = body['max_tokens'] if rejected_phase == 'TOKEN_BUDGET' and phase == 'NODES' else 20
+        raw = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
+        if kind == 'MERGE':
+            merge_hashes[phase] = sha256(raw.encode()).hexdigest()
         return httpx.Response(200, json=dict(model='synthetic-v24', usage=dict(completion_tokens=completion),
-            choices=[dict(finish_reason='stop', message=dict(role='assistant',
-                content=json.dumps(packet, ensure_ascii=False, separators=(',', ':'))))]))
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=raw))]))
 
     def new_source():
         return sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://synthetic.invalid/chat/completions',
@@ -247,12 +256,19 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             if new_worker:
                 with pytest.raises(asyncio.CancelledError):
                     await worker._run_map_job(first, generate)
+            elif retry_merge == 'merge-relations-rate-limited':
+                with pytest.raises(HTTPException, match='analysis_model_rate_limited') as error:
+                    await worker._run_map_job(first, generate)
+                assert error.value.status_code == 429 and error.value.headers == {'Retry-After': '180'}
             else:
                 with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
                     await worker._run_map_job(first, generate)
             assert not commits
             assert set(claims) == {1}
             claims.clear()
+            if retry_merge == 'merge-relations-invalid-cache':
+                _, _, history, _ = next(iter(worker._map_history_retries.values()))
+                history.merge_phases['NODES'][1]['raw'] += ' '
             second = replace(first, attempts=2)
             if new_worker:
                 assert not worker._map_history_retries
@@ -305,11 +321,15 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
 
     phases = core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES
     direct_phases = phases[:phases.index(rejected_phase)]
+    interrupted_index = phases.index(interrupted_phase)
+    resumed_index = interrupted_index if retry_merge and not new_worker else 0
+    if retry_merge == 'merge-relations-invalid-cache':
+        resumed_index = phases.index('NODES')
     assert seen == ([('DIRECT', phase) for phase in direct_phases]
         + [('LEAF', phase) for _ in range(2) for phase in phases]
-        + ([('MERGE', 'PLAN')] if retry_merge else [])
+        + ([('MERGE', phase) for phase in phases[:interrupted_index + 1]] if retry_merge else [])
         + ([('LEAF', phase) for phase in phases] if retry_merge == 'restart-invalid' else [])
-        + [('MERGE', phase) for phase in phases])
+        + [('MERGE', phase) for phase in phases[resumed_index:]])
     assert ownership_checks[0] == seen[:len(direct_phases)]
     assert ownership_checks[-1] == seen
     assert len(commits) == 1
@@ -319,6 +339,8 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         assert commits[0]['p_end'] == snapshots[0][1]
     assert commits[0]['p_private_evidence']['coverage']['source_count'] == 2
     assert set(commits[0]['p_private_evidence']['source_record_refs']) == set(leaf_refs)
+    assert commits[0]['p_private_evidence']['graph']['meaning_review']['node_local_plan']['phase_raw_hashes'] == [
+        merge_hashes[phase] for phase in phases]
     assert result['refreshed'] and readback['items'][0]['id'] == result['report_id']
 
 

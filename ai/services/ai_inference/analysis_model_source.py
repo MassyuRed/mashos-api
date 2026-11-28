@@ -220,11 +220,11 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         self._prompt_version = semantic_prompt_version
 
     async def _node_local_v4(self, prepared, *, pipeline_deadline=None, per_phase=False):
-        """Exactly three acquisitions, with a bounded deadline for every HTTP call.
+        """Admit the three phases in order, with a bounded deadline for each HTTP call.
 
         All unmodified raw/finish/message hashes survive in the final private
-        artifact. This is structural assembly, not one sequence or a repair.
-        Failure/cancellation never starts a later phase, retry or fallback.
+        artifact. The same worker can reuse admitted MERGE phases on a later
+        queue attempt. Failure or cancellation ends the current attempt.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
         core.require(semantic_analysis_input_fits(prepared), 'analysis_semantic_history_capacity_exceeded')
@@ -244,6 +244,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             if pipeline_deadline is not None:
                 end = min(pipeline_deadline, loop.time() +
                     len(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES) * SEMANTIC_HTTP_TIMEOUT_SECONDS)
+        merge_phase_responses = None
+        if per_phase and compact_merge:
+            from analysis_job_progress import map_merge_phase_responses
+            merge_phase_responses = map_merge_phase_responses(prepared)
         remaining_tokens = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
@@ -271,73 +275,87 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 and len(prepared.frozen.members) >= 2):
                             raise AnalysisDirectHistoryPromptTooLarge('analysis_model_source_unavailable')
                         raise core.AnalysisSemanticError('analysis_semantic_history_capacity_exceeded')
-                    stage = 'deadline'
-                    if not per_phase:
-                        phase_end = min(end, loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS)
-                    remaining = phase_end - loop.time()
-                    if remaining <= SEMANTIC_V4_RESPONSE_RESERVE_SECONDS:
-                        raise TimeoutError('analysis_model_source_timeout')
-                    body = dict(model=self.model, messages=messages, temperature=0, max_tokens=tokens,
-                        stream=False, chat_template_kwargs={'enable_thinking': False},
-                        generation_seconds=min(210.0, remaining - SEMANTIC_V4_RESPONSE_RESERVE_SECONDS))
-                    stage = 'request_bytes'
-                    request_bytes = len(core.semantic_map_canonical(body).encode())
-                    core.require(request_bytes <= SEMANTIC_MAX_REQUEST_BYTES,
-                        'analysis_semantic_history_capacity_exceeded')
-                    stage = 'transport'
-                    async with asyncio.timeout_at(phase_end), client.stream('POST', self.endpoint,
-                            headers={'Authorization': 'Bearer ' + self._api_key}, json=body,
-                            timeout=httpx.Timeout(remaining, connect=min(15.0, remaining))) as response:
-                        stage, status = 'http_status', response.status_code
-                        if status == 429:
-                            raise AnalysisModelRateLimited(response.headers.get('Retry-After'))
-                        if status != 200:
-                            raise RuntimeError('analysis_model_source_unavailable')
-                        stage = 'response_read'
-                        payload = bytearray()
-                        async for chunk in response.aiter_bytes(chunk_size=16384):
-                            payload.extend(chunk)
-                            if len(payload) > MAX_RESPONSE_BYTES:
-                                raise ValueError('phase_response_too_large')
-                    if loop.time() >= phase_end:
-                        raise TimeoutError('analysis_model_source_timeout')
-                    stage = 'response_json'
-                    data = json.loads(payload)
-                    # A heartbeat commits HTTP 200 before the native result.
-                    if data == {'error': 'analysis_bridge_unavailable', 'status': 503}:
-                        stage = 'bridge_unavailable'
-                        raise ValueError('phase_bridge_unavailable')
-                    stage = 'response_model'
-                    if type(data) is not dict or data.get('model') != self.model:
-                        raise ValueError('phase_model_changed')
-                    stage = 'response_choices'
-                    choices = data.get('choices')
-                    if type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict:
-                        raise ValueError('phase_choice_invalid')
-                    choice, message = choices[0], choices[0].get('message')
-                    finish_reason = choice.get('finish_reason')
-                    if finish_reason != 'stop':
-                        stage = 'generation_length' if finish_reason == 'length' else 'generation_finish'
-                        raise ValueError('phase_not_complete')
-                    stage = 'response_message'
-                    if (type(message) is not dict or message.get('role') != 'assistant' or message.get('tool_calls')
-                            or message.get('function_call') or message.get('reasoning_content')):
-                        raise ValueError('phase_not_complete')
-                    stage = 'response_content'
-                    if type(message.get('content')) is not str or not message['content'].strip():
-                        raise ValueError('phase_not_complete')
-                    raw = message['content']
-                    stage = 'response_usage'
-                    usage = data.get('usage')
-                    completion = usage.get('completion_tokens') if type(usage) is dict else None
-                    if type(completion) is not int or not 1 <= completion <= tokens:
-                        raise ValueError('phase_usage_invalid')
+                    messages_hash = core.semantic_map_hash(messages)
+                    logical_messages_hash = core.semantic_map_hash(legacy_messages(messages)) if compact_merge else None
+                    stage = 'resume_phase'
+                    cached = merge_phase_responses.get(phase) if merge_phase_responses is not None else None
+                    receipt = cached[1] if cached and cached[0] == tokens else None
+                    reused = (receipt is not None and receipt['messages_sha256'] == messages_hash
+                        and receipt['logical_messages_sha256'] == logical_messages_hash
+                        and hashlib.sha256(receipt['raw'].encode()).hexdigest() == receipt['raw_sha256'])
+                    if reused:
+                        raw, completion = receipt['raw'], receipt['completion_tokens']
+                    else:
+                        if cached is not None:
+                            merge_phase_responses.pop(phase)
+                        stage = 'deadline'
+                        if not per_phase:
+                            phase_end = min(end, loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS)
+                        remaining = phase_end - loop.time()
+                        if remaining <= SEMANTIC_V4_RESPONSE_RESERVE_SECONDS:
+                            raise TimeoutError('analysis_model_source_timeout')
+                        body = dict(model=self.model, messages=messages, temperature=0, max_tokens=tokens,
+                            stream=False, chat_template_kwargs={'enable_thinking': False},
+                            generation_seconds=min(210.0, remaining - SEMANTIC_V4_RESPONSE_RESERVE_SECONDS))
+                        stage = 'request_bytes'
+                        request_bytes = len(core.semantic_map_canonical(body).encode())
+                        core.require(request_bytes <= SEMANTIC_MAX_REQUEST_BYTES,
+                            'analysis_semantic_history_capacity_exceeded')
+                        stage = 'transport'
+                        async with asyncio.timeout_at(phase_end), client.stream('POST', self.endpoint,
+                                headers={'Authorization': 'Bearer ' + self._api_key}, json=body,
+                                timeout=httpx.Timeout(remaining, connect=min(15.0, remaining))) as response:
+                            stage, status = 'http_status', response.status_code
+                            if status == 429:
+                                raise AnalysisModelRateLimited(response.headers.get('Retry-After'))
+                            if status != 200:
+                                raise RuntimeError('analysis_model_source_unavailable')
+                            stage = 'response_read'
+                            payload = bytearray()
+                            async for chunk in response.aiter_bytes(chunk_size=16384):
+                                payload.extend(chunk)
+                                if len(payload) > MAX_RESPONSE_BYTES:
+                                    raise ValueError('phase_response_too_large')
+                        if loop.time() >= phase_end:
+                            raise TimeoutError('analysis_model_source_timeout')
+                        stage = 'response_json'
+                        data = json.loads(payload)
+                        # A heartbeat commits HTTP 200 before the native result.
+                        if data == {'error': 'analysis_bridge_unavailable', 'status': 503}:
+                            stage = 'bridge_unavailable'
+                            raise ValueError('phase_bridge_unavailable')
+                        stage = 'response_model'
+                        if type(data) is not dict or data.get('model') != self.model:
+                            raise ValueError('phase_model_changed')
+                        stage = 'response_choices'
+                        choices = data.get('choices')
+                        if type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict:
+                            raise ValueError('phase_choice_invalid')
+                        choice, message = choices[0], choices[0].get('message')
+                        finish_reason = choice.get('finish_reason')
+                        if finish_reason != 'stop':
+                            stage = 'generation_length' if finish_reason == 'length' else 'generation_finish'
+                            raise ValueError('phase_not_complete')
+                        stage = 'response_message'
+                        if (type(message) is not dict or message.get('role') != 'assistant' or message.get('tool_calls')
+                                or message.get('function_call') or message.get('reasoning_content')):
+                            raise ValueError('phase_not_complete')
+                        stage = 'response_content'
+                        if type(message.get('content')) is not str or not message['content'].strip():
+                            raise ValueError('phase_not_complete')
+                        raw = message['content']
+                        stage = 'response_usage'
+                        usage = data.get('usage')
+                        completion = usage.get('completion_tokens') if type(usage) is dict else None
+                        if type(completion) is not int or not 1 <= completion <= tokens:
+                            raise ValueError('phase_usage_invalid')
+                        receipt = dict(phase=phase, messages_sha256=messages_hash, raw=raw,
+                            raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop',
+                            completion_tokens=completion)
+                        if compact_merge:
+                            receipt['logical_messages_sha256'] = logical_messages_hash
                     remaining_tokens -= completion
-                    receipts.append(dict(phase=phase, messages_sha256=core.semantic_map_hash(messages),
-                        raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest(),
-                        finish_reason='stop', completion_tokens=completion))
-                    if compact_merge:
-                        receipts[-1]['logical_messages_sha256'] = core.semantic_map_hash(legacy_messages(messages))
+                    receipts.append(receipt)
                     stage = 'phase_json'
                     value = core._load(raw)
                     if compact_merge:
@@ -364,9 +382,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         stage = 'checkpoint'
                         if loop.time() >= phase_end:
                             raise TimeoutError('analysis_model_source_timeout')
-                        from analysis_job_progress import checkpoint_v24_phase
-                        async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
-                            await checkpoint_v24_phase()
+                        if not reused:
+                            from analysis_job_progress import checkpoint_v24_phase
+                            async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
+                                await checkpoint_v24_phase()
+                            # Keep the native receipt intact for the existing
+                            # build, with the same byte bound as a retained leaf.
+                            if merge_phase_responses is not None and len(raw.encode()) <= 65536:
+                                merge_phase_responses[phase] = (tokens, receipt)
             phase, stage, status = 'ASSEMBLE', 'artifact', None
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:
