@@ -8,7 +8,8 @@ import pytest
 
 import kokoro_weather_service as weather
 from cocolon_meaning_experience_engine.natural_reply import (
-    BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
+    BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+    FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
     NaturalReply, QWEN_9B_NATURAL_ALIAS,
     build_natural_reply_messages,
 )
@@ -204,33 +205,86 @@ def test_entitled_context_in_active_thread_phases(
     assert run(service.get(user, parent)) == skipped
     assert len(messages) == 3
     materials = [json.loads(row[-1]['content']) for row in messages]
-    assert (past_memo in messages[0][-1]['content']) is (tier != 'free' and related_history)
+    assert (past_memo in messages[0][-1]['content']) is (tier != 'free' and related_history and not focused_reply)
     receipts = None
     if focused_reply or not related_history:
         saved = run(service.store.read(user, input_id=parent))
         receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     if focused_reply:
         assert [receipt['recipient_voice_version'] for receipt in receipts] == [FOCUSED_RECIPIENT_VOICE_VERSION] * 3
+        assert receipts[0]['writer_context_version'] == BOUND_INITIAL_SCENE_CONTEXT_VERSION
+        assert materials[0] == {'場面': '褒められた', 'その場で書いた気持ち': '嬉しくなかった'}
+        assert initial['current_observation']['text'].startswith('褒められたのに、嬉しくなかったんですね。\n\n')
         assert materials[1:] == [{'問いが指す場面': '褒められた', '今回の本人の言葉': 'その時は重かった。'}] * 2
         assert [e['writer_context_version'] for e in receipts[1:]] == [BOUND_ANSWER_FOLLOW_CONTEXT_VERSION] * 2
-        assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts[1:])
+        assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts)
         for result in (refined, skipped):
             assert result['current_observation']['text'] == (
                 '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。'
                 '\n\n褒められた言葉の重さも、ここで聞かせてくださったのですね。')
-    if tier != 'premium':
+    if tier != 'premium' or focused_reply:
         assert not read_attempts and all('prior_premium_context' not in row for row in materials)
         return
     assert read_attempts
-    eligible_contexts = materials[:1] if focused_reply else materials
     assert all(row['prior_premium_context']['kokoro_graph'] == chart and
                row['prior_premium_context']['watashi_map']['structures'] == map_facts['structures']
-               for row in eligible_contexts)
+               for row in materials)
     assert all('その時は重かった。' in row[-1]['content'] for row in messages[1:])
     assert all('昨日は白い鳥を見に行った。' not in row[-1]['content'] for row in messages)
     if not related_history and not focused_reply:
         assert [e['writer_context_version'] for e in receipts[1:]] == [ISSUED_ANSWER_RECEPTION_VERSION] * 2
         assert all(material['本人の補足'] == 'その時は重かった。' for material in materials[1:])
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_first_unanswered_skip_keeps_the_same_grounded_observation(natural_questions, qdb, monkeypatch, tier):
+    import emlis_thread_store
+    from cocolon_meaning_experience_engine.natural_reply import SelfHostedNaturalReplySource
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=THREE)
+    insert_past(qdb, user, '以前は友人に褒められたが、気持ちが重かった。')
+    messages = []
+    follows = [
+        'どんな気持ちだったかをご自身の言葉で聞けたことを、Emlisは大切にしたいです。',
+        '褒め言葉があったと聞いた今も、そこに嬉しさを足さずに受け止めたいです。',
+    ]
+
+    def transport(request):
+        messages.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': follows[len(messages)-1]}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    monkeypatch.setenv('COCOLON_EMLIS_FOCUSED_REPLY', 'true')
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    initial = run(service.start(user, parent))
+    failed = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal failed
+        if not failed and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', [])):
+            failed = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    pending = run(service.action(user, initial['thread_id'], action='skip',
+        question_id=initial['pending_question']['question_id'], expected_revision=initial['revision'],
+        idempotency_key='skip-bound-scene'))
+    assert failed and pending['can_retry'] and len(messages) == 2
+    final = run(service.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-skip-bound-scene',
+        operation_id=pending['operation_id']))
+    assert final['state'] == 'COMPLETED' and final['pending_question'] is None
+    assert run(service.get(user, parent)) == final
+    assert [json.loads(message[-1]['content']) for message in messages] == [
+        {'場面': '褒められた', 'その場で書いた気持ち': '嬉しくなかった'}] * 2
+    assert '回答を見送った' not in messages[0][0]['content']
+    assert '回答を見送った' in messages[1][0]['content']
+    for result, follow in zip((initial, final), follows, strict=True):
+        assert result['current_observation']['text'] == '褒められたのに、嬉しくなかったんですね。\n\n' + follow
 
 
 @pytest.mark.parametrize('voice', ['v4', 'v5', 'bound'])

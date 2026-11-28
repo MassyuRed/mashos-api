@@ -64,6 +64,56 @@ def test_bound_answer_follow_rejects_recorded_reply_defects(raw, reason):
         assert text == '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。\n\n' + raw
 
 
+@pytest.mark.parametrize('memo,action,expected', [
+    ('褒められたのに、嬉しくなかった。誘われたのに、悲しかった。頼まれたのに、寂しかった。', '',
+     '褒められたのに、嬉しくなかったんですね。'),
+    ('先生に褒められたけど、少し寂しかった。友人に誘われたのに、悲しかった。', '',
+     '先生に褒められたけど、少し寂しかったんですね。'),
+    ('彼は褒められたのに、嬉しくなかった。友人に誘われたのに、悲しかった。', '', None),
+    ('褒められたのに、嬉しくなかった。次は返事をしたい。友人に誘われたのに、悲しかった。', '', None),
+    ('褒められたのに、嬉しくなかった。友人に誘われたのに、悲しかった。', '資料を書いた。', None),
+    ('褒められたのに、嬉しくなかった。', '', None),
+])
+def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, action, expected):
+    from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread
+    from cocolon_meaning_experience_engine.natural_reply import _bound_initial_scene
+    from test_cmee_emlis_q1_thread import initial
+
+    request = initial(memo, action)
+    original = request.current_input_bundle.raw_current_input
+    scene = _bound_initial_scene(admit_emlis_thread(request), original, 'PRE_QUESTION', current_only=False)
+    assert (scene and scene['observation']) == expected
+
+
+@pytest.mark.parametrize('text', [
+    '褒められたり誘われたり頼まれたりしても、その時だけ嬉しくなかったり悲しくなったり寂しくなったりするその事実を、そのまま受け止めています。',
+    'Emlisはその気持ちの重さをそのまま受け止めました。',
+    'その時だけ嬉しくなかったのですね。',
+    '友人に褒められたときのことを話してくださったのですね。',
+    'この場面で寂しかったことを聞かせてくださったんですね。',
+    '褒められたのに、嬉しくなかったんですね。',
+])
+def test_bound_initial_scene_rejects_unrelated_events_and_unwritten_claims(text):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_INITIAL_SCENE_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION,
+        validate_reply,
+    )
+
+    source = {'場面': '褒められた', 'その場で書いた気持ち': '嬉しくなかった'}
+    observation = '褒められたのに、嬉しくなかったんですね。'
+    scene = {'source': source, 'observation': observation,
+             'other_scene_terms': ['誘われ', '頼まれ', '悲しかった', '寂しかった'], 'closing': False}
+    request = NaturalReplyInput('initial-scene-scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+                                        'initial_scene': scene}),
+        recipient_voice_version=FOCUSED_RECIPIENT_VOICE_VERSION)
+    follow = '褒め言葉をどう受け取ったか、ご自身の言葉で聞けたことを大切にしたいです。'
+    accepted = NaturalReply(f'{observation}\n\n{follow}', 'synthetic', request.source_prefix_ref)
+    assert validate_reply(accepted, request) == accepted
+    with pytest.raises(NaturalReplyError, match='natural_reply_invalid'):
+        validate_reply(replace(accepted, text=f'{observation}\n\n{text}'), request)
+
+
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,
                               display_name=None, profile_gets=None):
     from emlis_thread_factory import application_thread_service
