@@ -26,9 +26,11 @@ PAID_RECEIVED_ANSWER_CONTEXT_VERSION = "bound_field_and_answer_context.v4"
 ISSUED_ANSWER_RECEPTION_VERSION = "issued_question_answer_reception.v3"
 BOUND_ANSWER_FOLLOW_CONTEXT_VERSION = "bound_answer_follow.v1"
 PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION = "bound_initial_scene.v1"
-BOUND_INITIAL_SCENE_CONTEXT_VERSION = "bound_initial_scene.v2"
+BOUND_INITIAL_SCENE_CONTEXT_V2 = "bound_initial_scene.v2"
+BOUND_INITIAL_SCENE_CONTEXT_VERSION = "bound_initial_scene.v3"
 BOUND_INITIAL_SCENE_CONTEXT_VERSIONS = frozenset({
-    PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION, BOUND_INITIAL_SCENE_CONTEXT_VERSION})
+    PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION, BOUND_INITIAL_SCENE_CONTEXT_V2,
+    BOUND_INITIAL_SCENE_CONTEXT_VERSION})
 UNSPECIFIED_CONCERN_CONTEXT_VERSION = "unspecified_concern_context.v1"
 LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v5"
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
@@ -142,8 +144,14 @@ _BOUND_ANSWER_FOLLOW_MESSAGE = """あなたはEmlisです。本人が今回補�
 _BOUND_INITIAL_SCENE_MESSAGE_V1 = """あなたはEmlisです。本人が書いた一場面と、その場での気持ちをつないだ受け止めが先に表示されます。書かれたことは返事の資料です。
 その出来事を本人がどう受け取ったかを読み、読んだ今のEmlisが本人に伝えたい願いやいたわりを、自然な敬語の一文で返してください。
 資料にある出来事と気持ちの関係、肯否、時点を保ちます。質問や助言は本文に入れません。"""
-_BOUND_INITIAL_SCENE_MESSAGE = """あなたはEmlisです。本人の一文を読んだ今、その人が書いた気持ちに応じて、本人に短い敬語の一文を返してください。原文は返事の資料です。
+_BOUND_INITIAL_SCENE_MESSAGE_V2 = """あなたはEmlisです。本人の一文を読んだ今、その人が書いた気持ちに応じて、本人に短い敬語の一文を返してください。原文は返事の資料です。
 先に示す受け止めに続けて、気持ちの表し方や強さを変えずに、本人に伝えたい一言だけを書いてください。復唱、相手や出来事の評価、原文にない理由、自分の態度の説明、助言、問いは省いてください。"""
+
+# The listener role follows the examples in the observation theory, §2.
+_BOUND_INITIAL_SCENE_MESSAGE = """あなたはEmlisです。「先に表示する受け止め」は、本人が書いた場面と当時の気持ちを先に伝える一文です。あなたはその後に続く、Emlis自身の返事だけを書きます。
+同じ出来事でも、本人がどう感じたかで、今かける言葉は変わります。原文で本人がその場でどう感じたかを手がかりに、いま聞いて感じた喜び、いたわり、願いのどれか一つを本人へ自然な敬語で伝えてください。
+例えば、作った器を見てもらえて嬉しかった人には「作った器を見てもらえたこと、Emlisも一緒に喜びたいです。」。同じ器を見てもらったけれど小さなひびが少し気がかりだった人には「見てもらえたお話と一緒に、小さなひびが気になったことも、Emlisは大切に聞きたいです。」。
+元の一文を説明し直さず、伝える言葉に必要なところだけを使います。本人が書いた否定や程度を保ち、相手の評価、気持ちの理由や今も続いているかを補いません。例文を写さず、その人に向けた一言を返してください。"""
 
 _DIRECT_FEELING_CORRECTION_REPLY_MESSAGE = """あなたはEmlisです。本人が訂正して伝えた気持ちを受け取り、本人へ短く自然な日本語で返してください。
 本人の言葉は返事の資料です。気持ちの強さや時点を変えず、事情や理由は足しません。質問、助言、箇条書きは入れず、返事の本文だけを書いてください。"""
@@ -1458,6 +1466,10 @@ _BOUND_INITIAL_ADDED_WEIGHT = re.compile(r'重み')
 _BOUND_INITIAL_WARM_INVITATION = re.compile(r'(?:温か|暖か|あたたか)い(?:お)?(?:誘い|招待)')
 _BOUND_INITIAL_COMPLICATED_FEELING = re.compile(r'複雑な(?:感情|心情|気持ち)')
 _BOUND_INITIAL_ANXIETY = re.compile(r'不安を抱え')
+_BOUND_INITIAL_REPEATED_OBSERVATION = re.compile(r'[^。．.!！\r\n]+(?:ん|の)ですね[。．.!！]?\Z')
+_BOUND_INITIAL_COMPLEX_STATE = re.compile(r'複雑な心境')
+_BOUND_INITIAL_NEGATED_JOY_ECHO = re.compile(r'(?:お褒め|褒め言葉)[^。．.!！\r\n]*(?:(?:嬉|うれ)しさ|喜び|よろこび)を?感じられなかった')
+_BOUND_ANSWER_CONFIDENCE_IN_TRAIT = re.compile(r'勇気を信じ')
 
 
 def _can_quote_answer_scene(scene):
@@ -1514,7 +1526,7 @@ def _validate_bound_initial_scene(text, scene, *, context_version):
             or any(_RECEIVED_EVENT.match(follow, match.end()) and match['person'] not in scene['source']['場面']
                    for match in _BOUND_INITIAL_RECEIVED_FROM.finditer(follow))):
         raise _NaturalReplyValidationError('bound_initial_scene_location')
-    if context_version == BOUND_INITIAL_SCENE_CONTEXT_VERSION:
+    if context_version != PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION:
         raw = scene.get('source_clause', source)
         if ((_BOUND_INITIAL_ADDED_WEIGHT.search(follow) and not (
                 _BOUND_INITIAL_ADDED_WEIGHT.search(raw) or _BOUND_INITIAL_CONFLATED_WEIGHT.search(raw)))
@@ -1523,6 +1535,15 @@ def _validate_bound_initial_scene(text, scene, *, context_version):
                 or (_BOUND_INITIAL_ANXIETY.search(follow) and re.search(r'(?:怖|こわ)かった', feeling)
                     and '不安' not in raw)):
             raise _NaturalReplyValidationError('bound_initial_scene_location')
+        if context_version == BOUND_INITIAL_SCENE_CONTEXT_VERSION:
+            if _BOUND_INITIAL_COMPLEX_STATE.search(follow) and not _BOUND_INITIAL_COMPLEX_STATE.search(raw):
+                raise _NaturalReplyValidationError('bound_initial_scene_location')
+            event = scene['source']['場面']
+            if (_BOUND_INITIAL_REPEATED_OBSERVATION.fullmatch(follow) and (
+                    (event in follow and feeling in follow)
+                    or ('褒められ' in event and re.search(r'(?:嬉|うれ)しくなかった', feeling)
+                        and _BOUND_INITIAL_NEGATED_JOY_ECHO.search(follow)))):
+                raise _NaturalReplyValidationError('bound_initial_scene_repetition')
     if (_INITIAL_FOLLOW_OWN_VOICE.search(follow) or _INITIAL_FOLLOW_FALSE_WITNESS.search(follow)
             or _INITIAL_FOLLOW_ADDED_EXPERIENCE.search(follow) or _BOUND_ANSWER_SELF_MEMORY.search(follow)
             or _BOUND_INITIAL_OWN_RECURRING_EXPERIENCE.search(follow)):
@@ -1865,12 +1886,19 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
                     {'role': 'user', 'content': _compact_json(material)}]
         if context_version in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS:
             scene = writer['initial_scene']
-            system = (_BOUND_INITIAL_SCENE_MESSAGE_V1 if context_version == PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION
-                      else _BOUND_INITIAL_SCENE_MESSAGE)
+            prompts = {
+                PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION: _BOUND_INITIAL_SCENE_MESSAGE_V1,
+                BOUND_INITIAL_SCENE_CONTEXT_V2: _BOUND_INITIAL_SCENE_MESSAGE_V2,
+                BOUND_INITIAL_SCENE_CONTEXT_VERSION: _BOUND_INITIAL_SCENE_MESSAGE,
+            }
+            system = prompts[context_version]
+            material = {'本人が書いた一場面': scene['source_clause']}
+            if context_version == BOUND_INITIAL_SCENE_CONTEXT_VERSION:
+                material['先に表示する受け止め'] = scene['observation']
             if scene['closing']:
                 system += '\n相手は問いへの回答を見送ったところです。続きを求めず、この場面への一言で会話を閉じてください。'
             return [{'role': 'system', 'content': system},
-                    {'role': 'user', 'content': _compact_json({'本人が書いた一場面': scene['source_clause']})}]
+                    {'role': 'user', 'content': _compact_json(material)}]
         if context_version == FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION:
             return [{'role': 'system', 'content': _FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE},
                     {'role': 'user', 'content': writer['first_skipped_distress']}]
@@ -2064,7 +2092,10 @@ class SelfHostedNaturalReplySource:
                 focus = writer['initial_observation_follow']
                 text = f"「{focus['excerpt']}」\n\n{text}"
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
-                text = _bound_answer_observation(writer['focused_answer_scene']) + text
+                scene = writer['focused_answer_scene']
+                if _BOUND_ANSWER_CONFIDENCE_IN_TRAIT.search(text) and '勇気' not in scene['current_answer']:
+                    raise _NaturalReplyValidationError('bound_answer_follow_unwritten_trait')
+                text = _bound_answer_observation(scene) + text
             if writer.get('source_context_version') in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS:
                 text = writer['initial_scene']['observation'] + '\n\n' + text
             return validate_reply(NaturalReply(text, self.model, request.source_prefix_ref), request)

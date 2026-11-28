@@ -65,6 +65,43 @@ def test_bound_answer_follow_rejects_recorded_reply_defects(raw, reason):
         assert text == '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。\n\n' + raw
 
 
+@pytest.mark.parametrize('answer_text,allowed', [
+    ('その時は不安だった。', False),
+    ('不安だったけれど、勇気も出ました。', True),
+])
+def test_bound_answer_acquisition_rejects_unwritten_courage(answer_text, allowed):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, validate_reply,
+    )
+
+    scene = {'asked_event': '先生に誘われた', 'current_answer': answer_text}
+    request = NaturalReplyInput('answer-scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({'source_context_version': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                                        'focused_answer_scene': scene}))
+    raw = ('その不安な気持ち、Emlis はよく分かります。でも、先生から声をかけていただいたその瞬間、'
+           'Emlis もあなたの勇気を信じています。')
+    saved = NaturalReply(
+        f'「先生に誘われた」場面のことを、「{answer_text}」と教えてくださったんですね。\n\n{raw}',
+        QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+
+    def transport(http_request):
+        assert json.loads(json.loads(http_request.content)['messages'][-1]['content']) == {
+            '問いが指す場面': '先生に誘われた', '今回の本人の言葉': answer_text}
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    # The acquisition check leaves previously saved receipts readable.
+    assert validate_reply(saved, request) == saved
+    if allowed:
+        assert run(provider(request)) == saved
+    else:
+        with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
+            run(provider(request))
+        assert error.value.reason == 'bound_answer_follow_unwritten_trait'
+
+
 @pytest.mark.parametrize('memo,action,expected', [
     ('褒められたのに、嬉しくなかった。誘われたのに、悲しかった。頼まれたのに、寂しかった。', '',
      '褒められたのに、嬉しくなかったんですね。'),
@@ -103,6 +140,8 @@ def test_new_initial_scene_requires_complete_separate_recorded_pairs(memo, actio
     ('その言葉がもたらした重さを、Emlisは大切に聞いています。', 'bound_initial_scene_location'),
     ('褒められた言葉が嬉しくなかったというその重み、Emlis は確かに受け止めました。', 'bound_initial_scene_location'),
     ('その複雑な感情が伝わってきました。', 'bound_initial_scene_location'),
+    ('褒められながら嬉しくなかったとのこと、その複雑な心境を察します。', 'bound_initial_scene_location'),
+    ('お褒めをいただいても、嬉しさを感じられなかったのですね。', 'bound_initial_scene_repetition'),
     ('その瞬間に感じた重さを、今ここでお聞きしています。', 'bound_initial_scene_location'),
     ('その時だけ嬉しくなかったのですね。', 'bound_initial_scene_location'),
     ('友人に褒められたときのことを話してくださったのですね。', 'bound_initial_scene_location'),
@@ -175,6 +214,41 @@ def test_bound_initial_scene_preserves_invitation_and_feeling_as_written(follow)
 
     grounded = {**scene, 'source_clause': '先生からの温かいお誘いだったけど、不安を抱え、少し怖かった。'}
     assert validate_reply(reply, request_for(BOUND_INITIAL_SCENE_CONTEXT_VERSION, grounded)) == reply
+
+
+@pytest.mark.parametrize('closing', [False, True])
+def test_bound_initial_listener_uses_the_actual_first_sentence_and_rejects_echo(closing):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_INITIAL_SCENE_CONTEXT_V2, BOUND_INITIAL_SCENE_CONTEXT_VERSION,
+        build_natural_reply_messages, validate_reply,
+    )
+
+    scene = {'source': {'場面': '先生に誘われた', 'その場で書いた気持ち': '少し怖かった'},
+             'source_clause': '先生に誘われたけど、少し怖かった。',
+             'observation': '先生に誘われたけど、少し怖かったんですね。',
+             'other_scene_terms': ['友人に頼まれた', '寂しかった'], 'closing': closing}
+    request = NaturalReplyInput('initial-listener', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({
+            'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_VERSION, 'initial_scene': scene}))
+    legacy = replace(request, writer_material_json=json.dumps({
+        'source_context_version': BOUND_INITIAL_SCENE_CONTEXT_V2, 'initial_scene': scene}))
+    messages = build_natural_reply_messages(request)
+    assert json.loads(messages[1]['content']) == {
+        '本人が書いた一場面': scene['source_clause'], '先に表示する受け止め': scene['observation']}
+    assert json.loads(build_natural_reply_messages(legacy)[1]['content']) == {
+        '本人が書いた一場面': scene['source_clause']}
+    assert ('回答を見送った' in messages[0]['content']) is closing
+
+    raw = '先生に誘われたとのこと、少し怖かったんですね。'
+    echo = NaturalReply(f"{scene['observation']}\n\n{raw}", 'synthetic', request.source_prefix_ref)
+    assert validate_reply(echo, legacy) == echo
+    with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
+        validate_reply(echo, request)
+    assert error.value.reason == 'bound_initial_scene_repetition'
+    for follow in ('誘われたお話の中で、少し怖かったこともEmlisは大切に聞きたいです。',
+                   'お誘いのお話と一緒に、少し怖かったことまで聞かせてもらえたんですね。'):
+        accepted = replace(echo, text=f"{scene['observation']}\n\n{follow}")
+        assert validate_reply(accepted, request) == accepted
 
 
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,
