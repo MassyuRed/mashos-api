@@ -740,6 +740,33 @@ BRANCH_INTENTは比較したい意向であり、それ自体を各案のUSER_CH
 UNKNOWNは、その案で実際に理解できる範囲や生じる結果が未観測であることを表します。将来の結果を「本人が成果を書いていない」という記録不足へ読み替えず、その案の行動に即して説明します。'''
 
 
+_IF_MODEL_INSTRUCTION_CONDITIONAL = _IF_MODEL_INSTRUCTION_LEGACY + '''
+branch_contextは本人の保存マップから、この分岐に関係する選び方・場面だけを取り出した参照資料です。マップの読みを本人が今回選択・実行したことに置き換えません。記録上の条件と本人が今回書いた制約を区別します。
+各案は、渡された全ての起点、案の最初の行動、条件が成り立った場合に次に取れる具体的な行動、結果や条件がまだ分からない点の順で辿れる図にします。最初の行動から次の行動への線に、その場で確かめられる条件をcondition_refsで付けます。条件の違いで別の行動を考えられる場合は分岐を示します。不明な条件の成立、相手の反応、負担や結果を断定しません。具体的な仮の手順を作る材料が足りなければclarificationを返します。
+番号つきのPERSON_ALTERNATIVEが案の数だけ渡された場合は、一案につき対応する本人案の全文をUSER_CHOICEに置きます。その次に加える行動はSIMULATED_EXTENSIONです。PERSON_ALTERNATIVEがなければ、最初の行動もSIMULATED_EXTENSIONです。BRANCH_INTENTやCONSTRAINTを本人案にしません。本人が書いた必要条件は、適用する案のrequired_conditionsに全文とfield番号を残します。'''
+
+_IF_MODEL_INSTRUCTION_EXPLICIT_CONSTRAINTS = _IF_MODEL_INSTRUCTION_CONDITIONAL + '''
+本人のCONSTRAINTはすべての案に共通です。各案のrequired_conditionsに一件ずつ置き、本人の文の全文をtextへ、対応するfield番号一つをsource_refsへ入れます。条件の追記・言い換え・結合はしません。予測できない反応や案ごとに仮に確認する条件は別の行に置き、本人のCONSTRAINTの番号を付けません。'''
+
+
+_IF_MODEL_INSTRUCTION_NEXT_STEP = _IF_MODEL_INSTRUCTION_EXPLICIT_CONSTRAINTS + '''
+各案に、最初の行動を置いたあと、その場で確かめる具体的な条件をnext_conditionに一件書きます。本人の制約を書き換えず、next_conditionのsource_refsは空配列にします。本当かどうか分からない条件は、確かめる項目として書きます。
+nextには、その条件が当てはまった場合に初めて取れる、最初の行動とは違う具体的な一手を書きます。choiceからnextへつながる線にnext_conditionを付けます。最後のunknownでは、条件が成り立たない場合の未確定な点、または実際の結果や相手の反応で分からない点を、その案に即して述べます。各案の時間や手間など想定できる負担は具体的に説明し、分からない負担は推定せずunmodelled_factorsに置きます。'''
+
+
+def _conditional_branch_context(projection, anchors, *, include_scene_only=False):
+    refs = {anchor['node_ref'] for anchor in anchors}
+    structures = [dict(criterion=axis.get('criterion', axis['description']), description=axis['description'])
+                  for axis in projection['overview'].get('primary_structures', ())
+                  if refs.intersection(axis['node_refs'])]
+    if not structures and not (include_scene_only and projection['overview'].get('primary_structures')):
+        return None
+    return dict(primary_structures=structures, scenes=[
+        dict(node_ref=node['node_ref'], summary=node['summary'], explanation=node['explanation'],
+             context=node['context'][:4], unknowns=node['unknowns'])
+        for node in projection['nodes'] if node['node_ref'] in refs])
+
+
 def prepare_if_model_request(request, *, response=None):
     """Freeze owned material before the application makes one model request."""
     try:
@@ -797,13 +824,27 @@ def prepare_if_model_request(request, *, response=None):
             from .semantic_admission import AnalysisModelQuotedParentUnitsResponse
             _require(type(response) is AnalysisModelQuotedParentUnitsResponse,
                      'analysis_if_model_response_unbound')
-        for instruction in (_IF_MODEL_INSTRUCTION, _IF_MODEL_INSTRUCTION_STANDARD,
+        branch_context = (_conditional_branch_context(projection, anchors)
+                          if projection['wire_kind'] == 'watashi.map.v3' else None)
+        instructions = (_IF_MODEL_INSTRUCTION, _IF_MODEL_INSTRUCTION_STANDARD,
                             _IF_MODEL_INSTRUCTION_FIXED_PERSON,
                             _IF_MODEL_INSTRUCTION_PERSON_OPTIONS,
                             _IF_MODEL_INSTRUCTION_UNKNOWN_ORDER,
                             _IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES,
-                            _IF_MODEL_INSTRUCTION_LEGACY):
-            messages = [dict(role='system', content=instruction), dict(role='user', content=_json(material))]
+                            _IF_MODEL_INSTRUCTION_LEGACY)
+        if branch_context is not None:
+            instructions = (_IF_MODEL_INSTRUCTION_EXPLICIT_CONSTRAINTS, _IF_MODEL_INSTRUCTION_CONDITIONAL, *instructions)
+        next_step_context = (_conditional_branch_context(projection, anchors, include_scene_only=True)
+                             if projection['wire_kind'] == 'watashi.map.v3' else None)
+        if next_step_context is not None:
+            instructions = (_IF_MODEL_INSTRUCTION_NEXT_STEP, *instructions)
+        for instruction in instructions:
+            model_material = material
+            if instruction == _IF_MODEL_INSTRUCTION_NEXT_STEP:
+                model_material = dict(material, branch_context=next_step_context)
+            elif instruction in (_IF_MODEL_INSTRUCTION_EXPLICIT_CONSTRAINTS, _IF_MODEL_INSTRUCTION_CONDITIONAL):
+                model_material = dict(material, branch_context=branch_context)
+            messages = [dict(role='system', content=instruction), dict(role='user', content=_json(model_material))]
             request_ref = 'analysis-if-request:' + commitment([asdict(request), seed, messages])[7:]
             if response is None or (response.request_ref == request_ref
                     and response.messages_sha256 == commitment(messages)[7:]):
@@ -868,6 +909,14 @@ def _realize_model_set(prepared, response, packet):
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
     scenarios, graphs, shown = [], [], []
     ids, labels = set(), set()
+    instruction = prepared.messages()[0]['content']
+    require_next_step = instruction == _IF_MODEL_INSTRUCTION_NEXT_STEP
+    bind_constraints = require_next_step or instruction == _IF_MODEL_INSTRUCTION_EXPLICIT_CONSTRAINTS
+    conditional = bind_constraints or instruction == _IF_MODEL_INSTRUCTION_CONDITIONAL
+    explicit_constraints = {i: sources[i - 1]['text'] for i, ref in source_refs.items()
+                            if bind_constraints and ref in seed['constraint_refs']}
+    authored_choices = {_source_ref(_source(choice, request.authenticated_owner_scope))
+                        for choice in request.scenario_choices} if conditional else set()
     for proposal in packet['scenarios']:
         _require(_keys(proposal, 'scenario_id label nodes edges required_conditions frictions unmodelled_factors'),
                  'analysis_if_model_packet_invalid')
@@ -875,7 +924,7 @@ def _realize_model_set(prepared, response, packet):
                  'analysis_if_model_packet_invalid')
         ids.add(proposal['scenario_id'])
         label = _model_surface(proposal['label'])
-        normal = re.sub(r'[\s。．.!！?？、,，]+', '', label)
+        normal = _comparison_text(label)
         _require(normal not in labels, 'analysis_if_duplicate_choices')
         labels.add(normal)
         for key in ('nodes', 'edges', 'required_conditions', 'frictions', 'unmodelled_factors'):
@@ -887,13 +936,24 @@ def _realize_model_set(prepared, response, packet):
         digest = commitment([set_id, proposal['scenario_id']])[7:]
         scenario_ref, graph_id = 'analysis-if-scenario:' + digest + '@1', 'hypothetical:' + digest
         condition_ids, conditions = set(), []
+        retained_constraints = set()
         for condition in proposal['required_conditions']:
             _require(_keys(condition, 'condition_id text source_refs')
                      and _text(condition['condition_id'], 100) and condition['condition_id'] not in condition_ids,
                      'analysis_if_model_packet_invalid')
             condition_ids.add(condition['condition_id'])
             _model_source_numbers(condition['source_refs'], source_refs)
-            conditions.append(_model_surface(condition['text']))
+            text = _model_surface(condition['text'])
+            if bind_constraints:
+                referenced = explicit_constraints.keys() & set(condition['source_refs'])
+                if referenced:
+                    number = next(iter(referenced))
+                    _require(condition['source_refs'] == [number] and text == explicit_constraints[number]
+                             and number not in retained_constraints, 'analysis_if_model_constraint_unbound')
+                    retained_constraints.add(number)
+            conditions.append(text)
+        if bind_constraints:
+            _require(retained_constraints == explicit_constraints.keys(), 'analysis_if_model_constraint_unbound')
         nodes, visible_nodes, node_ids, origins = [], [], set(), set()
         for node in proposal['nodes']:
             _require(_keys(node, 'node_id step_kind origin text anchor_ref source_refs unknown_reasons')
@@ -938,6 +998,9 @@ def _realize_model_set(prepared, response, packet):
             by_condition = {row['condition_id']: row['text'] for row in proposal['required_conditions']}
             visible_edges.append(dict(edge_ref=edge['edge_id'], from_ref=edge['from'], to_ref=edge['to'],
                 visible_condition_labels=[by_condition[ref] for ref in edge['condition_refs']]))
+        if conditional:
+            _check_conditional_scenario(proposal, anchors, source_refs, authored_choices,
+                                        require_next_step=require_next_step)
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
         graph = dict(scenario_graph_id=graph_id, scenario_graph_version=1,
@@ -956,6 +1019,7 @@ def _realize_model_set(prepared, response, packet):
         shown.append(dict(scenario_ref=scenario_ref, branch_point_ref=request.branch_point_id, visible_label=label,
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
+    _require(not authored_choices, 'analysis_if_model_choice_unbound')
     primary = dict(kind=IF_KIND, wire_kind='watashi.if-route-set.v1', candidate_set_id=set_id,
         base_observed_map_ref=request.base_observed_map_ref, base_route_ref=request.base_route_ref,
         scenarios=scenarios, display_order=[scenario['scenario_artifact_ref'] for scenario in scenarios],
@@ -974,6 +1038,52 @@ def _realize_model_set(prepared, response, packet):
     _validate_storage(payload, request.authenticated_owner_scope)
     return AnalysisIfRouteOutcome(EngineStatus.GENERATED, ('analysis_if_model_set_generated',),
                                  AnalysisIfArtifact(_json(payload)))
+
+
+def _comparison_text(text):
+    return re.sub(r'[\s。．.!！?？、,，]+', '', text)
+
+
+def _check_conditional_scenario(proposal, anchors, source_refs, remaining_choices, *, require_next_step=False):
+    nodes = {node['node_id']: node for node in proposal['nodes']}
+    starts = {node_id: node['anchor_ref'] for node_id, node in nodes.items()
+              if node['origin'] == 'OBSERVED_ANCHOR'}
+    _require(set(starts.values()) == set(anchors) and len(starts) == len(anchors),
+             'analysis_if_model_anchor_unbound')
+    order = {node_id: index for index, node_id in enumerate(nodes)}
+    outgoing = {node_id: [] for node_id in nodes}
+    for edge in proposal['edges']:
+        origin, target = edge['from'], edge['to']
+        _require(nodes[origin]['origin'] != 'UNKNOWN' and order[origin] < order[target] and target not in starts,
+                 'analysis_if_conditional_route_incomplete')
+        outgoing[origin].append(edge)
+    first_steps = {edge['to'] for start in starts for edge in outgoing[start]}
+    _require(len(first_steps) == 1 and all(outgoing[start] for start in starts),
+             'analysis_if_conditional_route_incomplete')
+    first = next(iter(first_steps))
+    for node_id, node in nodes.items():
+        if node['origin'] == 'USER_CHOICE':
+            ref = source_refs[node['source_refs'][0]]
+            _require(node_id == first and ref in remaining_choices and proposal['label'] == node['text'],
+                     'analysis_if_model_choice_unbound')
+            remaining_choices.remove(ref)
+    next_steps = [edge for edge in outgoing[first]
+                  if edge['condition_refs'] and nodes[edge['to']]['origin'] == 'SIMULATED_EXTENSION']
+    _require(nodes[first]['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'} and next_steps,
+             'analysis_if_conditional_route_incomplete')
+    if require_next_step:
+        proposed_conditions = {condition['condition_id'] for condition in proposal['required_conditions']
+                               if not condition['source_refs']}
+        first_text = _comparison_text(nodes[first]['text'])
+        _require(any(proposed_conditions.intersection(edge['condition_refs'])
+                     and _comparison_text(nodes[edge['to']]['text']) != first_text
+                     and not nodes[edge['to']]['source_refs'] for edge in next_steps),
+                 'analysis_if_conditional_route_incomplete')
+    reachable = set(starts)
+    for node_id, node in nodes.items():
+        _require(node_id in reachable and (node['origin'] == 'UNKNOWN' or outgoing[node_id]),
+                 'analysis_if_conditional_route_incomplete')
+        reachable.update(edge['to'] for edge in outgoing[node_id])
 
 
 def _model_source_numbers(numbers, refs):
