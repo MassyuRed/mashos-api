@@ -4111,7 +4111,114 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
 _REQUESTED_NOUN_ACTION = re.compile(
     r'(?:[一-鿿々ぁ-ゖァ-ヺ]{1,16}?に)?(?P<target>[一-鿿々ぁ-ゖァ-ヺ0-9ー]{2,20})'
     r'の(?P<activity>[一-鿿々ァ-ヺ]{2,8})を頼まれ(?:た|ました)。')
-_COMPLETED_ACTION_COUNT = r'(?:[0-9０-９〇零一二三四五六七八九十百]{1,8}[つ列段行人部件冊枚個本箱束回点])?'
+_ACTION_COUNT = r'[0-9０-９〇零一二三四五六七八九十百]{1,8}[つ列段行人部件冊枚個本箱束回点]'
+_COMPLETED_ACTION_COUNT = rf'(?:{_ACTION_COUNT})?'
+
+
+_ORDER_NOUN = r'[一-鿿々ァ-ヺ0-9０-９ー]{1,20}'
+_PORTION_OFFER = re.compile(
+    rf'(?P<deadline>[一-鿿々0-9０-９]{{1,12}}までに(?:自分の)?(?P<submission>{_ORDER_NOUN})を出す約束があった。)'
+    rf'(?P<choice>(?P<target>{_ORDER_NOUN})の(?P<activity>{_ORDER_NOUN})を全部引き受けると間に合わないので、'
+    rf'(?P<part>{_ORDER_NOUN}?)(?P<amount>{_ACTION_COUNT})ならできると伝えた。)')
+_PORTION_DECISION = re.compile(
+    rf'(?P<promise>(?:[一-鿿々]{{1,6}}に頼まれたときは、)?(?P<submission>{_ORDER_NOUN})を先に出す約束と、'
+    rf'{_ORDER_NOUN}を手伝いたい気持ちの両方があった。)'
+    rf'(?P<choice>手伝うのは(?P=submission)を出した後の(?P<amount>{_ACTION_COUNT})にすると自分で決め'
+    rf'(?:た|て、ほっとした)。)')
+_PORTION_BEFORE_SUBMISSION = re.compile(
+    rf'(?:私は[、，]?)?(?P<amount>{_ACTION_COUNT})を(?P<verb>片づけ|片付け|{_ORDER_NOUN}し)てから、?'
+    rf'(?P<submission>{_ORDER_NOUN})を提出した。')
+_SUBMISSION_BEFORE_PORTION = re.compile(
+    rf'(?:私は[、，]?)?(?P<submission>{_ORDER_NOUN})を提出してから、?(?P<target>{_ORDER_NOUN})の'
+    rf'(?P<part>{_ORDER_NOUN})を(?P<amount>{_ACTION_COUNT})(?P<activity>{_ORDER_NOUN})した。')
+
+
+def _v3_read_witnessed_portion_order(prepared, material, nodes, retained):
+    """Recover the observed order of two completed tasks from separate records."""
+    if (prepared.map_correction_sources_json or prepared.active_source_updates
+            or any(field['source_role'] != 'ORIGINAL_INPUT' for field in material['fields'])):
+        return []
+    origins = _primary_structure_origins(material, nodes)
+    sentences = _semantic_display_sentences(material)
+    units = {}
+    for anchor, (node, unit, field, quote) in origins.items():
+        if (node['perspective'] == 'SELF' and unit['source_mode'] == 'RECORDED' and not unit['unknowns']
+                and field.get('fragment_is_complete_field', True) and quote in sentences.get(field['field'], ())):
+            roots = units.setdefault((anchor.rsplit('.', 1)[0], field['record']), {})
+            roots[(field['field_path'], quote)] = (anchor, field)
+
+    offers, decisions = {}, {}
+    for (_, record), roots in units.items():
+        for (path, action), (action_anchor, field) in roots.items():
+            if path != 'memo_action' or field['text'] != action:
+                continue
+            first = _PORTION_BEFORE_SUBMISSION.fullmatch(action)
+            second = _SUBMISSION_BEFORE_PORTION.fullmatch(action)
+            if first is None and second is None:
+                continue
+            thought_fields = {item['field']: item['text'] for _, item in roots.values()
+                              if item['field_path'] == 'memo'}
+            if len(thought_fields) != 1:
+                continue
+            thought, = thought_fields.values()
+            offer = _PORTION_OFFER.fullmatch(thought) if first is not None else None
+            decision = _PORTION_DECISION.fullmatch(thought) if second is not None else None
+            choice = offer or decision
+            performed = first or second
+            if (choice is None or any(choice[key] != performed[key] for key in ('amount', 'submission'))):
+                continue
+            setting = choice['deadline'] if offer is not None else choice['promise']
+            facts = [('memo', setting), ('memo', choice['choice'])]
+            if not all(fact in roots for fact in facts):
+                continue
+            anchors = [roots[fact][0] for fact in facts] + [action_anchor]
+            case = (record, anchors, choice, performed, action)
+            pool = offers if offer is not None else decisions
+            pool.setdefault((record, thought, action), case)
+
+    pairs = []
+    for offer in offers.values():
+        for decision in decisions.values():
+            prior, _, condition, performed, _ = offer
+            later, _, _, explicit_target, _ = decision
+            verb = performed['verb'].removesuffix('し')
+            if verb in ('片づけ', '片付け'):
+                verb = '整理'
+            if (prior != later and verb == condition['activity']
+                    and all(condition[key] == explicit_target[key]
+                            for key in ('submission', 'target', 'part', 'amount', 'activity'))):
+                pairs.append((offer, decision))
+    if len(pairs) != 1:
+        return []
+    ((_, before_roots, offer, _, before_action), (_, after_roots, decision, _, after_action)), = pairs
+    if before_roots[0].split('.', 1)[0] == after_roots[0].split('.', 1)[0]:
+        return []
+
+    submission, amount = offer['submission'], offer['amount']
+    target = f"{offer['target']}の{offer['part']}"
+    activity = offer['activity']
+    title = f'{target}の{activity}と提出の順番'
+    criterion = f'{target}を{amount}{activity}した二つの場面では、{activity}と{submission}の提出の順番が異なりました。'
+    before = (offer['deadline'].removesuffix('あった。') + 'ありました。'
+              + offer['choice'].removesuffix('伝えた。') + '伝えました。'
+              + before_action.removesuffix('した。') + 'しました。')
+    after = (decision['promise'].removesuffix('あった。') + 'ありました。'
+             + decision['choice'].split('と自分で決め', 1)[0] + 'と自分で決めました。'
+             + after_action.removesuffix('した。') + 'しました。')
+    node_refs = [group[0].split('.', 1)[0] for group in (before_roots, after_roots)]
+    visible = dict(scope='across_records', title=title, criterion=criterion,
+        description=criterion + before + after, node_refs=node_refs)
+    if not all(_semantic_map_text(value, bound) for value, bound in (
+            (title, 60), (criterion, 160), (visible['description'], 360))):
+        return []
+    _check_public_primary_structures([visible], set(node_refs))
+    _semantic_v14_visible_text(prepared, (title, visible['description']),
+        (origins[key][3] for key in before_roots + after_roots))
+    if retained is not None:
+        retained.append((visible, dict(witnessed_portion_order=(
+            (before_roots, f'{activity}してから{submission}を提出', before),
+            (after_roots, f'{submission}を提出してから{activity}', after)))))
+    return [visible]
 
 
 def _v3_read_witnessed_request_acceptance(prepared, material, nodes, authored_axes, retained):
@@ -4564,6 +4671,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     axes.append(comparison)
                 elif prepared.recover_witnessed_structures:
                     axes = _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained_axes)
+                    if not axes and direct_structure_reading:
+                        axes = _v3_read_witnessed_portion_order(prepared, material, nodes, retained_axes)
                     if not axes and direct_structure_reading:
                         axes = _v3_read_witnessed_request_acceptance(
                             prepared, material, nodes, packet['primary_structures'], retained_axes)

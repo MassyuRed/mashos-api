@@ -371,6 +371,48 @@ def test_recover_only_a_completed_action_for_the_same_recorded_request(action, a
         assert not axes and not retained
 
 
+@pytest.mark.parametrize('first_action,second_action,admitted', [
+    ('一段を整理してから報告書を提出した。', '報告書を提出してから、資料の棚を一段整理した。', True),
+    ('一段を整理してから報告書を提出する予定だった。', '報告書を提出してから、資料の棚を一段整理した。', False),
+    ('一段を整理してから報告書を提出しなかった。', '報告書を提出してから、資料の棚を一段整理した。', False),
+    ('同僚が一段を整理してから、私は報告書を提出した。', '報告書を提出してから、資料の棚を一段整理した。', False),
+    ('一段を整理してから報告書を提出した。', '報告書を提出してから、同僚が資料の棚を一段整理した。', False),
+    ('一段を整理してから報告書を提出した。', '報告書を提出してから、道具の棚を一段整理した。', False),
+    ('一段を整理してから報告書を提出した。', '報告書を提出してから、資料の棚を二段整理した。', False),
+    ('一段を整理してから報告書を提出した。', '一段を整理してから報告書を提出した。', False),
+])
+def test_portion_order_requires_two_observed_sequences_of_the_same_tasks(first_action, second_action, admitted):
+    from test_analysis_cumulative import source_snapshot
+
+    sources = [(
+        '閉館までに報告書を出す約束があった。',
+        '資料の整理を全部引き受けると間に合わないので、棚一段ならできると伝えた。', first_action), (
+        '報告書を先に出す約束と、同僚を手伝いたい気持ちの両方があった。',
+        '手伝うのは報告書を出した後の一段にすると自分で決めた。', second_action)]
+    snapshot = source_snapshot(2)
+    nodes = []
+    for index, (member, (condition, choice, action)) in enumerate(zip(snapshot['members'], sources, strict=True), 1):
+        member['original'].update(memo=condition + choice, memo_action=action)
+        notes = dict(field=index * 2 - 1, quote=condition), dict(field=index * 2 - 1, quote=choice)
+        nodes.append(dict(node_id=f'n{index}', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+            evidence=[*notes, dict(field=index * 2, quote=action)])]))
+    prepared = maps.prepare_semantic_map(OWNER, snapshot, prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+        primary_structures='karen.v3', recover_witnessed_structures=True)
+    retained = []
+    axes = core._v3_read_witnessed_portion_order(prepared, json.loads(prepared.material_json), nodes, retained)
+    if not admitted:
+        assert axes == retained == []
+        return
+    axis, = axes
+    assert axis['scope'] == 'across_records' and axis['node_refs'] == ['n1', 'n2']
+    assert axis['criterion'] == '資料の棚を一段整理した二つの場面では、整理と報告書の提出の順番が異なりました。'
+    assert '棚一段ならできると伝えました。一段を整理してから報告書を提出しました。' in axis['description']
+    assert '一段にすると自分で決めました。報告書を提出してから、資料の棚を一段整理しました。' in axis['description']
+    assert '断' not in axis['description']
+    assert [roots for roots, _, _ in retained[0][1]['witnessed_portion_order']] == [
+        ['n1.u1.e1', 'n1.u1.e2', 'n1.u1.e3'], ['n2.u1.e1', 'n2.u1.e2', 'n2.u1.e3']]
+
+
 @pytest.mark.parametrize('version', ['karen.v1', 'karen.v2', 'karen.v3'])
 def test_history_merge_native_parser_preserves_structure_and_leaf_never_authors_one(version):
     from dataclasses import replace
