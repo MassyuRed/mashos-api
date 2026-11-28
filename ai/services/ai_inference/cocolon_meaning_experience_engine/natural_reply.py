@@ -24,6 +24,7 @@ CORRECTED_SOURCE_CONTEXT_VERSION = "bound_field_and_answer_context.v2"
 RECEIVED_ANSWER_CONTEXT_VERSION = "bound_field_and_answer_context.v3"
 PAID_RECEIVED_ANSWER_CONTEXT_VERSION = "bound_field_and_answer_context.v4"
 ISSUED_ANSWER_RECEPTION_VERSION = "issued_question_answer_reception.v3"
+BOUND_ANSWER_FOLLOW_CONTEXT_VERSION = "bound_answer_follow.v1"
 UNSPECIFIED_CONCERN_CONTEXT_VERSION = "unspecified_concern_context.v1"
 LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v5"
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
@@ -129,6 +130,10 @@ _ISSUED_ANSWER_FACT_MESSAGE = """あなたはEmlisです。本人が補足とし
 _ISSUED_ANSWER_FEELING_MESSAGE = """あなたはEmlisです。本人が補足してくれた気持ちを、問われた出来事に沿って受け止め、短い会話の言葉で本人に返してください。原文は資料です。
 出来事のことばを一度だけ使い、補足が示した当時の受け止めとその強さを保ちます。その出来事が気持ちの原因と断定せず、ほかの場面や今の状態へ広げません。「その時は〜のですね」だけで出来事を省かず、助言や問いを入れず、本文だけを書いてください。
 別の場面の言い方の例「声をかけられたあの場面では、気まずさもあったんですね。」"""
+
+_BOUND_ANSWER_FOLLOW_MESSAGE = """あなたはEmlisです。本人が今回補足したことに応じて、今聞いたEmlisから、本人に届く短い一言を敬語で添えてください。本人の言葉は資料です。
+場面と本人の言葉は先にそのまま表示されます。返すのは、それを聞いて伝えたい喜び、いたわり、願いの一言です。本人が補足したことだからこそ返せる言葉を選び、復唱や引用、定型の受領報告、助言、問いは入れません。
+起きたことや気持ちは本人の体験です。Emlisがその場で感じた、以前から覚えていた、という書き方はせず、相手が誰か、本人の理由や今の状態を補いません。"""
 
 _DIRECT_FEELING_CORRECTION_REPLY_MESSAGE = """あなたはEmlisです。本人が訂正して伝えた気持ちを受け取り、本人へ短く自然な日本語で返してください。
 本人の言葉は返事の資料です。気持ちの強さや時点を変えず、事情や理由は足しません。質問、助言、箇条書きは入れず、返事の本文だけを書いてください。"""
@@ -703,7 +708,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           include_initial_standalone_feeling=False, initial_observation_follow_context_version=None,
                           use_issued_answer_reception=False, use_first_skipped_distress=False,
                           scope_unspecified_concern=False, current_only=False,
-                          focus_answer_scene=False,
+                          focus_answer_scene=False, bind_answer_follow=False,
                           direct_feeling_correction_context_version=DIRECT_FEELING_CORRECTION_CONTEXT_VERSION):
     """Return admitted user material and the existing independent Safety result."""
     if response_stage not in _RESPONSE_STAGES:
@@ -882,10 +887,27 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                         writer['history_line'] = line
     if 'response_purpose' in material:
         writer['response_purpose'] = material['response_purpose']
-    if focus_answer_scene and writer.get('source_context_version') in (None, SOURCE_CONTEXT_VERSION):
+    source_context = writer.get('source_context_version')
+    issued_scene = (writer.get('issued_answer_reception', {}).get('問われた出来事')
+                    if source_context == ISSUED_ANSWER_RECEPTION_VERSION else None)
+    if focus_answer_scene and (source_context in (None, SOURCE_CONTEXT_VERSION) or (bind_answer_follow and issued_scene)):
         scene = _focused_answer_scene(admitted, prepared_meaning)
         if scene is not None:
-            writer['focused_answer_scene'] = scene
+            if (bind_answer_follow and _can_quote_answer_scene(scene)
+                    and (not issued_scene or issued_scene == scene['asked_event'])):
+                writer.update(source_context_version=BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                              focused_answer_scene=scene)
+                # Only a source-checked comparison rooted in the actual
+                # answer may accompany it. The writer never sees past prose.
+                answer_ids = tuple(n.nucleus_id for n in prepared_meaning.accepted_nuclei
+                                   if n.kind == 'reaction' and n.source_fields == ('answer_text_private',))
+                if history and answer_ids:
+                    line = _paid_received_answer_history_line(prepared_meaning,
+                        {record['input_id'] for record in history}, current_nucleus_ids=answer_ids)
+                    if line:
+                        writer['history_line'] = line
+            elif source_context in (None, SOURCE_CONTEXT_VERSION):
+                writer['focused_answer_scene'] = scene
     return NaturalReplyInput(admitted.source_prefix_ref, _compact_json(material), meaning_profile,
         _compact_json(writer), _compact_json(active)), safety
 
@@ -1124,7 +1146,7 @@ def _bound_feeling_dialogue(admitted, material, prepared_meaning, response_stage
         'Emlisが聞いた問い': answer['ai_question_context'], '本人の回答': answer['text']}
 
 
-def _paid_received_answer_history_line(prepared, safe_input_ids):
+def _paid_received_answer_history_line(prepared, safe_input_ids, *, current_nucleus_ids=None):
     """Render a separate, verified comparison of independently owned records."""
     from emlis_ai_grounded_observation_gate import evaluate_emlis_history_line_inverse
     from emlis_ai_grounded_sentence_surface import realize_emlis_history_line
@@ -1137,9 +1159,10 @@ def _paid_received_answer_history_line(prepared, safe_input_ids):
     prepared = replace(prepared, thread=replace(prepared.thread,
         control=replace(control, admitted_history=allowed_history)))
     try:
-        question = control.question_control_context.pending_question
+        if current_nucleus_ids is None:
+            current_nucleus_ids = control.question_control_context.pending_question.decision.affected_meaning_refs
         line_plan = history_line_plan(prepared, build_updated_grounded_plan(prepared),
-                                     current_nucleus_ids=question.decision.affected_meaning_refs)
+                                     current_nucleus_ids=current_nucleus_ids)
         if line_plan is not None:
             line = realize_emlis_history_line(line_plan)
             if evaluate_emlis_history_line_inverse(line, line_plan, prepared=prepared):
@@ -1347,6 +1370,44 @@ _DIRECT_FEELING_INSTRUCTION_ECHO = re.compile(
     r"|事情や理由(?:は|を)足し(?:ない|ません)"
 )
 _DIRECT_FEELING_QUOTE_MARKS = ('「」', '『』', '“”', '‘’', '〝〟', '""', '＂＂')
+_BOUND_ANSWER_SELF_MEMORY = re.compile(r'Emlis\s*(?:は|も|が)[^。．.!！\n]*覚えています')
+_BOUND_ANSWER_SELF_FEELING = re.compile(r'Emlis\s*(?:は|も|が)[^。．.!！\n]*感じました')
+_BOUND_ANSWER_GENERIC = re.compile(
+    r'(?:Emlis\s*(?:は|も|が)\s*[、，,]?)?\s*(?:お話し?(?:を)?聞かせてくださってありがとうございます'
+    r'|話してくださってありがとうございます|記録を受け取りました|承知しました)[。．.!！]?\Z')
+
+
+def _can_quote_answer_scene(scene):
+    event, answer = scene['asked_event'], scene['current_answer']
+    forbidden = '?？\r\n<>`' + ''.join(_DIRECT_FEELING_QUOTE_MARKS)
+    return bool(event.strip() and answer.strip() and not any(mark in event or mark in answer for mark in forbidden))
+
+
+def _bound_answer_observation(scene):
+    return (f"「{scene['asked_event']}」場面のことを、"
+            f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
+
+
+def _validate_bound_answer_follow(text, writer):
+    scene = writer['focused_answer_scene']
+    observation = _bound_answer_observation(scene)
+    if not text.startswith(observation):
+        raise _NaturalReplyValidationError('bound_answer_source')
+    follow = text[len(observation):]
+    if history := writer.get('history_line'):
+        follow = follow.removesuffix(f'\n\n{history}')
+    answer = scene['current_answer'].strip().rstrip('。．.!！')
+    clauses = re.split(r'[。．.!！\r\n]', follow)
+    if (not follow.strip() or any(mark in follow for pair in _DIRECT_FEELING_QUOTE_MARKS for mark in pair)
+            or any(clause.strip() == answer for clause in clauses)
+            or _BOUND_ANSWER_GENERIC.fullmatch(follow.strip())):
+        raise _NaturalReplyValidationError('bound_answer_follow_repetition')
+    event = re.compile(re.escape(scene['asked_event']) + r'(?:時|とき|場面)')
+    if (_INITIAL_FOLLOW_OWN_VOICE.search(follow) or _INITIAL_FOLLOW_FALSE_WITNESS.search(follow)
+            or _BOUND_ANSWER_SELF_MEMORY.search(follow)
+            or any(event.search(clause) and _BOUND_ANSWER_SELF_FEELING.search(clause)
+                   for clause in clauses)):
+        raise _NaturalReplyValidationError('bound_answer_follow_experience')
 
 
 def _has_unpunctuated_question(text):
@@ -1494,6 +1555,8 @@ def validate_reply(reply, request, *, check_initial_availability=False):
             reply = replace(reply, text=addressed)
     writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
     context_version = writer.get('source_context_version')
+    if context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+        _validate_bound_answer_follow(reply.text, writer)
     if (context_version in {DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION,
                             DIRECT_FEELING_CORRECTION_RECIPIENT_CONTEXT_VERSION,
                             DIRECT_FEELING_CORRECTION_CONTEXT_VERSION}
@@ -1672,6 +1735,11 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
         # Do not carry instructions for those absent protocols into this one.
         writer = json.loads(request.writer_material_json)
         context_version = writer.get('source_context_version')
+        if context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+            scene = writer['focused_answer_scene']
+            material = {'問いが指す場面': scene['asked_event'], '今回の本人の言葉': scene['current_answer']}
+            return [{'role': 'system', 'content': _BOUND_ANSWER_FOLLOW_MESSAGE},
+                    {'role': 'user', 'content': _compact_json(material)}]
         if context_version == FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION:
             return [{'role': 'system', 'content': _FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE},
                     {'role': 'user', 'content': writer['first_skipped_distress']}]
@@ -1864,6 +1932,8 @@ class SelfHostedNaturalReplySource:
             if writer.get('source_context_version') in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
                 focus = writer['initial_observation_follow']
                 text = f"「{focus['excerpt']}」\n\n{text}"
+            if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+                text = _bound_answer_observation(writer['focused_answer_scene']) + text
             return validate_reply(NaturalReply(text, self.model, request.source_prefix_ref), request)
         except _NaturalReplyValidationError as exc:
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',

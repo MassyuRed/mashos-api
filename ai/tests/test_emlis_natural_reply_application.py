@@ -24,6 +24,46 @@ from cocolon_meaning_experience_engine.natural_reply import (
 BODY = "会議を終えて、少し安心できたのですね。\n\n資料を読み直したことも、今日の記録に残っています。"
 
 
+@pytest.mark.parametrize('raw,reason', [
+    ('褒められた時は、その重さを Emlis も感じました。', 'bound_answer_follow_experience'),
+    ('その時は重かった。Emlis も、褒められたのに嬉しくなかったあの気持ちを、今でもよく覚えています。',
+     'bound_answer_follow_repetition'),
+    ('その時は重かった。\n友人に褒められたのに、あの時は嬉しくなかった。\n'
+     'Emlis も、その重さを Emlis はよく分かります。', 'bound_answer_follow_repetition'),
+    ('その時は重かった。\n友人に褒められたのに嬉しくなかったあの時、Emlis もその重さを分かります。',
+     'bound_answer_follow_repetition'),
+    ('話してくださってありがとうございます。', 'bound_answer_follow_repetition'),
+    ('Emlisも、今この話を聞いて胸が詰まりました。', None),
+])
+def test_bound_answer_follow_rejects_recorded_reply_defects(raw, reason):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        ACTIVE_MEANING_PROFILE, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION,
+        QWEN_9B_NATURAL_ALIAS,
+    )
+
+    scene = {'asked_event': '褒められた', 'current_answer': 'その時は重かった。'}
+    request = NaturalReplyInput('answer-scope', '{}', meaning_profile=ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps({'source_context_version': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                                        'focused_answer_scene': scene}),
+        recipient_voice_version=FOCUSED_RECIPIENT_VOICE_VERSION)
+
+    def transport(http_request):
+        assert json.loads(json.loads(http_request.content)['messages'][-1]['content']) == {
+            '問いが指す場面': scene['asked_event'], '今回の本人の言葉': scene['current_answer']}
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    if reason is not None:
+        with pytest.raises(NaturalReplyError, match='natural_reply_invalid') as error:
+            run(provider(request))
+        assert error.value.reason == reason
+    else:
+        text = run(provider(request)).text
+        assert text == '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。\n\n' + raw
+
+
 def _active_application_owner(monkeypatch, provider, context_mode, *, initial_follow=False,
                               display_name=None, profile_gets=None):
     from emlis_thread_factory import application_thread_service

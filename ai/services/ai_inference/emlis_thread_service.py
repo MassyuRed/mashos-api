@@ -1086,7 +1086,7 @@ class EmlisThreadService:
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
-            ISSUED_ANSWER_RECEPTION_VERSION,
+            ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             FOCUSED_RECIPIENT_VOICE_VERSION, FOCUSED_RECIPIENT_VOICE_VERSIONS,
             RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
@@ -1149,7 +1149,8 @@ class EmlisThreadService:
             raise NaturalReplyError('natural_reply_writer_identity_changed')
         if context_version not in {None, SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
-                                   ISSUED_ANSWER_RECEPTION_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+                                   ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                                   UNSPECIFIED_CONCERN_CONTEXT_VERSION,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
                                    *DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS}:
@@ -1189,6 +1190,9 @@ class EmlisThreadService:
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             current_only=current_only,
             focus_answer_scene=voice_version in FOCUSED_RECIPIENT_VOICE_VERSIONS,
+            bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
+                or (prior is None and voice_version == FOCUSED_RECIPIENT_VOICE_VERSION
+                    and t.get('latest_answer_event_id') and not correcting)),
             direct_feeling_correction_context_version=direct_version,
             prepared_meaning=prepared_meaning,
             meaning_profile=t['data'].get('natural_meaning_profile'), owner_scope=user_id,
@@ -1212,8 +1216,10 @@ class EmlisThreadService:
             writer_identity['first_skip_current_only'] = True
         prior_guard = prior['payload'].get('premium_context_guard') if prior else None
         premium_guard = None
+        bound_answer_follow = (material.writer_material_json is not None
+            and json.loads(material.writer_material_json).get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION)
         if prior_guard or (prior is None and self.premium_context_enabled and snapshot['tier'] == 'premium'
-                           and not current_only and not correcting):
+                           and not current_only and not correcting and not bound_answer_follow):
             context, guard = await self._read_premium_context(user_id, snapshot)
             if 'deep_insight_answer' in guard and not any(
                     record['input_id'] == guard['deep_insight_answer']['source_record']

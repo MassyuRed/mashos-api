@@ -8,7 +8,7 @@ import pytest
 
 import kokoro_weather_service as weather
 from cocolon_meaning_experience_engine.natural_reply import (
-    FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
+    BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
     NaturalReply, QWEN_9B_NATURAL_ALIAS,
     build_natural_reply_messages,
 )
@@ -211,26 +211,99 @@ def test_entitled_context_in_active_thread_phases(
         receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     if focused_reply:
         assert [receipt['recipient_voice_version'] for receipt in receipts] == [FOCUSED_RECIPIENT_VOICE_VERSION] * 3
-        if related_history:
-            for instruction, source in zip(messages[1:], materials[1:], strict=True):
-                assert source['current']['answered_scene'] == {
-                    'asked_event': '褒められた', 'current_answer': 'その時は重かった。'}
-                assert 'current.answered_sceneだけ' in instruction[0]['content']
-                if tier != 'free':
-                    assert source['past_user_records'][0]['active_fields'][0]['text'] == past_memo
-                    assert '以前の相手、出来事、理由、気持ちを' in instruction[0]['content']
+        assert materials[1:] == [{'問いが指す場面': '褒められた', '今回の本人の言葉': 'その時は重かった。'}] * 2
+        assert [e['writer_context_version'] for e in receipts[1:]] == [BOUND_ANSWER_FOLLOW_CONTEXT_VERSION] * 2
+        assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts[1:])
+        for result in (refined, skipped):
+            assert result['current_observation']['text'] == (
+                '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。'
+                '\n\n褒められた言葉の重さも、ここで聞かせてくださったのですね。')
     if tier != 'premium':
         assert not read_attempts and all('prior_premium_context' not in row for row in materials)
         return
     assert read_attempts
+    eligible_contexts = materials[:1] if focused_reply else materials
     assert all(row['prior_premium_context']['kokoro_graph'] == chart and
                row['prior_premium_context']['watashi_map']['structures'] == map_facts['structures']
-               for row in materials)
+               for row in eligible_contexts)
     assert all('その時は重かった。' in row[-1]['content'] for row in messages[1:])
     assert all('昨日は白い鳥を見に行った。' not in row[-1]['content'] for row in messages)
-    if not related_history:
+    if not related_history and not focused_reply:
         assert [e['writer_context_version'] for e in receipts[1:]] == [ISSUED_ANSWER_RECEPTION_VERSION] * 2
         assert all(material['本人の補足'] == 'その時は重かった。' for material in materials[1:])
+
+
+@pytest.mark.parametrize('voice', ['v4', 'v5', 'bound'])
+def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
+        natural_questions, qdb, monkeypatch, voice):
+    import emlis_thread_store
+    from cocolon_meaning_experience_engine import natural_reply as reply
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=THREE)
+    past = insert_past(qdb, user, '褒められたのに、あの時は嬉しくなかった。')
+    messages = []
+    follow = 'Emlisも、今この話を聞いて胸が詰まりました。'
+    verified_history = '前の記録にも「重かった」という言葉がありました。'
+
+    def transport(request):
+        messages.append(json.loads(request.content)['messages'])
+        text = '言葉を受け取ったときの気持ちは、単純ではなかったのですね。' if len(messages) == 1 else follow
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    provider = reply.SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    monkeypatch.setenv('COCOLON_EMLIS_FOCUSED_REPLY', 'true')
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    initial = run(service.start(user, parent))
+    failed = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal failed
+        if not failed and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', [])):
+            failed = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    if voice == 'bound':
+        # The history reader has its own inverse checks. Stub its verified
+        # result here to exercise composition and durable receipt recovery.
+        def bound_history(prepared, safe_input_ids, *, current_nucleus_ids):
+            assert safe_input_ids == {past} and current_nucleus_ids
+            assert tuple(n.nucleus_id for n in prepared.accepted_nuclei
+                         if n.source_fields == ('answer_text_private',)) == current_nucleus_ids
+            return verified_history
+
+        monkeypatch.setattr(reply, '_paid_received_answer_history_line', bound_history)
+        pending = run(answer(service, user, initial, 'その時は重かった。'))
+    else:
+        prepare = reply.prepare_natural_reply
+
+        def legacy_prepare(*args, **options):
+            return prepare(*args, **{**options, 'bind_answer_follow': False})
+
+        with monkeypatch.context() as older:
+            older.setattr(reply, 'prepare_natural_reply', legacy_prepare)
+            if voice == 'v4':
+                older.setattr(reply, 'FOCUSED_RECIPIENT_VOICE_VERSION', reply.PREVIOUS_FOCUSED_RECIPIENT_VOICE_VERSION)
+            pending = run(answer(service, user, initial, 'その時は重かった。'))
+    assert pending['can_retry'] and len(messages) == 2
+    saved = run(service.store.read(user, input_id=parent))
+    receipt = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    recovered = run(service.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-bound-answer', operation_id=pending['operation_id']))
+    rendered = recovered['current_observation']['text']
+    assert len(messages) == 2 and rendered == receipt['reply']['text']
+    assert run(service.get(user, parent))['current_observation'] == recovered['current_observation']
+    if voice == 'bound':
+        assert rendered.endswith(f'{follow}\n\n{verified_history}') and rendered.count(verified_history) == 1
+        assert receipt['writer_context_version'] == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
+        assert receipt['provider_reply_text'].endswith(follow) and verified_history not in receipt['provider_reply_text']
+        assert verified_history not in messages[-1][-1]['content']
+    else:
+        assert rendered == follow and receipt['recipient_voice_version'] == f'emlis_recipient_voice.{voice}'
 
 
 def test_paid_narrowed_answer_uses_premium_context_without_reintroducing_independent_action(
