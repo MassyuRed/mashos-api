@@ -4,6 +4,7 @@ The single configured provider is synthetic. These tests establish lifecycle,
 source/update binding and persisted reread, not actual 4B response quality.
 """
 import asyncio
+from hashlib import sha256
 import json
 from uuid import uuid4
 
@@ -405,27 +406,31 @@ def test_skipping_later_question_keeps_only_the_actual_answers(natural_questions
         question_id for question_id, _, _ in expected_answers]
 
 
-def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(natural_questions, monkeypatch):
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(natural_questions, monkeypatch, tier):
     from cocolon_meaning_experience_engine.natural_reply import (
-        ISSUED_ANSWER_RECEPTION_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+        BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
 
-    user, parent, _, _ = natural_questions(tier='premium', memo=THREE)
+    user, parent, _, _ = natural_questions(tier=tier, memo=THREE)
     written = 'その時は重かった。'
-    received = '褒められた言葉の重さも、ここで聞かせてくださったのですね。'
-    materials = []
+    # The 11/29 9B comparison used the same answered request on all three plans.
+    follow = 'その重さを、Emlis はあなたに寄り添って受け止めたいです。\n'
+    received = f'「褒められた」場面のことを、「{written}」と教えてくださったんですね。\n\n{follow.strip()}'
+    materials, wire = [], []
 
     def transport(request):
+        wire.append(request.content)
         messages = json.loads(request.content)['messages']
         materials.append(json.loads(messages[-1]['content']))
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant',
-             'content': ACK if len(materials) == 1 else received}},
+             'content': ACK if len(materials) == 1 else follow}},
         ]})
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _active_application_owner(monkeypatch, source, 'paid', display_name='かれん')
     first = run(owner.start(user, parent))
     answered = run(answer(owner, user, first, written))
     continued = run(owner.action(user, first['thread_id'], action='continue',
@@ -435,14 +440,18 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(na
         question_id=continued['pending_question']['question_id'],
         expected_revision=continued['revision'], idempotency_key='skip-scoped'))
 
-    expected = {'問われた出来事': '褒められた', '本人の補足': written}
+    expected = {'問いが指す場面': '褒められた', '今回の本人の言葉': written}
+    assert '問いが指す場面' not in materials[0]
     assert materials[1:] == [expected, expected]
+    assert wire[1] == wire[2]
+    assert sha256(wire[1]).hexdigest() == 'dadd210c0fbea4a5dc79ecec66e01ffec08cdd2c4f025a3654345f72fa3c8e1e'
+    assert answered['current_observation']['text'] == received
     assert done['state'] == 'COMPLETED' and done['current_observation']['text'] == received
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['original']['memo'] == THREE
     versions = [event['payload'].get('writer_context_version') for event in snapshot['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert versions[1:] == [ISSUED_ANSWER_RECEPTION_VERSION, ISSUED_ANSWER_RECEPTION_VERSION]
+    assert versions[1:] == [BOUND_ANSWER_FOLLOW_CONTEXT_VERSION] * 2
     reread = run(owner.get(user, parent))
     assert reread['current_observation'] == done['current_observation']
     assert reread['revision'] == done['revision'] and len(materials) == 3

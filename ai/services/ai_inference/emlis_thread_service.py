@@ -1020,7 +1020,7 @@ class EmlisThreadService:
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
-            ISSUED_ANSWER_RECEPTION_VERSION,
+            ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             RECIPIENT_VOICE_VERSION,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
@@ -1074,7 +1074,8 @@ class EmlisThreadService:
             context_version = None
         if context_version not in {None, SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
-                                   ISSUED_ANSWER_RECEPTION_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+                                   ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+                                   UNSPECIFIED_CONCERN_CONTEXT_VERSION,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
                                    *DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS}:
@@ -1113,6 +1114,9 @@ class EmlisThreadService:
             use_first_skipped_distress=use_first_skipped_distress,
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             current_only=current_only,
+            bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
+                or (prior is None and t.get('latest_answer_event_id') is not None and not correcting
+                    and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)),
             direct_feeling_correction_context_version=direct_version,
             prepared_meaning=prepared_meaning,
             meaning_profile=t['data'].get('natural_meaning_profile'), owner_scope=user_id,
