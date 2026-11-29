@@ -14,6 +14,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from api_follow import _invalidate_friend_api_caches
 from api_self_structure import (
     FOLLOW_REQUESTS_TABLE,
     MYPROFILE_FOLLOW_LIST_RPC,
@@ -40,8 +41,8 @@ from api_self_structure import (
     _insert_follow_request,
     _insert_myprofile_link,
     _is_already_registered,
-    _is_private_account,
     _lookup_profile_by_myprofile_code,
+    _requires_follow_approval,
     _resolve_user_id_from_token,
     _sb_count,
     _sb_get,
@@ -58,6 +59,7 @@ from follow_content_visibility import (
     list_author_follower_visibility,
     patch_author_follower_visibility,
 )
+from follow_request_notifications import enqueue_follow_request_notification
 
 
 FollowGraphListItem = MyProfileFollowListItem
@@ -166,10 +168,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             # Best-effort; fall through.
             pass
 
-        # Private account => create a follow request (approval required)
-        is_private = await _is_private_account(owner_user_id)
-
-        if is_private:
+        if await _requires_follow_approval(owner_user_id):
             existing_id = await _find_existing_follow_request_id(viewer_user_id, owner_user_id)
             if existing_id:
                 return MyProfileLinkActionResponse(
@@ -181,17 +180,13 @@ def register_follow_graph_routes(app: FastAPI) -> None:
                     result="requested",
                 )
 
-            created = await _insert_follow_request(viewer_user_id, owner_user_id)
-            if not created:
-                # Likely already requested (race). Treat as requested.
-                return MyProfileLinkActionResponse(
-                    status="ok",
-                    viewer_user_id=viewer_user_id,
-                    owner_user_id=owner_user_id,
-                    is_following=False,
-                    is_follow_requested=True,
-                    result="requested",
-                )
+            request_id = await _insert_follow_request(viewer_user_id, owner_user_id)
+            if request_id:
+                await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
+                try:
+                    await enqueue_follow_request_notification(viewer_user_id, owner_user_id, request_id)
+                except Exception as exc:
+                    logger.warning("Follow request push queue failed: %s", exc)
 
             return MyProfileLinkActionResponse(
                 status="ok",
@@ -208,6 +203,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
         # If there was a pending request from the same viewer->owner, clean it up (best-effort).
         try:
             await _delete_follow_request_pair(viewer_user_id, owner_user_id)
+            await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
         except Exception:
             pass
 
@@ -371,6 +367,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=404, content={"detail": "申請が見つかりません", "code": "request_not_found"})
 
         await _delete_follow_request_pair(str(requester_user_id), tgt)
+        await _invalidate_friend_api_caches(requester_user_id, tgt)
         return {"status": "ok", "result": "canceled", "target_user_id": tgt}
 
 
@@ -516,6 +513,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             await _delete_follow_request_by_id(request_id)
         except Exception:
             pass
+        await _invalidate_friend_api_caches(requester_user_id, me)
 
         return {
             "status": "ok",
@@ -549,6 +547,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=403, detail="You are not allowed to reject this request")
 
         await _delete_follow_request_by_id(request_id)
+        await _invalidate_friend_api_caches(req.get("requester_user_id"), me)
 
         return {
             "status": "ok",

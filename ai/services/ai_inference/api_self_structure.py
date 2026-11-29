@@ -34,6 +34,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Literal, Optional
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Response
@@ -973,18 +974,26 @@ FOLLOW_REQUESTS_TABLE = (os.getenv("COCOLON_FOLLOW_REQUESTS_TABLE", "follow_requ
 
 
 async def _is_private_account(user_id: str) -> bool:
-    """Return True if the user has is_private_account enabled.
+    """Return True if the user's legacy profile privacy setting is enabled."""
+    row = await _follow_visibility_row(user_id, "user_id,is_private_account")
+    return bool(row.get("is_private_account"))
 
-    Missing row => treated as public (False).
-    """
+
+async def _requires_follow_approval(user_id: str) -> bool:
+    row = await _follow_visibility_row(user_id, "user_id,is_private_account,requires_follow_approval")
+    approval = row.get("requires_follow_approval")
+    return bool(row.get("is_private_account") if approval is None else approval)
+
+
+async def _follow_visibility_row(user_id: str, fields: str) -> dict[str, Any]:
     uid = str(user_id or "").strip()
     if not uid:
-        return False
+        return {}
 
     resp = await _sb_get(
         f"/rest/v1/{VISIBILITY_TABLE}",
         params={
-            "select": "user_id,is_private_account",
+            "select": fields,
             "user_id": f"eq.{uid}",
             "limit": "1",
         },
@@ -994,10 +1003,10 @@ async def _is_private_account(user_id: str) -> bool:
         raise HTTPException(status_code=502, detail="Failed to query visibility settings")
 
     rows = resp.json()
-    if isinstance(rows, list) and rows:
-        return bool(rows[0].get("is_private_account") or False)
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        return rows[0]
 
-    return False
+    return {}
 
 
 async def _find_existing_follow_request_id(requester_user_id: str, target_user_id: str) -> Optional[str]:
@@ -1025,8 +1034,10 @@ async def _has_follow_request(requester_user_id: str, target_user_id: str) -> bo
     return bool(rid)
 
 
-async def _insert_follow_request(requester_user_id: str, target_user_id: str) -> bool:
+async def _insert_follow_request(requester_user_id: str, target_user_id: str) -> Optional[str]:
+    request_id = str(uuid4())
     payload = {
+        "id": request_id,
         "requester_user_id": requester_user_id,
         "target_user_id": target_user_id,
     }
@@ -1038,9 +1049,9 @@ async def _insert_follow_request(requester_user_id: str, target_user_id: str) ->
 
     # 201/204 ok. 409 means already exists.
     if resp.status_code in (200, 201, 204):
-        return True
+        return request_id
     if resp.status_code == 409:
-        return False
+        return None
 
     logger.error("Supabase insert follow_requests failed: %s %s", resp.status_code, resp.text[:1500])
     raise HTTPException(status_code=502, detail="Failed to create follow request")

@@ -58,6 +58,7 @@ class AccountVisibilityResponse(BaseModel):
     is_recommendation_enabled: bool = True
     is_ranking_visible: bool = True
     is_private_account: bool = False
+    requires_follow_approval: bool = False
     updated_at: Optional[str] = None
 
 
@@ -67,6 +68,7 @@ class AccountVisibilityUpdateBody(BaseModel):
     is_recommendation_enabled: Optional[bool] = None
     is_ranking_visible: Optional[bool] = None
     is_private_account: Optional[bool] = None
+    requires_follow_approval: Optional[bool] = None
 
 
 class FriendCodeVisibilityInfo(BaseModel):
@@ -153,11 +155,26 @@ def _pick_row(resp: httpx.Response) -> Dict[str, Any]:
     return {}
 
 
+def _visibility_response(row: Dict[str, Any], user_id: str) -> AccountVisibilityResponse:
+    is_private = bool(row.get("is_private_account"))
+    explicit_approval = row.get("requires_follow_approval")
+    return AccountVisibilityResponse(
+        user_id=str(row.get("user_id") or user_id),
+        is_share_code_public=row.get("is_friend_code_public") is not False,
+        is_friend_code_public=row.get("is_friend_code_public") is not False,
+        is_recommendation_enabled=row.get("is_recommendation_enabled") is not False,
+        is_ranking_visible=row.get("is_ranking_visible") is not False,
+        is_private_account=is_private,
+        requires_follow_approval=is_private if explicit_approval is None else bool(explicit_approval),
+        updated_at=str(row["updated_at"]) if row.get("updated_at") is not None else None,
+    )
+
+
 async def _get_or_create_settings(user_id: str) -> Dict[str, Any]:
     resp = await _sb_get(
         "/rest/v1/account_visibility_settings",
         params={
-            "select": "user_id,is_friend_code_public,is_recommendation_enabled,is_ranking_visible,is_private_account,updated_at",
+            "select": "user_id,is_friend_code_public,is_recommendation_enabled,is_ranking_visible,is_private_account,requires_follow_approval,updated_at",
             "user_id": f"eq.{user_id}",
             "limit": "1",
         },
@@ -227,25 +244,7 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         me = await _require_user_id(authorization)
         row = await _get_or_create_settings(me)
 
-        return AccountVisibilityResponse(
-            user_id=str(row.get("user_id") or me),
-            is_share_code_public=bool(
-                row.get("is_friend_code_public") if row.get("is_friend_code_public") is not None else True
-            ),
-            is_friend_code_public=bool(
-                row.get("is_friend_code_public") if row.get("is_friend_code_public") is not None else True
-            ),
-            is_recommendation_enabled=bool(
-                row.get("is_recommendation_enabled") if row.get("is_recommendation_enabled") is not None else True
-            ),
-            is_ranking_visible=bool(
-                row.get("is_ranking_visible") if row.get("is_ranking_visible") is not None else True
-            ),
-            is_private_account=bool(
-                row.get("is_private_account") if row.get("is_private_account") is not None else False
-            ),
-            updated_at=(str(row.get("updated_at")) if row.get("updated_at") is not None else None),
-        )
+        return _visibility_response(row, me)
 
     @app.patch("/account/visibility/me", response_model=AccountVisibilityResponse)
     async def patch_my_visibility(
@@ -253,6 +252,22 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Any:
         me = await _require_user_id(authorization)
+
+        if body.requires_follow_approval is not None:
+            if body.model_fields_set != {"requires_follow_approval"}:
+                raise HTTPException(status_code=400, detail="フォロー申請の設定を単独で指定してください。")
+            resp = await _sb_post(
+                "/rest/v1/account_visibility_settings",
+                json={"user_id": me, "requires_follow_approval": body.requires_follow_approval},
+                prefer="resolution=merge-duplicates,return=representation",
+            )
+            if resp.status_code >= 300:
+                logger.error("Supabase update follow approval failed: %s", resp.status_code)
+                raise HTTPException(status_code=502, detail="フォロー申請の設定を保存できませんでした。")
+            row = _pick_row(resp)
+            if row.get("requires_follow_approval") is not body.requires_follow_approval:
+                raise HTTPException(status_code=502, detail="フォロー申請の設定を確認できませんでした。")
+            return _visibility_response(row, me)
 
         if follower_sharing_enabled():
             return JSONResponse(status_code=410, headers=NO_STORE,
@@ -325,25 +340,7 @@ def register_account_visibility_routes(app: FastAPI) -> None:
                     exc,
                 )
 
-        return AccountVisibilityResponse(
-            user_id=str(row.get("user_id") or me),
-            is_share_code_public=bool(
-                row.get("is_friend_code_public") if row.get("is_friend_code_public") is not None else True
-            ),
-            is_friend_code_public=bool(
-                row.get("is_friend_code_public") if row.get("is_friend_code_public") is not None else True
-            ),
-            is_recommendation_enabled=bool(
-                row.get("is_recommendation_enabled") if row.get("is_recommendation_enabled") is not None else True
-            ),
-            is_ranking_visible=bool(
-                row.get("is_ranking_visible") if row.get("is_ranking_visible") is not None else True
-            ),
-            is_private_account=bool(
-                row.get("is_private_account") if row.get("is_private_account") is not None else False
-            ),
-            updated_at=(str(row.get("updated_at")) if row.get("updated_at") is not None else None),
-        )
+        return _visibility_response(row, me)
 
     @app.get("/account/profile", response_model=AccountProfileResponse)
     async def get_account_profile(

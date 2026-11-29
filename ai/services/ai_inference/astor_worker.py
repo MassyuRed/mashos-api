@@ -159,6 +159,12 @@ from api_emotion_submit import (  # type: ignore
     _filter_current_emotion_recipients,
     _send_fcm_push,
 )
+from follow_content_visibility import canonical_user_id
+from follow_request_notifications import (
+    FOLLOW_REQUEST_NOTIFICATION,
+    FOLLOW_REQUEST_NOTIFICATION_BODY,
+    follow_request_notification_data,
+)
 
 # Generation lock (avoid concurrent snapshot generation per user/scope)
 from generation_lock import build_lock_key, make_owner_id, release_lock, try_acquire_lock  # type: ignore
@@ -3411,6 +3417,27 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     if (payload or {}).get("event_type") == "myweb_report_ready" or data_payload.get("type") == "myweb_report":
         return {"status": "skipped_retired_emotion_report"}
 
+    follow_request = FOLLOW_REQUEST_NOTIFICATION in (payload.get("event_type"), data_payload.get("type"))
+    if follow_request:
+        from api_self_structure import _get_follow_request_by_id, _is_already_registered
+
+        try:
+            requester = canonical_user_id(user_id)
+            recipient = canonical_user_id(data_payload.get("user_id"))
+            request_id = canonical_user_id(data_payload.get("request_id"))
+        except ValueError:
+            return {"status": "skipped_invalid_follow_request_notification"}
+        if (requester == recipient or mode != "user_ids" or payload.get("recipient_user_ids") != [recipient]
+                or payload.get("exclude_user_ids") or payload.get("actor_user_id") != requester
+                or payload.get("event_type") != FOLLOW_REQUEST_NOTIFICATION or title != "Emlis"
+                or body != FOLLOW_REQUEST_NOTIFICATION_BODY
+                or data_payload != follow_request_notification_data(recipient, request_id)):
+            return {"status": "skipped_invalid_follow_request_notification"}
+        request = await _get_follow_request_by_id(request_id)
+        if (not request or request.get("id") != request_id or request.get("requester_user_id") != requester
+                or request.get("target_user_id") != recipient or await _is_already_registered(requester, recipient)):
+            return {"status": "skipped_stale_follow_request_notification"}
+
     notices = {
         "theme": "「わたしを知る問い」で新しいテーマの問いを受け取れます",
         "record": "「わたしを知る問い」に新しいふりかえりの問いが届きました",
@@ -3470,7 +3497,27 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
 
     tokens: List[str] = []
     recipient_count = 0
-    if notice_lane:
+    if follow_request:
+        # Read the current preference and token together. A failed preference
+        # read must retry instead of falling back to a token-only read.
+        profile = await sb_get("/rest/v1/profiles", params={
+            "select": "id,push_token,push_enabled", "id": f"eq.{recipient}", "limit": "1",
+        }, timeout=5.0)
+        if profile.status_code != 200:
+            raise RuntimeError(f"follow_request_push_profile_unavailable:{profile.status_code}")
+        rows = profile.json()
+        if type(rows) is not list or len(rows) > 1:
+            raise RuntimeError("follow_request_push_profile_invalid")
+        if rows:
+            row = rows[0]
+            if (type(row) is not dict or row.get("id") != recipient or "push_enabled" not in row
+                    or (row["push_enabled"] is not None and type(row["push_enabled"]) is not bool)):
+                raise RuntimeError("follow_request_push_profile_invalid")
+            token = row.get("push_token")
+            if row["push_enabled"] is not False and isinstance(token, str) and token.strip():
+                tokens = [token.strip()]
+        recipient_count = 1
+    elif notice_lane:
         # Claim and read the exact compatible token together. The normal
         # profile token reader could see a different installation's token.
         readiness = await _deep_insight_worker_rpc(
