@@ -84,7 +84,8 @@ def test_paid_kokoro_context_is_never_admitted_by_the_first_unanswered_skip(natu
     requests = []
 
     async def chart(*args, **kwargs):
-        return {'current': {'selected_emotions': {'不安': 'medium'}}, 'recorded_days': []}, 'synthetic-chart'
+        return {'current': {'recorded_at_jst': '2026-11-30T16:00:00+09:00', 'selected_emotions': {'不安': 'medium'}},
+                'recorded_days': [{'date': '2026-11-29', 'emotions': {'不安': {'record_count': 1}}}]}, 'synthetic-chart'
 
     async def writer(material):
         requests.append(build_natural_reply_messages(material))
@@ -94,12 +95,13 @@ def test_paid_kokoro_context_is_never_admitted_by_the_first_unanswered_skip(natu
     service.kokoro_context_source = chart
     service.natural_reply_source = writer
     started = run(service.start(user, parent))
-    assert started['state'] == 'AWAITING_ANSWER' and 'kokoro_graph' in requests[0][-1]['content']
+    assert started['state'] == 'AWAITING_ANSWER' and 'こころグラフで確認できた記録' in requests[0][-1]['content']
+    assert json.loads(requests[0][-1]['content'])['こころグラフで確認できた記録']['以前に記録した時点'] == '昨日'
     skipped = run(service.action(user, started['thread_id'], action='skip',
         question_id=started['pending_question']['question_id'], expected_revision=started['revision'],
         idempotency_key='skip-without-authorized-context'))
     assert skipped['state'] == 'COMPLETED' and skipped['current_observation']['text'] == FINAL
-    assert len(requests) == 2 and all('kokoro_graph' not in message['content'] for message in requests[1])
+    assert len(requests) == 2 and all('こころグラフで確認できた記録' not in message['content'] for message in requests[1])
 
 
 def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_questions):

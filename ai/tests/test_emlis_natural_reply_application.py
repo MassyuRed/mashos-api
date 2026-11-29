@@ -278,6 +278,7 @@ def natural_case(qdb, monkeypatch):
     ('plus', '喜び', ['悲しみ', '不安', '平穏'], '今日はいくつか違う気持ちも記録していましたね。今の喜びをEmlisも大切に受け止めています。'),
     ('plus', '悲しみ', ['平穏', '喜び'], '少し前には喜びを記録していましたね。今は悲しみがあることにも、Emlisは気持ちを向けています。'),
     ('plus', '喜び', ['喜び', '喜び'], '今日も何度か喜びを記録していましたね。またその気持ちを伝えてくださったことが、Emlisはうれしいです。'),
+    ('plus', '喜び', [], '昨日は悲しみを何度か記録していましたね。今日の喜びも聞かせてくださって、Emlisはうれしく思います。'),
     ('premium', '平穏', ['悲しみ', '不安', '喜び'], '先ほどまでの記録には違う気持ちもありましたね。今その平穏を伝えてくださったことを大切に受け止めています。'),
     ('free', '喜び', ['悲しみ'], '今の喜びをEmlisも大切に受け止めています。'),
 ])
@@ -322,10 +323,11 @@ def test_recorded_emotions_alone_reach_paid_follow_up_only(
         messages = build_natural_reply_messages(material)
         prompt = json.loads(messages[-1]['content'])
         if tier == 'free':
-            assert material.kokoro_context_json is None and 'kokoro_graph' not in prompt
-            assert 'kokoro_graph' not in messages[0]['content']
+            assert material.kokoro_context_json is None and 'こころグラフで確認できた記録' not in prompt
+            assert 'こころグラフで確認できた記録' not in messages[0]['content']
         else:
-            graph = prompt['kokoro_graph']
+            graph = json.loads(material.kokoro_context_json)
+            chart_focus = prompt['こころグラフで確認できた記録']
             assert graph['current'] == {'recorded_at_jst': recorded.isoformat(),
                                        'selected_emotions': {current: 'medium'}}
             assert [next(iter(r['selected_emotions'])) for r in graph['earlier_today']] == preceding
@@ -334,7 +336,20 @@ def test_recorded_emotions_alone_reach_paid_follow_up_only(
                 '不安': {'record_count': 1, 'highest_selected_strength': 'weak'},
             }
             assert '本文に気持ちの経過が書かれていなくても' in messages[0]['content']
+            assert '本人が関係を明記していない行動や場面は、感情に応じる一言から省きます' in messages[0]['content']
             assert all(secret not in json.dumps(graph, ensure_ascii=False) for secret in ('怒り', user, parent))
+            assert chart_focus['今回選んだ感情'] == [current]
+            if preceding:
+                assert chart_focus['以前に記録した時点'] == '今日のこの記録より前'
+                assert chart_focus['直近時刻の先行記録にあった感情'] == preceding[-1:]
+            else:
+                assert chart_focus['以前に記録した時点'] == '昨日'
+                assert chart_focus['その日の記録で感情を選んだ件数'] == {'悲しみ': 3, '不安': 1}
+                assert chart_focus['強く感じたものとして残した記録がある感情'] == ['悲しみ']
+            if preceding == ['喜び', '喜び']:
+                assert chart_focus['観測できた関係'] == '同じ感情を複数の記録で選んだ'
+                assert chart_focus['同じ日の先行記録で感情を選んだ件数'] == {'喜び': 2}
+            assert not any(strength in json.dumps(chart_focus) for strength in ('medium', 'weak', 'strong'))
         requests.append(messages)
         return NaturalReply(reply_text, 'synthetic-9b', material.source_prefix_ref)
 
@@ -367,6 +382,29 @@ def test_recorded_emotions_alone_reach_paid_follow_up_only(
         assert next(e for e in reopened['timeline'] if e['kind'] == 'CORRECTION')['target_text'] == ''
         assert next(e for e in reopened['timeline'] if e['kind'] == 'CORRECTION')['text'] == '違います。'
         assert len(requests) == 1
+
+
+def test_kokoro_follow_keeps_tied_mixed_selections_without_an_invented_order():
+    from cocolon_meaning_experience_engine.natural_reply import _kokoro_follow_context
+
+    chart = {
+        'current': {'recorded_at_jst': '2026-11-30T16:00:00+09:00',
+                    'selected_emotions': {'悲しみ': 'medium', '不安': 'weak'}},
+        'earlier_today': [
+            {'recorded_at_jst': '2026-11-30T12:00:00+09:00', 'selected_emotions': {'不安': 'weak'}},
+            {'recorded_at_jst': '2026-11-30T12:00:00+09:00', 'selected_emotions': {'喜び': 'strong'}},
+        ],
+        'recorded_days': [{'date': '2026-11-30', 'emotions': {
+            '不安': {'record_count': 1, 'highest_selected_strength': 'weak'},
+            '喜び': {'record_count': 1, 'highest_selected_strength': 'strong'},
+        }}],
+    }
+    comparison = _kokoro_follow_context(chart)
+    assert comparison['観測できた関係'] == '同じ日の別の記録で選んだ感情の組み合わせ'
+    assert comparison['直近時刻の先行記録にあった感情'] == ['不安', '喜び']
+    assert comparison['同じ日の先行記録で感情を選んだ件数'] == {'不安': 1, '喜び': 1}
+    assert comparison['強く感じたものとして残した記録がある感情'] == ['喜び']
+    assert comparison['今回選んだ感情'] == ['悲しみ', '不安']
 
 
 def test_unavailable_kokoro_graph_does_not_fail_new_paid_reply(natural_case, qdb):
