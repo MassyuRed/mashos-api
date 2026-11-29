@@ -1333,6 +1333,59 @@ def _has_changed_direct_feeling_quote(text, excerpt):
     return any(mark in text for pair in _DIRECT_FEELING_QUOTE_MARKS for mark in pair)
 
 
+def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
+    """Restore two source-owned pairs when the reply conflates their reactions."""
+    from emlis_ai_grounded_human_reception import (
+        _RECEIVED_EVENT_LINK_TEXT, _source_grounded_received_contrast_rows,
+    )
+    from emlis_ai_grounded_observation_plan import _received_contrast_group_targets
+    from .emlis_question import original_meaning_plan
+
+    material = json.loads(request.material_json)
+    original = material['current']
+    memo = (original.get('memo') or '').strip()
+    if (reply.model != QWEN_9B_NATURAL_ALIAS or not 0 < len(memo) <= 240
+            or (original.get('memo_action') or '').strip() or '自己理解' in original.get('emotions', ())
+            or any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                 'user_frame_feedback', 'interpretation_corrections'))):
+        return reply
+    ending = ('Emlis は、その複雑な感情の重さをそのまま受け取っています。' if first_skip
+              else 'その複雑な気持ち、Emlis は受け止めました。')
+    if not reply.text.endswith(ending):
+        return reply
+    admitted = admit_emlis_thread(thread_request)
+    plan = original_meaning_plan(admitted)
+    pairs = _received_contrast_group_targets(plan.nuclei, plan.relations, minimum=2)
+    if not pairs or len(pairs[0]) != 2:
+        return reply
+    rows = _source_grounded_received_contrast_rows(
+        *pairs, {nucleus.nucleus_id: nucleus for nucleus in plan.nuclei}, admitted.resolver())
+    if len(rows) != 2:
+        return reply
+    (_, _, event1, feeling1, link1), (_, _, event2, feeling2, link2) = rows
+    if (event1 == event2 or feeling1 == feeling2
+            or not all(feeling.endswith(('かった', 'だった')) for feeling in (feeling1, feeling2))
+            or re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が|も|には|にも)',
+                         event1 + event2 + feeling1 + feeling2)):
+        return reply
+    source1, source2 = event1 + _RECEIVED_EVENT_LINK_TEXT[link1], event2 + _RECEIVED_EVENT_LINK_TEXT[link2]
+    first_clause = re.escape(source1) + r'[、,]?' + re.escape(feeling1)
+    second_clause = re.escape(source2) + r'[、,]?' + re.escape(feeling2)
+    if not re.fullmatch(first_clause + r'。\s*' + second_clause + '。', memo):
+        return reply
+    if first_skip:
+        conflated = (f'{event1}こと、そして{event2}こと、その両方から「{feeling1}」気持ちと'
+                     f'「{feeling2}」気持ちを抱えていたんですね。')
+        reception = 'Emlis は、どちらの気持ちもそのまま受け取っています。'
+    else:
+        conflated = f'{event1}こと、そして{event2}ことで、{feeling1}けれど{feeling2}んですね。'
+        reception = 'どちらの気持ちも、Emlis は受け止めました。'
+    if reply.text != conflated + ending:
+        return reply
+    separated = f'{source1}、{feeling1}んですね。{source2}、{feeling2}んですね。'
+    return replace(reply, text=separated + reception)
+
+
 def preserve_initial_mirrored_source(reply, request):
     """Preserve the written form when the author mirrors a single preference or reason."""
     from emlis_ai_grounded_observation_plan import _top_level_text

@@ -1044,7 +1044,7 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_initial_mirrored_source,
+            preserve_initial_mirrored_source, preserve_received_contrast_pairs,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
@@ -1239,6 +1239,20 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
+            elif (t['data'].get('started_tier') == snapshot['tier'] == 'free' and not history_line
+                    and (response_stage == 'PRE_QUESTION' or current_only)):
+                preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
+                                                             first_skip=current_only)
+                if preserved != candidate:
+                    try:
+                        preserved = validate_reply(preserved, material)
+                    except NaturalReplyError:
+                        # The already validated reply remains available if
+                        # the optional source repair fails final validation.
+                        pass
+                    else:
+                        provider_evidence['provider_reply_text'] = candidate.text
+                        candidate = preserved
             if history_line:
                 provider_evidence['provider_reply_text'] = candidate.text
                 candidate = with_history(candidate)

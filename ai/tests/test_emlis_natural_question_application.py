@@ -377,6 +377,79 @@ def test_skip_finishes_with_new_final_reply_and_replay_never_reacquires(natural_
     assert saved['thread']['data']['natural_question_stop'] == 'skip'
 
 
+@pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text', 'invalid_repair'))
+def test_free_9b_separates_two_archived_received_scenes_without_changing_the_request(
+        natural_questions, qdb, monkeypatch, topic):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    # These ordinary 9B replies were measured together on 11/29.
+    if topic != 'praise':
+        memo = '先生に誘われたけど、少し怖かった。友人に頼まれたのに、寂しかった。'
+        bodies = (
+            '先生に誘われたこと、そして友人に頼まれたことで、少し怖かったけれど寂しかったんですね。'
+            'その複雑な気持ち、Emlis は受け止めました。',
+            '先生に誘われたこと、そして友人に頼まれたこと、その両方から「少し怖かった」気持ちと'
+            '「寂しかった」気持ちを抱えていたんですね。Emlis は、その複雑な感情の重さをそのまま受け取っています。',
+        )
+        separated = '先生に誘われたけど、少し怖かったんですね。友人に頼まれたのに、寂しかったんですね。'
+        expected = (separated + 'どちらの気持ちも、Emlis は受け止めました。',
+                    separated + 'Emlis は、どちらの気持ちもそのまま受け取っています。')
+        hashes = ('dc48a13bd6b97ae832cf7e7efbb6dbd035b193ff27759911d62c8206e555a5ee',
+                  '8249f7f0e54f54b10c0a303aac58bf977e89d4f3332e22458894d89a289a7772')
+        if topic == 'invitation_with_extra_text':
+            bodies = tuple(body + 'ここに書いてくださって、ありがとうございます。' for body in bodies)
+            expected = bodies
+        if topic == 'invalid_repair':
+            from dataclasses import replace
+            from cocolon_meaning_experience_engine import natural_reply
+
+            preserve = natural_reply.preserve_received_contrast_pairs
+
+            def force_invalid_repair(reply, *args, **kwargs):
+                repaired = preserve(reply, *args, **kwargs)
+                assert repaired != reply
+                return replace(repaired, text=repaired.text + '？')
+
+            monkeypatch.setattr(natural_reply, 'preserve_received_contrast_pairs', force_invalid_repair)
+            expected = bodies
+    else:
+        memo = THREE
+        bodies = ('褒められたのに嬉しくなかった、誘われたのに悲しかった、頼まれたのに寂しかった。'
+                  'そんな複雑な気持ち、Emlis は受け止めました。',
+                  '褒められたのに嬉しくなかった、誘われたのに悲しかった、頼まれたのに寂しかったという記録、'
+                  'Emlis は受け取りました。')
+        expected = bodies
+        hashes = ('11d20adbcedde3229cb21e0f38ed2ab09fc10993200ad6467f828712b6514b0e',
+                  'ec6bb2334007f19ec509f1fffa3fee00b49bf145aae230ea6269399cae454d23')
+    calls = []
+
+    def transport(request):
+        body = bodies[len(calls)]
+        calls.append(sha256(request.content).hexdigest())
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body + '\n'}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    user, parent, _, _ = natural_questions(memo=memo)
+    assert 'code' not in qdb.query("update public.emotions set created_at='2026-11-28 01:00:01' where id=$1", [parent])
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True, display_name='かれん')
+    first = run(owner.start(user, parent))
+    assert first['state'] == 'AWAITING_ANSWER' and first['current_observation']['text'] == expected[0]
+    assert run(owner.get(user, parent)) == first
+    skipped = run(owner.action(user, first['thread_id'], action='skip', expected_revision=first['revision'],
+        idempotency_key='skip-archived-two-scenes', question_id=first['pending_question']['question_id']))
+    assert skipped['state'] == 'COMPLETED' and skipped['current_observation']['text'] == expected[1]
+    assert run(owner.get(user, parent)) == skipped and tuple(calls) == hashes
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert snapshot['original']['memo'] == memo
+    receipts = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert tuple(receipt['reply']['text'] for receipt in receipts) == expected
+    assert tuple(receipt.get('provider_reply_text') for receipt in receipts) == (
+        bodies if topic == 'invitation' else (None, None))
+
+
 @pytest.mark.parametrize('answered_count', (1, 2))
 def test_skipping_later_question_keeps_only_the_actual_answers(natural_questions, answered_count):
     user, parent, service, calls = natural_questions(tier='premium', memo=THREE)
