@@ -6,6 +6,7 @@ import os
 
 from emlis_thread_service import Q3_PROFILE
 from emlis_thread_config import observation_reply_provider_settings
+from kokoro_weather_service import build_emlis_kokoro_comparison
 from cocolon_meaning_experience_engine.natural_reply import PROFILE, SelfHostedNaturalReplySource
 
 _initial_tasks = {}
@@ -34,6 +35,7 @@ def application_thread_service():
                               recipient_display_name_source=_resolve_display_name_for_user,
                               natural_context_update_enabled=context_update_mode in {"true", "paid"},
                               natural_context_update_paid_only=context_update_mode == "paid",
+                              kokoro_comparison_source=build_emlis_kokoro_comparison,
                               initial_observation_follow_enabled=
                                   os.getenv("COCOLON_EMLIS_INITIAL_OBSERVATION_FOLLOW") == "true")
 

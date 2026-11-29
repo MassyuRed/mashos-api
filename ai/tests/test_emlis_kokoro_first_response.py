@@ -1,0 +1,236 @@
+"""The optional graph paragraph is a read projection, never a new source."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+import api_emlis_thread
+import emlis_thread_service
+import kokoro_weather_service as kokoro
+from emlis_thread_service import EmlisThreadService, Q3_PROFILE, NATURAL_REPLY_PROFILE
+from test_emlis_natural_reply_application import BODY, _piece_adapter, natural_case
+from test_emlis_q2_application import run
+from test_emlis_q3_application import qdb
+
+
+def record(user, when, emotions, *, secret=False):
+    return {"id": str(uuid4()), "user_id": user, "created_at": when.isoformat(),
+            "emotion_details": [dict(type=label, strength=strength) for label, strength in emotions.items()],
+            "is_secret": secret}
+
+
+@pytest.mark.parametrize(('previous', 'current', 'hours', 'paragraph'), [
+    ({'不安': 'medium'}, {'喜び': 'weak'}, 2,
+     '同じ日の前の記録では不安、今回は喜びを選んでいましたね。'),
+    ({'喜び': 'medium'}, {'不安': 'weak'}, 2,
+     '同じ日の前の記録では喜び、今回は不安を選んでいましたね。'),
+    ({'喜び': 'medium'}, {'喜び': 'medium'}, 2,
+     '同じ日の前の記録にも喜びを残していましたね。'),
+    ({'悲しみ': 'strong'}, {'喜び': 'medium', '平穏': 'weak'}, 24,
+     '前日の記録では強い悲しみ、今回は喜びと平穏を選んでいましたね。'),
+])
+def test_kokoro_comparison_preserves_time_selection_and_explicit_strength(
+        monkeypatch, previous, current, hours, paragraph):
+    owner = str(uuid4())
+    before = datetime(2026, 11, 27, 14, tzinfo=kokoro.JST)
+    earlier = record(owner, before - timedelta(hours=hours), previous)
+    source = record(owner, before, current)
+    rows = [earlier, source, record(owner, before - timedelta(minutes=1), {'怒り': 'strong'}, secret=True),
+            record(owner, before + timedelta(minutes=1), {'不安': 'strong'})]
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == owner and end == now == before
+        assert start == datetime(2026, 11, 26, tzinfo=kokoro.JST)
+        assert current_id == source['id'] and recent_limit == (33 if record_id is None else None)
+        return rows if record_id is None else [row for row in rows if row['id'] in {record_id, current_id}]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    comparison = run(kokoro.build_emlis_kokoro_comparison(owner, before, current_record=source,
+                                                           history_start_utc=None))
+    assert comparison['source_id'] == earlier['id']
+    assert emlis_thread_service._kokoro_paragraph(comparison) == paragraph
+    assert '怒り' not in repr(comparison)
+    old_revision = comparison['revision']
+    earlier['emotion_details'][0]['strength'] = 'weak' if next(iter(previous.values())) != 'weak' else 'strong'
+    reread = run(kokoro.build_emlis_kokoro_comparison(owner, before, current_record=source,
+                                                       history_start_utc=None, source_id=earlier['id']))
+    assert reread['revision'] != old_revision
+
+
+def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(monkeypatch):
+    owner = str(uuid4())
+    before = datetime(2026, 11, 27, 14, tzinfo=kokoro.JST)
+    current = record(owner, before, {'平穏': 'medium'})
+    earlier = record(owner, before - timedelta(hours=1), {'不安': 'medium'})
+    calls = []
+
+    async def get(path, *, params, timeout):
+        assert path == '/rest/v1/emotions'
+        calls.append(params)
+        return httpx.Response(200, json=[current, earlier])
+
+    monkeypatch.setattr(kokoro, 'sb_get', get)
+    first = run(kokoro.build_emlis_kokoro_comparison(owner, before, current_record=current,
+                                                      history_start_utc=None))
+    reread = run(kokoro.build_emlis_kokoro_comparison(owner, before, current_record=current,
+                                                       history_start_utc=None, source_id=earlier['id']))
+    assert reread == first and len(calls) == 2
+    assert calls[0]['order'] == 'created_at.desc,id.desc' and calls[0]['limit'] == '33'
+    assert calls[1]['id'] == f"in.({earlier['id']},{current['id']})" and calls[1]['limit'] == '2'
+    assert all(p['user_id'] == f'eq.{owner}' and 'is_secret.eq.false' in p['and'] for p in calls)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph(
+        natural_case, qdb, monkeypatch, tier):
+    user, parent, service, model_calls = natural_case
+    other = str(uuid4())
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=13, minute=0, second=0, microsecond=0)
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query("update public.emotions set created_at=$2,memo=null,memo_action='鍵を棚に戻した。' where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+    qdb.query('insert into auth.users values ($1)', [other])
+    qdb.query("insert into public.profiles values ($1,'plus')", [other])
+    eligible = record(user, before - timedelta(hours=1), {'不安': 'strong'})
+    anchor = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    rows = [anchor, eligible]
+    reads = []
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and end == before
+        assert current_id == parent
+        reads.append(record_id)
+        return rows if record_id is None else [row for row in rows if row['id'] in {record_id, current_id}]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    created = run(service.start(user, parent))
+    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    assert len(model_calls) == 1 and 'kokoro' not in model_calls[0].material_json
+    stored = run(service.store.read(user, input_id=parent))
+    obs = next(e['payload'] for e in stored['events'] if e['kind'] == 'OBSERVATION')
+    received = next(e['payload']['reply'] for e in stored['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert obs['text'] == obs['artifact']['text'] == received['text'] == BODY
+    comparison = obs.get('kokoro_comparison')
+    assert bool(comparison) == (tier != 'free')
+    if comparison:
+        assert set(comparison) == {'text', 'version', 'source_id', 'revision'}
+        assert comparison['source_id'] == eligible['id']
+        assert created['current_observation']['text'] == f"{BODY}\n\n{comparison['text']}"
+    else:
+        assert not reads and created['current_observation']['text'] == BODY
+
+    adapter = _piece_adapter(user, service, monkeypatch)
+    ref = run(adapter.resolve_original_source_ref('Bearer synthetic', parent))
+    assert ref['emlis_observation_result_identity'] == created['current_observation']['event_id']
+    assert eligible['id'] not in json.dumps(ref)
+
+    async def require_owner(auth):
+        if auth == 'Bearer synthetic':
+            return user
+        if auth == 'Bearer other':
+            return other
+        raise HTTPException(401, 'unauthenticated')
+
+    monkeypatch.setattr(api_emlis_thread, 'read_enabled', lambda: True)
+    monkeypatch.setattr(api_emlis_thread, '_require_user_id', require_owner)
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
+                                  kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
+    app = FastAPI()
+    api_emlis_thread.register_emlis_thread_routes(app, service=restarted)
+    path = f'/emlis/threads/by-input/{parent}'
+    headers = {'Authorization': 'Bearer synthetic'}
+    with TestClient(app) as client:
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={'Authorization': 'Bearer other'}).status_code == 404
+        response = client.get(path, headers=headers)
+        assert response.status_code == 200 and response.headers['Cache-Control'] == 'private, no-store'
+        dto = response.json()
+        assert dto == {**created, 'can_write': False, 'can_correct': False}
+        assert 'kokoro_comparison' not in response.text and eligible['id'] not in response.text
+        rows.append(record(user, before - timedelta(minutes=2), {'喜び': 'medium'}))
+        assert client.get(path, headers=headers).json() == dto
+        eligible['is_secret'] = True
+        stale = client.get(path, headers=headers).json()
+        assert stale['current_observation']['event_id'] == dto['current_observation']['event_id']
+        assert stale['current_observation']['text'] == stale['timeline'][0]['text'] == BODY
+        assert stale['body_state'] == dto['body_state'] == 'FINAL'
+        eligible['is_secret'] = False
+        assert client.get(path, headers=headers).json() == dto
+        anchor['is_secret'] = True
+        assert client.get(path, headers=headers).json()['current_observation']['text'] == BODY
+        anchor['is_secret'] = False
+        if tier != 'free':
+            qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+            free = client.get(path, headers=headers).json()
+            assert BODY in free['current_observation']['text']
+            assert comparison['text'] not in json.dumps(free, ensure_ascii=False)
+    assert len(model_calls) == 1
+
+
+def test_kokoro_timeout_finishes_the_normal_reply(natural_case, qdb, monkeypatch):
+    user, parent, service, model_calls = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=null,memo_action='鍵を棚に戻した。' where id=$1", [parent])
+    monkeypatch.setattr(emlis_thread_service, '_KOKORO_READ_TIMEOUT', 0.01)
+
+    async def slow_source(*args, **kwargs):
+        await asyncio.sleep(10)
+        raise AssertionError('the optional read must be cancelled')
+
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = slow_source
+    result = run(service.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == BODY
+    assert run(service.get(user, parent)) == result
+    assert len(model_calls) == 1
+
+
+def test_kokoro_correction_binds_only_base_even_if_chart_changes_between_reads(natural_case, qdb, monkeypatch):
+    user, parent, service, model_calls = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=null,memo_action='鍵を棚に戻した。' where id=$1", [parent])
+    source_id = str(uuid4())
+    compared = {'version': 'emlis.kokoro.comparison.v1', 'revision': 'a' * 64, 'source_id': source_id,
+                'same_day': True, 'previous': {'不安': 'medium'}, 'current': {'平穏': 'medium'}}
+    available_reads = None
+
+    async def source(*args, **kwargs):
+        return compared if available_reads is None else next(available_reads)
+
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = source
+    dto = run(service.start(user, parent))
+    assert dto['can_correct'] and dto['current_observation']['text'].startswith(BODY + '\n\n')
+
+    async def require_owner(_auth):
+        return user
+
+    monkeypatch.setattr(api_emlis_thread, 'read_enabled', lambda: True)
+    monkeypatch.setattr(api_emlis_thread, 'writes_enabled', lambda: True)
+    monkeypatch.setattr(api_emlis_thread, '_require_user_id', require_owner)
+    app = FastAPI()
+    api_emlis_thread.register_emlis_thread_routes(app, service=service)
+    path = f"/emlis/threads/{dto['thread_id']}/corrections"
+    fields = {'target_event_id': dto['current_observation']['event_id'], 'expected_revision': dto['revision'],
+              'explanation': '違います。'}
+    with TestClient(app) as client:
+        rejected = client.post(path, json={**fields, 'idempotency_key': 'chart-as-source',
+                                          'target_text': emlis_thread_service._kokoro_paragraph(compared)})
+        assert rejected.status_code == 422
+        assert rejected.json()['detail'] == 'correction_target_must_be_unique_excerpt'
+        # The optional clause disappears between the first DTO and the
+        # correction's saved-base recheck. The base excerpt still binds.
+        available_reads = iter((compared, None))
+        saved = client.post(path, json={**fields, 'idempotency_key': 'correct-base', 'target_text': BODY})
+        assert saved.status_code == 200, saved.text
+    correction = next(item for item in saved.json()['timeline'] if item['kind'] == 'CORRECTION')
+    assert correction['target_text'] == BODY
+    assert saved.json()['correction_target']['text'] == BODY
+    assert source_id not in saved.text and len(model_calls) == 1

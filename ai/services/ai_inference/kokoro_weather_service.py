@@ -594,16 +594,26 @@ def build_live_kokoro_weather_from_rows(
     }
 
 
-async def _fetch_live_weather_rows(user_id, read_start, end, now):
+async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=None,
+                                   recent_limit=None, current_id=None):
     rows, cursor = [], None
     while True:
-        clauses = [f"created_at.gte.{_iso_z(read_start)}", f"created_at.lte.{_iso_z(now)}", f"created_at.lt.{_iso_z(end)}", "is_secret.eq.false"]
+        cutoff = f"created_at.lt.{_iso_z(end)}"
+        if current_id is not None:
+            cutoff = f"or({cutoff},id.eq.{current_id})"
+        clauses = [f"created_at.gte.{_iso_z(read_start)}", f"created_at.lte.{_iso_z(now)}", cutoff, "is_secret.eq.false"]
         if cursor:
             clauses.append(f"or(created_at.gt.{cursor[0]},and(created_at.eq.{cursor[0]},id.gt.{cursor[1]}))")
-        response = await sb_get("/rest/v1/emotions", params={
+        params = {
             "select": "id,user_id,created_at,emotions,emotion_details,is_secret", "user_id": f"eq.{user_id}",
-            "and": f"({','.join(clauses)})", "order": "created_at.asc,id.asc", "limit": "1000",
-        }, timeout=8.0)
+            "and": f"({','.join(clauses)})",
+            "order": "created_at.desc,id.desc" if recent_limit else "created_at.asc,id.asc",
+            "limit": str(recent_limit or 1000),
+        }
+        if record_id is not None:
+            params["id"] = f"in.({record_id},{current_id})" if current_id is not None else f"eq.{record_id}"
+            params['limit'] = '2' if current_id is not None else '1'
+        response = await sb_get("/rest/v1/emotions", params=params, timeout=8.0)
         if response.status_code >= 300:
             raise RuntimeError("failed_to_load_kokoro_weather")
         try:
@@ -614,9 +624,13 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now):
             raise RuntimeError("invalid_kokoro_weather_rows")
         if any(row.get("user_id") != user_id for row in batch):
             raise RuntimeError("invalid_kokoro_weather_owner")
+        if record_id is not None:
+            received_ids = {row.get('id') for row in batch}
+            if len(received_ids) != len(batch) or not received_ids <= {record_id, current_id}:
+                raise RuntimeError("invalid_kokoro_weather_record")
         rows.extend(batch)
         # A deployment may cap PostgREST below our requested page size.
-        if not batch:
+        if not batch or record_id is not None or recent_limit is not None:
             break
         last = batch[-1]
         next_cursor = (last.get("created_at"), last.get("id"))
@@ -626,6 +640,66 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now):
             raise RuntimeError("invalid_kokoro_weather_cursor")
         cursor = next_cursor
     return rows
+
+
+def _recorded_emotion_selection(row):
+    selected = {KEY_TO_JP[key]: None for key, weight in _row_emotion_weights(row).items() if weight}
+    details = row.get("emotion_details")
+    for item in details if isinstance(details, list) else ():
+        if not isinstance(item, dict):
+            continue
+        label = KEY_TO_JP.get(_map_emotion_key(item.get("type") or item.get("emotion") or item.get("key")))
+        strength = str(item.get("strength") or item.get("level") or "").strip().lower()
+        if label in selected and STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected[label], 0):
+            selected[label] = strength
+    return selected
+
+
+async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None):
+    """An optional comparison between two recorded selections, without either memo."""
+    as_of = before.astimezone(JST)
+    current = _recorded_emotion_selection(current_record)
+    start = datetime.combine(as_of.date() - DAY, datetime.min.time(), JST)
+    if history_start_utc is not None:
+        start = max(start, history_start_utc)
+    if not current or start >= before or current_record.get('is_secret') is True:
+        return None
+    current_id = current_record['id']
+    fetched = await _fetch_live_weather_rows(user_id, start, before, before, record_id=source_id,
+                                            recent_limit=33 if source_id is None else None, current_id=current_id)
+    # The ordinary thread snapshot does not carry is_secret. Confirm the
+    # anchor's current visibility and selection in the same owner-scoped read.
+    anchor = next((row for row in fetched if row.get('id') == current_id), None)
+    if (anchor is None or anchor.get('is_secret') is not False
+            or _parse_iso_utc(anchor.get('created_at')) != before
+            or _recorded_emotion_selection(anchor) != current):
+        return None
+    rows = _live_weather_rows(fetched, start, before, before)
+    if not rows:
+        return None
+
+    # Reopen the actual evidence used by a saved response. Another eligible
+    # recording may select a different comparison for a new response only.
+    earlier = next((row for row in rows if row["id"] == source_id), None) if source_id else rows[-1]
+    if earlier is None:
+        return None
+    if not source_id and _parse_iso_utc(earlier["created_at"]).astimezone(JST).date() == as_of.date():
+        # A repeated selection can be witnessed even when another emotion
+        # was selected in a more recent record that day.
+        for row in reversed(rows):
+            if _parse_iso_utc(row["created_at"]).astimezone(JST).date() != as_of.date():
+                break
+            if set(current).intersection(_recorded_emotion_selection(row)):
+                earlier = row
+                break
+    previous_at = _parse_iso_utc(earlier["created_at"]).astimezone(JST)
+    previous = _recorded_emotion_selection(earlier)
+    version = "emlis.kokoro.comparison.v1"
+    evidence = [version, user_id, (current_id, as_of.isoformat(), current),
+                (earlier["id"], previous_at.isoformat(), previous)]
+    revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"version": version, "revision": revision, "source_id": earlier["id"],
+            "same_day": previous_at.date() == as_of.date(), "previous": previous, "current": current}
 
 
 async def build_live_kokoro_weather_revisions(

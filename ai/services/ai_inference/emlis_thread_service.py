@@ -16,9 +16,11 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from uuid import uuid4
 
+import httpx
+
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
-from publish_governance import parse_iso_utc, timestamp_in_history_retention
+from publish_governance import history_retention_window_utc, parse_iso_utc, timestamp_in_history_retention
 from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
@@ -40,6 +42,8 @@ RUNTIME_PROFILE = "q2.free.one_round.v1"
 Q3_PROFILE = "q3.plan.sequential.v1"
 NATURAL_REPLY_PROFILE = "natural_reply.v1"
 NATURAL_QUESTION_POLICY = "native_bound_question.v1"
+_KOKORO_REPLY_TIERS = {'plus', 'premium'}
+_KOKORO_READ_TIMEOUT = 0.75
 
 def question_limit(t, tier):
     started = t.get("started_question_limit", 1)
@@ -271,12 +275,29 @@ def archived_initial_observation(snapshot):
     return observation
 
 
-def _observation_text(snapshot, payload):
+def _kokoro_paragraph(comparison):
+    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    previous, current = comparison['previous'], comparison['current']
+    if set(previous) == set(current):
+        shared = 'と'.join(current)
+        return f'{period}にも{shared}を残していましたね。'
+    previous_labels = 'と'.join(f'強い{label}' if strength == 'strong' else label
+                               for label, strength in previous.items())
+    current_labels = 'と'.join(current)
+    return f'{period}では{previous_labels}、今回は{current_labels}を選んでいましたね。'
+
+
+def _observation_text(snapshot, payload, *, include_kokoro=False):
     artifact = payload.get("artifact", {})
     if artifact.get("history_line") and not _context_current(snapshot, payload.get("context_guards", [])):
         return f"見えたこと：\n{artifact['observation']}\n\nEmlisから：\n{artifact['reception']}"
     if artifact.get("schema_version") == ARTIFACT_SCHEMA:
-        return repair_emlis_reply_address(payload["text"], leading_only=True)
+        text = repair_emlis_reply_address(payload["text"], leading_only=True)
+        comparison = payload.get('kokoro_comparison')
+        if (include_kokoro and snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
+                and comparison == snapshot.get('kokoro_comparison')):
+            return f"{text}\n\n{comparison['text']}"
+        return text
     return payload["text"]
 
 
@@ -396,7 +417,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
                 # A natural reply cannot be split into current/past sections.
                 # Do not leak a stale paid/deleted source through the timeline.
                 continue
-            timeline.append({**common, "text": _observation_text(snapshot,p), "stage": p["stage"],
+            timeline.append({**common, "text": _observation_text(snapshot, p, include_kokoro=True), "stage": p["stage"],
                 "is_current": bool(current and current["id"] == event["id"]),
                 **({"is_disputed": True} if event["id"] in disputed else {})})
         elif event["kind"] == "QUESTION":
@@ -414,7 +435,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
     return {"schema_version": DTO_SCHEMA, "thread_id": t["id"], "revision": t["revision"],
         "state": state, "original": original, "timeline": timeline, "can_write": can_write,
         "pending_question": q if state == "AWAITING_ANSWER" else None,
-        "current_observation": {"event_id": current["id"], "text": _observation_text(snapshot,current["payload"])} if current else None,
+        "current_observation": {"event_id": current["id"],
+            "text": _observation_text(snapshot, current["payload"], include_kokoro=True)} if current else None,
         "body_state": body_state, "answer_saved": bool(t.get("latest_answer_event_id")),
         "answer_assessment": d.get("answer_assessment", "NOT_APPLICABLE"),
         "meaning_updated": d.get("meaning_updated", False),
@@ -447,7 +469,8 @@ class EmlisThreadService:
                  natural_reply_source=None, response_profile=None, natural_questions_enabled=True,
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
-                 natural_context_update_paid_only=False, initial_observation_follow_enabled=False):
+                 natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
+                 kokoro_comparison_source=None):
         if runtime_profile not in {RUNTIME_PROFILE, Q3_PROFILE}:
             raise ValueError("unsupported_thread_profile")
         if natural_reply_source is not None:
@@ -459,6 +482,7 @@ class EmlisThreadService:
         self.response_profile = response_profile
         self.natural_reply_source = natural_reply_source
         self.recipient_display_name_source = recipient_display_name_source
+        self.kokoro_comparison_source = kokoro_comparison_source
         if (type(natural_questions_enabled) is not bool or type(natural_context_update_enabled) is not bool
                 or type(natural_context_update_paid_only) is not bool):
             raise ValueError("natural_question_setting_invalid")
@@ -541,13 +565,22 @@ class EmlisThreadService:
 
     async def _hydrate(self, user_id, snapshot, *, fresh=False):
         snapshot = copy.deepcopy(snapshot)
+        snapshot.pop('kokoro_comparison', None)
         t = snapshot.get("thread")
         if (t["data"].get("runtime_profile") if t else self.runtime_profile) != Q3_PROFILE:
             return snapshot
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
         if profile == NATURAL_REPLY_PROFILE:
             guards = None if fresh or t is None else t['data'].get('context_guards', [])
-            context = await self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            related = self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            comparison = next((e['payload']['kokoro_comparison'] for e in snapshot['events']
+                               if e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_comparison')), None)
+            if snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison and comparison.get('source_id'):
+                context, comparison = await asyncio.gather(related, self._read_kokoro_comparison(
+                    user_id, snapshot, source_id=comparison['source_id']))
+                snapshot['kokoro_comparison'] = comparison
+            else:
+                context = await related
         else:
             context = await self.store.context(user_id, snapshot['original']['id'])
         snapshot["context"] = context
@@ -558,11 +591,34 @@ class EmlisThreadService:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
 
+    async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None):
+        if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
+            return None
+        original = snapshot['original']
+        before = parse_iso_utc(original['created_at'])
+        now = _now(snapshot)
+        if before is None or before > now:
+            return None
+        history_start = history_retention_window_utc(snapshot['tier'], now)['start_utc']
+        try:
+            comparison = await asyncio.wait_for(self.kokoro_comparison_source(
+                user_id, before, current_record=original, history_start_utc=history_start, source_id=source_id),
+                timeout=_KOKORO_READ_TIMEOUT)
+        except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
+            return None
+        if comparison:
+            return {'version': comparison['version'], 'revision': comparison['revision'],
+                    'source_id': comparison['source_id'], 'text': _kokoro_paragraph(comparison)}
+        return None
+
     async def _commit(self, user_id, snapshot, next_state, events, **kwargs):
         self._require_write()
         self._require_thread_write({"thread": next_state})
         result = await self.store.commit(user_id, snapshot, next_state, events, **kwargs)
-        return {**result, **({"context":snapshot["context"]} if "context" in snapshot else {})}
+        carried = {"context": snapshot["context"]} if "context" in snapshot else {}
+        if result['tier'] == snapshot['tier'] and 'kokoro_comparison' in snapshot:
+            carried['kokoro_comparison'] = snapshot['kokoro_comparison']
+        return {**result, **carried}
 
 
     async def start(self, user_id, input_id):
@@ -741,15 +797,18 @@ class EmlisThreadService:
         if (t["revision"] != expected_revision or not dto.get("can_correct")
                 or t["active_attempt_id"] or not target or target["event_id"] != target_event_id):
             raise ThreadStoreError("correction_target_changed", 409)
-        first = target["text"].find(target_text)
-        if first < 0 or target["text"].find(target_text, first + 1) >= 0:
+        base = _observation_text(snapshot, _find(snapshot, target_event_id)['payload'])
+        first = base.find(target_text)
+        if first < 0 or base.find(target_text, first + 1) >= 0:
             raise ThreadStoreError("correction_target_must_be_unique_excerpt", 422)
         # Recheck the saved cohort rather than selecting different history for
         # a correction of this exact reply. A changed source cannot reappear
         # through the target preview while the normal timeline hides it.
         snapshot = await self._hydrate(user_id, snapshot)
         refreshed = self._dto(snapshot)
-        if (refreshed.get("current_observation") or refreshed.get("correction_target")) != target:
+        refreshed_target = refreshed.get('current_observation') or refreshed.get('correction_target')
+        if (not refreshed_target or refreshed_target['event_id'] != target_event_id
+                or _observation_text(snapshot, _find(snapshot, target_event_id)['payload']) != base):
             raise ThreadStoreError("correction_target_changed", 409)
         t = copy.deepcopy(snapshot["thread"])
         if self.natural_meaning_profile is not None:
@@ -1379,11 +1438,23 @@ class EmlisThreadService:
         if analysis_material is not None:
             t['data']['analysis_material'] = analysis_material
             t['data']['evaluated_tier'] = snapshot['tier']
+        comparison = None
+        if (response_stage == 'FINAL' and not correcting and t['issued_count'] == 0
+                and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
+                and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS
+                and not (snapshot['original'].get('memo') or '').strip()):
+            deadline = parse_iso_utc(t['processing_deadline_at'])
+            now = max(_now(snapshot), datetime.now(timezone.utc))
+            if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:
+                comparison = await self._read_kokoro_comparison(user_id, snapshot)
+                if comparison:
+                    snapshot['kokoro_comparison'] = comparison
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
             "context_guards": t["data"].get("context_guards", []),
             **({'first_skip_current_only': True} if current_only else {}),
+            **({'kokoro_comparison': comparison} if comparison else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
                          "model": candidate.model, "analysis_state": analysis_state,
                          **({'analysis_material': analysis_material,
