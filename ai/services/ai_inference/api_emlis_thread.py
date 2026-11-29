@@ -142,6 +142,7 @@ class ThreadResponse(BaseModel):
     question_limit: int = 1
     started_question_limit: int = 1
     processing_deadline_at: str | None = None
+    saved_original_piece_available: bool = False
     interpretive_frames: list[ThreadFrame] = Field(default_factory=list)
     requested_operation: ThreadOperationReceipt | None = None
     correction_saved: bool = False

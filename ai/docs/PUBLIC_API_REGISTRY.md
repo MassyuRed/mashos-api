@@ -183,6 +183,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | GET | `/ranking/piece_resonances` | `ranking.piece_resonances.v1` | `false` |  |  |
 | GET | `/ranking/piece_views` | `ranking.piece_views.v1` | `false` |  |  |
 | GET | `/subscription/me` | `subscription.me.v1` | `false` |  |  |
+| POST | `/subscription/downgrade-to-free` | `subscription.downgrade-to-free.v1` | `false` |  | Owner-only release of an app-managed tier to Free |
 | POST | `/subscription/update` | `subscription.update.v1` | `false` |  | Client purchase sync / tier refresh |
 
 ## Follower-specific sharing

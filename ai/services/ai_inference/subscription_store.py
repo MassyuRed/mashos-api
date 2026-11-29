@@ -52,6 +52,7 @@ from supabase_client import (
     sb_auth_headers as _sb_auth_headers_shared,
     sb_get as _sb_get_shared,
     sb_patch as _sb_patch_shared,
+    sb_post_rpc,
     sb_service_role_headers as _sb_headers_shared,
 )
 
@@ -324,3 +325,17 @@ async def set_subscription_tier_for_user(
     _tier_cache_set(uid, t)
 
     return t
+
+
+async def downgrade_legacy_subscription_to_free(user_id: str) -> str:
+    """Release a profile-only tier after the database checks store ownership."""
+    response = await sb_post_rpc(
+        "subscription_downgrade_legacy_to_free", {"p_user_id": user_id}, timeout=6.0
+    )
+    response.raise_for_status()
+    status = response.json()
+    if status in ("changed", "already_free"):
+        _tier_cache_set(user_id, SubscriptionTier.FREE)
+    elif status not in ("profile_missing", "store_managed"):
+        raise RuntimeError("Unexpected response while switching to Free")
+    return status

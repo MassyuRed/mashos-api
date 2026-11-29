@@ -28,6 +28,7 @@ ENTITLEMENTS_TABLE = "subscription_entitlements"
 NOTIFICATION_LOG_TABLE = "store_notification_log"
 
 ENTITLEMENT_STATUS_NONE = "none"
+ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER = "legacy_profile_tier"
 ACTIVE_ENTITLEMENT_STATUSES = {"active", "grace_period"}
 RENEWABLE_ACCESS_STATUSES = ACTIVE_ENTITLEMENT_STATUSES | {"cancelled"}
 ENTITLEMENT_STATUS_PRIORITY = {
@@ -79,6 +80,7 @@ class CanonicalSubscriptionState:
     store: Optional[str] = None
     product_id: Optional[str] = None
     store_ref: Optional[str] = None
+    can_downgrade_to_free: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -91,6 +93,7 @@ class CanonicalSubscriptionState:
             "auto_renew": self.auto_renew,
             "store": self.store,
             "product_id": self.product_id,
+            "can_downgrade_to_free": self.can_downgrade_to_free,
         }
 
 
@@ -263,6 +266,20 @@ def effective_entitlement_status(row: Optional[Dict[str, Any]], *, now_ts: Optio
         return "expired"
     return status
 
+
+
+def _is_internal_manual_entitlement(row: Dict[str, Any]) -> bool:
+    return row.get("store") == "unknown" and row.get("source") == "manual_internal_test"
+
+
+def _blocks_direct_downgrade(row: Dict[str, Any]) -> bool:
+    if _is_internal_manual_entitlement(row):
+        return False
+    status = normalize_entitlement_status(row.get("status"))
+    if status in {"expired", "revoked"}:
+        return False
+    expires_at = parse_iso_ts(row.get("expires_at"))
+    return not (status in RENEWABLE_ACCESS_STATUSES and 0 < expires_at <= _now_ts())
 
 
 def verified_purchase_confers_access(v: VerifiedPurchase) -> bool:
@@ -452,6 +469,7 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
 
     best_entitlement: Optional[Dict[str, Any]] = None
     entitlements_loaded = False
+    can_downgrade_to_free = False
     try:
         ent_rows = await fetch_user_entitlement_rows(user_id)
         entitlements_loaded = True
@@ -473,6 +491,11 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
         store = clean_optional_str(best_entitlement.get("store"))
         product_id = clean_optional_str(best_entitlement.get("product_id"))
         store_ref = clean_optional_str(best_entitlement.get("store_ref"))
+        can_downgrade_to_free = (
+            tier != SubscriptionTier.FREE
+            and _is_internal_manual_entitlement(best_entitlement)
+            and not any(_blocks_direct_downgrade(row) for row in entitlement_rows)
+        )
     else:
         allow_legacy_profile_tier = str(
             os.getenv("COCOLON_SUBSCRIPTION_ALLOW_LEGACY_PROFILE_TIER", "") or ""
@@ -480,7 +503,8 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
         if allow_legacy_profile_tier or not entitlements_loaded:
             tier = profile_tier
             plan_code = profile_tier.value if profile_tier in (SubscriptionTier.PLUS, SubscriptionTier.PREMIUM) else None
-            entitlement_status = "legacy_profile_tier" if plan_code else ENTITLEMENT_STATUS_NONE
+            entitlement_status = ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER if plan_code else ENTITLEMENT_STATUS_NONE
+            can_downgrade_to_free = entitlements_loaded and bool(plan_code)
         else:
             tier = SubscriptionTier.FREE
             plan_code = None
@@ -504,6 +528,7 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
         store=store,
         product_id=product_id,
         store_ref=store_ref,
+        can_downgrade_to_free=can_downgrade_to_free,
     )
 
 
@@ -610,6 +635,9 @@ async def upsert_entitlement_from_verified_purchase(*, user_id: str, verified_pu
 async def project_profile_tier(user_id: str) -> CanonicalSubscriptionState:
     snapshot = await build_subscription_state(user_id)
     projected_tier = normalize_subscription_tier(snapshot.subscription_tier, default=SubscriptionTier.FREE)
+    # Profile-only and internal grant tiers can be released by the owner.
+    if snapshot.entitlement_status == ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER or snapshot.can_downgrade_to_free:
+        return snapshot
     await set_subscription_tier_for_user(user_id, projected_tier)
     try:
         from active_users_store import touch_active_user  # local import avoids an import-time cycle

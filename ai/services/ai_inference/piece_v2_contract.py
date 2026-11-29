@@ -24,6 +24,7 @@ class PieceContractError(ValueError):
 
 DEEP_INSIGHT_PIECE_SOURCE_KIND = "deep_insight_record_answer"
 DEEP_INSIGHT_PIECE_SOURCE_VERSION = "piece.deep_insight_answer.v1"
+SAVED_ORIGINAL_PIECE_SOURCE_KIND = "saved_original"
 _DEEP_INSIGHT_PIECE_REF_FIELDS = {
     "source_kind", "source_input_id", "deep_insight_question_id", "source_commitment"
 }
@@ -41,6 +42,20 @@ def validate_deep_insight_piece_ref(value: object) -> None:
                 raise ValueError
     except (ValueError, TypeError, AttributeError):
         raise PieceContractError("PIECE_REQUEST_INVALID") from None
+
+
+def saved_original_piece_ref(lineage: dict) -> dict:
+    """Use the existing original-only wire shape with a distinct opaque reference."""
+    source = lineage['source_input']
+    return {
+        'source_input_id': source['source_input_id'],
+        'source_input_version': source['source_input_version'],
+        'source_input_bundle_commitment': source['source_input_bundle_commitment'],
+        'emlis_observation_stage': 'normal_observation',
+        'emlis_observation_result_identity': 'saved-original:' + canonical_sha256_hex(lineage),
+        'question_need_decision_identity': None,
+        'supplemental_answer_identity': None,
+    }
 
 
 PIECE_V2_CONTRACT_VERSIONS = MappingProxyType(

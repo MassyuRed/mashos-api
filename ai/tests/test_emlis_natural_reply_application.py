@@ -443,18 +443,19 @@ def test_recipient_address_preserves_the_record_writers_quoted_words_and_emlis_f
 
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
-def test_free_reply_remains_readable_as_history_after_upgrade(natural_case, qdb, tier):
+def test_free_reply_reopens_with_its_saved_identity_after_upgrade(natural_case, qdb, tier):
     user, parent, service, calls = natural_case
     before = run(service.start(user, parent))
     assert before['current_observation']['text'] == BODY
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
 
     after = run(service.get(user, parent))
-    assert after['state'] == 'COMPLETED' and after['body_state'] == 'CONTEXT_CHANGED'
-    assert after['current_observation'] is None and not after['can_correct']
+    assert after['state'] == 'COMPLETED' and after['body_state'] == 'FINAL'
+    assert after['current_observation'] == before['current_observation'] and not after['can_correct']
+    assert after['saved_original_piece_available'] is True
     saved, = [event for event in after['timeline'] if event['kind'] == 'OBSERVATION']
     assert saved['event_id'] == before['current_observation']['event_id']
-    assert saved['text'] == BODY and not saved['is_current']
+    assert saved['text'] == BODY and saved['is_current']
     assert len(calls) == 1
 
 
@@ -464,6 +465,49 @@ def _piece_adapter(user, service, monkeypatch):
         return user
     monkeypatch.setattr(piece, '_require_user_id', verified)
     return piece.PieceSavedSourceAdapter(store=service.store)
+
+
+@pytest.mark.parametrize('started,finished,history_count,reply_visible', [
+    ('free', 'plus', 0, True), ('premium', 'plus', 1, True),
+    ('premium', 'plus', 6, False), ('plus', 'free', 1, False), ('plus', 'free', 0, True),
+])
+def test_plan_change_rechecks_reply_sources_and_keeps_piece_original_only(
+        natural_case, qdb, monkeypatch, started, finished, history_count, reply_visible):
+    from piece_v2_preview_service import _project_handoff_source, _source_ref_from_lineage
+
+    user, parent, service, calls = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, started])
+    history = [insert_past(qdb, user, f'会議の資料を読み直した。過去の記録{i}') for i in range(history_count)]
+    before = run(service.start(user, parent))
+    adapter = _piece_adapter(user, service, monkeypatch)
+    old_ref = run(adapter.resolve_original_source_ref('Bearer synthetic', parent))
+    assert old_ref['emlis_observation_result_identity'] == before['current_observation']['event_id']
+    assert len(run(service.store.read(user, input_id=parent))['thread']['data']['context_guards']) == history_count
+
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, finished])
+    after = run(service.get(user, parent))
+    assert after['current_observation'] == (before['current_observation'] if reply_visible else None)
+    assert after['saved_original_piece_available'] is True and not after['can_correct']
+    if not reply_visible:
+        assert not [event for event in after['timeline'] if event['kind'] == 'OBSERVATION']
+
+    handoff = run(adapter.resolve_original_handoff('Bearer synthetic', parent))
+    lineage = handoff.lineage_payload()
+    ref = run(adapter.resolve_original_source_ref('Bearer synthetic', parent))
+    assert ref == _source_ref_from_lineage(lineage) and set(ref) == set(old_ref)
+    assert ref['emlis_observation_result_identity'].startswith('saved-original:') and ref != old_ref
+    assert lineage['source_kind'] == 'saved_original' and lineage['access_tier'] == finished
+    assert lineage['semantic_source_roles'] == ['original_input'] and '過去の記録' not in json.dumps(lineage, ensure_ascii=False)
+    assert _project_handoff_source(handoff).original_text == after['original']['memo']
+    if history:
+        qdb.query("update public.emotions set memo='編集済み' where id=$1", [history[0]])
+        assert run(service.get(user, parent))['current_observation'] is None
+        # An edited prior dependency cannot be exposed, and never became Piece material.
+        assert run(adapter.resolve_original_source_ref('Bearer synthetic', parent)) == ref
+    qdb.query("update public.emotions set memo='編集済み' where id=$1", [parent])
+    with pytest.raises(ValueError, match='PIECE_CONFLICT'):
+        run(adapter.resolve_original_source_ref('Bearer synthetic', parent))
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('tier,days', [('free', 1), ('plus', 200), ('premium', 4000)])

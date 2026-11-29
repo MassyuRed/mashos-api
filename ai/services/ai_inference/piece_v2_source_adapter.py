@@ -34,7 +34,8 @@ from emlis_ai_nls_v3_artifact_contract import artifact_sha256
 from emlis_thread_store import EmlisThreadStore, ThreadStoreError
 from piece_v2_contract import (
     DEEP_INSIGHT_PIECE_SOURCE_KIND, DEEP_INSIGHT_PIECE_SOURCE_VERSION,
-    PieceContractError, canonical_json_bytes, canonical_sha256_hex,
+    SAVED_ORIGINAL_PIECE_SOURCE_KIND, PieceContractError, canonical_json_bytes, canonical_sha256_hex,
+    saved_original_piece_ref,
 )
 from publish_governance import parse_iso_utc, timestamp_in_history_retention
 
@@ -401,13 +402,17 @@ class PieceSavedSourceAdapter:
         This reads existing control metadata; it does not run an Emlis author or
         pass its text, question, interpretation or history to the Piece author.
         """
-        from emlis_thread_service import _check, _generation_current, Q3_PROFILE, NATURAL_REPLY_PROFILE
+        from emlis_thread_service import (
+            _check, _generation_current, archived_initial_observation, Q3_PROFILE, NATURAL_REPLY_PROFILE,
+        )
         saved, snapshot = await self._resolve_original_with_snapshot(
             authorization, saved_input_id)
         try:
             thread = _check(snapshot)
             if thread is None:
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
+            if archived_initial_observation(snapshot):
+                return _original_observation_handoff(saved, snapshot, archived=True)
             if thread['data']['runtime_profile'] == Q3_PROFILE:
                 if thread['data'].get('response_profile') == NATURAL_REPLY_PROFILE:
                     snapshot['context'] = await self._store.related_context(
@@ -538,15 +543,18 @@ class PieceSavedSourceAdapter:
             if type(handoff) not in (PieceSavedHandoff, PieceSavedCorrectedHandoff):
                 raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
             lineage = handoff.lineage_payload()
-            source = lineage['source_input']
-            observation = lineage['observation']
             # Explicit projection: never serialize the private handoff, source
             # fields, owner, context, or any Emlis/Analysis text into this DTO.
-            result = {key: source[key] for key in (
-                'source_input_id', 'source_input_version', 'source_input_bundle_commitment')}
-            result.update({key: observation[key] for key in (
-                'emlis_observation_stage', 'emlis_observation_result_identity',
-                'question_need_decision_identity', 'supplemental_answer_identity')})
+            if lineage.get('source_kind') == SAVED_ORIGINAL_PIECE_SOURCE_KIND:
+                result = saved_original_piece_ref(lineage)
+            else:
+                source = lineage['source_input']
+                observation = lineage['observation']
+                result = {key: source[key] for key in (
+                    'source_input_id', 'source_input_version', 'source_input_bundle_commitment')}
+                result.update({key: observation[key] for key in (
+                    'emlis_observation_stage', 'emlis_observation_result_identity',
+                    'question_need_decision_identity', 'supplemental_answer_identity')})
             current = (await self.revalidate_corrected_handoff(authorization, handoff)
                 if type(handoff) is PieceSavedCorrectedHandoff else
                 await self.revalidate_original_handoff(authorization, handoff))
@@ -631,7 +639,7 @@ class PieceSavedSourceAdapter:
         handoff = await self.resolve_original_handoff(authorization, saved_input_id)
         lineage = handoff.lineage_payload()
         source = project_saved_original_source(handoff.original,
-            source_stage=lineage['observation']['emlis_observation_stage'])
+            source_stage=lineage.get('observation', {}).get('emlis_observation_stage', 'normal_observation'))
         candidate = generate_piece_candidate(source,
             authenticated_owner_id=handoff.original.authenticated_owner_id,
             tier=handoff.original.subscription_tier, requested_format=requested_format)
@@ -882,7 +890,7 @@ def _natural_unanswered_question(saved, snapshot, observation):
     return q['id']
 
 
-def _original_observation_handoff(saved: PieceSavedOriginal, snapshot: dict) -> PieceSavedHandoff:
+def _original_observation_handoff(saved: PieceSavedOriginal, snapshot: dict, *, archived=False) -> PieceSavedHandoff:
     """Bind the existing PCE-2 envelope to persisted Q2/Q3 INITIAL controls.
 
     A current observation row is not sufficient on its own: require its saved
@@ -942,12 +950,12 @@ def _original_observation_handoff(saved: PieceSavedOriginal, snapshot: dict) -> 
         require(t['state'] == 'COMPLETED' and d.get('body_state') == 'FINAL')
         require(t['current_meaning_event_id'] is None and t['issued_count'] == 0)
         require(not any(e['kind'] in {'MEANING_UPDATE', 'QUESTION', 'TERMINAL'} for e in events))
-        require(op.get('context_ref') == _context_ref(snapshot))
+        require(op.get('context_ref') == _context_ref(snapshot, tier=d['evaluated_tier'] if archived else None))
         require(op.get('context_guards') == d.get('context_guards', []))
         artifact = op.get('artifact')
         require(type(artifact) is dict and artifact.get('schema_version') == ARTIFACT_SCHEMA
             and d.get('analysis_state') == artifact.get('analysis_state')
-            and _natural_analysis_material_matches(saved, snapshot, observation, _request(snapshot))
+            and (archived or _natural_analysis_material_matches(saved, snapshot, observation, _request(snapshot)))
             and type(op.get('text')) is str and bool(op['text'].strip())
             and artifact.get('text') == op['text'] and ref(artifact.get('model')))
         received = [e for e in events if e['kind'] == 'OPERATION'
@@ -1014,10 +1022,10 @@ def _original_observation_handoff(saved: PieceSavedOriginal, snapshot: dict) -> 
         require(t['state'] == 'COMPLETED' and d['body_state'] == 'FINAL')
         require(finishes[0]['payload']['status'] == 'COMPLETED')
         stage = 'normal_observation'
-    return _original_piece_lineage(saved, t, observation, stage, question_identity)
+    return _original_piece_lineage(saved, t, observation, stage, question_identity, archived=archived)
 
 
-def _original_piece_lineage(saved, t, observation, stage, question_identity):
+def _original_piece_lineage(saved, t, observation, stage, question_identity, *, archived=False):
     thread_id = _uuid(t['id'], 'PIECE_SOURCE_NOT_ELIGIBLE')
     lineage = {
         'handoff_contract_version': 'cocolon.cross_core.source_handoff.v1',
@@ -1028,6 +1036,12 @@ def _original_piece_lineage(saved, t, observation, stage, question_identity):
             'source_input_bundle_commitment': saved.input_bundle_commitment,
             'source_owner_user_id': saved.authenticated_owner_id,
             'source_recorded_at': parse_iso_utc(saved.recorded_at).isoformat()},
+    }
+    if archived:
+        lineage.update(source_kind=SAVED_ORIGINAL_PIECE_SOURCE_KIND, archived_observation_id=observation['id'],
+            access_tier=saved.subscription_tier, semantic_source_roles=['original_input'], body_free=True)
+        return PieceSavedHandoff(saved, thread_id, t['revision'], canonical_json_bytes(lineage))
+    lineage.update({
         'observation': {
             'emlis_observation_stage': stage,
             'emlis_observation_result_identity': observation['id'],
@@ -1042,7 +1056,7 @@ def _original_piece_lineage(saved, t, observation, stage, question_identity):
         'piece_generation_eligibility': {
             'contract_version': 'piece.generation_eligibility.v1',
             'decision': 'eligible', 'reason_codes': []},
-        'body_free': True}
+        'body_free': True})
     return PieceSavedHandoff(saved, thread_id, t['revision'], canonical_json_bytes(lineage))
 
 

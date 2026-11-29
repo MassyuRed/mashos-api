@@ -30,6 +30,7 @@ from subscription_projection import (
     plan_code_from_product_id,
     project_profile_tier,
 )
+from subscription_store import downgrade_legacy_subscription_to_free
 from subscription_verifier_android import (
     AndroidVerificationConfigError,
     AndroidVerificationError,
@@ -62,6 +63,7 @@ class SubscriptionMeResponse(BaseModel):
     auto_renew: bool = Field(default=False, description="Whether auto renew is currently enabled")
     store: Optional[str] = Field(default=None, description="ios | android | null")
     product_id: Optional[str] = Field(default=None, description="Current product id when known")
+    can_downgrade_to_free: bool = Field(default=False, description="Whether this tier can be released in the app")
 
 
 class SubscriptionUpdateRequest(BaseModel):
@@ -85,6 +87,7 @@ class SubscriptionUpdateResponse(BaseModel):
     auto_renew: bool = Field(default=False, description="Whether auto renew is currently enabled")
     store: Optional[str] = Field(default=None, description="ios | android | null")
     product_id: Optional[str] = Field(default=None, description="Resolved product id when known")
+    can_downgrade_to_free: bool = Field(default=False, description="Whether this tier can be released in the app")
     updated: bool = Field(..., description="True if the projection ran successfully")
     verification: str = Field(..., description="verification / sync mode")
 
@@ -459,6 +462,45 @@ def register_subscription_routes(app: FastAPI) -> None:
 
         user_id = await _resolve_user_id_from_token(access_token)
         snapshot = await _project_subscription_state_for_read(user_id)
+        return SubscriptionMeResponse(**_snapshot_wire_dict(snapshot))
+
+    @app.post("/subscription/downgrade-to-free", response_model=SubscriptionMeResponse)
+    async def subscription_downgrade_to_free(
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ) -> SubscriptionMeResponse:
+        access_token = _extract_bearer_token(authorization)
+        if not access_token:
+            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
+
+        user_id = await _resolve_user_id_from_token(access_token)
+        try:
+            result = await downgrade_legacy_subscription_to_free(user_id)
+        except Exception as exc:
+            logger.warning("Subscription downgrade failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail=_http_detail("subscription_change_unavailable", "Unable to change plans at this time."),
+            ) from exc
+
+        if result == "profile_missing":
+            raise HTTPException(status_code=404, detail=_http_detail("profile_missing", "Profile was not found."))
+
+        if result == "store_managed":
+            raise HTTPException(
+                status_code=409,
+                detail=_http_detail("subscription_store_managed", "Manage this subscription on its original store."),
+            )
+
+        # A store purchase verified concurrently takes precedence over the app-managed plan.
+        snapshot = await build_subscription_state(user_id)
+        if snapshot.subscription_tier != SubscriptionTier.FREE.value:
+            raise HTTPException(
+                status_code=409,
+                detail=_http_detail("subscription_store_managed", "Manage this subscription on its original store."),
+            )
+        await touch_active_user(
+            user_id, activity="subscription/downgrade-to-free", subscription_tier=SubscriptionTier.FREE.value, force=True,
+        )
         return SubscriptionMeResponse(**_snapshot_wire_dict(snapshot))
 
     @app.post("/subscription/update", response_model=SubscriptionUpdateResponse)

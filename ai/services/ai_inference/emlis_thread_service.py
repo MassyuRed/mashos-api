@@ -208,19 +208,28 @@ def _context_current(snapshot, guards=None):
     return len(guards) <= limit and all(tuple(g) in live for g in guards)
 
 
-def _generation_current(snapshot):
+def _saved_context_dependencies_current(snapshot):
     t = snapshot.get("thread")
     if not t or t["data"].get("runtime_profile") != Q3_PROFILE:
         return True
     feedback = [[f["frame_key"], f["version"]] for f in snapshot.get("context", {}).get("feedback", [])]
     targets_current = ('frame_target_dependencies' not in t['data'] or
         t['data']['frame_target_dependencies'] == snapshot.get('context', {}).get('frame_target_dependencies', []))
-    return (targets_current and _context_current(snapshot) and t["data"].get("evaluated_tier",snapshot["tier"]) == snapshot["tier"]
+    return (targets_current and _context_current(snapshot)
             and t["data"].get("context_feedback",[]) == feedback)
 
 
-def _context_ref(snapshot):
-    base = identity("context", snapshot["tier"], snapshot["thread"]["data"].get("context_guards", []),
+def _generation_current(snapshot):
+    t = snapshot.get("thread")
+    if not t or t["data"].get("runtime_profile") != Q3_PROFILE:
+        return True
+    return (_saved_context_dependencies_current(snapshot)
+            and t["data"].get("evaluated_tier", snapshot["tier"]) == snapshot["tier"])
+
+
+def _context_ref(snapshot, *, tier=None):
+    base = identity("context", snapshot["tier"] if tier is None else tier,
+                    snapshot["thread"]["data"].get("context_guards", []),
                     snapshot["thread"]["data"].get("context_feedback", []))
     targets = snapshot['thread']['data'].get('frame_target_dependencies', [])
     return identity('context-frame-targets', base, [':'.join(map(str, row)) for row in targets]) if targets else base
@@ -233,6 +242,33 @@ def _observation_context_current(snapshot, payload):
         return True
     return (_generation_current(snapshot) and _context_current(snapshot, payload.get('context_guards', []))
             and payload.get('context_ref') == _context_ref(snapshot))
+
+
+def archived_initial_observation(snapshot):
+    """Locate the original-only Piece control after a plan change."""
+    t = snapshot.get('thread')
+    if not t:
+        return None
+    data = t['data']
+    prior_tier = data.get('evaluated_tier')
+    if (prior_tier not in ('free', 'plus', 'premium') or prior_tier == snapshot['tier']
+            or data.get('runtime_profile') != Q3_PROFILE or data.get('response_profile') != NATURAL_REPLY_PROFILE
+            or t['state'] != 'COMPLETED' or data.get('body_state') != 'FINAL' or t['issued_count'] != 0
+            or t.get('active_attempt_id') or t.get('active_operation_id') or t.get('latest_answer_event_id')
+            or t.get('current_meaning_event_id') or data.get('failure_code')):
+        return None
+    observation = _find(snapshot, t.get('last_observation_event_id'))
+    if not observation or observation['kind'] != 'OBSERVATION' or observation['round_index'] != 0:
+        return None
+    payload = observation['payload']
+    if (payload.get('stage') != 'INITIAL' or payload.get('source_prefix_ref') != t['source_prefix_ref']
+            or payload.get('artifact', {}).get('schema_version') != ARTIFACT_SCHEMA
+            or payload.get('context_guards') != data.get('context_guards', [])
+            or payload.get('context_ref') != _context_ref(snapshot, tier=prior_tier)
+            or any(event['kind'] in ('ANSWER', 'QUESTION') or (event['kind'] == 'OPERATION'
+                and event['payload'].get('stage') == 'INTERPRETATION_CORRECTION') for event in snapshot['events'])):
+        return None
+    return observation
 
 
 def _observation_text(snapshot, payload):
@@ -332,11 +368,15 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
     body_state = d.get("body_state", "UNAVAILABLE")
     latest_body = _find(snapshot, t.get("last_observation_event_id"))
     target_visible = bool(latest_body and _observation_context_current(snapshot, latest_body['payload']))
+    archived_initial = archived_initial_observation(snapshot)
+    # A saved response can retain its original plan stamp while every source
+    # it used is still readable on the current plan. This is a read-only path.
+    archived_readable = bool(archived_initial and _saved_context_dependencies_current(snapshot))
     current = _find(snapshot, t.get("last_observation_event_id")) if body_state in {
         "PRE_QUESTION", "FINAL", "REFINED", "PARTIALLY_REFINED", "UNCHANGED"} else None
     if current:
         is_natural = current['payload'].get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
-        if not (target_visible if is_natural else _generation_current(snapshot)):
+        if not ((target_visible or archived_readable) if is_natural else _generation_current(snapshot)):
             current = None
             body_state = 'CONTEXT_CHANGED'
     timeline = []
@@ -349,6 +389,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
                   "round_index": event["round_index"]}
         if event["kind"] == "OBSERVATION":
             if (p.get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
+                    and not (archived_readable and event is archived_initial)
                     and not _observation_context_current(snapshot, p)
                     and not _is_free_reply_on_paid_tier(snapshot, d, p)
                     and not (event['id'] not in disputed and _is_bound_answer_reply_on_changed_tier(snapshot, event))):
@@ -387,6 +428,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
         "issued_count": t["issued_count"], "question_limit": question_limit(t, snapshot["tier"]),
         "started_question_limit": t.get("started_question_limit", 1),
         "processing_deadline_at": t.get("processing_deadline_at"),
+        **({"saved_original_piece_available": True} if archived_initial else {}),
         "correction_saved": bool(correction_events),
         "correction_assessment": correction_events[-1]["payload"]["assessment"] if correction_events else None,
         "can_correct": bool(can_write and state == "COMPLETED" and not failure

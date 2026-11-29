@@ -23,8 +23,9 @@ from time import perf_counter
 
 from emlis_ai_current_input_bundle import EMLIS_CURRENT_INPUT_BUNDLE_SCHEMA_VERSION
 from piece_v2_contract import (
-    DEEP_INSIGHT_PIECE_SOURCE_KIND, PIECE_V2_CONTRACT_VERSIONS, PieceContractError,
-    canonical_json_bytes, canonical_sha256_hex, validate_deep_insight_piece_ref, validate_piece_text_binding,
+    DEEP_INSIGHT_PIECE_SOURCE_KIND, SAVED_ORIGINAL_PIECE_SOURCE_KIND, PIECE_V2_CONTRACT_VERSIONS, PieceContractError,
+    canonical_json_bytes, canonical_sha256_hex, saved_original_piece_ref, validate_deep_insight_piece_ref,
+    validate_piece_text_binding,
 )
 from piece_v2_generation import generate_piece_candidate
 from piece_v2_source_adapter import (
@@ -142,6 +143,8 @@ def _error(code: str) -> PieceContractError:
 
 def _source_ref_from_lineage(lineage: dict) -> dict:
     """Project only the external references for the lineage's source kind."""
+    if lineage.get('source_kind') == SAVED_ORIGINAL_PIECE_SOURCE_KIND:
+        return saved_original_piece_ref(lineage)
     if lineage.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
         return {
             'source_kind': DEEP_INSIGHT_PIECE_SOURCE_KIND,
@@ -176,8 +179,9 @@ def _project_handoff_source(handoff):
     if type(handoff) is PieceSavedRefinedHandoff:
         return project_saved_refined_source(handoff, opted_in=True)
     if type(handoff) is PieceSavedHandoff:
+        lineage = handoff.lineage_payload()
         return project_saved_original_source(handoff.original, source_stage=
-            handoff.lineage_payload()['observation']['emlis_observation_stage'])
+            lineage.get('observation', {}).get('emlis_observation_stage', 'normal_observation'))
     raise _error('PIECE_REQUEST_INVALID')
 
 
