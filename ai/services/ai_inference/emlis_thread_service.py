@@ -1112,7 +1112,7 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_initial_mirrored_source, preserve_received_contrast_pairs,
+            preserve_initial_mirrored_source, preserve_initial_request_and_time, preserve_received_contrast_pairs,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
@@ -1302,8 +1302,17 @@ class EmlisThreadService:
                 return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
                                           failure="natural_reply_unavailable")
             provider_evidence = {}
-            if initial_final and t['data'].get('started_tier') == 'free' and not history_line:
-                preserved = preserve_initial_mirrored_source(candidate, material)
+            if initial_final and t['data'].get('started_tier') in {'free', 'plus'} and not history_line:
+                preserved = candidate
+                if t['data'].get('started_tier') == 'free':
+                    preserved = preserve_initial_mirrored_source(preserved, material)
+                if t['data'].get('started_tier') == snapshot['tier']:
+                    repaired = preserve_initial_request_and_time(preserved, material)
+                    try:
+                        if repaired != preserved:
+                            preserved = validate_reply(repaired, material, check_initial_availability=True)
+                    except NaturalReplyError:
+                        pass
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved

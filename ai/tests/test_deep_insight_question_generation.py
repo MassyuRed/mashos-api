@@ -1069,6 +1069,39 @@ def test_theme_repairs_the_observed_awkward_exercise_outcome_after_independent_r
     assert result.candidate.text == f"{scene}、{revised}"
 
 
+@pytest.mark.parametrize(("theme", "scene_id", "angle_id", "scene", "received", "revised"), [
+    ("人間関係", "personal_topic", "outcome", "個人的なことを誰かに話そうか迷ったとき",
+     "話したとしたら、相手がどんな反応をしたときに打ち明けてよかったと思いますか？",
+     "相手のどんな反応なら、打ち明けてよかったと思えますか？"),
+    ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
+     "役割を引き受ける前に、どんな事実を確認しておきますか？",
+     "実際に担うか決める前に、どんな事実を確認しておきますか？"),
+])
+def test_theme_replays_redundant_production_question_through_the_independent_reader(
+        theme, scene_id, angle_id, scene, received, revised):
+    result, calls = theme_run(theme, f"{scene}、{received}", choose_theme=select_theme_angle(scene_id, angle_id))
+
+    (writer_system, writer), (reader_system, reader) = calls
+    assert writer_system.startswith(_THEME_WRITE_SYSTEM_MESSAGE)
+    assert reader_system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert writer["form"] == reader["form"] == reader["body"] == revised
+    assert writer["scene"] == reader["scene"] == scene
+    assert reader["answer_kind"] == angle_id
+    assert result.disposition == "selected"
+    assert result.candidate.text == f"{scene}、{revised}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle_id)
+    assert result.candidate.text.count("？") == 1
+
+
+def test_theme_does_not_erase_a_condition_from_a_similar_question():
+    body = "役割を引き受ける前に、ほかに担当する人がいないとしたら、どんな事実を確認しておきますか？"
+    result, calls = theme_run("これからのこと", body, choose_theme=select_theme_angle("new_role", "cue"))
+
+    assert len(calls) == 2
+    assert calls[1][1]["body"] == body
+    assert result.candidate.text == f"{calls[1][1]['scene']}、{body}"
+
+
 def test_theme_preserves_an_unmade_choice_in_the_independent_review():
     result, calls = theme_run(
         "仕事・学び", "新しいやり方に切り替えるために、まず何をしますか？",

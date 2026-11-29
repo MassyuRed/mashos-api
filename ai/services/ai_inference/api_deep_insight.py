@@ -34,6 +34,7 @@ _NO_MERIT_CACHE_SECONDS = 15 * 60
 _PIECE_SOURCE_LOOKUP_SECONDS = 1.5
 _ISSUED_LOCK_RELEASE_SECONDS = 4.0
 _ISSUED_LOCK_RELEASES: set[asyncio.Task] = set()
+PAID_PLAN_REQUIRED = "deep_insight_paid_plan_required"
 
 
 class Question(BaseModel):
@@ -142,8 +143,8 @@ async def _rpc(name, payload):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
     if response.status_code >= 300:
         code = result.get("code") if isinstance(result, dict) else None
-        if code == "42501" and result.get("message") == "deep_insight_records_locked":
-            raise HTTPException(403, "deep_insight_records_locked")
+        if code == "42501" and result.get("message") in (PAID_PLAN_REQUIRED, "deep_insight_records_locked"):
+            raise HTTPException(403, result["message"])
         error = {
             "P0002": (404, "deep_insight_question_unavailable"),
             "23505": (409, "deep_insight_answer_conflict"),
@@ -210,8 +211,8 @@ async def _generate_candidate(system: str, material: dict) -> str:
 
 async def _issue_state(owner: str, lane: Lane):
     state = _stored(_StoredState, await _rpc("deep_insight_state", {"p_user_id": owner}))
-    if lane == "theme" and not state.can_use_theme:
-        raise HTTPException(403, "deep_insight_theme_locked")
+    if not state.can_use_theme:
+        raise HTTPException(403, PAID_PLAN_REQUIRED)
     question = state.records if lane == "records" else state.theme
     next_available = state.theme_next_available_at if lane == "theme" else None
     if question is not None:
@@ -376,7 +377,7 @@ async def assess_deep_insight_records(owner, source_guard):
         if outcome.error is not None:
             raise HTTPException(*outcome.error)
     except HTTPException as exc:
-        if exc.status_code == 403 and exc.detail == "deep_insight_records_locked":
+        if exc.status_code == 403 and exc.detail in {PAID_PLAN_REQUIRED, "deep_insight_records_locked"}:
             return "records_locked"
         raise RuntimeError("deep_insight_record_assessment_unavailable") from None
     return outcome.disposition

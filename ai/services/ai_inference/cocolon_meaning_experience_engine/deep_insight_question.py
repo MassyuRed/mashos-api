@@ -19,7 +19,8 @@ from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 from .deep_insight_theme import (
     THEME_ANGLES, THEME_CHOICE_PREMISES, THEME_DECISION_IN_SCENE, THEME_DECISION_TARGETS,
     THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_QUESTION_FORMS,
-    THEME_REPEATED_INTRODUCTIONS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_ANGLES, THEME_TARGET_FORMS,
+    THEME_REDUNDANT_BODIES, THEME_REPEATED_INTRODUCTIONS, THEME_SCENES, THEME_SCENE_WORDING,
+    THEME_TARGET_ANGLES, THEME_TARGET_FORMS,
     THEME_VERIFIED_BODIES,
 )
 from .deep_insight_theme_intents import THEME_SCENE_ANGLE_TARGETS
@@ -1000,6 +1001,7 @@ def _prepare_theme(material, theme, choose, excluded_keys):
         "angle_id": angle_id, "question_key": key, "previous_questions": previous,
         "premise": THEME_CHOICE_PREMISES.get(position),
         "repeated_introductions": THEME_REPEATED_INTRODUCTIONS.get(position, ()),
+        "redundant_bodies": THEME_REDUNDANT_BODIES.get(position, ()),
         "decision_in_scene": position in THEME_DECISION_IN_SCENE,
         "previous_angles": previous_angles,
         "theme_history": history,
@@ -1155,6 +1157,7 @@ async def _generate_theme(prepared, material, generate):
             repeated_introductions=prepared["repeated_introductions"], decision_in_scene=prepared["decision_in_scene"],
             previous_angles=prepared["previous_angles"],
             editing_form=writing["form"] if prepared["edit_wording"] else None,
+            redundant_bodies=prepared["redundant_bodies"],
         )
         if candidate is not None:
             history = prepared["theme_history"]
@@ -1265,12 +1268,14 @@ def _theme_read_verdict(raw):
 
 async def _review_theme_candidate(raw, *, plan, direction, scene, key, material, generate, angle_id,
                                   repeated_introductions=(), decision_in_scene=False, previous_angles=(),
-                                  premise=None, editing_form=None):
+                                  premise=None, editing_form=None, redundant_bodies=()):
     if direction["angle"] in previous_angles:
         return None, "repeat"
     body = _accept_surface(raw, plan=plan, theme=direction["theme"])
     if body is not None:
         body = _without_repeated_introduction(body, scene, repeated_introductions)
+        if editing_form is not None and any(_normal(body) == _normal(draft) for draft in redundant_bodies):
+            body = editing_form
         if angle_id == "priority" and decision_in_scene:
             body = _THEME_REPEATED_CHOICE.sub("", body)
         body = _THEME_REDUNDANT_LIMIT.sub(r"\1\2\3", body)

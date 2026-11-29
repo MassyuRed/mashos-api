@@ -266,6 +266,50 @@ def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
     _evidence(record['id'] + '-' + tier, result, seen)
 
 
+@pytest.mark.parametrize('variant', [
+    'recorded', 'another_request', 'different_work', 'declined', 'invented_reason',
+])
+def test_ordinary_piece_preserves_a_written_partial_acceptance_only_for_the_matching_request(
+        saved_piece_db, monkeypatch, variant):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
+
+    memo = '配布チラシの見直しを頼まれた。自分で範囲を選べるよう最初に聞いてくれたのが嬉しかった。'
+    action = '持ち帰れる時間は少なかったが、初めの一面だけを見直すと伝えて引き受けた。残りは別の当番に任せた。'
+    if variant == 'another_request':
+        memo = '説明資料の確認を頼まれた。自分で範囲を選べるよう先に聞いてくれたのが嬉しかった。'
+        action = '前半だけを確認すると伝えて引き受けた。'
+    if variant == 'different_work':
+        action = action.replace('見直す', '修正する')
+    if variant == 'declined':
+        action = action.replace('引き受けた', '引き受けなかった')
+    record = dict(id='partial-acceptance-' + variant,
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['人間関係', '生活'], emotions=['平穏', '喜び'],
+        emotion_details=[dict(type='平穏', strength='medium'), dict(type='喜び', strength='weak')])
+    uses_memo_only = variant in ('different_work', 'declined')
+    body = [memo] if uses_memo_only else [memo, action]
+    if variant == 'invented_reason':
+        body[1] = action.replace('少なかったが、', '少なかったから、')
+    seen = _provider(monkeypatch, record['id'], body,
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier='plus', receive_questions=False)
+    if variant == 'invented_reason':
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _finish_saved_request(saved_piece_db, monkeypatch, state)
+    else:
+        result = _finish_saved_request(saved_piece_db, monkeypatch, state)
+        assert result['detail']['content_payload']['body_blocks'] == body
+        assert result['detail']['piece_text'] == '\n\n'.join(body)
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+    assert len(seen) == 1
+    expected_fields = ['memo_0'] if uses_memo_only else ['memo_0', 'memo_action_1']
+    assert list(seen[0]['prepared']['control']['field_slots']) == expected_fields
+    if uses_memo_only:
+        assert action not in seen[0]['messages'][1]['content']
+
+
 @pytest.mark.parametrize('case_id,answer', [('Q2-A', '私は寂しかった。'), ('Q2-C', '今は、私は嬉しい。')])
 def test_real_q2_separate_answer_model_receipt_reuses_existing_visual_save_and_restart(
         refined_pipeline_db, monkeypatch, case_id, answer):

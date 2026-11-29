@@ -102,7 +102,7 @@ def test_model_transport_accepts_queued_bridge_heartbeat_within_issuance_budget(
 @pytest.fixture
 def api_harness(monkeypatch):
     calls = []
-    state = {"day": "2026-11-21", "can_use_theme": False, "records": None, "theme": None,
+    state = {"day": "2026-11-21", "can_use_theme": True, "records": None, "theme": None,
              "record_available_today": True, "theme_available_today": False, "history": []}
 
     async def resolve(token):
@@ -117,6 +117,11 @@ def api_harness(monkeypatch):
     async def storage_rpc(name, payload, *, timeout):
         assert payload["p_user_id"] == OWNER
         calls.append((name, payload))
+        if not state["can_use_theme"] and name in {
+            "deep_insight_question_by_id", "deep_insight_answer_and_refresh",
+            "deep_insight_theme_notification_write",
+        }:
+            return httpx.Response(403, json={"code": "42501", "message": api.PAID_PLAN_REQUIRED})
         if name == "deep_insight_state":
             return httpx.Response(200, json=state)
         if name == "deep_insight_question_by_id":
@@ -167,17 +172,16 @@ def api_harness(monkeypatch):
     return TestClient(app), state, calls, answers, input_material
 
 
-def test_read_and_repeat_never_generate_and_legacy_theme_entitlement_is_supported(api_harness):
+def test_paid_state_and_existing_record_reread_never_generate(api_harness):
     client, state, calls, _, _ = api_harness
     assert client.get("/deep-insight").status_code == 401
     response = client.get("/deep-insight", headers=AUTH)
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     assert "day" not in response.json()
-    assert client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": "人間関係"}).status_code == 403
     state["records"] = Q
     assert client.post("/deep-insight/questions", headers=AUTH, json={"lane": "records"}).json() == {
         "status": "existing", "question": Q, "theme_next_available_at": None}
-    assert [name for name, _ in calls] == ["deep_insight_state"] * 3
+    assert [name for name, _ in calls] == ["deep_insight_state"] * 2
 
 
 def test_read_by_notification_id_uses_verified_owner_without_history_or_generation(api_harness):
@@ -196,7 +200,7 @@ def test_read_by_notification_id_uses_verified_owner_without_history_or_generati
     ]
 
 
-def test_free_can_revisit_theme_during_cooldown_and_answer_preexisting_records(api_harness):
+def test_plus_can_revisit_theme_during_cooldown_and_read_preexisting_records(api_harness):
     client, state, calls, _, _ = api_harness
     available_at = "2026-11-28T10:00:00Z"
     theme = {**Q, "lane": "theme", "theme": "人間関係"}
@@ -368,7 +372,7 @@ def test_issue_and_exact_answer_pass_verified_owner_to_the_store(api_harness):
     })
 
 
-def test_answer_saves_for_free_without_requesting_a_map(api_harness):
+def test_paid_answer_saves_when_map_refresh_is_unavailable(api_harness):
     client, state, calls, _, _ = api_harness
     state["map_eligible"] = False
     response = client.post("/deep-insight/answers", headers=AUTH, json={
@@ -380,6 +384,29 @@ def test_answer_saves_for_free_without_requesting_a_map(api_harness):
         "p_user_id": OWNER, "p_question_id": QUESTION,
         "p_answer_text": "本人の回答", "p_enqueue_map": False,
     })
+
+
+def test_free_status_is_compatible_and_feature_endpoints_are_locked(api_harness):
+    client, state, calls, _, _ = api_harness
+    state.update(can_use_theme=False, can_use_records=False, record_available_today=False)
+    response = client.get("/deep-insight", headers=AUTH)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "can_use_theme": False, "can_use_records": False, "theme": None, "records": None,
+        "theme_available_today": False, "record_available_today": False,
+        "theme_next_available_at": None, "theme_notification_enabled": False, "history": [],
+    }
+    for method, path, options in (
+        ("GET", f"/deep-insight/questions/{QUESTION}", {}),
+        ("POST", "/deep-insight/questions", {"json": {"lane": "theme", "theme": "人間関係"}}),
+        ("POST", "/deep-insight/questions", {"json": {"lane": "records"}}),
+        ("POST", "/deep-insight/answers", {"json": {"question_id": QUESTION, "answer_text": "本人の回答"}}),
+        ("PATCH", "/deep-insight/theme-notification", {"json": {"enabled": False}}),
+    ):
+        response = client.request(method, path, headers=AUTH, **options)
+        assert response.status_code == 403
+        assert response.json() == {"detail": api.PAID_PLAN_REQUIRED}
+    assert not any(name == "4B" for name, *_ in calls)
 
 
 @pytest.mark.asyncio
@@ -853,7 +880,7 @@ def test_record_issuance_does_not_change_concurrent_theme_material(api_harness, 
     ("same_guard", 200, "no_question", 1),
     ("next_day", 200, "no_question", 1),
     ("next_day_and_slot_filled", 200, "existing", 1),
-    ("entitlement_lost", 403, "deep_insight_theme_locked", 1),
+    ("entitlement_lost", 403, api.PAID_PLAN_REQUIRED, 1),
     ("slot_filled", 200, "existing", 1),
     ("new_guard_again", 200, "no_question", 2),
 ])
@@ -917,3 +944,56 @@ def test_deep_insight_migration_in_isolated_postgres():
     result = subprocess.run(["node", "ai/tests/deep_insight_sql.cjs"], cwd=root,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(api_harness, monkeypatch):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
+    )
+
+    client, state, _, _, _ = api_harness
+    theme = "これからのこと"
+    scene = "今後どんな役割を引き受けてみたいか考えるとき"
+    received = "役割を引き受ける前に、どんな事実を確認しておきますか？"
+    revised = "実際に担うか決める前に、どんな事実を確認しておきますか？"
+    state.update(can_use_theme=True, theme_available_today=True)
+    prepare = api.prepare_question_material
+    rpc = api.sb_post_rpc
+    stored = {}
+    model_calls = []
+
+    def prepare_theme(*args, **kwargs):
+        kwargs["choose_theme"] = lambda choices: next(c for c in choices if c[0] in {"new_role", "cue"})
+        return prepare(*args, **kwargs)
+
+    async def generate(system, payload):
+        model_calls.append(system)
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            return json.dumps({"question": f"{scene}、{received}"}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        assert payload["body"] == revised
+        return '{"verdict":"accept"}'
+
+    async def save_and_read(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            assert payload["p_question_key"] == _theme_position_key(theme, "new_role", "cue")
+            assert payload["p_question_text"] == f"{scene}、{revised}"
+            stored[QUESTION] = {**Q, "lane": payload["p_lane"], "theme": payload["p_theme"],
+                                "question_text": payload["p_question_text"]}
+            return httpx.Response(200, json={"status": "issued", "question": stored[QUESTION]})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_user_id"] == OWNER
+            return httpx.Response(200, json=stored[payload["p_question_id"]])
+        return await rpc(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", save_and_read)
+    issued = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert issued.status_code == 200, issued.text
+    question = issued.json()["question"]
+    reread = client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH)
+
+    assert reread.status_code == 200
+    assert reread.json() == question == stored[QUESTION]
+    assert len(model_calls) == 2

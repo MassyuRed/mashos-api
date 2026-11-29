@@ -48,6 +48,71 @@ function receipt(source, field, text, start, end) {
   };
 }
 
+async function verifyPaidAccess(themeGrounding) {
+  const owner = '00000000-0000-0000-0000-000000000040';
+  const changePlan = async (tier) => {
+    await db.exec('reset role');
+    await db.query('update public.profiles set subscription_tier=$1 where id=$2', [tier, owner]);
+    await db.exec('set role service_role');
+  };
+  const readQuestion = (id) => value('select public.deep_insight_question_by_id($1,$2) as v', [owner, id]);
+  const preference = (enabled) => value(
+    'select public.deep_insight_theme_notification_write($1,$2) as v', [owner, enabled]);
+  const scan = () => value('select public.deep_insight_theme_notification_enqueue_due() as v');
+  const claim = (id) => value(
+    'select public.deep_insight_theme_notification_can_send($1,$2) as v', [owner, id]);
+  const locked = (run) => assert.rejects(run,
+    error => error.code === '42501' && error.message === 'deep_insight_paid_plan_required');
+
+  await db.query('insert into auth.users values($1)', [owner]);
+  await db.query("insert into public.profiles(id,subscription_tier,push_enabled,push_token) values($1,'plus',true,'device')", [owner]);
+  await registerPush(owner, 'device');
+  await db.exec('set role service_role');
+
+  const initial = await state(owner);
+  assert.equal(initial.can_use_theme, true);
+  assert.equal(initial.can_use_records, false);
+  await fail('42501', () => issue(owner, 'records', 'locked-on-plus'));
+  const first = (await issue(owner, 'theme', 'theme-paid')).question;
+  assert.equal((await issue(owner, 'theme', 'theme-during-cooldown')).question.id, first.id);
+  assert.equal((await answer(owner, first, '保存済みの本人回答。')).inserted, true);
+  assert.deepEqual(await preference(true), {enabled: true});
+
+  // An opted-in legacy question is already due when the plan changes.
+  await db.exec('reset role');
+  await db.query(`update public.deep_insight_questions set issued_at=now()-interval '169 hours',
+    issued_on=((now()-interval '169 hours') at time zone 'Asia/Tokyo')::date where id=$1`, [first.id]);
+  await changePlan('free');
+  const restricted = await state(owner);
+  assert.deepEqual(restricted, {
+    day: initial.day, can_use_theme: false, can_use_records: false,
+    theme: null, records: null, theme_available_today: false, record_available_today: false,
+    theme_next_available_at: null, theme_notification_enabled: false, history: [],
+  });
+  await locked(() => issue(owner, 'theme', 'theme-while-free'));
+  await locked(() => issue(owner, 'records', 'record-while-free'));
+  await locked(async () => groundedIssue(owner, themeGrounding, {guard: (await themeContext(owner, '人間関係')).guard}));
+  await locked(() => readQuestion(first.id));
+  await locked(() => answerAndRefresh(owner, first, '保存済みの本人回答。', true));
+  await locked(() => preference(false));
+  await scan();
+  assert.equal(await value('select count(*)::int as v from public.astor_jobs where job_key=$1',
+    ['deep_insight_theme_ready:' + first.id]), 0);
+  assert.deepEqual(await claim(first.id), {eligible: false});
+
+  await changePlan('plus');
+  assert.equal((await readQuestion(first.id)).answer_text, '保存済みの本人回答。');
+  assert.equal((await state(owner)).history.find(q => q.id === first.id).answer_text, '保存済みの本人回答。');
+  assert.equal((await state(owner)).theme_notification_enabled, true);
+  await scan();
+  assert.equal(await value('select count(*)::int as v from public.astor_jobs where job_key=$1',
+    ['deep_insight_theme_ready:' + first.id]), 1);
+  assert.deepEqual(await claim(first.id), {eligible: true, token: 'device'});
+  await changePlan('premium');
+  assert.equal((await state(owner)).can_use_records, true);
+  assert.equal((await issue(owner, 'records', 'record-on-premium')).status, 'issued');
+}
+
 async function verifyThemeNotifications() {
   const freeUser = '00000000-0000-0000-0000-000000000011';
   const paidUser = '00000000-0000-0000-0000-000000000012';
@@ -829,10 +894,16 @@ async function run() {
   await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations',
     '20261128054929_deep_insight_answer_refresh.sql'), 'utf8'));
   await verifyDurableAnswerRefresh();
+  await db.exec('reset role');
+  await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations',
+    '20261130103000_deep_insight_paid_access.sql'), 'utf8'));
+  await verifyPaidAccess(themeGrounding);
 
   for (const role of ['anon', 'authenticated']) {
     await db.exec('set role ' + role);
     await fail('42501', () => state(free));
+    await fail('42501', () => value('select public.deep_insight_has_paid_plan($1) as v', [free]));
+    await fail('42501', () => value('select public.deep_insight_lock_paid_plan($1) as v', [free]));
     await fail('42501', () => context(free));
     await fail('42501', () => value('select public.deep_insight_material($1) as v', [free]));
     await fail('42501', () => themeContext(free, '人間関係'));

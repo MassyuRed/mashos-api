@@ -60,12 +60,32 @@ class PieceModelInputV1:
     receipt: CandidateReceipt
 
 
-def _piece_model_uses_memo_only(source, profile):
-    """For ordinary creation, keep the thought when both fields are written.
+# Bounded evidence for the same requested task and the portion the writer
+# actually agreed to take on. Keep this separate from a causal link marker:
+# neither the request nor the feeling is a reason for accepting the task.
+_REQUESTED_WORK_VERBS = {'見直し': '見直す', '確認': '確認する', '修正': '修正する'}
+_WRITTEN_SCOPE_CHOICE = re.compile(
+    r'[一-鿿々ァ-ヺーA-Za-z0-9]{1,24}の(?P<work>見直し|確認|修正)を頼まれた。'
+    r'自分で範囲を選べるよう(?:最初に|初めに|先に)?聞いてくれたのが嬉しかった。')
+_WRITTEN_PARTIAL_ACCEPTANCE = re.compile(
+    r'(?:(?:持ち帰れる|作業できる|使える)?時間は(?:少なかった|短かった)が[、，,])?'
+    r'(?:(?:初めの|最初の)[一二三四五六七八九十0-9]{1,3}(?:面|枚|項目|段落|ページ)|前半|後半|一部)だけを'
+    r'(?P<work>見直す|確認する|修正する)と伝えて引き受けた。'
+    r'(?:残りは(?:別の当番|別の担当者|他の担当者)に任せた。)?')
 
-    Action-only and explicitly selected answer/correction sources still use
-    their existing reading contracts. The original saved record stays bound
-    even though the action is unavailable as artwork material.
+
+def _saved_partial_acceptance_link(memo: str, action: str) -> bool:
+    requested = _WRITTEN_SCOPE_CHOICE.fullmatch(memo.strip())
+    accepted = _WRITTEN_PARTIAL_ACCEPTANCE.fullmatch(action.strip())
+    return bool(requested and accepted and
+                _REQUESTED_WORK_VERBS[requested['work']] == accepted['work'])
+
+
+def _piece_model_uses_memo_only(source, profile):
+    """Use the thought alone unless written evidence also selects the action.
+
+    Action-only and selected answer/correction sources use their own readers.
+    The complete original remains bound even when only the thought is used.
     """
     from .piece_source import build_piece_source_meaning, saved_action_link_marker
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE, compile_piece_artifact_plan
@@ -79,7 +99,8 @@ def _piece_model_uses_memo_only(source, profile):
     if not isinstance(record, dict) or not all(
             isinstance(record.get(field), str) and record[field].strip() for field in ('memo', 'memo_action')):
         return False
-    if saved_action_link_marker(record['memo'], record['memo_action']) is None:
+    memo, action = record['memo'], record['memo_action']
+    if saved_action_link_marker(memo, action) is None and not _saved_partial_acceptance_link(memo, action):
         return True
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,

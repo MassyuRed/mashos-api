@@ -160,14 +160,15 @@ def v3_renamed_previous_response():
                 criterion=previous['criterion'], case_reading=previous['case_reading'], heading='自分の返事')
 
 
-@pytest.mark.parametrize('version, authored, publish, current_prompt', [
-    ('karen.v1', reading, True, True), ('karen.v2', v2_reading, True, True),
-    ('karen.v2', observed_v2_repeated_conclusion, False, True),
-    ('karen.v3', v3_reading, True, True), ('karen.v3', v3_renamed_previous_response, False, True),
-    ('karen.v3', v3_reading, True, False),
+@pytest.mark.parametrize('version, authored, publish, current_prompt, unbound_sibling', [
+    ('karen.v1', reading, True, True, False), ('karen.v2', v2_reading, True, True, False),
+    ('karen.v2', observed_v2_repeated_conclusion, False, True, False),
+    ('karen.v3', v3_reading, True, True, False), ('karen.v3', v3_renamed_previous_response, False, True, False),
+    ('karen.v3', v3_reading, True, False, False),
+    ('karen.v3', v3_reading, True, True, True),
 ])
 def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(
-        version, authored, publish, current_prompt, monkeypatch):
+        version, authored, publish, current_prompt, unbound_sibling, monkeypatch):
     p, plan, bodies = scenario(FIRST, SECOND, version=version)
     axis = authored()
     description = axis.get('reading') or axis['criterion'] + axis['case_reading']
@@ -177,9 +178,15 @@ def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hi
     material = json.loads(p.material_json)
     from analysis_plan_source_choices import WholeMapTitle
     scope = WholeMapTitle(material, nodes).neutral
+    axes = [axis]
+    if unbound_sibling:
+        repeated_anchor = dict(axis, anchors=[axis['anchors'][0]] * 2)
+        with pytest.raises(core.AnalysisSemanticMapError, match='analysis_primary_structure_unbound'):
+            core._read_primary_structures(p, material, nodes, [repeated_anchor])
+        axes.insert(0, repeated_anchor)
     rel = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
                qualification_review={}, edges=[], overview=dict(node_refs=['n1', 'n2'], title_proposal='', title=scope),
-               primary_structures=[axis])
+               primary_structures=axes)
     receipts = []
     for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
                             (plan_wire, wire(p, plan, bodies), rel), strict=True):

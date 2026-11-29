@@ -1460,6 +1460,89 @@ def _preserve_mirrored_reason(reply, source):
     return replace(reply, text=anchor + rest)
 
 
+_INITIAL_REQUESTED_TASK = re.compile(
+    r"(?P<task>[^。！？、，\r\n]{2,44}?)(?P<particle>を|も)頼まれた(?=[。！？\r\n]|$)")
+_INITIAL_TIME_CONCESSION = re.compile(
+    r"(?P<scope>[^。！？、，\r\n]{0,25}時間)は(?P<state>あった|少なかった)(?:けれど|が)[、，]")
+_INITIAL_TENTATIVE_ASSIGNMENT = re.compile(
+    r"(?P<condition>[^。！？、，\r\n]{2,35}のに)決まったよう(?=で)")
+_INITIAL_OFFERED_TASK = re.compile(
+    r"(?P<task>[^。！？、，\r\n]{2,44})すと伝えて引き受けた(?=[。！？\r\n]|$)")
+_INITIAL_CASUAL_CLOSING = re.compile(r"(?P<plain>だった|かった|(?<!ま)した)ね。|(?P<past>た|だ)んだ。")
+_INITIAL_STRENGTH_READOUT = re.compile(
+    r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)は中程度だったようです。")
+_INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
+    r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
+
+
+def preserve_initial_request_and_time(reply, request):
+    """Keep written qualifiers when the initial reply restates the same phrase."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    material = json.loads(request.material_json)
+    if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        return reply
+    original = material['current']
+    current = '\n'.join(original.get(key) or '' for key in ('memo', 'memo_action'))
+    written = _top_level_text(current)
+    if written is None:
+        return reply
+    history = '\n'.join(row['original'].get(key) or '' for row in material.get('past_user_records', ())
+                        for key in ('memo', 'memo_action'))
+    repairs = {}
+    for match in _INITIAL_REQUESTED_TASK.finditer(written):
+        if current[match.start():match.end()] != match.group():
+            continue
+        task, particle = match.group('task', 'particle')
+        repairs[f'{task}を任された'] = f'{task}{particle}頼まれた'
+    for match in _INITIAL_TIME_CONCESSION.finditer(written):
+        if current[match.start():match.end()] != match.group():
+            continue
+        scope, state = match.group('scope', 'state')
+        apparent = f'{scope}を取って、' if state == 'あった' else f'{scope}が少なかったため、'
+        repairs[apparent] = match.group()
+    for match in _INITIAL_TENTATIVE_ASSIGNMENT.finditer(written):
+        if current[match.start():match.end()] == match.group():
+            repairs[f"{match['condition']}決まってしまうことに"] = match.group() + 'で'
+    for match in _INITIAL_OFFERED_TASK.finditer(written):
+        if current[match.start():match.end()] == match.group():
+            repairs[f"{match['task']}して引き受け"] = f"{match['task']}すと伝えて引き受け"
+
+    text = reply.text
+    for apparent, written_clause in repairs.items():
+        if apparent in current or apparent in history:
+            continue
+        visible = _top_level_text(text)
+        if visible is None:
+            return reply
+        matches = tuple(re.finditer(re.escape(apparent), visible))
+        if len(matches) == 1:
+            start, end = matches[0].span()
+            if text[start:end] != apparent or _INITIAL_UNCERTAIN_RESTATEMENT.match(visible, end):
+                continue
+            text = text[:start] + written_clause + text[end:]
+    if text != reply.text:
+        # Only the unquoted reply is adjusted; preserve the speaker and exact
+        # words inside quotations or parenthetical material.
+        visible = _top_level_text(text)
+        if visible is None:
+            return reply
+        for match in reversed(tuple(_INITIAL_CASUAL_CLOSING.finditer(visible))):
+            received = match['plain'] or match['past']
+            text = text[:match.start()] + received + 'んですね。' + text[match.end():]
+        if '中程度' not in current and '中程度' not in history:
+            selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
+            visible = _top_level_text(text)
+            if visible is None:
+                return reply
+            for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(visible))):
+                if match['emotion'] in selected:
+                    text = text[:match.start()] + text[match.end():]
+    return replace(reply, text=text) if text != reply.text else reply
+
+
 def _validate_initial_availability_reply(text, material, writer):
     from .natural_reply_cognition import read_reported_availability
 

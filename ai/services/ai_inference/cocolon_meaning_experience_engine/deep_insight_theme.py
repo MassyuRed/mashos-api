@@ -266,7 +266,6 @@ THEME_TARGET_ANGLES = {
 
 THEME_TARGET_FORMS = {
     ("人間関係", "new_people", "first_action"): "最初にどんなひと言をかけますか？",
-    ("人間関係", "personal_topic", "outcome"): "話したとしたら、相手がどんな反応をしたときに打ち明けてよかったと思いますか？",
     ("仕事・学び", "new_method", "outcome"): "どんな結果が出たら、そのやり方を次も使おうと思いますか？",
     ("日々の過ごし方", "sleep", "change"): "今夜の予定を途中で切り上げるのは、どんなときですか？",
     ("人間関係", "favors", "boundary"): "頼まれたことのうち、どこまでなら自分で引き受けられますか？",
@@ -597,7 +596,6 @@ THEME_TARGET_FORMS = {
     ("これからのこと", "support", "outcome"): "人の力を借りたあと、取り組みにどんな変化があれば、頼んでよかったと思いますか？",
     ("これからのこと", "new_role", "first_action"): "気になる役割を具体的に思い描くため、まずどんな行動を取りますか？",
     ("これからのこと", "new_role", "priority"): "候補の中から引き受けてみたい役割を選ぶとき、何を重視しますか？",
-    ("これからのこと", "new_role", "cue"): "引き受けるかを判断するために、役割についてどんな情報を確認しておきますか？",
     ("これからのこと", "new_role", "outcome"): "もし引き受けたら、自分や周りにどんな変化があると、その役割を選んでよかったと感じますか？",
     ("これからのこと", "route_change", "priority"): "別の進め方がいくつかあるなら、試す方法を選ぶ決め手は何ですか？",
     ("これからのこと", "route_change", "change"): "今のやり方から別の方法へ切り替えるのは、どんなときですか？",
@@ -795,6 +793,7 @@ THEME_VERIFIED_BODIES = {
 # Keep the complete answer target in positions where real 4B drafts repeatedly
 # dropped a condition or asked how, whether or what someone should do instead.
 THEME_EDITING_FORMS = {
+    ("人間関係", "personal_topic", "outcome"): "相手のどんな反応なら、打ち明けてよかったと思えますか？",
     ("人間関係", "disagreement", "priority"): "意見をすり合わせるとしたら、何を大切にしますか？",
     ("人間関係", "group", "outcome"): "決めたあと、みんなのどんな様子を見て、この決め方でよかったと思いますか？",
     ("人間関係", "cancel", "change"): "変更を知らせる連絡手段は、どんな場合に変えますか？",
@@ -829,5 +828,18 @@ THEME_EDITING_FORMS = {
     ("これからのこと", "trial", "cue"): "試せる時間帯について、決める前に何を確かめますか？",
     ("これからのこと", "postpone", "cue"): "今から始められるか判断するために、今日の予定で何を確かめますか？",
     ("これからのこと", "change_place", "cue"): "候補の場所に行けるとしたら、決める前に現地で何を確かめますか？",
+    ("これからのこと", "new_role", "cue"): "実際に担うか決める前に、どんな事実を確認しておきますか？",
     ("これからのこと", "route_change", "cue"): "別の方法に変えるか決める前に、今の方法での進み具合のどんな点を確かめますか？",
+}
+
+# Full bodies reviewed against the scene and the editing form above.
+# A changed condition or answer target must still go to the reader as written.
+THEME_REDUNDANT_BODIES = {
+    ("人間関係", "personal_topic", "outcome"): (
+        "話したとしたら、相手がどんな反応をしたときに打ち明けてよかったと思いますか？",
+    ),
+    ("これからのこと", "new_role", "cue"): (
+        "役割を引き受ける前に、どんな事実を確認しておきますか？",
+        "引き受けるかを判断するために、役割についてどんな情報を確認しておきますか？",
+    ),
 }

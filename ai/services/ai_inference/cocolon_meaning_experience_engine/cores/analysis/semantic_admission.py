@@ -4536,6 +4536,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
     public, admitted, factors, admitted_roots = [], [], set(), set()
     version = material.get('primary_structure_reading')
     independently_compared = version == 'karen.v3'
+    unbound_direct_proposal = False
     conclusion_first = version in ('karen.v2', 'karen.v3')
     sentences = _semantic_display_sentences(material) if independently_compared else {}
     parts = ('criterion', 'case_reading') if conclusion_first else ('reading',)
@@ -4545,8 +4546,12 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
     for axis in axes:
         _semantic_map_require(_semantic_map_keys(axis, keys), reason)
         anchors = axis['anchors']
-        _semantic_map_require(_semantic_map_strings(anchors, maximum=4, text_maximum=15)
-            and bool(anchors) and set(anchors) <= origins.keys(), reason)
+        anchored = (_semantic_map_strings(anchors, maximum=4, text_maximum=15)
+                    and bool(anchors) and set(anchors) <= origins.keys())
+        if not anchored and independently_compared and not material.get('history_stage'):
+            unbound_direct_proposal = True
+            continue
+        _semantic_map_require(anchored, reason)
         selected = [origins[key] for key in anchors]
         field_numbers = {field['field'] for _, _, field, _ in selected}
         _semantic_map_require(not any(independent <= field_numbers for independent
@@ -4623,6 +4628,9 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
             display['criterion'] = axis['criterion']
         public.append(display)
         admitted.append(axis)
+    # A valid sibling may be retained. Without one, keep the existing rejection
+    # and retry path and keep unbound proposals out of later recovery.
+    _semantic_map_require(not unbound_direct_proposal or bool(public), reason)
     _check_public_primary_structures(public, {node['node_id'] for node in nodes})
     for axis, source in zip(public, admitted, strict=True):
         _semantic_v14_visible_text(prepared, (axis['title'], axis['description']),

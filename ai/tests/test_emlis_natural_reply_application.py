@@ -292,6 +292,59 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
     assert all(x not in public for x in ("source_prefix_ref", "material_json", "NATURAL_REPLY", "self-hosted-test-4b"))
 
 
+@pytest.mark.parametrize('tier,memo,action,emotions,raw,expected', [
+    ('free', '受付で、隣の方に案内表も頼まれた。少し不安だった。', '午前中までならできると答えた。',
+     ['不安'], '隣の方に案内表を任されたんですね。少し不安だったね。午前中までならできると答えたんだ。',
+     '隣の方に案内表も頼まれたんですね。少し不安だったんですね。午前中までならできると答えたんですね。'),
+    ('free', '返事をしていないのに決まったようで腹が立った。', '今日は時間はあったけれど、名前を外してもらった。',
+     ['怒り'], '返事をしていないのに決まってしまうことに腹が立ちましたね。その怒りは中程度だったようです。今日は時間を取って、名前を外してもらいました。',
+     '返事をしていないのに決まったようで腹が立ちましたね。今日は時間はあったけれど、名前を外してもらいました。'),
+    ('plus', '書類の見直しを頼まれた。範囲を聞いてくれたのが嬉しかった。',
+     '準備する時間は少なかったが、一頁だけを直すと伝えて引き受けた。',
+     ['喜び'], '書類の見直しを任された時、嬉しかったですね。準備する時間が少なかったため、一頁だけを直して引き受けました。',
+     '書類の見直しを頼まれた時、嬉しかったですね。準備する時間は少なかったが、一頁だけを直すと伝えて引き受けました。'),
+])
+def test_initial_reply_preserves_request_qualifiers_through_save_and_reread(
+        natural_case, qdb, tier, memo, action, emotions, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1', [
+        parent, memo, action, emotions, json.dumps([dict(type=emotion, strength='medium') for emotion in emotions])])
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    saved = run(service.start(user, parent))
+    assert saved['current_observation']['text'] == expected
+    assert run(service.get(user, parent))['current_observation'] == saved['current_observation']
+    receipt = next(e['payload'] for e in run(service.store.read(user, input_id=parent))['events']
+                   if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['provider_reply_text'] == raw and receipt['reply']['text'] == expected and len(calls) == 1
+
+
+def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_assignment():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
+    )
+
+    current = dict(memo='新しい方に案内表を頼まれた。', memo_action='', emotion_details=[])
+    raw = '「新しい方に案内表を任された」と聞きました。'
+    reply = NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, 'source')
+    assert preserve_initial_request_and_time(
+        reply, NaturalReplyInput('source', json.dumps(dict(current=current), ensure_ascii=False))) == reply
+    old = dict(memo='新しい方に案内表を任された。', memo_action='')
+    raw = '前に新しい方に案内表を任されたこともありましたね。'
+    reply = NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, 'source')
+    material = dict(current=current, past_user_records=[dict(original=old)])
+    assert preserve_initial_request_and_time(
+        reply, NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))) == reply
+
+
 @pytest.mark.parametrize('mode', ('free', 'paid', 'downgraded'))
 def test_free_saved_reply_does_not_depend_on_a_related_context_lookup(natural_case, qdb, monkeypatch, mode):
     user, parent, service, calls = natural_case
