@@ -362,6 +362,102 @@ def test_issue_and_exact_answer_pass_verified_owner_to_the_store(api_harness):
     })
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["records", "theme"])
+@pytest.mark.parametrize("cancel_release", [False, True], ids=["pending-release", "cancelled-release"])
+async def test_confirmed_question_returns_and_rereads_while_lock_release_is_pending(
+        api_harness, monkeypatch, lane, cancel_release):
+    sync_client, state, _, _, _ = api_harness
+    question = {**Q, "lane": lane, "theme": "人間関係" if lane == "theme" else None}
+    state.update(can_use_theme=True, theme_available_today=True)
+    started, finish_release, released = (asyncio.Event() for _ in range(3))
+    saved_rpc = api.sb_post_rpc
+    issued = []
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            assert payload["p_user_id"] == OWNER and payload["p_lane"] == lane
+            issued.append(QUESTION)
+            state[lane] = question
+            return httpx.Response(200, json={"status": "issued", "question": question})
+        if name == "deep_insight_question_by_id":
+            assert payload == {"p_user_id": OWNER, "p_question_id": QUESTION}
+            return httpx.Response(200, json=question)
+        return await saved_rpc(name, payload, timeout=timeout)
+
+    async def generate(*_args, **_kwargs):
+        return SimpleNamespace(candidate=SimpleNamespace(
+            text=question["question_text"], question_key="question-key", text_key="text-key", receipt={}))
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        started.set()
+        try:
+            await finish_release.wait()
+        finally:
+            released.set()
+
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "generate_question", generate)
+    monkeypatch.setattr(api, "release_lock", release)
+    monkeypatch.setattr(api, "_GENERATION_BUDGET_SECONDS", 0.1)
+    body = {"lane": lane, **({"theme": question["theme"]} if lane == "theme" else {})}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(sync_client.app),
+                                 base_url="http://testserver", headers=AUTH) as client:
+        try:
+            first = await client.post("/deep-insight/questions", json=body)
+            assert first.status_code == 200 and first.json()["status"] == "issued"
+            assert first.json()["question"] == question
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert not released.is_set()
+            release_task, = api._ISSUED_LOCK_RELEASES
+            if cancel_release:
+                release_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await release_task
+            retry = await client.post("/deep-insight/questions", json=body)
+            assert retry.status_code == 200 and retry.json()["status"] == "existing"
+            assert retry.json()["question"] == question
+            by_id = await client.get(f"/deep-insight/questions/{QUESTION}")
+            assert by_id.status_code == 200 and by_id.json() == question
+            assert released.is_set() == cancel_release
+            assert issued == [QUESTION]
+        finally:
+            finish_release.set()
+    await asyncio.wait_for(released.wait(), timeout=1)
+    await asyncio.sleep(0)
+    assert not api._ISSUED_LOCK_RELEASES
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_question_issue_still_times_out_without_a_success_response(api_harness, monkeypatch):
+    sync_client, _, _, _, _ = api_harness
+    saved_rpc = api.sb_post_rpc
+    issue_started, released = asyncio.Event(), asyncio.Event()
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            issue_started.set()
+            await asyncio.Event().wait()
+        return await saved_rpc(name, payload, timeout=timeout)
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        released.set()
+
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "release_lock", release)
+    monkeypatch.setattr(api, "_GENERATION_BUDGET_SECONDS", 0.1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(sync_client.app),
+                                 base_url="http://testserver", headers=AUTH) as client:
+        response = await client.post("/deep-insight/questions", json={"lane": "records"})
+    assert issue_started.is_set()
+    assert response.status_code == 503
+    await asyncio.wait_for(released.wait(), timeout=1)
+    assert not api._ISSUED_LOCK_RELEASES
+
+
 @pytest.mark.parametrize("read_by_id", [False, True], ids=["save-answer", "read-answer-by-id"])
 @pytest.mark.parametrize("path", ["eligible", "unavailable", "timeout", "missing", "theme", "preview-disabled"])
 def test_owned_answer_offers_only_an_eligible_piece_source(api_harness, monkeypatch, path, read_by_id):
