@@ -28,9 +28,11 @@ BOUND_ANSWER_FOLLOW_CONTEXT_VERSION = "bound_answer_follow.v1"
 CONTEXTUAL_BOUND_ANSWER_VERSION = "bound_answer_follow.v2"
 LISTENER_INTENT_BOUND_ANSWER_VERSION = "bound_answer_follow.v3"
 CONTEXT_INFORMED_BOUND_ANSWER_VERSION = "bound_answer_follow.v4"
+CURRENT_ANSWER_CONTINUATION_VERSION = "bound_answer_follow.v5"
 BOUND_ANSWER_FOLLOW_CONTEXT_VERSIONS = frozenset({
     BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, CONTEXTUAL_BOUND_ANSWER_VERSION,
-    LISTENER_INTENT_BOUND_ANSWER_VERSION, CONTEXT_INFORMED_BOUND_ANSWER_VERSION})
+    LISTENER_INTENT_BOUND_ANSWER_VERSION, CONTEXT_INFORMED_BOUND_ANSWER_VERSION,
+    CURRENT_ANSWER_CONTINUATION_VERSION})
 PREVIOUS_BOUND_INITIAL_SCENE_CONTEXT_VERSION = "bound_initial_scene.v1"
 BOUND_INITIAL_SCENE_CONTEXT_V2 = "bound_initial_scene.v2"
 BOUND_INITIAL_SCENE_CONTEXT_V3 = "bound_initial_scene.v3"
@@ -47,7 +49,8 @@ LISTENER_INTENT_BOUND_SCENE_VERSIONS = frozenset({
 CONTEXT_INFORMED_BOUND_SCENE_VERSIONS = frozenset({
     CONTEXT_INFORMED_BOUND_INITIAL_VERSION, CONTEXT_INFORMED_BOUND_ANSWER_VERSION})
 CONTEXTUAL_BOUND_SCENE_VERSIONS = frozenset({CONTEXTUAL_BOUND_INITIAL_VERSION,
-    CONTEXTUAL_BOUND_ANSWER_VERSION, *LISTENER_INTENT_BOUND_SCENE_VERSIONS, *CONTEXT_INFORMED_BOUND_SCENE_VERSIONS})
+    CONTEXTUAL_BOUND_ANSWER_VERSION, *LISTENER_INTENT_BOUND_SCENE_VERSIONS, *CONTEXT_INFORMED_BOUND_SCENE_VERSIONS,
+    CURRENT_ANSWER_CONTINUATION_VERSION})
 UNSPECIFIED_CONCERN_CONTEXT_VERSION = "unspecified_concern_context.v1"
 LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v5"
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
@@ -178,6 +181,13 @@ _CONTEXT_INFORMED_INITIAL_MESSAGE = """あなたはEmlisです。出来事とそ
 
 _CONTEXT_INFORMED_ANSWER_MESSAGE = """あなたはEmlisです。答えた本人への短い敬語の返事を書きます。過去の場面と、本人が今この会話で書いた答えは、先に本人へ表示されます。
 答えのおかげで、前の一文だけでは分からなかった何が伝わったかを考え、それに応じていま本人に伝えたい喜び、いたわり、願いを一つ選びます。答えを言い直しません。出来事の中の主体と、今答えを書いた人、今その答えを聞いたEmlisを取り違えません。話せたことを評価したり、答えにない理由や気持ちを足したりせず、問い返しません。"""
+
+_CURRENT_ANSWER_CONTINUATION_MESSAGE = """あなたはEmlisです。この会話で今答えを書いてくれた本人へ、自然な敬語で一言返します。過去の場面を体験したのは本人で、今その答えを聞いたのはEmlisです。
+「先に表示する受け止め」は本人に見える完成済みの一文です。その直後に置く言葉だけを書きます。答えが加わって分かった一点を手がかりに、その人にいま何を伝えたいかを考えます。表示する一文や答えを言い直さず、受け取ったという報告だけで終えません。
+本人の感じ方に合う温度で話します。つらさを話してくれた場面では、その内容にいたわりを添え、話せたことを評価しません。以前の気持ちが今も続いているか、原因やその後のことは本人が書いた範囲にとどめます。問い返しや助言は加えません。"""
+
+_CURRENT_ANSWER_MAP_MESSAGE = """
+watashi_mapは以前の記録をもとに整理された選び方です。今回の答えが同じ条件や選び方に触れている場合に、その点への声のかけ方を考える助けにします。似た場面の見出しだけでは、以前の選び方を今回の気持ちの理由や本人の性格に結び付けません。"""
 
 _CONTEXT_INFORMED_HISTORY_MESSAGE = """
 本人の以前の原文から、似た場面でも違って受け取ったことや、以前と今回の両方で同じように大事にしたことが読めるときは、その一点に合わせて今回の声のかけ方を変えます。時間の違いが必要なら以前のことだと短く示します。昔の気持ちが今まで続いた、今回の原因になった、とは推測しません。"""
@@ -1623,7 +1633,8 @@ def _validate_bound_answer_follow(text, writer):
             or _BOUND_ANSWER_GENERIC.fullmatch(follow.strip())):
         raise _NaturalReplyValidationError('bound_answer_follow_repetition')
     event = re.compile(re.escape(scene['asked_event']) + r'(?:時|とき|場面)')
-    if writer['source_context_version'] in {LISTENER_INTENT_BOUND_ANSWER_VERSION, CONTEXT_INFORMED_BOUND_ANSWER_VERSION}:
+    if writer['source_context_version'] in {LISTENER_INTENT_BOUND_ANSWER_VERSION,
+            CONTEXT_INFORMED_BOUND_ANSWER_VERSION, CURRENT_ANSWER_CONTINUATION_VERSION}:
         if any(pattern.search(follow) and not pattern.search(answer) for pattern in (
                 _BOUND_ANSWER_MOVED_DISCLOSURE, _BOUND_ANSWER_REVERSED_DISCLOSURE)):
             raise _NaturalReplyValidationError('bound_answer_disclosure_scope')
@@ -1891,15 +1902,22 @@ def validate_reply(reply, request, *, check_initial_availability=False):
 
 def build_natural_reply_messages(request, *, correction_target_context=False):
     messages = _build_natural_reply_messages(request, correction_target_context=correction_target_context)
-    if (request.recipient_voice_version not in RECIPIENT_VOICE_VERSIONS
-            or (request.meaning_profile == ACTIVE_MEANING_PROFILE and json.loads(request.writer_material_json).get(
-                'source_context_version') in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS)):
+    if request.recipient_voice_version not in RECIPIENT_VOICE_VERSIONS:
         return messages
-    messages[0]["content"] += _RECIPIENT_VOICE_MESSAGE
+    context_version = (json.loads(request.writer_material_json).get('source_context_version')
+                       if request.meaning_profile == ACTIVE_MEANING_PROFILE else None)
+    if context_version in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS:
+        return messages
+    if context_version != CURRENT_ANSWER_CONTINUATION_VERSION:
+        messages[0]["content"] += _RECIPIENT_VOICE_MESSAGE
     if request.recipient_display_name_call:
         messages[0]["content"] += "\n名前で呼ぶのが自然な場合は、文頭の宛名は「あなた、」とだけ書きます。宛名は後で本人の表示名にさんを付けます。別の名前は作りません。"
     else:
         messages[0]["content"] += "\n宛名を作らず、相手へ自然に話しかけます。"
+    if context_version == CURRENT_ANSWER_CONTINUATION_VERSION:
+        # The continuation has its own speaker and instructions. Shared prompts
+        # for writing a complete reply would ask for another observation.
+        return messages
     try:
         writer_material = json.loads(messages[1]["content"])
     except json.JSONDecodeError:
@@ -2038,7 +2056,8 @@ def _select_bound_scene_premium_context(writer, context):
 
 def _bound_scene_messages(message, material, writer):
     version = writer['source_context_version']
-    context_informed = version in CONTEXT_INFORMED_BOUND_SCENE_VERSIONS
+    current_answer = version == CURRENT_ANSWER_CONTINUATION_VERSION
+    context_informed = current_answer or version in CONTEXT_INFORMED_BOUND_SCENE_VERSIONS
     listener_intent = context_informed or version in LISTENER_INTENT_BOUND_SCENE_VERSIONS
     history = writer.get('bound_scene_prior_record')
     context = writer.get('prior_premium_context')
@@ -2056,7 +2075,7 @@ def _bound_scene_messages(message, material, writer):
         material['prior_premium_context'] = context
         if context_informed:
             if 'watashi_map' in context:
-                message += _CONTEXT_INFORMED_MAP_MESSAGE
+                message += _CURRENT_ANSWER_MAP_MESSAGE if current_answer else _CONTEXT_INFORMED_MAP_MESSAGE
             if 'kokoro_graph' in context:
                 message += _CONTEXT_INFORMED_KOKORO_MESSAGE
         else:
@@ -2112,6 +2131,11 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
                 message = (_CONTEXT_INFORMED_ANSWER_MESSAGE if context_version == CONTEXT_INFORMED_BOUND_ANSWER_VERSION
                            else _ANSWER_LISTENER_INTENT_MESSAGE)
                 material = {'過去に問われた場面': scene['asked_event'], '今この会話で答えた言葉': scene['current_answer']}
+            elif context_version == CURRENT_ANSWER_CONTINUATION_VERSION:
+                message = _CURRENT_ANSWER_CONTINUATION_MESSAGE
+                material = {'過去に問われた場面': scene['asked_event'],
+                            '今この会話で答えた言葉': scene['current_answer'],
+                            '先に表示する受け止め': _bound_answer_observation(scene).rstrip()}
             return _bound_scene_messages(message, material, writer)
         if context_version in BOUND_INITIAL_SCENE_CONTEXT_VERSIONS:
             scene = writer['initial_scene']

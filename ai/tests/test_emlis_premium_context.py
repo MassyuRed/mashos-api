@@ -11,6 +11,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
     CONTEXTUAL_BOUND_ANSWER_VERSION, LISTENER_INTENT_BOUND_ANSWER_VERSION,
     CONTEXT_INFORMED_BOUND_ANSWER_VERSION, CONTEXT_INFORMED_BOUND_INITIAL_VERSION,
+    CURRENT_ANSWER_CONTINUATION_VERSION,
     FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
     NaturalReply, QWEN_9B_NATURAL_ALIAS,
     build_natural_reply_messages,
@@ -218,13 +219,18 @@ def test_entitled_context_in_active_thread_phases(
         first_sentence = '褒められたのに、嬉しくなかったんですね。'
         assert materials[0] == {'本人が書いた一場面': '褒められたのに、嬉しくなかった。'}
         assert initial['current_observation']['text'].startswith(first_sentence + '\n\n')
-        assert materials[1:] == [{'過去に問われた場面': '褒められた', '今この会話で答えた言葉': 'その時は重かった。'}] * 2
-        assert [e['writer_context_version'] for e in receipts[1:]] == [CONTEXT_INFORMED_BOUND_ANSWER_VERSION] * 2
-        assert all('前の一文だけでは分からなかった' in messages[i][0]['content'] for i in (1, 2))
+        shown = '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。'
+        assert materials[1:] == [{'過去に問われた場面': '褒められた', '今この会話で答えた言葉': 'その時は重かった。',
+                                 '先に表示する受け止め': shown}] * 2
+        assert [e['writer_context_version'] for e in receipts[1:]] == [CURRENT_ANSWER_CONTINUATION_VERSION] * 2
+        for message in messages[1:]:
+            instructions = message[0]['content']
+            assert 'その直後に置く言葉だけ' in instructions
+            assert '今その答えを聞いたのはEmlis' in instructions
+            assert '喜び、いたわり、願い' not in instructions
         assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts)
         for result in (refined, skipped):
-            assert result['current_observation']['text'] == (
-                '「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。'
+            assert result['current_observation']['text'] == (shown +
                 '\n\n褒められた言葉の重さも、ここで聞かせてくださったのですね。')
     if tier != 'premium' or focused_reply:
         assert bool(read_attempts) is (tier == 'premium' and focused_reply)
@@ -295,7 +301,7 @@ def test_first_unanswered_skip_keeps_the_same_grounded_observation(natural_quest
         assert result['current_observation']['text'] == '褒められたのに、嬉しくなかったんですね。\n\n' + follow
 
 
-@pytest.mark.parametrize('voice', ['v4', 'v5', 'bound-v1', 'bound-v2', 'bound-v3', 'bound-v4'])
+@pytest.mark.parametrize('voice', ['v4', 'v5', 'bound-v1', 'bound-v2', 'bound-v3', 'bound-v4', 'bound-v5'])
 def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
         natural_questions, qdb, monkeypatch, voice):
     import emlis_thread_store
@@ -342,7 +348,8 @@ def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
         with monkeypatch.context() as earlier:
             prior_version = {'bound-v1': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
                              'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION,
-                             'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION}.get(voice)
+                             'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION,
+                             'bound-v4': CONTEXT_INFORMED_BOUND_ANSWER_VERSION}.get(voice)
             if prior_version is not None:
                 prepare = reply.prepare_natural_reply
 
@@ -374,10 +381,12 @@ def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
         assert rendered.endswith(f'{follow}\n\n{verified_history}') and rendered.count(verified_history) == 1
         assert receipt['writer_context_version'] == {'bound-v1': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
             'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION, 'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION,
-            'bound-v4': CONTEXT_INFORMED_BOUND_ANSWER_VERSION}[voice]
+            'bound-v4': CONTEXT_INFORMED_BOUND_ANSWER_VERSION,
+            'bound-v5': CURRENT_ANSWER_CONTINUATION_VERSION}[voice]
         assert receipt['provider_reply_text'].endswith(follow) and verified_history not in receipt['provider_reply_text']
         assert verified_history not in messages[-1][-1]['content']
-        assert ('以前と今回の比較は別の文として表示されます' in messages[-1][0]['content']) is (voice == 'bound-v4')
+        assert ('以前と今回の比較は別の文として表示されます' in messages[-1][0]['content']) is (
+            voice in {'bound-v4', 'bound-v5'})
     else:
         assert rendered == follow and receipt['recipient_voice_version'] == f'emlis_recipient_voice.{voice}'
 
@@ -487,16 +496,22 @@ def test_focused_reply_uses_only_related_same_owner_as_of_sources(
     refined = run(answer(service, user, initial, 'その時は不安だった。'))
     assert run(service.get(user, parent)) == refined and refined['body_state'] == 'REFINED'
     assert len(captures) == 2
-    for cap in captures:
+    for index, cap in enumerate(captures):
         instruction = cap[0]['content']
         body = json.loads(cap[-1]['content'])
         assert ('同じ本人が前に書いた原文' in body) is (related and tier != 'free')
         assert ('prior_premium_context' in body) is (related and tier == 'premium')
         assert ('以前の原文から' in instruction) is (related and tier != 'free')
         assert ('声のかけ方を変え' in instruction) is (related and tier != 'free')
-        assert ('同じ条件や大事にした点' in instruction) is (related and tier == 'premium')
+        comparison_instruction = ('同じ条件や大事にした点' if index == 0
+                                  else '今回の答えが同じ条件や選び方に触れている場合')
+        assert (comparison_instruction in instruction) is (related and tier == 'premium')
         assert ('気持ちが以前の記録だとわかる' in instruction) is (related and tier == 'premium')
         assert all(s not in cap[-1]['content'] for s in ('寂しかった', '白い鳥', '別の本人', '会議の書類'))
+        if index == 1:
+            current = body.get('今回の本人の言葉', body)
+            assert current['先に表示する受け止め'] == refined['current_observation']['text'].split('\n\n', 1)[0]
+            assert '喜び、いたわり、願い' not in instruction
         if related and tier != 'free':
             assert body['同じ本人が前に書いた原文']['原文'] == relevant_memo.rstrip('。')
             assert '今回の本人の言葉' in body
