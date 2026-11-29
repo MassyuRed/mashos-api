@@ -26,6 +26,7 @@ REQUIRED_PUBLIC_V1_ROUTE_KEYS = {
     ('PATCH', '/account/profile/me'),
     ('POST', '/account/delete'),
     ('GET', '/account/profile'),
+    ('GET', '/account/id-search'),
     ('GET', '/account/visibility/me'),
     ('PATCH', '/account/visibility/me'),
     ('GET', '/account/status'),
