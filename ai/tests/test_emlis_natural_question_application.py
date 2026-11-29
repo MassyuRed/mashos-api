@@ -428,8 +428,9 @@ def test_question_admission_after_missing_database_ack(natural_questions, qdb, m
 
 @pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text',
                                    'praise_with_extra_text', 'invalid_repair'))
-def test_free_9b_preserves_archived_contrast_reactions_without_changing_the_request(
-        natural_questions, qdb, monkeypatch, topic):
+@pytest.mark.parametrize('tier', ('free', 'plus'))
+def test_preserves_archived_9b_contrast_reactions_in_the_current_thread(
+        natural_questions, qdb, monkeypatch, topic, tier):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     # These ordinary 9B replies were measured together on 11/29.
@@ -485,7 +486,7 @@ def test_free_9b_preserves_archived_contrast_reactions_without_changing_the_requ
 
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    user, parent, _, _ = natural_questions(memo=memo)
+    user, parent, _, _ = natural_questions(memo=memo, tier=tier)
     assert 'code' not in qdb.query("update public.emotions set created_at='2026-11-28 01:00:01' where id=$1", [parent])
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True, display_name='かれん')
     first = run(owner.start(user, parent))
@@ -494,7 +495,9 @@ def test_free_9b_preserves_archived_contrast_reactions_without_changing_the_requ
     skipped = run(owner.action(user, first['thread_id'], action='skip', expected_revision=first['revision'],
         idempotency_key='skip-archived-two-scenes', question_id=first['pending_question']['question_id']))
     assert skipped['state'] == 'COMPLETED' and skipped['current_observation']['text'] == expected[1]
-    assert run(owner.get(user, parent)) == skipped and tuple(calls) == hashes
+    assert run(owner.get(user, parent)) == skipped and len(calls) == 2
+    if tier == 'free':
+        assert tuple(calls) == hashes
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['original']['memo'] == memo
     receipts = [event['payload'] for event in snapshot['events']

@@ -1307,7 +1307,8 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
-            elif (t['data'].get('started_tier') == snapshot['tier'] == 'free' and not history_line
+            elif (t['data'].get('started_tier') == snapshot['tier']
+                    and snapshot['tier'] in {'free', 'plus'} and not history_line
                     and (response_stage == 'PRE_QUESTION' or current_only)):
                 preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                              first_skip=current_only)
