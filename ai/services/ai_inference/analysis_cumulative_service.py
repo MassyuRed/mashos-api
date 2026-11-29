@@ -1220,7 +1220,9 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             # A bounded recovery can fill an empty current slot. The SQL lock
             # preserves any map that already covers this source.
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
-            bounded_scene = review.get('witnessed_request_acceptance') or review.get('witnessed_portion_order')
+            bounded_scene = any(review.get(key) for key in (
+                'witnessed_request_acceptance', 'witnessed_portion_order',
+                'original_scoped_commitment_roots', 'original_explicit_self_report_roots'))
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],

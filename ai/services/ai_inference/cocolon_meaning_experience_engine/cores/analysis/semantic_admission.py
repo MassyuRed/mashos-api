@@ -4290,6 +4290,105 @@ def _v3_read_witnessed_request_acceptance(prepared, material, nodes, authored_ax
     return admitted
 
 
+_STATED_SCOPE = (r'(?:自分の(?:予定|仕事|作業|時間)を確認して[、，])?(?:自分が|無理なく)?'
+    r'(?:できる|対応できる|引き受けられる|担当できる)(?:範囲|部分)を(?:先に)?伝え')
+_SCOPED_COMMITMENT_THOUGHT = re.compile(_STATED_SCOPE
+    + r'(?:てから決め(?:たいと(?:思った|思いました|感じた|感じました)|た|ました)|'
+      r'ようと思(?:った|いました)|て分担が決ま(?:った|りました))。')
+_SCOPE_FOLLOWED_BY_OUTCOME = re.compile(_STATED_SCOPE + r'て分担が決まり[、，](?P<outcome>[^。]+)。')
+_COMMITMENT_PART = r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,28}'
+_COMMITMENT_PEER = r'相手|同僚|先輩|後輩|上司|担当者|依頼者|友人'
+_NONFACTUAL_COMMITMENT = re.compile(
+    r'架空|仮の話|仮定|仮に|例文|例として|下書き|想像|取り消|撤回|訂正|正しくは'
+    r'|(?:実際|最終的|結局)(?:には|は|に)?[^。！？]*(?:引き受けなかった|担当しなかった|頼まなかった|断った|全部を引き受けた)')
+_OTHER_COMMITMENT_ACTOR = re.compile(rf'(?:{_COMMITMENT_PEER}|彼|彼女|あの人|別の人|さん|くん|氏)(?:が|は)')
+_SCOPED_ACCEPTANCE = re.compile(
+    rf'(?:{_COMMITMENT_PEER})(?:が|も)(?:了承|承諾|同意)したので[、，]'
+    rf'(?:私(?:は|が)[、，]?)?(?P<part>{_COMMITMENT_PART})だけを引き受け(?:た|ました)。')
+_SCOPED_DIVISION = re.compile(
+    rf'(?:私(?:は|が)[、，]?)?(?:今日(?:は|なら)|今回は)?(?P<part>{_COMMITMENT_PART})まで'
+    rf'(?P<verb>担当|対応)できると伝え(?:て[、，]|[、，])(?P<rest>{_COMMITMENT_PART})は'
+    rf'(?P<peer>{_COMMITMENT_PEER})に(?:お願いした|お願いしました|頼んだ|頼みました)。')
+
+
+def _v3_scoped_commitment_cases(prepared, material, nodes):
+    """Bind the person's stated capacity and recorded choice in the same original record."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    source_view = _semantic_v4_view(prepared)
+    if source_view.map_correction_sources_json or source_view.active_source_updates:
+        return [], {}
+    # MERGE can receive an excerpt. Check sentence boundaries against the
+    # owner's original, and only use sentences fully contained in a PLAN root.
+    originals = {number: text for number, text, *_ in source_view.fields}
+    original_fields = [dict(field, text=originals[field['field']], fragment_is_complete_field=True)
+        for field in material['fields'] if field['source_role'] == 'ORIGINAL_INPUT'
+        and not _NONFACTUAL_COMMITMENT.search(originals[field['field']])]
+    sentences = _semantic_display_sentences({'fields': original_fields})
+    origins = _primary_structure_origins(material, nodes)
+    thoughts, actions = {}, {}
+    for anchor, (node, unit, field, quote) in origins.items():
+        if (node['perspective'] != 'SELF' or field['source_role'] != 'ORIGINAL_INPUT'
+                or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT')):
+            continue
+        record, path = field['record'], field['field_path']
+        for sentence in sentences.get(field['field'], ()):
+            if sentence not in quote:
+                continue
+            if path == 'memo':
+                followed = _SCOPE_FOLLOWED_BY_OUTCOME.fullmatch(sentence)
+                if _SCOPED_COMMITMENT_THOUGHT.fullmatch(sentence) or (
+                        followed and source_context_allows_finite_hints(followed['outcome'])):
+                    thoughts.setdefault(record, {}).setdefault(sentence, anchor)
+            elif path == 'memo_action' and unit['source_mode'] == 'RECORDED' and not unit['unknowns']:
+                accepted, divided = _SCOPED_ACCEPTANCE.fullmatch(sentence), _SCOPED_DIVISION.fullmatch(sentence)
+                if accepted and not _OTHER_COMMITMENT_ACTOR.search(accepted['part']):
+                    case = f'相手の了承を得て、{accepted["part"]}だけを引き受けました。'
+                elif (divided and divided['part'] != divided['rest']
+                        and not _OTHER_COMMITMENT_ACTOR.search(divided['part'])):
+                    case = (f'{divided["part"]}まで{divided["verb"]}できると伝え、'
+                            f'{divided["rest"]}は{divided["peer"]}に頼みました。')
+                else:
+                    continue
+                actions.setdefault(record, {}).setdefault(sentence, (anchor, case))
+    cases = []
+    for record in sorted(thoughts.keys() & actions.keys()):
+        if len(thoughts[record]) != 1 or len(actions[record]) != 1:
+            continue
+        thought_anchor, = thoughts[record].values()
+        (action, (action_anchor, case)), = actions[record].items()
+        cases.append((action, [thought_anchor, action_anchor], case))
+    return cases, origins
+
+
+def _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained):
+    """Keep a bounded reading of observed commitments when MERGE yields no structure."""
+    cases, origins = _v3_scoped_commitment_cases(prepared, material, nodes)
+    if not cases:
+        return []
+    first_action, anchors, first_case = cases[0]
+    # Copying the same words into another record does not confirm a second choice.
+    second = next(((refs, case) for action, refs, case in cases[1:]
+                   if action != first_action and case != first_case), None)
+    title = '引き受ける範囲を決めるとき'
+    conclusion = 'できる範囲を考えて、自分が担える部分をはっきりさせました。'
+    scope, criterion, case_reading = 'in_this_record', 'この場面では、' + conclusion, first_case
+    if second is not None:
+        more_anchors, second_case = second
+        anchors = anchors + more_anchors
+        scope, criterion = 'across_records', '二つの場面で、' + conclusion
+        case_reading = f'一つの場面では、{first_case}もう一つの場面では、{second_case}'
+    visible = dict(scope=scope, title=title, criterion=criterion, description=criterion + case_reading,
+                   node_refs=list(dict.fromkeys(origins[key][0]['node_id'] for key in anchors)))
+    _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
+    _semantic_v14_visible_text(prepared, (title, visible['description']), (origins[key][3] for key in anchors))
+    if retained is not None:
+        retained.append((visible, dict(anchors=anchors, scope=visible['scope'], heading=title,
+            decision_factor='できる範囲', criterion=criterion, case_reading=case_reading,
+            witnessed_scoped_commitment=True)))
+    return [visible]
+
+
 def _v3_grounded_choice_meanings(material, nodes):
     """Withhold an unsupported optional reading after validating the raw NODES receipt."""
     fields = {field['field']: field for field in material['fields']}
@@ -4362,22 +4461,81 @@ def _v3_single_choice_matches(axis, factor, origins, sentences, *, allow_written
     return False
 
 
+_SELF_REPORT_END = re.compile(
+    r'(.+?)(?:と思(?:った|いました)|と感じ(?:た|ました)|と気づ(?:いた|きました)|と考え(?:た|ました))[。．.]?')
+_SELF_REPORT_VALUE = re.compile(
+    r'(?P<subject>[^、，]{2,32})(?:を(?:大切|大事)にしたい|を重視したい|が(?:大切|大事)だ)')
+
+
 def _v3_self_report_matches(axis, factor, origins):
     for node, unit, field, quote in origins:
         if (node['perspective'] != 'SELF' or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT')
                 or not (field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo'
                         or field['source_role'] in {'SUPPLEMENTAL_ANSWER', 'USER_DEEP_INSIGHT_ANSWER'})):
             continue
-        expressed = re.fullmatch(r'(.+?)(?:と思った|と感じた|と気づいた)[。．.]?', quote)
+        expressed = _SELF_REPORT_END.fullmatch(quote)
         if expressed is None:
             continue
         statement = _primary_structure_text_key(expressed[1])
+        attributed_statements = {
+            statement + ending for ending in ('と書いています', 'との気づきです', 'と振り返っています', 'と記しています')
+        }
         if factor in statement and all(
-                re.fullmatch(statement + r'(?:と書いています|との気づきです|と振り返っています|と記しています)',
-                             _primary_structure_text_key(axis[key]))
+                _primary_structure_text_key(axis[key]) in attributed_statements
                 for key in ('criterion', 'case_reading')):
             return True
     return False
+
+
+def _v3_read_explicit_self_report(prepared, material, nodes, retained):
+    """Keep an explicitly marked, source-bound value as the person's own account."""
+    from datetime import timedelta, timezone
+    from .source_adapter import _time
+
+    insight = _primary_self_insight_records(material)
+    if not insight:
+        return []
+    source_view = _semantic_v4_view(prepared)
+    if source_view.active_source_updates or source_view.map_correction_sources_json:
+        return []
+    records = {item['record']: item for item in material['records']}
+    fields = {number: text for number, text, *_ in source_view.fields}
+    candidates = {}
+    for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
+        if (field['record'] not in insight or field['source_role'] != 'ORIGINAL_INPUT'
+                or field['field_path'] != 'memo' or node['perspective'] != 'SELF'
+                or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT', 'PERSON_WISH') or unit['unknowns']):
+            continue
+        # Use the complete original memo to establish the sentence boundary.
+        # A clipped sentence or a quoted speaker cannot become a self-report.
+        original = fields[field['field']].strip()
+        if any(ch in original for ch in '「」『』') or _NONFACTUAL_COMMITMENT.search(original):
+            continue
+        sentences = _semantic_display_sentences({'fields': [dict(field, text=original, fragment_is_complete_field=True)]})
+        report = _SELF_REPORT_END.fullmatch(original)
+        if (original not in quote or original not in sentences.get(field['field'], ()) or report is None
+                or len(report[1]) > 125 or _OTHER_COMMITMENT_ACTOR.match(report[1])
+                or _PRIMARY_STRUCTURE_PRIVATE_REF.search(report[1])):
+            continue
+        value = _SELF_REPORT_VALUE.fullmatch(re.split(r'[、，]', report[1])[-1])
+        if value is not None:
+            candidates.setdefault(field['record'], (report[1], value['subject'], anchor, node['node_id'], quote))
+    if candidates:
+        record = max(candidates)
+        statement, subject, anchor, node_id, quote = candidates[record]
+        stamp = _time(records[record]['recorded_at'], saved_utc=True).astimezone(timezone(timedelta(hours=9)))
+        title = f'{subject}についての気づき'
+        criterion = f'「{statement}」と記しています。'
+        case_reading = f'{stamp.month}月{stamp.day}日に残した自己理解です。'
+        axis = dict(scope='self_report', title=title, criterion=criterion,
+                    description=criterion + case_reading, node_refs=[node_id])
+        _check_public_primary_structures([axis], {node_id})
+        _semantic_v14_visible_text(prepared, (title, axis['description']), [quote])
+        if retained is not None:
+            retained.append((axis, dict(anchors=[anchor], scope='self_report', decision_factor=subject, heading=title,
+                                       criterion=criterion, case_reading=case_reading, witnessed_explicit_self_report=True)))
+        return [axis]
+    return []
 
 
 def _check_public_primary_structures(axes, node_refs):
@@ -4665,6 +4823,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
+            if not axes and merge_source_reading and stage == 'MERGE' and not received_plan:
+                axes = _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained_axes)
             if not axes and not material.get('history_stage'):
                 comparison = _v3_read_confirmed_choice_contrast(prepared, material, nodes, packet['primary_structures'])
                 if comparison is not None:
@@ -4676,6 +4836,9 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     if not axes and direct_structure_reading:
                         axes = _v3_read_witnessed_request_acceptance(
                             prepared, material, nodes, packet['primary_structures'], retained_axes)
+            if not axes and not received_plan and (merge_source_reading and stage == 'MERGE'
+                    or stage is None and direct_structure_reading and prepared.recover_witnessed_structures):
+                axes = _v3_read_explicit_self_report(prepared, material, nodes, retained_axes)
             derived = _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
                 edges.append(derived)

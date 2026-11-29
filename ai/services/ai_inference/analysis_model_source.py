@@ -252,6 +252,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
         prompt_bytes = request_bytes = None
+        proposed_axes = None
         try:
             async with asyncio.timeout_at(end), httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False) as client:
@@ -377,6 +378,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         nodes = core.admit_semantic_node_local_v4_nodes_response(
                             prepared, plan, value, bound_titles=compact_merge or fresh_leaf, ordered_titles=compact_merge)
                     else:
+                        axes = value.get('primary_structures') if isinstance(value, dict) else None
+                        proposed_axes = len(axes) if isinstance(axes, list) else None
                         core.semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=compact_merge)
                     if per_phase:
                         stage = 'checkpoint'
@@ -398,9 +401,9 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 artifact['merge_wire_version'] = VERSION
             if per_phase:
                 async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
-                    await asyncio.to_thread(core.assemble_semantic_node_local_v4, prepared, artifact)
+                    joined = await asyncio.to_thread(core.assemble_semantic_node_local_v4, prepared, artifact)
             else:
-                core.assemble_semantic_node_local_v4(prepared, artifact)
+                joined = core.assemble_semantic_node_local_v4(prepared, artifact)
             if end is not None and loop.time() >= end:
                 raise TimeoutError('analysis_model_source_timeout')
             raw = core.semantic_map_canonical(artifact)
@@ -410,6 +413,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 core.semantic_map_hash(prepared.messages()), hashlib.sha256(raw.encode()).hexdigest(), 'stop', raw)
             if end is not None and loop.time() >= end:
                 raise TimeoutError('analysis_model_source_timeout')
+            if proposed_axes is not None:
+                assembled_axes = len(joined['overview']['primary_structures'])
+                logger.info('analysis_primary_structure_assembly mode=%s proposed=%s assembled=%s',
+                    'merge' if compact_merge else 'direct', proposed_axes, assembled_axes)
             return result
         except (httpx.TimeoutException, TimeoutError):
             logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s timeout=true',
@@ -419,9 +426,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             # Only the semantic validator's fixed codes are safe to include.
             reason = str(exc) if isinstance(exc, core.AnalysisSemanticMapError) else None
             logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s reason=%s '
-                'remaining_tokens=%s prompt_bytes=%s prompt_limit=%s request_bytes=%s request_limit=%s',
+                'remaining_tokens=%s prompt_bytes=%s prompt_limit=%s request_bytes=%s request_limit=%s '
+                'primary_structure_proposals=%s',
                 phase, stage, status, reason, remaining_tokens, prompt_bytes, maximum,
-                request_bytes, SEMANTIC_MAX_REQUEST_BYTES)
+                request_bytes, SEMANTIC_MAX_REQUEST_BYTES, proposed_axes)
             if isinstance(exc, (AnalysisDirectHistoryPromptTooLarge, AnalysisModelRateLimited)):
                 raise
             raise RuntimeError('analysis_model_source_unavailable') from None

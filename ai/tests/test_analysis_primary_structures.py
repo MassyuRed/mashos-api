@@ -287,20 +287,55 @@ def test_v3_single_choice_requires_the_anchored_reason_and_same_recorded_choice(
         assert core._read_primary_structures(prepared, material, nodes, [unsupported]) == []
 
 
-def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_selection():
+@pytest.mark.parametrize('ending,accepted', [
+    ('と思った。', True),
+    ('と思いました。', True),
+    ('と感じました。', True),
+    ('と気づきました。', True),
+    ('と考えました。', True),
+    ('と考えています。', False),
+    ('とは考えませんでした。', False),
+])
+def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_selection(ending, accepted):
     statement = '人と過ごした後は一人で本を読む時間も大切だ'
-    prepared, plan, bodies = scenario(statement + 'と思った。', self_report=True, version='karen.v3')
+    prepared, plan, bodies = scenario(statement + ending, self_report=True, version='karen.v3')
     material = json.loads(prepared.material_json)
     nodes = core._semantic_v4_join(plan, bodies)
     axis = dict(scope='self_report', anchors=['n1.u1.e1'], heading='本を読む時間についての気づき',
                 decision_factor='一人で本を読む時間', criterion='「' + statement + '」との気づきです。',
                 case_reading='「' + statement + '」と振り返っています。')
-    assert core._read_primary_structures(prepared, material, nodes, [axis])[0]['scope'] == 'self_report'
+    axes = core._read_primary_structures(prepared, material, nodes, [axis])
+    assert [item['scope'] for item in axes] == (['self_report'] if accepted else [])
     invented = dict(axis, decision_factor='昇進', criterion='昇進を大切にしています。',
                     case_reading='会議では昇進を考えて引き受けました。')
     assert core._read_primary_structures(prepared, material, nodes, [invented]) == []
     material['records'][0]['selected_emotions'] = ['喜び']
     assert core._read_primary_structures(prepared, material, nodes, [axis]) == []
+
+
+@pytest.mark.parametrize(('memo', 'accepted'), [
+    ('修理に取りかかる前は、説明書を確認する時間を大切にしたいと考えました。', True),
+    ('同僚は説明書を確認する時間を大切にしたいと考えました。', False),
+    ('説明書を確認する時間を大切にしたいと考えました。今はそう思っていません。', False),
+    ('説明書を確認する時間を大切にしたいとは考えませんでした。', False),
+])
+def test_explicit_self_report_recovery_retains_complete_attributed_original(memo, accepted):
+    prepared, plan, bodies = scenario(memo, self_report=True, version='karen.v3')
+    bodies['nodes']['n1']['units']['u1']['source_mode'] = 'PERSON_WISH'
+    material = json.loads(prepared.material_json)
+    material['records'][0]['recorded_at'] = '2026-11-07T20:00:00'
+    retained = []
+    nodes = core._semantic_v4_join(plan, bodies)
+    axes = core._v3_read_explicit_self_report(prepared, material, nodes, retained)
+    if accepted:
+        axis, = axes
+        assert axis['scope'] == 'self_report'
+        assert axis['criterion'] == '「修理に取りかかる前は、説明書を確認する時間を大切にしたい」と記しています。'
+        assert axis['description'].endswith('11月8日に残した自己理解です。')
+        assert retained[0][1]['anchors'] == ['n1.u1.e1']
+        assert retained[0][1]['witnessed_explicit_self_report'] is True
+    else:
+        assert axes == retained == []
 
 
 def test_direct_v3_uses_only_admitted_sources_to_suggest_choice_anchors():

@@ -1,0 +1,165 @@
+"""Keep explicit scoped choices through current history synthesis and plan projection."""
+import asyncio
+from dataclasses import replace
+import hashlib
+import json
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import pytest
+
+import analysis_cumulative_service as service
+import analysis_merge_wire as wire
+import analysis_model_source as model_source
+import analysis_semantic_map as maps
+from analysis_plan_source_choices import WholeMapTitle
+from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+from test_analysis_cumulative import OWNER, source_snapshot
+from test_analysis_node_local_v4_phases import response
+from test_analysis_occurrence_v17_record_owners import packet
+from test_analysis_v24_direct_capacity_recovery import bind_reply
+
+
+THOUGHTS = ('無理なく対応できる範囲を先に伝えようと思いました。',
+            '自分が担当できる部分を先に伝えて分担が決まり、安心しました。')
+ACCEPTED = '友人も承諾したので、荷物の片づけだけを引き受けました。'
+DIVIDED = '今回は飾りつけまで対応できると伝えて、受付は先輩に頼みました。'
+
+
+def receipt(phase, messages, packet):
+    raw = wire.compact_json(packet)
+    result = dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,
+                  raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100)
+    if wire.is_compact(messages):
+        result['logical_messages_sha256'] = core.semantic_map_hash(wire.legacy_messages(messages))
+    return result
+
+
+@pytest.fixture(scope='module')
+def merged_history():
+    snapshot = source_snapshot(2, tier='premium')
+    for member, thought, action in zip(snapshot['members'], THOUGHTS, (ACCEPTED, DIVIDED), strict=True):
+        member['original'].update(memo=thought, memo_action=action)
+    parent = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    leaves = []
+    for member in parent.frozen.members:
+        leaf = core.prepare_semantic_leaf(parent, (member.saved_record_ref,))
+        phases, plan, nodes = [], None, None
+        for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
+            messages = core.semantic_node_local_v4_wire_messages(leaf, phase, plan=plan, nodes=nodes)
+            _, _, authored = bind_reply(messages)
+            phases.append(receipt(phase, messages, authored))
+            if phase == 'PLAN':
+                plan = core.admit_semantic_node_local_v4_plan_response(leaf, authored)
+            elif phase == 'NODES':
+                nodes = core.admit_semantic_node_local_v4_nodes_response(leaf, plan, authored)
+        leaves.append((leaf, response(leaf, dict(schema_version=core.semantic_node_local_v4_artifact_schema(leaf),
+                                                phases=phases))))
+    return core.prepare_semantic_merge(parent, tuple(leaves))
+
+
+def merge_artifact(stage, *, source_reading):
+    material = json.loads(stage.material_json)
+    raw_plan = packet(stage, [[[(f['field'], f['text'])] for f in material['fields'] if f['record'] == i]
+                              for i in (1, 2)])
+    plan = core.admit_semantic_node_local_v4_plan_response(stage, raw_plan, merge_anchors=True,
+        merge_action_sources=True, context_sources=True, distinct_context_sources=True,
+        speaker_context_sources=True, attributed_context_sources=True)
+    plan_messages = core.semantic_node_local_v4_wire_messages(stage, 'PLAN', merge_source_reading=source_reading)
+    node_messages = core.semantic_node_local_v4_wire_messages(stage, 'NODES', plan=plan, merge_source_reading=source_reading)
+    _, _, physical_nodes = bind_reply(node_messages)
+    raw_nodes = wire.response_codec(node_messages).decode(physical_nodes)
+    nodes = core.admit_semantic_node_local_v4_nodes_response(stage, plan, raw_nodes, bound_titles=True, ordered_titles=True)
+    joined = core._semantic_v4_join(plan, nodes)
+    raw_rel = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(joined),
+        qualification_review={}, edges=[], primary_structures=[],
+        overview=dict(node_refs=list(nodes['nodes']), title_proposal='', title=WholeMapTitle(material, joined).neutral))
+    rel_messages = core.semantic_node_local_v4_wire_messages(stage, 'RELATIONS', plan=plan, nodes=nodes,
+                                                            merge_source_reading=source_reading)
+    return dict(schema_version=core.semantic_node_local_v4_artifact_schema(stage), merge_wire_version=wire.JUDGMENT_VERSION,
+        phases=[receipt('PLAN', plan_messages, wire.response_codec(plan_messages).encode(raw_plan)),
+                receipt('NODES', node_messages, physical_nodes),
+                receipt('RELATIONS', rel_messages, wire.response_codec(rel_messages).encode(raw_rel))])
+
+
+def test_current_history_merge_recovers_a_grounded_comparison_without_changing_old_receipts(merged_history):
+    stage = merged_history
+    historical = merge_artifact(stage, source_reading=False)
+    assert core.assemble_semantic_node_local_v4(stage, historical)['overview']['primary_structures'] == []
+    artifact = merge_artifact(stage, source_reading=True)
+    retained = []
+    joined = core.assemble_semantic_node_local_v4(stage, artifact, retained_axes=retained)
+    reading, = joined['overview']['primary_structures']
+    assert reading['scope'] == 'across_records'
+    assert reading['node_refs'] == ['n1', 'n2']
+    assert retained[0][1]['anchors'] == ['n1.u1.e1', 'n1.u2.e1', 'n2.u1.e1', 'n2.u2.e1']
+    assert '荷物の片づけだけ' in reading['description'] and '受付は先輩に頼みました' in reading['description']
+
+    result = core.build_semantic_stage(stage, response(stage, artifact))
+    assert result.coverage['mapped_count'] == 2
+    public = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    private_review = result.artifact.private_evidence()['graph']['meaning_review']
+    assert private_review['original_scoped_commitment_roots'] == [retained[0][1]['anchors']]
+    assert 'original_scoped_commitment_roots' not in json.dumps(public)
+    for tier in ('free', 'plus', 'premium'):
+        graph, description = service.map_projection_for_plan(public, tier)
+        assert len(graph['overview']['primary_structures']) == 1
+        assert reading['criterion'] in description
+        assert ('受付は先輩に頼みました' in description) == (tier != 'free')
+
+
+def test_scoped_recovery_does_not_force_replace_an_existing_same_source_map(monkeypatch, merged_history):
+    stage = merged_history
+    result = core.build_semantic_stage(stage, response(stage, merge_artifact(stage, source_reading=True)))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    initial = json.loads(stage.parent.source_snapshot_json)
+    prior_id = str(UUID(int=991))
+    old = dict(id=prior_id, period_start=initial['period_start'], period_end=initial['period_end'],
+        generated_at=initial['period_end'], title='わたしマップ', snapshot_month=None, captured_at=None,
+        content_text=result.artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
+        content_json=dict(watashiMap=projection, map_context=result.coverage))
+    read = AsyncMock(return_value=dict(items=[old], subscription_tier='premium'))
+    commit = AsyncMock(side_effect=[initial, prior_id])
+    monkeypatch.setattr(service, 'read_maps', read)
+    monkeypatch.setattr(service, '_rpc', commit)
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    monkeypatch.setattr(service, '_v24_history_uses_per_phase', AsyncMock(return_value=False))
+    monkeypatch.setattr(service, '_semantic_history_map', AsyncMock(return_value=(result.artifact, result.coverage)))
+    monkeypatch.setattr(model_source, 'is_semantic_analysis_model_source', lambda _: True)
+    monkeypatch.setattr(model_source, 'analysis_model_prompt_version', lambda _: stage.prompt_version)
+    monkeypatch.setattr(model_source, 'analysis_model_primary_structure_reading', lambda _: 'karen.v3')
+    monkeypatch.setattr(model_source, 'require_current_analysis_model_source', lambda _: None)
+    recovered = asyncio.run(service._ensure_map(OWNER, force=True, model_source=object()))
+    assert recovered['report_id'] == prior_id and not recovered['refreshed']
+    operation, args = commit.await_args.args
+    assert operation == 'analysis_cumulative_commit' and args['p_force'] is False
+
+
+@pytest.mark.parametrize('reason', ['incomplete', 'other_actor', 'draft', 'withdrawn', 'wish', 'wrong_record',
+                                    'observed_interaction', 'same_source_twice'])
+def test_history_recovery_scopes_the_result_to_the_one_verified_scene(merged_history, reason):
+    stage = merged_history
+    material = json.loads(stage.material_json)
+    fields = {field['field']: field for field in material['fields']}
+    nodes = [dict(node_id=f'n{i}', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+        evidence=[dict(field=f['field'], quote=f['text']) for f in fields.values() if f['record'] == i])]) for i in (1, 2)]
+    view = core._semantic_v4_view(stage)
+    second_action = nodes[1]['units'][0]['evidence'][1]
+    number = second_action['field']
+    if reason == 'incomplete':
+        second_action['quote'] = second_action['quote'].removesuffix('。')
+    elif reason == 'wrong_record':
+        second_action['field'] = nodes[0]['units'][0]['evidence'][1]['field']
+    elif reason == 'observed_interaction':
+        nodes[1]['perspective'] = 'OBSERVED_INTERACTION'
+    else:
+        action = {'other_actor': DIVIDED.replace('今回は', '先輩が'), 'draft': '例として書きました。' + DIVIDED,
+                  'withdrawn': DIVIDED + '最終的には引き受けなかった。', 'same_source_twice': ACCEPTED,
+                  'wish': DIVIDED.replace('頼みました。', '頼もうと思いました。')}[reason]
+        fields[number]['text'] = action
+        second_action['quote'] = DIVIDED if reason in ('draft', 'withdrawn') else action
+        view = replace(view, fields=tuple((n, action if n == number else text, ref, base)
+                                          for n, text, ref, base in view.fields))
+    reading, = core._v3_read_witnessed_scoped_commitments(view, material, nodes, None)
+    assert reading['scope'] == 'in_this_record' and reading['node_refs'] == ['n1']

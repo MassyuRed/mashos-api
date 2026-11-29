@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 import json
+import logging
 
 import httpx
 import pytest
@@ -208,6 +209,35 @@ def test_v24_logs_invalid_plan_wire_without_model_data(caplog, merge_exchange):
     assert 'analysis_model_acquisition_failed phase=PLAN stage=phase_wire http_status=200' in caplog.text
     assert 'PRIVATE_REPLY' not in caplog.text
     assert 'test.invalid' not in caplog.text
+
+
+@pytest.mark.parametrize('proposal_count', [0, 1])
+def test_v24_logs_authored_and_assembled_structure_counts_without_input_text(caplog, proposal_count):
+    from analysis_plan_source_choices import WholeMapTitle
+    from test_analysis_primary_structures import FIRST, SECOND, observed_v2_repeated_conclusion, scenario
+    from test_analysis_v13_separate_record_titles import wire as nodes_wire
+
+    stage, plan, nodes = scenario(FIRST, SECOND, version='karen.v2')
+    joined = core._semantic_v4_join(plan, nodes)
+    material = json.loads(stage.material_json)
+    authored = [observed_v2_repeated_conclusion()] if proposal_count else []
+    replies = iter([
+        packet(stage, [[[(1, FIRST)]], [[(2, SECOND)]]]),
+        nodes_wire(stage, plan, nodes),
+        dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(joined),
+             qualification_review={}, edges=[], primary_structures=authored,
+             overview=dict(node_refs=['n1', 'n2'], title_proposal='', title=WholeMapTitle(material, joined).neutral)),
+    ])
+
+    def handler(request):
+        return successful_response(core.semantic_map_canonical(next(replies)))
+
+    with caplog.at_level(logging.INFO, logger=sources.__name__):
+        asyncio.run(model_source(stage, handler)(stage))
+    assert f'analysis_primary_structure_assembly mode=direct proposed={proposal_count} assembled=0' in caplog.text
+    assert FIRST not in caplog.text and SECOND not in caplog.text
+    if authored:
+        assert authored[0]['criterion'] not in caplog.text
 
 
 @pytest.mark.parametrize('failure_stage', ['token_budget', 'prompt_build', 'prompt_bytes', 'request_bytes'])

@@ -4679,6 +4679,11 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                          if raw.get('witnessed_choice_fallback') and visible in axes]
             if recovered:
                 review['original_choice_contrast_roots'] = recovered
+            for kind in ('scoped_commitment', 'explicit_self_report'):
+                witnessed = [raw['anchors'] for visible, raw in retained_axes
+                             if raw.get(f'witnessed_{kind}') and visible in axes]
+                if witnessed:
+                    review[f'original_{kind}_roots'] = witnessed
             if len(retained_axes) >= 2:
                 from .structure_relations import structure_relation_review
                 relations = structure_relation_review(prepared, source_parent or prepared,
