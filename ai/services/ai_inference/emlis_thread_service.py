@@ -1088,8 +1088,8 @@ class EmlisThreadService:
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
             ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSIONS,
             BOUND_INITIAL_SCENE_CONTEXT_VERSIONS,
-            CONTEXTUAL_BOUND_SCENE_VERSIONS, LISTENER_INTENT_BOUND_INITIAL_VERSION,
-            LISTENER_INTENT_BOUND_ANSWER_VERSION,
+            CONTEXTUAL_BOUND_SCENE_VERSIONS, CONTEXT_INFORMED_BOUND_INITIAL_VERSION,
+            CONTEXT_INFORMED_BOUND_ANSWER_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             FOCUSED_RECIPIENT_VOICE_VERSION, FOCUSED_RECIPIENT_VOICE_VERSIONS,
             RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
@@ -1182,9 +1182,9 @@ class EmlisThreadService:
             initial_scene_context_version = context_version
         elif (prior is None and voice_version == FOCUSED_RECIPIENT_VOICE_VERSION
                 and not t.get('latest_answer_event_id') and not correcting):
-            initial_scene_context_version = LISTENER_INTENT_BOUND_INITIAL_VERSION
+            initial_scene_context_version = CONTEXT_INFORMED_BOUND_INITIAL_VERSION
         bound_answer_version = (context_version if context_version in BOUND_ANSWER_FOLLOW_CONTEXT_VERSIONS
-            else LISTENER_INTENT_BOUND_ANSWER_VERSION if prior is None else BOUND_ANSWER_FOLLOW_CONTEXT_VERSION)
+            else CONTEXT_INFORMED_BOUND_ANSWER_VERSION if prior is None else BOUND_ANSWER_FOLLOW_CONTEXT_VERSION)
         material, safety = prepare_natural_reply(_request(snapshot), response_stage=response_stage,
             bind_writer_context=context_version is not None,
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,

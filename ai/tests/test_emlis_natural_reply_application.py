@@ -168,9 +168,11 @@ def test_new_bound_answer_checks_unwritten_courage_in_receipts(answer_text, supp
     ('invitation_answer', '今ここで話してくださったことを、Emlisは大切にしたいです。', None),
     ('praise', '他の気持ちに言い替えずに話してくださったことが、Emlisには伝わりました。', None),
 ])
-def test_listener_intent_rejects_replayed_restatement_and_disclosure_errors(scene, raw, reason):
+@pytest.mark.parametrize('context_informed', [False, True])
+def test_listener_intent_rejects_replayed_restatement_and_disclosure_errors(scene, raw, reason, context_informed):
     from cocolon_meaning_experience_engine.natural_reply import (
-        ACTIVE_MEANING_PROFILE, LISTENER_INTENT_BOUND_ANSWER_VERSION,
+        ACTIVE_MEANING_PROFILE, CONTEXT_INFORMED_BOUND_ANSWER_VERSION,
+        CONTEXT_INFORMED_BOUND_INITIAL_VERSION, LISTENER_INTENT_BOUND_ANSWER_VERSION,
         LISTENER_INTENT_BOUND_INITIAL_VERSION, QWEN_9B_NATURAL_ALIAS, validate_reply,
     )
 
@@ -179,11 +181,13 @@ def test_listener_intent_rejects_replayed_restatement_and_disclosure_errors(scen
         else ('先生に誘われた', '少し怖かった', 'けど', 'その時は不安だった。'))
     if scene.endswith('_answer'):
         prefix = f'「{event}」場面のことを、「{answer}」と教えてくださったんですね。'
-        writer = {'source_context_version': LISTENER_INTENT_BOUND_ANSWER_VERSION,
+        version = CONTEXT_INFORMED_BOUND_ANSWER_VERSION if context_informed else LISTENER_INTENT_BOUND_ANSWER_VERSION
+        writer = {'source_context_version': version,
                   'focused_answer_scene': {'asked_event': event, 'current_answer': answer}}
     else:
         prefix = f'{event}{join}、{feeling}んですね。'
-        writer = {'source_context_version': LISTENER_INTENT_BOUND_INITIAL_VERSION, 'initial_scene': {
+        version = CONTEXT_INFORMED_BOUND_INITIAL_VERSION if context_informed else LISTENER_INTENT_BOUND_INITIAL_VERSION
+        writer = {'source_context_version': version, 'initial_scene': {
             'source': {'場面': event, 'その場で書いた気持ち': feeling},
             'source_clause': f'{event}{join}、{feeling}。',
             'observation': prefix, 'other_scene_terms': []}}

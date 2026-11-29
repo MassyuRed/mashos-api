@@ -9,7 +9,8 @@ import pytest
 import kokoro_weather_service as weather
 from cocolon_meaning_experience_engine.natural_reply import (
     BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
-    CONTEXTUAL_BOUND_ANSWER_VERSION, LISTENER_INTENT_BOUND_ANSWER_VERSION, LISTENER_INTENT_BOUND_INITIAL_VERSION,
+    CONTEXTUAL_BOUND_ANSWER_VERSION, LISTENER_INTENT_BOUND_ANSWER_VERSION,
+    CONTEXT_INFORMED_BOUND_ANSWER_VERSION, CONTEXT_INFORMED_BOUND_INITIAL_VERSION,
     FOCUSED_RECIPIENT_VOICE_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
     NaturalReply, QWEN_9B_NATURAL_ALIAS,
     build_natural_reply_messages,
@@ -213,12 +214,13 @@ def test_entitled_context_in_active_thread_phases(
         receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     if focused_reply:
         assert [receipt['recipient_voice_version'] for receipt in receipts] == [FOCUSED_RECIPIENT_VOICE_VERSION] * 3
-        assert receipts[0]['writer_context_version'] == LISTENER_INTENT_BOUND_INITIAL_VERSION
+        assert receipts[0]['writer_context_version'] == CONTEXT_INFORMED_BOUND_INITIAL_VERSION
         first_sentence = '褒められたのに、嬉しくなかったんですね。'
         assert materials[0] == {'本人が書いた一場面': '褒められたのに、嬉しくなかった。'}
         assert initial['current_observation']['text'].startswith(first_sentence + '\n\n')
         assert materials[1:] == [{'過去に問われた場面': '褒められた', '今この会話で答えた言葉': 'その時は重かった。'}] * 2
-        assert [e['writer_context_version'] for e in receipts[1:]] == [LISTENER_INTENT_BOUND_ANSWER_VERSION] * 2
+        assert [e['writer_context_version'] for e in receipts[1:]] == [CONTEXT_INFORMED_BOUND_ANSWER_VERSION] * 2
+        assert all('前の一文だけでは分からなかった' in messages[i][0]['content'] for i in (1, 2))
         assert all('premium_context_guard' not in e and 'writer_history_sha256' not in e for e in receipts)
         for result in (refined, skipped):
             assert result['current_observation']['text'] == (
@@ -286,13 +288,14 @@ def test_first_unanswered_skip_keeps_the_same_grounded_observation(natural_quest
         {'本人が書いた一場面': '褒められたのに、嬉しくなかった。'}] * 2
     assert all('あなた、' not in message[0]['content'] and '名前で呼ぶ' not in message[0]['content']
                and '重さ' not in message[0]['content'] for message in messages)
-    assert '回答を見送った' not in messages[0][0]['content']
-    assert '回答を見送った' in messages[1][0]['content']
+    assert '回答を見送りました' not in messages[0][0]['content']
+    assert '話せたところまでを尊重する' in messages[1][0]['content']
+    assert all('以前の原文から' not in message[0]['content'] for message in messages)
     for result, follow in zip((initial, final), follows, strict=True):
         assert result['current_observation']['text'] == '褒められたのに、嬉しくなかったんですね。\n\n' + follow
 
 
-@pytest.mark.parametrize('voice', ['v4', 'v5', 'bound-v1', 'bound-v2', 'bound-v3'])
+@pytest.mark.parametrize('voice', ['v4', 'v5', 'bound-v1', 'bound-v2', 'bound-v3', 'bound-v4'])
 def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
         natural_questions, qdb, monkeypatch, voice):
     import emlis_thread_store
@@ -338,7 +341,8 @@ def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
         monkeypatch.setattr(reply, '_paid_received_answer_history_line', bound_history)
         with monkeypatch.context() as earlier:
             prior_version = {'bound-v1': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
-                             'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION}.get(voice)
+                             'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION,
+                             'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION}.get(voice)
             if prior_version is not None:
                 prepare = reply.prepare_natural_reply
 
@@ -369,9 +373,11 @@ def test_answer_reply_retry_keeps_its_original_writer_and_history_once(
     if voice.startswith('bound-'):
         assert rendered.endswith(f'{follow}\n\n{verified_history}') and rendered.count(verified_history) == 1
         assert receipt['writer_context_version'] == {'bound-v1': BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
-            'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION, 'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION}[voice]
+            'bound-v2': CONTEXTUAL_BOUND_ANSWER_VERSION, 'bound-v3': LISTENER_INTENT_BOUND_ANSWER_VERSION,
+            'bound-v4': CONTEXT_INFORMED_BOUND_ANSWER_VERSION}[voice]
         assert receipt['provider_reply_text'].endswith(follow) and verified_history not in receipt['provider_reply_text']
         assert verified_history not in messages[-1][-1]['content']
+        assert ('以前と今回の比較は別の文として表示されます' in messages[-1][0]['content']) is (voice == 'bound-v4')
     else:
         assert rendered == follow and receipt['recipient_voice_version'] == f'emlis_recipient_voice.{voice}'
 
@@ -482,14 +488,20 @@ def test_focused_reply_uses_only_related_same_owner_as_of_sources(
     assert run(service.get(user, parent)) == refined and refined['body_state'] == 'REFINED'
     assert len(captures) == 2
     for cap in captures:
+        instruction = cap[0]['content']
         body = json.loads(cap[-1]['content'])
         assert ('同じ本人が前に書いた原文' in body) is (related and tier != 'free')
         assert ('prior_premium_context' in body) is (related and tier == 'premium')
+        assert ('以前の原文から' in instruction) is (related and tier != 'free')
+        assert ('声のかけ方を変え' in instruction) is (related and tier != 'free')
+        assert ('同じ条件や大事にした点' in instruction) is (related and tier == 'premium')
+        assert ('気持ちが以前の記録だとわかる' in instruction) is (related and tier == 'premium')
         assert all(s not in cap[-1]['content'] for s in ('寂しかった', '白い鳥', '別の本人', '会議の書類'))
         if related and tier != 'free':
             assert body['同じ本人が前に書いた原文']['原文'] == relevant_memo.rstrip('。')
-            assert '今回の本人の言葉' in body and '別の時点に書いた言葉' in cap[0]['content']
-            assert '当回の相手や理由に置き換えません' in cap[0]['content']
+            assert '今回の本人の言葉' in body
+            assert '以前のことだと短く示します' in instruction
+            assert '今回の原因になった、とは推測しません' in instruction
         if related and tier == 'premium':
             assert body['prior_premium_context']['watashi_map']['structures'] == [matching_map]
             assert body['prior_premium_context']['kokoro_graph']['recorded_days'] == [
