@@ -121,12 +121,18 @@ async def list_history(
         from analysis_cumulative_service import map_history
         return await map_history(me, limit=max(1, min(int(limit or 60), 200)), offset=max(0, int(offset or 0)))
 
-    tier_str = await _resolve_subscription_tier(me)
-    now = now_utc or datetime.now(timezone.utc)
-    context = await resolve_report_view_context(me, now_utc=now)
-
     lim = max(1, min(int(limit or 60), 200))
     off = max(0, int(offset or 0))
+    if family == 'self_structure':
+        from analysis_cumulative_service import legacy_watashi_map_tier, watashi_map_plan_allowed
+        tier_str = await legacy_watashi_map_tier(me)
+        if not watashi_map_plan_allowed(tier_str):
+            return dict(status='ok', items=[], limit=lim, offset=off, has_more=False,
+                        next_offset=None, subscription_tier=tier_str)
+    else:
+        tier_str = await _resolve_subscription_tier(me)
+    now = now_utc or datetime.now(timezone.utc)
+    context = await resolve_report_view_context(me, now_utc=now)
     needed = off + lim + 1
     from analysis_observed_service import observed_enabled, read_saved
     observed = family == 'self_structure' and observed_enabled()
@@ -251,9 +257,10 @@ async def get_detail(
     observed = family == 'self_structure' and observed_enabled()
     observed_tier = None
     if observed:
-        from analysis_cumulative_service import map_report_for_plan, read_maps
+        from analysis_cumulative_service import map_report_for_plan, read_maps, require_watashi_map_plan
         result = await read_maps(me, report_id=rid, month=month, limit=1)
         observed_tier = result['subscription_tier']
+        require_watashi_map_plan(observed_tier)
         if result['items']:
             item, scoped = map_report_for_plan(result['items'][0], observed_tier)
             return dict(status='ok', item=item, map_subscription_tier=observed_tier,
@@ -261,7 +268,12 @@ async def get_detail(
         if result['matched']:
             raise HTTPException(404, 'analysis_report_unavailable')
 
-    tier_str = observed_tier or await _resolve_subscription_tier(me)
+    if family == 'self_structure':
+        from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
+        tier_str = observed_tier or await legacy_watashi_map_tier(me)
+        require_watashi_map_plan(tier_str)
+    else:
+        tier_str = await _resolve_subscription_tier(me)
     now = now_utc or datetime.now(timezone.utc)
     context = await resolve_report_view_context(me, now_utc=now)
 

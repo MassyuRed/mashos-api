@@ -250,11 +250,14 @@ async def _mark_report_as_read(user_id: str, report_id: str, *, report_table: Op
 
 
 
-async def _resolve_viewer_tier(user_id: str) -> str:
+async def _resolve_viewer_tier(user_id: str, *, fresh: bool = False) -> str:
     tier_str = "free"
     if user_id and SubscriptionTier is not None and get_subscription_tier_for_user is not None:
         try:
-            tier_enum = await get_subscription_tier_for_user(user_id, default=SubscriptionTier.FREE)
+            if fresh:
+                tier_enum = await get_subscription_tier_for_user(user_id, fresh=True)
+            else:
+                tier_enum = await get_subscription_tier_for_user(user_id, default=SubscriptionTier.FREE)
             tier_str = tier_enum.value if hasattr(tier_enum, "value") else str(tier_enum)
         except Exception:
             tier_str = "free"
@@ -435,6 +438,7 @@ async def get_analysis_unread_status_payload_for_user(
 ) -> Dict[str, Any]:
     uid = str(user_id or "").strip()
     lim = max(1, min(int(limit or 1), 10))
+    map_viewer_tier = await _resolve_viewer_tier(uid, fresh=True) if include_self_structure else None
     cache_key = build_cache_key(
         f"report_reads:analysis_unread:{uid}",
         {
@@ -442,11 +446,12 @@ async def get_analysis_unread_status_payload_for_user(
             "kokoro_weather_version": KOKORO_WEATHER_SCHEMA_VERSION,
             "limit": lim,
             "include_self_structure": bool(include_self_structure),
+            "map_viewer_tier": map_viewer_tier,
         },
     )
 
     async def _build_payload() -> Dict[str, Any]:
-        tier_str = await _resolve_viewer_tier(uid)
+        tier_str = map_viewer_tier or await _resolve_viewer_tier(uid)
         daily_task = _fetch_latest_ready_myweb_ids(uid, "daily", tier_str=tier_str, limit=lim)
         weekly_task = _fetch_latest_ready_myweb_ids(uid, "weekly", tier_str=tier_str, limit=lim)
         monthly_task = _fetch_latest_ready_myweb_ids(uid, "monthly", tier_str=tier_str, limit=lim)

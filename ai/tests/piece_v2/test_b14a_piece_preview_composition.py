@@ -345,6 +345,7 @@ def test_bitmap_brand_negotiation_passes_only_deployed_versions(composition_env,
     seen = []
     class Preview:
         async def issue_original(self, authorization, value, **options):
+            assert await options['read_subscription_tier']() == 'free'
             seen.append(options)
             result = copy.deepcopy(composition_env['preview'])
             result['renderer_version'] = options['renderer_version']

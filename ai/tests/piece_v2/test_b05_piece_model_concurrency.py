@@ -40,6 +40,69 @@ def test_same_owner_key_fingerprint_and_callable_share_one_pending_acquisition()
     asyncio.run(run())
 
 
+def test_preview_overlaps_read_only_gates_but_never_generates_before_quota(monkeypatch):
+    from test_b05b_piece_visual_change import Adapter, request
+
+    adapter = Adapter(tier='free')
+
+    async def run():
+        quota_started = asyncio.Event()
+        source_started = asyncio.Event()
+
+        async def quota():
+            quota_started.set()
+            await asyncio.wait_for(source_started.wait(), 1)
+            raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+
+        async def resolve(_authorization, _saved_input_id):
+            source_started.set()
+            await asyncio.wait_for(quota_started.wait(), 1)
+            return adapter.handoff
+
+        async def forbidden(*_args, **_kwargs):
+            pytest.fail('Failed quota must stop before any probe, generation or write')
+
+        monkeypatch.setattr(adapter, 'resolve_original_handoff', resolve)
+        service = preview.PiecePreviewService(source_adapter=adapter, model_source=forbidden)
+        with pytest.raises(PieceContractError) as failure:
+            await service.issue_original(None, request(adapter.handoff),
+                idempotency_key='parallel-preview-gates', ttl_seconds=600,
+                renderer_version='synthetic-renderer.v1', load_record=forbidden,
+                rpc=forbidden, read_subscription_tier=quota)
+        assert failure.value.code == 'PIECE_TEMPORARILY_UNAVAILABLE'
+        assert quota_started.is_set() and source_started.is_set()
+
+    asyncio.run(run())
+
+
+def test_local_preview_review_uses_one_live_read_before_atomic_fence(monkeypatch):
+    import piece_v2_store
+    from test_b05b_piece_visual_change import Adapter, request
+
+    adapter = Adapter(tier='free')
+    service = preview.PiecePreviewService(source_adapter=adapter, model_source=None)
+    writes = []
+
+    async def load_record(*_args):
+        return None
+
+    async def issue(**kwargs):
+        writes.append(kwargs)
+        return {'renderer_version': 'synthetic-renderer.v1'}
+
+    async def unexpected_rpc(*_args):
+        pytest.fail('The store mock owns the atomic fence arguments')
+
+    monkeypatch.setattr(piece_v2_store, 'issue_piece_preview', issue)
+    asyncio.run(service.issue_original(None, request(adapter.handoff),
+        idempotency_key='single-preview-read', ttl_seconds=600, renderer_version='synthetic-renderer.v1',
+        load_record=load_record, rpc=unexpected_rpc, expected_subscription_tier='free'))
+    assert adapter.checks == 1
+    assert len(writes) == 1
+    assert writes[0]['expected_source_state']['thread_revision'] == adapter.handoff.thread_revision
+    assert writes[0]['expected_subscription_tier'] == 'free'
+
+
 @pytest.mark.parametrize('changed', ['fingerprint', 'callable'])
 def test_a_pending_key_cannot_accept_a_different_request_or_model_callable(changed):
     async def run():

@@ -1759,7 +1759,7 @@ def test_background_view_does_not_postpone_pending_generation_or_replace_force(m
     import astor_job_queue as queue
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
-    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': []}))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'plus'}))
     monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value=status))
     enqueue = AsyncMock()
     monkeypatch.setattr(queue, 'enqueue_job', enqueue)
@@ -1772,7 +1772,7 @@ def test_background_existing_current_is_reused_and_manual_force_is_explicit(monk
     import astor_job_queue as queue
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
-    read = AsyncMock(return_value={'items': [{'id': 'synthetic-visible-current'}]})
+    read = AsyncMock(return_value={'items': [{'id': 'synthetic-visible-current'}], 'subscription_tier': 'plus'})
     monkeypatch.setattr(service, 'read_maps', read)
     monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value='running'))
     enqueue = AsyncMock()
@@ -1787,11 +1787,25 @@ def test_background_existing_current_is_reused_and_manual_force_is_explicit(monk
         debounce_seconds=20, priority=50)
 
 
+@pytest.mark.parametrize('force', [False, True])
+def test_background_free_watashi_map_refresh_never_queues(monkeypatch, force):
+    import astor_job_queue as queue
+    monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'free'}))
+    status, enqueue = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(service, 'map_refresh_status', status)
+    monkeypatch.setattr(queue, 'enqueue_job', enqueue)
+    assert run(service.request_map_refresh(OWNER, force=force)) is None
+    status.assert_not_awaited()
+    enqueue.assert_not_awaited()
+
+
 def test_background_first_request_queues_without_model_or_snapshot_generation(monkeypatch):
     import astor_job_queue as queue
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
-    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': []}))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'plus'}))
     monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value=None))
     monkeypatch.setattr(service, '_model_response', AsyncMock(side_effect=AssertionError('foreground generation')))
     enqueue = AsyncMock()
@@ -1810,7 +1824,7 @@ def test_background_saved_input_marks_pending_job_dirty_without_losing_requested
     import astor_job_queue as queue
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
-    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': []}))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'plus'}))
     monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value=status))
     enqueue = AsyncMock()
     monkeypatch.setattr(queue, 'enqueue_job', enqueue)

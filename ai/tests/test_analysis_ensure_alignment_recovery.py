@@ -111,11 +111,22 @@ def test_pending_graph_report_pushes_are_suppressed(monkeypatch):
     assert result.skipped == 1
 
 
-def test_subscription_catalog_does_not_advertise_retired_reports():
+@pytest.mark.parametrize("has_catalog_rows", [False, True])
+def test_subscription_catalog_uses_current_paid_map_benefits(has_catalog_rows):
+    old_features = ["こころグラフ（日/週/月）の本文", "現在のわたしマップは全プラン共通"]
     catalog = _merge_plan_catalog([
-        {"plan_code": tier, "features_json": ["こころグラフ（日/週/月）の本文"]}
-        for tier in ("plus", "premium")
-    ])
+        {"plan_code": "plus", "features_json": old_features},
+        {"plan_code": "premium", "features_json": old_features, "visible": False,
+         "purchasable": False, "launch_stage": "hidden"},
+    ] if has_catalog_rows else [])
+
     for tier in ("plus", "premium"):
-        assert all("こころグラフ" not in feature for feature in catalog[tier]["features"])
-        assert any("わたしマップ" in feature for feature in catalog[tier]["features"])
+        features = catalog[tier]["features"]
+        assert all("こころグラフ" not in feature and "全プラン" not in feature for feature in features)
+        analysis = next(feature for feature in features if feature.startswith("分析："))
+        assert "今のわたしマップ" in analysis
+        assert ("直近12回分" if tier == "plus" else "全期間") in analysis
+    if has_catalog_rows:
+        assert catalog["premium"]["visible"] is False
+        assert catalog["premium"]["purchasable"] is False
+        assert catalog["premium"]["launch_stage"] == "hidden"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, Header, Path, Query
+from fastapi import FastAPI, Header, Path, Query, Response
 
 from api_emotion_submit import EMOTION_NOTIFICATION_GLOBAL_OWNER_ID, FRIEND_NOTIFICATION_GLOBAL_OWNER_ID
 from api_follow import (
@@ -208,18 +208,21 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
 
     @app.get('/myprofile/latest/status', response_model=MyProfileLatestStatusResponse)
     async def compat_myprofile_latest_status(
+        response: Response,
         authorization: Optional[str] = Header(default=None, alias='Authorization'),
     ) -> MyProfileLatestStatusResponse:
         payload = await call_registered_route_json(
             app,
             path='/self-structure/latest/status',
             detail='Legacy /myprofile/latest/status compat failed',
+            response=response,
             authorization=authorization,
         )
         return MyProfileLatestStatusResponse(**payload)
 
     @app.get('/myprofile/latest', response_model=MyProfileLatestEnsureResponse)
     async def compat_myprofile_latest(
+        response: Response,
         authorization: Optional[str] = Header(default=None, alias='Authorization'),
         ensure: bool = Query(default=True),
         force: bool = Query(default=False),
@@ -230,6 +233,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
             app,
             path='/self-structure/latest',
             detail='Legacy /myprofile/latest compat failed',
+            response=response,
             authorization=authorization,
             ensure=ensure,
             force=force,
@@ -240,6 +244,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
 
     @app.post('/myprofile/monthly/ensure', response_model=MyProfileMonthlyEnsureResponse)
     async def compat_myprofile_monthly_ensure(
+        response: Response,
         body: MyProfileMonthlyEnsureBody,
         authorization: Optional[str] = Header(default=None, alias='Authorization'),
     ) -> MyProfileMonthlyEnsureResponse:
@@ -248,6 +253,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
             path='/self-structure/monthly/ensure',
             method='POST',
             detail='Legacy /myprofile/monthly/ensure compat failed',
+            response=response,
             body=body,
             authorization=authorization,
         )
@@ -255,6 +261,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
 
     @app.get('/myprofile/reports/history', response_model=MyProfileReportHistoryResponse)
     async def compat_myprofile_reports_history(
+        response: Response,
         report_type: str = Query(default='monthly'),
         limit: int = Query(default=60, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
@@ -264,6 +271,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
             app,
             path='/self-structure/reports/history',
             detail='Legacy /myprofile/reports/history compat failed',
+            response=response,
             report_type=report_type,
             limit=limit,
             offset=offset,
@@ -273,6 +281,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
 
     @app.get('/myprofile/reports/{report_id}', response_model=MyProfileReportDetailResponse)
     async def compat_myprofile_reports_detail(
+        response: Response,
         report_id: str = Path(..., min_length=1),
         authorization: Optional[str] = Header(default=None, alias='Authorization'),
     ) -> MyProfileReportDetailResponse:
@@ -280,6 +289,7 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
             app,
             path='/self-structure/reports/{report_id}',
             detail='Legacy /myprofile/reports/{report_id} compat failed',
+            response=response,
             report_id=report_id,
             authorization=authorization,
         )

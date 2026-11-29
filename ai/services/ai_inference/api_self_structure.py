@@ -1367,13 +1367,16 @@ def register_self_structure_routes(app: FastAPI) -> None:
     """Register current Self Structure routes on the given FastAPI app."""
 
     async def map_correction_owner(authorization):
+        from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
         token = _extract_bearer_token(authorization)
         if not token:
             raise HTTPException(401, 'Authorization header with Bearer token is required')
         owner = await _resolve_user_id_from_token(token)
         if not owner:
             raise HTTPException(401, 'Failed to resolve user id')
-        return str(owner)
+        owner = str(owner)
+        require_watashi_map_plan(await legacy_watashi_map_tier(owner))
+        return owner
 
     @app.post('/self-structure/map-corrections')
     async def post_analysis_map_correction(body: AnalysisMapCorrectionBody,
@@ -1399,14 +1402,21 @@ def register_self_structure_routes(app: FastAPI) -> None:
         if not access_token:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
-        uid = await _resolve_user_id_from_token(access_token)
+        uid = str(await _resolve_user_id_from_token(access_token) or '').strip()
+        if not uid:
+            raise HTTPException(401, 'Failed to resolve user id')
 
-        from analysis_observed_service import observed_enabled, saved_status
+        from analysis_observed_service import observed_enabled
+        response.headers['Cache-Control'] = 'private, no-store'
         if observed_enabled():
             from analysis_cumulative_service import map_status
-            response.headers['Cache-Control'] = 'private, no-store'
-            return SelfStructureLatestStatusResponse(**(await map_status(str(uid),
+            return SelfStructureLatestStatusResponse(**(await map_status(uid,
                 retained_read=map_retained_read == 'v1')))
+
+        from analysis_cumulative_service import legacy_watashi_map_tier, watashi_map_plan_allowed
+        tier = await legacy_watashi_map_tier(uid)
+        if not watashi_map_plan_allowed(tier):
+            return SelfStructureLatestStatusResponse(map_subscription_tier=tier)
 
         try:
             resp = await _sb_get(
@@ -1435,6 +1445,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=502, detail="Failed to load latest MyProfile status")
 
         return SelfStructureLatestStatusResponse(
+            map_subscription_tier=tier,
             version_key=_build_latest_version_key(latest_row),
             generated_at=(latest_row.get("generated_at") if latest_row else None),
             saved_report_mode=_extract_saved_report_mode(latest_row) if latest_row else None,
@@ -1485,12 +1496,14 @@ def register_self_structure_routes(app: FastAPI) -> None:
 
         effective_period = (period or DEFAULT_LATEST_PERIOD or "28d").strip() or "28d"
 
+        from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
         from analysis_observed_service import observed_enabled
         if observed_enabled():
             from analysis_cumulative_service import (
                 NO_ACCEPTED_MAP_STRUCTURE, ensure_map, map_refresh_status, map_response_for_renderer, request_map_refresh)
             if background:
-                result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1')
+                result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1', paid_only=True)
+                require_watashi_map_plan(result['map_subscription_tier'])
                 try:
                     if ensure:
                         refresh_status = await request_map_refresh(uid, force=force, trigger='manual' if force else 'map_view')
@@ -1513,15 +1526,15 @@ def register_self_structure_routes(app: FastAPI) -> None:
                     logger.warning('Analysis background refresh request failed')
                     result['refresh_status'] = 'failed'
             else:
-                result = await ensure_map(uid, ensure=ensure, force=force, retained_read=map_retained_read == 'v1')
+                result = await ensure_map(uid, ensure=ensure, force=force,
+                                          retained_read=map_retained_read == 'v1', paid_only=True)
+                require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureLatestEnsureResponse(**map_response_for_renderer(
                 result, map_renderer, map_structure_relations))
 
         # ---- Resolve report_mode (with subscription gating; fail-closed) ----
-        # わたしマップ Phase 1: Free は latest の light 概要のみ許可する。
-        # Plus は standard、Premium は deep を既定にし、DB / route / report family は変更しない。
-        effective_report_mode = "light"
+        effective_report_mode = "standard"
         try:
             from subscription import (
                 SubscriptionTier,
@@ -1530,17 +1543,10 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 is_myprofile_mode_allowed,
                 allowed_myprofile_modes_for_tier,
             )
-            from subscription_store import get_subscription_tier_for_user
-
-            tier = await get_subscription_tier_for_user(uid, default=SubscriptionTier.FREE)
-            from analysis_observed_service import observed_enabled, read_saved
-            if observed_enabled():
-                tier = SubscriptionTier((await read_saved(uid, limit=1))['subscription_tier'])
-            default_mode = (
-                MyProfileMode.LIGHT
-                if tier == SubscriptionTier.FREE
-                else (MyProfileMode.STRUCTURAL if tier == SubscriptionTier.PREMIUM else MyProfileMode.STANDARD)
-            )
+            tier = SubscriptionTier(await legacy_watashi_map_tier(uid))
+            require_watashi_map_plan(tier.value)
+            response.headers['Cache-Control'] = 'private, no-store'
+            default_mode = MyProfileMode.STRUCTURAL if tier == SubscriptionTier.PREMIUM else MyProfileMode.STANDARD
             requested_mode = _subscription_mode_input(report_mode)
             mode_enum = normalize_myprofile_mode(requested_mode, default=default_mode)
 
@@ -1840,14 +1846,17 @@ def register_self_structure_routes(app: FastAPI) -> None:
         effective_period = (body.period or DEFAULT_MONTHLY_DISTRIBUTION_PERIOD or "28d").strip() or "28d"
         distribution_origin = bool(body.distribution_origin or str(body.trigger or "").strip() == "internal_rollover")
 
+        from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
         from analysis_observed_service import observed_enabled
         if observed_enabled():
             if not include_secret or body.now_iso is not None:
                 raise HTTPException(400, 'analysis_period_override_unavailable')
             from analysis_cumulative_service import ensure_map, map_response_for_renderer
+            result = await ensure_map(uid, monthly=True, paid_only=True)
+            require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureMonthlyEnsureResponse(**map_response_for_renderer(
-                await ensure_map(uid, monthly=True), map_renderer, map_structure_relations))
+                result, map_renderer, map_structure_relations))
 
         # ---- Resolve report_mode (with subscription gating; fail-closed) ----
         # Spec v2: free users cannot view MyProfile self-structure reports.
@@ -1860,14 +1869,9 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 is_myprofile_mode_allowed,
                 allowed_myprofile_modes_for_tier,
             )
-            from subscription_store import get_subscription_tier_for_user
-
-            tier = await get_subscription_tier_for_user(uid, default=SubscriptionTier.FREE)
-            from analysis_observed_service import observed_enabled, read_saved
-            if observed_enabled():
-                tier = SubscriptionTier((await read_saved(uid, limit=1))['subscription_tier'])
-            if tier == SubscriptionTier.FREE:
-                raise HTTPException(status_code=403, detail="MyProfile report is available for Plus/Premium users only")
+            tier = SubscriptionTier(await legacy_watashi_map_tier(uid))
+            require_watashi_map_plan(tier.value)
+            response.headers['Cache-Control'] = 'private, no-store'
 
             default_mode = MyProfileMode.STRUCTURAL if tier == SubscriptionTier.PREMIUM else MyProfileMode.STANDARD
             requested_mode = _subscription_mode_input(body.report_mode)

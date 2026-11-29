@@ -3480,7 +3480,7 @@ async def refresh_myprofile_monthly_report(
         if not include_secret:
             raise ValueError('analysis_source_scope_override_unavailable')
         from analysis_cumulative_service import ensure_map
-        result = await ensure_map(uid, monthly=True)
+        result = await ensure_map(uid, monthly=True, paid_only=True)
         return {'status': 'ok', 'user_id': uid, 'period': 'all', 'report_mode': 'standard',
             'generated_at': result['generated_at'], 'report_id': result['report_id'],
             'source_profile': 'cumulative.v1', 'report_text': result['content_text'] or '',
@@ -3541,7 +3541,7 @@ async def refresh_myprofile_latest_report(
     from analysis_observed_service import observed_enabled
     if observed_enabled():
         from analysis_cumulative_service import NO_ACCEPTED_MAP_STRUCTURE, ensure_map
-        result = await ensure_map(uid, force=force)
+        result = await ensure_map(uid, force=force, paid_only=True)
         if result.get('reason') == NO_ACCEPTED_MAP_STRUCTURE:
             raise AnalysisMapContentUnavailable(NO_ACCEPTED_MAP_STRUCTURE)
         # Worker callers log this result. Do not return private map contents.

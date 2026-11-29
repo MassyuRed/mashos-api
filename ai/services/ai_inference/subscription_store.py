@@ -164,7 +164,8 @@ async def _fetch_profile_row(user_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def get_subscription_tier_for_user(user_id: str, *, default: SubscriptionTier = SubscriptionTier.FREE) -> SubscriptionTier:
+async def get_subscription_tier_for_user(user_id: str, *, default: SubscriptionTier = SubscriptionTier.FREE,
+                                         fresh: bool = False) -> SubscriptionTier:
     """Return the user's subscription tier.
 
     - Reads `public.profiles.subscription_tier`.
@@ -176,9 +177,10 @@ async def get_subscription_tier_for_user(user_id: str, *, default: SubscriptionT
     if not uid:
         return default
 
-    cached = _tier_cache_get(uid)
-    if cached is not None:
-        return cached
+    if not fresh:
+        cached = _tier_cache_get(uid)
+        if cached is not None:
+            return cached
 
     row = await _fetch_profile_row(uid)
     if not row:

@@ -696,7 +696,7 @@ async def _auto_refresh_myprofile_latest_report(user_id: str) -> None:
     from analysis_observed_service import observed_enabled
     if observed_enabled():
         from analysis_cumulative_service import ensure_map
-        await ensure_map(uid)
+        await ensure_map(uid, paid_only=True)
         return
 
     # ---- throttle ----

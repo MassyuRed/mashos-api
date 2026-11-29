@@ -123,7 +123,8 @@ def wire(monkeypatch):
     from piece_v2_quota import project_piece_quota, project_piece_plan_capabilities
     from piece_v2_visual import build_visual_recipe
     state['quota_calls'] = 0
-    state['preview'].update(quota=project_piece_quota(server_tier='free', saved_count=0,
+    state['preview'].update(format_type='short_essay',
+        quota=project_piece_quota(server_tier='free', saved_count=0,
         server_now=datetime(2026, 10, 10, tzinfo=timezone.utc)),
         renderer_version='synthetic-renderer.v1',
         visual_recipe=build_visual_recipe('short_essay', tier='free', language='en'),
@@ -166,7 +167,7 @@ def wire(monkeypatch):
             assert authorization == AUTH and value == preview_request()
             assert options['idempotency_key'] == 'same-synthetic-key'
             assert options['ttl_seconds'] == 600 and options['renderer_version'] == 'synthetic-renderer.v1'
-            assert options['expected_subscription_tier'] == 'free'
+            assert await options['read_subscription_tier']() == 'free'
             state['service'] += 1
             if state['service_error']:
                 raise state['service_error']

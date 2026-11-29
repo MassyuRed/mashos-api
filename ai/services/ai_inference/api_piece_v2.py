@@ -684,21 +684,26 @@ async def create_preview(request: Request) -> JSONResponse:
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
                                        visual_body_layout=body_layout and capable_renderer)
-        # Read before generation/issuance: missing quota infrastructure must
-        # not create a hidden preview. This snapshot does not admit a save.
-        quota = await read_piece_quota(authenticated_user_id=owner,
-            post_rpc=features.wrap(sb_post_rpc))
-        if editor and capable_renderer:
-            try:
-                build_selected_visual_recipe('short_essay', tier=quota['subscription_tier'], language='ja',
-                                             selection=selection)
-            except PieceContractError:
-                raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
+        quota = None
+
+        async def read_preview_tier():
+            # This snapshot gates preview generation but does not admit a save.
+            nonlocal quota
+            quota = await read_piece_quota(authenticated_user_id=owner,
+                post_rpc=features.wrap(sb_post_rpc))
+            tier = quota['subscription_tier']
+            if editor and capable_renderer:
+                try:
+                    build_selected_visual_recipe('short_essay', tier=tier, language='ja', selection=selection)
+                except PieceContractError:
+                    raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
+            return tier
+
         features.require()
         result = await features.wrap(PiecePreviewService().issue_original)(
             request.headers['authorization'], value, idempotency_key=keys[0],
             ttl_seconds=ttl, renderer_version=renderer, allowed_renderers=allowed_renderers,
-            expected_subscription_tier=quota['subscription_tier'],
+            read_subscription_tier=read_preview_tier,
             require_current=require_current_preview,
             rpc=features.wrap(_preview_rpc))
         features.require()

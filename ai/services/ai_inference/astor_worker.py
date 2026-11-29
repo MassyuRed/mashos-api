@@ -3482,11 +3482,13 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
             valid = False
         if not valid:
             return {'status': 'skipped_invalid_map_notification'}
-        from analysis_cumulative_service import read_maps
+        from analysis_cumulative_service import read_maps, watashi_map_plan_allowed
         # The existing metadata RPC enforces the owner's current source guard
         # without returning the analysis body or any evidence. Read failures
         # propagate so the durable push job can retry instead of sending stale.
         current = await read_maps(uid, limit=1, metadata_only=True)
+        if not watashi_map_plan_allowed(current['subscription_tier']):
+            return {'status': 'skipped_map_notification_plan'}
         if not current['items'] or current['items'][0]['id'] != rid:
             return {'status': 'skipped_stale_map_notification'}
 

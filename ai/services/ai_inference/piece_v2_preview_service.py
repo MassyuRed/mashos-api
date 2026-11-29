@@ -666,9 +666,10 @@ class PiecePreviewService:
         reply is not retried automatically. TTL and renderer identity have no
         invented defaults and must come from the server's admitted runtime.
 
-        Source/tier are revalidated around review and passed as server-only
+        Source/tier are checked before review and passed as server-only
         expectations to the SQL overload, which holds the original/profile/
         thread and consumed Q3 context through issuance, including replay.
+        A reviewer that can suspend also requires a fresh read after review.
         A concrete PCE-4 reviewer, restart-time replay retrieval and HTTP/UI
         activation remain unfinished. No live route is changed.
         """
@@ -744,9 +745,13 @@ class PiecePreviewService:
                 set_metric('piece_preview_review_ms', round((perf_counter() - started) * 1000, 2))
             if type(decision) is not str or decision not in ('ready', 'transformed'):
                 raise _error('PIECE_SAFETY_UNAVAILABLE')
-            current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
-            if current != handoff:
-                raise _error('PIECE_CONFLICT')
+            from piece_v2_safety_review import review_prepared_original
+            if safety_review is not review_prepared_original:
+                current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
+                if current != handoff:
+                    raise _error('PIECE_CONFLICT')
+            # The built-in reviewer only reads the frozen artifact and cannot
+            # suspend. The atomic issuer rechecks the source under its locks.
             record = {key: artifact[key] for key in content_fields}
             record.update(source_lineage=lineage, renderer_version=renderer_version,
                           safety_state='adjusted' if decision == 'transformed' else 'ready')
@@ -902,6 +907,7 @@ class PiecePreviewService:
         ttl_seconds: int, renderer_version: str,
         rpc: Callable[[str, dict], Awaitable[dict]],
         expected_subscription_tier: str | None = None,
+        read_subscription_tier: Callable[[], Awaitable[str]] | None = None,
         load_record: Callable[[str, str], Awaitable[dict | None]] = _load_owned_preview_for_replay,
         allowed_renderers: tuple[str, ...] | None = None,
         require_current: Callable[[], None] | None = None,
@@ -939,12 +945,25 @@ class PiecePreviewService:
                 raise _error('PIECE_REQUEST_INVALID')
             if not callable(rpc) or not callable(load_record):
                 raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
-            handoff = await _resolve_handoff(self._source_adapter, authorization, value['source_ref'])
+            if read_subscription_tier is None:
+                handoff = await _resolve_handoff(self._source_adapter, authorization, value['source_ref'])
+            else:
+                # Both gates are read-only. Wait for both before the replay
+                # probe or model request, retaining the route's quota-error precedence.
+                tier, handoff = await asyncio.gather(
+                    read_subscription_tier(), _resolve_handoff(self._source_adapter, authorization, value['source_ref']),
+                    return_exceptions=True,
+                )
+                if isinstance(tier, BaseException):
+                    raise tier
+                if isinstance(handoff, BaseException):
+                    raise handoff
+                expected_subscription_tier = tier
             if type(handoff) not in _HANDOFF_TYPES:
                 raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
             # HTTP supplies its current quota tier; internal callers may omit
             # it. Never infer current plan from the stored recipe or body.
-            if expected_subscription_tier is not None:
+            if expected_subscription_tier is not None or read_subscription_tier is not None:
                 if (type(expected_subscription_tier) is not str
                         or expected_subscription_tier not in ('free', 'plus', 'premium')):
                     raise _error('PIECE_TEMPORARILY_UNAVAILABLE')

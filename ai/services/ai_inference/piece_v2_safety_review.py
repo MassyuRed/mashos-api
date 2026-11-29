@@ -137,6 +137,7 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
     Contract rejection is a body-free ineligible verdict. An unexpected
     implementation failure remains a fixed temporary-unavailable exception;
     cancellation and other BaseException signals still propagate.
+    The preview issuer relies on this review performing no awaits or IO.
     """
     try:
         if type(prepared) is not PreparedPiecePreview or type(prepared.handoff) not in _HANDOFF_TYPES:

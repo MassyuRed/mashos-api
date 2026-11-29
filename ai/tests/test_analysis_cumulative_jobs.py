@@ -17,11 +17,11 @@ import fcm_push_queue as push_queue
 OWNER = '00000000-0000-0000-0000-000000000001'
 
 
-def response(visible=True):
+def response(visible=True, tier='plus'):
     return dict(status='ok', has_visible_content=visible, refreshed=visible,
         report_id='00000000-0000-0000-0000-000000000101' if visible else None,
         generated_at='2026-11-01T00:00:00Z', content_text='PRIVATE_SYNTHETIC_MAP',
-        meta={'private_test_marker':'PRIVATE_SYNTHETIC_MAP'}, history_saved=visible)
+        meta={'private_test_marker':'PRIVATE_SYNTHETIC_MAP'}, history_saved=visible, map_subscription_tier=tier)
 
 
 class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
@@ -35,16 +35,16 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
             result = await refresher.refresh_myprofile_latest_report(user_id=OWNER)
         self.assertEqual(result['period'], 'all')
         self.assertNotIn('PRIVATE_SYNTHETIC_MAP', str(result))
-        engine.assert_awaited_once_with(OWNER, force=False)
+        engine.assert_awaited_once_with(OWNER, force=False, paid_only=True)
 
     async def test_input_queue_failure_fallback_uses_same_cumulative_owner(self):
         engine = AsyncMock(return_value=response())
         with patch.object(cumulative, 'ensure_map', engine), patch.object(submit, 'MYPROFILE_LATEST_AUTO_REFRESH_ENABLED', True), \
                 patch.object(submit, '_fetch_myprofile_latest_generated_at', side_effect=AssertionError('legacy throttle')):
             await submit._auto_refresh_myprofile_latest_report(OWNER)
-        engine.assert_awaited_once_with(OWNER)
+        engine.assert_awaited_once_with(OWNER, paid_only=True)
 
-    async def test_monthly_cron_includes_free_and_skips_old_table_notification_candidates(self):
+    async def test_monthly_cron_generates_for_paid_and_skips_old_table_notification_candidates(self):
         engine = AsyncMock(return_value=response())
         with patch.object(cumulative, 'ensure_map', engine), \
                 patch.object(cron, '_select_monthly_report_mode', side_effect=AssertionError('old paid gate')), \
@@ -54,14 +54,22 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(errors, [])
         self.assertEqual(results[0]['status'], 'generated')
         self.assertNotIn('PRIVATE_SYNTHETIC_MAP', str(results))
-        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=True)
+        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=True, paid_only=True)
+
+    async def test_monthly_cron_skips_free_even_in_dry_run(self):
+        engine = AsyncMock(return_value=response(False, tier='free'))
+        with patch.object(cumulative, 'ensure_map', engine):
+            results, errors = await cron._run_myprofile_monthly_for_users(user_ids=[OWNER],
+                now_utc=datetime.now(timezone.utc), force=True, dry_run=True, period='28d', include_secret=True)
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [{'user_id': OWNER, 'status': 'skipped', 'dry_run': True}])
 
     async def test_monthly_dry_run_never_generates_or_captures(self):
         engine = AsyncMock(return_value=response(False))
         with patch.object(cumulative, 'ensure_map', engine):
             results, errors = await cron._run_myprofile_monthly_for_users(user_ids=[OWNER],
                 now_utc=datetime.now(timezone.utc), force=True, dry_run=True, period='28d', include_secret=True)
-        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=False)
+        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=False, paid_only=True)
         self.assertTrue(results[0]['dry_run'])
 
     async def test_queued_old_standard_and_deep_do_not_restart_old_chain(self):
@@ -79,7 +87,7 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
             result = await refresher.refresh_myprofile_monthly_report(user_id=OWNER, period_override='28d')
         self.assertEqual(result['source_profile'], 'cumulative.v1')
         self.assertTrue(result['history_saved'])
-        engine.assert_awaited_once_with(OWNER, monthly=True)
+        engine.assert_awaited_once_with(OWNER, monthly=True, paid_only=True)
 
 
 class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -315,7 +323,8 @@ class CompletionPushDeliveryTests(unittest.IsolatedAsyncioTestCase):
             title='Emlis', body='わたしマップが更新されました', event_type='watashi_map_updated',
             data=dict(type='watashi_map_updated', target='watashi_map', user_id=OWNER,
                 report_id=self.rid, version_key='artifact:' + UUID(self.rid).hex + '@1'))
-        self.read = self.enterContext(patch.object(cumulative, 'read_maps', AsyncMock(return_value={'items': [{'id': self.rid}]})))
+        self.read = self.enterContext(patch.object(cumulative, 'read_maps', AsyncMock(
+            return_value={'items': [{'id': self.rid}], 'subscription_tier': 'plus'})))
         self.tokens = self.enterContext(patch.object(worker, '_fetch_push_tokens_for_users', AsyncMock(return_value={OWNER: 'synthetic-device-token'})))
         self.sender = self.enterContext(patch.object(worker, '_send_fcm_push', AsyncMock(return_value={'status': 'sent'})))
 
@@ -344,11 +353,18 @@ class CompletionPushDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.tokens.assert_not_awaited()
         self.sender.assert_not_awaited()
 
+    async def test_downgraded_owner_does_not_receive_pending_completion(self):
+        self.read.return_value = {'items': [{'id': self.rid}], 'subscription_tier': 'free'}
+        result = await worker._handle_send_fcm_push_v1(user_id=OWNER, payload=self.payload)
+        self.assertEqual(result['status'], 'skipped_map_notification_plan')
+        self.tokens.assert_not_awaited()
+        self.sender.assert_not_awaited()
+
     async def test_deleted_changed_or_superseded_source_does_not_notify(self):
         from uuid import UUID
         for items in ([], [{'id': str(UUID(int=999))}]):
             with self.subTest(items=items):
-                self.read.return_value = {'items': items}
+                self.read.return_value = {'items': items, 'subscription_tier': 'plus'}
                 result = await worker._handle_send_fcm_push_v1(user_id=OWNER, payload=self.payload)
                 self.assertEqual(result['status'], 'skipped_stale_map_notification')
         self.tokens.assert_not_awaited()

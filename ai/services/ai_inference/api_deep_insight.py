@@ -460,12 +460,18 @@ def register_deep_insight_routes(app: FastAPI) -> None:
     @router.post("/answers", response_model=AnswerResult)
     async def answer_deep_insight_question(command: AnswerCommand, request: Request, response: Response,
                                             owner: str = Depends(_owner)):
-        from analysis_cumulative_service import _map_refresh_queue_enabled
+        from analysis_cumulative_service import _map_refresh_queue_enabled, has_watashi_map_plan
 
         response.headers["Cache-Control"] = "no-store"
+        enqueue_map = False
+        if _map_refresh_queue_enabled():
+            try:
+                enqueue_map = await has_watashi_map_plan(owner)
+            except HTTPException:
+                logger.warning("DeepInsight answer map entitlement check unavailable")
         saved = _stored(_StoredAnswer, await _rpc("deep_insight_answer_and_refresh", {
             "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
-            "p_enqueue_map": _map_refresh_queue_enabled(),
+            "p_enqueue_map": enqueue_map,
         }))
         await _attach_piece_source_inputs(request.app, owner, [saved.question])
         return saved

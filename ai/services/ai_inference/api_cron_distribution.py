@@ -887,13 +887,15 @@ async def _run_myprofile_monthly_for_users(
     if observed_enabled():
         if not include_secret:
             raise HTTPException(400, 'analysis_source_scope_override_unavailable')
-        from analysis_cumulative_service import ensure_map
+        from analysis_cumulative_service import ensure_map, watashi_map_plan_allowed
         sem = asyncio.Semaphore(max(1, DEFAULT_CONCURRENCY))
         errors = []
         async def cumulative_one(uid):
             async with sem:
                 try:
-                    result = await ensure_map(uid, monthly=True, ensure=not dry_run)
+                    result = await ensure_map(uid, monthly=True, ensure=not dry_run, paid_only=True)
+                    if not watashi_map_plan_allowed(result['map_subscription_tier']):
+                        return {'user_id': uid, 'status': 'skipped', 'dry_run': dry_run}
                     return {'user_id': uid, 'status': ('generated' if dry_run and not result['has_visible_content']
                         else ('generated' if result['refreshed'] else ('exists' if result['has_visible_content'] else 'skipped'))),
                         'report_id': result['report_id'], 'report_mode': 'standard', 'dry_run': dry_run}

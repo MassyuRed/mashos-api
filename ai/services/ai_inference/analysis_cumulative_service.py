@@ -874,17 +874,43 @@ def build_cumulative_map(owner, snapshot, *, model_input=None):
     return outcome.artifact, coverage
 
 
+WATASHI_MAP_PAID_PLAN_REQUIRED = 'watashi_map_paid_plan_required'
+
+
+def watashi_map_plan_allowed(tier):
+    return tier in ('plus', 'premium')
+
+
+def require_watashi_map_plan(tier):
+    if not watashi_map_plan_allowed(tier):
+        raise HTTPException(403, WATASHI_MAP_PAID_PLAN_REQUIRED, headers={'Cache-Control': 'private, no-store'})
+
+
+async def legacy_watashi_map_tier(user_id):
+    from subscription_store import get_subscription_tier_for_user
+    return (await get_subscription_tier_for_user(user_id, fresh=True)).value
+
+
+async def has_watashi_map_plan(user_id):
+    result = await read_maps(user_id, limit=1, metadata_only=True)
+    return watashi_map_plan_allowed(result['subscription_tier'])
+
+
 async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
-                     retained_read=False):
+                     retained_read=False, paid_only=False):
     """Coalesce identical overlapping explicit model updates in this process."""
     owner = _owner(user_id)
     if not ensure:
         current = await _ensure_map(owner, ensure=False, force=force,
-            monthly=monthly, model_source=model_source)
+            monthly=monthly, model_source=model_source, paid_only=paid_only)
+        if paid_only and not watashi_map_plan_allowed(current['map_subscription_tier']):
+            return current
         if not monthly and not current['has_visible_content']:
             previous = await _retained_map(owner, current['map_subscription_tier'],
                 retained_read=retained_read)
             if previous:
+                if paid_only and not watashi_map_plan_allowed(previous['subscription_tier']):
+                    return _response(None, tier=previous['subscription_tier'])
                 return dict(_response(previous['items'][0], tier=previous['subscription_tier']),
                             reason=PREVIOUS_MAP_RETAINED)
         return current
@@ -893,12 +919,12 @@ async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_
         model_source = application_analysis_model_source()
     if model_source is None or observed_mode() != 'development':
         return await _ensure_map(owner, ensure=ensure, force=force,
-            monthly=monthly, model_source=model_source)
-    key = (asyncio.get_running_loop(), owner, id(model_source), force, monthly)
+            monthly=monthly, model_source=model_source, paid_only=paid_only)
+    key = (asyncio.get_running_loop(), owner, id(model_source), force, monthly, paid_only)
     flight = _model_map_flights.get(key)
     if flight is None:
         flight = _ModelMapFlight(model_source, asyncio.create_task(_ensure_map(owner,
-            ensure=ensure, force=force, monthly=monthly, model_source=model_source)))
+            ensure=ensure, force=force, monthly=monthly, model_source=model_source, paid_only=paid_only)))
         _model_map_flights[key] = flight
     flight.waiters += 1
     try:
@@ -1133,7 +1159,8 @@ def _require_model_write_active():
         raise HTTPException(503, 'analysis_model_source_unavailable')
 
 
-async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None):
+async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
+                      paid_only=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
 
     The asynchronous source returns AnalysisModelQuotedParentUnitsResponse.
@@ -1148,19 +1175,26 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     this_month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
     # Check this month's capture directly. An earlier month's report is immutably separate.
     result = await read_maps(owner, history=monthly, month=this_month if monthly else None, limit=1)
-    row = result['items'][0] if result['items'] else None
     tier = result.get('subscription_tier', 'free')
+    if paid_only and not watashi_map_plan_allowed(tier):
+        return _response(None, monthly=monthly, tier=tier)
+    row = result['items'][0] if result['items'] else None
     if monthly and row:
         return _response(row, monthly=True, tier=tier)
     declined_saved = result.get('withheld', False)
     refreshed, coverage = False, None
     if ensure and observed_mode() == 'development':
         current = await read_maps(owner, limit=1) if monthly else result
+        tier = current.get('subscription_tier', tier)
+        if paid_only and not watashi_map_plan_allowed(tier):
+            return _response(None, monthly=monthly, tier=tier)
         if monthly and current.get('withheld') and not force:
             # Opening history must not retry a declined read of the same sources.
             return _response(None, monthly=True, tier=tier, analysis_unavailable=True)
         current_row = current['items'][0] if current['items'] else None
         snapshot = await _rpc('analysis_cumulative_source_snapshot', {'p_user_id': owner})
+        if paid_only and not watashi_map_plan_allowed(snapshot['tier']):
+            return _response(None, monthly=monthly, tier=snapshot['tier'])
         if not re.fullmatch(r'analysis-db-cumulative-v1:[0-9a-f]{64}', snapshot['guard']):
             raise HTTPException(503, 'analysis_saved_source_unavailable')
         # The commit is also the idempotent monthly capture for a reused map.
@@ -1273,6 +1307,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
                 'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots'))
+            if paid_only and not await has_watashi_map_plan(owner):
+                return _response(None, monthly=monthly, tier='free')
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
@@ -1282,6 +1318,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
         # Read the current slot again before confirming a current refresh.
         checked = await read_maps(owner, history=monthly, month=this_month if monthly else None, limit=1)
         tier = checked.get('subscription_tier', 'free')
+        if paid_only and not watashi_map_plan_allowed(tier):
+            return _response(None, monthly=monthly, tier=tier)
         row = checked['items'][0] if checked['items'] else None
         if not row or (not monthly and row['id'] != rid):
             raise HTTPException(409, 'analysis_source_changed')
@@ -1336,6 +1374,9 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
 
 async def map_status(user_id, *, retained_read=False):
     result = await read_maps(user_id, limit=1)
+    tier = result['subscription_tier']
+    if not watashi_map_plan_allowed(tier):
+        return dict(has_visible_content=False, map_subscription_tier=tier)
     row = result['items'][0] if result['items'] else None
     try:
         refresh_status = await map_refresh_status(user_id, include_analysis_outcome=True)
@@ -1349,6 +1390,8 @@ async def map_status(user_id, *, retained_read=False):
         previous = await _retained_map(user_id, result['subscription_tier'],
             retained_read=retained_read)
         if previous:
+            if not watashi_map_plan_allowed(previous['subscription_tier']):
+                return dict(has_visible_content=False, map_subscription_tier=previous['subscription_tier'])
             result = previous
             row = previous['items'][0]
             retained = True
@@ -1419,8 +1462,10 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
         raise ValueError('analysis_refresh_trigger_invalid')
     automatic_refresh = not force and trigger == 'map_view'
     declined_fallback = False
+    current = await read_maps(owner, limit=1, metadata_only=True)
+    if not watashi_map_plan_allowed(current['subscription_tier']):
+        return None
     if not force:
-        current = await read_maps(owner, limit=1, metadata_only=True)
         if current['items']:
             return await map_refresh_status(owner)
         declined_fallback = current.get('withheld', False)
@@ -1442,25 +1487,27 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
 
 async def map_history(user_id, *, limit=60, offset=0):
     result = await read_maps(user_id, history=True, limit=min(limit + 1, 200), offset=offset, metadata_only=True)
-    rows = result['items']
+    tier = result['subscription_tier']
+    rows = result['items'] if watashi_map_plan_allowed(tier) else []
     has_more = len(rows) > limit
     if limit == 200 and len(rows) == limit:
         has_more = bool((await read_maps(user_id, history=True, limit=1, offset=offset + limit, metadata_only=True))['items'])
     return dict(status='ok', items=[{k: v for k, v in r.items() if k not in {'content_text', 'content_json'}}
         for r in rows[:limit]], limit=limit, offset=offset, has_more=has_more,
-        next_offset=offset + limit if has_more else None, subscription_tier=result['subscription_tier'])
+        next_offset=offset + limit if has_more else None, subscription_tier=tier)
 
 
 async def map_evidence(user_id, report_id, node, *, month=None):
     if not re.fullmatch(r'n[1-9][0-9]*', node):
         raise HTTPException(400, 'analysis_node_invalid')
     result = await read_maps(user_id, report_id=report_id, month=month, limit=1)
+    require_watashi_map_plan(result['subscription_tier'])
     if not result['items']:
         raise HTTPException(404, 'analysis_report_unavailable')
     graph = result['items'][0]['content_json']['watashiMap']
     view = map_projection_for_plan(graph, result['subscription_tier'])
     if view is not None:
-        if result['subscription_tier'] == 'free' or node not in view[0]['accessibility_linear_order']:
+        if node not in view[0]['accessibility_linear_order']:
             raise HTTPException(404, 'analysis_report_unavailable')
         return {'items': []}
     raw = await _rpc('analysis_cumulative_evidence', dict(p_user_id=_owner(user_id),
