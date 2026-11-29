@@ -126,8 +126,8 @@ def map_history_responses(source, parent):
     return history.responses
 
 
-def map_merge_phase_responses(prepared):
-    """Keep the admitted MERGE phases within the same worker's retry window."""
+async def map_merge_phase_responses(source, prepared):
+    """Recover admitted MERGE phases for this exact request and history window."""
     callbacks = _callbacks.get()
     history = callbacks[2] if callbacks is not None else None
     if (history is None or not history.responses
@@ -136,7 +136,40 @@ def map_merge_phase_responses(prepared):
     if history.merge_request_ref != prepared.request_ref:
         history.clear_merge()
         history.merge_request_ref = prepared.request_ref
+        if callbacks[3] is not None and history.restored:
+            from analysis_model_source import analysis_history_resume_binding
+
+            binding = analysis_history_resume_binding(source)
+            if binding is not None:
+                saved = await callbacks[3](history.snapshot_scope, binding,
+                    p_period_end=history.period_end, p_parent_ref=prepared.parent.request_ref,
+                    p_merge_ref=prepared.request_ref)
+                _restore_merge_phases(history, saved)
     return history.merge_phases
+
+
+def _restore_merge_phases(history, saved):
+    if not isinstance(saved, dict):
+        return
+    for phase in ('PLAN', 'NODES', 'RELATIONS'):
+        entry = saved.get(phase)
+        if not isinstance(entry, dict):
+            continue
+        tokens, receipt = entry.get('tokens'), entry.get('receipt')
+        if type(tokens) is not int or not isinstance(receipt, dict):
+            continue
+        completion = receipt.get('completion_tokens')
+        raw = receipt.get('raw')
+        if (type(completion) is not int or not 1 <= completion <= tokens
+                or receipt.get('phase') != phase or receipt.get('finish_reason') != 'stop'
+                or not isinstance(raw, str)):
+            continue
+        try:
+            encoded = raw.encode('utf-8')
+        except UnicodeError:
+            continue
+        if len(encoded) <= 65536 and sha256(encoded).hexdigest() == receipt.get('raw_sha256'):
+            history.merge_phases[phase] = (tokens, receipt)
 
 
 def map_history_response_restored(ref):
@@ -172,7 +205,7 @@ async def remember_map_history_response(source, parent, stage, response):
                     messages_sha256=response.messages_sha256))
 
 
-async def checkpoint_v24_phase():
+async def checkpoint_v24_phase(*, merge_phase=None):
     callbacks = _callbacks.get()
     if callbacks is not None:
         await callbacks[0]()
@@ -184,6 +217,14 @@ async def checkpoint_v24_phase():
             from analysis_model_source import analysis_history_resume_binding
             binding = analysis_history_resume_binding(history.source)
             if binding is not None:
+                if merge_phase is not None:
+                    tokens, receipt = merge_phase
+                    saved = await save(history.snapshot_scope, binding,
+                        p_period_end=history.period_end, p_parent_ref=history.source_identity[1],
+                        p_merge_ref=history.merge_request_ref, p_phase=receipt['phase'],
+                        p_receipt=dict(tokens=tokens, receipt=receipt))
+                    if saved == {}:
+                        return
                 await save(history.snapshot_scope, binding, p_parent_ref=history.source_identity[1], p_refresh=True)
 
 

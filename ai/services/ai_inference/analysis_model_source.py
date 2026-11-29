@@ -223,7 +223,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         """Admit the three phases in order, with a bounded deadline for each HTTP call.
 
         All unmodified raw/finish/message hashes survive in the final private
-        artifact. The same worker can reuse admitted MERGE phases on a later
+        artifact. A worker can reuse admitted MERGE phases on a later
         queue attempt. Failure or cancellation ends the current attempt.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
@@ -247,7 +247,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         merge_phase_responses = None
         if per_phase and compact_merge:
             from analysis_job_progress import map_merge_phase_responses
-            merge_phase_responses = map_merge_phase_responses(prepared)
+            merge_phase_responses = await map_merge_phase_responses(self, prepared)
         remaining_tokens = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
@@ -384,12 +384,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             raise TimeoutError('analysis_model_source_timeout')
                         if not reused:
                             from analysis_job_progress import checkpoint_v24_phase
+                            merge_phase = ((tokens, receipt) if merge_phase_responses is not None
+                                and len(raw.encode()) <= 65536 else None)
                             async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
-                                await checkpoint_v24_phase()
+                                await checkpoint_v24_phase(merge_phase=merge_phase)
                             # Keep the native receipt intact for the existing
                             # build, with the same byte bound as a retained leaf.
-                            if merge_phase_responses is not None and len(raw.encode()) <= 65536:
-                                merge_phase_responses[phase] = (tokens, receipt)
+                            if merge_phase is not None:
+                                merge_phase_responses[phase] = merge_phase
             phase, stage, status = 'ASSEMBLE', 'artifact', None
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:

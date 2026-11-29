@@ -22,7 +22,7 @@ from test_analysis_node_local_native_profile import probe
 from test_analysis_occurrence_v17_record_owners import packet as plan_packet
 
 
-def stage_resume_storage(db):
+def stage_resume_storage(db, *, merge_phases=True):
     result = db.query('''create table public.astor_jobs (
         job_key text primary key, user_id uuid, job_type text, payload jsonb default '{}',
         status text, attempts integer, worker_id text, started_at timestamptz,
@@ -30,6 +30,8 @@ def stage_resume_storage(db):
         max_attempts integer default 8)''')
     assert 'code' not in result, result
     sql_script(db, '20261128215500_analysis_map_stage_resume.sql')
+    if merge_phases:
+        sql_script(db, '20261129004111_analysis_map_merge_phase_resume.sql')
 
 
 def bind_reply(messages):
@@ -85,6 +87,7 @@ def bind_reply(messages):
     ('PROMPT_BUILD', False), ('NODES', 'same-process'), ('NODES', 'restart'),
     ('NODES', 'restart-invalid'), ('NODES', 'storage-unavailable'),
     ('NODES', 'merge-nodes'), ('NODES', 'merge-relations'), ('NODES', 'restart-relations'),
+    ('NODES', 'restart-relations-invalid-cache'), ('NODES', 'restart-relations-legacy-db'),
     ('NODES', 'merge-relations-invalid-cache'), ('NODES', 'merge-relations-rate-limited'),
 ])
 def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
@@ -183,7 +186,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
                 started_at='2026-11-28T21:00:00+00:00', updated_at='2026-11-28T21:00:00+00:00',
                 run_after='2026-11-28T21:00:00+00:00')
         if new_worker:
-            stage_resume_storage(db)
+            stage_resume_storage(db, merge_phases=retry_merge != 'restart-relations-legacy-db')
             result = db.query('''insert into public.astor_jobs
                 (job_key,user_id,job_type,status,attempts,worker_id,started_at,updated_at,run_after)
                 values ($1,$2,$3,$4,$5,$6,$7,$8,$9)''',
@@ -192,6 +195,9 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             assert 'code' not in result, result
 
             async def checkpoint_rpc(name, payload, **kwargs):
+                if (retry_merge == 'restart-relations-legacy-db'
+                        and name == 'analysis_map_merge_phase_resume_v1'):
+                    return httpx.Response(404)
                 value = await db_rpc(name, payload)
                 return httpx.Response(200, content=json.dumps(value, ensure_ascii=False))
 
@@ -236,8 +242,11 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             monkeypatch.setattr(queue, 'datetime', WatchdogClock)
         elif retry_merge == 'storage-unavailable':
             async def checkpoint_rpc(name, payload, **kwargs):
-                assert name == 'analysis_map_stage_resume_v1'
-                storage_calls.append('refresh' if payload.get('p_refresh') else 'write')
+                if name == 'analysis_map_merge_phase_resume_v1':
+                    storage_calls.append('merge')
+                else:
+                    assert name == 'analysis_map_stage_resume_v1'
+                    storage_calls.append('refresh' if payload.get('p_refresh') else 'write')
                 return httpx.Response(503)
 
             monkeypatch.setattr(queue, 'sb_post_rpc', checkpoint_rpc)
@@ -280,6 +289,16 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
                     result = db.query('''update analysis_history_internal.map_stage_resume
                         set leaves=jsonb_set(leaves, array[$1,'messages_sha256'], to_jsonb(repeat('f',64)))''', [ref])
                     assert 'code' not in result, result
+                if retry_merge in {'restart-relations', 'restart-relations-invalid-cache'}:
+                    checkpoint = db.query('select merge_checkpoint from analysis_history_internal.map_stage_resume')[
+                        'rows'][0]['merge_checkpoint']
+                    assert set(checkpoint['phases']) == {'PLAN', 'NODES'}
+                    assert checkpoint['phases']['NODES']['receipt']['raw_sha256'] == merge_hashes['NODES']
+                if retry_merge == 'restart-relations-invalid-cache':
+                    result = db.query("""update analysis_history_internal.map_stage_resume
+                        set merge_checkpoint=jsonb_set(merge_checkpoint, '{phases,NODES,receipt,raw_sha256}',
+                        to_jsonb(repeat('f',64)))""")
+                    assert 'code' not in result, result
                 for role in ('anon', 'authenticated', 'service_role'):
                     denied = db.query('select leaves from analysis_history_internal.map_stage_resume', role=role)
                     assert denied['code'] == '42501'
@@ -301,7 +320,8 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             result = await worker._run_map_job(second, generate)
             assert set(claims) == {2} and not worker._map_history_retries
             if retry_merge == 'storage-unavailable':
-                assert storage_calls == ['write', *['refresh'] * 3, 'write', 'write', 'write', *['refresh'] * 3]
+                assert storage_calls == ['write', *['refresh'] * 3, 'write', 'write', 'write',
+                    *['merge', 'refresh'] * 3]
             if new_worker:
                 persisted = commits[0]['p_private_evidence']['graph']['meaning_review']['history_synthesis']
                 assert {item['leaf_request_ref']: item['raw'] for item in persisted['leaf_candidates']} == {
@@ -322,8 +342,8 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     phases = core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES
     direct_phases = phases[:phases.index(rejected_phase)]
     interrupted_index = phases.index(interrupted_phase)
-    resumed_index = interrupted_index if retry_merge and not new_worker else 0
-    if retry_merge == 'merge-relations-invalid-cache':
+    resumed_index = interrupted_index if retry_merge and (not new_worker or retry_merge == 'restart-relations') else 0
+    if retry_merge in {'merge-relations-invalid-cache', 'restart-relations-invalid-cache'}:
         resumed_index = phases.index('NODES')
     assert seen == ([('DIRECT', phase) for phase in direct_phases]
         + [('LEAF', phase) for _ in range(2) for phase in phases]
@@ -363,6 +383,9 @@ def test_storage_rejects_revised_claim_and_material_and_deletes_expired_leaves(s
     write = dict(p_period_end=at, p_parent_ref='analysis-semantic-request:' + 'd' * 64,
         p_leaf_ref=leaf, p_receipt=dict(raw=body, raw_sha256=sha256(body.encode()).hexdigest(),
             messages_sha256='e' * 64))
+    merge = dict(p_period_end=at, p_parent_ref=write['p_parent_ref'], p_merge_ref='analysis-semantic-stage:' + '1' * 64)
+    phase = dict(p_phase='PLAN', p_receipt=dict(tokens=100, receipt={**write['p_receipt'],
+        'phase': 'PLAN', 'finish_reason': 'stop', 'completion_tokens': 20, 'logical_messages_sha256': '2' * 64}))
     async def check_storage():
         async def checkpoint(**changes):
             return await rpc('analysis_map_stage_resume_v1', {**read, **changes})
@@ -370,6 +393,10 @@ def test_storage_rejects_revised_claim_and_material_and_deletes_expired_leaves(s
         def expires_at():
             return db.query('select expires_at from analysis_history_internal.map_stage_resume')['rows'][0]['expires_at']
 
+        async def merge_checkpoint(**changes):
+            return await rpc('analysis_map_merge_phase_resume_v1', {**read, **merge, **changes})
+
+        assert await merge_checkpoint(**phase) is None
         assert await checkpoint(**write) == {}
         expires = expires_at()
         assert await checkpoint(**write) == {}
@@ -379,6 +406,14 @@ def test_storage_rejects_revised_claim_and_material_and_deletes_expired_leaves(s
         assert expires_at() == expires
         assert await checkpoint(p_parent_ref=write['p_parent_ref'], p_refresh=True) == {}
         assert expires_at() > expires
+        assert await merge_checkpoint(**phase) == {}
+        expires = expires_at()
+        assert await merge_checkpoint(**phase) == {}
+        assert await merge_checkpoint() == {'PLAN': phase['p_receipt']}
+        assert expires_at() == expires
+        assert await merge_checkpoint(p_merge_ref='analysis-semantic-stage:' + '3' * 64) == {}
+        assert await merge_checkpoint(p_period_end='2026-11-28T21:00:01+00:00') is None
+        assert await merge_checkpoint(p_worker_id='old') is None
         assert await checkpoint(p_worker_id='old') is None
         assert await checkpoint(p_user_id='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee') is None
         assert (await checkpoint())['leaves'][leaf]['raw'] == body

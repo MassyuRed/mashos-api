@@ -434,8 +434,9 @@ async def map_history_checkpoint(job: AstorJob, scope, model_binding, **write):
     if JOBS_TABLE != 'astor_jobs' or not (job.started_at and job.updated_at and job.worker_id):
         return None
     guard, tier, period_start = scope
+    rpc = 'analysis_map_merge_phase_resume_v1' if 'p_merge_ref' in write else 'analysis_map_stage_resume_v1'
     try:
-        response = await sb_post_rpc('analysis_map_stage_resume_v1',
+        response = await sb_post_rpc(rpc,
             dict(p_job_key=job.job_key, p_job_type=job.job_type, p_user_id=job.user_id,
                 p_worker_id=job.worker_id, p_attempt=job.attempts, p_started_at=job.started_at,
                 p_updated_at=job.updated_at, p_run_after=job.run_after,

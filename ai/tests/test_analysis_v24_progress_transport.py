@@ -118,7 +118,8 @@ def test_failed_phase_never_posts_again(monkeypatch, merge_exchange, failed_phas
     sent = []
     checkpointed = []
 
-    async def mark_checkpoint():
+    async def mark_checkpoint(*, merge_phase=None):
+        assert merge_phase is None
         checkpointed.append(sent[-1])
 
     monkeypatch.setattr(progress, 'checkpoint_v24_phase', mark_checkpoint)
