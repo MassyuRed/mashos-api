@@ -1306,7 +1306,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             # preserves any map that already covers this source.
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
-                'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots'))
+                'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots',
+                'original_assignment_contrast_roots'))
             if paid_only and not await has_watashi_map_plan(owner):
                 return _response(None, monthly=monthly, tier='free')
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],

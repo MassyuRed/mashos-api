@@ -1170,7 +1170,7 @@ class EmlisThreadService:
 
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
-            ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
+            ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, initial_plain_action, prepare_natural_reply, validate_reply,
             preserve_initial_mirrored_source, preserve_initial_request_and_time, preserve_received_contrast_pairs,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
@@ -1442,7 +1442,7 @@ class EmlisThreadService:
         if (response_stage == 'FINAL' and not correcting and t['issued_count'] == 0
                 and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
                 and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS
-                and not (snapshot['original'].get('memo') or '').strip()):
+                and initial_plain_action(snapshot['original']) is not None):
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:

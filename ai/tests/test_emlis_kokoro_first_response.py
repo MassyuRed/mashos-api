@@ -86,14 +86,15 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize(('memo', 'action'), [(None, '鍵を棚に戻した。'), ('赤い鉛筆を箱に戻した。', '')])
 def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph(
-        natural_case, qdb, monkeypatch, tier):
+        natural_case, qdb, monkeypatch, tier, memo, action):
     user, parent, service, model_calls = natural_case
     other = str(uuid4())
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=13, minute=0, second=0, microsecond=0)
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
-    qdb.query("update public.emotions set created_at=$2,memo=null,memo_action='鍵を棚に戻した。' where id=$1",
-              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+    qdb.query('update public.emotions set created_at=$2,memo=$3,memo_action=$4 where id=$1',
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(), memo, action])
     qdb.query('insert into auth.users values ($1)', [other])
     qdb.query("insert into public.profiles values ($1,'plus')", [other])
     eligible = record(user, before - timedelta(hours=1), {'不安': 'strong'})

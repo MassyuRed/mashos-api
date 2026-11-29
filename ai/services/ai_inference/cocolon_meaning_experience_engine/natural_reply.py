@@ -1526,22 +1526,35 @@ _INITIAL_CALM_FROM_DECISION = re.compile(
 _INITIAL_PEJORATIVE_JOY = re.compile(r'弱々しいけれど確かに喜び(?=を感じていましたね。)')
 
 
-def _preserve_separate_action_and_selection(reply, original, history):
-    from emlis_ai_grounded_observation_plan import _top_level_text
+def initial_plain_action(original):
+    """Identify a single written action with no stated feeling or reason."""
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     passages = [(original.get(field) or '').strip() for field in ('memo', 'memo_action')]
     passages = [part for part in passages if part]
+    if len(passages) != 1:
+        return None
+    action = passages[0].removesuffix('。')
+    parsed = _INITIAL_PLAIN_ACTION.fullmatch(action)
+    if parsed is None or _WRITER_RELATIVE_REASON.search(action) or not source_context_allows_finite_hints(action):
+        return None
+    return action, parsed
+
+
+def _preserve_separate_action_and_selection(reply, original, history):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
     selected = original.get('emotions', ())
-    if len(passages) != 1 or len(selected) != 1:
+    if len(selected) != 1:
         return reply
     emotion, = selected
     if emotion not in {'喜び', '悲しみ', '怒り', '不安', '平穏'}:
         return reply
-    action = passages[0].removesuffix('。')
-    parsed = _INITIAL_PLAIN_ACTION.fullmatch(action)
-    if (parsed is None or action in history or _WRITER_RELATIVE_REASON.search(action)
-            or not source_context_allows_finite_hints(action)):
+    plain_action = initial_plain_action(original)
+    if plain_action is None:
+        return reply
+    action, parsed = plain_action
+    if action in history:
         return reply
 
     visible = _top_level_text(reply.text)

@@ -1038,7 +1038,8 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
         assert core._read_primary_structures(prepared, material, nodes, [dict(axis, case_reading=combined)]) == []
 
 
-@pytest.mark.parametrize('fault', [None, 'planned', 'other_actor', 'revoked', 'unsupported_root', 'same_time'])
+@pytest.mark.parametrize('fault', [None, 'planned', 'other_actor', 'revoked', 'unsupported_root', 'same_time',
+                                   'no_action_roots', 'grouped_action_roots'])
 def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     from analysis_plan_source_choices import WholeMapTitle
     from test_analysis_cumulative import source_snapshot
@@ -1057,11 +1058,23 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     snapshot = source_snapshot(2, 'plus')
     for member, action in zip(snapshot['members'], [declined, accepted + remainder], strict=True):
         member['original'].update(memo='', memo_action=action)
+    if fault == 'no_action_roots':
+        for member, note in zip(snapshot['members'], ('机を片づけた。', '窓を閉めた。'), strict=True):
+            member['original']['memo'] = note
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
         recover_witnessed_structures=True)
     material = json.loads(prepared.material_json)
-    raw_plan = packet(prepared, [[[(1, declined)]], [[(2, remainder if fault == 'unsupported_root' else accepted)]]])
+    if fault == 'no_action_roots':
+        selected = [(field['field'], field['text']) for field in material['fields'] if field['field_path'] == 'memo']
+    else:
+        selected = [(1, declined), (2, accepted)]
+        if fault == 'unsupported_root':
+            selected[1] = (2, remainder)
+    allocation = [[[root]] for root in selected]
+    if fault == 'grouped_action_roots':
+        allocation[1][0].append((2, remainder))
+    raw_plan = packet(prepared, allocation)
     plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw_plan)
     authored = {}
     for node in plan['nodes']:
@@ -1069,7 +1082,7 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         unit, = node['units']
         roots = unit['evidence']
         authored[ref] = dict(units={'u1': dict(evidence_ref=ref + '.u1', source_mode='RECORDED',
-            fact_parts={core._semantic_fact_part_key(roots, 0): roots[0]['quote']}, unknowns=[])},
+            fact_parts={core._semantic_fact_part_key(roots, i): root['quote'] for i, root in enumerate(roots)}, unknowns=[])},
             node_kind='CHOICE_OUTPUT', perspective='SELF', title=roots[0]['quote'], meaning='')
     bodies = dict(schema_version=core._semantic_v4_schema('NODES'), nodes=authored, plan_sha256=core.semantic_map_hash(plan))
     nodes = core._semantic_v4_join(plan, bodies)
@@ -1089,7 +1102,8 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     assert coverage['source_count'] == coverage['mapped_count'] == 2
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     axes = graph['overview']['primary_structures']
-    if fault:
+    original_fallback = fault in ('unsupported_root', 'no_action_roots', 'grouped_action_roots')
+    if fault and not original_fallback:
         assert not axes and not graph['edges']
         return
     axis, = axes
@@ -1102,7 +1116,12 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     assert (edge['from_ref'], edge['to_ref'], edge['relation_kind']) == ('n1', 'n2', 'CONTEXT_CONTRAST')
     assert '理由' not in edge['label'] and '→' not in edge['label']
     private = artifact.private_evidence()['graph']['meaning_review']
-    assert private['original_choice_contrast_roots'] == [['n1.u1.e1', 'n2.u1.e1']]
+    if original_fallback:
+        assert len(private['original_assignment_contrast_roots']) == 2
+        assert 'original_choice_contrast_roots' not in private
+        assert all(len(refs) == 1 for refs in private['original_assignment_contrast_roots'])
+    else:
+        assert private['original_choice_contrast_roots'] == [['n1.u1.e1', 'n2.u1.e1']]
     assert private['node_local_plan']['phase_artifact']['phases'][-1]['raw'] == receipts[-1]['raw']
 
 
