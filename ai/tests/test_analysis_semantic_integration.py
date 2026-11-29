@@ -51,6 +51,8 @@ class OwnedStore:
             if items and payload.get('p_id') and items[0]['id'] != payload['p_id']:
                 items = []
             return dict(items=items, subscription_tier='free', matched=True, history_limit=2)
+        if name == 'analysis_cumulative_retained_read':
+            return dict(items=[], subscription_tier='free', matched=False, history_limit=2)
         if name == 'analysis_cumulative_source_snapshot':
             return deepcopy(self.snapshot)
         assert name == 'analysis_cumulative_commit'
@@ -549,7 +551,7 @@ def test_background_manual_update_keeps_current_until_worker_commits_and_preserv
             assert body['content_text'] == before['content_text']
             pending.assert_awaited_once_with(OWNER, force=True, trigger='manual')
             assert len(acquired) == len(store.saved) == 1
-            # Source changes hide the old current rather than returning its previous artifact.
+            # No previous version is eligible after the source changes.
             store.current = None
             hidden = await client.get('/self-structure/latest?background=true&ensure=false', headers=headers)
             assert hidden.status_code == 200 and hidden.json()['has_visible_content'] is False

@@ -222,6 +222,7 @@ def _month(value):
 _FREE_FIGURE_RELATIONS = ('CRITERION_EXPRESSION', 'CONTEXT_CONTRAST')
 _NO_SUPPORTED_STRUCTURE = '現時点の記録からは、選び方を支える条件をまだ確かめられていません。'
 NO_ACCEPTED_MAP_STRUCTURE = 'analysis_primary_structure_unavailable'
+PREVIOUS_MAP_RETAINED = 'analysis_previous_map_retained'
 
 
 def _plan_structures(projection):
@@ -301,11 +302,16 @@ def map_report_for_plan(row, tier):
     return row, True
 
 
-async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=0, month=None, metadata_only=False):
+async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=0, month=None,
+                    metadata_only=False, retained=False, retained_latest_only=False):
     owner = _owner(user_id)
-    result = await _rpc('analysis_cumulative_read', dict(p_user_id=owner,
-        p_id=_owner(report_id) if report_id is not None else None,
-        p_history=history, p_limit=limit, p_offset=offset, p_month=_month(month), p_metadata_only=metadata_only))
+    if retained:
+        result = await _rpc('analysis_cumulative_retained_read', dict(p_user_id=owner,
+            p_metadata_only=metadata_only, p_latest_only=retained_latest_only))
+    else:
+        result = await _rpc('analysis_cumulative_read', dict(p_user_id=owner,
+            p_id=_owner(report_id) if report_id is not None else None,
+            p_history=history, p_limit=limit, p_offset=offset, p_month=_month(month), p_metadata_only=metadata_only))
     try:
         keys = {'items', 'subscription_tier', 'matched', 'history_limit'}
         if 'withheld' in result:
@@ -336,6 +342,21 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
         return result
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(503, 'analysis_saved_artifact_invalid') from None
+
+
+async def _retained_map(user_id, tier, *, retained_read):
+    # Older Premium clients can open an IF from any map they receive as "latest".
+    if tier == 'premium' and not retained_read:
+        return None
+    try:
+        previous = await read_maps(user_id, retained=True, retained_latest_only=not retained_read)
+    except HTTPException as exc:
+        if not 500 <= exc.status_code < 600:
+            raise
+        return None
+    if previous['items'] and (retained_read or previous['subscription_tier'] != 'premium'):
+        return previous
+    return None
 
 
 def _checked_coverage(coverage):
@@ -802,13 +823,24 @@ def build_cumulative_map(owner, snapshot, *, model_input=None):
     return outcome.artifact, coverage
 
 
-async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None):
+async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
+                     retained_read=False):
     """Coalesce identical overlapping explicit model updates in this process."""
     owner = _owner(user_id)
-    if model_source is None and ensure and observed_mode() == 'development':
+    if not ensure:
+        current = await _ensure_map(owner, ensure=False, force=force,
+            monthly=monthly, model_source=model_source)
+        if not monthly and not current['has_visible_content']:
+            previous = await _retained_map(owner, current['map_subscription_tier'],
+                retained_read=retained_read)
+            if previous:
+                return dict(_response(previous['items'][0], tier=previous['subscription_tier']),
+                            reason=PREVIOUS_MAP_RETAINED)
+        return current
+    if model_source is None and observed_mode() == 'development':
         from analysis_model_source import application_analysis_model_source
         model_source = application_analysis_model_source()
-    if model_source is None or not ensure or observed_mode() != 'development':
+    if model_source is None or observed_mode() != 'development':
         return await _ensure_map(owner, ensure=ensure, force=force,
             monthly=monthly, model_source=model_source)
     key = (asyncio.get_running_loop(), owner, id(model_source), force, monthly)
@@ -1250,7 +1282,7 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
     return payload
 
 
-async def map_status(user_id):
+async def map_status(user_id, *, retained_read=False):
     result = await read_maps(user_id, limit=1)
     row = result['items'][0] if result['items'] else None
     try:
@@ -1260,9 +1292,18 @@ async def map_status(user_id):
         import logging
         logging.getLogger(__name__).warning('Analysis refresh status read failed')
         refresh_status = 'failed'
+    retained = False
+    if row is None:
+        previous = await _retained_map(user_id, result['subscription_tier'],
+            retained_read=retained_read)
+        if previous:
+            result = previous
+            row = previous['items'][0]
+            retained = True
     analysis_unavailable = row is None and (refresh_status == NO_ACCEPTED_MAP_STRUCTURE or result.get('withheld'))
-    skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else (
-        None if row else 'analysis_saved_map_unavailable')
+    skip_reason = PREVIOUS_MAP_RETAINED if retained else None
+    if row is None:
+        skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'
     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE or (analysis_unavailable and refresh_status is None):
         refresh_status = 'failed'
     return dict(version_key=row['content_json']['watashiMap']['projection_of'] if row else None,

@@ -408,11 +408,13 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     month = db.query('select snapshot_month::text as month from public.analysis_cumulative_months')['rows'][0]['month']
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
     sql_script(db, '20261127080000_analysis_withhold_unaccepted_map.sql')
+    sql_script(db, '20261128053557_analysis_cumulative_retained_read.sql')
     for function in (
         'analysis_cumulative_has_accepted_reading(jsonb,jsonb)',
         'analysis_cumulative_current_id(uuid,text)',
         'analysis_cumulative_commit(uuid,text,text,jsonb,jsonb,text,timestamptz,timestamptz,uuid,boolean)',
         'analysis_cumulative_read(uuid,uuid,boolean,integer,integer,date,boolean)',
+        'analysis_cumulative_retained_read(uuid,boolean,boolean)',
         'analysis_if_base_context(uuid,text)',
     ):
         acl = db.query("select has_function_privilege('anon',$1,'execute') anon, "
@@ -593,6 +595,199 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     assert changed['code'] == '55000'
     still_saved, = asyncio.run(service.read_maps(OWNER, limit=1))['items']
     assert still_saved['id'] == rid and still_saved['content_json']['structure_relations'] == expected
+
+
+@pytest.mark.parametrize('status_code', [503, 504, 403, 409])
+def test_retained_rpc_unavailable_does_not_replace_the_current_read_result(monkeypatch, status_code):
+    from unittest.mock import AsyncMock
+
+    current = dict(items=[], subscription_tier='plus', matched=False, history_limit=12, withheld=True)
+
+    async def rpc(name, _):
+        if name == 'analysis_cumulative_retained_read':
+            raise HTTPException(status_code, 'retained_read_unavailable')
+        assert name == 'analysis_cumulative_read'
+        return current
+
+    monkeypatch.setattr(service, '_rpc', rpc)
+    monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value=service.NO_ACCEPTED_MAP_STRUCTURE))
+    for get in (lambda: service.ensure_map(OWNER, ensure=False), lambda: service.map_status(OWNER)):
+        if status_code >= 500:
+            result = asyncio.run(get())
+            assert not result['has_visible_content']
+            assert result['skip_reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+            assert result['refresh_status'] == 'failed'
+        else:
+            with pytest.raises(HTTPException) as error:
+                asyncio.run(get())
+            assert error.value.status_code == status_code
+
+
+def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(saved_map_source, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import analysis_model_source as sources
+    import api_self_structure as routes
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from test_analysis_saved_period import with_answer
+
+    db, rpc, other, originals, snapshot = saved_map_source
+    sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
+    sql_script(db, '20261127080000_analysis_withhold_unaccepted_map.sql')
+    sql_script(db, '20261128053557_analysis_cumulative_retained_read.sql')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    original = originals[0]
+    assert 'code' not in db.query('update public.emotions set emotion_details=$1 where id=$2',
+        [json.dumps([dict(type=original['emotions'][0], strength='medium')]), original['id']])
+    snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
+
+    def commit(selected_snapshot):
+        artifact, coverage, _ = _artifact(COEXISTENCE, selected_snapshot)
+        private = artifact.private_evidence()
+        private.update(coverage=coverage,
+            source_record_refs=[member['original']['id'] for member in selected_snapshot['members']])
+        rid = asyncio.run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=selected_snapshot['guard'],
+            p_artifact_id=artifact.artifact_id, p_private_evidence=private,
+            p_projection=artifact.safe_projection(authenticated_owner_scope=OWNER),
+            p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
+            p_start=selected_snapshot['period_start'], p_end=selected_snapshot['period_end'])))
+        return artifact, rid
+
+    artifact, rid = commit(snapshot)
+    assert not asyncio.run(service.read_maps(OWNER, retained=True))['items']
+
+    app = FastAPI()
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setattr(routes, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value='running'))
+    acquire = AsyncMock(side_effect=AssertionError('saved GET acquired a model'))
+    enqueue = AsyncMock(side_effect=AssertionError('saved GET queued a refresh'))
+    notify = AsyncMock(side_effect=AssertionError('saved GET queued a notification'))
+    monkeypatch.setattr(sources, 'application_analysis_model_source', acquire)
+    monkeypatch.setattr(service, 'request_map_refresh', enqueue)
+    monkeypatch.setattr(service, '_queue_map_update_notification', notify)
+    routes.register_self_structure_routes(app)
+    client = TestClient(app, headers={'Authorization': 'Bearer fake',
+        'X-Watashi-Map-Renderer': 'semantic.v3', 'X-Watashi-Map-Structure-Relations': 'v1'})
+
+    def set_tier(tier):
+        assert 'code' not in db.query('update public.profiles set subscription_tier=$1 where id=$2', [tier, OWNER])
+
+    capability = {'X-Watashi-Map-Retained-Read': 'v1'}
+
+    def latest(headers=None):
+        response = client.get('/self-structure/latest?ensure=false&background=true',
+                              headers=capability if headers is None else headers)
+        assert response.status_code == 200, response.text
+        assert response.headers['cache-control'] == 'private, no-store'
+        return response.json()
+
+    def status(headers=None):
+        response = client.get('/self-structure/latest/status', headers=capability if headers is None else headers)
+        assert response.status_code == 200, response.text
+        assert response.headers['cache-control'] == 'private, no-store'
+        return response.json()
+
+    saved_views = {}
+    for tier in ('free', 'plus', 'premium'):
+        set_tier(tier)
+        saved_views[tier] = latest()
+        assert saved_views[tier]['report_id'] == rid
+        assert saved_views[tier]['reason'] == 'up_to_date'
+
+    extra = str(UUID(int=300))
+    assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [extra, OWNER, '2026-11-16T12:30:00', '帰宅した。', '', ['日常'], ['平穏'], '[]'])
+    assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
+    assert not asyncio.run(service.read_maps(other, retained=True))['items']
+    assert db.query('select public.analysis_cumulative_retained_read($1)', [OWNER], 'authenticated')['code'] == '42501'
+    with pytest.raises(HTTPException, match='P0002'):
+        asyncio.run(rpc('analysis_if_base_context', dict(p_user_id=OWNER, p_base_ref=artifact.reference)))
+
+    for tier in ('premium', 'plus', 'free', 'premium'):
+        set_tier(tier)
+        retained = latest()
+        assert retained == dict(saved_views[tier], reason=service.PREVIOUS_MAP_RETAINED)
+        assert (COEXISTENCE in retained['content_text']) is (tier == 'premium')
+        assert ('structure_relations' in retained['meta']['overview']) is (tier == 'premium')
+        expected_status = dict(status='ok', version_key=retained['meta']['projection_of'],
+            generated_at=retained['generated_at'], saved_report_mode='standard', has_visible_content=True,
+            skip_reason=service.PREVIOUS_MAP_RETAINED, refresh_status='running', map_subscription_tier=tier)
+        assert status() == expected_status
+        if tier == 'premium':
+            for headers in ({}, {'X-Watashi-Map-Retained-Read': 'v2'}):
+                assert not latest(headers)['has_visible_content']
+                assert status(headers) == dict(expected_status, version_key=None, generated_at=None,
+                    saved_report_mode=None, has_visible_content=False, skip_reason='analysis_saved_map_unavailable')
+        else:
+            assert latest({}) == retained
+            assert status({}) == expected_status
+
+    service.map_refresh_status.return_value = service.NO_ACCEPTED_MAP_STRUCTURE
+    assert latest()['refresh_status'] == 'failed'
+    assert latest()['reason'] == service.PREVIOUS_MAP_RETAINED
+    assert status()['refresh_status'] == 'failed'
+    acquire.assert_not_awaited()
+    enqueue.assert_not_awaited()
+    notify.assert_not_awaited()
+    assert db.query('select count(*)::int as total from public.analysis_observed_artifacts')['rows'] == [{'total': 1}]
+    assert db.query('select count(*)::int as total from public.analysis_cumulative_months')['rows'] == [{'total': 1}]
+
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', ['編集した本文です。', original['id']])
+    assert not latest()['has_visible_content']
+    assert latest()['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+    assert not status()['has_visible_content']
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [original['memo'], original['id']])
+    assert latest()['report_id'] == rid
+
+    new_snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
+    new_artifact, new_rid = commit(new_snapshot)
+    assert new_rid != rid
+    assert not asyncio.run(service.read_maps(OWNER, retained=True))['items']
+    for headers in ({}, capability):
+        assert latest(headers)['report_id'] == new_rid
+        assert latest(headers)['reason'] == 'up_to_date'
+        assert status(headers)['version_key'] == new_artifact.reference
+        assert status(headers)['skip_reason'] is None
+
+    set_tier('plus')
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', ['帰宅して読書した。', extra])
+    assert latest()['report_id'] == rid
+    assert status()['version_key'] == artifact.reference
+    assert not latest({})['has_visible_content']
+    assert not status({})['has_visible_content']
+    assert 'code' not in db.query('''insert into public.analysis_cumulative_months
+        (user_id, snapshot_month, artifact_id)
+        select user_id, (snapshot_month + month_offset.value * interval '1 month')::date, $2
+        from public.analysis_cumulative_months
+        cross join (values (1), (2)) as month_offset(value)
+        where user_id=$1 and artifact_id=$3''', [OWNER, new_rid, rid])
+    set_tier('free')
+    assert all(row['id'] != rid for row in asyncio.run(service.read_maps(OWNER, history=True))['items'])
+    assert not latest()['has_visible_content']
+    assert not status()['has_visible_content']
+    set_tier('plus')
+    assert latest()['report_id'] == rid
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', ['帰宅した。', extra])
+
+    member = with_answer(snapshot['members'][0], '今回は書き添えます。')
+    thread = member['thread']
+    assert 'code' not in db.query('''insert into public.emlis_input_threads
+        (id,user_id,original_emotion_id,revision,state,issued_count,source_snapshot,data)
+        values ($1,$2,$3,$4,'COMPLETED',$5,$6,$7)''',
+        [thread['id'], OWNER, original['id'], thread['revision'], thread['issued_count'],
+         json.dumps(thread['source_snapshot']), json.dumps(thread['data'])])
+    for seq, event in enumerate(member['events'][:2], 1):
+        assert 'code' not in db.query('''insert into public.emlis_thread_events
+            (id,thread_id,seq,kind,round_index,question_id,payload) values ($1,$2,$3,$4,$5,$6,$7)''',
+            [event['id'], thread['id'], seq, event['kind'], event['round_index'],
+             event['question_id'], json.dumps(event['payload'])])
+    assert not latest()['has_visible_content']
+    assert 'code' not in db.query('delete from public.emotions where id=$1', [original['id']])
+    assert not asyncio.run(service.read_maps(OWNER, retained=True))['items']
+    assert not latest()['has_visible_content']
 
 
 def test_saved_map_and_completion_notification_commit_together(saved_map_source, monkeypatch):

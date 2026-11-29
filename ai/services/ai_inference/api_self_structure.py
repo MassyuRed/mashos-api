@@ -1382,6 +1382,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
     async def get_self_structure_latest_status(
         response: Response,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        map_retained_read: Optional[str] = Header(default=None, alias="X-Watashi-Map-Retained-Read"),
     ) -> SelfStructureLatestStatusResponse:
         access_token = _extract_bearer_token(authorization)
         if not access_token:
@@ -1393,7 +1394,8 @@ def register_self_structure_routes(app: FastAPI) -> None:
         if observed_enabled():
             from analysis_cumulative_service import map_status
             response.headers['Cache-Control'] = 'private, no-store'
-            return SelfStructureLatestStatusResponse(**(await map_status(str(uid))))
+            return SelfStructureLatestStatusResponse(**(await map_status(str(uid),
+                retained_read=map_retained_read == 'v1')))
 
         try:
             resp = await _sb_get(
@@ -1436,6 +1438,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
+        map_retained_read: Optional[str] = Header(default=None, alias="X-Watashi-Map-Retained-Read"),
         ensure: bool = Query(
             default=True,
             description="If true, regenerate when stale/missing",
@@ -1476,7 +1479,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             from analysis_cumulative_service import (
                 NO_ACCEPTED_MAP_STRUCTURE, ensure_map, map_refresh_status, map_response_for_renderer, request_map_refresh)
             if background:
-                result = await ensure_map(uid, ensure=False)
+                result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1')
                 try:
                     if ensure:
                         refresh_status = await request_map_refresh(uid, force=force, trigger='manual' if force else 'map_view')
@@ -1497,7 +1500,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
                     logger.warning('Analysis background refresh request failed')
                     result['refresh_status'] = 'failed'
             else:
-                result = await ensure_map(uid, ensure=ensure, force=force)
+                result = await ensure_map(uid, ensure=ensure, force=force, retained_read=map_retained_read == 'v1')
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureLatestEnsureResponse(**map_response_for_renderer(
                 result, map_renderer, map_structure_relations))
