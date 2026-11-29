@@ -704,6 +704,7 @@ async def create_preview(request: Request) -> JSONResponse:
             request.headers['authorization'], value, idempotency_key=keys[0],
             ttl_seconds=ttl, renderer_version=renderer, allowed_renderers=allowed_renderers,
             read_subscription_tier=read_preview_tier,
+            authenticated_owner_id=owner,
             require_current=require_current_preview,
             rpc=features.wrap(_preview_rpc))
         features.require()

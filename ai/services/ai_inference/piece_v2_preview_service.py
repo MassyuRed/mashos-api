@@ -17,9 +17,11 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import asyncio
 from dataclasses import dataclass, field
+import hashlib
 import json
 import re
 from time import perf_counter
+from uuid import UUID
 
 from emlis_ai_current_input_bundle import EMLIS_CURRENT_INPUT_BUNDLE_SCHEMA_VERSION
 from piece_v2_contract import (
@@ -328,6 +330,11 @@ def _current_stored_format(row: dict, tier: str) -> None:
             raise _error('PIECE_FORMAT_NOT_ELIGIBLE')
     except PieceContractError:
         raise _error('PIECE_FORMAT_NOT_ELIGIBLE') from None
+
+
+def _preview_id_for_owner_key(owner: str, key: str) -> str:
+    return str(UUID(hashlib.sha256(
+        f'piece.preview.v2:{owner}:{key}'.encode('utf-8')).hexdigest()[:32]))
 
 
 async def _load_owned_preview_for_replay(owner: str, preview_id: str) -> dict | None:
@@ -791,9 +798,7 @@ class PiecePreviewService:
         a replacement for the existing SQL fence at issuance/save. Concrete
         PCE-4 review, orchestration and HTTP/UI acceptance remain unfinished.
         """
-        import hashlib
         from datetime import datetime, timezone
-        from uuid import UUID
         from piece_v2_content_policy import choose_format
         from piece_v2_store import (
             _key_hash, _positive, _preview_content, _request, _uuid,
@@ -823,8 +828,7 @@ class PiecePreviewService:
             expected = _source_ref_from_lineage(lineage)
             if value['source_ref'] != expected:
                 raise _error('PIECE_CONFLICT')
-            preview_id = str(UUID(hashlib.sha256(
-                f'piece.preview.v2:{owner}:{key}'.encode('utf-8')).hexdigest()[:32]))
+            preview_id = _preview_id_for_owner_key(owner, key)
             raw = await load_record(owner, preview_id)
             if raw is None:
                 raise _error('PIECE_NOT_FOUND')
@@ -907,6 +911,7 @@ class PiecePreviewService:
         ttl_seconds: int, renderer_version: str,
         rpc: Callable[[str, dict], Awaitable[dict]],
         expected_subscription_tier: str | None = None,
+        authenticated_owner_id: str | None = None,
         read_subscription_tier: Callable[[], Awaitable[str]] | None = None,
         load_record: Callable[[str, str], Awaitable[dict | None]] = _load_owned_preview_for_replay,
         allowed_renderers: tuple[str, ...] | None = None,
@@ -927,10 +932,9 @@ class PiecePreviewService:
         No HTTP route, public safety acceptance, renderer or live activation is
         supplied here; the existing methods and their contracts remain intact.
         """
-        import hashlib
-        from uuid import UUID
         from piece_v2_store import _key_hash, _uuid
         model_releases = []
+        pending_replay = None
         errors = _SERVICE_ERRORS | {
             'PIECE_NOT_FOUND', 'PIECE_PREVIEW_STALE', 'PIECE_PREVIEW_EXPIRED',
         }
@@ -945,11 +949,22 @@ class PiecePreviewService:
                 raise _error('PIECE_REQUEST_INVALID')
             if not callable(rpc) or not callable(load_record):
                 raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
+            owner_from_route = None
+            if authenticated_owner_id is not None:
+                owner_from_route = _uuid(authenticated_owner_id, owner=True)
+                if UUID(owner_from_route).int == 0:
+                    raise _error('PIECE_AUTH_REQUIRED')
             if read_subscription_tier is None:
                 handoff = await _resolve_handoff(self._source_adapter, authorization, value['source_ref'])
             else:
-                # Both gates are read-only. Wait for both before the replay
-                # probe or model request, retaining the route's quota-error precedence.
+                # The route already authenticated this owner. This read
+                # creates no reservation; use it only after the source gates.
+                # Give a same-key model call already in flight its original
+                # later lookup, so it can finish without a second acquisition.
+                slot = (asyncio.get_running_loop(), owner_from_route, key)
+                if owner_from_route is not None and slot not in _MODEL_INFLIGHT:
+                    pending_replay = asyncio.create_task(
+                        load_record(owner_from_route, _preview_id_for_owner_key(owner_from_route, key)))
                 tier, handoff = await asyncio.gather(
                     read_subscription_tier(), _resolve_handoff(self._source_adapter, authorization, value['source_ref']),
                     return_exceptions=True,
@@ -972,13 +987,15 @@ class PiecePreviewService:
             owner = _uuid(handoff.original.authenticated_owner_id, owner=True)
             if UUID(owner).int == 0:
                 raise _error('PIECE_AUTH_REQUIRED')
+            if owner_from_route is not None and owner_from_route != owner:
+                raise _error('PIECE_AUTH_REQUIRED')
             lineage = _canonical_handoff_lineage(handoff)
             expected = _source_ref_from_lineage(lineage)
             if value['source_ref'] != expected:
                 raise _error('PIECE_CONFLICT')
-            preview_id = str(UUID(hashlib.sha256(
-                f'piece.preview.v2:{owner}:{key}'.encode('utf-8')).hexdigest()[:32]))
-            if await load_record(owner, preview_id) is not None:
+            first_replay_read = (await pending_replay if pending_replay is not None else
+                                 await load_record(owner, _preview_id_for_owner_key(owner, key)))
+            if first_replay_read is not None:
                 return await self.read_original_preview(authorization, value,
                     idempotency_key=idempotency_key, load_record=load_record,
                     expected_subscription_tier=expected_subscription_tier, allowed_renderers=allowed_renderers)
@@ -1035,5 +1052,9 @@ class PiecePreviewService:
             # BaseException cancellation continues to propagate unchanged.
             raise _error('PIECE_TEMPORARILY_UNAVAILABLE') from None
         finally:
+            if pending_replay is not None:
+                if not pending_replay.done():
+                    pending_replay.cancel()
+                await asyncio.gather(pending_replay, return_exceptions=True)
             for release in model_releases:
                 release()

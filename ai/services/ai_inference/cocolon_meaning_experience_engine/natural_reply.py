@@ -1473,6 +1473,57 @@ _INITIAL_STRENGTH_READOUT = re.compile(
     r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)は中程度だったようです。")
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
     r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
+_INITIAL_ACTION_PREDICATES = {'見た': '見る', '開けた': '開ける', '閉じた': '閉じる',
+                              '戻した': '戻す', '置いた': '置く', '入れた': '入れる'}
+_INITIAL_ACTION_CONTEXT_NOUN = r"(?:[一-鿿々]{1,16}|[ァ-ヺー]{1,16})"
+_INITIAL_PHYSICAL_TARGET = (
+    r"(?:赤い|青い|白い|黒い)?(?:時計|鉛筆|ペン|紙|箱|封筒|ノート|鍵|窓|戸|ドア|扉|ふた|蓋)")
+_INITIAL_PLAIN_ACTION = re.compile(
+    rf"(?P<target>(?:{_INITIAL_ACTION_CONTEXT_NOUN}の)?{_INITIAL_PHYSICAL_TARGET}を"
+    rf"(?:{_INITIAL_ACTION_CONTEXT_NOUN}に)?)(?P<verb>{'|'.join(_INITIAL_ACTION_PREDICATES)})")
+
+
+def _preserve_separate_action_and_selection(reply, original, history):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    passages = [(original.get(field) or '').strip() for field in ('memo', 'memo_action')]
+    passages = [part for part in passages if part]
+    selected = original.get('emotions', ())
+    if len(passages) != 1 or len(selected) != 1:
+        return reply
+    emotion, = selected
+    if emotion not in {'喜び', '悲しみ', '怒り', '不安', '平穏'}:
+        return reply
+    action = passages[0].removesuffix('。')
+    parsed = _INITIAL_PLAIN_ACTION.fullmatch(action)
+    if (parsed is None or action in history or _WRITER_RELATIVE_REASON.search(action)
+            or not source_context_allows_finite_hints(action)):
+        return reply
+
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    noun = re.escape(parsed['target'])
+    past = re.escape(parsed['verb'])
+    plain = re.escape(_INITIAL_ACTION_PREDICATES[parsed['verb']])
+    # Apply only when the reply explicitly places the selected feeling at the
+    # point of this exact action. An earlier record or a nearby emotion label
+    # cannot witness that timing.
+    joined = re.match(rf"{noun}(?:{past}(?:こと[、，])?|{plain}という[^。！？\r\n]*。\s*)"
+                      r"(?:その瞬間|その時|そのとき)[^。！？\r\n]+", visible)
+    if joined is None or emotion not in reply.text[joined.start():joined.end()]:
+        return reply
+    if re.search(r'か(?:どうか|までは)|と(?:は)?(?:書いてい|決められ|断定でき)|わけでは', joined[0]):
+        return reply
+
+    feeling = '穏やかな気持ち' if emotion == '平穏' else emotion
+    if emotion in {'悲しみ', '怒り', '不安'} and any(
+            item['type'] == emotion and item['strength'] == 'strong'
+            for item in original.get('emotion_details', ())):
+        feeling = f'強い{feeling}'
+    return replace(reply, text=f'{action}んですね。あわせて伝えてくださった{feeling}も、'
+                               'Emlisは大切に受け止めています。')
 
 
 def preserve_initial_request_and_time(reply, request):
@@ -1491,6 +1542,9 @@ def preserve_initial_request_and_time(reply, request):
         return reply
     history = '\n'.join(row['original'].get(key) or '' for row in material.get('past_user_records', ())
                         for key in ('memo', 'memo_action'))
+    separated = _preserve_separate_action_and_selection(reply, original, history)
+    if separated != reply:
+        return separated
     repairs = {}
     for match in _INITIAL_REQUESTED_TASK.finditer(written):
         if current[match.start():match.end()] != match.group():

@@ -4309,6 +4309,17 @@ _SCOPED_DIVISION = re.compile(
     rf'(?:私(?:は|が)[、，]?)?(?:今日(?:は|なら)|今回は)?(?P<part>{_COMMITMENT_PART})まで'
     rf'(?P<verb>担当|対応)できると伝え(?:て[、，]|[、，])(?P<rest>{_COMMITMENT_PART})は'
     rf'(?P<peer>{_COMMITMENT_PEER})に(?:お願いした|お願いしました|頼んだ|頼みました)。')
+_ASSIGNMENT_NOUN = r'[一-鿿々ァ-ヺー0-9０-９]{1,20}'
+_ASSIGNMENT_PHRASE = rf'(?:初めの|最初の)?{_ASSIGNMENT_NOUN}(?:の{_ASSIGNMENT_NOUN}){{0,2}}'
+_DID_NOT_ACCEPT_ASSIGNMENT = re.compile(
+    rf'(?:今日は|その日は)?時間は(?:十分)?あった(?:が|けれど)[、，]'
+    rf'(?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}(?:は|を)引き受けていないと伝え[、，]'
+    rf'(?:{_ASSIGNMENT_PHRASE}から)?{_ASSIGNMENT_PHRASE}を外してもら(?:った|いました)。')
+_ACCEPTED_PART_OF_ASSIGNMENT = re.compile(
+    r'(?:使える|持ち帰れる|準備に使える|作業に使える)?時間は(?:少なかった|短かった|限られていた)'
+    rf'(?:が|けれど)[、，](?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}だけを'
+    r'(?:見直す|直す|確認する|担当する|対応する|整理する)と伝えて引き受け(?:た|ました)。')
+_OTHER_PART_OF_ASSIGNMENT = re.compile(rf'残りは(?:別の)?{_ASSIGNMENT_NOUN}に任せ(?:た|ました)。')
 
 
 def _v3_scoped_commitment_cases(prepared, material, nodes):
@@ -4397,6 +4408,56 @@ def _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained):
         retained.append((visible, dict(anchors=[], scope=visible['scope'], heading=title,
             decision_factor='できる範囲', criterion=criterion, case_reading=case_reading,
             witnessed_scoped_commitment=[(evidence, label, meaning) for _, evidence, label, _, meaning in chosen])))
+    return [visible]
+
+
+def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, retained):
+    """Compare admitted original actions without turning a concession into a cause."""
+    source_view = _semantic_v4_view(prepared)
+    if source_view.map_correction_sources_json or source_view.active_source_updates or len(edges) >= 48:
+        return []
+    originals = {number: text for number, text, *_ in source_view.fields}
+    qualified = {field['record'] for field in material['fields'] if field['source_role'] == 'ORIGINAL_INPUT'
+                 and _NONFACTUAL_COMMITMENT.search(originals[field['field']])}
+    cases = {'did_not_accept': {}, 'accepted_part': {}}
+    for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
+        if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo_action')
+                or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
+                or field['record'] in qualified or unit['unknowns'] or len(unit['evidence']) != 1):
+            continue
+        original = originals[field['field']]
+        if _DID_NOT_ACCEPT_ASSIGNMENT.fullmatch(original) and quote == original:
+            case, sentence = 'did_not_accept', re.sub(r'もらった。$', 'もらいました。', original)
+        else:
+            accepted = _ACCEPTED_PART_OF_ASSIGNMENT.match(original)
+            if accepted is None or quote not in (accepted[0], original):
+                continue
+            rest = original[accepted.end():]
+            if rest and not _OTHER_PART_OF_ASSIGNMENT.fullmatch(rest):
+                continue
+            case, sentence = 'accepted_part', re.sub(r'引き受けた。$', '引き受けました。', accepted[0])
+        cases[case].setdefault(field['record'], (anchor, node['node_id'], quote, sentence))
+    if any(len(choices) != 1 for choices in cases.values()):
+        return []
+    (left_record, left), = cases['did_not_accept'].items()
+    (right_record, right), = cases['accepted_part'].items()
+    left_anchor, left_ref, left_quote, left_sentence = left
+    right_anchor, right_ref, right_quote, right_sentence = right
+    if left_record == right_record or left_ref == right_ref:
+        return []
+    refs = [left_ref, right_ref]
+    title = '時間の余裕と引き受けた範囲'
+    criterion = 'この二つの場面では、時間の余裕だけでは引き受けるかどうかを説明できません。'
+    visible = dict(scope='across_records', title=title, criterion=criterion,
+                   description=criterion + left_sentence + right_sentence, node_refs=refs)
+    _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
+    _semantic_v14_visible_text(prepared, (title, visible['description']), (left_quote, right_quote))
+    if not any(edge['relation_kind'] == 'CONTEXT_CONTRAST' and {edge['from'], edge['to']} == set(refs) for edge in edges):
+        edges.append({'from': left_ref, 'to': right_ref,
+                      'from_unit': left_anchor.rsplit('.', 1)[0], 'to_unit': right_anchor.rsplit('.', 1)[0],
+                      'label': '時間の余裕と引き受け方の違い', 'relation_kind': 'CONTEXT_CONTRAST'})
+    if retained is not None:
+        retained.append((visible, dict(anchors=[left_anchor, right_anchor], witnessed_choice_fallback=True)))
     return [visible]
 
 
@@ -4807,6 +4868,9 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     if not axes and direct_structure_reading:
                         axes = _v3_read_witnessed_request_acceptance(
                             prepared, material, nodes, packet['primary_structures'], retained_axes)
+            if not axes and not received_plan and (merge_source_reading and stage == 'MERGE'
+                    or prepared.recover_witnessed_structures and direct_structure_reading and stage is None):
+                axes = _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, retained_axes)
             derived = _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
                 edges.append(derived)

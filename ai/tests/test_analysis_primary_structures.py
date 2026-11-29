@@ -1038,6 +1038,74 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
         assert core._read_primary_structures(prepared, material, nodes, [dict(axis, case_reading=combined)]) == []
 
 
+@pytest.mark.parametrize('fault', [None, 'planned', 'other_actor', 'revoked', 'unsupported_root', 'same_time'])
+def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
+    from analysis_plan_source_choices import WholeMapTitle
+    from test_analysis_cumulative import source_snapshot
+
+    declined = '今日は時間はあったけれど、連絡係は引き受けていないと伝え、担当表の名前を外してもらった。'
+    accepted = '持ち帰れる時間は少なかったが、初めの一面だけを見直すと伝えて引き受けた。'
+    remainder = '残りは別の当番に任せた。'
+    if fault == 'planned':
+        accepted = accepted.replace('引き受けた。', '引き受けるつもりだった。')
+    elif fault == 'other_actor':
+        accepted = accepted.replace('初めの一面', '同僚が初めの一面')
+    elif fault == 'revoked':
+        remainder = '結局は引き受けなかった。'
+    elif fault == 'same_time':
+        accepted = accepted.replace('持ち帰れる時間は少なかった', '時間はあった')
+    snapshot = source_snapshot(2, 'plus')
+    for member, action in zip(snapshot['members'], [declined, accepted + remainder], strict=True):
+        member['original'].update(memo='', memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+        recover_witnessed_structures=True)
+    material = json.loads(prepared.material_json)
+    raw_plan = packet(prepared, [[[(1, declined)]], [[(2, remainder if fault == 'unsupported_root' else accepted)]]])
+    plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw_plan)
+    authored = {}
+    for node in plan['nodes']:
+        ref = node['node_id']
+        unit, = node['units']
+        roots = unit['evidence']
+        authored[ref] = dict(units={'u1': dict(evidence_ref=ref + '.u1', source_mode='RECORDED',
+            fact_parts={core._semantic_fact_part_key(roots, 0): roots[0]['quote']}, unknowns=[])},
+            node_kind='CHOICE_OUTPUT', perspective='SELF', title=roots[0]['quote'], meaning='')
+    bodies = dict(schema_version=core._semantic_v4_schema('NODES'), nodes=authored, plan_sha256=core.semantic_map_hash(plan))
+    nodes = core._semantic_v4_join(plan, bodies)
+    relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, primary_structures=[], edges=[],
+        overview=dict(node_refs=list(authored), title_proposal='', title=WholeMapTitle(material, nodes).neutral))
+    receipts = []
+    for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
+                            (raw_plan, wire(prepared, plan, bodies), relations), strict=True):
+        messages = core.semantic_node_local_v4_messages(prepared, phase, plan=plan if phase != 'PLAN' else None,
+            nodes=bodies if phase == 'RELATIONS' else None)
+        raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        receipts.append(dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,
+            raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100))
+    received = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
+    artifact, coverage = maps.build_semantic_map(prepared, response(prepared, received))
+    assert coverage['source_count'] == coverage['mapped_count'] == 2
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    axes = graph['overview']['primary_structures']
+    if fault:
+        assert not axes and not graph['edges']
+        return
+    axis, = axes
+    assert axis['description'] == axis['criterion'] + (
+        '今日は時間はあったけれど、連絡係は引き受けていないと伝え、担当表の名前を外してもらいました。'
+        '持ち帰れる時間は少なかったが、初めの一面だけを見直すと伝えて引き受けました。')
+    plus, plus_text = service.map_projection_for_plan(graph, 'plus')
+    assert axis['description'] in plus_text
+    edge, = plus['edges']
+    assert (edge['from_ref'], edge['to_ref'], edge['relation_kind']) == ('n1', 'n2', 'CONTEXT_CONTRAST')
+    assert '理由' not in edge['label'] and '→' not in edge['label']
+    private = artifact.private_evidence()['graph']['meaning_review']
+    assert private['original_choice_contrast_roots'] == [['n1.u1.e1', 'n2.u1.e1']]
+    assert private['node_local_plan']['phase_artifact']['phases'][-1]['raw'] == receipts[-1]['raw']
+
+
 @pytest.mark.parametrize('raw_kind', ['absent', 'contradictory_edge', 'valid_edge', 'contradictory_axis'])
 def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind):
     notes = ('机で見返せるので、私は作業手順をノートに書いた。',

@@ -303,6 +303,15 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
      '準備する時間は少なかったが、一頁だけを直すと伝えて引き受けた。',
      ['喜び'], '書類の見直しを任された時、嬉しかったですね。準備する時間が少なかったため、一頁だけを直して引き受けました。',
      '書類の見直しを頼まれた時、嬉しかったですね。準備する時間は少なかったが、一頁だけを直すと伝えて引き受けました。'),
+    ('plus', '書斎の時計を見た。', '', ['不安'],
+     '書斎の時計を見たこと、その瞬間に不安を感じたのですね。時計の音が怖かったのでしょう。',
+     '書斎の時計を見たんですね。あわせて伝えてくださった不安も、Emlisは大切に受け止めています。'),
+    ('plus', '', '青い紙を箱に戻した。', ['平穏'],
+     '青い紙を箱に戻したその瞬間、平穏が広がったようですね。昨日と同じように心が整いましたね。',
+     '青い紙を箱に戻したんですね。あわせて伝えてくださった穏やかな気持ちも、Emlisは大切に受け止めています。'),
+    ('plus', '箱のふたを閉じた。', '', ['不安'],
+     '箱のふたを閉じるという、小さな動作ですね。\nその時、「不安」を感じたのですね。前回から続く一連の流れですね。',
+     '箱のふたを閉じたんですね。あわせて伝えてくださった不安も、Emlisは大切に受け止めています。'),
 ])
 def test_initial_reply_preserves_request_qualifiers_through_save_and_reread(
         natural_case, qdb, tier, memo, action, emotions, raw, expected):
@@ -343,6 +352,50 @@ def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_as
     material = dict(current=current, past_user_records=[dict(original=old)])
     assert preserve_initial_request_and_time(
         reply, NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))) == reply
+
+
+@pytest.mark.parametrize('memo,action,emotions,history,raw', [
+    ('書斎の時計を見た瞬間に不安を感じた。', '', ['不安'], [],
+     '書斎の時計を見たその瞬間に不安を感じたんですね。'),
+    ('書斎の時計を見た。', 'その時に不安を感じた。', ['不安'], [],
+     '書斎の時計を見たその瞬間に不安を感じたんですね。'),
+    ('書斎の時計を見た。', '', ['不安', '平穏'], [],
+     '書斎の時計を見たその瞬間に不安と平穏があったのですね。'),
+    ('書斎の時計を見た。', '', ['不安'], [],
+     '書斎の時計を見たんですね。あわせて書いてくださった不安も受け止めています。'),
+    ('書斎の時計を見た。', '', ['不安'], [],
+     '書斎の時計を見たその瞬間に不安を感じたかまでは分かりません。'),
+    ('書斎の時計を見た。', '', ['不安'], [],
+     '「書斎の時計を見たその瞬間に不安を感じた」と覚えたわけではありません。'),
+    ('書斎の時計を見た。', '', ['不安'], [{'original': {'memo': '書斎の時計を見た。'}}],
+     '書斎の時計を見たその瞬間に不安を感じたと、前に話してくれましたね。'),
+    ('あなたを見た。', '', ['不安'], [], 'あなたを見たその瞬間に不安を感じたのですね。'),
+    ('病状を見た。', '', ['不安'], [], '病状を見たその瞬間に不安を感じたのですね。'),
+    ('私の時計を見た。', '', ['不安'], [], '私の時計を見たその瞬間に不安を感じたのですね。'),
+])
+def test_bare_action_repair_leaves_other_source_and_reply_shapes_unchanged(memo, action, emotions, history, raw):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
+    )
+
+    current = {'memo': memo, 'memo_action': action, 'emotions': emotions, 'emotion_details': []}
+    material = {'current': current, 'past_user_records': history}
+    request = NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))
+    reply = NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert preserve_initial_request_and_time(reply, request) == reply
+
+
+def test_bare_action_reception_reads_strong_distress_from_the_selection_only():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
+    )
+
+    current = {'memo': '窓を開けた。', 'memo_action': '', 'emotions': ['悲しみ'],
+               'emotion_details': [{'type': '悲しみ', 'strength': 'strong'}]}
+    request = NaturalReplyInput('source', json.dumps({'current': current}, ensure_ascii=False))
+    reply = NaturalReply('窓を開けたその瞬間に悲しみが生まれたのですね。', QWEN_9B_NATURAL_ALIAS, 'source')
+    assert preserve_initial_request_and_time(reply, request).text == (
+        '窓を開けたんですね。あわせて伝えてくださった強い悲しみも、Emlisは大切に受け止めています。')
 
 
 @pytest.mark.parametrize('mode', ('free', 'paid', 'downgraded'))

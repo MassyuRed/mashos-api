@@ -75,6 +75,146 @@ def test_preview_overlaps_read_only_gates_but_never_generates_before_quota(monke
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('outcome,expected', [
+    ('first', 'PIECE_SOURCE_NOT_ELIGIBLE'),
+    ('replay', None),
+    ('lookup_error', 'PIECE_TEMPORARILY_UNAVAILABLE'),
+    ('source_and_lookup_error', 'PIECE_SOURCE_NOT_FOUND'),
+    ('quota_and_source_error', 'PIECE_VISUAL_SELECTION_NOT_ALLOWED'),
+    ('owner_mismatch', 'PIECE_AUTH_REQUIRED'),
+    ('caller_cancelled', None),
+])
+def test_http_owner_overlaps_owned_replay_probe_without_admitting_body_early(monkeypatch, outcome, expected):
+    from piece_v2_store import _key_hash
+    from test_b05b_piece_visual_change import Adapter, OWNER, request
+
+    adapter = Adapter(tier='free')
+    route_owner = ('40000000-0000-4000-8000-000000000002' if outcome == 'owner_mismatch' else OWNER)
+    key = 'parallel-owner-preview'
+
+    async def run():
+        quota_started, source_started, lookup_started, release = (asyncio.Event() for _ in range(4))
+        lookup_cancelled = asyncio.Event()
+        seen = []
+
+        async def quota():
+            quota_started.set()
+            await release.wait()
+            if outcome == 'quota_and_source_error':
+                raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+            return 'free'
+
+        async def handoff(_authorization, _saved_input_id):
+            source_started.set()
+            await release.wait()
+            if outcome in ('source_and_lookup_error', 'quota_and_source_error'):
+                raise PieceContractError('PIECE_SOURCE_NOT_FOUND')
+            return adapter.handoff
+
+        async def lookup(owner, preview_id):
+            assert owner == route_owner
+            assert preview_id == preview._preview_id_for_owner_key(owner, _key_hash(key))
+            lookup_started.set()
+            try:
+                await release.wait()
+                if outcome in ('lookup_error', 'source_and_lookup_error'):
+                    raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+                if outcome in ('quota_and_source_error', 'owner_mismatch'):
+                    await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                lookup_cancelled.set()
+                raise
+            return {} if outcome == 'replay' else None
+
+        async def model(_prepared):
+            seen.append('model')
+            raise PieceContractError('PIECE_SOURCE_NOT_ELIGIBLE')
+
+        async def replay(*_args, **options):
+            assert options['load_record'] is lookup
+            assert options['expected_subscription_tier'] == 'free'
+            seen.append('read_original_preview')
+            return {'replayed': True}
+
+        async def forbidden(*_args):
+            pytest.fail('No case may write a preview')
+
+        monkeypatch.setattr(adapter, 'resolve_original_handoff', handoff)
+        service = preview.PiecePreviewService(source_adapter=adapter, model_source=model)
+        monkeypatch.setattr(service, 'read_original_preview', replay)
+        pending = asyncio.create_task(service.issue_original(None, request(adapter.handoff),
+            idempotency_key=key, ttl_seconds=600, renderer_version='synthetic-renderer.v1',
+            load_record=lookup, rpc=forbidden, read_subscription_tier=quota,
+            authenticated_owner_id=route_owner))
+        await asyncio.wait_for(asyncio.gather(quota_started.wait(), source_started.wait(), lookup_started.wait()), 1)
+        assert not seen
+        if outcome == 'caller_cancelled':
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        elif expected is not None:
+            release.set()
+            with pytest.raises(PieceContractError) as failure:
+                await asyncio.wait_for(pending, 1)
+            assert failure.value.code == expected
+        else:
+            release.set()
+            assert await pending == {'replayed': True}
+        assert seen == {'first': ['model'], 'replay': ['read_original_preview']}.get(outcome, [])
+        assert lookup_cancelled.is_set() == (
+            outcome in ('caller_cancelled', 'quota_and_source_error', 'owner_mismatch'))
+
+    asyncio.run(run())
+
+
+def test_inflight_preview_keeps_later_persisted_replay_check(monkeypatch):
+    from piece_v2_store import _key_hash
+    from test_b05b_piece_visual_change import Adapter, OWNER, request
+
+    adapter = Adapter(tier='free')
+
+    async def run():
+        active, complete = asyncio.Event(), asyncio.Event()
+        seen = []
+
+        async def original_model(_prepared):
+            active.set()
+            await complete.wait()
+
+        async def quota():
+            assert active.is_set()
+            complete.set()
+            await initial
+            return 'free'
+
+        async def read_record(owner, _preview_id):
+            assert owner == OWNER and complete.is_set()
+            seen.append('read persisted preview')
+            return {}
+
+        async def replay(*_args, **_options):
+            seen.append('return existing preview')
+            return {'replayed': True}
+
+        async def forbidden(*_args):
+            pytest.fail('Existing preview must not generate or write again')
+
+        key = 'pending-acknowledgement'
+        initial = asyncio.create_task(
+            preview._shared_model_receipt(OWNER, _key_hash(key), 'existing', original_model, None))
+        await asyncio.wait_for(active.wait(), 1)
+        service = preview.PiecePreviewService(source_adapter=adapter, model_source=forbidden)
+        monkeypatch.setattr(service, 'read_original_preview', replay)
+        result = await service.issue_original(None, request(adapter.handoff),
+            idempotency_key=key, ttl_seconds=600, renderer_version='synthetic-renderer.v1',
+            load_record=read_record, rpc=forbidden, read_subscription_tier=quota,
+            authenticated_owner_id=OWNER)
+        assert result == {'replayed': True}
+        assert seen == ['read persisted preview', 'return existing preview']
+
+    asyncio.run(run())
+
+
 def test_local_preview_review_uses_one_live_read_before_atomic_fence(monkeypatch):
     import piece_v2_store
     from test_b05b_piece_visual_change import Adapter, request
