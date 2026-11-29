@@ -486,11 +486,12 @@ def _if_output_schema(material):
     def object_tuple(items):
         return dict(type='array', prefixItems=items, items=False,
             minItems=len(items), maxItems=len(items))
+    constraint_ids = [f'constraint_{i}' for i in range(1, len(constraints) + 1)]
     if constraints:
         scenario['properties']['required_conditions'] = object_tuple([
-            obj(dict(condition_id=quoted('constraint_' + str(i)), text=quoted(field['text']),
+            obj(dict(condition_id=quoted(condition_id), text=quoted(field['text']),
                 source_refs=array(dict(type='integer', enum=[field['field']]), 1, 1)))
-            for i, field in enumerate(constraints, 1)])
+            for condition_id, field in zip(constraint_ids, constraints)])
 
     def fixed_node(node_id, kind, origin, body, anchor, sources, reasons):
         value = node_variant(origin, body, anchor, sources, reasons)
@@ -501,9 +502,12 @@ def _if_output_schema(material):
         'OBSERVED_ANCHOR', quoted(anchor['visible_label']), quoted(anchor['node_ref']),
         empty, array(text(200), maximum=0))
         for i, anchor in enumerate(material['anchors'], 1)]
+    edge_condition_refs = (array(dict(type='string', enum=constraint_ids), maximum=len(constraint_ids))
+                           if constraint_ids else array(text(100), maximum=12))
+
     def fixed_edge(edge_id, start, end):
         return obj({'edge_id': quoted(edge_id), 'from': quoted(start), 'to': quoted(end),
-            'condition_refs': array(text(100), maximum=12)})
+            'condition_refs': edge_condition_refs})
 
     edges = [fixed_edge('anchor_' + str(i) + '_to_choice', 'anchor_' + str(i), 'choice')
         for i in range(1, len(anchor_nodes) + 1)]
