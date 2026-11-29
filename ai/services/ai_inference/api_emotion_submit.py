@@ -1044,7 +1044,8 @@ async def _filter_viewer_ids_by_emotion_notification_settings(
             - is_enabled     (bool, true=receive, false=mute)
 
     Rule:
-        - If a row exists with is_enabled=false for (viewer, owner), exclude that viewer.
+        - If a row exists with is_enabled=false for (viewer, owner) or, in the
+          current path, (viewer, viewer), exclude that viewer.
         - Missing row => enabled (do not exclude).
     Boundary:
         - Global text sentinels are not sent through owner_user_id filters because
@@ -1080,19 +1081,29 @@ async def _filter_viewer_ids_by_emotion_notification_settings(
         return ids
 
     quoted_viewer_ids = _postgrest_in_quoted_values(queryable_viewer_ids)
-    quoted_owner_ids = _postgrest_in_quoted_values(owner_filter_ids)
+    params = {
+        "select": "viewer_user_id",
+        "viewer_user_id": f"in.({quoted_viewer_ids})",
+        "is_enabled": "eq.false",
+    }
+    if require_read:
+        # Match this sender or the viewer's own global choice. A mute of a
+        # different sender who happens to be another viewer has no effect here.
+        owner_filter = f"owner_user_id.eq.{owner_filter_ids[0]}"
+        global_filters = [
+            f"and(viewer_user_id.eq.{uid},owner_user_id.eq.{uid})"
+            for uid in queryable_viewer_ids
+        ]
+        params["or"] = "(" + ",".join([owner_filter, *global_filters]) + ")"
+    else:
+        quoted_owner_ids = _postgrest_in_quoted_values(owner_filter_ids)
+        params["owner_user_id"] = f"in.({quoted_owner_ids})"
 
     try:
-        # Fetch only disabled rows for this owner. Do not include global text
-        # sentinels in owner_user_id because the read view may be uuid-typed.
+        # Fetch only disabled rows using UUID values for the sender and viewers.
         resp = await _sb_get_shared(
             f"/rest/v1/{EMOTION_NOTIFICATION_SETTINGS_READ_TABLE}",
-            params={
-                "select": "viewer_user_id",
-                "owner_user_id": f"in.({quoted_owner_ids})",
-                "viewer_user_id": f"in.({quoted_viewer_ids})",
-                "is_enabled": "eq.false",
-            },
+            params=params,
             timeout=5.0,
         )
 
@@ -1136,9 +1147,10 @@ async def _filter_current_emotion_recipients(*, owner_user_id: str, viewer_user_
     # A receiver preference can narrow delivery, but never grant a missing sender permission.
     approved = await permitted_emotion_recipients(owner_user_id, viewer_user_ids)
     recipients = []
-    for start in range(0, len(approved), 100):
+    # Bound the URL length when the settings query includes viewer/owner pairs.
+    for start in range(0, len(approved), 32):
         recipients.extend(await _filter_viewer_ids_by_emotion_notification_settings(
-            viewer_user_ids=approved[start:start + 100],
+            viewer_user_ids=approved[start:start + 32],
             owner_user_id=owner_user_id,
             require_read=True,
         ))

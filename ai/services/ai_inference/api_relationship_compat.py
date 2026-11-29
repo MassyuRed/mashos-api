@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Header, Path, Query
 
+from api_emotion_submit import EMOTION_NOTIFICATION_GLOBAL_OWNER_ID, FRIEND_NOTIFICATION_GLOBAL_OWNER_ID
 from api_follow import (
     FriendNotificationSettingResponse,
     FriendNotificationSettingUpsertBody,
@@ -429,7 +430,12 @@ def register_relationship_compat_routes(app: FastAPI) -> None:
             detail='Legacy /friends/notification-settings compat failed',
             authorization=authorization,
         )
-        return FriendNotificationSettingsResponse(**payload)
+        response = FriendNotificationSettingsResponse(**payload)
+        for setting in response.settings:
+            if setting.owner_user_id == EMOTION_NOTIFICATION_GLOBAL_OWNER_ID:
+                # Historical clients look for the old pseudo-owner in this field.
+                setting.friend_user_id = FRIEND_NOTIFICATION_GLOBAL_OWNER_ID
+        return response
 
     @app.post('/friends/notification-settings/{friend_user_id}', response_model=FriendNotificationSettingResponse)
     async def compat_friends_notification_setting_upsert(

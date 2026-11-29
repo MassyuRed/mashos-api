@@ -11,9 +11,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import os
 from typing import List, Optional
+from uuid import UUID
 
 from fastapi import FastAPI, Header, HTTPException, Path
 
+from api_emotion_submit import (
+    EMOTION_NOTIFICATION_GLOBAL_OWNER_ID,
+    EMOTION_NOTIFICATION_GLOBAL_OWNER_IDS,
+)
 from api_follow import (
     FriendNotificationSettingItem,
     FriendNotificationSettingResponse,
@@ -23,7 +28,6 @@ from api_follow import (
     _invalidate_friend_api_caches,
     _resolve_user_id_from_token,
     _sb_get,
-    _sb_patch,
     _sb_post,
     logger,
 )
@@ -85,6 +89,9 @@ def register_emotion_notification_settings_routes(app: FastAPI) -> None:
                 fid = r.get("owner_user_id")
                 enabled = r.get("is_enabled")
                 if isinstance(fid, str) and fid:
+                    # The viewer's own UUID is reserved for their global choice.
+                    if fid == me:
+                        fid = EMOTION_NOTIFICATION_GLOBAL_OWNER_ID
                     settings.append(
                         FriendNotificationSettingItem(
                             owner_user_id=fid,
@@ -109,70 +116,35 @@ def register_emotion_notification_settings_routes(app: FastAPI) -> None:
         owner_user_id = (friend_user_id or "").strip()
         if not owner_user_id:
             raise HTTPException(status_code=400, detail="friend_user_id is required")
-        if owner_user_id == me:
-            raise HTTPException(status_code=400, detail="You cannot set notification setting for yourself")
+        if owner_user_id in EMOTION_NOTIFICATION_GLOBAL_OWNER_IDS:
+            stored_owner_user_id = me
+        else:
+            try:
+                stored_owner_user_id = str(UUID(owner_user_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid friend_user_id") from None
+            if stored_owner_user_id == me:
+                raise HTTPException(status_code=400, detail="You cannot set notification setting for yourself")
 
         is_enabled = bool(body.is_enabled)
-        now = datetime.now(timezone.utc).isoformat()
-
-        resp_get = await _sb_get(
-            "/rest/v1/friend_notification_settings",
-            params={
-                "select": "viewer_user_id,owner_user_id,is_enabled",
-                "viewer_user_id": f"eq.{me}",
-                "owner_user_id": f"eq.{owner_user_id}",
-                "limit": "1",
+        resp = await _sb_post(
+            "/rest/v1/friend_notification_settings?on_conflict=viewer_user_id,owner_user_id",
+            json={
+                "viewer_user_id": me,
+                "owner_user_id": stored_owner_user_id,
+                "is_enabled": is_enabled,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
+            prefer="resolution=merge-duplicates,return=minimal",
         )
-
-        if resp_get.status_code == 404:
+        if resp.status_code == 404:
             raise HTTPException(status_code=501, detail="friend_notification_settings table is not configured")
-        if resp_get.status_code >= 300:
+        if resp.status_code not in (200, 201, 204):
             logger.error(
-                "Supabase get friend_notification_settings failed: %s %s",
-                resp_get.status_code,
-                resp_get.text[:1500],
+                "Supabase upsert friend_notification_settings failed: %s",
+                resp.status_code,
             )
-            raise HTTPException(status_code=502, detail="Failed to query notification settings")
-
-        rows = resp_get.json()
-        exists = bool(isinstance(rows, list) and rows)
-
-        if exists:
-            resp_upd = await _sb_patch(
-                "/rest/v1/friend_notification_settings",
-                params={
-                    "viewer_user_id": f"eq.{me}",
-                    "owner_user_id": f"eq.{owner_user_id}",
-                },
-                json={"is_enabled": is_enabled, "updated_at": now},
-                prefer="return=minimal",
-            )
-            if resp_upd.status_code not in (200, 204):
-                logger.error(
-                    "Supabase update friend_notification_settings failed: %s %s",
-                    resp_upd.status_code,
-                    resp_upd.text[:1500],
-                )
-                raise HTTPException(status_code=502, detail="Failed to update notification setting")
-        else:
-            resp_ins = await _sb_post(
-                "/rest/v1/friend_notification_settings",
-                json={
-                    "viewer_user_id": me,
-                    "owner_user_id": owner_user_id,
-                    "is_enabled": is_enabled,
-                    "updated_at": now,
-                },
-                prefer="return=minimal",
-            )
-            if resp_ins.status_code not in (200, 201, 204):
-                logger.error(
-                    "Supabase insert friend_notification_settings failed: %s %s",
-                    resp_ins.status_code,
-                    resp_ins.text[:1500],
-                )
-                raise HTTPException(status_code=502, detail="Failed to save notification setting")
+            raise HTTPException(status_code=502, detail="Failed to save notification setting")
 
         await _invalidate_friend_api_caches(me)
         return FriendNotificationSettingResponse(
