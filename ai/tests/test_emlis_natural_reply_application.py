@@ -292,6 +292,51 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
     assert all(x not in public for x in ("source_prefix_ref", "material_json", "NATURAL_REPLY", "self-hosted-test-4b"))
 
 
+@pytest.mark.parametrize('mode', ('free', 'paid', 'downgraded'))
+def test_free_saved_reply_does_not_depend_on_a_related_context_lookup(natural_case, qdb, monkeypatch, mode):
+    user, parent, service, calls = natural_case
+    if mode != 'free':
+        qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+        past = insert_past(qdb, user, '昨日も会議の資料を読み直した。')
+    saved = run(service.start(user, parent))
+    assert saved['current_observation']['text'] == BODY
+    snapshot = run(service.store.read(user, input_id=parent))
+    guards = snapshot['thread']['data']['context_guards']
+    assert [guard[0] for guard in guards] == ([] if mode == 'free' else [past])
+    if mode == 'downgraded':
+        qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+
+    lookups = []
+
+    async def context_unavailable(name, payload, **kwargs):
+        lookups.append(name)
+        if name == 'emlis_thread_related_context':
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', context_unavailable)
+    if mode == 'free':
+        assert run(service.get(user, parent)) == saved
+        assert lookups == ['emlis_thread_read']
+        with pytest.raises(ThreadStoreError) as unauthorized:
+            run(service.get(str(uuid4()), parent))
+        assert unauthorized.value.status == 404
+        assert lookups[-1] == 'emlis_thread_read' and len(lookups) == 2
+    else:
+        with pytest.raises(ThreadStoreError) as unavailable:
+            run(service.get(user, parent))
+        assert unavailable.value.status == 503
+        assert lookups == ['emlis_thread_read', 'emlis_thread_related_context']
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', qdb.rpc)
+    reread = run(service.get(user, parent))
+    if mode == 'downgraded':
+        assert reread['current_observation'] is None and reread['body_state'] == 'CONTEXT_CHANGED'
+        assert not any(event['kind'] == 'OBSERVATION' for event in reread['timeline'])
+    else:
+        assert reread == saved
+    assert len(calls) == 1
+
+
 def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_address(natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import RECIPIENT_VOICE_VERSION
 

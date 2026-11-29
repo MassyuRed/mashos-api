@@ -482,7 +482,19 @@ class EmlisThreadService:
         return dto
 
     async def get(self, user_id, input_id):
-        snapshot = await self._hydrate(user_id, await self.store.read(user_id, input_id=input_id))
+        snapshot = await self.store.read(user_id, input_id=input_id)
+        thread = snapshot.get('thread') or {}
+        data = thread.get('data', {})
+        if (snapshot['tier'] == data.get('started_tier') == data.get('evaluated_tier') == 'free'
+                and thread.get('last_observation_event_id')
+                and data.get('runtime_profile') == Q3_PROFILE and data.get('response_profile') == NATURAL_REPLY_PROFILE
+                and all(data.get(key, []) == [] for key in (
+                    'context_guards', 'context_feedback', 'frame_target_dependencies'))):
+            # The saved read already verifies owner, tier and retention. The
+            # related-context SQL returns these empty lists for Free readers.
+            snapshot['context'] = {'history': [], 'feedback': [], 'frame_target_dependencies': []}
+        else:
+            snapshot = await self._hydrate(user_id, snapshot)
         return self._dto(snapshot)
 
     async def _hydrate(self, user_id, snapshot, *, fresh=False):

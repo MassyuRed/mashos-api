@@ -300,6 +300,13 @@ async def save_intent(owner, request):
         except ValueError:
             raise HTTPException(422, 'analysis_if_selection_invalid') from None
         identity = await store.commit_intent(owner, request['source_scenario_set_ref'], key_hash, request_hash, saved.to_storage())
+        try:
+            return await get_artifact(owner, 'saved_intent', identity)
+        except HTTPException as exc:
+            if (exc.status_code, exc.detail) != (503, 'analysis_storage_unavailable'):
+                raise
+        # The write is confirmed. A second read still checks the owner, plan,
+        # current sources and storage before returning the saved selection.
         return await get_artifact(owner, 'saved_intent', identity)
 
 

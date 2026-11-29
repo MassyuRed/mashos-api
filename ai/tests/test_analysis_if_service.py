@@ -199,6 +199,54 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('failures, expected', [
+    ([(503, 'analysis_storage_unavailable')], None),
+    ([(503, 'analysis_storage_unavailable'), (503, 'analysis_storage_unavailable')], 503),
+    ([(503, 'analysis_storage_unavailable'), (403, 'analysis_if_access_unavailable')], 403),
+    ([(404, 'analysis_if_unavailable')], 404),
+    ([(503, 'analysis_if_saved_artifact_invalid')], 503),
+])
+async def test_confirmed_intent_save_retries_only_transient_read_failures(setup, monkeypatch, failures, expected):
+    base, rpc = setup
+    model = AsyncMock(side_effect=response)
+    created = await service.create_scenario_set(OWNER, request_body(base), model_source=model)
+    selected = created['projection']['scenarios'][1]
+    request = dict(source_scenario_set_ref=created['scenario_set_ref'],
+        selected_scenario_ref=selected['scenario_ref'], user_note='考え直すときのために残します。',
+        idempotency_key='person-selected-second')
+    read_ids = []
+    read = store.read
+
+    async def read_with_failure(owner, kind, **kwargs):
+        if kind == 'saved_intent' and kwargs.get('identity'):
+            read_ids.append(kwargs['identity'])
+            attempt = len(read_ids) - 1
+            if attempt < len(failures):
+                raise HTTPException(*failures[attempt])
+        return await read(owner, kind, **kwargs)
+
+    monkeypatch.setattr(store, 'read', read_with_failure)
+    if expected is None:
+        saved = await service.save_intent(OWNER, request)
+        assert saved['selected_scenario_label'] == selected['visible_label']
+        assert saved['projection']['visible_note'] == request['user_note']
+    else:
+        with pytest.raises(HTTPException) as error:
+            await service.save_intent(OWNER, request)
+        assert error.value.status_code == expected
+        assert error.value.detail == failures[-1][1]
+    identity = rpc.rows['saved_intent'][0]['id']
+    assert read_ids == [identity] * (2 if failures[0][1] == 'analysis_storage_unavailable' else 1)
+    if expected is None:
+        assert saved == await service.get_artifact(OWNER, 'saved_intent', identity)
+        replayed = await service.save_intent(OWNER, request)
+        assert replayed == dict(saved, idempotency_replayed=True)
+    assert len(rpc.rows['saved_intent']) == 1
+    assert sum(name == 'analysis_if_intent_commit' for name, _ in rpc.calls) == 1
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_missing_intent_or_constraints_asks_before_model_or_write(setup):
     base, rpc = setup
     for field,value,reason in [('branch_intent_text',None,'analysis_if_intent_required'),
