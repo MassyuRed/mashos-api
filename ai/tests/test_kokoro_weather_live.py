@@ -161,15 +161,30 @@ async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_de
             return await client.get("/analysis/kokoro-weather" + query, headers={"Authorization": "Bearer valid"})
         assert (await get_weather()).json()["summary"]["input_count"] == 0
         source.extend(example_rows())
+        revisions = (await get_weather("?revisions_only=true&user_id=other")).json()
+        assert revisions["version"] == "kokoro.weather.revisions.v1"
         for period in ("today", "week", "month"):
             result = await get_weather(f"?period={period}&user_id=other")
             assert result.status_code == 200
             assert result.headers["cache-control"] == "private, no-store"
             assert result.json()["summary"]["input_count"] == 6
+            assert revisions["periods"][period] == {
+                "start_date": result.json()["start_date"],
+                "revision": result.json()["revision"],
+                "has_records": True,
+            }
+        source.append(row("2026-11-08T21:20:00+09:00", ("SelfInsight", "strong")))
+        assert (await get_weather("?revisions_only=true")).json()["periods"] == revisions["periods"]
+        source[0]["emotion_details"][0]["strength"] = "weak"
+        corrected = (await get_weather("?revisions_only=true")).json()["periods"]
+        assert all(corrected[p]["revision"] != revisions["periods"][p]["revision"] for p in corrected)
         source.clear()
+        removed = (await get_weather("?revisions_only=true")).json()["periods"]
+        assert all(not removed[p]["has_records"] and removed[p]["revision"] != corrected[p]["revision"] for p in removed)
         assert (await get_weather()).json()["summary"]["input_count"] == 0
         assert (await get_weather("?period=month&anchor=2026-09-01")).status_code == 403
-        for query in ("?period=year", "?anchor=2026-11-09", "?anchor=2026-02-30", "?anchor=0001-01-01"):
+        for query in ("?period=year", "?anchor=2026-11-09", "?anchor=2026-02-30", "?anchor=0001-01-01",
+                      "?revisions_only=true&anchor=2026-11-08"):
             assert (await get_weather(query)).status_code == 422
         monkeypatch.setattr(weather, "sb_get", AsyncMock(return_value=httpx.Response(200, text="bad-json")))
         assert (await get_weather()).status_code == 503

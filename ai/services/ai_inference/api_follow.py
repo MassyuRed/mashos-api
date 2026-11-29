@@ -32,6 +32,7 @@ import logging
 import os
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Path
@@ -156,6 +157,8 @@ class FriendUnreadStatusResponse(BaseModel):
     feed_unread: bool = Field(default=False, description="Whether friend feed has unread items")
     requests_unread: bool = Field(default=False, description="Whether incoming friend requests have unread items")
     incoming_pending_count: int = Field(default=0, description="Incoming pending friend request count")
+    feed_head_created_at: Optional[str] = None
+    requests_head_created_at: Optional[str] = None
     feed_last_read_at: Optional[str] = None
     requests_last_read_at: Optional[str] = None
 
@@ -201,6 +204,10 @@ async def _sb_get(
         timeout=8.0,
         headers=_sb_headers_json(prefer=prefer),
     )
+
+
+class FollowRequestsReadBody(BaseModel):
+    request_id: Optional[UUID] = None
 
 
 async def _sb_post(path: str, *, json: Any, prefer: Optional[str] = None) -> httpx.Response:
@@ -324,11 +331,12 @@ async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Op
         )
     except Exception as exc:
         logger.warning("Supabase %s head+count failed: %s", FOLLOW_REQUESTS_TABLE, exc)
-        resp = None
+        raise HTTPException(status_code=503, detail="Failed to query follow request status") from None
 
     if resp is not None and resp.status_code < 300:
         rows = resp.json()
-        rows = rows if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            raise HTTPException(status_code=503, detail="Invalid follow request status")
         latest_created_at: Optional[str] = None
         if rows and isinstance(rows[0], dict):
             value = rows[0].get("created_at")
@@ -339,8 +347,9 @@ async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Op
             total_count = await _fetch_current_incoming_pending_count(user_id)
         return latest_created_at, max(0, int(total_count or 0))
 
-    if resp is not None and resp.status_code >= 300:
+    if resp.status_code != 404:
         logger.warning("Supabase %s head+count failed: %s %s", FOLLOW_REQUESTS_TABLE, resp.status_code, resp.text[:1500])
+        raise HTTPException(status_code=503, detail="Failed to query follow request status")
 
     try:
         legacy_resp = await _sb_get(
@@ -356,18 +365,15 @@ async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Op
         )
     except Exception as exc:
         logger.warning("Supabase %s head+count failed: %s", LEGACY_FRIEND_REQUESTS_TABLE, exc)
-        latest_created_at = await _latest_friend_request_created_at(user_id)
-        total_count = await _fetch_incoming_pending_count(user_id)
-        return latest_created_at, total_count
+        raise HTTPException(status_code=503, detail="Failed to query follow request status") from None
 
     if legacy_resp.status_code >= 300:
         logger.warning("Supabase %s head+count failed: %s %s", LEGACY_FRIEND_REQUESTS_TABLE, legacy_resp.status_code, legacy_resp.text[:1500])
-        latest_created_at = await _latest_friend_request_created_at(user_id)
-        total_count = await _fetch_incoming_pending_count(user_id)
-        return latest_created_at, total_count
+        raise HTTPException(status_code=503, detail="Failed to query follow request status")
 
     rows = legacy_resp.json()
-    rows = rows if isinstance(rows, list) else []
+    if not isinstance(rows, list):
+        raise HTTPException(status_code=503, detail="Invalid follow request status")
     latest_created_at: Optional[str] = None
     if rows and isinstance(rows[0], dict):
         value = rows[0].get("created_at")
@@ -395,6 +401,8 @@ async def get_friend_unread_status_payload_for_user(user_id: str) -> Dict[str, A
         feed_unread=_has_newer_iso(latest_feed_created_at, feed_last_read_at),
         requests_unread=_has_newer_iso(latest_request_created_at, requests_last_read_at),
         incoming_pending_count=int(incoming_pending_count or 0),
+        feed_head_created_at=latest_feed_created_at,
+        requests_head_created_at=latest_request_created_at,
         feed_last_read_at=feed_last_read_at,
         requests_last_read_at=requests_last_read_at,
     )
@@ -915,7 +923,7 @@ async def _fetch_last_read_at(table_name: str, user_id: str) -> Optional[str]:
         return None
     if resp.status_code >= 300:
         logger.warning("Supabase %s select failed: %s %s", table_name, resp.status_code, resp.text[:1500])
-        return None
+        raise HTTPException(status_code=503, detail="Failed to query unread state")
     rows = resp.json()
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         value = rows[0].get("last_read_at")
@@ -930,11 +938,19 @@ async def _upsert_last_read_at(table_name: str, user_id: str, last_read_at: str)
     resp = await _sb_post(
         f"/rest/v1/{table_name}?on_conflict=user_id",
         json={"user_id": user_id, "last_read_at": last_read_at},
-        prefer="resolution=merge-duplicates,return=minimal",
+        prefer="resolution=ignore-duplicates,return=minimal",
     )
-    if resp.status_code == 404:
+    if resp.status_code not in (200, 201, 204):
         return False
-    return resp.status_code in (200, 201)
+    # The comparison happens at the database so an older read on another device
+    # cannot overwrite a newer one, even if the two requests finish out of order.
+    updated = await _sb_patch(
+        f"/rest/v1/{table_name}",
+        params={"user_id": f"eq.{user_id}", "last_read_at": f"lt.{last_read_at}"},
+        json={"last_read_at": last_read_at},
+        prefer="return=minimal",
+    )
+    return updated.status_code in (200, 204)
 
 
 async def _latest_emotion_log_feed_created_at(user_id: str) -> Optional[str]:
@@ -1380,6 +1396,7 @@ def register_follow_routes(app: FastAPI) -> None:
     @app.post("/follow/requests/read", response_model=FriendUnreadMarkReadResponse)
     @app.post("/emotion-log/unread/read-requests", response_model=FriendUnreadMarkReadResponse)
     async def post_friend_requests_mark_read(
+        body: Optional[FollowRequestsReadBody] = None,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> FriendUnreadMarkReadResponse:
         access_token = _extract_bearer_token(authorization)
@@ -1387,7 +1404,28 @@ def register_follow_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
         me = await _resolve_user_id_from_token(access_token)
-        last_read_at = await _latest_friend_request_created_at(me) or datetime.now(timezone.utc).isoformat()
+        if body and body.request_id:
+            response = await _sb_get(
+                f"/rest/v1/{FOLLOW_REQUESTS_TABLE}",
+                params={
+                    "select": "created_at",
+                    "target_user_id": f"eq.{me}",
+                    "id": f"eq.{body.request_id}",
+                    "limit": "1",
+                },
+            )
+            rows = response.json() if response.status_code < 300 else None
+            if not isinstance(rows, list):
+                raise HTTPException(status_code=502, detail="Failed to find the viewed follow request")
+            last_read_at = str(rows[0].get("created_at") or "") if rows and isinstance(rows[0], dict) else ""
+            if _parse_iso_utc(last_read_at) is None:
+                raise HTTPException(status_code=404, detail="Follow request is no longer pending")
+        else:
+            last_read_at = await _latest_friend_request_created_at(me) or datetime.now(timezone.utc).isoformat()
+
+        previous_read_at = await _fetch_last_read_at("friend_request_reads", me)
+        if previous_read_at and not _has_newer_iso(last_read_at, previous_read_at):
+            return FriendUnreadMarkReadResponse(last_read_at=previous_read_at)
 
         ok = await _upsert_last_read_at("friend_request_reads", me, last_read_at)
         if not ok:

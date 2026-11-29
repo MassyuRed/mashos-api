@@ -296,6 +296,11 @@ def test_native_resonance_is_retained_on_read_and_removed_without_duplicates(app
         history = send('GET', HISTORY, token='follower')
         assert history.headers['cache-control'] == 'private, no-store'
         assert history.json()['items'] == ([dict(item, saved_at=RESONATED_AT)] if state_value else [])
+        history_status = send('GET', HISTORY + '&status_only=true&limit=1', token='follower')
+        assert history_status.headers['cache-control'] == 'private, no-store'
+        assert history_status.json()['items'] == (
+            [{"q_instance_id": item["q_instance_id"], "saved_at": RESONATED_AT}] if state_value else []
+        )
         assert send('GET', '/nexus/history/resonances', token='follower').json()['items'] == []
 
 

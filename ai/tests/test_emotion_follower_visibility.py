@@ -66,7 +66,9 @@ def test_feed_unread_and_nexus_compat_recheck_current_owner_choices(monkeypatch)
             response = await http.get("/emotion-log/feed")
             assert response.status_code == 200 and response.json()["items"][0]["id"] == 9
             assert response.headers["cache-control"] == "private, no-store"
-            assert (await http.get("/emotion-log/unread-status")).json()["feed_unread"]
+            unread = await http.get("/emotion-log/unread-status")
+            assert unread.headers["cache-control"] == "private, no-store"
+            assert unread.json()["feed_unread"] and unread.json()["feed_head_created_at"] == HEAD
             state["allowed"] = False
             assert (await http.get("/emotion-log/feed")).json()["items"] == []
             for alias in ("/nexus/emotion-log", "/friends/feed"):
@@ -78,6 +80,74 @@ def test_feed_unread_and_nexus_compat_recheck_current_owner_choices(monkeypatch)
             state["unavailable"] = True
             denied = await http.get("/emotion-log/feed")
             assert denied.status_code == 503 and "PRIVATE DATABASE DIAGNOSTIC" not in denied.text
+
+    asyncio.run(flow())
+
+
+def test_emotion_read_rejects_invalid_or_unavailable_timestamps_and_preserves_later_arrivals(monkeypatch):
+    monkeypatch.setattr(log, "_resolve_user_id_from_token", AsyncMock(return_value=VIEWER))
+    monkeypatch.setattr(log, "_fetch_last_read_at", AsyncMock(return_value=None))
+    head = AsyncMock(return_value=HEAD)
+    save = AsyncMock(return_value=True)
+    monkeypatch.setattr(log, "_emotion_log_feed_head_created_at_for_viewer", head)
+    monkeypatch.setattr(log, "_upsert_last_read_at", save)
+    monkeypatch.setattr(log, "_invalidate_friend_api_caches", AsyncMock())
+    app = FastAPI()
+    log.register_emotion_log_routes(app)
+
+    async def flow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test.invalid",
+                                     headers={"Authorization": "Bearer viewer"}) as http:
+            endpoint = "/emotion-log/unread/read-feed"
+            for timestamp, code in [("invalid", 422), ("2099-01-01T00:00:00Z", 409)]:
+                response = await http.post(endpoint, json={"last_seen_created_at": timestamp})
+                assert response.status_code == code
+            save.assert_not_awaited()
+            shown = "2026-01-01T00:00:00Z"
+            response = await http.post(endpoint, json={"last_seen_created_at": shown})
+            assert response.json()["last_read_at"] == shown
+            save.assert_awaited_once_with("friend_feed_reads", VIEWER, shown)
+            head.return_value = None
+            response = await http.post(endpoint, json={"last_seen_created_at": HEAD})
+            assert response.status_code == 409
+            assert save.await_count == 1
+
+    asyncio.run(flow())
+
+
+def test_read_cursor_persistence_never_rewinds_when_an_older_write_finishes_late(monkeypatch):
+    saved = {}
+    old = "2026-10-01T00:00:00Z"
+    new = "2026-10-02T00:00:00Z"
+
+    async def post(_path, *, json, prefer):
+        assert prefer == "resolution=ignore-duplicates,return=minimal"
+        saved.setdefault(json["user_id"], json["last_read_at"])
+        return httpx.Response(201)
+
+    async def flow():
+        let_older_finish = asyncio.Event()
+        older_started = asyncio.Event()
+
+        async def patch(_path, *, params, json, prefer):
+            assert prefer == "return=minimal"
+            candidate = json["last_read_at"]
+            assert params == {"user_id": f"eq.{VIEWER}", "last_read_at": f"lt.{candidate}"}
+            if candidate == old:
+                older_started.set()
+                await let_older_finish.wait()
+            if saved[VIEWER] < candidate:
+                saved[VIEWER] = candidate
+            return httpx.Response(204)
+
+        monkeypatch.setattr(follow, "_sb_post", post)
+        monkeypatch.setattr(follow, "_sb_patch", patch)
+        delayed = asyncio.create_task(follow._upsert_last_read_at("friend_feed_reads", VIEWER, old))
+        await older_started.wait()
+        assert await follow._upsert_last_read_at("friend_feed_reads", VIEWER, new)
+        let_older_finish.set()
+        assert await delayed
+        assert saved[VIEWER] == new
 
     asyncio.run(flow())
 

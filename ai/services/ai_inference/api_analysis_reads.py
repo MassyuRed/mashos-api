@@ -19,7 +19,12 @@ from supabase_client import sb_get
 from analysis_summary_reader import get_myweb_home_summary_from_artifacts
 from input_summary_reader import get_input_summary_snapshot
 from emlis_context_anchor_service import sanitize_content_json_for_public_read
-from kokoro_weather_service import build_current_kokoro_weather, build_live_kokoro_weather, with_previous_available
+from kokoro_weather_service import (
+    build_current_kokoro_weather,
+    build_live_kokoro_weather,
+    build_live_kokoro_weather_revisions,
+    with_previous_available,
+)
 from api_analysis_reports import _is_kokoro_weather_report_row
 
 try:
@@ -496,6 +501,7 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         response: Response,
         period: Literal["today", "week", "month"] = "today",
         anchor: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        revisions_only: bool = False,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Dict[str, Any]:
         me = await _require_user_id(authorization)
@@ -504,6 +510,12 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         bounds = history_retention_window_utc(tier, now_utc=now)
         response.headers["Cache-Control"] = "private, no-store"
         try:
+            if revisions_only:
+                if anchor is not None:
+                    raise ValueError("revisions are only available for current periods")
+                return await build_live_kokoro_weather_revisions(
+                    me, now_utc=now, history_start_utc=bounds.get("start_utc")
+                )
             return await build_live_kokoro_weather(me, period=period, anchor=anchor, now_utc=now, history_start_utc=bounds.get("start_utc"))
         except PermissionError:
             raise HTTPException(status_code=403, detail="history_retention")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -516,6 +518,28 @@ def _live_aggregate(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _live_weather_rows(rows, read_start, end, now):
+    usable = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("is_secret") is not False:
+            continue
+        created = _parse_iso_utc(row.get("created_at"))
+        if created is not None and read_start <= created < end and created <= now:
+            if sum(_row_emotion_weights(row).values()):
+                usable.append(row)
+    return sorted(usable, key=lambda row: (_parse_iso_utc(row["created_at"]), str(row.get("id", ""))))
+
+
+def _live_weather_revision(rows):
+    # Use the displayed timestamp and normalized strengths. Notes, statuses
+    # that change as time elapses, and self-understanding rows do not enter.
+    observed = [
+        (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
+        for row in rows
+    ]
+    return hashlib.sha256(json.dumps(observed, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
 def build_live_kokoro_weather_from_rows(
     rows: List[Dict[str, Any]], *, period: str = "today", anchor: Optional[str] = None,
     now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
@@ -525,16 +549,7 @@ def build_live_kokoro_weather_from_rows(
     read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
     if read_start >= end or read_start > now:
         raise PermissionError("outside history retention")
-    usable = []
-    for row in rows:
-        if not isinstance(row, dict) or row.get("is_secret") is not False:
-            continue
-        created = _parse_iso_utc(row.get("created_at"))
-        if created is None or not (read_start <= created < end and created <= now):
-            continue
-        if sum(_row_emotion_weights(row).values()):
-            usable.append(row)
-    usable.sort(key=lambda row: (_parse_iso_utc(row["created_at"]), str(row.get("id", ""))))
+    usable = _live_weather_rows(rows, read_start, end, now)
     summary = _live_aggregate(usable)
     summary["recorded_days"] = len({_parse_iso_utc(row["created_at"]).astimezone(JST).date() for row in usable})
     days = []
@@ -569,7 +584,7 @@ def build_live_kokoro_weather_from_rows(
             } for row in bucket_rows]
             buckets.append(item)
     return {
-        "version": "kokoro.weather.live.v1", "period": period,
+        "version": "kokoro.weather.live.v1", "period": period, "revision": _live_weather_revision(usable),
         "start_date": start.date().isoformat(), "end_date": (display_end - DAY).date().isoformat(),
         "observed_through": _iso_jst(min(now, end)), "read_at": _iso_jst(now), "history_start": _iso_jst(read_start),
         "partial_history": read_start > start,
@@ -579,15 +594,7 @@ def build_live_kokoro_weather_from_rows(
     }
 
 
-async def build_live_kokoro_weather(
-    user_id: str, *, period: str = "today", anchor: Optional[str] = None,
-    now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
-) -> Dict[str, Any]:
-    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    start, end, _, _ = _live_period(period, anchor, now)
-    read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
-    if read_start >= end or read_start > now:
-        raise PermissionError("outside history retention")
+async def _fetch_live_weather_rows(user_id, read_start, end, now):
     rows, cursor = [], None
     while True:
         clauses = [f"created_at.gte.{_iso_z(read_start)}", f"created_at.lte.{_iso_z(now)}", f"created_at.lt.{_iso_z(end)}", "is_secret.eq.false"]
@@ -618,6 +625,37 @@ async def build_live_kokoro_weather(
         ) <= (_parse_iso_utc(cursor[0]), str(cursor[1]))):
             raise RuntimeError("invalid_kokoro_weather_cursor")
         cursor = next_cursor
+    return rows
+
+
+async def build_live_kokoro_weather_revisions(
+    user_id: str, *, now_utc: datetime, history_start_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    now = now_utc.astimezone(timezone.utc)
+    bounds = {period: _live_period(period, None, now)[:2] for period in ("today", "week", "month")}
+    start = min(start for start, _ in bounds.values()).astimezone(timezone.utc)
+    # Only the owner, timestamp, ID and the chart's category/strength columns
+    # are selected. Reuse one bounded scan and skip every chart projection.
+    rows = await _fetch_live_weather_rows(user_id, max(start, history_start_utc or start),
+                                         max(end for _, end in bounds.values()), now)
+    revisions = {}
+    for period, (start, end) in bounds.items():
+        usable = _live_weather_rows(rows, max(start, history_start_utc or start), end, now)
+        revisions[period] = {"start_date": start.date().isoformat(),
+                             "revision": _live_weather_revision(usable), "has_records": bool(usable)}
+    return {"version": "kokoro.weather.revisions.v1", "read_at": _iso_jst(now), "periods": revisions}
+
+
+async def build_live_kokoro_weather(
+    user_id: str, *, period: str = "today", anchor: Optional[str] = None,
+    now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    start, end, _, _ = _live_period(period, anchor, now)
+    read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
+    if read_start >= end or read_start > now:
+        raise PermissionError("outside history retention")
+    rows = await _fetch_live_weather_rows(user_id, read_start, end, now)
     return build_live_kokoro_weather_from_rows(rows, period=period, anchor=anchor, now_utc=now, history_start_utc=history_start_utc)
 
 

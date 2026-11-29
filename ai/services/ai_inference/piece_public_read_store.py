@@ -128,6 +128,66 @@ def _native_piece_uuid(public_id: str) -> str:
     return piece_id
 
 
+async def fetch_native_piece_unread_state(
+    viewer_user_id: str, public_ids: Optional[Set[str]] = None, *, limit: int = 21,
+) -> dict:
+    """Read the latest feed candidates or just the state of the supplied page."""
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        piece_ids = None if public_ids is None else sorted(_native_piece_uuid(iid) for iid in public_ids)
+        response = await _sb_post_rpc_shared("piece_read_public_unread_v2", {
+            "p_viewer_user_id": str(UUID(viewer_user_id)),
+            "p_piece_ids": piece_ids,
+            "p_feed_limit": limit,
+        }, timeout=8.0)
+        body = response.json()
+        if response.status_code != 200 or type(body) is not dict:
+            raise ValueError
+        if public_ids is not None:
+            eligible = body.get("eligible_ids")
+            unread = body.get("unread_ids")
+            if (type(eligible) is not list or type(unread) is not list
+                    or any(type(iid) is not str for iid in eligible + unread)
+                    or not set(unread) <= set(eligible) <= public_ids):
+                raise ValueError
+        else:
+            rows = body.get("items")
+            if type(rows) is not list or len(rows) > limit:
+                raise ValueError
+            for row in rows:
+                _native_piece_uuid(row["public_id"])
+                owner = str(UUID(row["owner_user_id"]))
+                published = datetime.fromisoformat(row["published_at"])
+                if (published.utcoffset() is None or type(row["is_new"]) is not bool
+                        or (owner == viewer_user_id and row["is_new"])):
+                    raise ValueError
+                row["published_at"] = published.astimezone(timezone.utc).isoformat()
+        return body
+    except Exception:
+        raise HTTPException(503, "Piece unread state unavailable", headers=headers) from None
+
+
+async def mark_native_piece_read(viewer_user_id: str, public_id: str) -> None:
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        piece_id = _native_piece_uuid(public_id)
+    except ValueError:
+        raise HTTPException(404, "Piece not found", headers=headers) from None
+    try:
+        response = await _sb_post_rpc_shared("piece_mark_public_read_v2", {
+            "p_viewer_user_id": str(UUID(viewer_user_id)), "p_piece_id": piece_id,
+        }, timeout=8.0)
+        body = response.json()
+        if response.status_code == 400 and isinstance(body, dict) and body.get("message") == "PIECE_NOT_FOUND":
+            raise HTTPException(404, "Piece not found", headers=headers)
+        if response.status_code != 200 or body != public_id:
+            raise ValueError
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Piece read marker unavailable", headers=headers) from None
+
+
 def _validate_native_posts(rows, viewer_id, limit, *, target_id=None, following_only=False,
                            include_resonance=False, history=False):
     if type(rows) is not list or len(rows) > limit:
@@ -234,7 +294,8 @@ async def fetch_profiles_by_ids(user_ids: List[str]) -> Dict[str, Dict[str, Any]
     return out
 
 
-async def fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000) -> Set[str]:
+async def fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000,
+                                  require_available: bool = False) -> Set[str]:
     if not viewer_user_id:
         return set()
     try:
@@ -247,6 +308,8 @@ async def fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000) ->
             },
         )
     except Exception:
+        if require_available:
+            raise
         return set()
     out: Set[str] = set()
     for r in rows:
@@ -446,6 +509,20 @@ async def upsert_read(viewer_user_id: str, q_instance_id: str) -> None:
     )
     if resp.status_code >= 300:
         logger.warning("Supabase %s upsert failed: %s %s", READS_TABLE, resp.status_code, (resp.text or "")[:800])
+
+
+async def mark_generated_piece_read(viewer_user_id: str, q_instance_id: str) -> None:
+    try:
+        response = await _sb_post_shared(
+            f"/rest/v1/{READS_TABLE}",
+            json={"viewer_user_id": viewer_user_id, "q_instance_id": q_instance_id, "viewed_at": _now_iso()},
+            prefer="resolution=ignore-duplicates,return=minimal",
+        )
+        if response.status_code >= 300:
+            raise ValueError
+    except Exception:
+        raise HTTPException(503, "Piece read marker unavailable",
+                            headers={"Cache-Control": "private, no-store"}) from None
 
 
 async def insert_view_log(*, target_user_id: str, viewer_user_id: str, question_id: int, q_key: str, q_instance_id: str) -> None:

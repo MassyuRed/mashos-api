@@ -37,8 +37,8 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/friends/unread/read-feed` | `friends.unread.read_feed.v1` | `true` | /emotion-log/unread/read-feed |  |
 | POST | `/friends/unread/read-requests` | `friends.unread.read_requests.v1` | `true` | /follow/requests/read |  |
 | GET | `/emotion-log/feed` | `emotion_log.feed.read.v1` | `false` |  | Current EmotionLog feed replacement for legacy /friends/feed |
-| GET | `/emotion-log/unread-status` | `emotion_log.unread.status.v1` | `false` |  | Current EmotionLog unread replacement for legacy /friends/unread-status |
-| POST | `/emotion-log/unread/read-feed` | `emotion_log.unread.read_feed.v1` | `false` |  | Current EmotionLog feed read marker |
+| GET | `/emotion-log/unread-status` | `emotion_log.unread.status.v1` | `false` |  | Current feed and follow request heads with their unread flags and read cursors |
+| POST | `/emotion-log/unread/read-feed` | `emotion_log.unread.read_feed.v1` | `false` |  | Advances the read cursor to a displayed timestamp no later than the newest currently visible notification |
 | GET | `/report-reads/status` | `report_reads.status.v1` | `false` |  |  |
 | POST | `/report-reads/mark` | `report_reads.mark.v1` | `false` |  |  |
 | GET | `/report-reads/myweb-unread-status` | `report_reads.myweb_unread.v1` | `true` | /report-reads/analysis-unread-status | Unread badge tracks publish-governed MyWeb artifacts only |
@@ -124,7 +124,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/self-structure/map-corrections` | `self_structure.map_corrections.create.v1` | `false` |  | Authenticated owner exact map target and separate person explanation; immutable source, next current-map refresh |
 | GET | `/self-structure/map-corrections` | `self_structure.map_corrections.read.v1` | `false` |  | Authenticated owner exact map target and separate person explanation; immutable source, next current-map refresh |
 | GET | `/analysis/home-summary` | `analysis.home_summary.v1` | `false` |  |  |
-| GET | `/analysis/kokoro-weather` | `analysis.kokoro_weather.live.v1` | `false` |  | Owner-only input aggregation; JST today/week/month, existing history retention, no generated report |
+| GET | `/analysis/kokoro-weather` | `analysis.kokoro_weather.live.v1` | `false` |  | Owner-only input aggregation; JST today/week/month, existing history retention, no generated report. Optional revisions_only returns current period digests for unread badges. |
 | POST | `/analysis/reports/ensure` | `analysis.reports.ensure.v1` | `false` |  | Analysis core reportValidity meta is additive under content_json.reportValidity; no diagnosis or overclaim output |
 | GET | `/analysis/reports/ready` | `analysis.reports.ready.v1` | `false` |  | Read-side contract may include additive content_json.reportValidity meta |
 | GET | `/analysis/reports/{report_id}` | `analysis.reports.detail.v1` | `false` |  | Detail may include additive content_json.reportValidity meta |
@@ -161,6 +161,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/emotion/piece/cancel` | `emotion.piece.cancel.v1` | `false` |  |  |
 | GET | `/nexus/pieces` | `nexus.pieces.list.v1` | `false` |  |  |
 | GET | `/nexus/pieces/unread-status` | `nexus.pieces.unread_status.v1` | `false` |  |  |
+| PUT | `/nexus/pieces/{q_instance_id}/read` | `nexus.pieces.read.v1` | `false` |  | Marks a currently visible post read without incrementing view metrics |
 | GET | `/nexus/pieces/{q_instance_id}` | `nexus.pieces.detail.v1` | `false` |  |  |
 | PUT | `/nexus/pieces/{q_instance_id}/resonance` | `nexus.pieces.resonance.v1` | `false` |  | Sets the authenticated follower's desired Piece v2 resonance state (`resonated`) and returns the current count. |
 | DELETE | `/nexus/pieces/{q_instance_id}` | `nexus.pieces.delete.v1` | `false` |  | Deletes only the viewer-owned Piece and related per-instance read/reaction state |
@@ -224,7 +225,9 @@ Clients can send `include_piece_v2_resonance=true` together with
 `include_piece_v2=true` on the Nexus feed to include Piece v2 resonance counts
 and the viewer's current state. `GET /nexus/history/resonances?include_piece_v2=true`
 includes the viewer's resonated Piece v2 posts that are still visible to them,
-ordered with the existing history by resonance time.
+ordered with the existing history by resonance time. With `status_only=true`,
+the route returns only the accessible rows' `q_instance_id` and `saved_at`
+for the unopened tab's unread check.
 
 The source-ref query accepts no answer text, owner, tier, stage or eligibility
 flag. Duplicate and unknown query fields are rejected. Its seven-field response

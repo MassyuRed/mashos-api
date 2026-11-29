@@ -60,12 +60,15 @@ def register_emotion_log_routes(app: FastAPI) -> None:
     @app.get("/emotion-log/unread-status", response_model=FriendUnreadStatusResponse)
     async def get_friend_unread_status(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        response: Response = None,
     ) -> FriendUnreadStatusResponse:
         access_token = _extract_bearer_token(authorization)
         if not access_token:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
         me = await _resolve_user_id_from_token(access_token)
+        if response is not None:
+            response.headers["Cache-Control"] = "private, no-store"
         payload = await get_friend_unread_status_payload_for_user(me)
         return FriendUnreadStatusResponse(**payload)
 
@@ -81,18 +84,13 @@ def register_emotion_log_routes(app: FastAPI) -> None:
         me = await _resolve_user_id_from_token(access_token)
         requested_last_read_at = str((body.last_seen_created_at if body else "") or "").strip() or None
         if requested_last_read_at and _parse_iso_utc(requested_last_read_at) is None:
-            requested_last_read_at = None
-
-        current_last_read_at_task = _fetch_last_read_at("friend_feed_reads", me)
-        latest_feed_created_at_task = (
-            _emotion_log_feed_head_created_at_for_viewer(me)
-            if not requested_last_read_at
-            else asyncio.sleep(0, result=None)
-        )
+            raise HTTPException(status_code=422, detail="Invalid displayed emotion log timestamp")
         current_last_read_at, latest_feed_created_at = await asyncio.gather(
-            current_last_read_at_task,
-            latest_feed_created_at_task,
+            _fetch_last_read_at("friend_feed_reads", me),
+            _emotion_log_feed_head_created_at_for_viewer(me),
         )
+        if requested_last_read_at and _has_newer_iso(requested_last_read_at, latest_feed_created_at):
+            raise HTTPException(status_code=409, detail="Displayed emotion log is no longer available")
 
         candidate_last_read_at = (
             requested_last_read_at
@@ -104,6 +102,8 @@ def register_emotion_log_routes(app: FastAPI) -> None:
             if _has_newer_iso(current_last_read_at, candidate_last_read_at)
             else candidate_last_read_at
         )
+        if last_read_at == current_last_read_at:
+            return FriendUnreadMarkReadResponse(last_read_at=last_read_at)
 
         ok = await _upsert_last_read_at("friend_feed_reads", me, last_read_at)
         if not ok:

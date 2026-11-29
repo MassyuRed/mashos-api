@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import api_follow_graph as graph
+import api_follow as follow
 import api_self_structure as storage
 import astor_worker as worker
 import fcm_push_queue as queue
@@ -155,3 +156,44 @@ def test_canceled_and_rejected_requests_do_not_deliver(service, monkeypatch, pat
     )
     read_profile.assert_not_awaited()
     worker._send_fcm_push.assert_not_awaited()
+
+
+def test_marking_a_viewed_follow_request_preserves_a_later_arrival_and_checks_the_recipient(monkeypatch):
+    viewed = "00000000-0000-4000-8000-000000000011"
+    latest = "00000000-0000-4000-8000-000000000012"
+    stamps = {viewed: "2026-11-29T03:00:00Z", latest: "2026-11-29T03:01:00Z"}
+    read_at = {}
+
+    async def read_request(path, *, params):
+        assert path == f"/rest/v1/{follow.FOLLOW_REQUESTS_TABLE}"
+        request_id = params["id"].removeprefix("eq.")
+        rows = [{"created_at": stamps[request_id]}] if params["target_user_id"] == f"eq.{RECIPIENT}" else []
+        return httpx.Response(200, json=rows)
+
+    async def save_cursor(table, user_id, timestamp):
+        assert table == "friend_request_reads"
+        read_at[user_id] = timestamp
+        return True
+
+    monkeypatch.setattr(follow, "_resolve_user_id_from_token", AsyncMock(side_effect=lambda token: token))
+    monkeypatch.setattr(follow, "_sb_get", read_request)
+    monkeypatch.setattr(follow, "_fetch_last_read_at", AsyncMock(side_effect=lambda _table, owner: read_at.get(owner)))
+    monkeypatch.setattr(follow, "_upsert_last_read_at", save_cursor)
+    monkeypatch.setattr(follow, "_invalidate_friend_api_caches", AsyncMock())
+    legacy = AsyncMock(return_value=stamps[latest])
+    monkeypatch.setattr(follow, "_latest_friend_request_created_at", legacy)
+    app = FastAPI()
+    follow.register_follow_routes(app)
+    client = TestClient(app)
+
+    route = "/follow/requests/read"
+    assert send(client, "POST", route, OTHER, json={"request_id": viewed}).status_code == 404
+    result = send(client, "POST", route, RECIPIENT, json={"request_id": viewed})
+    assert result.json()["last_read_at"] == stamps[viewed]
+    assert read_at == {RECIPIENT: stamps[viewed]}
+    assert follow._has_newer_iso(stamps[latest], read_at[RECIPIENT])
+    legacy.assert_not_awaited()
+
+    assert send(client, "POST", route, RECIPIENT, json={}).json()["last_read_at"] == stamps[latest]
+    assert send(client, "POST", route, RECIPIENT, json={"request_id": viewed}).json()["last_read_at"] == stamps[latest]
+    assert read_at == {RECIPIENT: stamps[latest]}

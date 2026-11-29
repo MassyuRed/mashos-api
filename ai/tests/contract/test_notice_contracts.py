@@ -299,3 +299,33 @@ def test_notices_popup_seen_is_idempotent(client, monkeypatch):
     assert response2.headers["X-Cocolon-Contract-Id"] == "notice.popup_seen.mark.v1"
     assert response1.json()["popup_seen"] is True
     assert response2.json()["popup_seen"] is True
+
+
+def test_popup_dismissal_and_notice_read_preserve_each_others_receipts(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from notice_store import NoticeStore
+
+    store = NoticeStore()
+    state = {}
+
+    async def upsert(rows):
+        for row in rows:
+            state.update(row)
+
+    monkeypatch.setattr(store, "_fetch_notice_rows_by_ids", AsyncMock(return_value=[{"id": "notice-1"}]))
+    # Both writers read the same snapshot from before either operation.
+    monkeypatch.setattr(store, "_fetch_state_rows_for_user", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "_upsert_state_rows", upsert)
+
+    async def apply_both():
+        assert await store.mark_notices_read("owner", ["notice-1"]) == 1
+        assert await store.mark_notice_popup_seen("owner", "notice-1") is True
+        assert state["popup_seen_at"] and state["read_at"]
+        state.clear()
+        assert await store.mark_notice_popup_seen("owner", "notice-1") is True
+        assert await store.mark_notices_read("owner", ["notice-1"]) == 1
+        assert state["popup_seen_at"] and state["read_at"]
+
+    asyncio.run(apply_both())

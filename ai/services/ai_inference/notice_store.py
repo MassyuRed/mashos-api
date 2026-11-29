@@ -55,7 +55,8 @@ NOTICE_CURRENT_ROW_SELECT = ",".join([
     "max_app_version",
 ])
 NOTICE_CURRENT_STATE_SELECT = "notice_id,read_at,popup_seen_at"
-NOTICE_STATE_MUTATION_SELECT = "notice_id,read_at,popup_seen_at,created_at"
+NOTICE_READ_MUTATION_SELECT = "notice_id,read_at,created_at"
+NOTICE_POPUP_MUTATION_SELECT = "notice_id,popup_seen_at,created_at"
 
 _VERSION_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
 _BODY_ACTION_TOKEN_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.:-]+)\s*\}\}")
@@ -751,21 +752,19 @@ class NoticeStore:
         if not valid_ids:
             return 0
 
-        existing = await self._fetch_state_rows_for_user(uid, valid_ids, select=NOTICE_STATE_MUTATION_SELECT)
+        existing = await self._fetch_state_rows_for_user(uid, valid_ids, select=NOTICE_READ_MUTATION_SELECT)
         now_iso = _iso_utc()
         payload: List[Dict[str, Any]] = []
         updated_count = 0
         for notice_id in valid_ids:
             row = existing.get(notice_id) or {}
             read_at = str(row.get("read_at") or "").strip() or None
-            popup_seen_at = str(row.get("popup_seen_at") or "").strip() or None
             if not read_at:
                 updated_count += 1
             payload.append({
                 "user_id": uid,
                 "notice_id": notice_id,
                 "read_at": read_at or now_iso,
-                "popup_seen_at": popup_seen_at,
                 "created_at": str(row.get("created_at") or now_iso),
                 "updated_at": now_iso,
             })
@@ -785,14 +784,13 @@ class NoticeStore:
         if not notice_rows:
             return False
 
-        existing = await self._fetch_state_rows_for_user(uid, [nid], select=NOTICE_STATE_MUTATION_SELECT)
+        existing = await self._fetch_state_rows_for_user(uid, [nid], select=NOTICE_POPUP_MUTATION_SELECT)
         row = existing.get(nid) or {}
         now_iso = _iso_utc()
         await self._upsert_state_rows([
             {
                 "user_id": uid,
                 "notice_id": nid,
-                "read_at": str(row.get("read_at") or "").strip() or None,
                 "popup_seen_at": str(row.get("popup_seen_at") or "").strip() or now_iso,
                 "created_at": str(row.get("created_at") or now_iso),
                 "updated_at": now_iso,
