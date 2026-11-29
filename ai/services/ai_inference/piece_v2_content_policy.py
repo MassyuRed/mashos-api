@@ -659,12 +659,22 @@ def _piece_model_topic_continuations(meaning, plan):
     return topics, frozenset(continuations)
 
 
-def split_linked_original_action(meaning, paragraph):
-    """Recover the two separately checked fields of an authored connection."""
+def split_linked_original_action(meaning, plan, body_blocks):
+    """Recover an explicitly linked original's fields for separate review."""
+    from cocolon_meaning_experience_engine.piece_deep_insight import PieceDeepInsightSourceSnapshot
+    from cocolon_meaning_experience_engine.piece_refined import PieceRefinedMeaning
     from cocolon_meaning_experience_engine.piece_source import (
         PieceSourceMeaning, piece_source_text, saved_action_link_marker,
     )
 
+    if type(meaning) is PieceRefinedMeaning and type(meaning.source) is PieceDeepInsightSourceSnapshot:
+        if (len(body_blocks) != 2 or plan.original_plan is None
+                or len(plan.original_plan.block_node_ids) != 2
+                or len(plan.supplemental_plan.block_node_ids) != 1):
+            return None
+        meaning = meaning.original
+    elif len(body_blocks) != 1:
+        return None
     if (type(meaning) is not PieceSourceMeaning or meaning.saved_snapshot is None
             or meaning.original_memo_only):
         return None
@@ -674,11 +684,12 @@ def split_linked_original_action(meaning, paragraph):
     marker = saved_action_link_marker(memo, action)
     if marker is None:
         return None
+    paragraph = body_blocks[0]
     starts = tuple(re.finditer(r'(?<=[。！!])' + re.escape(marker), paragraph))
     if len(starts) != 1:
         return None
     start = starts[0].start()
-    return paragraph[:start], paragraph[start:]
+    return paragraph[:start], paragraph[start:], *body_blocks[1:]
 
 
 def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_feeling_anchor=False):
@@ -728,9 +739,7 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_fe
     if validate_feeling_circumstance_body(meaning, artifact.body_blocks):
         check_existing_detectors(artifact.piece_text)
         return
-    body_blocks = artifact.body_blocks
-    if len(body_blocks) == 1:
-        body_blocks = split_linked_original_action(meaning, body_blocks[0]) or body_blocks
+    body_blocks = split_linked_original_action(meaning, plan, artifact.body_blocks) or artifact.body_blocks
     anchor = relative_feeling_anchor_blocks(meaning, plan) if allow_bound_feeling_anchor else None
     offset = 0
     for part, child_plan in parts:
