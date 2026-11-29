@@ -425,6 +425,52 @@ def test_owned_answer_offers_only_an_eligible_piece_source(api_harness, monkeypa
     )
 
 
+def test_history_returns_saved_answers_when_optional_piece_links_are_slow_and_recovers(api_harness, monkeypatch):
+    import piece_v2_source_adapter
+
+    client, state, calls, _, _ = api_harness
+    state["history"] = [Q | {"answer_text": "本人の回答", "answered_at": "2026-11-21T10:00:00Z"}]
+    client.app.state.piece_v2_runtime = {
+        setting: {"piece_v2_preview_enabled": True} for setting in ("requested", "ready")
+    }
+    saved_rpc = api.sb_post_rpc
+    cancelled = []
+    lookups = 0
+
+    async def rpc(name, payload, *, timeout):
+        nonlocal lookups
+        if name != "deep_insight_piece_history_links":
+            return await saved_rpc(name, payload, timeout=timeout)
+        assert payload == {"p_owner": OWNER, "p_question_ids": [QUESTION]}
+        lookups += 1
+        if lookups == 1:
+            try:
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                cancelled.append(QUESTION)
+                raise
+        return httpx.Response(200, json={QUESTION: {"id": RECORD["id"]}})
+
+    def eligible(owner, question_id, answer, answered_at, source):
+        assert (owner, question_id, answer, answered_at) == (
+            OWNER, QUESTION, "本人の回答", "2026-11-21T10:00:00+00:00")
+        return source["id"]
+
+    monkeypatch.setattr(api, "_PIECE_SOURCE_LOOKUP_SECONDS", 0.01)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(piece_v2_source_adapter, "eligible_deep_insight_history_source", eligible)
+    first = client.get("/deep-insight", headers=AUTH)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    assert first.json()["history"] == state["history"]
+    assert cancelled == [QUESTION]
+
+    recovered = client.get("/deep-insight", headers=AUTH)
+    assert recovered.status_code == 200
+    assert recovered.json()["history"] == [state["history"][0] | {"piece_source_input_id": RECORD["id"]}]
+    assert [name for name, _ in calls] == ["deep_insight_state"] * 2
+    assert lookups == 2
+
+
 def test_no_merit_is_reused_for_same_material_but_rechecked_after_edit(api_harness):
     client, _, calls, answers, context = api_harness
     context["guard"] = "no-merit-1"

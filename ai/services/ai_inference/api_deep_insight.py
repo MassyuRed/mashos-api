@@ -360,19 +360,23 @@ async def assess_deep_insight_records(owner, source_guard):
     return outcome.disposition
 
 
-async def _attach_piece_source_inputs(owner: str, questions: list[HistoryQuestion]) -> None:
-    from piece_v2_source_adapter import eligible_deep_insight_history_source
-
+async def _attach_piece_source_inputs(app: FastAPI, owner: str, questions: list[HistoryQuestion]) -> None:
+    if not piece_feature_flags_for_app(app)["piece_v2_preview_enabled"]:
+        return
     answered_records = [question for question in questions if question.lane == "records"
                         and question.answer_text is not None and question.answered_at is not None]
     if not answered_records:
         return
     try:
-        links = await _rpc("deep_insight_piece_history_links", {
-            "p_owner": owner, "p_question_ids": [str(question.id) for question in answered_records],
-        })
-    except HTTPException:
+        async with asyncio.timeout(_PIECE_SOURCE_LOOKUP_SECONDS):
+            links = await _rpc("deep_insight_piece_history_links", {
+                "p_owner": owner, "p_question_ids": [str(question.id) for question in answered_records],
+            })
+    except (HTTPException, TimeoutError):
+        # Return the saved questions and answers when links are unavailable.
         return
+    from piece_v2_source_adapter import eligible_deep_insight_history_source
+
     for question in answered_records:
         try:
             input_id = UUID(eligible_deep_insight_history_source(
@@ -385,17 +389,6 @@ async def _attach_piece_source_inputs(owner: str, questions: list[HistoryQuestio
             question.piece_source_input_id = input_id
 
 
-async def _attach_piece_source_input(app: FastAPI, owner: str, question: HistoryQuestion) -> None:
-    if not piece_feature_flags_for_app(app)["piece_v2_preview_enabled"]:
-        return
-    try:
-        async with asyncio.timeout(_PIECE_SOURCE_LOOKUP_SECONDS):
-            await _attach_piece_source_inputs(owner, [question])
-    except TimeoutError:
-        # The question and saved answer can be returned without the optional link.
-        pass
-
-
 def register_deep_insight_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/deep-insight")
 
@@ -403,8 +396,8 @@ def register_deep_insight_routes(app: FastAPI) -> None:
     async def read_deep_insight(response: Response, request: Request, owner: str = Depends(_owner)):
         response.headers["Cache-Control"] = "no-store"
         state = _stored(_StoredState, await _rpc("deep_insight_state", {"p_user_id": owner}))
-        if state.can_use_records and piece_feature_flags_for_app(request.app)["piece_v2_preview_enabled"]:
-            await _attach_piece_source_inputs(owner, state.history)
+        if state.can_use_records:
+            await _attach_piece_source_inputs(request.app, owner, state.history)
         return state
 
     @router.get("/questions/{question_id}", response_model=HistoryQuestion)
@@ -414,7 +407,7 @@ def register_deep_insight_routes(app: FastAPI) -> None:
         question = _stored(HistoryQuestion, await _rpc("deep_insight_question_by_id", {
             "p_user_id": owner, "p_question_id": str(question_id),
         }))
-        await _attach_piece_source_input(request.app, owner, question)
+        await _attach_piece_source_inputs(request.app, owner, [question])
         return question
 
     @router.patch("/theme-notification", response_model=ThemeNotification)
@@ -452,7 +445,7 @@ def register_deep_insight_routes(app: FastAPI) -> None:
             "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
             "p_enqueue_map": _map_refresh_queue_enabled(),
         }))
-        await _attach_piece_source_input(request.app, owner, saved.question)
+        await _attach_piece_source_inputs(request.app, owner, [saved.question])
         return saved
 
     app.include_router(router)
