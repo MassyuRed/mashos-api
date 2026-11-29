@@ -1,6 +1,6 @@
 """Real saved-map bindings with synthetic proposals; no model quality claim."""
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 
@@ -293,6 +293,184 @@ def test_complete_user_choice_field_is_retained_and_multiple_source_composition_
     assert shown['visible_label'] == req.branch_intent.text and shown['origin'] == 'USER_CHOICE'
     value['scenarios'][0]['nodes'][1]['source_refs'] = [1, 2]
     assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.REJECTED
+
+
+def conditional_request(use_person_choices):
+    from test_analysis_premium_structure_relations import COEXISTENCE, _artifact
+
+    artifact, _, _ = _artifact(COEXISTENCE)
+    projection = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    alternatives = ('資料の確認だけを引き受ける。', '提出が済むまで新しい依頼を待ってもらう。')
+    constraints = ('手伝いに使える時間は15分までです。', '約束した提出は遅らせません。')
+    req = replace(request(count=2), base_observed_map_ref=artifact.reference,
+        base_route_ref=if_route.observed_route_reference(artifact.reference, 'n1'),
+        base_projection_json=json.dumps(projection), base_private_evidence_json=json.dumps(artifact.private_evidence()),
+        branch_intent=source('intent', '約束した提出を遅らせず、頼まれた作業を手伝う方法を考えたいです。'),
+        constraints=tuple(source(f'constraint-{i}', text) for i, text in enumerate(constraints)),
+        scenario_choices=tuple(source(f'choice-{i}', text)
+                               for i, text in enumerate(alternatives if use_person_choices else ())))
+    return req, projection, alternatives, constraints
+
+
+@pytest.mark.parametrize('texts', [('資料をめくる。',), ('資料をめくる', '資料をめくる。')])
+def test_conditional_if_requests_clarification_before_generating_incomplete_or_duplicate_person_choices(texts):
+    req, _, _, _ = conditional_request(False)
+    req = replace(req, scenario_choices=tuple(source(f'own-{i}', text) for i, text in enumerate(texts)))
+    assert isinstance(if_route.prepare_if_model_request(req), AnalysisIfModelPrepared)
+    result = if_route.prepare_if_model_request(req, conditional_provider=True)
+    assert result.status is EngineStatus.QUESTION_PENDING
+    assert result.reason_codes == ('analysis_if_choices_required',)
+
+
+def conditional_packet(prepared, alternatives, constraints):
+    value = packet(prepared)
+    checks = ('提出までに資料に目を通せる時間が残っている。', '相手が提出後まで待てる。')
+    next_steps = ('確認できた箇所だけ伝えて、残りは相手に返す。', '提出後に依頼の範囲と期限を一緒に確認する。')
+    for index, proposal in enumerate(value['scenarios']):
+        choice, unknown = proposal['nodes'][1:]
+        proposal['nodes'][0]['node_id'] = 'anchor_1'
+        choice.update(node_id='choice', text=alternatives[index])
+        proposal['label'] = alternatives[index]
+        if prepared.request.scenario_choices:
+            choice.update(origin='USER_CHOICE', source_refs=[len(constraints) + index + 2])
+        unknown.update(node_id='unknown')
+        proposal['nodes'].insert(2, dict(node_id='next', step_kind='POSSIBLE_CHOICE', origin='SIMULATED_EXTENSION',
+            text=next_steps[index], anchor_ref=None, source_refs=[], unknown_reasons=[]))
+        proposal['required_conditions'] = [
+            dict(condition_id=f'constraint_{i}', text=text, source_refs=[i + 1])
+            for i, text in enumerate(constraints, 1)
+        ] + [dict(condition_id='next_condition', text=checks[index], source_refs=[])]
+        proposal['edges'] = [
+            {'edge_id': 'anchor_1_to_choice', 'from': 'anchor_1', 'to': 'choice', 'condition_refs': []},
+            {'edge_id': 'choice_to_next', 'from': 'choice', 'to': 'next', 'condition_refs': ['next_condition']},
+            {'edge_id': 'next_to_unknown', 'from': 'next', 'to': 'unknown', 'condition_refs': []},
+        ]
+    return value, checks, next_steps
+
+
+def native_accepts(prepared, packet):
+    from ai.tools.serve_emlis_natural_reply import semantic_json_parser
+
+    raw = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
+    parser = semantic_json_parser(prepared.messages(), ''.join(dict.fromkeys(raw)))
+    for char in raw:
+        if char not in parser.get_allowed_characters():
+            return False
+        parser = parser.add_character(char)
+    return parser.can_end()
+
+
+@pytest.mark.parametrize('use_person_choices', [False, True])
+def test_analyzed_branch_native_grammar_and_cmee_preserve_conditions_and_next_step(use_person_choices):
+    req, projection, alternatives, constraints = conditional_request(use_person_choices)
+    current = if_route.prepare_if_model_request(req)
+    assert 'branch_context' not in json.loads(current.messages()[1]['content'])
+    assert if_route.prepare_if_model_request(req, response=response(current), conditional_provider=True) == current
+    prepared = if_route.prepare_if_model_request(req, conditional_provider=True)
+    material = json.loads(prepared.messages()[1]['content'])
+    assert material['branch_context']['primary_structures'][0]['criterion'] == projection['overview']['primary_structures'][0]['criterion']
+    assert 'evidence_refs' not in json.dumps(material)
+
+    value = packet(prepared)
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).reason_codes == ('analysis_if_model_constraint_unbound',)
+    for proposal in value['scenarios']:
+        proposal['required_conditions'] = [dict(condition_id=f'c{i}', text=text, source_refs=[i + 1])
+                                           for i, text in enumerate(constraints, 1)]
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).reason_codes == ('analysis_if_conditional_route_incomplete',)
+    value, checks, next_steps = conditional_packet(prepared, alternatives, constraints)
+    assert native_accepts(prepared, value)
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED, result.reason_codes
+    stored = result.artifact.to_storage()
+    shown = if_route.from_storage(stored, authenticated_owner_scope=OWNER).safe_projection(authenticated_owner_scope=OWNER)
+    if use_person_choices:
+        assert tuple(proposal['nodes'][1]['visible_label'] for proposal in shown['scenarios']) == alternatives
+    assert tuple(proposal['edges'][1]['visible_condition_labels'][0] for proposal in shown['scenarios']) == checks
+    assert tuple(proposal['nodes'][2]['visible_label'] for proposal in shown['scenarios']) == next_steps
+    assert all(tuple(proposal['required_conditions'][:2]) == constraints for proposal in shown['scenarios'])
+
+    shallow = deepcopy(value)
+    shallow['scenarios'][0]['nodes'].pop(2)
+    shallow['scenarios'][0]['edges'][1:] = [
+        {'edge_id': 'choice_to_unknown', 'from': 'choice', 'to': 'unknown', 'condition_refs': []},
+    ]
+    assert not native_accepts(prepared, shallow)
+    assert if_route.admit_if_model_response(prepared, response(prepared, shallow)).reason_codes == (
+        'analysis_if_conditional_route_incomplete',)
+    repeated = deepcopy(value)
+    repeated['scenarios'][0]['nodes'][2]['text'] = repeated['scenarios'][0]['nodes'][1]['text']
+    assert if_route.admit_if_model_response(prepared, response(prepared, repeated)).reason_codes == (
+        'analysis_if_conditional_route_incomplete',)
+    value['scenarios'][1]['required_conditions'].pop(1)
+    assert not native_accepts(prepared, value)
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).reason_codes == (
+        'analysis_if_model_constraint_unbound',)
+
+
+@pytest.mark.parametrize('conditional', [False, True])
+@pytest.mark.parametrize('with_constraints', [False, True])
+def test_if_native_grammar_binds_condition_refs_when_ids_are_fixed(conditional, with_constraints):
+    req, _, alternatives, constraints = conditional_request(False)
+    if not with_constraints:
+        req = replace(req, constraints=(), constraints_confirmed=True)
+        constraints = ()
+    prepared = if_route.prepare_if_model_request(req, conditional_provider=conditional)
+    value, _, _ = conditional_packet(prepared, alternatives, constraints)
+    for scenario in value['scenarios']:
+        if not conditional:
+            scenario['nodes'].pop(2)
+            scenario['edges'][1:] = [
+                {'edge_id': 'choice_to_unknown', 'from': 'choice', 'to': 'unknown', 'condition_refs': []},
+            ]
+            scenario['required_conditions'].pop()
+        if with_constraints:
+            scenario['edges'][0]['condition_refs'] = ['constraint_1']
+            if not conditional:
+                scenario['edges'][1]['condition_refs'] = ['constraint_2']
+        elif not conditional:
+            scenario['required_conditions'].append(
+                dict(condition_id='local_check', text='時間が残っている。', source_refs=[]))
+            scenario['edges'][0]['condition_refs'] = ['local_check']
+    assert native_accepts(prepared, value)
+    broken = deepcopy(value)
+    broken['scenarios'][0]['edges'][0]['condition_refs'] = ['cond_1' if conditional else 'c1']
+    if conditional or with_constraints:
+        assert not native_accepts(prepared, broken)
+    if conditional:
+        broken['scenarios'][0]['edges'][0]['condition_refs'] = ['next_condition']
+        assert not native_accepts(prepared, broken)
+    elif with_constraints:
+        broken = deepcopy(value)
+        broken['scenarios'][0]['edges'][1]['condition_refs'] = ['c2']
+        assert not native_accepts(prepared, broken)
+
+
+def test_conditional_authored_next_step_keeps_branches_distinct_and_previous_receipt_readable():
+    req, _, alternatives, constraints = conditional_request(True)
+    prepared = if_route.prepare_if_model_request(req, conditional_provider=True)
+    value, _, next_steps = conditional_packet(prepared, alternatives, constraints)
+
+    for role, duplicate in (('next', alternatives[1]), ('next_condition', alternatives[0]),
+                            ('next_condition', alternatives[1]), ('next_condition', next_steps[0])):
+        repeated = deepcopy(value)
+        first = repeated['scenarios'][0]
+        field = first['nodes'][2] if role == 'next' else first['required_conditions'][-1]
+        field['text'] = duplicate.rstrip('。') + '！'
+        assert if_route.admit_if_model_response(prepared, response(prepared, repeated)).reason_codes == (
+            'analysis_if_conditional_route_incomplete',)
+
+    old_messages = prepared.messages()
+    old_messages[0]['content'] = if_route._IF_MODEL_INSTRUCTION_NEXT_STEP
+    old_ref = 'analysis-if-request:' + commitment([asdict(req), json.loads(prepared.base_seed_json), old_messages])[7:]
+    old = replace(prepared, request_ref=old_ref, messages_json=if_route._json(old_messages))
+    old_packet = deepcopy(value)
+    old_packet['scenarios'][0]['nodes'][2]['text'] = alternatives[1]
+    old_response = response(old, old_packet)
+    assert if_route.prepare_if_model_request(req, response=old_response) == old
+    stored = if_route.admit_if_model_response(old, old_response)
+    assert stored.status is EngineStatus.GENERATED
+    assert if_route.from_storage(stored.artifact.to_storage(), authenticated_owner_scope=OWNER).to_storage() == (
+        stored.artifact.to_storage())
 
 
 def test_rehashed_legacy_partial_user_choice_is_also_rejected_on_saved_read():
