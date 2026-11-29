@@ -1334,7 +1334,7 @@ def _has_changed_direct_feeling_quote(text, excerpt):
 
 
 def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
-    """Restore two source-owned pairs when the reply conflates their reactions."""
+    """Keep source-owned pairs separate and omit unsupported combined labels."""
     from emlis_ai_grounded_human_reception import (
         _RECEIVED_EVENT_LINK_TEXT, _source_grounded_received_contrast_rows,
     )
@@ -1349,30 +1349,44 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
             or any(material.get(key) for key in ('current_answers', 'past_user_records',
                                                  'user_frame_feedback', 'interpretation_corrections'))):
         return reply
-    ending = ('Emlis は、その複雑な感情の重さをそのまま受け取っています。' if first_skip
-              else 'その複雑な気持ち、Emlis は受け止めました。')
+    listed_ending = 'そんな複雑な気持ち、Emlis は受け止めました。'
+    separately_listed = not first_skip and reply.text.endswith(listed_ending)
+    if first_skip:
+        ending = 'Emlis は、その複雑な感情の重さをそのまま受け取っています。'
+    else:
+        ending = listed_ending if separately_listed else 'その複雑な気持ち、Emlis は受け止めました。'
     if not reply.text.endswith(ending):
         return reply
     admitted = admit_emlis_thread(thread_request)
     plan = original_meaning_plan(admitted)
     pairs = _received_contrast_group_targets(plan.nuclei, plan.relations, minimum=2)
-    if not pairs or len(pairs[0]) != 2:
+    expected_count = 3 if separately_listed else 2
+    if not pairs or len(pairs[0]) != expected_count:
         return reply
     rows = _source_grounded_received_contrast_rows(
         *pairs, {nucleus.nucleus_id: nucleus for nucleus in plan.nuclei}, admitted.resolver())
-    if len(rows) != 2:
+    if len(rows) != expected_count:
         return reply
-    (_, _, event1, feeling1, link1), (_, _, event2, feeling2, link2) = rows
-    if (event1 == event2 or feeling1 == feeling2
-            or not all(feeling.endswith(('かった', 'だった')) for feeling in (feeling1, feeling2))
+    events = [event for _, _, event, _, _ in rows]
+    feelings = [feeling for _, _, _, feeling, _ in rows]
+    if (len(set(events)) != expected_count or len(set(feelings)) != expected_count
+            or not all(feeling.endswith(('かった', 'だった')) for feeling in feelings)
             or re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が|も|には|にも)',
-                         event1 + event2 + feeling1 + feeling2)):
+                         ''.join(events + feelings))):
         return reply
-    source1, source2 = event1 + _RECEIVED_EVENT_LINK_TEXT[link1], event2 + _RECEIVED_EVENT_LINK_TEXT[link2]
-    first_clause = re.escape(source1) + r'[、,]?' + re.escape(feeling1)
-    second_clause = re.escape(source2) + r'[、,]?' + re.escape(feeling2)
-    if not re.fullmatch(first_clause + r'。\s*' + second_clause + '。', memo):
+    sources = [event + _RECEIVED_EVENT_LINK_TEXT[link] for _, _, event, _, link in rows]
+    clauses = [re.escape(source) + r'[、,]?' + re.escape(feeling)
+               for source, feeling in zip(sources, feelings, strict=True)]
+    if not re.fullmatch(r'。\s*'.join(clauses) + '。', memo):
         return reply
+    if separately_listed:
+        listed = '、'.join(source + feeling for source, feeling in zip(sources, feelings, strict=True)) + '。'
+        if reply.text != listed + ending:
+            return reply
+        return replace(reply, text=listed + 'それぞれの気持ちを、Emlis は受け止めました。')
+    event1, event2 = events
+    feeling1, feeling2 = feelings
+    source1, source2 = sources
     if first_skip:
         conflated = (f'{event1}こと、そして{event2}こと、その両方から「{feeling1}」気持ちと'
                      f'「{feeling2}」気持ちを抱えていたんですね。')

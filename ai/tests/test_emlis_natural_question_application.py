@@ -377,13 +377,14 @@ def test_skip_finishes_with_new_final_reply_and_replay_never_reacquires(natural_
     assert saved['thread']['data']['natural_question_stop'] == 'skip'
 
 
-@pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text', 'invalid_repair'))
-def test_free_9b_separates_two_archived_received_scenes_without_changing_the_request(
+@pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text',
+                                   'praise_with_extra_text', 'invalid_repair'))
+def test_free_9b_preserves_archived_contrast_reactions_without_changing_the_request(
         natural_questions, qdb, monkeypatch, topic):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     # These ordinary 9B replies were measured together on 11/29.
-    if topic != 'praise':
+    if not topic.startswith('praise'):
         memo = '先生に誘われたけど、少し怖かった。友人に頼まれたのに、寂しかった。'
         bodies = (
             '先生に誘われたこと、そして友人に頼まれたことで、少し怖かったけれど寂しかったんですね。'
@@ -418,7 +419,11 @@ def test_free_9b_separates_two_archived_received_scenes_without_changing_the_req
                   'そんな複雑な気持ち、Emlis は受け止めました。',
                   '褒められたのに嬉しくなかった、誘われたのに悲しかった、頼まれたのに寂しかったという記録、'
                   'Emlis は受け取りました。')
-        expected = bodies
+        expected = (bodies[0].removesuffix('そんな複雑な気持ち、Emlis は受け止めました。')
+                    + 'それぞれの気持ちを、Emlis は受け止めました。', bodies[1])
+        if topic == 'praise_with_extra_text':
+            bodies = (bodies[0] + 'ここに書いてくださって、ありがとうございます。', bodies[1])
+            expected = bodies
         hashes = ('11d20adbcedde3229cb21e0f38ed2ab09fc10993200ad6467f828712b6514b0e',
                   'ec6bb2334007f19ec509f1fffa3fee00b49bf145aae230ea6269399cae454d23')
     calls = []
@@ -446,8 +451,8 @@ def test_free_9b_separates_two_archived_received_scenes_without_changing_the_req
     receipts = [event['payload'] for event in snapshot['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert tuple(receipt['reply']['text'] for receipt in receipts) == expected
-    assert tuple(receipt.get('provider_reply_text') for receipt in receipts) == (
-        bodies if topic == 'invitation' else (None, None))
+    assert tuple(receipt.get('provider_reply_text') for receipt in receipts) == tuple(
+        raw if raw != visible else None for raw, visible in zip(bodies, expected, strict=True))
 
 
 @pytest.mark.parametrize('answered_count', (1, 2))
