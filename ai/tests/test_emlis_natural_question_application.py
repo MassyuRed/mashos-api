@@ -377,6 +377,55 @@ def test_skip_finishes_with_new_final_reply_and_replay_never_reacquires(natural_
     assert saved['thread']['data']['natural_question_stop'] == 'skip'
 
 
+@pytest.mark.parametrize('action', ('answer', 'skip'))
+@pytest.mark.parametrize('outcome', ('committed', 'not_committed', 'already_processed'))
+def test_question_admission_after_missing_database_ack(natural_questions, qdb, monkeypatch, action, outcome):
+    user, parent, service, calls = natural_questions(memo=THREE)
+    initial = run(service.start(user, parent))
+    question = initial['pending_question']
+    admissions = []
+
+    async def rpc(name, payload, **kwargs):
+        command = next((event for event in payload.get('p_events', [])
+            if event.get('idempotency_key') == 'respond-to-question'), None)
+        if command is None or admissions:
+            return await qdb.rpc(name, payload, **kwargs)
+        admissions.append(command)
+        if outcome != 'not_committed':
+            result = await qdb.rpc(name, payload, **kwargs)
+            assert result.status_code == 200
+            if outcome == 'already_processed':
+                await service._process(user, await service._hydrate(user, result.json()))
+        raise httpx.ReadTimeout('missing admission acknowledgment')
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    params = dict(question_id=question['question_id'], expected_revision=initial['revision'],
+                  idempotency_key='respond-to-question')
+    if action == 'answer':
+        respond = service.answer
+        params['answer_text'] = 'その時は重かった。'
+    else:
+        respond = service.action
+        params['action'] = 'skip'
+
+    if outcome == 'not_committed':
+        with pytest.raises(ThreadStoreError, match='save_result_unknown'):
+            run(respond(user, initial['thread_id'], **params))
+        assert run(service.get(user, parent)) == initial and len(calls) == 1
+    else:
+        finished = run(respond(user, initial['thread_id'], **params))
+        assert finished['current_observation']['event_id'] != initial['current_observation']['event_id']
+    replay = run(respond(user, initial['thread_id'], **params))
+    current = run(service.get(user, parent))
+    assert replay['current_observation'] == current['current_observation'] and len(calls) == 2
+    assert current['state'] == ('AWAITING_CONTINUE' if action == 'answer' else 'COMPLETED')
+    issued = [event for event in current['timeline'] if event['kind'] == 'QUESTION']
+    assert [(event['question_id'], event['text']) for event in issued] == [(question['question_id'], question['text'])]
+    answers = [event for event in current['timeline'] if event['kind'] == 'ANSWER']
+    assert [(event['question_id'], event['text']) for event in answers] == (
+        [(question['question_id'], params['answer_text'])] if action == 'answer' else [])
+
+
 @pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text',
                                    'praise_with_extra_text', 'invalid_repair'))
 def test_free_9b_preserves_archived_contrast_reactions_without_changing_the_request(

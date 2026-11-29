@@ -617,6 +617,37 @@ class EmlisThreadService:
                     "attempt_id":found["attempt_id"], "status":terminal["payload"].get("status",terminal["payload"].get("reason","SAVED"))}
             return dto
 
+    async def _process_question_admission(self, user_id, snapshot, next_state, command, *additional_events):
+        events = [command, *additional_events]
+        key = command['idempotency_key']
+        fingerprint = command['payload']['request_fingerprint']
+        try:
+            saved = await self._commit(user_id, snapshot, next_state, events)
+        except ThreadStoreError as exc:
+            recover = (exc.code == 'save_result_unknown'
+                       and next_state['data'].get('response_profile') == NATURAL_REPLY_PROFILE)
+            if exc.status != 409 and not recover:
+                raise
+            fresh = await self._hydrate(user_id, await self.store.read(user_id, thread_id=next_state['id']))
+            current = _check(fresh)
+            if recover:
+                # A lost acknowledgment does not authorize another write.
+                # Recover only the complete admission created by this call.
+                for expected in events:
+                    actual = _find(fresh, expected['id'])
+                    if actual is None or any(actual.get(field) != value for field, value in expected.items()):
+                        raise
+                if (current and fresh['tier'] == snapshot['tier']
+                        and current['revision'] == snapshot['thread']['revision'] + 1
+                        and all(current.get(field) == next_state[field] for field in (
+                            'active_operation_id', 'active_attempt_id', 'source_prefix_ref', 'state'))):
+                    return await self._process(user_id, fresh)
+            replay = self._replay(fresh, key, fingerprint)
+            if replay:
+                return replay
+            raise
+        return await self._process(user_id, saved)
+
     async def answer(self, user_id, thread_id, *, question_id, expected_revision, idempotency_key,
                      answer_text, authored_at=None):
         self._require_write()
@@ -648,15 +679,7 @@ class EmlisThreadService:
         proposed = {**snapshot, "thread": t, "events": snapshot["events"] + [answer]}
         t["source_prefix_ref"] = admit_emlis_thread(_request(proposed)).source_prefix_ref
         operation = _event("OPERATION", {"status": "RUNNING", "stage": "ANSWER"}, t)
-        try:
-            snapshot = await self._commit(user_id, snapshot, t, [answer, operation])
-        except ThreadStoreError as exc:
-            if exc.status == 409:
-                replay = self._replay(await self._hydrate(user_id, await self.store.read(user_id, thread_id=thread_id)), idempotency_key, fingerprint)
-                if replay:
-                    return replay
-            raise
-        return await self._process(user_id, snapshot)
+        return await self._process_question_admission(user_id, snapshot, t, answer, operation)
 
     async def correct_interpretation(self, user_id, thread_id, *, target_event_id, target_text,
                                      explanation, expected_revision, idempotency_key):
@@ -850,16 +873,7 @@ class EmlisThreadService:
                     t["source_prefix_ref"] = admit_emlis_thread(_request(proposed)).source_prefix_ref
                     event = _event("OPERATION", {"status": "RUNNING", "stage": "NATURAL_FINAL_REQUESTED",
                         "question_ending": action, "request_fingerprint": fingerprint}, t, key=idempotency_key)
-                    try:
-                        saved = await self._commit(user_id, snapshot, t, [event])
-                    except ThreadStoreError as exc:
-                        if exc.status == 409:
-                            replay = self._replay(await self._hydrate(user_id, await self.store.read(
-                                user_id, thread_id=thread_id)), idempotency_key, fingerprint)
-                            if replay:
-                                return replay
-                        raise
-                    return await self._process(user_id, saved)
+                    return await self._process_question_admission(user_id, snapshot, t, event)
             t["state"] = "COMPLETED"
             if t["data"]["body_state"] == "PRE_QUESTION":
                 t["data"]["body_state"] = "FINAL"
