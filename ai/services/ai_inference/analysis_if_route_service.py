@@ -11,6 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -178,7 +179,8 @@ async def create_scenario_set(owner, request, *, model_source=None):
         if operation is None:
             _require_write()
             base = await store.base_context(owner, request['base_observed_map_ref'])
-            prepared = _pure().prepare_if_model_request(_request(owner, request, base, key_hash))
+            prepared = _pure().prepare_if_model_request(_request(owner, request, base, key_hash),
+                conditional_provider=os.getenv('COCOLON_ANALYSIS_IF_CONDITIONAL_PROVIDER', 'false').lower() == 'true')
             from cocolon_meaning_experience_engine.cores.analysis.if_route_contracts import AnalysisIfRouteOutcome
             if isinstance(prepared, AnalysisIfRouteOutcome):
                 return _outcome(prepared)

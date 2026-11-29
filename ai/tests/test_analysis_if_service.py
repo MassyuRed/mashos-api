@@ -17,13 +17,20 @@ from analysis_if_model_source import SelfHostedAnalysisIfModelSource
 from analysis_observed_service import private_storage_evidence
 import analysis_cumulative_service as cumulative
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_if_routes import packet, response
+from test_analysis_if_routes import conditional_packet, conditional_request, packet, response
 
 
-def base_fixture():
-    snapshot = source_snapshot(2, tier='premium')
-    artifact, coverage = cumulative.build_cumulative_map(OWNER, snapshot)
-    private = private_storage_evidence(artifact)
+def base_fixture(conditional=False):
+    if conditional:
+        from test_analysis_premium_structure_relations import COEXISTENCE, _artifact, _snapshot
+        snapshot = _snapshot(COEXISTENCE)
+        snapshot['tier'] = 'premium'
+        artifact, coverage, _ = _artifact(COEXISTENCE, snapshot)
+        private = artifact.private_evidence()
+    else:
+        snapshot = source_snapshot(2, tier='premium')
+        artifact, coverage = cumulative.build_cumulative_map(OWNER, snapshot)
+        private = private_storage_evidence(artifact)
     private['coverage'] = coverage
     private['source_record_refs'] = [r['original']['id'] for r in snapshot['members']]
     return dict(snapshot=snapshot, private=private, id=str(UUID(artifact.artifact_id[9:])),
@@ -47,16 +54,22 @@ def base_context(base, guard=None):
         source_record_refs=[r['original']['id'] for r in base['snapshot']['members']])
 
 
-def sql_fixture(guard=None, base=None):
+def sql_fixture(guard=None, base=None, conditional=False):
     """Real immutable artifacts; PGlite supplies its own DB-native guard."""
-    base = base_fixture() if base is None else copy.deepcopy(base)
+    base = base_fixture(conditional=conditional) if base is None else copy.deepcopy(base)
     body = request_body(base)
+    if conditional:
+        template, _, alternatives, constraints = conditional_request(True)
+        body.update(branch_intent_text=template.branch_intent.text,
+                    constraint_texts=list(constraints), scenario_choice_texts=list(alternatives))
     context = base_context(base, guard)
     key, _ = service._identity(OWNER, body)
     request = service._request(OWNER, body, context, key)
     pure = service._pure()
-    prepared = pure.prepare_if_model_request(request)
-    outcome = service._engine().generate(prepared.request,semantic_input=response(prepared))
+    prepared = pure.prepare_if_model_request(request, conditional_provider=conditional)
+    values = conditional_packet(prepared, alternatives, constraints)[0] if conditional else None
+    receipt = response(prepared, values)
+    outcome = service._engine().generate(prepared.request,semantic_input=receipt)
     assert outcome.artifact is not None, outcome.reason_codes
     selected = outcome.artifact.safe_projection(authenticated_owner_scope=OWNER)['scenarios'][0]['scenario_ref']
     saved = service._engine().save_analysis_route_intent(outcome.artifact, authenticated_owner_scope=OWNER,
@@ -64,8 +77,8 @@ def sql_fixture(guard=None, base=None):
         selection_source=service._session_source(OWNER, 'sql-selection', 'selection', selected),
         note_source=service._session_source(OWNER, 'sql-selection', 'note', '次に考えるときのために残します。'),
         saved_at='2026-11-14T09:00:00+00:00')
-    return dict(base=base,set_storage=outcome.artifact.to_storage(),saved_storage=saved.to_storage(),
-        operation_material=service._freeze_prepared(prepared),provider_receipt=asdict(response(prepared)))
+    return dict(base=base,conditional=conditional,set_storage=outcome.artifact.to_storage(),saved_storage=saved.to_storage(),
+        operation_material=service._freeze_prepared(prepared),provider_receipt=asdict(receipt))
 
 
 class MemoryRpc:
@@ -196,6 +209,43 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
     assert model.await_count == 1
     public = json.dumps([created,saved])
     assert 'private_evidence' not in public and 'session_sources' not in public and 'model_receipt' not in public
+
+
+@pytest.mark.asyncio
+async def test_conditioned_if_is_opt_in_and_received_result_can_finish_after_provider_rollback(setup, monkeypatch):
+    base, rpc = setup
+    req, projection, alternatives, constraints = conditional_request(True)
+    base.update(projection=projection, private=json.loads(req.base_private_evidence_json))
+    base['private']['source_record_refs'] = [r['original']['id'] for r in base['snapshot']['members']]
+    body = dict(request_body(base), branch_intent_text=req.branch_intent.text,
+                constraint_texts=list(constraints), scenario_choice_texts=list(alternatives))
+    monkeypatch.delenv('COCOLON_ANALYSIS_IF_CONDITIONAL_PROVIDER', raising=False)
+
+    async def legacy_provider(prepared):
+        assert 'branch_context' not in json.loads(prepared.messages()[1]['content'])
+        return response(prepared)
+
+    legacy = await service.create_scenario_set(OWNER, dict(body, idempotency_key='legacy'), model_source=legacy_provider)
+    monkeypatch.setenv('COCOLON_ANALYSIS_IF_CONDITIONAL_PROVIDER', 'true')
+
+    async def conditioned_provider(prepared):
+        assert 'branch_context' in json.loads(prepared.messages()[1]['content'])
+        value, _, _ = conditional_packet(prepared, alternatives, constraints)
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=conditioned_provider)
+    rpc.commit_failures = 1
+    with pytest.raises(HTTPException, match='synthetic_commit_ack_unknown'):
+        await service.create_scenario_set(OWNER, body, model_source=model)
+    monkeypatch.setenv('COCOLON_ANALYSIS_IF_CONDITIONAL_PROVIDER', 'false')
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    shown = created['projection']['scenarios']
+    assert [row['visible_label'] for row in shown] == list(alternatives)
+    assert [row['edges'][1]['visible_condition_labels'] for row in shown] == [
+        ['提出までに資料に目を通せる時間が残っている。'], ['相手が提出後まで待てる。']]
+    assert model.await_count == 1
+    assert (await service.get_artifact(OWNER, 'scenario_set', legacy['id']))['projection'] == legacy['projection']
+    assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
 
 
 @pytest.mark.asyncio
