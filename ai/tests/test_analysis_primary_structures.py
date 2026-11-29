@@ -1106,6 +1106,77 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     assert private['node_local_plan']['phase_artifact']['phases'][-1]['raw'] == receipts[-1]['raw']
 
 
+@pytest.mark.parametrize('misclassified', [False, True])
+def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified):
+    from test_analysis_cumulative import source_snapshot
+
+    handoff = ('でも閉館までに終わらない日は、無理に途中でばらばらの場所へ置くより、'
+               '未整理の本を返却箱にまとめて次の当番に場所を伝える形に見直しました。')
+    past = '前に配布チラシを見直したときは、持ち帰れる時間が少なくても、最初の一面だけと決めて引き受けました。'
+    wish = '次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。'
+    unsupported = '担当する範囲と時間を毎回事前に確認してから引き受けています。'
+    written_wish = '次に頼まれたら、引き受ける時間と範囲を確かめてから返事をしたいと考えています。'
+    original_answers = [
+        '閉館前に一人で整理するときは、返ってきた本を全部棚に戻すと決めていました。' + handoff
+        + '次の人が探し回りそうだと分かったときは、誰も見ていなくても自分で決めたルールを変えます。',
+        'その日に終われる時刻と、どこまでが私の担当か、残りを引き継ぐ人がいるかを先に確かめます。'
+        + past + wish + 'まだ毎回そうできているわけではありません。',
+    ]
+    snapshot = source_snapshot(2, 'plus')
+    for member, answer, theme in zip(snapshot['members'], original_answers, ['自分の価値観', 'これからのこと'], strict=True):
+        member['original'].update(memo=answer, memo_action='', category=[], emotions=[], emotion_details=[])
+        member['deep_insight'] = dict(user_id=OWNER, lane='theme', theme=theme,
+            question_text='選ぶ前にどんなことを確かめますか？', issued_on='2025-01-01')
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    raw_plan = packet(prepared, [[[(1, handoff)]], [[(2, past)], [(2, wish)]]])
+    plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw_plan)
+    authored = {}
+    for node in plan['nodes']:
+        ref = node['node_id']
+        units = {}
+        for i, unit in enumerate(node['units'], 1):
+            roots = unit['evidence']
+            use_wish_mode = roots[0]['quote'] == wish and not misclassified
+            units[f'u{i}'] = dict(evidence_ref=f'{ref}.u{i}', source_mode='PERSON_WISH' if use_wish_mode else 'RECORDED',
+                fact_parts={core._semantic_fact_part_key(roots, 0): roots[0]['quote']}, unknowns=[])
+        authored[ref] = dict(units=units, node_kind='STATE_CONTEXT', perspective='SELF',
+            title=handoff if ref == 'n1' else past, meaning='' if ref == 'n1' else (
+                unsupported if misclassified else written_wish))
+    bodies = dict(schema_version=core._semantic_v4_schema('NODES'), nodes=authored, plan_sha256=core.semantic_map_hash(plan))
+    nodes = core._semantic_v4_join(plan, bodies)
+    relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, edges=[], primary_structures=[],
+        overview=dict(node_refs=list(authored), title='手順の見直しと次の返事'))
+    joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, relations)
+    handoff_unit, = joined['nodes'][0]['units']
+    past_unit, wish_unit = joined['nodes'][1]['units']
+    assert handoff_unit['source_mode'] == past_unit['source_mode'] == 'RECORDED'
+    assert [unit['fact'] for unit in (handoff_unit, past_unit, wish_unit)] == [handoff, past, wish]
+    assert wish_unit['source_mode'] == 'PERSON_WISH'
+    assert joined['nodes'][1]['meaning'] == ('' if misclassified else written_wish)
+    assert bodies['nodes']['n2']['units']['u2']['source_mode'] == ('RECORDED' if misclassified else 'PERSON_WISH')
+    assert bodies['nodes']['n2']['meaning'] == (unsupported if misclassified else written_wish)
+    assert joined['edges'] == joined['overview']['primary_structures'] == []
+    receipts = []
+    for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
+                            (raw_plan, wire(prepared, plan, bodies), relations), strict=True):
+        messages = core.semantic_node_local_v4_messages(prepared, phase, plan=plan if phase != 'PLAN' else None,
+            nodes=bodies if phase == 'RELATIONS' else None)
+        raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        receipts.append(dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,
+            raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100))
+    received = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
+    artifact, coverage = maps.build_semantic_map(prepared, response(prepared, received))
+    assert coverage['source_count'] == coverage['mapped_count'] == 2
+    text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    assert all(sentence in text for sentence in (handoff, past, wish))
+    assert unsupported not in text
+    assert (written_wish in text) is not misclassified
+    private = artifact.private_evidence()['graph']['meaning_review']
+    assert private['node_local_plan']['phase_artifact']['phases'][1]['raw'] == receipts[1]['raw']
+
+
 @pytest.mark.parametrize('raw_kind', ['absent', 'contradictory_edge', 'valid_edge', 'contradictory_axis'])
 def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind):
     notes = ('机で見返せるので、私は作業手順をノートに書いた。',

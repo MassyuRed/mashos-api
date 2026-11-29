@@ -293,6 +293,10 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
 
 
 @pytest.mark.parametrize('tier,memo,action,emotions,raw,expected', [
+    ('free', '返却棚の青い札を今日中に戻せたので、閉館に間に合ってほっとした。',
+     '返却棚に青い札を戻した。由衣さんには、戻した場所だけ伝えた。', ['平穏'],
+     '閉館に間に合ってほっとしたんですね。返却棚の青い札を今日中に戻せたので、その安心感が伝わってきます。由衣さんには戻した場所だけ伝えたとのこと、そのやり取りもスムーズだったようです。',
+     '返却棚の青い札を今日中に戻せて、閉館に間に合ったんですね。ほっとできたと聞いて、Emlisも安心しました。'),
     ('free', '受付で、隣の方に案内表も頼まれた。少し不安だった。', '午前中までならできると答えた。',
      ['不安'], '隣の方に案内表を任されたんですね。少し不安だったね。午前中までならできると答えたんだ。',
      '隣の方に案内表も頼まれたんですね。少し不安だったんですね。午前中までならできると答えたんですね。'),
@@ -336,6 +340,20 @@ def test_initial_reply_preserves_request_qualifiers_through_save_and_reread(
     assert receipt['provider_reply_text'] == raw and receipt['reply']['text'] == expected and len(calls) == 1
 
 
+def test_initial_relief_does_not_replace_the_authored_description_of_a_handoff():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_mirrored_source,
+    )
+
+    original = dict(memo='書類を今日中に届けられたので、締切に間に合ってほっとした。',
+                    memo_action='話はスムーズに進んだ。由衣さんには、届けた場所だけ伝えた。',
+                    emotions=['平穏'])
+    material = NaturalReplyInput('source', json.dumps(dict(current=original), ensure_ascii=False))
+    reply = NaturalReply('締切に間に合ってほっとしたんですね。書類を今日中に届けられたので、その安心感が伝わってきます。由衣さんには届けた場所だけ伝えたとのこと、そのやり取りもスムーズだったようです。',
+                         QWEN_9B_NATURAL_ALIAS, 'source')
+    assert preserve_initial_mirrored_source(reply, material) == reply
+
+
 def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_assignment():
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
@@ -352,6 +370,61 @@ def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_as
     material = dict(current=current, past_user_records=[dict(original=old)])
     assert preserve_initial_request_and_time(
         reply, NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))) == reply
+
+
+@pytest.mark.parametrize('variant', ['earlier', 'also_current', 'no_history', 'future', 'corrected', 'reported', 'distinct'])
+def test_initial_reply_places_relief_in_its_own_record(variant):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time
+
+    present = '工夫した手順を使ってもらえたことが嬉しかった。'
+    earlier = {'recorded_at': '2026-11-15T08:20:00+00:00',
+               'original': {'memo': '仕上げられたので、納期に間に合ってほっとした。'}}
+    history = [earlier]
+    if variant == 'also_current':
+        present += '納期に間に合ってほっとした。'
+    elif variant == 'no_history':
+        history = []
+    elif variant == 'future':
+        earlier['recorded_at'] = '2026-11-28T08:20:00+00:00'
+    elif variant == 'corrected':
+        earlier['interpretation_corrections'] = [{'explanation': '当時の気持ちを訂正した。'}]
+    elif variant == 'reported':
+        earlier['original']['memo'] = '「仕上げられたので、納期に間に合ってほっとした。」と聞いた。'
+    lead = '工夫した手順を使ってもらえたと聞いて、嬉しかったですね。\n'
+    misplaced = '「納期に間に合った」という安心感があったことも、この記録には確かに感じられます。'
+    if variant == 'distinct':
+        misplaced = '以前の記録では、納期に間に合ってほっとしたんですね。'
+    raw = NaturalReply(lead + misplaced, QWEN_9B_NATURAL_ALIAS, 'source')
+    request = NaturalReplyInput('source', json.dumps({
+        'current': {'memo': present, 'created_at': '2026-11-25T08:20:00+00:00'}, 'past_user_records': history,
+    }, ensure_ascii=False))
+    expected = lead + '以前の記録では、納期に間に合ってほっとしたんですね。' if variant == 'earlier' else raw.text
+    assert preserve_initial_request_and_time(raw, request).text == expected
+
+
+@pytest.mark.parametrize('variant', ['selection', 'authored_cause', 'not_selected', 'separate'])
+def test_initial_reply_keeps_calm_separate_from_a_qualified_choice(variant):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time
+
+    memo = '原稿を頼まれた。自分で範囲を選べるよう先に聞いてくれたのが嬉しかった。'
+    action = '時間は少なかったが、一面だけを直すと伝えて引き受けた。'
+    emotions = ['平穏', '喜び']
+    if variant == 'authored_cause':
+        action += '自分で範囲を決められたので安心した。'
+    elif variant == 'not_selected':
+        emotions = ['喜び']
+    joy = '範囲を聞いてもらえて、弱々しいけれど確かに喜びを感じていましたね。'
+    history = '\n\n以前も自分で範囲を選びたいと書いていましたね。'
+    claim = '\n\nEmlis には、範囲を選べたことが、平穏な気持ちを生み出しているように見えます。'
+    if variant == 'separate':
+        claim = '\n\nあわせて選ばれた穏やかな気持ちも、Emlisには伝わりました。'
+    raw = NaturalReply(joy + history + claim, QWEN_9B_NATURAL_ALIAS, 'source')
+    request = NaturalReplyInput('source', json.dumps({'current': {
+        'memo': memo, 'memo_action': action, 'emotions': emotions,
+        'emotion_details': [{'type': '喜び', 'strength': 'weak'}],
+    }}, ensure_ascii=False))
+    expected = joy.replace('弱々しいけれど確かに', '') + history if variant == 'selection' else raw.text
+    assert preserve_initial_request_and_time(raw, request).text == expected
 
 
 @pytest.mark.parametrize('memo,action,emotions,history,raw', [

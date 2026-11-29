@@ -4461,6 +4461,29 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
     return [visible]
 
 
+_FUTURE_ANSWER_WISH = re.compile(
+    r'(?:次に|次回|今後|これから|次の機会に)[^。！？「」『』\r\n]{1,140}(?:て|で)みたい(?:です)?。')
+
+
+def _v3_grounded_answer_wishes(material, nodes):
+    """Keep complete, explicit future wishes from lending support as past acts."""
+    answer_fields = [field for field in material['fields'] if field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER']
+    if not answer_fields:
+        return
+    wishes = {(number, sentence) for number, sentences in _semantic_display_sentences({'fields': answer_fields}).items()
+              for sentence in sentences if _FUTURE_ANSWER_WISH.fullmatch(sentence)}
+    for node in nodes:
+        if node['perspective'] != 'SELF':
+            continue
+        for unit in node['units']:
+            if unit['source_mode'] != 'PERSON_WISH' and all(
+                    (root['field'], root['quote']) in wishes for root in unit['evidence']):
+                unit['source_mode'] = 'PERSON_WISH'
+                # The prose was written under a different qualification. The
+                # literal facts remain visible, and raw NODES stays intact.
+                node['meaning'] = ''
+
+
 def _v3_grounded_choice_meanings(material, nodes):
     """Withhold an unsupported optional reading after validating the raw NODES receipt."""
     fields = {field['field']: field for field in material['fields']}
@@ -4839,6 +4862,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     # the selected units to bind public edge evidence, exactly as before.
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
+        _v3_grounded_answer_wishes(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
              for edge in raw_edges] if source_cued else raw_edges

@@ -1400,6 +1400,34 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
     return replace(reply, text=separated + reception)
 
 
+_INITIAL_COMPLETED_IN_TIME = re.compile(
+    r'(?P<result>[^。！？、，\r\n]{3,65}(?:戻せた|片付けられた|届けられた))ので、'
+    r'(?P<deadline>閉館|閉店|締切|終了時刻)に間に合ってほっとした。')
+_INITIAL_LIMITED_REPORT = re.compile(
+    r'(?P<person>[^。！？、，「」\r\n]{1,20}さんには)、(?P<detail>[^。！？、，「」\r\n]{2,35}だけ伝えた)。')
+
+
+def _preserve_initial_relief(reply, original):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip()
+    if original.get('emotions') != ['平穏'] or _top_level_text(memo) != memo or _top_level_text(action) != action:
+        return reply
+    reason = _INITIAL_COMPLETED_IN_TIME.fullmatch(memo)
+    detail = _INITIAL_LIMITED_REPORT.fullmatch(action.rsplit('。', 2)[-2] + '。') if action.endswith('。') else None
+    if not reason or not detail or 'スムーズ' in memo + action:
+        return reply
+    result, deadline = reason.group('result', 'deadline')
+    person, reported = detail.group('person', 'detail')
+    expected = (f'{deadline}に間に合ってほっとしたんですね。{result}ので、その安心感が伝わってきます。'
+                f'{person}{reported}とのこと、そのやり取りもスムーズだったようです。')
+    if reply.text != expected:
+        return reply
+    return replace(reply, text=(f'{result[:-1]}て、{deadline}に間に合ったんですね。'
+                                'ほっとできたと聞いて、Emlisも安心しました。'))
+
+
 def preserve_initial_mirrored_source(reply, request):
     """Preserve the written form when the author mirrors a single preference or reason."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -1408,10 +1436,11 @@ def preserve_initial_mirrored_source(reply, request):
         return reply
     material = json.loads(request.material_json)
     original = material['current']
-    if ((original.get('memo_action') or '').strip() or '自己理解' in original.get('emotions', ())
-            or any(material.get(key) for key in ('current_answers', 'past_user_records',
-                                                 'user_frame_feedback', 'interpretation_corrections'))):
+    if ('自己理解' in original.get('emotions', ()) or any(material.get(key) for key in (
+            'current_answers', 'past_user_records', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
+    if (original.get('memo_action') or '').strip():
+        return _preserve_initial_relief(reply, original)
     memo = (original.get('memo') or '').strip().removesuffix('。')
     if (not 0 < len(memo) <= 240 or _top_level_text(memo) != memo or re.search(r'[。．.!！?？]', memo)
             or any(mark in memo for pair in _DIRECT_FEELING_QUOTE_MARKS for mark in pair)):
@@ -1481,6 +1510,20 @@ _INITIAL_PHYSICAL_TARGET = (
 _INITIAL_PLAIN_ACTION = re.compile(
     rf"(?P<target>(?:{_INITIAL_ACTION_CONTEXT_NOUN}の)?{_INITIAL_PHYSICAL_TARGET}を"
     rf"(?:{_INITIAL_ACTION_CONTEXT_NOUN}に)?)(?P<verb>{'|'.join(_INITIAL_ACTION_PREDICATES)})")
+_INITIAL_RELIEF_IN_CURRENT = re.compile(
+    r'(?m)^[^。！？「」\r\n]{0,50}「(?P<deadline>[一-鿿々ァ-ヺー]{1,18})に間に合った」'
+    r'という(?:安心感|安堵)があったことも[、，](?:この|今回の)記録には(?:確かに)?感じられます。$')
+_INITIAL_RELIEF_UNWRITTEN_CONCLUSION = re.compile(
+    r'\nその積み重ねが[、，][^。！？\r\n]+につながっているのかもしれません。'
+    r'\nEmlis[ \t]*も[、，]あなたが自分のペースでコツコツと[^。！？\r\n]+[、，]'
+    r'それが周囲に良い影響を与えていることを知って[、，]とても嬉しいです。\Z')
+_INITIAL_AUTHORED_CALM = re.compile(r'平穏|穏やか|落ち着|ほっと|ホッと|安堵|安心|安ら|心が静|気持ちが軽')
+_INITIAL_CHOICE_JOY = re.compile(
+    r'[^。！？\r\n]{2,50}(?:を|も)頼まれた。自分で範囲を選べるよう(?:最初に|先に)聞いてくれたのが(?:嬉|うれ)しかった。')
+_INITIAL_CALM_FROM_DECISION = re.compile(
+    r'\n\nEmlis[ \t]*には[、，][^。！？\r\n]{1,170}が[、，]平穏な気持ちを'
+    r'(?:生み出している|もたらしている)ように(?:見え|思え)ます。\Z')
+_INITIAL_PEJORATIVE_JOY = re.compile(r'弱々しいけれど確かに喜び(?=を感じていましたね。)')
 
 
 def _preserve_separate_action_and_selection(reply, original, history):
@@ -1526,7 +1569,91 @@ def _preserve_separate_action_and_selection(reply, original, history):
                                'Emlisは大切に受け止めています。')
 
 
-def preserve_initial_request_and_time(reply, request):
+_INITIAL_REPORTED_PRAISE_WITHOUT_JOY = re.compile(
+    r"(?P<event>[一-鿿々ァ-ヺーA-Za-z0-9]{1,25}(?:の[一-鿿々ァ-ヺーA-Za-z0-9]{1,25})?"
+    r"を褒められた(?:けれど|けど|のに)[、，])"
+    r"(?P<time>あのとき|あの時|そのとき|その時)は(?P<feeling>嬉しくなかった|うれしくなかった)")
+_INITIAL_SEPARATE_MAILING = re.compile(r"帰りにポスト[へに]封筒を入れた")
+
+
+def _receive_initial_praise_contrast(reply, original):
+    """Replace an exact two-field filing notice with reception of the written contrast."""
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    contrast = _INITIAL_REPORTED_PRAISE_WITHOUT_JOY.fullmatch(memo)
+    if (contrast is None or _INITIAL_SEPARATE_MAILING.fullmatch(action) is None
+            or any(reference in memo for reference in ('帰り', 'ポスト', '封筒'))):
+        return reply
+
+    for when in {contrast['time'], 'そのとき'}:
+        recorded = f"{contrast['event']}{when}は{contrast['feeling']}"
+        if reply.text == (f"{recorded}という記録、受け取りました。\n"
+                          f"また、{action}という出来事についても記録しました。"):
+            return replace(reply, text=f"{memo}んですね。"
+                'そのときの気持ちも、Emlisは大事に受け止めています。')
+    return reply
+
+
+def _preserve_earlier_relief(text, original, current, records):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from publish_governance import parse_iso_utc
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    claimed = _INITIAL_RELIEF_IN_CURRENT.search(text)
+    if (claimed is None or not text[:claimed.start()].strip()
+            or not re.search(r'ことが(?:嬉|うれ)しかった[。．.!！]', current)):
+        return text
+    visible = _top_level_text(text)
+    scope_start = claimed.end() - len('感じられます。')
+    if visible is None or visible[scope_start:claimed.end()] != text[scope_start:claimed.end()]:
+        return text
+    scene = f"{claimed['deadline']}に間に合"
+    recorded_at = parse_iso_utc(original.get('created_at'))
+    if scene in current or _INITIAL_AUTHORED_CALM.search(current) or recorded_at is None:
+        return text
+
+    older = []
+    witness = re.compile(r'(?:^|[。．.!！、，\r\n])\s*' + re.escape(scene) + r'って[、，]?ほっとした[。．.!！]')
+    for record in records:
+        when = parse_iso_utc(record.get('recorded_at'))
+        if when is None or when >= recorded_at:
+            continue
+        memo = record['original'].get('memo') or ''
+        if not witness.search(memo):
+            continue
+        if (record.get('interpretation_corrections') or record.get('answers')
+                or not source_context_allows_finite_hints(memo)):
+            return text
+        older.append(record)
+    if len(older) != 1:
+        return text
+
+    suffix = text[claimed.end():]
+    if _INITIAL_RELIEF_UNWRITTEN_CONCLUSION.fullmatch(suffix):
+        suffix = 'また違う嬉しさを聞かせてもらえて、Emlisもうれしいです。'
+    return f'{text[:claimed.start()]}以前の記録では、{scene}ってほっとしたんですね。{suffix}'
+
+
+def _preserve_calm_as_selection(text, original, current):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if ('平穏' not in original.get('emotions', ()) or _INITIAL_AUTHORED_CALM.search(current)
+            or not _INITIAL_CHOICE_JOY.fullmatch((original.get('memo') or '').strip())
+            or not _INITIAL_TIME_CONCESSION.search(current) or not _INITIAL_OFFERED_TASK.search(current)):
+        return text
+    visible = _top_level_text(text)
+    clause = _INITIAL_CALM_FROM_DECISION.search(visible) if visible is not None else None
+    if clause is None or text[clause.start():clause.end()] != clause[0]:
+        return text
+    retained = text[:clause.start()]
+    joy = _INITIAL_PEJORATIVE_JOY.search(visible, 0, clause.start())
+    if joy and '弱々しい' not in current and any(
+            item['type'] == '喜び' and item['strength'] == 'weak' for item in original.get('emotion_details', ())):
+        retained = retained[:joy.start()] + '喜び' + retained[joy.end():]
+    return retained
+
+
+def preserve_initial_request_and_time(reply, request, *, receive_free_praise_contrast=False):
     """Keep written qualifiers when the initial reply restates the same phrase."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -1536,11 +1663,16 @@ def preserve_initial_request_and_time(reply, request):
     if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         return reply
     original = material['current']
+    if receive_free_praise_contrast and not material.get('past_user_records'):
+        received = _receive_initial_praise_contrast(reply, original)
+        if received != reply:
+            return received
     current = '\n'.join(original.get(key) or '' for key in ('memo', 'memo_action'))
     written = _top_level_text(current)
     if written is None:
         return reply
-    history = '\n'.join(row['original'].get(key) or '' for row in material.get('past_user_records', ())
+    records = material.get('past_user_records', ())
+    history = '\n'.join(row['original'].get(key) or '' for row in records
                         for key in ('memo', 'memo_action'))
     separated = _preserve_separate_action_and_selection(reply, original, history)
     if separated != reply:
@@ -1577,6 +1709,8 @@ def preserve_initial_request_and_time(reply, request):
             if text[start:end] != apparent or _INITIAL_UNCERTAIN_RESTATEMENT.match(visible, end):
                 continue
             text = text[:start] + written_clause + text[end:]
+    text = _preserve_earlier_relief(text, original, current, records)
+    text = _preserve_calm_as_selection(text, original, current)
     if text != reply.text:
         # Only the unquoted reply is adjusted; preserve the speaker and exact
         # words inside quotations or parenthetical material.

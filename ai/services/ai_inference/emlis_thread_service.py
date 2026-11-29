@@ -1307,7 +1307,8 @@ class EmlisThreadService:
                 if t['data'].get('started_tier') == 'free':
                     preserved = preserve_initial_mirrored_source(preserved, material)
                 if t['data'].get('started_tier') == snapshot['tier']:
-                    repaired = preserve_initial_request_and_time(preserved, material)
+                    repaired = preserve_initial_request_and_time(preserved, material,
+                        receive_free_praise_contrast=snapshot['tier'] == 'free')
                     try:
                         if repaired != preserved:
                             preserved = validate_reply(repaired, material, check_initial_availability=True)
