@@ -1304,7 +1304,9 @@ async def map_status(user_id, *, retained_read=False):
     skip_reason = PREVIOUS_MAP_RETAINED if retained else None
     if row is None:
         skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'
-    if refresh_status == NO_ACCEPTED_MAP_STRUCTURE or (analysis_unavailable and refresh_status is None):
+    if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
+        refresh_status = 'failed' if row is None else None
+    elif analysis_unavailable and refresh_status is None:
         refresh_status = 'failed'
     return dict(version_key=row['content_json']['watashiMap']['projection_of'] if row else None,
         generated_at=row['generated_at'] if row else None, saved_report_mode='standard' if row else None,

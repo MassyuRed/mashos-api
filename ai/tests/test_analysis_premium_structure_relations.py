@@ -726,9 +726,12 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
             assert status({}) == expected_status
 
     service.map_refresh_status.return_value = service.NO_ACCEPTED_MAP_STRUCTURE
-    assert latest()['refresh_status'] == 'failed'
-    assert latest()['reason'] == service.PREVIOUS_MAP_RETAINED
-    assert status()['refresh_status'] == 'failed'
+    assert latest()['refresh_status'] is None
+    assert latest()['reason'] == service.PREVIOUS_MAP_RETAINED and latest()['report_id'] == rid
+    assert status()['refresh_status'] is None and status()['version_key'] == artifact.reference
+    service.map_refresh_status.return_value = 'failed'
+    assert latest()['refresh_status'] == status()['refresh_status'] == 'failed'
+    service.map_refresh_status.return_value = service.NO_ACCEPTED_MAP_STRUCTURE
     acquire.assert_not_awaited()
     enqueue.assert_not_awaited()
     notify.assert_not_awaited()
@@ -738,7 +741,10 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
     assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', ['編集した本文です。', original['id']])
     assert not latest()['has_visible_content']
     assert latest()['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
-    assert not status()['has_visible_content']
+    empty_status = status()
+    assert not empty_status['has_visible_content']
+    assert empty_status['refresh_status'] == 'failed'
+    assert empty_status['skip_reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
     assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [original['memo'], original['id']])
     assert latest()['report_id'] == rid
 

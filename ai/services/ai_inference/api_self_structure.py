@@ -1488,10 +1488,12 @@ def register_self_structure_routes(app: FastAPI) -> None:
                     else:
                         refresh_status = await map_refresh_status(uid, include_analysis_outcome=True)
                     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
-                        if not result['has_visible_content']:
+                        if result['has_visible_content']:
+                            refresh_status = None
+                        else:
                             result['skip_reason'] = NO_ACCEPTED_MAP_STRUCTURE
                             result['reason'] = NO_ACCEPTED_MAP_STRUCTURE
-                        refresh_status = 'failed'
+                            refresh_status = 'failed'
                     if refresh_status is not None or result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE:
                         result['refresh_status'] = refresh_status
                 except Exception:
