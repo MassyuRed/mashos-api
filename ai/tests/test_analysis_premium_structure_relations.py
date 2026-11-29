@@ -304,8 +304,8 @@ def test_saved_premium_relation_is_not_reflected_in_lower_plans_or_legacy_render
     for renderer in ('semantic.v1', 'semantic.v2'):
         older = latest(None, renderer=renderer)
         assert older['content_text'] == latest(None, monthly=True, renderer=renderer)['content_text'] == paid['content_text']
-        assert older['meta']['overview'] == dict(title=paid['meta']['overview']['title'], summary=paid['content_text'])
-        assert older['meta'] == detail(None, renderer)['content_json']['watashiMap']
+        assert older['meta'] is None and not paid['meta']['nodes']
+        assert 'watashiMap' not in detail(None, renderer)['content_json']
         tier = 'plus'
         assert COEXISTENCE not in latest(None, renderer=renderer)['content_text']
         tier = 'premium'
@@ -383,7 +383,7 @@ def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_
     notify.assert_awaited_once()
 
 
-@pytest.mark.parametrize('legacy', [False, True])
+@pytest.mark.parametrize('legacy', [False, True, 'copied-self-report'])
 def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_push(saved_map_source, monkeypatch, legacy):
     import httpx
     from unittest.mock import AsyncMock
@@ -394,13 +394,17 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     artifact, coverage, _ = _artifact(COEXISTENCE, snapshot, authored_axes=False)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     graph['overview'].pop('primary_structures')
-    graph['overview']['summary'] = ('1月4日の記録：棚の寸法を測った。\n'
-                                    '2月5日の記録：部品を探した。\n箱にしまった。') if not legacy else (
-                                    '二つの場面で、続けられる条件を見比べています。')
+    graph['overview']['summary'] = ('二つの場面で、続けられる条件を見比べています。' if legacy is True else
+                                    '1月4日の記録：棚の寸法を測った。\n2月5日の記録：部品を探した。\n箱にしまった。')
     private = artifact.private_evidence()
     private.update(coverage=coverage, source_record_refs=[row['id'] for row in originals])
-    if legacy:
+    if legacy is True:
         private['graph']['meaning_review']['node_local_plan']['plan']['overview'].pop('primary_structures')
+    elif legacy == 'copied-self-report':
+        criterion = '「地図を先に開く時間を大切にしたい」と記しています。'
+        graph['overview']['primary_structures'] = [dict(scope='self_report', title='地図を開くとき',
+            criterion=criterion, description=criterion + '11月8日に残した自己理解です。', node_refs=['n1'])]
+        private['graph']['meaning_review']['original_explicit_self_report_roots'] = [['n1.u1.e1']]
     candidate = dict(p_user_id=OWNER, p_guard=snapshot['guard'], p_artifact_id=artifact.artifact_id,
                      p_private_evidence=private, p_projection=graph, p_text=service._projection_text(graph),
                      p_start=snapshot['period_start'], p_end=snapshot['period_end'])
@@ -409,6 +413,7 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
     sql_script(db, '20261127080000_analysis_withhold_unaccepted_map.sql')
     sql_script(db, '20261128053557_analysis_cumulative_retained_read.sql')
+    sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
     for function in (
         'analysis_cumulative_has_accepted_reading(jsonb,jsonb)',
         'analysis_cumulative_current_id(uuid,text)',
@@ -435,7 +440,7 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     material = asyncio.run(rpc('deep_insight_material', dict(p_user_id=OWNER)))
     assert not asyncio.run(service.read_maps(other, report_id=rid))['items']
     assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
-    if legacy:
+    if legacy is True:
         assert latest['report_id'] == monthly['report_id'] == rid
         assert status['has_visible_content']
         assert material['map']['id'] == rid

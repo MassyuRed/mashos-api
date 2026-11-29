@@ -297,15 +297,24 @@ def test_v3_single_choice_requires_the_anchored_reason_and_same_recorded_choice(
     ('とは考えませんでした。', False),
 ])
 def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_selection(ending, accepted):
-    statement = '人と過ごした後は一人で本を読む時間も大切だ'
-    prepared, plan, bodies = scenario(statement + ending, self_report=True, version='karen.v3')
+    statement = '説明書を読める時間を大切にしたい'
+    initial, plan, bodies = scenario(statement + ending, self_report=True, version='karen.v3')
+    snapshot = json.loads(initial.source_snapshot_json)
+    action = '説明書を読める時間が取れたので組み立てを引き受けた。'
+    snapshot['members'][0]['original']['memo_action'] = action
+    prepared = maps.prepare_semantic_map(OWNER, snapshot, prompt_version=initial.prompt_version,
+                                        primary_structures='karen.v3')
     material = json.loads(prepared.material_json)
     nodes = core._semantic_v4_join(plan, bodies)
-    axis = dict(scope='self_report', anchors=['n1.u1.e1'], heading='本を読む時間についての気づき',
-                decision_factor='一人で本を読む時間', criterion='「' + statement + '」との気づきです。',
-                case_reading='「' + statement + '」と振り返っています。')
+    nodes[0]['units'].append(dict(source_mode='RECORDED', unknowns=[], fact=action,
+                                  evidence=[dict(field=2, quote=action)]))
+    axis = dict(scope='self_report', anchors=['n1.u1.e1', 'n1.u2.e1'], heading='組み立てを引き受けた条件',
+                decision_factor='説明書を読める時間',
+                criterion='説明書を読める時間が、組み立てを引き受けたときの条件でした。',
+                case_reading='説明書を読める時間が取れたため、組み立てを引き受けました。')
     axes = core._read_primary_structures(prepared, material, nodes, [axis])
     assert [item['scope'] for item in axes] == (['self_report'] if accepted else [])
+    assert core._read_primary_structures(prepared, material, nodes, [dict(axis, anchors=['n1.u1.e1'])]) == []
     invented = dict(axis, decision_factor='昇進', criterion='昇進を大切にしています。',
                     case_reading='会議では昇進を考えて引き受けました。')
     assert core._read_primary_structures(prepared, material, nodes, [invented]) == []
@@ -313,29 +322,20 @@ def test_v3_self_report_requires_the_anchored_statement_and_the_self_insight_sel
     assert core._read_primary_structures(prepared, material, nodes, [axis]) == []
 
 
-@pytest.mark.parametrize(('memo', 'accepted'), [
-    ('修理に取りかかる前は、説明書を確認する時間を大切にしたいと考えました。', True),
-    ('同僚は説明書を確認する時間を大切にしたいと考えました。', False),
-    ('説明書を確認する時間を大切にしたいと考えました。今はそう思っていません。', False),
-    ('説明書を確認する時間を大切にしたいとは考えませんでした。', False),
+@pytest.mark.parametrize('case_reading', [
+    '11月8日に残した自己理解です。',
+    '「説明書を確認する時間を大切にしたい」と振り返っています。',
 ])
-def test_explicit_self_report_recovery_retains_complete_attributed_original(memo, accepted):
+def test_self_report_quotation_does_not_supply_a_structural_conclusion(case_reading):
+    memo = '説明書を確認する時間を大切にしたいと考えました。'
     prepared, plan, bodies = scenario(memo, self_report=True, version='karen.v3')
     bodies['nodes']['n1']['units']['u1']['source_mode'] = 'PERSON_WISH'
     material = json.loads(prepared.material_json)
-    material['records'][0]['recorded_at'] = '2026-11-07T20:00:00'
-    retained = []
     nodes = core._semantic_v4_join(plan, bodies)
-    axes = core._v3_read_explicit_self_report(prepared, material, nodes, retained)
-    if accepted:
-        axis, = axes
-        assert axis['scope'] == 'self_report'
-        assert axis['criterion'] == '「修理に取りかかる前は、説明書を確認する時間を大切にしたい」と記しています。'
-        assert axis['description'].endswith('11月8日に残した自己理解です。')
-        assert retained[0][1]['anchors'] == ['n1.u1.e1']
-        assert retained[0][1]['witnessed_explicit_self_report'] is True
-    else:
-        assert axes == retained == []
+    axis = dict(scope='self_report', anchors=['n1.u1.e1'], heading='説明書を読む前の気づき',
+                decision_factor='説明書を確認する時間',
+                criterion='「説明書を確認する時間を大切にしたい」と記しています。', case_reading=case_reading)
+    assert core._read_primary_structures(prepared, material, nodes, [axis]) == []
 
 
 def test_direct_v3_uses_only_admitted_sources_to_suggest_choice_anchors():
@@ -585,7 +585,7 @@ def test_history_merge_keeps_24_record_bindings_and_draws_the_admitted_choice_pa
     assert '私から引き受けた' in edge['label'] and '断った' in edge['label']
     for tier in ('free', 'plus', 'premium'):
         graph, description = service.map_projection_for_plan(public, tier)
-        expected = dict(edge, explanation=edge['label']) if tier == 'free' else edge
+        expected = dict(edge, explanation=edge['label'] if tier == 'free' else axis['case_reading'])
         assert graph['edges'] == [expected]
         assert axis['criterion'] in description
         assert (axis['case_reading'] in description) == (tier != 'free')
@@ -769,6 +769,9 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     edges = [dict(edge_ref=f'e{i}', from_ref=left, to_ref=right, relation_kind='CONTEXT_CONTRAST',
                   label=f'{i}の違い', explanation=f'{i}の有料関係')
              for i, (left, right) in enumerate((('n2', 'n3'), ('n3', 'n5'), ('n1', 'n4'), ('n1', 'n5')), 1)]
+    nodes[2].update(explanation='11月6日の記録：棚を一段調べた。\n12月5日 18:23の記録：地図を開いた。',
+                    summary='考えたこと・感じたこと\n棚の寸法を調べたい。')
+    edges[1]['explanation'] = '11月6日の記録：棚を一段調べた。\n12月5日の記録：地図を開いた。'
     axes = [dict(scope='across_records', title=title, description=criterion + '有料の比較説明です。',
                  criterion=criterion, node_refs=refs)
             for title, criterion, refs in [('優先', '時間を優先します。', ['n2', 'n3', 'n5']),
@@ -793,6 +796,9 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
         calls.append(name)
         if name == 'analysis_cumulative_evidence':
             return {'tier': tier, 'items': []}
+        if name == 'analysis_cumulative_retained_read':
+            return dict(items=[], matched=False, subscription_tier=tier,
+                        history_limit={'free': 2, 'plus': 12, 'premium': None}[tier])
         assert name == 'analysis_cumulative_read'
         item = deepcopy(source)
         if payload['p_month'] or payload['p_history']:
@@ -861,7 +867,12 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     assert [axis['description'] for axis in plus['meta']['overview']['primary_structures']] == [axis['description'] for axis in axes]
     assert plus['meta']['overview']['summary'] == plus['content_text']
     assert [edge['edge_ref'] for edge in plus['meta']['edges']] == ['e1', 'e2', 'e3']
+    assert [edge['explanation'] for edge in plus['meta']['edges']] == ['1の有料関係', '有料の比較説明です。', '3の有料関係']
+    assert 'n6' not in plus['meta']['accessibility_linear_order']
+    assert next(node for node in plus['meta']['nodes'] if node['node_ref'] == 'n1')['explanation'] == 'n1の有料詳細'
+    assert next(node for node in plus['meta']['nodes'] if node['node_ref'] == 'n3')['explanation'] == 'n3の選択'
     assert asyncio.run(service.map_evidence(OWNER, rid, 'n1', month=month)) == {'items': []}
+    assert 'analysis_cumulative_evidence' not in calls
     assert detail()['item']['content_json']['watashiMap'] == plus['meta']
     assert monthly()['meta'] == plus['meta']
     if mode == 'free_plus.v1':
@@ -883,6 +894,9 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     figureless, text = service.map_projection_for_plan(unsupported, 'free')
     assert figureless['nodes'] == [] and figureless['edges'] == []
     assert text == free['content_text']
+    figureless, text = service.map_projection_for_plan(unsupported, 'premium')
+    assert figureless['nodes'] == [] and figureless['edges'] == []
+    assert text == plus['content_text']
     unsupported['overview']['primary_structures'] = []
     figureless, text = service.map_projection_for_plan(unsupported, 'premium')
     assert figureless['nodes'] == [] and figureless['overview']['primary_structures'] == []
@@ -901,6 +915,14 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     historical = current('semantic.v1')
     assert historical['map_plan_scoped'] and historical['meta'] is None
     assert '有料' not in json.dumps(historical, ensure_ascii=False)
+
+    repeated = '「先に本を選ぶ時間を大切にしたい」と記しています。'
+    unsupported['overview']['primary_structures'] = [dict(scope='self_report', title='本を選ぶ時間',
+        criterion=repeated, description=repeated + '11月8日に残した自己理解です。', node_refs=['n1'])]
+    source['content_text'] = service._projection_text(unsupported)
+    assert current()['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+    assert monthly()['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+    assert asyncio.run(service.read_maps(OWNER, report_id=rid))['items'] == []
 
 
 def test_v3_rejects_unwritten_priority_and_does_not_repeat_the_same_roots():

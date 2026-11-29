@@ -220,9 +220,21 @@ def _month(value):
 
 
 _FREE_FIGURE_RELATIONS = ('CRITERION_EXPRESSION', 'CONTEXT_CONTRAST')
+_RAW_MAP_DETAIL = re.compile(r'(?m)^[ \t]*(?:(?:考えたこと・感じたこと|出来事・行動)[ \t]*$|'
+    r'(?:(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}日|[0-9]{4}-[0-9]{2}-[0-9]{2})'
+    r'(?: [0-9]{2}:[0-9]{2})?(?:の)?(?:記録|入力)[：:]|記録[0-9]+（[^）]+）[：:])')
 _NO_SUPPORTED_STRUCTURE = '現時点の記録からは、選び方を支える条件をまだ確かめられていません。'
 NO_ACCEPTED_MAP_STRUCTURE = 'analysis_primary_structure_unavailable'
 PREVIOUS_MAP_RETAINED = 'analysis_previous_map_retained'
+
+
+def _legacy_copied_self_report(axis):
+    """Recognize the saved source quotation that the former writer called a structure."""
+    criterion = axis.get('criterion', '')
+    return (axis['scope'] == 'self_report' and criterion.startswith('「')
+            and criterion.endswith('」と記しています。')
+            and re.fullmatch(r'[0-9]{1,2}月[0-9]{1,2}日に残した自己理解です。',
+                             axis['description'][len(criterion):]) is not None)
 
 
 def _plan_structures(projection):
@@ -231,7 +243,7 @@ def _plan_structures(projection):
     axes = projection['overview'].get('primary_structures')
     if axes is None or (axes and all('criterion' not in axis for axis in axes)):
         return None
-    return [axis for axis in axes if 'criterion' in axis]
+    return [axis for axis in axes if 'criterion' in axis and not _legacy_copied_self_report(axis)]
 
 
 def _free_figure(axes, edges):
@@ -252,6 +264,16 @@ def _free_figure(axes, edges):
     return None, set()
 
 
+def _map_figure_node(node, *, is_free):
+    if is_free:
+        return dict(node, summary=node['title'], explanation=node['title'], context=[], unknowns=[])
+    summary = node['title'] if _RAW_MAP_DETAIL.search(node['summary']) else node['summary']
+    explanation = summary if _RAW_MAP_DETAIL.search(node['explanation']) else node['explanation']
+    return dict(node, summary=summary, explanation=explanation,
+                context=[item for item in node['context'] if not _RAW_MAP_DETAIL.search(item)],
+                unknowns=[item for item in node['unknowns'] if not _RAW_MAP_DETAIL.search(item)])
+
+
 def map_projection_for_plan(projection, tier):
     """Build a view from validated saved analysis while retaining saved node IDs."""
     axes = _plan_structures(projection)
@@ -259,20 +281,34 @@ def map_projection_for_plan(projection, tier):
         return None
     is_free = tier not in ('plus', 'premium')
     chosen, figure = _free_figure(axes, projection['edges']) if is_free else (None, set())
-    sections = []
+    sections, explanations = [], {}
     for index, axis in enumerate(axes):
-        refs = axis['node_refs']
+        refs = set(axis['node_refs'])
         if is_free:
-            refs = [ref for ref in refs if index == chosen and ref in figure]
-        sections.append(dict(scope=axis['scope'], title=axis['title'], node_refs=refs,
+            refs = refs & figure if index == chosen else set()
+        connected = set()
+        case = axis['description'][len(axis['criterion']):]
+        for edge in projection['edges']:
+            endpoints = {edge['from_ref'], edge['to_ref']}
+            if len(endpoints) != 2 or not endpoints <= refs:
+                continue
+            if is_free and edge['relation_kind'] not in _FREE_FIGURE_RELATIONS:
+                continue
+            connected.update(endpoints)
+            explanation = edge['explanation']
+            if is_free:
+                explanation = edge['label']
+            elif _RAW_MAP_DETAIL.search(explanation):
+                explanation = case
+            explanations.setdefault(edge['edge_ref'], explanation)
+        sections.append(dict(scope=axis['scope'], title=axis['title'],
+                             node_refs=[ref for ref in axis['node_refs'] if ref in connected],
                              description=axis['criterion'] if is_free else axis['description']))
-    visible_groups = [set(section['node_refs']) for section in sections]
-    visible_refs = set().union(*visible_groups)
-    nodes = [dict(node, summary=node['title'], explanation=node['title'], context=[], unknowns=[]) if is_free else node
+    visible_refs = {ref for section in sections for ref in section['node_refs']}
+    nodes = [_map_figure_node(node, is_free=is_free)
              for node in projection['nodes'] if node['node_ref'] in visible_refs]
-    edges = [dict(edge, explanation=edge['label']) if is_free else edge for edge in projection['edges']
-             if (not is_free or edge['relation_kind'] in _FREE_FIGURE_RELATIONS)
-             and any({edge['from_ref'], edge['to_ref']} <= group for group in visible_groups)]
+    edges = [dict(edge, explanation=explanations[edge['edge_ref']]) for edge in projection['edges']
+             if edge['edge_ref'] in explanations]
     body = '\n\n'.join(section['title'] + '\n' + section['description'] for section in sections) or _NO_SUPPORTED_STRUCTURE
     overview = dict(title=projection['overview']['title'], summary=body, primary_structures=sections)
     view = dict(projection, overview=overview, nodes=nodes, edges=edges,
@@ -296,7 +332,13 @@ def map_report_for_plan(row, tier):
     if (tier == 'premium' and relations and (analysis_primary_structure_reading_mode() == 'karen.v3'
                                           or analysis_premium_structure_relations_enabled())):
         from cocolon_meaning_experience_engine.cores.analysis.structure_relations import safe_structure_relations
-        safe = safe_structure_relations(relations, len(graph['overview']['primary_structures']))
+        source_axes = content['watashiMap']['overview']['primary_structures']
+        current_indexes = {index: new_index for new_index, index in enumerate(
+            index for index, axis in enumerate(source_axes) if 'criterion' in axis and not _legacy_copied_self_report(axis))}
+        safe = [dict(relation, first_index=current_indexes[relation['first_index']],
+                     second_index=current_indexes[relation['second_index']])
+                for relation in safe_structure_relations(relations, len(source_axes))
+                if relation['first_index'] in current_indexes and relation['second_index'] in current_indexes]
         if safe:
             row['_map_structure_relations'] = safe
     return row, True
@@ -321,12 +363,14 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
                 or type(result['items']) is not list or type(result['matched']) is not bool
                 or result['history_limit'] != {'free': 2, 'plus': 12, 'premium': None}[result['subscription_tier']]):
             raise ValueError
+        visible = []
         for row in result['items']:
             if metadata_only:
                 if (row['source_profile'] != PROFILE or row['report_mode'] != 'standard'
                         or 'content_json' in row or 'content_text' in row):
                     raise ValueError
                 _owner(row['id'])
+                visible.append(row)
                 continue
             keys = {'report_mode', 'watashiMap', 'map_context'}
             if result['subscription_tier'] == 'premium' and 'structure_relations' in row['content_json']:
@@ -339,6 +383,13 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
             if not _saved_projection_text_matches(projection, row['content_text']):
                 raise ValueError
             _checked_coverage(row['content_json']['map_context'])
+            if projection.get('overview', {}).get('primary_structures') and _plan_structures(projection) == []:
+                continue
+            visible.append(row)
+        if len(visible) < len(result['items']):
+            result = dict(result, items=visible)
+            if not visible and report_id is None:
+                result['withheld'] = True
         return result
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(503, 'analysis_saved_artifact_invalid') from None
@@ -1221,8 +1272,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             # preserves any map that already covers this source.
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
-                'witnessed_request_acceptance', 'witnessed_portion_order',
-                'original_scoped_commitment_roots', 'original_explicit_self_report_roots'))
+                'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots'))
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
@@ -1409,14 +1459,13 @@ async def map_evidence(user_id, report_id, node, *, month=None):
         raise HTTPException(404, 'analysis_report_unavailable')
     graph = result['items'][0]['content_json']['watashiMap']
     view = map_projection_for_plan(graph, result['subscription_tier'])
-    if view is not None and (result['subscription_tier'] == 'free'
-            or node not in view[0]['accessibility_linear_order']):
-        raise HTTPException(404, 'analysis_report_unavailable')
+    if view is not None:
+        if result['subscription_tier'] == 'free' or node not in view[0]['accessibility_linear_order']:
+            raise HTTPException(404, 'analysis_report_unavailable')
+        return {'items': []}
     raw = await _rpc('analysis_cumulative_evidence', dict(p_user_id=_owner(user_id),
         p_id=_owner(report_id), p_node=node, p_month=_month(month)))
     try:
-        if view is not None and raw['tier'] not in ('plus', 'premium'):
-            raise HTTPException(404, 'analysis_report_unavailable')
         return {'items': await asyncio.to_thread(_project_evidence, _owner(user_id), raw)}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise HTTPException(409, 'analysis_evidence_source_changed') from None

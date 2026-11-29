@@ -93,18 +93,23 @@ def test_current_history_merge_recovers_a_grounded_comparison_without_changing_o
     reading, = joined['overview']['primary_structures']
     assert reading['scope'] == 'across_records'
     assert reading['node_refs'] == ['n1', 'n2']
-    assert retained[0][1]['anchors'] == ['n1.u1.e1', 'n1.u2.e1', 'n2.u1.e1', 'n2.u2.e1']
+    assert [[root['field'] for root in evidence] for evidence, _, _ in
+            retained[0][1]['witnessed_scoped_commitment']] == [[1, 2], [3, 4]]
     assert '荷物の片づけだけ' in reading['description'] and '受付は先輩に頼みました' in reading['description']
 
     result = core.build_semantic_stage(stage, response(stage, artifact))
     assert result.coverage['mapped_count'] == 2
     public = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
     private_review = result.artifact.private_evidence()['graph']['meaning_review']
-    assert private_review['original_scoped_commitment_roots'] == [retained[0][1]['anchors']]
+    assert [len(roots) for roots in private_review['original_scoped_commitment_roots']] == [2, 2]
     assert 'original_scoped_commitment_roots' not in json.dumps(public)
     for tier in ('free', 'plus', 'premium'):
         graph, description = service.map_projection_for_plan(public, tier)
         assert len(graph['overview']['primary_structures']) == 1
+        assert len(graph['nodes']) == 3 and len(graph['edges']) == 2
+        assert all(edge['from_ref'] == 'n1' and edge['relation_kind'] == 'CRITERION_EXPRESSION'
+                   for edge in graph['edges'])
+        assert not any(text in json.dumps(graph, ensure_ascii=False) for text in (*THOUGHTS, ACCEPTED, DIVIDED))
         assert reading['criterion'] in description
         assert ('受付は先輩に頼みました' in description) == (tier != 'free')
 
@@ -136,7 +141,7 @@ def test_scoped_recovery_does_not_force_replace_an_existing_same_source_map(monk
     assert operation == 'analysis_cumulative_commit' and args['p_force'] is False
 
 
-@pytest.mark.parametrize('reason', ['incomplete', 'other_actor', 'draft', 'withdrawn', 'wish', 'wrong_record',
+@pytest.mark.parametrize('reason', ['not_shown', 'other_actor', 'draft', 'withdrawn', 'wish',
                                     'observed_interaction', 'same_source_twice'])
 def test_history_recovery_scopes_the_result_to_the_one_verified_scene(merged_history, reason):
     stage = merged_history
@@ -147,10 +152,9 @@ def test_history_recovery_scopes_the_result_to_the_one_verified_scene(merged_his
     view = core._semantic_v4_view(stage)
     second_action = nodes[1]['units'][0]['evidence'][1]
     number = second_action['field']
-    if reason == 'incomplete':
+    if reason == 'not_shown':
         second_action['quote'] = second_action['quote'].removesuffix('。')
-    elif reason == 'wrong_record':
-        second_action['field'] = nodes[0]['units'][0]['evidence'][1]['field']
+        fields[number]['text'] = second_action['quote']
     elif reason == 'observed_interaction':
         nodes[1]['perspective'] = 'OBSERVED_INTERACTION'
     else:
@@ -163,3 +167,18 @@ def test_history_recovery_scopes_the_result_to_the_one_verified_scene(merged_his
                                           for n, text, ref, base in view.fields))
     reading, = core._v3_read_witnessed_scoped_commitments(view, material, nodes, None)
     assert reading['scope'] == 'in_this_record' and reading['node_refs'] == ['n1']
+
+
+def test_history_comparison_can_use_a_shown_original_omitted_from_model_plan(merged_history):
+    stage = merged_history
+    material = json.loads(stage.material_json)
+    fields = {(field['record'], field['field_path']): field for field in material['fields']}
+    kept = (fields[1, 'memo_action'], fields[2, 'memo'])
+    nodes = [dict(node_id=f'n{i}', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+        evidence=[dict(field=field['field'], quote=field['text'][:-1])])])
+        for i, field in enumerate(kept, 1)]
+    retained = []
+    reading, = core._v3_read_witnessed_scoped_commitments(stage, material, nodes, retained)
+    assert reading['scope'] == 'across_records'
+    assert [[root['quote'] for root in evidence] for evidence, _, _ in
+            retained[0][1]['witnessed_scoped_commitment']] == [[THOUGHTS[0], ACCEPTED], [THOUGHTS[1], DIVIDED]]
