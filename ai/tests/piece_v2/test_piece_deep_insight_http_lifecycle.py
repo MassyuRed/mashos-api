@@ -44,6 +44,7 @@ def application(linked_db, selection, monkeypatch):
     server = create_piece_preview_application(
         preview_requested=True, preview_ready=True,
         save_requested=True, save_ready=True, owner_read_requested=True, owner_read_ready=True,
+        export_requested=True, export_ready=True,
         preview_runtime={'ttl_seconds': 600, 'renderer_version': 'piece.rn_bitmap_renderer.ios.v1'},
     )
     api_deep_insight.register_deep_insight_routes(server)
@@ -100,9 +101,17 @@ def application(linked_db, selection, monkeypatch):
     return TestClient(server, headers=AUTH), model_calls
 
 
-@pytest.mark.parametrize('selection,answer', [(text, text) for text in
-    (ANSWER, '言い方を大切にしたい。')], indirect=['selection'])
-def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, selection, answer):
+@pytest.mark.parametrize('selection,model_fields,blocks', [
+    (ANSWER, (RECORD, ANSWER), (RECORD, ANSWER)),
+    ('言い方を大切にしたい。', (RECORD, '言い方を大切にしたい。'), (RECORD, '言い方を大切にしたい。')),
+    pytest.param((ANSWER, 'だから、同僚に順番を説明しました。'),
+        (RECORD, 'だから、同僚に順番を説明しました。', ANSWER),
+        (RECORD + 'だから、同僚に順番を説明しました。', ANSWER), id='written-connection'),
+    pytest.param((ANSWER, '昼休みに公園を散歩した。'),
+        (RECORD, '昼休みに公園を散歩した。', ANSWER),
+        (RECORD, '昼休みに公園を散歩した。', ANSWER), id='independent-action'),
+], indirect=['selection'])
+def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, selection, model_fields, blocks):
     client, model_calls = application
     _, _, source, question, _ = selection
     history = client.get('/deep-insight')
@@ -121,8 +130,9 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     issued = client.post(PREVIEW, headers={'Idempotency-Key': 'selected-piece'}, json=request)
     assert issued.status_code == 200, issued.text
     preview = issued.json()
-    assert model_calls == [(RECORD, answer)]
-    assert RECORD in preview['piece_text'] and answer in preview['piece_text']
+    assert model_calls == [model_fields]
+    assert preview['piece_text'] == '\n\n'.join(blocks)
+    assert preview['content_payload']['body_blocks'] == list(blocks)
     assert QUESTION not in issued.text and 'source_lineage' not in preview
 
     visual = client.patch(f"{PREVIEW}/{preview['preview_id']}", json={
@@ -137,11 +147,16 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
         **{key: edited[key] for key in ('piece_text_hash', 'content_payload_hash', 'visual_recipe_hash')},
     })
     assert saved.status_code == 200, saved.text
-    detail = client.get(f"/emotion/piece/{saved.json()['piece_id']}")
+    saved_url = f"/emotion/piece/{saved.json()['piece_id']}"
+    detail = client.get(saved_url)
     assert detail.status_code == 200, detail.text
     assert detail.json()['piece_text'] == edited['piece_text']
+    assert detail.json()['content_payload']['body_blocks'] == list(blocks)
     assert QUESTION not in detail.text and 'source_lineage' not in detail.json()
-    assert model_calls == [(RECORD, answer)]
+    export = client.get(f'{saved_url}/export')
+    assert export.status_code == 200, export.text
+    assert export.json() == detail.json()
+    assert model_calls == [model_fields]
 
 
 def test_wrong_or_revoked_selection_does_not_reach_model(application, linked_db, selection):

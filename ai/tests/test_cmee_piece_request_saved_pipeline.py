@@ -128,6 +128,31 @@ def _prepare_saved_request(db, monkeypatch, record, *, tier, receive_questions=T
                 emlis_before=emlis_before, events_before=events_before, counts=counts)
 
 
+def load_legacy_piece_detail(db, owner, piece_id, params):
+    from piece_v2_owner_service import _COLUMNS
+    from piece_v2_visual import BODY_LAYOUT_OPTIONS
+
+    unsupported_fields = (
+        ('theme', 'background_color'),
+        ('font_style', 'text_color'),
+        *(('font_style', field) for field in BODY_LAYOUT_OPTIONS),
+    )
+    assert params == {
+        'select': ','.join(_COLUMNS), 'owner_user_id': 'eq.' + owner,
+        'lifecycle_status': 'eq.saved', 'id': 'eq.' + piece_id, 'limit': '2',
+        **{f'visual_recipe->{section}->>{field}': 'is.null' for section, field in unsupported_fields},
+    }
+    columns = params['select'].split(',')
+    rows = db.query('SELECT to_jsonb(r) AS row FROM public.piece_records r WHERE owner_user_id=$1 AND id=$2 AND lifecycle_status=\'saved\'',
+                    [owner, params['id'][3:]], 'service_role')['rows']
+    return [
+        {key: row[key] for key in columns}
+        for row in (item['row'] for item in rows)
+        if all(row['visual_recipe'][section].get(field) is None
+               for section, field in unsupported_fields)
+    ]
+
+
 def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
     """Resume the same qualified source through preview/save/owner reread.
 
@@ -181,17 +206,7 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
         return result['rows'][0]['value']
 
     async def load_saved(params):
-        # The real owner service supplies its own owner/ID/state filters.
-        from piece_v2_owner_service import _COLUMNS
-        assert set(params) == {'select', 'owner_user_id', 'lifecycle_status', 'id', 'limit'}
-        assert params['select'] == ','.join(_COLUMNS)
-        assert params['owner_user_id'] == 'eq.' + owner
-        assert params['lifecycle_status'] == 'eq.saved'
-        assert params['limit'] == '2'
-        columns = params['select'].split(',')
-        rows = db.query('SELECT to_jsonb(r) AS row FROM public.piece_records r WHERE owner_user_id=$1 AND id=$2 AND lifecycle_status=\'saved\'',
-                        [owner, params['id'][3:]], 'service_role')['rows']
-        return [{k: r['row'][k] for k in columns} for r in rows]
+        return load_legacy_piece_detail(db, owner, first['preview_id'], params)
 
     import piece_v2_preview_service as preview_module
     import piece_v2_safety_review as review_module

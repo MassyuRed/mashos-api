@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_cmee_piece_request_saved_pipeline import saved_piece_db, _ARTIFACT_FIELDS
+from test_cmee_piece_request_saved_pipeline import saved_piece_db, _ARTIFACT_FIELDS, load_legacy_piece_detail
 from test_emlis_q2_application import answer as answer_question
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 
@@ -47,7 +47,7 @@ def _prepare_refined_pipeline(db, monkeypatch, answer_text, case_id, *,
     from piece_v2_source_adapter import PieceSavedSourceAdapter
     from piece_v2_preview_service import PiecePreviewService
     from piece_v2_save_service import PieceSaveService
-    from piece_v2_owner_service import PieceOwnerService, _COLUMNS
+    from piece_v2_owner_service import PieceOwnerService
 
     start = time.monotonic()
     owner, source_id = str(uuid4()), str(uuid4())
@@ -100,7 +100,7 @@ def _finish_refined_pipeline(db, monkeypatch, state, *, visual_change=False,
     from piece_v2_source_adapter import PieceSavedSourceAdapter
     from piece_v2_preview_service import PiecePreviewService
     from piece_v2_save_service import PieceSaveService
-    from piece_v2_owner_service import PieceOwnerService, _COLUMNS
+    from piece_v2_owner_service import PieceOwnerService
 
     start = time.monotonic()
     state = json.loads(json.dumps(state, ensure_ascii=False))
@@ -146,11 +146,7 @@ def _finish_refined_pipeline(db, monkeypatch, state, *, visual_change=False,
             raise PieceContractError(result['message'])
         return result['rows'][0]['value']
     async def load_saved(params):
-        assert set(params) == {'select', 'owner_user_id', 'lifecycle_status', 'id', 'limit'}
-        assert params['select'] == ','.join(_COLUMNS)
-        assert params['owner_user_id'] == 'eq.' + owner and params['lifecycle_status'] == 'eq.saved'
-        row = await load_record(owner, params['id'][3:])
-        return [{key: row[key] for key in _COLUMNS}] if row and row['lifecycle_status'] == 'saved' else []
+        return load_legacy_piece_detail(db, owner, first['preview_id'], params)
 
     author, reviewer = preview_module.generate_piece_candidate, safety_module.review_prepared_original
     def observed_author(*args, **kwargs):

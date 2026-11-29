@@ -1131,10 +1131,10 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         if (type(meaning) is PieceRefinedMeaning
                 and type(meaning.source) in (PieceCorrectedSourceSnapshot, PieceDeepInsightSourceSnapshot)):
             source_formats = tuple(fmt for fmt in source_formats if fmt in plan.eligible_formats)
-        if realization_profile == MODEL_MEMO_SELECTION_PROFILE and len(blocks) == 2:
-            paragraph = ''.join(blocks)
-            if split_linked_original_action(meaning, paragraph) == blocks:
-                blocks = (paragraph,)
+        if realization_profile == MODEL_MEMO_SELECTION_PROFILE and len(blocks) >= 2:
+            joined = (''.join(blocks[:2]), *blocks[2:])
+            if split_linked_original_action(meaning, plan, joined) == blocks:
+                blocks = joined
         text = '\n\n'.join(blocks)
         review = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                               'short_essay', ('short_essay',))

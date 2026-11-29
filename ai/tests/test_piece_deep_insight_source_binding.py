@@ -27,13 +27,15 @@ def piece_db(qdb):
 
 @pytest.fixture
 def selection(piece_db, request):
+    answer = getattr(request, 'param', ANSWER)
+    answer, action = answer if isinstance(answer, tuple) else (answer, '')
     owner, reader, parent, unrelated = (str(uuid4()) for _ in range(4))
     assert 'code' not in piece_db.query('insert into auth.users values($1),($2)', [owner, reader])
     assert 'code' not in piece_db.query("insert into public.profiles values($1,'premium'),($2,'premium')", [owner, reader])
     assert 'code' not in piece_db.query("""insert into public.emotions(id,user_id,created_at,memo,memo_action,category,emotions,emotion_details)
-      values($1,$2,(now()-interval '500 days') at time zone 'UTC',$3,'',array['仕事'],array['平穏'],
-        '[{"type":"平穏","strength":"medium"}]'), ($4,$2,(now()-interval '500 days') at time zone 'UTC',$3,'',
-        array['仕事'],array['平穏'],'[{"type":"平穏","strength":"medium"}]')""", [parent, owner, RECORD, unrelated])
+      values($1,$2,(now()-interval '500 days') at time zone 'UTC',$3,$4,array['仕事'],array['平穏'],
+        '[{"type":"平穏","strength":"medium"}]'), ($5,$2,(now()-interval '500 days') at time zone 'UTC',$3,'',
+        array['仕事'],array['平穏'],'[{"type":"平穏","strength":"medium"}]')""", [parent, owner, RECORD, action, unrelated])
     context = value(piece_db, 'select public.deep_insight_candidate_context($1) as v', owner)
     day = value(piece_db, 'select public.deep_insight_state($1) as v', owner)['day']
     original = next(row for row in context['material']['records'] if row['id'] == parent)
@@ -45,8 +47,7 @@ def selection(piece_db, request):
         owner, day, QUESTION, 'deep-insight-target-' + receipt['target_key'],'test-question',context['guard'],json.dumps(receipt))
     assert issued['status'] == 'issued'
     question = issued['question']['id']
-    saved = value(piece_db, 'select public.deep_insight_answer($1,$2,$3) as v',
-        owner, question, getattr(request, 'param', ANSWER))
+    saved = value(piece_db, 'select public.deep_insight_answer($1,$2,$3) as v', owner, question, answer)
     assert saved['inserted'] is True
     return owner, reader, parent, question, unrelated
 
