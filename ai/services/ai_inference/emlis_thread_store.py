@@ -9,6 +9,9 @@ import httpx
 from supabase_client import sb_post_rpc
 
 
+_MISSING_RPC = object()
+
+
 class ThreadStoreError(Exception):
     def __init__(self, code: str, status: int = 503, *, transient: bool = False):
         super().__init__(code)
@@ -16,9 +19,9 @@ class ThreadStoreError(Exception):
 
 
 class EmlisThreadStore:
-    async def _rpc(self, name, payload):
+    async def _rpc(self, name, payload, *, allow_missing=False, timeout=8.0):
         try:
-            response = await sb_post_rpc(name, payload, timeout=8.0)
+            response = await sb_post_rpc(name, payload, timeout=timeout)
         except (httpx.TransportError, httpx.TimeoutException):
             raise ThreadStoreError("save_result_unknown") from None
         if response.status_code >= 300:
@@ -26,6 +29,8 @@ class EmlisThreadStore:
                 code = response.json().get("code", "")
             except (ValueError, AttributeError):
                 code = ""
+            if allow_missing and response.status_code == 404 and code == 'PGRST202':
+                return _MISSING_RPC
             if code == "P0002":
                 raise ThreadStoreError("thread_unavailable", 404)
             if code in {"40001", "23505", "23503"}:
@@ -45,6 +50,16 @@ class EmlisThreadStore:
             "p_user_id": user_id, "p_input_id": input_id, "p_thread_id": thread_id})
         if not isinstance(result, dict):
             raise ThreadStoreError("thread_unavailable", 404)
+        return result
+
+    async def read_piece_source(self, user_id, *, input_id):
+        result = await self._rpc('piece_emlis_source_read_v2', {
+            'p_user_id': user_id, 'p_input_id': input_id}, allow_missing=True, timeout=16.0)
+        if result is _MISSING_RPC:
+            # The previous path remains valid during migration/schema-cache rollout.
+            return await self.read(user_id, input_id=input_id)
+        if not isinstance(result, dict):
+            raise ThreadStoreError('save_result_unknown')
         return result
 
     async def context(self, user_id, input_id):

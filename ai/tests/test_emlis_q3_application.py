@@ -33,7 +33,14 @@ class Q3Database(Database):
         result = json.loads(self.proc.stdout.readline())
         assert 'code' not in result, result
     async def rpc(self,name,payload,**kwargs):
-        assert name in {'emlis_thread_read','emlis_thread_commit','emlis_thread_context','emlis_thread_related_context'}
+        assert name in {'emlis_thread_read','emlis_thread_commit','emlis_thread_context','emlis_thread_related_context',
+                        'piece_emlis_source_read_v2'}
+        if name == 'piece_emlis_source_read_v2':
+            available = await asyncio.to_thread(self.query, "select to_regprocedure("
+                "'public.piece_emlis_source_read_v2(uuid,uuid)') is not null as available")
+            if not available['rows'][0]['available']:
+                # PostgREST resolves an absent RPC before executing a query.
+                return httpx.Response(404, json={'code': 'PGRST202'})
         args=','.join(f'{k} => ${i}' for i,k in enumerate(payload,1))
         params=[json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v for v in payload.values()]
         result=await asyncio.to_thread(self.query,f'select public.{name}({args}) as value',params,'service_role',error_message=True)

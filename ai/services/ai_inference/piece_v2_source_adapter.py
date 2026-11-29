@@ -308,6 +308,7 @@ class PieceSavedSourceAdapter:
         source_input_version: str = EMLIS_CURRENT_INPUT_BUNDLE_SCHEMA_VERSION,
         expected_input_bundle_commitment: str | None = None,
         expected_record_commitment: str | None = None,
+        include_observation_context: bool = False,
     ) -> tuple[PieceSavedOriginal, dict]:
         owner = await _verified_piece_owner(authorization)
         input_id = _uuid(saved_input_id, 'PIECE_REQUEST_INVALID')
@@ -317,7 +318,9 @@ class PieceSavedSourceAdapter:
         _expected(expected_input_bundle_commitment)
         _expected(expected_record_commitment)
         try:
-            snapshot = await self._store.read(owner, input_id=input_id)
+            read = (getattr(self._store, 'read_piece_source', self._store.read)
+                if include_observation_context else self._store.read)
+            snapshot = await read(owner, input_id=input_id)
         except ThreadStoreError as exc:
             raise _error('PIECE_SOURCE_NOT_FOUND' if exc.status == 404
                          else 'PIECE_TEMPORARILY_UNAVAILABLE') from None
@@ -339,6 +342,23 @@ class PieceSavedSourceAdapter:
              not hmac.compare_digest(expected_input_bundle_commitment, saved.input_bundle_commitment))):
             raise _error('PIECE_CONFLICT')
         return saved, snapshot
+
+    async def _load_observation_context(self, saved: PieceSavedOriginal, snapshot: dict, thread: dict) -> None:
+        from emlis_thread_service import Q3_PROFILE, NATURAL_REPLY_PROFILE
+
+        if thread['data']['runtime_profile'] != Q3_PROFILE:
+            return
+        if 'context' in snapshot:
+            if not isinstance(snapshot['context'], dict):
+                raise ThreadStoreError('thread_unavailable', 404)
+            return
+        if thread['data'].get('response_profile') == NATURAL_REPLY_PROFILE:
+            snapshot['context'] = await self._store.related_context(
+                saved.authenticated_owner_id, saved.saved_input_id,
+                context_guards=thread['data'].get('context_guards', []))
+        else:
+            snapshot['context'] = await self._store.context(
+                saved.authenticated_owner_id, saved.saved_input_id)
 
     async def resolve_deep_insight_handoff(
         self, authorization: str | None, saved_input_id: str, *, question_id: str,
@@ -402,25 +422,16 @@ class PieceSavedSourceAdapter:
         This reads existing control metadata; it does not run an Emlis author or
         pass its text, question, interpretation or history to the Piece author.
         """
-        from emlis_thread_service import (
-            _check, _generation_current, archived_initial_observation, Q3_PROFILE, NATURAL_REPLY_PROFILE,
-        )
+        from emlis_thread_service import _check, _generation_current, archived_initial_observation
         saved, snapshot = await self._resolve_original_with_snapshot(
-            authorization, saved_input_id)
+            authorization, saved_input_id, include_observation_context=True)
         try:
             thread = _check(snapshot)
             if thread is None:
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
             if archived_initial_observation(snapshot):
                 return _original_observation_handoff(saved, snapshot, archived=True)
-            if thread['data']['runtime_profile'] == Q3_PROFILE:
-                if thread['data'].get('response_profile') == NATURAL_REPLY_PROFILE:
-                    snapshot['context'] = await self._store.related_context(
-                        saved.authenticated_owner_id, saved.saved_input_id,
-                        context_guards=thread['data'].get('context_guards', []))
-                else:
-                    snapshot['context'] = await self._store.context(
-                        saved.authenticated_owner_id, saved.saved_input_id)
+            await self._load_observation_context(saved, snapshot, thread)
             if not _generation_current(snapshot):
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
             if include_corrected and any(e.get('kind') == 'OPERATION'
@@ -474,22 +485,16 @@ class PieceSavedSourceAdapter:
         if opted_in is not True:
             raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
         answer_id = _uuid(supplemental_answer_identity, 'PIECE_REQUEST_INVALID')
-        from emlis_thread_service import _check, _generation_current, Q3_PROFILE, NATURAL_REPLY_PROFILE
-        saved, snapshot = await self._resolve_original_with_snapshot(authorization, saved_input_id)
+        from emlis_thread_service import _check, _generation_current, NATURAL_REPLY_PROFILE
+        saved, snapshot = await self._resolve_original_with_snapshot(
+            authorization, saved_input_id, include_observation_context=True)
         try:
             thread = _check(snapshot)
             if thread is None:
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
             if thread['data'].get('response_profile') not in {None, NATURAL_REPLY_PROFILE}:
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
-            if thread['data']['runtime_profile'] == Q3_PROFILE:
-                if thread['data'].get('response_profile') == NATURAL_REPLY_PROFILE:
-                    snapshot['context'] = await self._store.related_context(
-                        saved.authenticated_owner_id, saved.saved_input_id,
-                        context_guards=thread['data'].get('context_guards', []))
-                else:
-                    snapshot['context'] = await self._store.context(
-                        saved.authenticated_owner_id, saved.saved_input_id)
+            await self._load_observation_context(saved, snapshot, thread)
             if not _generation_current(snapshot):
                 raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
             if any(e.get('kind') == 'OPERATION' and e.get('payload', {}).get('stage') == 'INTERPRETATION_CORRECTION'

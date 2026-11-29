@@ -20,7 +20,8 @@ from cocolon_meaning_experience_engine.piece_semantic_admission import PIECE_FIE
 from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 from cocolon_meaning_experience_engine.preparation_sources import piece_model_field_slots
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
-from piece_v2_contract import canonical_sha256_hex
+from piece_v2_contract import PieceContractError, canonical_sha256_hex
+from piece_v2_preview_service import PiecePreviewService
 from piece_v2_runtime_control import create_piece_preview_application
 from piece_v2_visual import build_visual_recipe
 from test_b05_deep_insight_lifecycle import (
@@ -29,13 +30,100 @@ from test_b05_deep_insight_lifecycle import (
     revised_frame_db, saved_piece_db,
 )
 from test_b05_effective_round_sql_fence import _apply
+from test_b05_natural_refined_saved_pipeline import _prepare_natural
 from test_b05_refined_source_fence_sql import _RECORD, _issue_args, _mutation_args, _saved_args, _update, rpc
 
 
 @pytest.fixture(scope='module')
 def history_piece_db(piece_db):
     _apply(piece_db, '20261129152000_piece_saved_original_history.sql')
+    _apply(piece_db, '20261130100100_piece_bundled_emlis_source_read.sql')
     return piece_db
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_bundled_piece_read_preserves_refined_source_and_rechecks_it(history_piece_db, monkeypatch, tier):
+    db = history_piece_db
+    state, handoff, _ = _prepare_natural(db, monkeypatch, tier=tier, with_history=tier != 'free')
+    owner, source, token = (state[k] for k in ('owner', 'source_id', 'token'))
+    answer_id = handoff.supplemental.answer_id
+    adapter = piece_v2_source_adapter.PieceSavedSourceAdapter()
+    calls = []
+    migration_ready = False
+
+    async def count_reads(name, args, **kwargs):
+        calls.append(name)
+        if name == 'piece_emlis_source_read_v2' and not migration_ready:
+            return httpx.Response(404, json={'code': 'PGRST202'})
+        return await db.rpc(name, args, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', count_reads)
+    previous = asyncio.run(adapter.resolve_refined_source_ref('Bearer ' + token, source,
+        supplemental_answer_identity=answer_id, opted_in=True))
+    assert calls.count('emlis_thread_read') == calls.count('emlis_thread_related_context') == 2
+
+    migration_ready = True
+    calls.clear()
+    reference = asyncio.run(adapter.resolve_refined_source_ref('Bearer ' + token, source,
+        supplemental_answer_identity=answer_id, opted_in=True))
+    assert reference == previous == state['source_ref']
+    assert calls == ['piece_emlis_source_read_v2'] * 2
+
+    calls.clear()
+
+    async def no_preview(_owner, _preview):
+        return None
+
+    async def write(name, args):
+        assert name == ISSUE and args['p_owner_user_id'] == owner
+        issued = rpc(db, name, args)
+        if 'code' in issued:
+            raise PieceContractError(issued['message'])
+        return issued
+
+    preview = PiecePreviewService(source_adapter=adapter, model_source=None)
+    result = asyncio.run(preview.issue_original('Bearer ' + token, state['request'],
+        idempotency_key='bundled-source-preview', ttl_seconds=600,
+        renderer_version='piece.rn_bitmap_renderer.ios.v2', rpc=write, load_record=no_preview,
+        expected_subscription_tier=tier))
+    assert result['preview_revision'] == 1
+    assert state['answer_text'].rstrip('。') in result['piece_text']
+    assert calls == ['piece_emlis_source_read_v2'] * 2
+    foreign = asyncio.run(db.rpc('piece_emlis_source_read_v2', {
+        'p_user_id': str(uuid4()), 'p_input_id': source}))
+    assert foreign.json()['code'] == 'P0002'
+
+
+def test_bundled_read_is_service_only_and_owner_bound(history_piece_db):
+    db = history_piece_db
+    signature = 'public.piece_emlis_source_read_v2(uuid,uuid)'
+    for role, expected in [('anon', False), ('authenticated', False), ('service_role', True)]:
+        result = db.query("select has_function_privilege($1,$2,'EXECUTE') as allowed", [role, signature])
+        assert result['rows'] == [{'allowed': expected}]
+    missing = asyncio.run(db.rpc('piece_emlis_source_read_v2', {
+        'p_user_id': str(uuid4()), 'p_input_id': str(uuid4())}))
+    assert missing.json()['code'] == 'P0002'
+
+
+@pytest.mark.parametrize('status,code,uses_legacy', [(404, 'PGRST202', True), (404, 'P0002', False), (503, '57P03', False)])
+def test_bundled_read_falls_back_only_for_missing_schema_cache(monkeypatch, status, code, uses_legacy):
+    calls = []
+    source = {'original': {'id': 'synthetic'}}
+
+    async def post(name, _args, **_kwargs):
+        calls.append(name)
+        return httpx.Response(status, json={'code': code}) if len(calls) == 1 else httpx.Response(200, json=source)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', post)
+    read = emlis_thread_store.EmlisThreadStore().read_piece_source('owner', input_id='input')
+    if uses_legacy:
+        assert asyncio.run(read) == source
+        assert calls == ['piece_emlis_source_read_v2', 'emlis_thread_read']
+    else:
+        with pytest.raises(emlis_thread_store.ThreadStoreError) as error:
+            asyncio.run(read)
+        assert error.value.status == status
+        assert calls == ['piece_emlis_source_read_v2']
 
 
 def archived_case(db, monkeypatch, generated_tier, access_tier):
