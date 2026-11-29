@@ -105,7 +105,7 @@ async def _fake_resolve_user_id_from_token(_access_token: str) -> str:
     return "user-123"
 
 
-async def _fake_get_subscription_tier_for_user(_user_id: str, *, default=subscription_module.SubscriptionTier.FREE):
+async def _fake_get_subscription_tier_for_user(_user_id: str, *, fresh=False):
     return subscription_module.SubscriptionTier.PLUS
 
 
@@ -182,7 +182,7 @@ def test_myprofile_latest_deep_row_returns_visual_contract(client, monkeypatch):
     monkeypatch.setattr(self_structure_module, "_resolve_user_id_from_token", _fake_resolve_user_id_from_token)
     monkeypatch.setattr(self_structure_module, "_fetch_latest_self_structure_analysis_row", fake_fetch_latest_self_structure_analysis_row)
     monkeypatch.setattr(self_structure_module, "_sb_get", fake_sb_get)
-    async def fake_get_subscription_tier_for_user_premium(_user_id: str, *, default=subscription_module.SubscriptionTier.FREE):
+    async def fake_get_subscription_tier_for_user_premium(_user_id: str, *, fresh=False):
         return subscription_module.SubscriptionTier.PREMIUM
 
     monkeypatch.setattr(
@@ -217,6 +217,7 @@ def test_myprofile_latest_status_matches_fixture_shape(client, monkeypatch):
 
     monkeypatch.setattr(self_structure_module, "_resolve_user_id_from_token", _fake_resolve_user_id_from_token)
     monkeypatch.setattr(self_structure_module, "_sb_get", fake_sb_get)
+    monkeypatch.setattr(subscription_store_module, "get_subscription_tier_for_user", _fake_get_subscription_tier_for_user)
 
     response = client.get(
         "/myprofile/latest/status",

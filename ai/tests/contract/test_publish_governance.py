@@ -112,6 +112,7 @@ def test_myweb_weekly_days_rejects_non_publishable_reports(client, monkeypatch):
 
 
 def test_myprofile_history_filters_non_publishable_rows(client, monkeypatch):
+    import analysis_cumulative_service
     import api_self_structure_reports as self_structure_reports_module
     import report_artifact_read_service as report_read_service
 
@@ -162,7 +163,7 @@ def test_myprofile_history_filters_non_publishable_rows(client, monkeypatch):
         return FakeReportViewContext()
 
     monkeypatch.setattr(self_structure_reports_module, "_require_user_id", fake_require_user_id)
-    monkeypatch.setattr(report_read_service, "_resolve_subscription_tier", fake_resolve_subscription_tier)
+    monkeypatch.setattr(analysis_cumulative_service, "legacy_watashi_map_tier", fake_resolve_subscription_tier)
     monkeypatch.setattr(report_read_service, "resolve_report_view_context", fake_resolve_report_view_context)
     monkeypatch.setattr(report_read_service, "sb_get", fake_sb_get)
 
@@ -173,6 +174,7 @@ def test_myprofile_history_filters_non_publishable_rows(client, monkeypatch):
 
 
 def test_myprofile_detail_rejects_non_publishable_row(client, monkeypatch):
+    import analysis_cumulative_service
     import api_self_structure_reports as self_structure_reports_module
     import report_artifact_read_service as report_read_service
 
@@ -212,7 +214,7 @@ def test_myprofile_detail_rejects_non_publishable_row(client, monkeypatch):
         return FakeReportViewContext()
 
     monkeypatch.setattr(self_structure_reports_module, "_require_user_id", fake_require_user_id)
-    monkeypatch.setattr(report_read_service, "_resolve_subscription_tier", fake_resolve_subscription_tier)
+    monkeypatch.setattr(analysis_cumulative_service, "legacy_watashi_map_tier", fake_resolve_subscription_tier)
     monkeypatch.setattr(report_read_service, "resolve_report_view_context", fake_resolve_report_view_context)
     monkeypatch.setattr(report_read_service, "sb_get", fake_sb_get)
 

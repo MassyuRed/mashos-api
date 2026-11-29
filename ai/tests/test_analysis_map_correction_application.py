@@ -187,12 +187,14 @@ def test_bare_disagreement_keeps_the_same_target_available_without_a_source_writ
 
 
 def test_existing_api_registration_authenticates_and_never_takes_a_body_owner(monkeypatch):
+    import analysis_cumulative_service as cumulative
     import api_self_structure as api
     submitted, read = AsyncMock(return_value={'saved': True}), AsyncMock(return_value={'saved': True})
     monkeypatch.setattr(service, 'submit_map_correction', submitted)
     monkeypatch.setattr(service, 'read_map_correction', read)
     resolver = AsyncMock(return_value=OWNER)
     monkeypatch.setattr(api, '_resolve_user_id_from_token', resolver)
+    monkeypatch.setattr(cumulative, 'legacy_watashi_map_tier', AsyncMock(return_value='plus'))
     app = FastAPI(); api.register_self_structure_routes(app)
     routes = [route for route in app.routes if route.path == '/self-structure/map-corrections']
     assert len(routes) == 2 and all(route.response_model is dict for route in routes)

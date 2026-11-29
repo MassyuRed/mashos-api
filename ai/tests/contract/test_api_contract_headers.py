@@ -188,10 +188,14 @@ class _FakeResponse:
 
 
 def test_myprofile_latest_status_returns_contract_headers(client, monkeypatch):
+    import analysis_cumulative_service
     import api_self_structure as self_structure_module
 
     async def fake_resolve_user_id_from_token(_access_token: str) -> str:
         return "user-123"
+
+    async def fake_paid_tier(_user_id: str) -> str:
+        return "plus"
 
     async def fake_sb_get(path: str, *, params=None):
         assert path == "/rest/v1/self_structure_reports"
@@ -219,6 +223,7 @@ def test_myprofile_latest_status_returns_contract_headers(client, monkeypatch):
 
     monkeypatch.setattr(self_structure_module, "_resolve_user_id_from_token", fake_resolve_user_id_from_token)
     monkeypatch.setattr(self_structure_module, "_sb_get", fake_sb_get)
+    monkeypatch.setattr(analysis_cumulative_service, "legacy_watashi_map_tier", fake_paid_tier)
 
     response = client.get("/myprofile/latest/status", headers={"Authorization": "Bearer test-token"})
 
