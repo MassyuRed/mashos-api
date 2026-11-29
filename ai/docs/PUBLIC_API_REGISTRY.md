@@ -27,6 +27,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | PATCH | `/account/profile/me` | `account.profile.me.patch.v1` | `false` |  |  |
 | POST | `/account/delete` | `account.delete.v1` | `false` |  | Delete lifecycle is server-owned |
 | GET | `/account/profile` | `account.profile.read.v1` | `false` |  |  |
+| GET | `/account/id-search` | `account.id_search.read.v1` | `false` |  | Signed-in exact Share ID lookup returning account ID and display name |
 | GET | `/account/visibility/me` | `account.visibility.me.read.v1` | `false` |  |  |
 | PATCH | `/account/visibility/me` | `account.visibility.me.patch.v1` | `false` |  |  |
 | GET | `/account/status` | `account.status.read.v1` | `false` |  |  |
@@ -161,6 +162,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/emotion/piece/cancel` | `emotion.piece.cancel.v1` | `false` |  |  |
 | GET | `/nexus/pieces` | `nexus.pieces.list.v1` | `false` |  |  |
 | GET | `/nexus/pieces/unread-status` | `nexus.pieces.unread_status.v1` | `false` |  |  |
+| PUT | `/nexus/pieces/{q_instance_id}/read` | `nexus.pieces.read.v1` | `false` |  | Marks a currently visible post read without incrementing view metrics |
 | GET | `/nexus/pieces/{q_instance_id}` | `nexus.pieces.detail.v1` | `false` |  |  |
 | PUT | `/nexus/pieces/{q_instance_id}/resonance` | `nexus.pieces.resonance.v1` | `false` |  | Sets the authenticated follower's desired Piece v2 resonance state (`resonated`) and returns the current count. |
 | DELETE | `/nexus/pieces/{q_instance_id}` | `nexus.pieces.delete.v1` | `false` |  | Deletes only the viewer-owned Piece and related per-instance read/reaction state |

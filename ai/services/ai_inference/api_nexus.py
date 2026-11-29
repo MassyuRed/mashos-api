@@ -23,11 +23,13 @@ from piece_v2_runtime_control import piece_feature_flags_for_app
 from publish_governance import parse_iso_utc
 from piece_public_read_service import (
     EMOTION_GENERATED_SOURCE_TYPE,
+    NEXUS_PUBLIC_FEED_DEFAULT_LIMIT,
     build_native_resonance_history,
     build_nexus_reflections_payload,
     build_qna_public_detail_payload,
     build_qna_public_unread_status_payload,
     delete_nexus_piece_payload,
+    mark_nexus_piece_read,
 )
 from api_piece_runtime import (
     _fetch_active_user_ids,
@@ -117,6 +119,13 @@ class NexusReflectionsUnreadStatusResponse(BaseModel):
     self_has_unread: bool = False
     following_has_unread: bool = False
     has_unread: bool = False
+    latest_post_id: Optional[str] = None
+
+
+class NexusPieceReadResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    q_instance_id: str
+    is_new: Literal[False] = False
 
 
 class NexusReflectionDetailResponse(BaseModel):
@@ -228,7 +237,7 @@ async def _call_registered_route_json(
         raise HTTPException(status_code=502, detail=f"{detail}: {exc}") from exc
 
 
-async def _nexus_resonance_viewer(authorization: Optional[str]) -> str:
+async def _require_nexus_viewer(authorization: Optional[str]) -> str:
     token = _extract_bearer_token(authorization) if authorization else None
     if not token:
         raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
@@ -240,7 +249,7 @@ async def _nexus_resonance_viewer(authorization: Optional[str]) -> str:
 
 async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], order: str,
                                    limit: int, offset: int) -> dict:
-    viewer_id = await _nexus_resonance_viewer(authorization)
+    viewer_id = await _require_nexus_viewer(authorization)
     _, retention = await _resolve_history_retention_for_user(viewer_id)
     # Two legacy sources each cap their scan at 2000. Use one internal read
     # for the leading rows needed by this merge, keeping the first page small.
@@ -345,11 +354,12 @@ def register_nexus_routes(app: FastAPI) -> None:
     async def nexus_reflections(
         response: Response,
         sort: str = Query(default="latest", description="latest | oldest | views | resonance"),
-        limit: int = Query(default=20, ge=1, le=100),
+        limit: int = Query(default=NEXUS_PUBLIC_FEED_DEFAULT_LIMIT, ge=1, le=100),
         user_id: Optional[str] = Query(default=None, description="Optional followed user filter"),
         following_only: bool = Query(default=True),
         include_piece_v2: bool = Query(default=False),
         include_piece_v2_resonance: bool = Query(default=False),
+        include_piece_read_state: bool = Query(default=False),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> NexusReflectionResponse:
         token = _extract_bearer_token(authorization) if authorization else None
@@ -371,6 +381,8 @@ def register_nexus_routes(app: FastAPI) -> None:
             following_only=bool(following_only),
             **({"include_piece_v2": True} if native_read else {}),
             **({"include_piece_v2_resonance": True} if native_read and include_piece_v2_resonance else {}),
+            **({"include_piece_read_state": True}
+               if native_read and include_piece_v2_resonance and include_piece_read_state else {}),
         )
         if native_read and not piece_feature_flags_for_app(app)['piece_v2_public_read_enabled']:
             raise HTTPException(status_code=503, detail="Piece publication unavailable",
@@ -382,7 +394,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         q_instance_id: str, body: NexusNativePieceResonanceRequest, response: Response,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> NexusNativePieceResonanceResponse:
-        viewer_id = await _nexus_resonance_viewer(authorization)
+        viewer_id = await _require_nexus_viewer(authorization)
         response.headers["Cache-Control"] = "private, no-store"
         if not piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
             raise HTTPException(503, "Piece publication unavailable", headers={"Cache-Control": "private, no-store"})
@@ -391,6 +403,8 @@ def register_nexus_routes(app: FastAPI) -> None:
 
     @app.get("/nexus/pieces/unread-status", response_model=NexusReflectionsUnreadStatusResponse)
     async def nexus_reflections_unread_status(
+        response: Response,
+        include_piece_v2: bool = Query(default=False),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> NexusReflectionsUnreadStatusResponse:
         token = _extract_bearer_token(authorization) if authorization else None
@@ -401,10 +415,28 @@ def register_nexus_routes(app: FastAPI) -> None:
         if not viewer_user_id:
             raise HTTPException(status_code=401, detail="Invalid token")
 
+        response.headers["Cache-Control"] = "private, no-store"
+        native_read = include_piece_v2 and piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]
         payload = await build_qna_public_unread_status_payload(
             viewer_user_id=str(viewer_user_id),
+            **({"include_piece_v2": native_read, "use_feed_window": True} if include_piece_v2 else {}),
         )
+        if native_read and not piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
+            raise HTTPException(503, "Piece publication unavailable", headers={"Cache-Control": "private, no-store"})
         return NexusReflectionsUnreadStatusResponse(**payload)
+
+    @app.put("/nexus/pieces/{q_instance_id}/read", response_model=NexusPieceReadResponse)
+    async def nexus_piece_mark_read(
+        q_instance_id: str, response: Response,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ) -> NexusPieceReadResponse:
+        viewer_id = await _require_nexus_viewer(authorization)
+        response.headers["Cache-Control"] = "private, no-store"
+        public_id = await mark_nexus_piece_read(
+            viewer_user_id=viewer_id, q_instance_id=q_instance_id,
+            native_enabled=piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"],
+        )
+        return NexusPieceReadResponse(q_instance_id=public_id)
 
     @app.get("/nexus/pieces/{q_instance_id}", response_model=NexusReflectionDetailResponse)
     async def nexus_reflection_detail(

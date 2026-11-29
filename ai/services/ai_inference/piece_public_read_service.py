@@ -29,6 +29,7 @@ from piece_public_read_store import (
     delete_piece_related_state,
     fetch_followed_owner_ids,
     fetch_instance_metrics,
+    fetch_native_piece_unread_state,
     fetch_native_public_piece_posts,
     fetch_native_resonance_history,
     fetch_profiles_by_ids,
@@ -37,8 +38,12 @@ from piece_public_read_store import (
     has_myprofile_link,
     inc_metric,
     is_resonated,
+    mark_generated_piece_read,
+    mark_native_piece_read,
     upsert_read,
 )
+
+NEXUS_PUBLIC_FEED_DEFAULT_LIMIT = 20
 
 
 def _dump_model(model: Any) -> Any:
@@ -120,6 +125,22 @@ def _generated_alias_groups(rows: List[Dict[str, Any]]) -> Dict[str, Set[str]]:
     return groups
 
 
+async def _fetch_nexus_generated_rows(
+    owner_ids: Set[str], *, limit: int, ascending: bool = False,
+) -> List[Dict[str, Any]]:
+    rows_nested = await asyncio.gather(*[
+        fetch_active_emotion_generated_reflections_for_owner(owner_id, limit=limit, ascending=ascending)
+        for owner_id in sorted(owner_ids)
+    ])
+    merged = {}
+    for owner_rows in rows_nested:
+        for row in owner_rows or []:
+            public_id = generated_public_id(row)
+            if public_id and str(row.get("question") or "").strip():
+                merged[public_id] = row
+    return sorted(merged.values(), key=generated_row_sort_key, reverse=not ascending)
+
+
 async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if not rows:
         return []
@@ -177,7 +198,7 @@ async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str,
                     "resonances": resonances,
                 },
                 "viewer_state": {
-                    "is_new": iid not in read_set,
+                    "is_new": owner_user_id != viewer_user_id and iid not in read_set,
                     "is_resonated": iid in resonated_set,
                     "can_resonate": bool(
                         owner_user_id
@@ -341,6 +362,7 @@ async def build_nexus_reflections_payload(
     following_only: bool,
     include_piece_v2: bool = False,
     include_piece_v2_resonance: bool = False,
+    include_piece_read_state: bool = False,
 ) -> Dict[str, Any]:
     viewer_id = str(viewer_user_id or "").strip()
     if not viewer_id:
@@ -361,22 +383,8 @@ async def build_nexus_reflections_payload(
     if not target_owner_ids and not include_piece_v2:
         return {"status": "ok", "sort": _normalize_public_sort(sort), "total_items": 0, "has_more": False, "items": []}
     fetch_oldest_first = _normalize_public_sort(sort) == "oldest"
-    owner_tasks = [
-        fetch_active_emotion_generated_reflections_for_owner(
-            owner_id,
-            limit=max(int(limit) * 3, 50),
-            ascending=fetch_oldest_first,
-        )
-        for owner_id in sorted(target_owner_ids)
-    ]
-    rows_nested = await asyncio.gather(*owner_tasks)
-    merged: Dict[str, Dict[str, Any]] = {}
-    for owner_rows in rows_nested:
-        for row in owner_rows or []:
-            pid = generated_public_id(row)
-            if pid:
-                merged[pid] = row
-    rows = sorted(list(merged.values()), key=generated_row_sort_key, reverse=(not fetch_oldest_first))
+    rows = await _fetch_nexus_generated_rows(target_owner_ids, limit=max(limit * 3, 50),
+                                             ascending=fetch_oldest_first)
     items = await _build_public_piece_items(viewer_user_id=viewer_id, rows=rows)
     if include_piece_v2:
         native_rows = await fetch_native_public_piece_posts(
@@ -387,7 +395,18 @@ async def build_nexus_reflections_payload(
             limit=int(limit) + 1,
             include_resonance=include_piece_v2_resonance,
         )
-        items.extend(await _project_native_posts(native_rows))
+        if include_piece_read_state:
+            other_ids = {row["public_id"] for row in native_rows if row["owner_user_id"] != viewer_id}
+            state = await fetch_native_piece_unread_state(viewer_id, other_ids) if other_ids else {
+                "eligible_ids": [], "unread_ids": [],
+            }
+            eligible_ids = set(state["eligible_ids"])
+            native_rows = [
+                row for row in native_rows if row["owner_user_id"] == viewer_id or row["public_id"] in eligible_ids
+            ]
+            items.extend(await _project_native_posts(native_rows, unread_ids=set(state["unread_ids"])))
+        else:
+            items.extend(await _project_native_posts(native_rows))
     sorted_items = _sort_nexus_items(items, sort)
     total_items = len(sorted_items)
     return {
@@ -399,8 +418,9 @@ async def build_nexus_reflections_payload(
     }
 
 
-async def _project_native_posts(rows: list[dict]) -> list[dict]:
+async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
     profiles = await fetch_profiles_by_ids(sorted({row["owner_user_id"] for row in rows}))
+    unread_ids = unread_ids or set()
     items = []
     for row in rows:
         owner_id = row["owner_user_id"]
@@ -412,7 +432,8 @@ async def _project_native_posts(rows: list[dict]) -> list[dict]:
         if "resonances" in row:
             item["metrics"] = {"views": 0, "resonances": row["resonances"]}
             item["viewer_state"] = {
-                "is_new": False, "is_resonated": row["is_resonated"], "can_resonate": row["can_resonate"],
+                "is_new": row["public_id"] in unread_ids,
+                "is_resonated": row["is_resonated"], "can_resonate": row["can_resonate"],
             }
         if "saved_at" in row:
             item["saved_at"] = row["saved_at"]
@@ -562,27 +583,39 @@ async def build_qna_public_unread_payload(*, viewer_user_id: str, target_user_id
     return await _compute_public_unread_for_target(viewer_user_id=viewer_id, target_user_id=tgt)
 
 
-async def build_qna_public_unread_status_payload(*, viewer_user_id: str) -> Dict[str, Any]:
+async def build_qna_public_unread_status_payload(
+    *, viewer_user_id: str, include_piece_v2: bool = False, use_feed_window: bool = False,
+) -> Dict[str, Any]:
     viewer_id = str(viewer_user_id or "").strip()
     if not viewer_id:
         raise HTTPException(status_code=401, detail="Invalid token")
-    followed_owner_ids = await fetch_followed_owner_ids(viewer_user_id=viewer_id, limit=5000)
+    followed_owner_ids = await fetch_followed_owner_ids(
+        viewer_user_id=viewer_id, limit=5000, **({"require_available": True} if use_feed_window else {}),
+    )
     followed_owner_ids.discard(viewer_id)
     accessible_target_count = 1 + len(followed_owner_ids)
-    following_has_unread = False
-    if followed_owner_ids:
-        owner_tasks = [fetch_active_emotion_generated_reflections_for_owner(owner_id, limit=500) for owner_id in sorted(followed_owner_ids)]
-        rows_nested = await asyncio.gather(*owner_tasks)
-        all_rows: List[Dict[str, Any]] = []
-        for owner_rows in rows_nested:
-            all_rows.extend(owner_rows or [])
-        alias_groups = _generated_alias_groups(all_rows)
-        q_instance_ids = set(alias_groups)
-        read_set = await fetch_reads(viewer_id, q_instance_ids, alias_groups=alias_groups)
-        for iid in q_instance_ids:
-            if iid not in read_set:
-                following_has_unread = True
-                break
+    limit = NEXUS_PUBLIC_FEED_DEFAULT_LIMIT
+    owners = followed_owner_ids | {viewer_id} if use_feed_window else followed_owner_ids
+    generated = _fetch_nexus_generated_rows(owners, limit=max(limit * 3, 50) if use_feed_window else 500)
+    if include_piece_v2:
+        rows, native = await asyncio.gather(generated, fetch_native_piece_unread_state(viewer_id, limit=limit + 1))
+    else:
+        rows, native = await generated, {"items": []}
+    candidates = [{
+        "q_instance_id": generated_public_id(row), "created_at": _generated_created_at(row),
+        "owner_user_id": row["owner_user_id"], "generated_row": row,
+    } for row in rows]
+    candidates.extend({
+        "q_instance_id": row["public_id"], "created_at": row["published_at"],
+        "owner_user_id": row["owner_user_id"], "is_new": row["is_new"],
+    } for row in native["items"])
+    candidates = _sort_nexus_items(candidates, "latest")
+    if use_feed_window:
+        candidates = candidates[:limit]
+    following_posts = [row for row in candidates if row["owner_user_id"] != viewer_id]
+    alias_groups = _generated_alias_groups([row["generated_row"] for row in following_posts if "generated_row" in row])
+    read_set = await fetch_reads(viewer_id, set(alias_groups), alias_groups=alias_groups)
+    following_has_unread = bool(set(alias_groups) - read_set) or any(row.get("is_new") for row in following_posts)
     return {
         "status": "ok",
         "viewer_user_id": viewer_id,
@@ -591,7 +624,28 @@ async def build_qna_public_unread_status_payload(*, viewer_user_id: str) -> Dict
         "self_has_unread": False,
         "following_has_unread": bool(following_has_unread),
         "has_unread": bool(following_has_unread),
+        "latest_post_id": following_posts[0]["q_instance_id"] if following_posts else None,
     }
+
+
+async def mark_nexus_piece_read(
+    *, viewer_user_id: str, q_instance_id: str, native_enabled: bool,
+) -> str:
+    iid = str(q_instance_id or "").strip()
+    if iid.startswith("piece:"):
+        if not native_enabled:
+            raise HTTPException(404, "Piece not found")
+        await mark_native_piece_read(viewer_user_id, iid)
+        return iid
+    if not is_generated_reflection_instance_id(iid):
+        raise HTTPException(404, "Piece not found")
+    row = await resolve_generated_reflection_access(viewer_user_id=viewer_user_id, q_instance_id=iid)
+    canonical_id = generated_public_id(row)
+    if not canonical_id or not str(row.get("question") or "").strip():
+        raise HTTPException(404, "Piece not found")
+    if row["owner_user_id"] != viewer_user_id:
+        await mark_generated_piece_read(viewer_user_id, canonical_id)
+    return canonical_id
 
 
 async def build_qna_public_detail_payload(

@@ -8,6 +8,7 @@ Endpoints
 - GET   /account/visibility/me
 - PATCH /account/visibility/me
 - GET   /account/profile?target_user_id=<uuid>
+- GET   /account/id-search?code=<share_id>
 
 Notes
 - Requires Authorization: Bearer <supabase_access_token>
@@ -25,10 +26,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import unicodedata
 from typing import Any, Dict, Optional
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -89,6 +92,11 @@ class AccountProfileResponse(BaseModel):
     friend_code: Optional[str] = None
     share_code_visibility: ShareCodeVisibilityInfo
     friend_code_visibility: FriendCodeVisibilityInfo
+
+
+class AccountIdSearchResponse(BaseModel):
+    user_id: str
+    display_name: Optional[str] = None
 
 
 # ----------------------------
@@ -236,6 +244,38 @@ async def _get_profile_row(user_id: str) -> Optional[Dict[str, Any]]:
 
 def register_account_visibility_routes(app: FastAPI) -> None:
     """Register /account/visibility/* and /account/profile endpoints."""
+
+    @app.get("/account/id-search", response_model=AccountIdSearchResponse)
+    async def search_account_by_id(
+        response: Response,
+        code: str = Query(..., min_length=1, max_length=64),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ) -> AccountIdSearchResponse:
+        await _require_user_id(authorization)
+        share_code = unicodedata.normalize("NFKC", code).strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{10}", share_code):
+            raise HTTPException(status_code=404, detail="User not found", headers=NO_STORE)
+
+        # Signed-in ID search covers all profiles. The public URL's visibility
+        # and the fields exposed by a profile read are independent of search.
+        result = await _sb_get(
+            "/rest/v1/profiles",
+            params={"select": "id,display_name", "friend_code": f"eq.{share_code}", "limit": "1"},
+        )
+        if result.status_code >= 300:
+            logger.error("Supabase account ID search failed: %s", result.status_code)
+            raise HTTPException(status_code=502, detail="Failed to search by account ID", headers=NO_STORE)
+        try:
+            rows = result.json()
+        except ValueError as error:
+            raise HTTPException(status_code=502, detail="Invalid account search response", headers=NO_STORE) from error
+        if rows == []:
+            raise HTTPException(status_code=404, detail="User not found", headers=NO_STORE)
+        if not isinstance(rows, list) or not isinstance(rows[0], dict) or not rows[0].get("id"):
+            raise HTTPException(status_code=502, detail="Invalid account search response", headers=NO_STORE)
+
+        response.headers.update(NO_STORE)
+        return AccountIdSearchResponse(user_id=rows[0]["id"], display_name=rows[0].get("display_name"))
 
     @app.get("/account/visibility/me", response_model=AccountVisibilityResponse)
     async def get_my_visibility(

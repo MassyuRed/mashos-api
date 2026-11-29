@@ -132,12 +132,14 @@ def register_piece_compat_routes(app: FastAPI, *, include_preview: bool = True,
 
     @app.get('/nexus/reflections/unread-status', response_model=NexusReflectionsUnreadStatusResponse)
     async def compat_nexus_reflections_unread_status(
+        response: Response,
         authorization: Optional[str] = Header(default=None, alias='Authorization'),
     ) -> NexusReflectionsUnreadStatusResponse:
         payload = await call_registered_route_json(
             app,
             path='/nexus/pieces/unread-status',
             detail='Legacy /nexus/reflections/unread-status compat failed',
+            response=response,
             authorization=authorization,
         )
         return NexusReflectionsUnreadStatusResponse(**payload)
