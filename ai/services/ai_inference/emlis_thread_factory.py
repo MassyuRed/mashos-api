@@ -7,6 +7,7 @@ import os
 from emlis_thread_service import Q3_PROFILE
 from emlis_thread_config import observation_reply_provider_settings
 from cocolon_meaning_experience_engine.natural_reply import PROFILE, SelfHostedNaturalReplySource
+from kokoro_weather_service import build_prior_kokoro_observation
 
 _initial_tasks = {}
 
@@ -15,7 +16,8 @@ def application_thread_service():
     from emlis_thread_service import EmlisThreadService
     profile = os.environ.get("EMLIS_AI_RESPONSE_PROFILE", "").strip()
     if not profile:
-        return EmlisThreadService(runtime_profile=Q3_PROFILE, enforce_application_policy=True)
+        return EmlisThreadService(runtime_profile=Q3_PROFILE, enforce_application_policy=True,
+                                  kokoro_context_source=build_prior_kokoro_observation)
     source = None
     if profile:
         if profile != PROFILE:
@@ -32,6 +34,7 @@ def application_thread_service():
     return EmlisThreadService(runtime_profile=Q3_PROFILE, enforce_application_policy=True,
                               natural_reply_source=source, response_profile=profile or None,
                               recipient_display_name_source=_resolve_display_name_for_user,
+                              kokoro_context_source=build_prior_kokoro_observation,
                               natural_context_update_enabled=context_update_mode in {"true", "paid"},
                               natural_context_update_paid_only=context_update_mode == "paid",
                               initial_observation_follow_enabled=

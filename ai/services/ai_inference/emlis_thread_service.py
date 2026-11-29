@@ -16,9 +16,11 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from uuid import uuid4
 
+import httpx
+
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
-from publish_governance import parse_iso_utc, timestamp_in_history_retention
+from publish_governance import history_retention_window_utc, parse_iso_utc, timestamp_in_history_retention
 from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
@@ -40,6 +42,7 @@ RUNTIME_PROFILE = "q2.free.one_round.v1"
 Q3_PROFILE = "q3.plan.sequential.v1"
 NATURAL_REPLY_PROFILE = "natural_reply.v1"
 NATURAL_QUESTION_POLICY = "native_bound_question.v1"
+KOKORO_REPLY_TIERS = {"plus", "premium"}
 
 def question_limit(t, tier):
     started = t.get("started_question_limit", 1)
@@ -236,12 +239,22 @@ def _context_ref(snapshot, *, tier=None):
 
 
 def _observation_context_current(snapshot, payload):
+    if not _kokoro_context_current(snapshot, payload):
+        return False
     # Only this saved observation was authored from the unchanged original
     # alone. A preceding paid acknowledgement can still depend on history.
     if payload.get('first_skip_current_only') is True:
         return True
     return (_generation_current(snapshot) and _context_current(snapshot, payload.get('context_guards', []))
             and payload.get('context_ref') == _context_ref(snapshot))
+
+
+def _kokoro_context_current(snapshot, payload):
+    if 'kokoro_context_revision' not in payload:
+        return True
+    revision = payload['kokoro_context_revision']
+    return bool(revision and snapshot['tier'] in KOKORO_REPLY_TIERS
+                and revision == snapshot.get('kokoro_context_revision'))
 
 
 def archived_initial_observation(snapshot):
@@ -296,6 +309,7 @@ def _is_bound_answer_reply_on_changed_tier(snapshot, observation):
     previous_tiers = {'plus', 'premium'} - {snapshot['tier']}
     if (payload.get('stage') != 'REFINED' or payload.get('context_guards') != []
             or source_prefix != snapshot['thread']['source_prefix_ref']
+            or not _kokoro_context_current(snapshot, payload)
             or context_ref not in {identity('context', tier, [], []) for tier in previous_tiers}):
         return False
     artifact = payload['artifact']
@@ -371,7 +385,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
     archived_initial = archived_initial_observation(snapshot)
     # A saved response can retain its original plan stamp while every source
     # it used is still readable on the current plan. This is a read-only path.
-    archived_readable = bool(archived_initial and _saved_context_dependencies_current(snapshot))
+    archived_readable = bool(archived_initial and _saved_context_dependencies_current(snapshot)
+        and _kokoro_context_current(snapshot, archived_initial['payload']))
     current = _find(snapshot, t.get("last_observation_event_id")) if body_state in {
         "PRE_QUESTION", "FINAL", "REFINED", "PARTIALLY_REFINED", "UNCHANGED"} else None
     if current:
@@ -406,8 +421,10 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
                 "authored_at": p["source"]["authored_at"]})
         elif event in correction_events:
             source = p["source"]
+            target = _find(snapshot, source["target_event_id"])
+            target_text = source["target_text"] if not target or _kokoro_context_current(snapshot, target['payload']) else ""
             timeline.append({**common, "kind": "CORRECTION", "text": source["explanation"],
-                "target_event_id": source["target_event_id"], "target_text": source["target_text"],
+                "target_event_id": source["target_event_id"], "target_text": target_text,
                 "assessment": p["assessment"], "operation_key": event["idempotency_key"]})
     q = next((e for e in reversed(timeline) if e["kind"] == "QUESTION"), None)
     failure = "save_result_unknown" if expired else d.get("failure_code")
@@ -447,7 +464,8 @@ class EmlisThreadService:
                  natural_reply_source=None, response_profile=None, natural_questions_enabled=True,
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
-                 natural_context_update_paid_only=False, initial_observation_follow_enabled=False):
+                 natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
+                 kokoro_context_source=None):
         if runtime_profile not in {RUNTIME_PROFILE, Q3_PROFILE}:
             raise ValueError("unsupported_thread_profile")
         if natural_reply_source is not None:
@@ -459,6 +477,7 @@ class EmlisThreadService:
         self.response_profile = response_profile
         self.natural_reply_source = natural_reply_source
         self.recipient_display_name_source = recipient_display_name_source
+        self.kokoro_context_source = kokoro_context_source
         if (type(natural_questions_enabled) is not bool or type(natural_context_update_enabled) is not bool
                 or type(natural_context_update_paid_only) is not bool):
             raise ValueError("natural_question_setting_invalid")
@@ -547,7 +566,13 @@ class EmlisThreadService:
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
         if profile == NATURAL_REPLY_PROFILE:
             guards = None if fresh or t is None else t['data'].get('context_guards', [])
-            context = await self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            related = self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            if (snapshot['tier'] in KOKORO_REPLY_TIERS and any(
+                    e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_context_revision') for e in snapshot['events'])):
+                context, kokoro = await asyncio.gather(related, self._read_kokoro_context(user_id, snapshot))
+                snapshot['kokoro_context_revision'] = kokoro[1] if kokoro else None
+            else:
+                context = await related
         else:
             context = await self.store.context(user_id, snapshot['original']['id'])
         snapshot["context"] = context
@@ -558,11 +583,28 @@ class EmlisThreadService:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
 
+    async def _read_kokoro_context(self, user_id, snapshot):
+        if self.kokoro_context_source is None or snapshot['tier'] not in KOKORO_REPLY_TIERS:
+            return None
+        before = parse_iso_utc(snapshot['original']['created_at'])
+        now = _now(snapshot)
+        if before is None or before > now:
+            return None
+        history_start = history_retention_window_utc(snapshot['tier'], now)['start_utc']
+        try:
+            return await asyncio.wait_for(
+                self.kokoro_context_source(user_id, before,
+                    current_record=snapshot['original'], history_start_utc=history_start), timeout=3)
+        except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
+            # The chart is optional for new replies. A saved reply with a
+            # graph dependency stays hidden when that dependency is unknown.
+            return None
+
     async def _commit(self, user_id, snapshot, next_state, events, **kwargs):
         self._require_write()
         self._require_thread_write({"thread": next_state})
         result = await self.store.commit(user_id, snapshot, next_state, events, **kwargs)
-        return {**result, **({"context":snapshot["context"]} if "context" in snapshot else {})}
+        return {**result, **{key: snapshot[key] for key in ('context', 'kokoro_context_revision') if key in snapshot}}
 
 
     async def start(self, user_id, input_id):
@@ -899,6 +941,7 @@ class EmlisThreadService:
                     and payload.get("context_ref") == _context_ref(snapshot)
                     and _generation_current(snapshot)
                     and _context_current(snapshot, payload.get("context_guards", []))
+                    and _kokoro_context_current(snapshot, payload)
                     and admit_emlis_thread(_request(snapshot)).source_prefix_ref == t["source_prefix_ref"])
                 if reuse_refined:
                     # The complete answer-based reply already covers the same
@@ -1238,6 +1281,21 @@ class EmlisThreadService:
                            if voice_version else {})
         if current_only:
             writer_identity['first_skip_current_only'] = True
+        kokoro_revision = prior['payload'].get('kokoro_context_revision') if prior else None
+        allows_kokoro = (not correcting and not current_only and context_version != FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION
+                         and (not t['data'].get('natural_question_stop') or t.get('latest_answer_event_id')))
+        if allows_kokoro and (kokoro_revision or prior is None):
+            kokoro = await self._read_kokoro_context(user_id, snapshot)
+            if kokoro_revision and (not kokoro or kokoro[1] != kokoro_revision):
+                return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
+                                          failure="natural_reply_kokoro_context_changed")
+            if kokoro:
+                chart, kokoro_revision = kokoro
+                material = replace(material, kokoro_context_json=json.dumps(chart, ensure_ascii=False))
+                writer_identity['kokoro_context_revision'] = kokoro_revision
+        elif kokoro_revision:
+            return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
+                                      failure="natural_reply_kokoro_context_changed")
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -1368,11 +1426,18 @@ class EmlisThreadService:
         if analysis_material is not None:
             t['data']['analysis_material'] = analysis_material
             t['data']['evaluated_tier'] = snapshot['tier']
+        if kokoro_revision:
+            latest_kokoro = await self._read_kokoro_context(user_id, snapshot)
+            if not latest_kokoro or latest_kokoro[1] != kokoro_revision:
+                return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
+                                          failure="natural_reply_kokoro_context_changed")
+            snapshot['kokoro_context_revision'] = kokoro_revision
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
             "context_guards": t["data"].get("context_guards", []),
             **({'first_skip_current_only': True} if current_only else {}),
+            **({'kokoro_context_revision': kokoro_revision} if kokoro_revision else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
                          "model": candidate.model, "analysis_state": analysis_state,
                          **({'analysis_material': analysis_material,

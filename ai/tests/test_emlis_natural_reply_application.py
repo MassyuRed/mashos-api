@@ -4,6 +4,7 @@ These checks prove storage/lifecycle behavior, never real-model quality.
 """
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import re
@@ -19,7 +20,7 @@ import emlis_thread_store
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
 from emlis_thread_store import ThreadStoreError
 from cocolon_meaning_experience_engine.natural_reply import (
-    NaturalReply, NaturalReplyError, NaturalReplyInput, SelfHostedNaturalReplySource)
+    NaturalReply, NaturalReplyError, NaturalReplyInput, SelfHostedNaturalReplySource, build_natural_reply_messages)
 
 BODY = "会議を終えて、少し安心できたのですね。\n\n資料を読み直したことも、今日の記録に残っています。"
 
@@ -44,6 +45,7 @@ def _active_application_owner(monkeypatch, provider, context_mode, *, initial_fo
         monkeypatch.setenv("COCOLON_EMLIS_CONTEXT_UPDATE", context_mode)
     owner = application_thread_service()
     owner.natural_reply_source = provider
+    owner.kokoro_context_source = None
     return owner
 
 
@@ -270,6 +272,114 @@ def natural_case(qdb, monkeypatch):
     service = EmlisThreadService(runtime_profile=Q3_PROFILE, natural_reply_source=source)
     _observe_initial_natural_failures(service, monkeypatch, calls)
     return user, parent, service, calls
+
+
+@pytest.mark.parametrize(('tier', 'current', 'preceding', 'reply_text'), [
+    ('plus', '喜び', ['悲しみ', '不安', '平穏'], '今日はいくつか違う気持ちも記録していましたね。今の喜びをEmlisも大切に受け止めています。'),
+    ('plus', '悲しみ', ['平穏', '喜び'], '少し前には喜びを記録していましたね。今は悲しみがあることにも、Emlisは気持ちを向けています。'),
+    ('plus', '喜び', ['喜び', '喜び'], '今日も何度か喜びを記録していましたね。またその気持ちを伝えてくださったことが、Emlisはうれしいです。'),
+    ('premium', '平穏', ['悲しみ', '不安', '喜び'], '先ほどまでの記録には違う気持ちもありましたね。今その平穏を伝えてくださったことを大切に受け止めています。'),
+    ('free', '喜び', ['悲しみ'], '今の喜びをEmlisも大切に受け止めています。'),
+])
+def test_recorded_emotions_alone_reach_paid_follow_up_only(
+        natural_case, qdb, monkeypatch, tier, current, preceding, reply_text):
+    from kokoro_weather_service import JST, build_prior_kokoro_observation
+
+    user, parent, service, _ = natural_case
+    recorded = (datetime.now(timezone.utc).astimezone(JST) - timedelta(days=1)).replace(
+        hour=18, minute=0, second=0, microsecond=0)
+    assert 'code' not in qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    assert 'code' not in qdb.query(
+        "update public.emotions set created_at=$2::timestamptz at time zone 'UTC', memo='窓を開けた。', memo_action='', "
+        "emotions=array[$3::text], emotion_details=$4 where id=$1",
+        [parent, recorded.isoformat(), current, json.dumps([dict(type=current, strength='medium')])])
+
+    def past(at, emotion, strength, secret=False, extra=()):
+        return dict(id=str(uuid4()), user_id=user, created_at=at.isoformat(), is_secret=secret,
+            emotion_details=[dict(type=label, strength=strength) for label in (emotion, *extra)])
+
+    rows = [
+        past(recorded - timedelta(days=1), '悲しみ', 'strong'),
+        past(recorded - timedelta(days=1, hours=1), '悲しみ', 'weak', extra=('悲しみ', '不安')),
+        past(recorded - timedelta(days=1, hours=2), '悲しみ', 'weak'),
+        *(past(recorded - timedelta(hours=len(preceding) - i), emotion, 'medium')
+          for i, emotion in enumerate(preceding)),
+        past(recorded - timedelta(minutes=20), '怒り', 'strong', secret=True),
+        past(recorded, '怒り', 'strong'),
+        past(recorded + timedelta(minutes=5), '怒り', 'strong'),
+        past(recorded - timedelta(days=7), '怒り', 'strong'),
+    ]
+    reads, requests = [], []
+
+    async def chart_rows(owner, start, end, now):
+        assert owner == user and end == now == recorded
+        assert start.astimezone(JST).date() == recorded.date() - timedelta(days=6)
+        reads.append(end)
+        return rows
+
+    async def writer(material):
+        assert 'kokoro_graph' not in json.loads(material.material_json)
+        messages = build_natural_reply_messages(material)
+        prompt = json.loads(messages[-1]['content'])
+        if tier == 'free':
+            assert material.kokoro_context_json is None and 'kokoro_graph' not in prompt
+            assert 'kokoro_graph' not in messages[0]['content']
+        else:
+            graph = prompt['kokoro_graph']
+            assert graph['current'] == {'recorded_at_jst': recorded.isoformat(),
+                                       'selected_emotions': {current: 'medium'}}
+            assert [next(iter(r['selected_emotions'])) for r in graph['earlier_today']] == preceding
+            assert graph['recorded_days'][0]['emotions'] == {
+                '悲しみ': {'record_count': 3, 'highest_selected_strength': 'strong'},
+                '不安': {'record_count': 1, 'highest_selected_strength': 'weak'},
+            }
+            assert '本文に気持ちの経過が書かれていなくても' in messages[0]['content']
+            assert all(secret not in json.dumps(graph, ensure_ascii=False) for secret in ('怒り', user, parent))
+        requests.append(messages)
+        return NaturalReply(reply_text, 'synthetic-9b', material.source_prefix_ref)
+
+    monkeypatch.setattr('kokoro_weather_service._fetch_live_weather_rows', chart_rows)
+    service.kokoro_context_source = build_prior_kokoro_observation
+    service.natural_reply_source = writer
+    service.natural_questions_enabled = False
+    result = run(service.start(user, parent))
+    assert result['current_observation']['text'] == reply_text
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(requests) == 1
+    receipt = next(e['payload'] for e in run(service.store.read(user, input_id=parent))['events']
+                   if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert bool(receipt.get('kokoro_context_revision')) is (tier != 'free')
+    assert len(reads) == (3 if tier != 'free' else 0)
+
+    if tier == 'plus':
+        correction = run(service.correct_interpretation(user, result['thread_id'],
+            target_event_id=result['current_observation']['event_id'], target_text=reply_text.split('。')[0],
+            explanation='違います。', expected_revision=result['revision'], idempotency_key='explain-chart'))
+        assert correction['correction_saved']
+        # A graph-free change (to an unreported past intensity) keeps the
+        # admitted graph facts available, then a privacy change invalidates them.
+        rows[2]['emotion_details'][0]['strength'] = 'medium'
+        assert any(e['kind'] == 'OBSERVATION' for e in run(service.get(user, parent))['timeline'])
+        rows[2]['is_secret'] = True
+        reopened = run(service.get(user, parent))
+        assert reopened['current_observation'] is None
+        assert all(e['kind'] != 'OBSERVATION' for e in reopened['timeline'])
+        assert next(e for e in reopened['timeline'] if e['kind'] == 'CORRECTION')['target_text'] == ''
+        assert next(e for e in reopened['timeline'] if e['kind'] == 'CORRECTION')['text'] == '違います。'
+        assert len(requests) == 1
+
+
+def test_unavailable_kokoro_graph_does_not_fail_new_paid_reply(natural_case, qdb):
+    user, parent, service, calls = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError('source_unavailable')
+
+    service.kokoro_context_source = unavailable
+    dto = run(service.start(user, parent))
+    assert dto['current_observation']['text'] == BODY
+    assert len(calls) == 1 and calls[0].kokoro_context_json is None
 
 
 def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case):

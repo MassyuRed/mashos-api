@@ -79,6 +79,29 @@ def test_independent_consulting_action_does_not_block_first_natural_reply(natura
     assert len(calls) == 1
 
 
+def test_paid_kokoro_context_is_never_admitted_by_the_first_unanswered_skip(natural_questions):
+    user, parent, service, _ = natural_questions(tier='plus')
+    requests = []
+
+    async def chart(*args, **kwargs):
+        return {'current': {'selected_emotions': {'不安': 'medium'}}, 'recorded_days': []}, 'synthetic-chart'
+
+    async def writer(material):
+        requests.append(build_natural_reply_messages(material))
+        stage = json.loads(material.material_json).get('response_purpose', {}).get('stage')
+        return NaturalReply(ACK if stage == 'PRE_QUESTION' else FINAL, 'synthetic-9b', material.source_prefix_ref)
+
+    service.kokoro_context_source = chart
+    service.natural_reply_source = writer
+    started = run(service.start(user, parent))
+    assert started['state'] == 'AWAITING_ANSWER' and 'kokoro_graph' in requests[0][-1]['content']
+    skipped = run(service.action(user, started['thread_id'], action='skip',
+        question_id=started['pending_question']['question_id'], expected_revision=started['revision'],
+        idempotency_key='skip-without-authorized-context'))
+    assert skipped['state'] == 'COMPLETED' and skipped['current_observation']['text'] == FINAL
+    assert len(requests) == 2 and all('kokoro_graph' not in message['content'] for message in requests[1])
+
+
 def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_questions):
     user, parent, service, calls = natural_questions()
     initial = run(service.start(user, parent))

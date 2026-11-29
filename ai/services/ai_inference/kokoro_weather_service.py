@@ -628,6 +628,61 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now):
     return rows
 
 
+def _kokoro_recorded_emotions(row):
+    selected = {KEY_TO_JP[key]: None for key, weight in _row_emotion_weights(row).items() if weight}
+    details = row.get("emotion_details")
+    for item in details if isinstance(details, list) else ():
+        if not isinstance(item, dict):
+            continue
+        key = _map_emotion_key(item.get("type") or item.get("emotion") or item.get("key"))
+        label = KEY_TO_JP.get(key)
+        strength = str(item.get("strength") or item.get("level") or "").strip().lower()
+        if label in selected and STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected[label], 0):
+            selected[label] = strength
+    return selected
+
+
+async def build_prior_kokoro_observation(user_id, before, *, current_record, history_start_utc=None):
+    """A short set of dated recording facts from the existing chart source."""
+    as_of = before.astimezone(JST)
+    start = datetime.combine(as_of.date() - 6 * DAY, datetime.min.time(), JST)
+    if history_start_utc is not None:
+        start = max(start, history_start_utc)
+    current_emotions = _kokoro_recorded_emotions(current_record)
+    if start >= before or not current_emotions:
+        return None
+    rows = await _fetch_live_weather_rows(user_id, start, before, before)
+    usable = _live_weather_rows(rows, start, before, before)
+    if not usable:
+        return None
+    days, earlier_today = {}, []
+    for row in usable:
+        recorded = _parse_iso_utc(row["created_at"]).astimezone(JST)
+        selected = _kokoro_recorded_emotions(row)
+        days.setdefault(recorded.date().isoformat(), []).append(selected)
+        if recorded.date() == as_of.date():
+            earlier_today.append({"recorded_at_jst": _iso_jst(recorded), "selected_emotions": selected})
+    recorded_days = []
+    for day, records in days.items():
+        emotions = {}
+        for record in records:
+            for label, strength in record.items():
+                stats = emotions.setdefault(label, {"record_count": 0})
+                stats["record_count"] += 1
+                if STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(stats.get("highest_selected_strength"), 0):
+                    stats["highest_selected_strength"] = strength
+        recorded_days.append({"date": day, "record_count": len(records), "emotions": emotions})
+    chart = {
+        "current": {"recorded_at_jst": _iso_jst(as_of), "selected_emotions": current_emotions},
+        "earlier_today": earlier_today[-6:],
+        "recorded_days": recorded_days,
+    }
+    # Rechecking the same owner, cutoff and projected facts makes edits that
+    # do not affect the actual writer input irrelevant to a saved response.
+    revision = hashlib.sha256(json.dumps(chart, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return chart, revision
+
+
 async def build_live_kokoro_weather_revisions(
     user_id: str, *, now_utc: datetime, history_start_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
