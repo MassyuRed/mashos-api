@@ -31,7 +31,7 @@ Lane = Literal["records", "theme"]
 QuestionStatus = Literal["issued", "existing", "no_question", "daily_limit"]
 _GENERATION_BUDGET_SECONDS = 96
 _NO_MERIT_CACHE_SECONDS = 15 * 60
-_ANSWER_PIECE_LOOKUP_SECONDS = 1.5
+_PIECE_SOURCE_LOOKUP_SECONDS = 1.5
 
 
 class Question(BaseModel):
@@ -385,6 +385,17 @@ async def _attach_piece_source_inputs(owner: str, questions: list[HistoryQuestio
             question.piece_source_input_id = input_id
 
 
+async def _attach_piece_source_input(app: FastAPI, owner: str, question: HistoryQuestion) -> None:
+    if not piece_feature_flags_for_app(app)["piece_v2_preview_enabled"]:
+        return
+    try:
+        async with asyncio.timeout(_PIECE_SOURCE_LOOKUP_SECONDS):
+            await _attach_piece_source_inputs(owner, [question])
+    except TimeoutError:
+        # The question and saved answer can be returned without the optional link.
+        pass
+
+
 def register_deep_insight_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/deep-insight")
 
@@ -396,12 +407,15 @@ def register_deep_insight_routes(app: FastAPI) -> None:
             await _attach_piece_source_inputs(owner, state.history)
         return state
 
-    @router.get("/questions/{question_id}", response_model=Question)
-    async def read_deep_insight_question(question_id: UUID, response: Response, owner: str = Depends(_owner)):
+    @router.get("/questions/{question_id}", response_model=HistoryQuestion)
+    async def read_deep_insight_question(question_id: UUID, response: Response, request: Request,
+                                         owner: str = Depends(_owner)):
         response.headers["Cache-Control"] = "no-store"
-        return _stored(Question, await _rpc("deep_insight_question_by_id", {
+        question = _stored(HistoryQuestion, await _rpc("deep_insight_question_by_id", {
             "p_user_id": owner, "p_question_id": str(question_id),
         }))
+        await _attach_piece_source_input(request.app, owner, question)
+        return question
 
     @router.patch("/theme-notification", response_model=ThemeNotification)
     async def update_deep_insight_theme_notification(command: ThemeNotification, response: Response,
@@ -438,13 +452,7 @@ def register_deep_insight_routes(app: FastAPI) -> None:
             "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
             "p_enqueue_map": _map_refresh_queue_enabled(),
         }))
-        if piece_feature_flags_for_app(request.app)["piece_v2_preview_enabled"]:
-            try:
-                async with asyncio.timeout(_ANSWER_PIECE_LOOKUP_SECONDS):
-                    await _attach_piece_source_inputs(owner, [saved.question])
-            except TimeoutError:
-                # The answer and map refresh were already saved.
-                pass
+        await _attach_piece_source_input(request.app, owner, saved.question)
         return saved
 
     app.include_router(router)

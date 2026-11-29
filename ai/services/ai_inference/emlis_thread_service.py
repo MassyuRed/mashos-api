@@ -23,7 +23,9 @@ from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
 from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread, identity
-from cocolon_meaning_experience_engine.natural_reply import ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA
+from cocolon_meaning_experience_engine.natural_reply import (
+    ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+)
 from cocolon_meaning_experience_engine.emlis_thread_contracts import (
     EmlisThreadInputV1, EmlisQuestionControlV1, EmlisClarificationV1,
     EmlisQuestionDecisionV1, SupplementalAnswerSource, InterpretationCorrectionSource, SEMANTIC_SCHEMA,
@@ -251,6 +253,32 @@ def _is_free_reply_on_paid_tier(snapshot, data, payload):
             and payload.get("context_ref") == identity("context", "free", [], []))
 
 
+def _is_bound_answer_reply_on_changed_tier(snapshot, observation):
+    payload = observation['payload']
+    source_prefix = payload.get('source_prefix_ref')
+    context_ref = payload.get('context_ref')
+    previous_tiers = {'plus', 'premium'} - {snapshot['tier']}
+    if (payload.get('stage') != 'REFINED' or payload.get('context_guards') != []
+            or source_prefix != snapshot['thread']['source_prefix_ref']
+            or context_ref not in {identity('context', tier, [], []) for tier in previous_tiers}):
+        return False
+    artifact = payload['artifact']
+    writer_hash = artifact.get('writer_messages_sha256')
+    if not writer_hash or not observation.get('operation_id') or artifact.get('text') != payload.get('text'):
+        return False
+    # An exact saved writer receipt proves the reply used only the bound
+    # original and answer. Keep the observation as history across a plan change.
+    receipts = (event['payload'] for event in snapshot['events'] if event['kind'] == 'OPERATION'
+                and event.get('operation_id') == observation['operation_id'])
+    return any(receipt.get('stage') == 'NATURAL_REPLY_RECEIVED'
+        and receipt.get('writer_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
+        and receipt.get('source_prefix_ref') == source_prefix and receipt.get('context_ref') == context_ref
+        and receipt.get('writer_messages_sha256') == writer_hash
+        and receipt.get('reply') == {'text': payload['text'], 'model': artifact.get('model'),
+            'source_prefix_ref': source_prefix, 'schema_version': ARTIFACT_SCHEMA}
+        for receipt in receipts)
+
+
 def _natural_interpretive_frames(snapshot, material):
     """Reuse owned history frames without interpreting the model's reply.
 
@@ -322,7 +350,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
         if event["kind"] == "OBSERVATION":
             if (p.get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
                     and not _observation_context_current(snapshot, p)
-                    and not _is_free_reply_on_paid_tier(snapshot, d, p)):
+                    and not _is_free_reply_on_paid_tier(snapshot, d, p)
+                    and not (event['id'] not in disputed and _is_bound_answer_reply_on_changed_tier(snapshot, event))):
                 # A natural reply cannot be split into current/past sections.
                 # Do not leak a stale paid/deleted source through the timeline.
                 continue
@@ -1020,7 +1049,7 @@ class EmlisThreadService:
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
-            ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+            ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             RECIPIENT_VOICE_VERSION,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,

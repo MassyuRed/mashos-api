@@ -362,8 +362,9 @@ def test_issue_and_exact_answer_pass_verified_owner_to_the_store(api_harness):
     })
 
 
+@pytest.mark.parametrize("read_by_id", [False, True], ids=["save-answer", "read-answer-by-id"])
 @pytest.mark.parametrize("path", ["eligible", "unavailable", "timeout", "missing", "theme", "preview-disabled"])
-def test_saved_answer_immediately_offers_only_an_eligible_piece_source(api_harness, monkeypatch, path):
+def test_owned_answer_offers_only_an_eligible_piece_source(api_harness, monkeypatch, path, read_by_id):
     import piece_v2_source_adapter
 
     client, _, calls, _, _ = api_harness
@@ -373,15 +374,18 @@ def test_saved_answer_immediately_offers_only_an_eligible_piece_source(api_harne
     }
     saved_rpc = api.sb_post_rpc
     original = {"id": RECORD["id"]}
+    question_rpc = "deep_insight_question_by_id" if read_by_id else "deep_insight_answer_and_refresh"
 
     async def rpc(name, payload, *, timeout):
-        if name == "deep_insight_answer_and_refresh":
+        if name == question_rpc:
             response = await saved_rpc(name, payload, timeout=timeout)
+            result = response.json()
+            question = result if read_by_id else result["question"]
+            if read_by_id:
+                question.update(answer_text="本人の回答", answered_at="2026-11-21T10:00:00Z")
             if path == "theme":
-                result = response.json()
-                result["question"].update(lane="theme", theme="仕事・学び")
-                return httpx.Response(200, json=result)
-            return response
+                question.update(lane="theme", theme="仕事・学び")
+            return httpx.Response(200, json=result)
         assert name == "deep_insight_piece_history_links"
         assert payload == {"p_owner": OWNER, "p_question_ids": [QUESTION]}
         calls.append((name, payload))
@@ -400,20 +404,23 @@ def test_saved_answer_immediately_offers_only_an_eligible_piece_source(api_harne
         return source["id"]
 
     if path == "timeout":
-        monkeypatch.setattr(api, "_ANSWER_PIECE_LOOKUP_SECONDS", 0.01)
+        monkeypatch.setattr(api, "_PIECE_SOURCE_LOOKUP_SECONDS", 0.01)
     monkeypatch.setattr(api, "sb_post_rpc", rpc)
     monkeypatch.setattr(piece_v2_source_adapter, "eligible_deep_insight_history_source", eligible)
-    response = client.post("/deep-insight/answers", headers=AUTH,
-                           json={"question_id": QUESTION, "answer_text": "本人の回答"})
+    if read_by_id:
+        response = client.get(f"/deep-insight/questions/{QUESTION}", headers=AUTH)
+    else:
+        response = client.post("/deep-insight/answers", headers=AUTH,
+                               json={"question_id": QUESTION, "answer_text": "本人の回答"})
     assert response.status_code == 200, response.text
     assert "inserted" not in response.json()
-    question = response.json()["question"]
+    question = response.json() if read_by_id else response.json()["question"]
     assert question["answer_text"] == "本人の回答"
     if path == "eligible":
         assert question["piece_source_input_id"] == RECORD["id"]
     else:
         assert "piece_source_input_id" not in question
-    assert [name for name, _ in calls] == ["deep_insight_answer_and_refresh"] + (
+    assert [name for name, _ in calls] == [question_rpc] + (
         ["deep_insight_piece_history_links"] if path in {"eligible", "unavailable", "timeout", "missing"} else []
     )
 

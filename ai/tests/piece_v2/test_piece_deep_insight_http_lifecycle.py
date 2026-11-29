@@ -33,6 +33,7 @@ PREVIEW = '/emotion/piece/preview'
 
 @pytest.fixture(scope='module')
 def linked_db(piece_db):
+    _apply(piece_db, '20261121194000_deep_insight_question_by_id.sql')
     _apply(piece_db, '20261128062500_deep_insight_piece_history_links.sql')
     return piece_db
 
@@ -118,8 +119,13 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     assert history.status_code == 200, history.text
     assert [(row['id'], row.get('piece_source_input_id')) for row in history.json()['history']] == [(question, source)]
 
-    url = f'/emotion/piece/source-ref/{source}'
-    ref = client.get(url, params={'deep_insight_question_id': question})
+    # Older ready notifications can reopen a single answer by question ID.
+    reopened = client.get(f'/deep-insight/questions/{question}')
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json() == history.json()['history'][0]
+    selected = reopened.json()
+    url = f"/emotion/piece/source-ref/{selected['piece_source_input_id']}"
+    ref = client.get(url, params={'deep_insight_question_id': selected['id']})
     assert ref.status_code == 200, ref.text
     wire = ref.json()
     assert wire == {'source_kind': 'deep_insight_record_answer', 'source_input_id': source,
@@ -159,6 +165,34 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     assert model_calls == [model_fields]
 
 
+def test_notification_reopens_piece_source_outside_recent_history(application, linked_db, selection):
+    client, model_calls = application
+    owner, _, source, question, _ = selection
+    assert 'code' not in linked_db.query("""
+        update public.deep_insight_questions
+        set issued_on=issued_on-41, issued_at=issued_at-interval '41 days',
+            answered_at=answered_at-interval '41 days'
+        where user_id=$1 and id=$2
+    """, [owner, question])
+    assert 'code' not in linked_db.query("""
+        insert into public.deep_insight_questions
+          (user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key,answer_text,answered_at)
+        select q.user_id,'theme','仕事・学び','今日の工夫は何ですか？',q.issued_on+day,
+          q.issued_at+day*interval '1 day','theme-key-'||day,'theme-text-'||day,'今朝は先に資料を確認しました。',
+          q.answered_at+day*interval '1 day'
+        from public.deep_insight_questions q cross join generate_series(1,40) day
+        where q.user_id=$1 and q.id=$2
+    """, [owner, question])
+
+    history = client.get('/deep-insight').json()
+    assert len(history['history']) == 40 and all(row['id'] != question for row in history['history'])
+    assert history['records'] is None
+    reopened = client.get(f'/deep-insight/questions/{question}')
+    assert reopened.status_code == 200 and reopened.json()['id'] == question
+    assert reopened.json()['answer_text'] == ANSWER and reopened.json()['piece_source_input_id'] == source
+    assert model_calls == []
+
+
 def test_wrong_or_revoked_selection_does_not_reach_model(application, linked_db, selection):
     client, model_calls = application
     owner, _, source, question, other_record = selection
@@ -170,6 +204,9 @@ def test_wrong_or_revoked_selection_does_not_reach_model(application, linked_db,
     assert 'code' not in linked_db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
     assert client.get(source_path, params={'deep_insight_question_id': question}).status_code == 404
     assert 'piece_source_input_id' not in client.get('/deep-insight').json()['history'][0]
+    reopened = client.get(f'/deep-insight/questions/{question}')
+    assert reopened.status_code == 200 and reopened.json()['answer_text'] == ANSWER
+    assert 'piece_source_input_id' not in reopened.json()
     assert model_calls == []
 
 
@@ -181,6 +218,8 @@ def test_history_omits_an_answer_that_requires_the_generated_question(applicatio
         ['相手が一人の時です。', question],
     )
     assert 'piece_source_input_id' not in client.get('/deep-insight').json()['history'][0]
+    reopened = client.get(f'/deep-insight/questions/{question}')
+    assert reopened.status_code == 200 and 'piece_source_input_id' not in reopened.json()
     result = client.get(f'/emotion/piece/source-ref/{source}', params={'deep_insight_question_id': question})
     assert result.status_code == 422
     assert model_calls == []

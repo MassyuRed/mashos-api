@@ -406,8 +406,12 @@ def test_skipping_later_question_keeps_only_the_actual_answers(natural_questions
         question_id for question_id, _, _ in expected_answers]
 
 
-@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(natural_questions, monkeypatch, tier):
+@pytest.mark.parametrize('tier,next_tier', (
+    ('free', None), ('plus', None), ('premium', None),
+    ('plus', 'free'), ('plus', 'premium'), ('premium', 'free'), ('premium', 'plus'),
+))
+def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(
+        natural_questions, qdb, monkeypatch, tier, next_tier):
     from cocolon_meaning_experience_engine.natural_reply import (
         BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
@@ -455,6 +459,14 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(na
     reread = run(owner.get(user, parent))
     assert reread['current_observation'] == done['current_observation']
     assert reread['revision'] == done['revision'] and len(materials) == 3
+    if next_tier is not None:
+        qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, next_tier])
+        changed = run(owner.get(user, parent))
+        assert changed['body_state'] == 'CONTEXT_CHANGED' and changed['current_observation'] is None
+        assert changed['revision'] == done['revision'] and len(materials) == 3
+        history = [event for event in changed['timeline'] if event['kind'] == 'OBSERVATION']
+        assert [(event['event_id'], event['text'], event['is_current']) for event in history] == [
+            (step['current_observation']['event_id'], received, False) for step in (answered, done)]
 
 
 def test_stop_after_answer_preserves_current_complete_reply_without_extra_generation(natural_questions):
