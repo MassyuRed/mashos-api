@@ -49,6 +49,20 @@ def test_existing_slots_reorder_and_new_comparison_can_enrich_the_same_source_re
     assert _selection([third, second, more_first], [first, second]) == [(2, False), (1, True), (0, False)]
 
 
+def test_same_written_choice_survives_reordered_conditions_and_legacy_source_witness():
+    old = witness('手袋', 'r1', 'r2', contrasts=[('r1', 'r2', True)])
+    choice = '苗の移動を引き受ける'
+    old_group = dict(old, choice_group=choice)
+    new_group = dict(witness('台車', 'r3', 'r4', 'r1', 'r2',
+        contrasts=[('r3', 'r4', True), ('r1', 'r2', True)]), choice_group=choice)
+    assert _selection([new_group], [old_group]) == [(0, False)]
+    assert _selection([new_group], [old]) == [(0, False)]
+    unrelated = dict(new_group, choice_group='植木鉢を運ぶ')
+    assert _selection([unrelated], [old_group]) is None
+    unproven = dict(old, contrasts=[])
+    assert _selection([new_group], [unproven]) is None
+
+
 def test_new_fourth_slot_has_to_beat_omitted_prior_witness_not_repeat_a_record():
     first = witness('先に選べる', 'r1', 'r2', contrasts=[('r1', 'r2', True)])
     second = witness('提出を守る', 'r3', 'r4', contrasts=[('r3', 'r4', True)])

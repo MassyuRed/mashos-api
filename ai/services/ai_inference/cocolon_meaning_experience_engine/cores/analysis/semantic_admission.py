@@ -4139,6 +4139,25 @@ def _contrasting_choice_conditions(positive, negative):
     return None
 
 
+def _matching_original_choice_pairs(cases):
+    if len(cases) not in (2, 4):
+        return ()
+    pairs = []
+    for first, second in combinations(cases, 2):
+        first, second = sorted((first, second), key=lambda case: not any(
+            case[4] == positive for positive, _, _ in _COMPARED_CHOICE_FORMS))
+        verb = next((outcome for positive, negative, outcome in _COMPARED_CHOICE_FORMS
+                     if first[4] == positive and second[4] in negative), None)
+        compared = _contrasting_choice_conditions(first[3][0], second[3][0])
+        if verb and compared and first[0] != second[0]:
+            pairs.append((first, second, verb, *compared))
+    if len(cases) == 2:
+        return tuple(pairs)
+    matching = [(a, b) for a, b in combinations(pairs, 2) if a[2] == b[2] and a[3] != b[3]
+                and len({case[0] for case in (*a[:2], *b[:2])}) == 4]
+    return matching[0] if len(matching) == 1 else ()
+
+
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
     """Read independent opposite choices from complete original sentences."""
     if prepared.map_correction_sources_json or prepared.active_source_updates:
@@ -4155,7 +4174,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
         choice = _bound_choice(field, quote, sentences)
         if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
             continue
-        condition, action, forms, _ = choice
+        _, action, forms, _ = choice
         form = next((value for value in forms if action.endswith(value)), '')
         ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
         plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
@@ -4169,42 +4188,44 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
             node['node_id'], anchor, quote, choice, plain, ending))
     axes, graph_edges, exact_meanings = [], [], {}
     for target, cases in groups.items():
-        if len(cases) != 2:
+        pairs = _matching_original_choice_pairs(list(cases.values()))
+        if not pairs:
             continue
-        first, second = sorted(cases.values(), key=lambda case: not any(
-            case[4] == positive for positive, _, _ in _COMPARED_CHOICE_FORMS))
-        left, left_anchor, left_quote, left_choice, left_verb, left_form = first
-        right, right_anchor, right_quote, right_choice, right_verb, right_form = second
-        verb = next((outcome for positive, negative, outcome in _COMPARED_CHOICE_FORMS
-                     if left_verb == positive and right_verb in negative), None)
-        left_condition, right_condition = left_choice[0], right_choice[0]
-        compared = _contrasting_choice_conditions(left_condition, right_condition)
-        if verb is None or compared is None or left == right or left in exact_meanings or right in exact_meanings:
+        witnesses = [case for pair in pairs for case in pair[:2]]
+        refs, anchors, quotes, choices, _, endings = zip(*witnesses, strict=True)
+        if any(ref in exact_meanings for ref in refs):
             continue
-        factor, condition_label = compared
+        _, _, verb, factor, _ = pairs[0]
         title = f'{target}を{verb}条件'
-        criterion = f'この二つの場面では、{condition_label}によって、{target}を{verb}かが分かれました。'
-        left_case = f'{left_condition}ので、{target}を{left_form}。'
-        right_case = f'{right_condition}ので、{target}を{right_form}。'
-        case_reading = left_case + right_case
+        scene_count = '二つ' if len(pairs) == 1 else '四つ'
+        condition_labels = 'や'.join(pair[4] for pair in pairs)
+        criterion = f'この{scene_count}の場面では、{condition_labels}によって、{target}を{verb}かが分かれました。'
+        case_lines = [f'{choice[0]}ので、{target}を{ending}。' for choice, ending in zip(choices, endings, strict=True)]
+        case_reading = ''.join(case_lines)
         visible = dict(scope='across_records', title=title, criterion=criterion,
-            description=criterion + case_reading, node_refs=[left, right])
+            description=criterion + case_reading, node_refs=list(refs))
         if not all(_semantic_map_text(text, limit) for text, limit in (
                 (title, 60), (criterion, 160), (visible['description'], 360))):
             continue
-        _semantic_v14_visible_text(prepared, (title, visible['description']), (left_quote, right_quote))
-        anchors = [left_anchor, right_anchor]
-        units = [anchor.rsplit('.', 1)[0] for anchor in anchors]
-        already_drawn = any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
-            and {edge['from'], edge['to']} == {left, right} for edge in edges)
-        if not already_drawn:
-            edge = _v3_choice_contrast_edge([left, right], (left_choice, right_choice), graph_edges, units=units)
-            if edge is None:
+        _semantic_v14_visible_text(prepared, (title, visible['description']), quotes)
+        added_edges = []
+        for left, right, *_ in pairs:
+            endpoints = {left[0], right[0]}
+            if any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
+                   and {edge['from'], edge['to']} == endpoints for edge in edges):
                 continue
-            graph_edges.append(edge)
-        axes.append((visible, dict(anchors=anchors, scope='across_records', heading=title, decision_factor=factor,
-            criterion=criterion, case_reading=case_reading, witnessed_original_choice_group=True)))
-        exact_meanings.update({left: {'', left_quote, left_case}, right: {'', right_quote, right_case}})
+            units = [case[1].rsplit('.', 1)[0] for case in (left, right)]
+            edge = _v3_choice_contrast_edge([left[0], right[0]], (left[3], right[3]), graph_edges, units=units)
+            if edge is None:
+                break
+            added_edges.append(edge)
+        else:
+            graph_edges.extend(added_edges)
+            axes.append((visible, dict(anchors=list(anchors), scope='across_records', heading=title,
+                decision_factor=factor, criterion=criterion, case_reading=case_reading,
+                witnessed_original_choice_group=f'{target}を{verb}')))
+            exact_meanings.update({ref: {'', quote, line}
+                                   for ref, quote, line in zip(refs, quotes, case_lines, strict=True)})
     visible = [axis for axis, _ in axes[:3]]
     _check_public_primary_structures(visible, {node['node_id'] for node in nodes})
     if visible:

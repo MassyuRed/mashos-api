@@ -437,6 +437,7 @@ class NaturalReplyInput:
     analysis_material_json: str | None = None
     recipient_voice_version: str | None = None
     recipient_display_name_call: str = ""
+    pre_question_concern_anchor: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1365,6 +1366,7 @@ def _material(original):
 
 
 _QUESTION_ENDING = re.compile(r"(?:でしょうか|でしたか|ましたか|ですか|ますか)[ \t\u3000]*(?=[。．.!！\r\n]|$)")
+_OPENING_SENTENCE = re.compile(r'[^。．.!！?？\r\n]+(?:[。．.!！?？]|\r?\n|$)')
 _DIRECT_FEELING_INSTRUCTION_ECHO = re.compile(
     r"気持ちの強さや時点を変え(?:ず|ない|ません)"
     r"|事情や理由(?:は|を)足し(?:ない|ません)"
@@ -1384,6 +1386,39 @@ def _has_unpunctuated_question(text):
     top_level = _top_level_text(text)
     # Malformed grouping must not conceal a matching question ending.
     return bool(_QUESTION_ENDING.search(text if top_level is None else top_level))
+
+
+def _recover_concern_opening(text, anchor):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
+        return None
+    visible = _top_level_text(text)
+    if visible is None:
+        return None
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible.rstrip()))
+    if not sentences or text[sentences[-1].end():].strip():
+        return None
+
+    def is_question(sentence):
+        surface = sentence.group().strip()
+        return surface.endswith(('?', '？')) or bool(_QUESTION_ENDING.search(surface))
+
+    last = sentences[-1]
+    if not is_question(last):
+        return None
+    opening = text[:last.start()].rstrip()
+    if (len(sentences) > 1 and opening.endswith(('。', '．', '.', '!', '！'))
+            and not any(mark in opening for mark in ('?', '？')) and not _has_unpunctuated_question(opening)):
+        return opening
+    # Discard the whole generated opening only if it consists of complete,
+    # top-level questions. Preserve ambiguous or malformed output rejection.
+    end = 0
+    for sentence in sentences:
+        if text[end:sentence.start()].strip() or not is_question(sentence):
+            return None
+        end = sentence.end()
+    return f'「{anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
 
 
 def _has_first_person_feeling_declaration(text):
@@ -2261,7 +2296,16 @@ class SelfHostedNaturalReplySource:
                 text = f"「{focus['excerpt']}」\n\n{text}"
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
-            return validate_reply(NaturalReply(text, self.model, request.source_prefix_ref), request)
+            reply = NaturalReply(text, self.model, request.source_prefix_ref)
+            try:
+                return validate_reply(reply, request)
+            except _NaturalReplyValidationError as exc:
+                if not request.pre_question_concern_anchor or exc.reason not in {'question_marker', 'question_ending'}:
+                    raise
+                opening = _recover_concern_opening(text, request.pre_question_concern_anchor)
+                if opening is None:
+                    raise
+                return validate_reply(replace(reply, text=opening), request)
         except _NaturalReplyValidationError as exc:
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',
                            stage, status, exc.reason)

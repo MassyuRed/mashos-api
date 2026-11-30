@@ -38,9 +38,13 @@ def witnessed_axes(prepared, nodes, bindings, axes):
                 if pair and _choice_comparison_covers(raw['case_reading'], *pair):
                     comparisons.append(dict(records=sorted((proof[left][0], proof[right][0])),
                         roots=sorted((roots[left], roots[right])), different_choices=set(pair[0][2]).isdisjoint(pair[1][2])))
-        witnesses.append(dict(factor=_primary_structure_text_key(raw['decision_factor']),
+        witness = dict(factor=_primary_structure_text_key(raw['decision_factor']),
             roots=sorted(set(roots)), records=sorted({record for record, _ in proof}),
-            contrasts=sorted(comparisons, key=lambda contrast: contrast['roots'])))
+            contrasts=sorted(comparisons, key=lambda contrast: contrast['roots']))
+        group = raw.get('witnessed_original_choice_group')
+        if isinstance(group, str) and (key := _primary_structure_text_key(group)):
+            witness['choice_group'] = key
+        witnesses.append(witness)
     return witnesses or None
 
 
@@ -50,8 +54,10 @@ def valid_axis_proof(proof):
                 and all(type(value) is str and value for value in values)
                 and len(set(values)) == len(values))
 
-    if (type(proof) is not dict or set(proof) != {'factor', 'roots', 'records', 'contrasts'}
+    required = {'factor', 'roots', 'records', 'contrasts'}
+    if (type(proof) is not dict or set(proof) not in (required, required | {'choice_group'})
             or not isinstance(proof['factor'], str) or not proof['factor']
+            or ('choice_group' in proof and (not isinstance(proof['choice_group'], str) or not proof['choice_group']))
             or not valid_ids(proof['roots'], 4) or not valid_ids(proof['records'], 4)
             or type(proof['contrasts']) is not list or len(proof['contrasts']) > 6):
         return False
@@ -79,13 +85,22 @@ def _strength(proof):
 
 def _independent(candidate, others):
     return all(candidate['factor'] != other['factor']
+        and (not candidate.get('choice_group') or candidate['choice_group'] != other.get('choice_group'))
         and set(candidate['roots']).isdisjoint(other['roots']) for other in others)
 
 
 def _reproves(new, old):
-    if new['factor'] != old['factor'] or not set(old['roots']) <= set(new['roots']):
+    if not set(old['roots']) <= set(new['roots']):
         return False
     if not all(pair in new['contrasts'] for pair in old['contrasts']):
+        return False
+    new_group, old_group = new.get('choice_group'), old.get('choice_group')
+    if new_group and old_group:
+        if new_group != old_group:
+            return False
+    elif new['factor'] != old['factor'] and not (new_group and old['contrasts']):
+        # A legacy pair with the same exact evidence and contrast is a
+        # witness for the newly typed choice even if its heading changed.
         return False
     if new['roots'] == old['roots']:
         return True

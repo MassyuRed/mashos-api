@@ -1921,6 +1921,74 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(('tier', 'raw', 'expected'), [
+    ('plus', 'これからのことに不安があるのですね。どんなことが不安ですか。', 'これからのことに不安があるのですね。'),
+    ('plus', 'これからのことに不安があるのですね。\n「これから」について、どんなことが不安ですか？',
+     'これからのことに不安があるのですね。'),
+    ('plus', 'どんなことが不安ですか。', 'source'),
+    ('plus', '何が気になりますか？\nどんなことが不安ですか。', 'source'),
+    ('plus', 'これからのことに不安があるのですね。「どんなことが不安ですか？」', None),
+    ('plus', 'どんなことが不安ですか。これからのことに不安があるのですね。', None),
+    ('free', 'これからのことに不安があるのですね。どんなことが不安ですか。', None),
+])
+def test_only_prepared_plus_concern_can_recover_generated_opening_question(
+        natural_case, qdb, monkeypatch, tier, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        CURRENT_RECEPTION_VOICE_VERSION, QWEN_9B_NATURAL_ALIAS, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+    )
+
+    user, parent, _, _ = natural_case
+    anchor = 'これからのことが漠然と不安です'
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, f'{anchor}。', ''])
+    sent = []
+
+    def transport(request):
+        sent.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    rolled_back = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal rolled_back
+        if not rolled_back and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', ())):
+            rolled_back = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    pending = run(owner.start(user, parent))
+    assert len(sent) == 1 and not pending['pending_question']
+    saved = run(owner.store.read(user, input_id=parent))
+    receipts = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    if expected is None:
+        assert pending['state'] == 'RESPONSE_FAILED' and not receipts
+        return
+    if expected == 'source':
+        expected = f'「{anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
+    assert pending['can_retry']
+    receipt, = receipts
+    assert receipt['reply']['text'] == expected
+    assert receipt['recipient_voice_version'] == CURRENT_RECEPTION_VOICE_VERSION
+    assert receipt['writer_context_version'] == UNSPECIFIED_CONCERN_CONTEXT_VERSION
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(sent[0],
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    result = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-prepared-concern-opening',
+        operation_id=pending['operation_id']))
+    assert result['state'] == 'AWAITING_ANSWER' and result['issued_count'] == 1
+    assert result['current_observation']['text'] == expected
+    assert result['pending_question']['text'] == '「これから」について、どんなことが不安ですか？'
+    assert run(owner.get(user, parent)) == result
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize('tier,route,memo,action,expected,body', [
     ('plus', 'answer', '気がかりは残っている。この先がまだ不安だからだ。', '今後を考えた。',
      '「この先」について、どんなことが不安ですか？', 'この先への不安が残っているのですね。'),

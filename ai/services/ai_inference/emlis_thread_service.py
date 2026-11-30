@@ -1200,7 +1200,7 @@ class EmlisThreadService:
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
-        from cocolon_meaning_experience_engine.emlis_question import unspecified_concern_focus
+        from cocolon_meaning_experience_engine.emlis_question import PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus
         from cocolon_meaning_experience_engine.natural_reply_meaning import (
             SCHEMA as MEANING_REVIEW_SCHEMA, compare_reply_meaning)
         t = snapshot["thread"]
@@ -1344,7 +1344,15 @@ class EmlisThreadService:
                         name_call = ""
                 except (TimeoutError, ValueError):
                     pass
-        material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call)
+        concern_anchor = None
+        if (prior is None and concern_reception and voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                and response_stage == 'PRE_QUESTION' and next_question is not None
+                and next_question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN):
+            concern = unspecified_concern_focus(snapshot['original'])
+            if concern and concern[2] == next_question.prompt_private:
+                concern_anchor = concern[0]
+        material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
+                           pre_question_concern_anchor=concern_anchor)
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:
