@@ -4158,7 +4158,7 @@ def _matching_original_choice_pairs(cases):
     return matching[0] if len(matching) == 1 else ()
 
 
-def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
+def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=()):
     """Read independent opposite choices from complete original sentences."""
     if prepared.map_correction_sources_json or prepared.active_source_updates:
         return []
@@ -4187,7 +4187,11 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
     axes, graph_edges, exact_meanings = [], [], {}
+    existing_refs = {ref for axis in existing for ref in axis['node_refs']}
+    existing_titles = {_primary_structure_text_key(axis['title']) for axis in existing}
     for target, cases in groups.items():
+        if any(case[0] in existing_refs for case in cases.values()):
+            continue
         pairs = _matching_original_choice_pairs(list(cases.values()))
         if not pairs:
             continue
@@ -4197,6 +4201,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
             continue
         _, _, verb, factor, _ = pairs[0]
         title = f'{target}を{verb}条件'
+        if _primary_structure_text_key(title) in existing_titles:
+            continue
         scene_count = '二つ' if len(pairs) == 1 else '四つ'
         condition_labels = 'や'.join(pair[4] for pair in pairs)
         criterion = f'この{scene_count}の場面では、{condition_labels}によって、{target}を{verb}かが分かれました。'
@@ -4223,7 +4229,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
             graph_edges.extend(added_edges)
             axes.append((visible, dict(anchors=list(anchors), scope='across_records', heading=title,
                 decision_factor=factor, criterion=criterion, case_reading=case_reading,
-                witnessed_original_choice_group=f'{target}を{verb}')))
+                witnessed_original_choice_group=f'{target}を{verb}',
+                witnessed_original_choice_pairs=[[left[1], right[1]] for left, right, *_ in pairs])))
             exact_meanings.update({ref: {'', quote, line}
                                    for ref, quote, line in zip(refs, quotes, case_lines, strict=True)})
     visible = [axis for axis, _ in axes[:3]]
@@ -5196,6 +5203,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
+            if axes and bindings and stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
+                _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
                 axes = _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained_axes)
             if not axes and not material.get('history_stage'):

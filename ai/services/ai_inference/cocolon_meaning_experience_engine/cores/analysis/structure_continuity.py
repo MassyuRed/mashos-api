@@ -32,10 +32,15 @@ def witnessed_axes(prepared, nodes, bindings, axes):
         roots = [root['evidence_id'] for _, root in proof]
         comparisons = []
         if axis['scope'] == 'across_records':
+            exact_pairs = raw.get('witnessed_original_choice_pairs')
             for left, right in combinations(range(len(keys)), 2):
                 pair = next(_choice_pairs((origins[keys[left]], origins[keys[right]]), sentences,
                     allow_same_action=True), None)
-                if pair and _choice_comparison_covers(raw['case_reading'], *pair):
+                if not pair:
+                    continue
+                witnessed = [keys[left], keys[right]] in exact_pairs if exact_pairs is not None else (
+                    _choice_comparison_covers(raw['case_reading'], *pair))
+                if witnessed:
                     comparisons.append(dict(records=sorted((proof[left][0], proof[right][0])),
                         roots=sorted((roots[left], roots[right])), different_choices=set(pair[0][2]).isdisjoint(pair[1][2])))
         witness = dict(factor=_primary_structure_text_key(raw['decision_factor']),

@@ -136,7 +136,8 @@ def test_complete_admission_reconciliation_keeps_artifact_identity_and_prior_bod
     assert REVIEW_KEY not in json.dumps(projection)
 
 
-def test_source_recovery_pool_replaces_a_weaker_slot_and_delivers_its_matching_line():
+@pytest.mark.parametrize('model_already_chose_three', [False, True])
+def test_source_recovery_pool_replaces_a_weaker_slot_and_delivers_its_matching_line(model_already_chose_three):
     from analysis_plan_source_choices import WholeMapTitle
 
     notes = ('手袋が使えたので、私は温室の苗の移動を引き受けた。',
@@ -159,11 +160,26 @@ def test_source_recovery_pool_replaces_a_weaker_slot_and_delivers_its_matching_l
         qualification_review={}, edges=[], primary_structures=[],
         overview=dict(node_refs=[node['node_id'] for node in nodes], title_proposal='',
                       title=WholeMapTitle(material, nodes).neutral))
+    if model_already_chose_three:
+        authored = [
+            ('手袋と苗の移動', '手袋', '手袋を使えるかで苗の移動を引き受けるかを決めています。',
+             '手袋が使えたときは苗の移動を引き受けました。手袋が破れていたときは苗の移動を断りました。'),
+            ('模型を置く棚', '棚が空いて', '棚が空いているかで模型を買うかを決めています。',
+             '棚が空いていたときは石膏の模型を買いました。棚がふさがっていたときは石膏の模型を買いませんでした。'),
+            ('案内板を選ぶ明るさ', '照明', '照明に合わせて灰色の案内板を選ぶかを決めています。',
+             '照明がついたときは灰色の案内板を選びました。照明が消えていたときは灰色の案内板を選びませんでした。'),
+        ]
+        raw['primary_structures'] = [dict(scope='across_records',
+            anchors=[f'n{i}.u1.e1', f'n{i + 1}.u1.e1'], heading=heading,
+            decision_factor=factor, criterion=criterion, case_reading=reading)
+            for i, (heading, factor, criterion, reading) in zip((1, 3, 5), authored, strict=True)]
     artifact = admitted_map(prepared, plan, bodies, notes, raw)
     public = artifact.safe_projection(authenticated_owner_scope=OWNER)
     private = artifact.private_evidence()['graph']['meaning_review']
     first, second, third = public['overview']['primary_structures']
     assert [axis['node_refs'] for axis in (first, second, third)] == [['n1', 'n2'], ['n3', 'n4'], ['n5', 'n6']]
+    if model_already_chose_three:
+        assert [axis['title'] for axis in (first, second, third)] == [entry[0] for entry in authored]
     fourth, = private[POOL_KEY]
     assert fourth['axis']['node_refs'] == ['n7', 'n8']
     shown, _ = service.map_projection_for_plan(public, 'plus')
