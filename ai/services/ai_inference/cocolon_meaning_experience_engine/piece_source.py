@@ -1705,7 +1705,8 @@ def validate_piece_saved_fields(meaning: PieceSourceMeaning) -> None:
 def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                expected_saved_input_id: str,
                                expected_source_version: str, bound_complete_clause: bool = False,
-                               original_memo_only: bool = False) -> PieceSourceMeaning:
+                               original_memo_only: bool = False,
+                               supplemental_paragraphs: bool = False) -> PieceSourceMeaning:
     # Import the established internal snapshot/grammar owner, not its output
     # compiler. Its complete-sentence admission is retained without a raw fallback.
     from piece_v2_generation import PieceSourceSnapshot, _sentences
@@ -1740,7 +1741,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     saved_source = source.saved_original_json is not None
     sentences = _sentences(text, allow_unpunctuated_account=saved_source,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
-                           saved_paragraphs=saved_source)
+                           saved_paragraphs=saved_source or supplemental_paragraphs)
     if bound_complete_clause and len(sentences) != 1:
         if not saved_source or tuple(sentences) != tuple(
                 bound_future_concern_source_topics(json.loads(source.saved_original_json))):

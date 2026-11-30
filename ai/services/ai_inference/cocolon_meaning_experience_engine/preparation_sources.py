@@ -310,7 +310,8 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue
-            line_endings = SAVED_PIECE_PARAGRAPH_SEPARATORS if item['role'] == 'ORIGINAL_INPUT' else '\r\n'
+            line_endings = (SAVED_PIECE_PARAGRAPH_SEPARATORS
+                            if item['role'] in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'} else '\r\n')
             offset = 0
             for line in text.splitlines(keepends=True):
                 body = line.rstrip(line_endings)

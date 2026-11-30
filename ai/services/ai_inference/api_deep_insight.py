@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 Lane = Literal["records", "theme"]
 QuestionStatus = Literal["issued", "existing", "no_question", "daily_limit"]
 _GENERATION_BUDGET_SECONDS = 96
-_ISSUE_CONFIRMATION_SECONDS = 8.0
+_STORAGE_RPC_SECONDS = 8.0
+_ISSUE_CONFIRMATION_SECONDS = _STORAGE_RPC_SECONDS
 _NO_MERIT_CACHE_SECONDS = 15 * 60
 _PIECE_SOURCE_LOOKUP_SECONDS = 1.5
 _LOCK_RELEASE_SECONDS = 4.0
@@ -138,9 +139,12 @@ async def _owner(authorization: str | None = Header(default=None)) -> str:
 
 async def _rpc(name, payload):
     try:
-        response = await sb_post_rpc(name, payload, timeout=8.0)
-        result = response.json()
-    except (httpx.HTTPError, TypeError, ValueError, RuntimeError):
+        # HTTPX limits individual I/O phases. Bound the full RPC so a write
+        # can time out and still leave time for a separate confirmation read.
+        async with asyncio.timeout(_STORAGE_RPC_SECONDS):
+            response = await sb_post_rpc(name, payload, timeout=_STORAGE_RPC_SECONDS)
+            result = response.json()
+    except (httpx.HTTPError, TimeoutError, TypeError, ValueError, RuntimeError):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
     if response.status_code >= 300:
         code = result.get("code") if isinstance(result, dict) else None

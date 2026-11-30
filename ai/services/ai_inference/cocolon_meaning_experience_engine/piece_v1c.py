@@ -491,7 +491,9 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
         # to the end, turn it into a standalone declaration, or drop its tail.
         pivot = intents[0] if intents else 0
         blocks = (ids[:pivot], ids[pivot:]) if pivot else (ids,)
-    if meaning.saved_snapshot is not None:
+    if meaning.saved_snapshot is not None or (
+            type(meaning) is PieceSupplementalMeaning and meaning.active_range is None
+            and SAVED_PIECE_PARAGRAPH_BREAK.search(piece_source_text(meaning))):
         # Source-written lines and field boundaries own their paragraphs.
         # Keep their order without inferring a temporal or causal relation.
         original = piece_source_text(meaning)

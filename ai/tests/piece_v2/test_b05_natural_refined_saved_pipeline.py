@@ -264,6 +264,46 @@ def test_answer_feelings_keep_their_own_time_and_words_in_saved_piece(
     assert len(calls) == 2 and len(seen) == 1
 
 
+@pytest.mark.parametrize('separator', ['\n', '\n\n', '\r\n', '\r', '\u2028', '\u2029'],
+                         ids=['lf', 'blank-line', 'crlf', 'cr', 'line-separator', 'paragraph-separator'])
+def test_confirmed_answer_paragraphs_and_times_reach_saved_piece(natural_refined_db, monkeypatch, separator):
+    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from cocolon_meaning_experience_engine.piece_v1c import (
+        MODEL_MEMO_SELECTION_PROFILE, PieceGenerationRequest, realize_piece_model_artifact,
+    )
+    from piece_v2_source_adapter import project_saved_refined_source
+
+    memo = '褒められたのに、悲しかった。'
+    before, now = '当時は少し怖かったです。', '今は少し楽しいです。'
+    written = separator.join((before, now))
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
+        tier='plus', case_id='confirmed-answer-paragraphs', memo_text=memo, first_answer=written,
+        paid_reply_bodies=('褒められたとき、悲しかったのですね。',
+                           '当時は少し怖かったのですね。今は少し楽しいと感じているのですね。'))
+    assert handoff.supplemental.answer_text_private == written
+    checkpoint, = [event['payload'] for event in state['snapshot_before']['events'] if event['kind'] == 'MEANING_UPDATE']
+    assert [item['temporal_binding']['about_time'] for item in checkpoint['answer_update']['updates']] == [
+        'ORIGINAL_OCCASION', 'ANSWER_TIME',
+    ]
+    blocks = [memo, before, now]
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+    prepared = seen[0]['prepared']
+    answer_slots = [slot for slot in prepared['control']['block_partition'] if slot['field_path'] == 'answer_text_private']
+    assert [written[slot['scalar_start']:slot['scalar_end']] for slot in answer_slots] == [before, now]
+    source = project_saved_refined_source(handoff, opted_in=True)
+    request = PieceGenerationRequest('answer-paragraph-order', source, state['owner'],
+                                     state['source_id'], source.original.source_version, tier='plus')
+    meaning, plan = piece_model_source_plan(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    with pytest.raises(PieceContractError):
+        realize_piece_model_artifact(meaning, plan, body_blocks=(memo, now, before), tier='plus',
+            requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+
+
 @pytest.mark.parametrize(('written', 'reply'), [
     ('川沿いの歩道で工事柵を見かけました。週末に渡し船が動くのか、まだ分からないことが気がかりです。',
      '川沿いの歩道で工事柵を見かけたのですね。週末に渡し船が動くのか、まだ分からないことが気がかりなのですね。'),

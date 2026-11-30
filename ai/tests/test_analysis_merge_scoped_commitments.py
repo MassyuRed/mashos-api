@@ -65,7 +65,7 @@ def choice_sql_source(sql_source):
 
 @pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
                                     'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth',
-                                    'grouped_same_condition'])
+                                    'grouped_same_condition', 'authored_judgments', 'authored_judgments_other_actor'])
 def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_sql_source, monkeypatch, variant):
     from fastapi import FastAPI
     import api_self_structure as latest
@@ -77,9 +77,13 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     other_actor = variant.endswith('other_actor')
     has_authored_axis = variant.startswith('authored')
     same_condition = variant == 'grouped_same_condition'
+    authored_judgments = variant.startswith('authored_judgments')
+    growing_history = same_condition or authored_judgments
     choices = CHOICE_RECORDS
     if same_condition:
         choices = (*choices[:3], choices[3].replace('分担できなかったので', '分担できたので'), *choices[4:])
+    elif authored_judgments:
+        choices = choices[-2:] + choices[:-2]
     fourth = (
         '予算が足りたので、私は琥珀の箱を買った。',
         '予算が足りなかったので、私は琥珀の箱を買わなかった。',
@@ -95,13 +99,13 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     def insert_choices(notes, start):
         for index, memo in enumerate(notes, start):
             original = originals[index]['original']
-            if other_actor and index == 3:
+            if other_actor and memo == CHOICE_RECORDS[3]:
                 memo = memo.replace('私は', '姉は')
             assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
                 [original['id'], OWNER, f'2026-11-{index + 11:02d}T01:00:00', memo, '', original['category'],
                  original['emotions'], '[]'])
 
-    start_count = 2 if same_condition else len(choices)
+    start_count = 2 if growing_history else len(choices)
     insert_choices(choices[:start_count], 0)
 
     original_wire = core.semantic_node_local_v4_wire_messages
@@ -122,7 +126,7 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
         messages = body['messages']
         kind, phase, packet = bind_reply(messages)
         seen.append((kind, phase))
-        if (kind, phase) == ('MERGE', 'NODES') and variant.startswith('grouped'):
+        if (kind, phase) == ('MERGE', 'NODES') and (variant.startswith('grouped') or authored_judgments):
             codec = wire.response_codec(messages)
             canonical = codec.decode(packet)
             # A model may read a definite written decision as a judgement.
@@ -139,14 +143,17 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
                 assert set(roots) == set(choices[:2])
                 packet['primary_structures'] = []
             else:
-                assert set(roots) >= set(choices[:3] + choices[4:] if other_actor else choices)
+                expected_roots = [note for note in choices if not other_actor or note != CHOICE_RECORDS[3]]
+                if authored_judgments and choices[2] not in roots:
+                    expected_roots = choices[:2]
+                assert set(roots) >= set(expected_roots)
                 packet['primary_structures'] = [dict(scope='across_records',
                     heading=authored_heading, decision_factor='返金の条件',
                     criterion=('返金の条件を確認できたかで、切符を買うかを選んでいます。'
                                if has_authored_axis else 'どの場面でも予定を優先します。'),
                     case_reading='返金の条件が確認できたので、私は夜行バスの切符を買いました。'
                                  '返金の条件が確認できなかったので、私は夜行バスの切符を買いませんでした。',
-                    anchors=[roots[record] for record in choices[-2:]])]
+                    anchors=[roots[record] for record in CHOICE_RECORDS[-2:]])]
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
@@ -189,9 +196,9 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
             assert latest_saved.json()['content_text'] == saved['content_text'] == generated['content_text']
             assert latest_saved.json()['meta'] == saved['content_json']['watashiMap'] == generated['meta']
             assert len(seen) == count and not latest_saved.json()['refreshed']
-            if fourth or same_condition:
+            if fourth or growing_history:
                 assert notify.await_count == 1
-                insert_choices(choices[start_count:] if same_condition else fourth, start_count)
+                insert_choices(choices[start_count:] if growing_history else fourth, start_count)
                 updated = await client.get('/self-structure/latest?ensure=true&force=true', headers=headers)
                 assert updated.status_code == 200, updated.text
                 refreshed = updated.json()
@@ -203,6 +210,15 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
                     assert '募金受付' not in refreshed['content_text']
                     assert all('募金受付' not in edge['label'] for edge in refreshed['meta']['edges'])
                     assert refreshed['map_context']['mapped_count'] == 4
+                    assert refreshed['report_id'] != generated['report_id'] and notify.await_count == 2
+                elif authored_judgments:
+                    assert [axis['title'] for axis in old_axes] == [authored_heading]
+                    titles = [authored_heading, '裁縫箱を選ぶ条件']
+                    if not other_actor:
+                        titles.append('募金受付を引き受ける条件')
+                    assert [axis['title'] for axis in axes] == titles
+                    assert axes[0]['description'] == old_axes[0]['description']
+                    assert ('募金受付' in refreshed['content_text']) is not other_actor
                     assert refreshed['report_id'] != generated['report_id'] and notify.await_count == 2
                 else:
                     assert [axis['title'] for axis in axes[:2]] == [axis['title'] for axis in old_axes[:2]]
@@ -239,7 +255,8 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
                 assert sum('琥珀の箱' in node['title'] for node in selected_graph['graph']['nodes']) == (
                     len(fourth) if len(fourth) == 4 else 0)
                 assert len(seen) == count
-                if same_condition:
+                if growing_history:
+                    assert notify.await_count == 2
                     return refreshed
             return generated
 
@@ -261,7 +278,7 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     for axis in axes:
         assert len(axis['node_refs']) == 2
         assert any({edge['from_ref'], edge['to_ref']} == set(axis['node_refs']) for edge in graph['edges'])
-    if not fourth and not same_condition:
+    if not fourth and not growing_history:
         assert len(db.query('select id from public.analysis_observed_artifacts where user_id=$1', [OWNER])['rows']) == 1
     report, = db.query('select private_evidence from public.analysis_observed_artifacts where user_id=$1 and id=$2',
                        [OWNER, payload['report_id']])['rows']

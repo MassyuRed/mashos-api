@@ -441,6 +441,47 @@ def test_theme_answer_recovers_only_the_same_saved_answer_after_a_lost_reply(
         assert reread.json()["answer_text"] == answer
 
 
+@pytest.mark.parametrize('outcome,expected_status', [('answered', 200), ('unsaved', 503), ('read_stalled', 503)])
+def test_theme_answer_has_separate_elapsed_time_bounds_for_write_and_confirmation(
+        api_harness, monkeypatch, outcome, expected_status):
+    client, _, _, _, _ = api_harness
+    answer = '目印を先に決めておくと、一人でも迷わずに進めます。'
+    question = {**Q, 'lane': 'theme', 'theme': '日々の過ごし方'}
+    writes, reads = [], []
+    acknowledged = False
+
+    async def rpc(name, payload, *, timeout):
+        nonlocal acknowledged
+        assert payload['p_user_id'] == OWNER and payload['p_question_id'] == QUESTION
+        if name == 'deep_insight_answer_and_refresh':
+            writes.append(payload)
+            if outcome != 'unsaved':
+                question.update(answer_text=answer, answered_at='2026-11-21T10:00:00Z')
+            await asyncio.sleep(0.15)
+            acknowledged = True
+            if outcome != 'answered':
+                raise httpx.ReadError('response lost')
+            return httpx.Response(200, json={'inserted': True, 'question': question})
+        assert name == 'deep_insight_question_by_id'
+        reads.append(payload)
+        if outcome == 'read_stalled':
+            await asyncio.sleep(0.15)
+        return httpx.Response(200, json=question)
+
+    monkeypatch.setattr(api, '_STORAGE_RPC_SECONDS', 0.04)
+    monkeypatch.setattr(api, 'sb_post_rpc', rpc)
+    response = client.post('/deep-insight/answers', headers=AUTH, json={
+        'question_id': QUESTION, 'answer_text': answer,
+    })
+    assert response.status_code == expected_status
+    assert not acknowledged
+    assert len(writes) == len(reads) == 1
+    assert writes[0]['p_enqueue_map'] is True
+    if outcome == 'answered':
+        reread = client.get(f'/deep-insight/questions/{QUESTION}', headers=AUTH)
+        assert reread.json() == response.json()['question'] == question
+
+
 def test_free_status_is_compatible_and_feature_endpoints_are_locked(api_harness):
     client, state, calls, _, _ = api_harness
     state.update(can_use_theme=False, can_use_records=False, record_available_today=False)

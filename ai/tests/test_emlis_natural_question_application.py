@@ -1269,6 +1269,71 @@ def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_end
     assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
 
 
+@pytest.mark.parametrize('prior_context', ['appraisal-only', 'related-event', 'related-reason'])
+def test_plus_initial_history_requires_more_than_a_shared_appraisal(
+        natural_questions, qdb, monkeypatch, prior_context):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+    )
+
+    current = '自分で作った花壇の札を主任に褒められたのに、嬉しくなかった。'
+    reason = 'その理由は、初めて来た人にも案内が伝わるか確かめたかったからです。'
+    unrelated = '駅前のいすを移す係を部長に頼まれたのに、嬉しくなかった。'
+    previous = current if prior_context == 'related-event' else unrelated
+    expected = '初めて来た人にも案内が伝わるか確かめたかったのですね。そこまで聞かせてくださって、ありがとうございます。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=current)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, reason])
+    past_id = insert_past(qdb, user, previous)
+    prior_reason = '初めて来た人にも場所が分かるよう、いすを並べ直した。'
+    if prior_context == 'related-reason':
+        qdb.query('update public.emotions set memo_action=$2 where id=$1', [past_id, prior_reason])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': expected}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    blocked = False
+    if prior_context == 'appraisal-only':
+        async def rpc(name, payload, **kwargs):
+            nonlocal blocked
+            if not blocked and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+                blocked = True
+                return httpx.Response(503, json={'code': '57P03'})
+            return await qdb.rpc(name, payload, **kwargs)
+
+        monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    dto = run(owner.start(user, parent))
+    if prior_context == 'appraisal-only':
+        assert blocked and dto['can_retry']
+        dto = run(owner.action(user, dto['thread_id'], action='retry_response',
+            expected_revision=dto['revision'], idempotency_key='retain-authored-reception',
+            operation_id=dto['operation_id']))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+    wire, = calls
+    records = json.loads(wire[-1]['content'])['records']
+    past = [row for row in records if row['scope'] == 'PAST_RECORD']
+    assert len(past) == (0 if prior_context == 'appraisal-only' else 1)
+    assert current in wire[-1]['content'] and reason in wire[-1]['content']
+    if prior_context == 'related-reason':
+        assert previous in wire[-1]['content'] and prior_reason in wire[-1]['content']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    appraisal_scoped = receipt['writer_context_version'] == SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
+    assert appraisal_scoped is (prior_context == 'appraisal-only')
+    assert receipt['writer_messages_sha256'] == sha256(
+        json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    assert run(owner.get(user, parent))['current_observation']['text'] == expected
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('history_kind', [
     'none', 'related', 'related-reinterpretation', 'related-merged-occasion',
     'related-saved-legacy', 'unrelated', 'other-owner',

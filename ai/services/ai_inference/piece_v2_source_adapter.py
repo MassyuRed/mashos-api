@@ -1738,11 +1738,18 @@ def _saved_answer_time_feelings_match(prepared, frozen, update):
     from cocolon_meaning_experience_engine.emlis_answer_update import (
         _FEELING, _NOW, _THEN, colloquial_answer_time_feeling,
     )
+    from cocolon_meaning_experience_engine.piece_source import (
+        SAVED_PIECE_PARAGRAPH_BREAK, SAVED_PIECE_PARAGRAPH_SEPARATORS,
+    )
 
     text = frozen.source.answer_text_private
     if frozen.source.round_index != 1 or not text.endswith('。'):
         return False
-    clauses = text[:-1].split('。')
+    # The qualified span excludes the paragraph separator that precedes it.
+    # Match its clause while retaining the original text and scalar evidence.
+    clauses = tuple(clause.lstrip(SAVED_PIECE_PARAGRAPH_SEPARATORS + ' \t\u3000')
+                    if SAVED_PIECE_PARAGRAPH_BREAK.search(clause) else clause
+                    for clause in text[:-1].split('。'))
     claims = prepared.accepted_nuclei
     if (not any(_NOW.match(clause) for clause in clauses)
             or not len(clauses) == len(update.updates) == len(claims)):

@@ -38,9 +38,11 @@ SCOPED_INITIAL_HISTORY_CONTEXT_VERSION = "scoped_initial_history.v1"
 SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION = "scoped_initial_history.v2"
 SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION = "scoped_initial_history.v3"
 SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION = "scoped_initial_history.v4"
+SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v1"
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
-    SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION)
+    SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+    SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION)
 FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION = "first_skipped_distress.v1"
 DIRECT_FEELING_CORRECTION_RECIPIENT_CONTEXT_VERSION = "bound_field_and_answer_context.v8"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v9"
@@ -830,6 +832,11 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         if scope_feeling_answer_observation and bind_writer_context and not corrected_circumstance else set())
     inflection_only_history, inflection_context_version = (_initial_history_scope(material, scope_initial_history)
         if scope_initial_history and bind_writer_context else (set(), None))
+    if bind_writer_context and scope_initial_history == SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION:
+        appraisal_only = _initial_appraisal_only_history(admitted, material) - inflection_only_history
+        if appraisal_only:
+            inflection_only_history |= appraisal_only
+            inflection_context_version = SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
     history_answers = {row['input_id']: row['answers'] for row in history} if bind_writer_context else {}
@@ -850,7 +857,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     writer = {'schema_version': ACTIVE_MEANING_PROFILE, 'records': records,
         'user_frame_feedback': _active_writer_feedback(writer_feedback, record_numbers)}
     history_focus = None
-    if scope_initial_history == SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION:
+    if scope_initial_history in {SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+                                SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION}:
         from .emlis_thread_history import original_contrast_history_focus
 
         history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id})
@@ -1182,6 +1190,56 @@ def _initial_history_scope(material, requested_version):
     return omitted, used_version
 
 
+def _history_search_cues(text):
+    segments = _HISTORY_SEARCH_SEGMENT.findall(text)
+    cues = {segment[index:index + 3] for segment in segments for index in range(len(segment) - 2)}
+    cues.update(segment for segment in segments if len(segment) == 2)
+    return cues
+
+
+def _received_contrast_context_text(original, pair):
+    from emlis_ai_grounded_human_reception import _RECEIVED_EVENT_LINK_TEXT
+
+    event, appraisal = pair
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    if not any(memo == event + link + separator + appraisal
+               for link in _RECEIVED_EVENT_LINK_TEXT.values() for separator in ('', '、', ',')):
+        return None
+    return '\n'.join((event, original.get('memo_action') or '')).lower()
+
+
+def _initial_appraisal_only_history(admitted, material):
+    """Keep a shared appraisal from standing in for a shared occasion."""
+    from .emlis_thread_history import _original_event_contrast
+
+    if not material['past_user_records'] or admitted.control.frame_feedback_sources:
+        return set()
+    try:
+        current = _original_event_contrast(admitted)
+        if current is None:
+            return set()
+        context = _received_contrast_context_text(material['current'], current)
+        if context is None:
+            return set()
+        cues = _history_search_cues(context)
+        prior_rows = {row['input_id']: row['original'] for row in material['past_user_records']}
+        omitted = set()
+        for source in admitted.control.admitted_history:
+            past_id = source.source_guard[0]
+            if past_id not in prior_rows:
+                continue
+            previous = _original_event_contrast(admit_emlis_thread(source.request))
+            if previous is None or previous[0] == current[0] or previous[1] != current[1]:
+                continue
+            past_context = _received_contrast_context_text(prior_rows[past_id], previous)
+            if past_context is not None and not any(cue in past_context for cue in cues):
+                omitted.add(past_id)
+        return omitted
+    except ValueError:
+        # No additional relevance decision when the bounded source plan cannot be read.
+        return set()
+
+
 def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inflections=_HISTORY_INFLECTIONS,
                              additional_focus=(), exclude_without_overlap=False):
     """Screen coarse history matches before forwarding the earlier record to the writer."""
@@ -1190,11 +1248,9 @@ def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inf
         return set()
     current = material['current']
     focus = '\n'.join((current.get('memo') or '', current.get('memo_action') or '', *additional_focus)).lower()
-    segments = _HISTORY_SEARCH_SEGMENT.findall(focus)
     # Use the same fragments as the related-context RPC. Exclude a record
     # only when every visible overlap belongs to common grammar.
-    cues = {segment[index:index + 3] for segment in segments for index in range(len(segment) - 2)}
-    cues.update(segment for segment in segments if len(segment) == 2)
+    cues = _history_search_cues(focus)
     if not cues.intersection(inflections) and not exclude_without_overlap:
         return set()
     focus_without_endings = ending.sub(' ', focus)
@@ -1835,7 +1891,8 @@ def preserve_initial_written_contrast_reason(reply, request, thread_request):
         return reply
     material = json.loads(request.material_json)
     writer = json.loads(request.writer_material_json)
-    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+    if (writer.get('source_context_version') not in {
+            SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION}
             or any(material.get(key) for key in (
                 'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
@@ -2234,6 +2291,14 @@ _INITIAL_ACTION_PAST_ENDINGS = {'いました': ('った', 'われた'), 'きま
 _INITIAL_ACTION_USE_INTENT = re.compile(r'たい|つもり|予定|目的|ため|ようと思|教えて|方法|使い道')
 
 
+def _separate_action_forms(action):
+    for polite, (plain, honorific) in _INITIAL_ACTION_PAST_ENDINGS.items():
+        if action.endswith(polite):
+            stem = action.removesuffix(polite)
+            return {action: action, stem + plain: stem + plain, stem + honorific: stem + plain}
+    return {action: action}
+
+
 def _preserve_separate_action_cause(text, original):
     """Undo a generated causal link to an exact, separately written action."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
@@ -2247,12 +2312,7 @@ def _preserve_separate_action_cause(text, original):
             or any(re.search(_INITIAL_ACTION_CAUSE, source) for source in (memo, action))
             or not _bounded_structural_action_endpoint(action)):
         return text
-    actions = {action: action}
-    for polite, (plain, honorific) in _INITIAL_ACTION_PAST_ENDINGS.items():
-        if action.endswith(polite):
-            stem = action.removesuffix(polite)
-            actions.update({stem + plain: stem + plain, stem + honorific: stem + plain})
-            break
+    actions = _separate_action_forms(action)
     surface = '|'.join(re.escape(value) for value in actions)
     claim = re.compile(r'(?<=[。！？])[ \t\r\n]*(?P<claim>' + _INITIAL_ACTION_CAUSE
                        + rf'[ \t\u3000]*(?P<action>{surface})'
@@ -2322,6 +2382,33 @@ _WRITTEN_PERCEPTUAL_RECOGNITION = re.compile(
     rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|きました)|(?:分|わ)か(?:った|りました))')
 
 
+def _preserve_action_apart_from_day_calm(tail, original, source):
+    """Keep the confirmed action without extending a perceived calm to the day."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    item = _INITIAL_ACTION_OBJECT.search(action)
+    if (item is None or item[1] in source[0] or source['object'] in action or source['detail'] in action
+            or _INITIAL_AUTHORED_CALM.search(action) or re.search(r'から|ので|ため|おかげ', action)
+            or not source_context_allows_finite_hints(action) or not _bounded_structural_action_endpoint(action)):
+        return tail
+    actions = _separate_action_forms(action)
+    surface = '|'.join(map(re.escape, actions))
+    joined = re.compile(
+        rf'(?:\A|(?<=[。！？]))[ \t\r\n]*(?P<claim>(?:その(?:後|あと)に[、，])?(?P<action>{surface})'
+        r'(?:ことも記録されています|(?:ん|の)?ですね|ね)。[ \t\r\n]*'
+        r'その(?:行動|出来事|買い物)と[、，][^。！？、，\r\n]{2,45}から得た(?:安心感|安堵|穏やかさ)が[、，]'
+        r'(?:今日|その日|一日)を穏やかに(?:彩った|した|過ごせるようにした)ように[ \t]*'
+        r'Emlis[ \t]*は[ \t]*感じます。)\Z')
+    match = joined.search(_top_level_text(tail) or '')
+    if match is None or tail[match.start('claim'):match.end()] != match['claim']:
+        return tail
+    retained = actions[match['action']]
+    ending = 'ね。' if retained.endswith('ました') else 'んですね。'
+    return tail[:match.start('claim')] + retained + ending
+
+
 def _preserve_recognized_earlier_reaction(text, original):
     """Keep an earlier reaction inside the later recognition of it."""
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -2335,15 +2422,22 @@ def _preserve_recognized_earlier_reaction(text, original):
 
     details = '|'.join(map(re.escape, (source['perceived'], source['detail'])))
     same_object = rf'{re.escape(source["object"])}の(?:{details})'
+    lead = rf'{re.escape(source["day"])}[、，][^。！？、，がはも「」\r\n]{{0,35}}{same_object}について[、，]'
+    reference = rf'(?:あの|その)(?:{details})'
+    knowing = rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|かれた)|(?:分|わ)かった)んですね。'
     recognition = re.match(
-        rf'(?P<lead>{re.escape(source["day"])}[、，][^。！？、，がはも「」\r\n]{{0,35}}{same_object}について[、，])'
-        rf'{_REALIZATION_MANNER}?「(?P<reference>(?:あの|その)(?:{details}))(?:が|で)'
+        rf'(?P<lead>{lead}){_REALIZATION_MANNER}?「(?P<reference>{reference})(?:が|で)'
         rf'{_EARLIER_REACTION_FORMS[source["state"]]}(?:んだ|のだ)」と'
-        rf'(?P<knowing>(?:{_INITIAL_REALIZATION_WORD}(?:いた|かれた)|(?:分|わ)かった)んですね。)', text)
-    if recognition is None:
+        rf'(?P<knowing>{knowing})', text)
+    if recognition is not None:
+        opening = (f"{recognition['lead']}{source['earlier']}{recognition['reference']}を{source['condition']}と"
+                   f"{source['state']}ことに{source['manner'] or ''}{recognition['knowing']}")
+        return opening + _preserve_action_apart_from_day_calm(text[recognition.end():], original, source)
+    grounded = re.match(rf'{lead}{re.escape(source["earlier"])}{reference}を{source["condition"]}と'
+                        rf'{source["state"]}ことに{re.escape(source["manner"] or "")}{knowing}', text)
+    if grounded is None:
         return text
-    return (f"{recognition['lead']}{source['earlier']}{recognition['reference']}を{source['condition']}と"
-            f"{source['state']}ことに{source['manner'] or ''}{recognition['knowing']}{text[recognition.end():]}")
+    return grounded[0] + _preserve_action_apart_from_day_calm(text[grounded.end():], original, source)
 
 
 def _preserve_purchase_without_speculative_future(tail, topic, original):

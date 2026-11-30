@@ -526,7 +526,7 @@ def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_questi
                                literal + ('。' if grammar_stop else ''))
     parsed = build_piece_source_meaning(view, expected_owner_id=owner_id,
         expected_saved_input_id=answer.answer_id, expected_source_version=answer.source_version,
-        bound_complete_clause=bound_complete_clause)
+        bound_complete_clause=bound_complete_clause, supplemental_paragraphs=active_range is None)
     if witnessed_concern:
         from .emlis_question import witnessed_concern_answer_clauses
         clauses = witnessed_concern_answer_clauses(raw)

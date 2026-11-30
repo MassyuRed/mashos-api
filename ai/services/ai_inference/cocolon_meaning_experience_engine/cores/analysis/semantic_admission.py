@@ -4185,10 +4185,14 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                              if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
     groups = {}
+    # The grouped merge already reads complete original decisions in both source modes.
+    supplementing_merge = bool(existing) and material.get('history_stage', {}).get('kind') == 'MERGE'
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
+        complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
+                             and field.get('fragment_is_complete_field'))
         if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
                 or field['record'] in corrected_records
-                or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
+                or node['perspective'] != 'SELF' or (unit['source_mode'] != 'RECORDED' and not complete_judgment)
                 or unit['unknowns'] or len(unit['evidence']) != 1 or quote != field['text']
                 or not _CHOICE_LINK.search(quote) or node['title'] != quote
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
