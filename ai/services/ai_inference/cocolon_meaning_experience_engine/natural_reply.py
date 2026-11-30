@@ -1575,6 +1575,10 @@ _OPENING_DIMINISHED_FEELING = re.compile(
 _OPENING_LISTENER_BURDEN = re.compile(
     r'(?<=[。！？])[ \t\n]*(?:あなたの(?:その)?|その)(?:言葉|お話)が[、，]?[ \t]*'
     r'Emlis[ \t]*(?:にも|に)[^。！？\r\n]{1,45}を感じさせてしまいました。\Z')
+_OPENING_BEHAVIOR_ADVICE = re.compile(
+    r'(?:(?:今|いま)は[、，]?[ \t\u3000]*)?無理に'
+    r'(?:(?:前を向か|明るく振る舞わ)なくて(?:も)?(?:いい|大丈夫)です(?:よ)?'
+    r'|(?:前を向く|明るく振る舞う)必要はありません)[。！]\s*\Z')
 
 
 def preserve_standalone_question_opening(reply):
@@ -1586,6 +1590,12 @@ def preserve_standalone_question_opening(reply):
         return reply
     closing = _OPENING_LISTENER_BURDEN.search(visible)
     end = closing.start() if closing else len(reply.text)
+    advice = _OPENING_BEHAVIOR_ADVICE.search(reply.text, 0, end)
+    if advice:
+        prefix = reply.text[:advice.start()].rstrip(' \t\u3000')
+        # Trim a complete closing sentence, keeping quotes and connected clauses.
+        if prefix.endswith(('。', '！', '？', '\n', '\r')):
+            end = len(prefix.rstrip())
     text = reply.text[:end]
     for adjective in reversed(tuple(_OPENING_DIMINISHED_FEELING.finditer(visible, 0, end))):
         text = text[:adjective.start()] + text[adjective.end():]

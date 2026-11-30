@@ -141,7 +141,7 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
     if re.search(r'[\r\n]', memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
         return None
     action = action.rstrip()
-    link = re.fullmatch(r'(?P<marker>(?:だから|そのため|このため)[、，,])[^。！？!?「」『』]+[。！!]?', action)
+    link = re.fullmatch(r'(?P<marker>(?:だから|そのため|このため|その結果)[、，,])[^。！？!?「」『』]+[。！!]?', action)
     if link is None:
         return None
     marker = link['marker']

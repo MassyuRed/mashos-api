@@ -2286,7 +2286,19 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
      'というお気持ちが、Emlisにも伝わりました。Emlisは、ここでお話をうかがいます。'),
     ('今日はとても悲しかったです。', '悲しみ',
      'と聞いて、Emlisも胸が痛みました。', 'と聞いて、Emlisも胸が痛みました。'),
-], ids=['actual-festival', 'another-feeling', 'listener-voice'])
+    ('今は少し不安です。', '不安',
+     'とおっしゃるその気持ち、Emlis も受け取ります。生活の中でそんな不安が湧いてくるのは、とても自然なことだと思います。'
+     '今は無理に前を向かなくていいですよ。',
+     'とおっしゃるその気持ち、Emlis も受け取ります。生活の中でそんな不安が湧いてくるのは、とても自然なことだと思います。'),
+    ('今はとても悲しいです。', '悲しみ',
+     'と伝えてくださったお気持ち、Emlisは受け止めました。Emlisはここでお話をうかがいます。'
+     '\n無理に明るく振る舞う必要はありません。',
+     'と伝えてくださったお気持ち、Emlisは受け止めました。Emlisはここでお話をうかがいます。'),
+    ('今は少し怖いです。', '不安',
+     'というお気持ちが、Emlisにも伝わりました。「無理に前を向かなくていいですよ。」',
+     'というお気持ちが、Emlisにも伝わりました。「無理に前を向かなくていいですよ。」'),
+], ids=['actual-festival', 'another-feeling', 'listener-voice', 'actual-harbor',
+        'different-advice-ending', 'quoted-advice'])
 def test_plus_feeling_question_receives_authored_strength_without_diminishing_person(
         natural_case, qdb, monkeypatch, memo, emotion, raw, expected_follow):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -2297,7 +2309,13 @@ def test_plus_feeling_question_receives_authored_strength_without_diminishing_pe
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     qdb.query("update public.emotions set memo=$2,emotions=array[$3]::text[],emotion_details=$4 where id=$1",
         [parent, memo, emotion, json.dumps([dict(type=emotion, strength='weak')])])
-    insert_past(qdb, user, '昨日の会議が終わってから、少し悲しかったです。怖さもありました。')
+    if memo == '今は少し不安です。':
+        older = insert_past(qdb, user, 'この先のことがまだ少し不安です。')
+        qdb.query("update public.emotions set category=array['生活'],emotions=array['不安'],"
+                  "emotion_details=$3 where id in ($1,$2)",
+                  [parent, older, json.dumps([dict(type='不安', strength='weak')])])
+    else:
+        insert_past(qdb, user, '昨日の会議が終わってから、少し悲しかったです。怖さもありました。')
     excerpt = f'「{memo.removesuffix("。")}」'
     original = excerpt + raw
     expected = excerpt + expected_follow
@@ -2319,7 +2337,8 @@ def test_plus_feeling_question_receives_authored_strength_without_diminishing_pe
     saved = run(service.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in saved['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    context = SOURCE_CONTEXT_VERSION if emotion == '不安' else INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
+    context = (SOURCE_CONTEXT_VERSION if memo in {'今は少し怖いです。', '今はとても悲しいです。'}
+               else INITIAL_STANDALONE_FEELING_CONTEXT_VERSION)
     assert receipt['writer_context_version'] == context
     assert receipt['reply']['text'] == expected
     assert receipt.get('provider_reply_text') == (original if expected != original else None)
