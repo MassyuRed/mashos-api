@@ -1,6 +1,7 @@
 """The optional graph paragraph is a read projection, never a new source."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from uuid import uuid4
 
@@ -155,6 +156,68 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
     assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
     previous_day['is_secret'] = False
     previous_day['emotion_details'][0]['strength'] = 'weak'
+    assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
+    assert len(model_calls) == 1 and previous_day['id'] not in model_calls[0].material_json
+
+
+@pytest.mark.parametrize('yesterday_also_joy', [False, True])
+def test_kokoro_keeps_independent_previous_day_selections_and_saved_v4(
+        natural_case, qdb, monkeypatch, yesterday_also_joy):
+    user, parent, service, model_calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    current_feelings = {'喜び': 'medium', '平穏': 'medium'}
+    same_day_feelings = {'喜び': 'medium', '悲しみ': 'weak'}
+    previous_day_feelings = {'平穏': 'strong', '怒り': 'weak'}
+    if yesterday_also_joy:
+        previous_day_feelings['喜び'] = 'medium'
+    current = {**record(user, before, current_feelings), 'id': parent}
+    same_day = record(user, before - timedelta(minutes=15), same_day_feelings)
+    previous_day = record(user, before - timedelta(hours=10), previous_day_feelings)
+    rows = (previous_day, same_day, current)
+
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2,memo='棚にノートを戻しました。',memo_action='',"
+              "emotions=$3,emotion_details=$4 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
+               list(current_feelings), json.dumps(current['emotion_details'], ensure_ascii=False)])
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None,
+                    previous_day_id=None):
+        assert user_id == user and current_id == parent
+        if record_id is not None:
+            assert (record_id, previous_day_id) == (same_day['id'], previous_day['id'])
+        return [row for row in rows if not row['is_secret']]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    created = run(service.start(user, parent))
+    same_day_text = '今回と同じ日の前の記録では喜びと悲しみ、今回は喜びと平穏を選んでいましたね。'
+    yesterday = '喜びと平穏' if yesterday_also_joy else '平穏'
+    assert created['current_observation']['text'] == (
+        f'{BODY}\n\n前日の記録にも{yesterday}を残していましたね。{same_day_text}')
+    saved = run(service.store.read(user, input_id=parent))
+    observation = next(event for event in saved['events'] if event['kind'] == 'OBSERVATION')
+    receipt = observation['payload']['kokoro_comparison']
+    assert observation['payload']['text'] == BODY
+    assert receipt['version'] == 'emlis.kokoro.comparison.v5'
+
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
+                                  kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
+    assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
+    if yesterday_also_joy:
+        # A receipt saved before the change listed only the three-record overlap.
+        version = 'emlis.kokoro.comparison.v4'
+        evidence = [version, user, (parent, current['created_at'], current_feelings),
+                    (same_day['id'], same_day['created_at'], same_day_feelings),
+                    (previous_day['id'], previous_day['created_at'], previous_day_feelings)]
+        revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        old_text = '前日の記録にも喜びを残していましたね。' + same_day_text
+        old_receipt = {**receipt, 'version': version, 'revision': revision, 'text': old_text}
+        qdb.query("update public.emlis_thread_events set payload=jsonb_set(payload,'{kokoro_comparison}',$2::jsonb) "
+                  "where id=$1", [observation['id'], json.dumps(old_receipt, ensure_ascii=False)])
+        assert run(restarted.get(user, parent))['current_observation']['text'] == f'{BODY}\n\n{old_text}'
+    previous_day['is_secret'] = True
     assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
     assert len(model_calls) == 1 and previous_day['id'] not in model_calls[0].material_json
 

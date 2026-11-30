@@ -655,7 +655,7 @@ def _recorded_emotion_selection(row):
 
 
 async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None,
-                                       previous_day_id=None):
+                                       previous_day_id=None, saved_version=None):
     """Compare recorded selections, without using any memo."""
     as_of = before.astimezone(JST)
     current = _recorded_emotion_selection(current_record)
@@ -707,9 +707,11 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
                 (earlier["id"], previous_at.isoformat(), previous)]
     repeat = {}
     if same_day and (source_id is None or previous_day_id is not None):
-        # Keep the existing three-record repeat when one is available. An
-        # intervening different selection does not erase a repeat across days.
-        matching_labels = (current.keys() & previous.keys()) or current.keys()
+        legacy_version = 'emlis.kokoro.comparison.v4'
+        legacy_labels = (current.keys() & previous.keys()) or current.keys()
+        # A saved v4 paragraph used the same-day overlap to limit what it said
+        # about yesterday. New paragraphs compare each day with today directly.
+        matching_labels = legacy_labels if saved_version == legacy_version else current.keys()
         yesterday = as_of.date() - DAY
         for row in reversed(rows):
             if previous_day_id is not None and row['id'] != previous_day_id:
@@ -720,7 +722,8 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
             selected = _recorded_emotion_selection(row)
             labels = [label for label in current if label in matching_labels and label in selected]
             if labels:
-                version = 'emlis.kokoro.comparison.v4'
+                version = (legacy_version if all(label in legacy_labels for label in labels)
+                           else 'emlis.kokoro.comparison.v5')
                 evidence[0] = version
                 evidence.append((row['id'], at.isoformat(), selected))
                 repeat = {'previous_day_id': row['id'], 'repeated_labels': labels}

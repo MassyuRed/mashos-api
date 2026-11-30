@@ -656,7 +656,7 @@ class EmlisThreadService:
         if before is None or before > now:
             return None
         history_start = history_retention_window_utc(snapshot['tier'], now)['start_utc']
-        exact_day = {'previous_day_id': previous_day_id} if previous_day_id else {}
+        exact_day = {'previous_day_id': previous_day_id, 'saved_version': saved_version} if previous_day_id else {}
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(
                 user_id, before, current_record=original, history_start_utc=history_start,
