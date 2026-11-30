@@ -417,12 +417,13 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     assert len(messages) == 4
 
 
-@pytest.mark.parametrize('scenario', ['bread', 'library', 'existing-receipt'])
+@pytest.mark.parametrize('scenario', ['bread', 'library', 'existing-receipt', 'polite', 'polite-existing-v1', 'interior'])
 def test_plus_initial_filters_history_supported_only_by_inflection(
         natural_questions, qdb, monkeypatch, scenario):
     from cocolon_meaning_experience_engine import natural_reply
     from cocolon_meaning_experience_engine.natural_reply import (
-        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION,
+        SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION, SelfHostedNaturalReplySource,
     )
 
     if scenario == 'library':
@@ -430,6 +431,17 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         unrelated, earlier_answer = '水筒を洗いました。', None
         related = '図書館で漫画を探し、窓の下で読んだ。'
         fresh_reply = '図書館で漫画を読んだことを、教えてくださったのですね。'
+    elif scenario.startswith('polite'):
+        memo = '工房のブラインドを半分だけ上げたら手元が明るくなって嬉しかったです。窓際の机で写真を一枚撮りました。'
+        action = ''
+        unrelated, earlier_answer = 'つらかったんです', '上司に私の努力を否定されました。'
+        related = '工房のブラインドを上げて写真を撮った。'
+        fresh_reply = '工房で手元が明るくなったことが嬉しかったと聞いて、Emlisも嬉しいです。'
+    elif scenario == 'interior':
+        memo, action = '楽しかったですかと先生に尋ねました。', ''
+        unrelated, earlier_answer = 'つらかったんです', '上司に私の努力を否定されました。'
+        related = '先生に楽しかったか尋ねた。'
+        fresh_reply = '先生がどう楽しまれたかを尋ねたのですね。'
     else:
         memo = '夕方に焼いたパンの皮がぱりっとして嬉しかった。切ってみたら中はふんわりしていて、もう一度焼きたいと思った。'
         action = '夕食のときに、自分で焼いたパンを一切れ食べた。'
@@ -438,6 +450,8 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         fresh_reply = '夕方に焼いたパンの皮と中の違いが嬉しく、また焼きたいと思ったのですね。夕食では一切れ食べたのですね。'
     misplaced_reply = ('少し前まで仕事でつらい思いをしたり、否定されたことで心が重かったようですが、'
                        '自分で焼いたパンを夕食で食べられたことで、その重さが和らぎ、新しい喜びが生まれているのですね。')
+    if scenario.startswith('polite'):
+        misplaced_reply = '工房で手元が明るくなったことが、以前の仕事の重さを和らげたのですね。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     unrelated_id = insert_past(qdb, user, unrelated, days=2)
@@ -447,7 +461,7 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         wire = json.loads(request.content)['messages']
         messages.append(wire)
         if memo in wire[-1]['content']:
-            text = misplaced_reply if unrelated in wire[-1]['content'] else fresh_reply
+            text = misplaced_reply if unrelated in wire[-1]['content'] and scenario != 'interior' else fresh_reply
         else:
             text = 'つらかったことを、ここに書いてくださったのですね。'
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
@@ -462,6 +476,9 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         assert run(answer(owner, user, old, earlier_answer))['answer_saved']
         messages.clear()
     related_id = insert_past(qdb, user, related)
+    earlier_polite = '古い水筒を洗いました。'
+    if scenario == 'polite-existing-v1':
+        insert_past(qdb, user, earlier_polite, days=3)
     blocked_once = False
     receipt_ack_lost = False
 
@@ -479,9 +496,13 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
 
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
     legacy = scenario == 'existing-receipt'
+    saved_scope_v1 = scenario == 'polite-existing-v1'
+    old_inflection_filter = natural_reply._inflection_only_history
     with monkeypatch.context() as previous_version:
         if legacy:
-            previous_version.setattr(natural_reply, '_inflection_only_history', lambda _: set())
+            previous_version.setattr(natural_reply, '_inflection_only_history', lambda *_, **__: set())
+        elif saved_scope_v1:
+            previous_version.setattr(natural_reply, '_inflection_only_history', lambda material, **_: old_inflection_filter(material))
         pending = run(owner.start(user, parent))
     assert receipt_ack_lost and pending['can_retry']
     saved = run(owner.store.read(user, input_id=parent))
@@ -489,17 +510,23 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
     assert len(messages) == 1
     written_source = messages[0][-1]['content']
     assert memo in written_source and related in written_source
-    assert (unrelated in written_source) is legacy
+    retains_unrelated = legacy or saved_scope_v1 or scenario == 'interior'
+    assert (unrelated in written_source) is retains_unrelated
     if earlier_answer:
-        assert (earlier_answer in written_source) is legacy
+        assert (earlier_answer in written_source) is retains_unrelated
+    if saved_scope_v1:
+        assert earlier_polite not in written_source
     receipt, = [event['payload'] for event in saved['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert receipt['writer_context_version'] == (SOURCE_CONTEXT_VERSION if legacy else SCOPED_INITIAL_HISTORY_CONTEXT_VERSION)
+    expected_context = (SOURCE_CONTEXT_VERSION if legacy or scenario == 'interior'
+        else SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION if scenario == 'polite'
+        else SCOPED_INITIAL_HISTORY_CONTEXT_VERSION)
+    assert receipt['writer_context_version'] == expected_context
     result = run(owner.action(user, pending['thread_id'], action='retry_response',
         expected_revision=pending['revision'], idempotency_key='preserve-initial-scope',
         operation_id=pending['operation_id']))
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
-    assert result['current_observation']['text'] == (misplaced_reply if legacy else fresh_reply)
+    assert result['current_observation']['text'] == (misplaced_reply if legacy or saved_scope_v1 else fresh_reply)
     assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
     assert len(messages) == 1
 
