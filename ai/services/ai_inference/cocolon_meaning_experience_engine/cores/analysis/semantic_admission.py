@@ -4140,8 +4140,6 @@ def _contrasting_choice_conditions(positive, negative):
 
 
 def _matching_original_choice_pairs(cases):
-    if len(cases) not in (2, 4):
-        return ()
     pairs = []
     for first, second in combinations(cases, 2):
         first, second = sorted((first, second), key=lambda case: not any(
@@ -4151,8 +4149,12 @@ def _matching_original_choice_pairs(cases):
         compared = _contrasting_choice_conditions(first[3][0], second[3][0])
         if verb and compared and first[0] != second[0]:
             pairs.append((first, second, verb, *compared))
-    if len(cases) == 2:
+    if len(pairs) == 1:
         return tuple(pairs)
+    # An additional record about the same object need not share the
+    # compared condition. Only competing matches affect the comparison.
+    if len({case[0] for pair in pairs for case in pair[:2]}) != 4:
+        return ()
     matching = [(a, b) for a, b in combinations(pairs, 2) if a[2] == b[2] and a[3] != b[3]
                 and len({case[0] for case in (*a[:2], *b[:2])}) == 4]
     return matching[0] if len(matching) == 1 else ()

@@ -140,9 +140,14 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
     """Read an explicit link between two single-paragraph authored fields."""
     if re.search(r'[\r\n]', memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
         return None
-    link = re.fullmatch(r'(?P<marker>(?:だから|そのため)[、，,])[^。！？!?「」『』]+[。！!]', action.rstrip())
+    action = action.rstrip()
+    link = re.fullmatch(r'(?P<marker>(?:だから|そのため)[、，,])[^。！？!?「」『』]+[。！!]?', action)
     if link is None:
         return None
+    if not action.endswith(('。', '！', '!')):
+        from piece_v2_generation import _is_unpunctuated_account
+        if not _is_unpunctuated_account(action):
+            return None
     marker = link['marker']
     return marker if marker not in memo and action.count(marker) == 1 else None
 

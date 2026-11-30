@@ -738,6 +738,53 @@ def test_already_written_personal_explanation_is_not_asked_again(natural_questio
     assert 'response_purpose' not in calls[0] and len(calls) == 1
 
 
+@pytest.mark.parametrize(('action', 'issued'), [
+    ('その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。', 0),
+    ('そう感じたのは、一緒に回っていた友だちが引っ越したためです。', 0),
+    ('一緒に回っていた友だちが引っ越しました。', 1),
+    ('別の話ですが、私が合唱を休むことにしたのは、のどが痛かったためです。', 1),
+])
+def test_plus_question_respects_explicit_reason_in_action_field(
+        natural_questions, qdb, monkeypatch, action, issued):
+    memo = '地区の清掃に誘われたのに、寂しかった。'
+    user, parent, service, calls = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    started = run(owner.start(user, parent))
+
+    assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
+    assert started['issued_count'] == issued
+    assert calls[0]['current']['memo'] == memo and calls[0]['current']['memo_action'] == action
+    assert run(owner.get(user, parent))['pending_question'] == started['pending_question']
+    assert len(calls) == 1
+
+
+def test_plus_can_answer_previously_issued_question_with_explicit_reason_in_action_field(
+        natural_questions, qdb, monkeypatch):
+    import re
+
+    from cocolon_meaning_experience_engine import emlis_question
+
+    memo = '地区の清掃に誘われたのに、寂しかった。'
+    action = 'その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。'
+    user, parent, service, calls = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    with monkeypatch.context() as previous_version:
+        previous_version.setattr(emlis_question, '_LINKED_PERSONAL_REASON', re.compile(r'(?!)'))
+        started = run(owner.start(user, parent))
+
+    assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
+    completed = run(answer(owner, user, started, 'その時は重かった。'))
+    assert completed['state'] == 'COMPLETED' and completed['answer_saved']
+    assert completed['current_observation']['text'] == 'その時は重かったのですね。'
+    stored = run(owner.store.read(user, input_id=parent))
+    answer_event, = [event for event in stored['events'] if event['kind'] == 'ANSWER']
+    assert answer_event['question_id'] == started['pending_question']['question_id']
+    assert run(owner.get(user, parent))['current_observation'] == completed['current_observation']
+    assert len(calls) == 2
+
+
 def test_two_resolved_targets_end_after_two_questions(natural_questions):
     user, parent, service, calls = natural_questions(memo=ONE + '誘われたのに、悲しかった。')
     dto = run(service.start(user, parent))

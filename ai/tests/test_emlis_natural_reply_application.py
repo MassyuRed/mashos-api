@@ -439,6 +439,51 @@ def test_initial_relief_does_not_replace_the_authored_description_of_a_handoff()
     assert preserve_initial_mirrored_source(reply, material) == reply
 
 
+@pytest.mark.parametrize('tier,memo,action,details,raw,expected', [
+    ('free', '知人から受け取った封筒を、招待状だと思って少し嬉しくなりました。後から、同封されていたのは日程の確認だけだと分かりました。', '',
+     {'喜び': 'weak', '不安': 'medium'},
+     '知人から届いた封筒を見て、招待状だと思い込んで少し嬉しくなっていたんですね。でも、後から日程の確認だけだと分かって、その期待が少し薄れたような不安も感じられたようです。Emlis は、その一瞬の期待と、その後の少しの落胆をそのまま受け止めています。',
+     '知人から届いた封筒を見て、招待状だと思って少し嬉しくなっていたんですね。でも、後から日程の確認だけだと分かったんですね。Emlisは、その一瞬の期待も、今回の不安も、大切に受け止めています。'),
+    ('plus', '倉庫の当番に箱の向きが伝わっていなかったので、矢印をつけることにしました。',
+     'そのため、段ボールの端に矢印を書きました。', {'平穏': 'medium'},
+     '倉庫の当番で箱の向きが伝わらないという困った状況に直面し、それを解決するために段ボールの端に矢印を書き足したんですね。その「伝えるために手を動かした」という実感が、平穏な気持ちにつながっているように感じます。',
+     '倉庫の当番で箱の向きが伝わらないという困った状況に直面し、それを解決するために段ボールの端に矢印を書き足したんですね。その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。'),
+    ('plus', '地域の配膳で並ぶ場所が伝わっていなかったので、入口に案内を出すことにしました。',
+     'そのため、入口に案内を書きました。', {'平穏': 'weak'},
+     '入口に案内を書いて、並ぶ場所が伝わるようにしたんですね。その案内を出したことが、穏やかな気持ちにつながっているように思います。',
+     '入口に案内を書いて、並ぶ場所が伝わるようにしたんですね。その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。'),
+    ('plus', '並ぶ場所を入口に書き出すことにしました。見てくれる人がいて、ほっとしました。',
+     '入口に案内を書きました。', {'平穏': 'medium'},
+     '入口に案内を書いたんですね。見てくれた人がいたことが、穏やかな気持ちにつながっているように思います。',
+     '入口に案内を書いたんですね。見てくれた人がいたことが、穏やかな気持ちにつながっているように思います。'),
+])
+def test_unstated_feeling_cause_preserves_written_facts_and_selected_feelings(
+        natural_case, qdb, tier, memo, action, details, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1', [
+        parent, memo, action, list(details), json.dumps(
+            [dict(type=label, strength=strength) for label, strength in details.items()])])
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    result = run(service.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(service.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert len(calls) == 1
+
+
 def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_assignment():
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,

@@ -112,6 +112,59 @@ def admitted_map(prepared, plan, bodies, notes, relation):
     return maps.build_semantic_map(prepared, response(prepared, authored))[0]
 
 
+@pytest.mark.parametrize('axis_count, grouped', [(1, False), (2, False), (3, False), (1, True)])
+def test_additional_nonmatching_reason_preserves_the_supported_choice_contrast(axis_count, grouped):
+    from analysis_plan_source_choices import WholeMapTitle
+
+    groups = (
+        ('取っ手を固定できたので、私は携帯ランタンを選んだ。',
+         '取っ手を固定できなかったので、私は携帯ランタンを見送った。'),
+        ('担当を代われたので、私は苗箱の運搬を引き受けた。',
+         '担当を代われなかったので、私は苗箱の運搬を断った。'),
+        ('壁に固定できたので、私は木の掲示枠を買った。',
+         '壁に固定できなかったので、私は木の掲示枠を買わなかった。'),
+    )
+    prior = tuple(note for group in groups[:axis_count] for note in group)
+    if grouped:
+        prior += ('予備電池が入ったので、私は携帯ランタンを選んだ。',
+                  '予備電池が入らなかったので、私は携帯ランタンを見送った。')
+    notes = (*prior, '色が好みだったので、私は携帯ランタンを選んだ。')
+    edges = [[f'n{i}', f'n{i + 1}'] for i in range(1, len(prior), 2)]
+    expected = [['n1', 'n2', 'n3', 'n4']] if grouped else edges
+
+    def make_artifact(notes):
+        ordinary, plan, bodies = scenario(*notes, version='karen.v3')
+        prepared = maps.prepare_semantic_map(OWNER, json.loads(ordinary.source_snapshot_json),
+            prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+            recover_witnessed_structures=True)
+        for body in bodies['nodes'].values():
+            body['units']['u1']['source_mode'] = 'RECORDED'
+        nodes = core._semantic_v4_join(plan, bodies)
+        material = json.loads(prepared.material_json)
+        relation = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+            qualification_review={}, edges=[], primary_structures=[],
+            overview=dict(node_refs=[node['node_id'] for node in nodes], title_proposal='',
+                          title=WholeMapTitle(material, nodes).neutral))
+        return admitted_map(prepared, plan, bodies, notes, relation)
+
+    previous = make_artifact(prior)
+    old_axes = previous.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures']
+    old_proof = previous.private_evidence()['graph']['meaning_review'][REVIEW_KEY]
+    assert [axis['node_refs'] for axis in old_axes] == expected
+    artifact = make_artifact(notes)
+    assert [axis['node_refs'] for axis in artifact.safe_projection(
+        authenticated_owner_scope=OWNER)['overview']['primary_structures']] == expected
+
+    retained = reconcile_admitted_structure_order(artifact, old_axes, old_proof)
+    retained_projection = retained.safe_projection(authenticated_owner_scope=OWNER)
+    assert retained_projection['overview']['primary_structures'] == old_axes
+    public, text = service.map_projection_for_plan(retained_projection, 'plus')
+    assert [axis['description'] for axis in public['overview']['primary_structures']] == [
+        axis['description'] for axis in old_axes]
+    assert [[edge['from_ref'], edge['to_ref']] for edge in public['edges']] == edges
+    assert '色が好み' not in text
+
+
 def test_complete_admission_reconciliation_keeps_artifact_identity_and_prior_body():
     from analysis_plan_source_choices import WholeMapTitle
 

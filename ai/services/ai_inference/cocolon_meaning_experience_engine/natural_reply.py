@@ -1669,7 +1669,7 @@ _INITIAL_TIME_CONCESSION = re.compile(
     r"(?P<scope>[^。！？、，\r\n]{0,25}時間)は(?P<state>あった|少なかった)(?:けれど|が)[、，]")
 _INITIAL_LATER_REALIZATION = re.compile(
     r'(?:^|(?<=[。！？\r\n]))(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
-    r'(?P<fact>[^。！？、，\r\n]{4,70}?)と(?:気づいた|気付きました|気づきました|分かった|わかった)'
+    r'(?P<fact>[^。！？、，\r\n]{4,70}?)と(?:気づいた|気付きました|気づきました|分かった|わかった|分かりました|わかりました)'
     r'(?=[。！？\r\n]|$)')
 _IMMEDIATE_TIME = r'(?:その)?直後(?:に(?:は|も)?)?|すぐ(?:に(?:は|も)?)?'
 _INITIAL_TENTATIVE_ASSIGNMENT = re.compile(
@@ -1709,6 +1709,19 @@ _INITIAL_CALM_FROM_DECISION = re.compile(
     r'\n\nEmlis[ \t]*には[、，][^。！？\r\n]{1,170}が[、，]平穏な気持ちを'
     r'(?:生み出している|もたらしている)ように(?:見え|思え)ます。\Z')
 _INITIAL_PEJORATIVE_JOY = re.compile(r'弱々しいけれど確かに喜び(?=を感じていましたね。)')
+_INITIAL_CALM_CAUSE_TAIL = re.compile(
+    r'(?<=[。！？])[ \t\n]*その[^。！？\n]{1,90}が[、，]?(?:平穏な|穏やかな)気持ちに'
+    r'つながっているように(?:感じ|思い)ます。\Z')
+_INITIAL_AUTHORED_ACTION_TRANSITION = re.compile(r'\s*(?:そのため|そこで|それで)[、，]')
+_INITIAL_EXPECTATION_WITH_NEW_FEELING = re.compile(
+    r'(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
+    r'(?P<fact>[^。！？、，\n]{4,70}?)と(?P<verb>分か|わか)って[、，]'
+    r'(?:その|当初の)期待が[^。！？\n]{1,26}(?:薄れ|しぼん)[^。！？\n]{0,16}'
+    r'不安も(?:感じられた|あった)ようです。'
+    r'[ \t\n]*Emlis[ \t]*は[、，]その一瞬の期待と[、，]その後の'
+    r'(?:少しの)?(?:落胆|がっかりした気持ち)をそのまま受け止めています。\Z')
+_INITIAL_EXPECTATION_FEELING_SOURCE = re.compile(
+    r'不安|心配|気がかり|怖|こわ|落胆|がっかり|ガッカリ|残念|失望|期待.{0,10}(?:薄れ|しぼ)')
 
 
 def initial_plain_action(original):
@@ -1873,6 +1886,39 @@ def _preserve_later_realization(text, written, current, history):
     return text[:start] + source['time'] + text[end:]
 
 
+def _preserve_initial_feeling_boundaries(text, original, written, source_text):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(text)
+    if visible is None:
+        return text
+    selected = set(original.get('emotions', ()))
+    if (selected == {'平穏'} and original.get('memo')
+            and _INITIAL_AUTHORED_ACTION_TRANSITION.match(original.get('memo_action') or '')
+            and not _INITIAL_AUTHORED_CALM.search(source_text)):
+        cause = _INITIAL_CALM_CAUSE_TAIL.search(visible)
+        if cause is not None:
+            return (text[:cause.start()] +
+                    'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
+    if (selected != {'喜び', '不安'} or _INITIAL_EXPECTATION_FEELING_SOURCE.search(source_text)
+            or not re.search(r'嬉しくな|うれしくな', written)):
+        return text
+    reaction = _INITIAL_EXPECTATION_WITH_NEW_FEELING.search(visible)
+    if reaction is None or text[reaction.start():] != reaction.group():
+        return text
+    # Tie the observation to the written realization before changing its generated continuation.
+    fact = reaction['fact']
+    if not any(source['time'] == reaction['time'] and source['fact'].endswith(fact)
+               for source in _INITIAL_LATER_REALIZATION.finditer(written)):
+        return text
+    before = text[:reaction.start()]
+    assumption = re.search(r'(?P<object>[^。！？、，]{2,35})だと思い込んで', before)
+    if assumption is not None and assumption['object'] + 'だと思って' in written:
+        before = before[:assumption.start()] + assumption['object'] + 'だと思って' + before[assumption.end():]
+    return (f"{before}{reaction['time']}{fact}と{reaction['verb']}ったんですね。"
+            'Emlisは、その一瞬の期待も、今回の不安も、大切に受け止めています。')
+
+
 def preserve_initial_request_and_time(reply, request, *, receive_free_praise_contrast=False):
     """Keep written qualifiers when the initial reply restates the same phrase."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -1938,6 +1984,7 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
     text = _preserve_later_realization(text, written, current, history)
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
+    text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)

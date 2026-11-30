@@ -28,6 +28,9 @@ _PERSONAL_MEANING = re.compile(
     r"(?:ようで|と思って)[、,].{0,12}(?:重|寂|悲|怖|嬉|うれ|つら)|"
     r"と思った$"
 )
+_LINKED_PERSONAL_REASON = re.compile(
+    r"(?:その理由は|そう感じたのは)[、,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)です[。．.]?"
+)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
@@ -479,6 +482,12 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             continue
         region = " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
         if _PERSONAL_MEANING.search(region):
+            continue
+        # The action field can continue the only scene in the thought field.
+        # Keep already issued questions canonical when validating an answer.
+        if (q3 and respect_control and not thread.answers and nucleus.source_fields == ("memo",)
+                and region.strip().rstrip("。．.") == texts[0].strip().rstrip("。．.")
+                and _LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())):
             continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
