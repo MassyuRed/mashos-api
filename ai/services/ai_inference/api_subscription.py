@@ -18,6 +18,7 @@ from subscription_bootstrap_store import build_subscription_bootstrap, resolve_p
 from subscription_projection import (
     CanonicalSubscriptionState,
     PurchaseOwnershipConflictError,
+    PurchaseReconciliationRetry,
     VerifiedPurchase,
     build_subscription_state,
     clean_optional_str,
@@ -380,18 +381,6 @@ async def _verify_purchase_or_raise(req: SubscriptionUpdateRequest, *, store: st
                 purchase_token=str(req.purchase_token),
                 product_id=clean_optional_str(req.product_id),
             )
-        except AndroidVerificationInactive as exc:
-            raise HTTPException(
-                status_code=422,
-                detail=_http_detail(
-                    exc.code,
-                    exc.message,
-                    entitlement_status=exc.verified_purchase.status,
-                    plan_code=exc.verified_purchase.plan_code,
-                    product_id=exc.verified_purchase.product_id,
-                    expires_at=exc.verified_purchase.expires_at,
-                ),
-            ) from exc
         except AndroidVerificationConfigError as exc:
             raise HTTPException(status_code=503, detail=_http_detail("verification_unavailable", str(exc))) from exc
         except AndroidVerificationError as exc:
@@ -410,18 +399,6 @@ async def _verify_purchase_or_raise(req: SubscriptionUpdateRequest, *, store: st
             transaction_id=str(req.transaction_id),
             product_id=clean_optional_str(req.product_id),
         )
-    except IOSVerificationInactive as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=_http_detail(
-                exc.code,
-                exc.message,
-                entitlement_status=exc.verified_purchase.status,
-                plan_code=exc.verified_purchase.plan_code,
-                product_id=exc.verified_purchase.product_id,
-                expires_at=exc.verified_purchase.expires_at,
-            ),
-        ) from exc
     except IOSVerificationConfigError as exc:
         raise HTTPException(status_code=503, detail=_http_detail("verification_unavailable", str(exc))) from exc
     except IOSVerificationError as exc:
@@ -436,15 +413,20 @@ async def _persist_or_conflict(user_id: str, verified_purchase: VerifiedPurchase
             status_code=409,
             detail=_http_detail("purchase_already_claimed", str(exc)),
         ) from exc
+    except PurchaseReconciliationRetry as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=_http_detail("subscription_verification_retry", "The subscription changed during verification. Please retry."),
+        ) from exc
     except HTTPException:
         raise
     except Exception as exc:
+        logger.warning("Subscription reconciliation failed: %s", type(exc).__name__)
         raise HTTPException(
             status_code=502,
             detail=_http_detail(
                 "runtime_persist_failed",
-                "Failed to persist runtime subscription rows. Ensure the Phase 1 subscription migrations have been applied.",
-                error=str(exc),
+                "Unable to save the subscription state at this time.",
             ),
         ) from exc
 
@@ -564,41 +546,22 @@ def register_subscription_routes(app: FastAPI) -> None:
         verifier_available = _store_verification_ready(store)
 
         if verifier_available:
-            verified_purchase: Optional[VerifiedPurchase] = None
             try:
                 verified_purchase = await _verify_purchase_or_raise(req, store=store)
-            except HTTPException as exc:
-                detail = exc.detail if isinstance(exc.detail, dict) else {}
-                if isinstance(detail, dict) and detail.get("code") in {
-                    "subscription_pending",
-                    "subscription_inactive",
-                    "subscription_revoked",
-                    "subscription_account_hold",
-                    "subscription_paused",
-                }:
-                    if store == "android" and purchase_token:
-                        try:
-                            verified_purchase = await verify_android_subscription(
-                                purchase_token=purchase_token,
-                                product_id=clean_optional_str(req.product_id),
-                            )
-                        except AndroidVerificationInactive as inactive_exc:
-                            verified_purchase = inactive_exc.verified_purchase
-                        except Exception:
-                            verified_purchase = None
-                    elif store == "ios" and transaction_id:
-                        try:
-                            verified_purchase = await verify_ios_subscription(
-                                transaction_id=transaction_id,
-                                product_id=clean_optional_str(req.product_id),
-                            )
-                        except IOSVerificationInactive as inactive_exc:
-                            verified_purchase = inactive_exc.verified_purchase
-                        except Exception:
-                            verified_purchase = None
-                    if verified_purchase is not None:
-                        await _persist_or_conflict(user_id, verified_purchase)
-                raise
+            except (AndroidVerificationInactive, IOSVerificationInactive) as exc:
+                purchase = exc.verified_purchase
+                await _persist_or_conflict(user_id, purchase)
+                raise HTTPException(
+                    status_code=422,
+                    detail=_http_detail(
+                        exc.code,
+                        exc.message,
+                        entitlement_status=purchase.status,
+                        plan_code=purchase.plan_code,
+                        product_id=purchase.product_id,
+                        expires_at=purchase.expires_at,
+                    ),
+                ) from exc
 
             snapshot = await _persist_or_conflict(user_id, verified_purchase)
             verification_mode = f"{store}_store_verification"

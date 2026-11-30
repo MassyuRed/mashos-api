@@ -14,8 +14,10 @@ from subscription_bootstrap_store import resolve_plan_code_for_purchase
 from subscription_projection import (
     VerifiedPurchase,
     clean_optional_str,
+    entitlement_expires_in_future,
     normalize_entitlement_status,
     normalize_plan_code,
+    start_store_verification,
 )
 
 
@@ -157,16 +159,20 @@ def _google_package_name() -> str:
 
 def _select_line_item(data: Dict[str, Any], product_id: Optional[str]) -> Dict[str, Any]:
     requested = clean_optional_str(product_id)
-    items = data.get("lineItems") or []
-    if not isinstance(items, list):
-        items = []
+    raw_items = data.get("lineItems")
+    items = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+    choices = items
+    if data.get("linkedPurchaseToken"):
+        # A deferred replacement carries the existing entitlement on the new token before the change takes effect.
+        current_items = [
+            item for item in items if entitlement_expires_in_future({"expires_at": item.get("expiryTime")})
+        ]
+        choices = current_items or items
     if requested:
-        for item in items:
-            if clean_optional_str((item or {}).get("productId")) == requested:
-                return item if isinstance(item, dict) else {}
-    if items:
-        return items[0] if isinstance(items[0], dict) else {}
-    return {}
+        for item in choices:
+            if clean_optional_str(item.get("productId")) == requested:
+                return item
+    return choices[0] if choices else {}
 
 
 def _base_plan_id_from_line_item(line_item: Dict[str, Any]) -> Optional[str]:
@@ -243,6 +249,11 @@ async def verify_android_subscription(*, purchase_token: str, product_id: Option
         f"applications/{quote(package_name, safe='')}/purchases/subscriptionsv2/tokens/{quote(token, safe='')}"
     )
 
+    try:
+        verification_started_at = await start_store_verification()
+    except Exception as exc:
+        raise AndroidVerificationError("Could not establish the subscription verification start time") from exc
+
     async with httpx.AsyncClient(timeout=12.0) as client:
         resp = await client.get(
             url,
@@ -304,6 +315,7 @@ async def verify_android_subscription(*, purchase_token: str, product_id: Option
         raw_payload=data,
         app_user_id_hint=app_user_id_hint,
         needs_acknowledge=needs_acknowledge,
+        verification_started_at=verification_started_at,
     )
 
     if status in {"pending", "expired", "revoked", "account_hold", "paused"}:

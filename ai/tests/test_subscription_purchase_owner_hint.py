@@ -4,6 +4,7 @@ import asyncio
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ def _purchase(store: str, owner_hint: str | None) -> sp.VerifiedPurchase:
         original_transaction_id="synthetic-original" if store == "ios" else None,
         expires_at="2027-01-01T00:00:00+00:00",
         app_user_id_hint=owner_hint,
+        verification_started_at="2026-11-30T05:00:00+00:00",
     )
 
 
@@ -35,22 +37,20 @@ def _purchase(store: str, owner_hint: str | None) -> sp.VerifiedPurchase:
 def storage_calls(monkeypatch):
     calls = []
 
-    async def absent(*args, **kwargs):
-        calls.append(("read", args, kwargs))
-        return None
+    async def post_rpc(name, payload, **kwargs):
+        calls.append((name, payload))
+        return httpx.Response(200, json={"status": "ok", "subscription_tier": "plus"},
+                              request=httpx.Request("POST", "https://example.invalid"))
 
-    async def insert(table, payload):
-        calls.append(("insert", table, payload))
-        return payload
+    async def state(user_id):
+        return sp.CanonicalSubscriptionState(user_id, "plus", [])
 
-    async def project(user_id):
-        calls.append(("project", user_id))
-        return {"user_id": user_id}
+    async def touch(*args, **kwargs):
+        pass
 
-    monkeypatch.setattr(sp, "find_purchase_claim", absent)
-    monkeypatch.setattr(sp, "find_entitlement_by_store_ref", absent)
-    monkeypatch.setattr(sp, "insert_row", insert)
-    monkeypatch.setattr(sp, "project_profile_tier", project)
+    monkeypatch.setattr(sp, "sb_post_rpc", post_rpc)
+    monkeypatch.setattr(sp, "build_subscription_state", state)
+    monkeypatch.setattr("active_users_store.touch_active_user", touch)
     return calls
 
 
@@ -73,28 +73,32 @@ def test_matching_owner_and_legacy_missing_hint_preserve_persistence(store, owne
         verified_purchase=_purchase(store, owner_hint),
     ))
 
-    inserts = [call for call in storage_calls if call[0] == "insert"]
-    assert [call[1] for call in inserts] == [sp.CLAIMS_TABLE, sp.ENTITLEMENTS_TABLE]
-    assert [call[2]["user_id"] for call in inserts] == ["synthetic-A", "synthetic-A"]
-    assert storage_calls[-1] == ("project", "synthetic-A")
-    assert result == {"user_id": "synthetic-A"}
+    assert len(storage_calls) == 1
+    rpc, payload = storage_calls[0]
+    assert rpc == "subscription_reconcile_tier"
+    assert payload["p_user_id"] == "synthetic-A"
+    assert payload["p_purchase"]["store"] == store
+    assert payload["p_purchase"]["status"] == "active"
+    assert payload["p_verification_started_at"] == "2026-11-30T05:00:00+00:00"
+    assert result.user_id == "synthetic-A"
 
 
 @pytest.mark.parametrize("store", ["ios", "android"])
 def test_legacy_missing_hint_keeps_existing_claim_owner_boundary(store, storage_calls, monkeypatch):
-    async def existing_claim(**kwargs):
-        storage_calls.append(("claim_read", kwargs))
-        return {"id": 1, "user_id": "synthetic-B"}
+    async def conflict(name, payload, **kwargs):
+        storage_calls.append((name, payload))
+        return httpx.Response(200, json={"status": "conflict"},
+                              request=httpx.Request("POST", "https://example.invalid"))
 
-    monkeypatch.setattr(sp, "find_purchase_claim", existing_claim)
-
+    monkeypatch.setattr(sp, "sb_post_rpc", conflict)
     with pytest.raises(sp.PurchaseOwnershipConflictError):
         asyncio.run(sp.persist_verified_purchase(
             user_id="synthetic-A",
             verified_purchase=_purchase(store, None),
         ))
 
-    assert [call[0] for call in storage_calls] == ["claim_read"]
+    assert len(storage_calls) == 1
+    assert storage_calls[0][0] == "subscription_reconcile_tier"
 
 
 @pytest.mark.parametrize("store", ["ios", "android"])
@@ -104,8 +108,8 @@ def test_matching_uuid_owner_ignores_uuid_text_case(store, storage_calls):
         user_id=user_id,
         verified_purchase=_purchase(store, user_id.upper()),
     ))
-    assert result == {"user_id": user_id}
-    assert [call[2]["user_id"] for call in storage_calls if call[0] == "insert"] == [user_id, user_id]
+    assert result.user_id == user_id
+    assert storage_calls[0][1]["p_user_id"] == user_id
 
 
 @pytest.mark.parametrize("owner_hint,user_id", [
@@ -119,3 +123,18 @@ def test_different_uuid_and_opaque_case_difference_remain_distinct(owner_hint, u
             verified_purchase=_purchase("ios", owner_hint),
         ))
     assert storage_calls == []
+
+
+def test_android_predecessor_resolves_to_existing_successor_claim(monkeypatch):
+    queries = []
+
+    async def find_claim(**kwargs):
+        queries.append(kwargs)
+        if kwargs.get("original_transaction_id") == "old-token":
+            return {"user_id": "synthetic-owner"}
+        return None
+
+    monkeypatch.setattr(sp, "find_purchase_claim", find_claim)
+    owner = asyncio.run(sp.resolve_user_id_for_purchase(store="android", purchase_token="old-token"))
+    assert owner == "synthetic-owner"
+    assert queries[1] == {"store": "android", "original_transaction_id": "old-token"}

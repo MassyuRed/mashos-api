@@ -116,11 +116,18 @@ def test_app_managed_read_projection_cannot_restore_previous_tier(monkeypatch, s
             user_id, "plus", ["light", "standard"], entitlement_status=status, can_downgrade_to_free=direct,
         )
 
-    async def write_tier(*_args):
-        pytest.fail("A profile-backed status must not write the profile tier back")
+    async def reconcile(name, payload, **kwargs):
+        assert name == "subscription_reconcile_tier"
+        assert payload["p_purchase"] is None
+        return httpx.Response(200, json={"status": "ok", "subscription_tier": "plus"},
+                              request=httpx.Request("POST", "https://example.invalid"))
+
+    async def touch(*args, **kwargs):
+        pass
 
     monkeypatch.setattr(projection, "build_subscription_state", read_state)
-    monkeypatch.setattr(projection, "set_subscription_tier_for_user", write_tier)
+    monkeypatch.setattr(projection, "sb_post_rpc", reconcile)
+    monkeypatch.setattr("active_users_store.touch_active_user", touch)
     state = asyncio.run(projection.project_profile_tier("synthetic-owner"))
     assert state.subscription_tier == "plus"
 

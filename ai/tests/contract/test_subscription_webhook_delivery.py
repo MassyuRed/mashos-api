@@ -7,13 +7,29 @@ import httpx
 import pytest
 
 
+
+@pytest.fixture
+def verification_clock(monkeypatch):
+    calls = []
+
+    async def start():
+        calls.append("start")
+        return "2026-11-30T05:00:00+00:00"
+
+    import subscription_verifier_ios as apple
+    import subscription_verifier_android as google
+    monkeypatch.setattr(apple, "start_store_verification", start)
+    monkeypatch.setattr(google, "start_store_verification", start)
+    return calls
+
+
 @pytest.mark.parametrize("store", ["ios", "android"])
-@pytest.mark.parametrize("failure_stage", ["configuration", "verification", "projection"])
+@pytest.mark.parametrize("failure_stage", ["configuration", "verification", "projection", "stale_observation"])
 def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
     client, monkeypatch, store, failure_stage,
 ):
     import subscription_webhooks as webhooks
-    from subscription_projection import VerifiedPurchase
+    from subscription_projection import PurchaseReconciliationRetry, VerifiedPurchase
 
     event = {"id": 19, "processed": False, "error_message": None}
     failed_delivery = True
@@ -50,6 +66,8 @@ def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
         attempts["projection"] += 1
         if failed_delivery and failure_stage == "projection":
             raise TimeoutError("fixture projection timeout")
+        if failed_delivery and failure_stage == "stale_observation":
+            raise PurchaseReconciliationRetry("fixture older store response")
 
     monkeypatch.setattr(webhooks, "log_store_notification", log_event)
     monkeypatch.setattr(webhooks, "mark_store_notification_processed", mark_event)
@@ -87,13 +105,13 @@ def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
     assert replay.json() == {"ok": True, "processed": True}
     assert event == {"id": 19, "processed": True, "error_message": None}
     assert attempts["verification"] == (1 if failure_stage == "configuration" else 2)
-    assert attempts["projection"] == (2 if failure_stage == "projection" else 1)
+    assert attempts["projection"] == (2 if failure_stage in {"projection", "stale_observation"} else 1)
 
     duplicate = client.post(endpoint, json={})
     assert duplicate.status_code == 200
     assert duplicate.json() == {"ok": True, "duplicate": True}
     assert attempts["verification"] == (1 if failure_stage == "configuration" else 2)
-    assert attempts["projection"] == (2 if failure_stage == "projection" else 1)
+    assert attempts["projection"] == (2 if failure_stage in {"projection", "stale_observation"} else 1)
 
 
 def test_late_store_notification_failure_cannot_reopen_a_processed_event(monkeypatch):
@@ -148,7 +166,7 @@ def test_google_purchase_acknowledgement_propagates_unsuccessful_response(monkey
     ],
 )
 def test_apple_billing_grace_projects_the_verified_access_period(
-    monkeypatch, apple_status, end_days, grace_days, effective_end_days, access,
+    monkeypatch, verification_clock, apple_status, end_days, grace_days, effective_end_days, access,
 ):
     import subscription_verifier_ios as verifier
     from subscription_projection import verified_purchase_confers_access
@@ -171,6 +189,7 @@ def test_apple_billing_grace_projects_the_verified_access_period(
         )
 
     async def get_status(_):
+        assert verification_clock == ["start"]
         return {"data": [{"lastTransactions": [{
             "status": apple_status,
             "signedTransactionInfo": "transaction",
@@ -192,6 +211,7 @@ def test_apple_billing_grace_projects_the_verified_access_period(
             return exc.verified_purchase
 
     purchase = asyncio.run(verify())
+    assert purchase.verification_started_at == "2026-11-30T05:00:00+00:00"
     assert purchase.expires_at == (now + timedelta(days=effective_end_days)).isoformat()
     assert verified_purchase_confers_access(purchase) is access
 
@@ -206,7 +226,7 @@ def test_apple_billing_grace_projects_the_verified_access_period(
     ],
 )
 def test_google_purchase_uses_renewal_flag_without_changing_access_until_expiry(
-    monkeypatch, store_state, enabled, end_days, expected_renewal, access,
+    monkeypatch, verification_clock, store_state, enabled, end_days, expected_renewal, access,
 ):
     import subscription_verifier_android as verifier
     from subscription_projection import verified_purchase_confers_access
@@ -218,6 +238,7 @@ def test_google_purchase_uses_renewal_flag_without_changing_access_until_expiry(
         return "plus"
 
     def google_response(request):
+        assert verification_clock == ["start"]
         assert request.method == "GET"
         renewal_plan = {"recurringPrice": {"units": "680"}}
         if enabled is not None:
@@ -238,5 +259,113 @@ def test_google_purchase_uses_renewal_flag_without_changing_access_until_expiry(
     monkeypatch.setattr(verifier.httpx, "AsyncClient", lambda **kwargs: provider_client)
 
     purchase = asyncio.run(verifier.verify_android_subscription(purchase_token="synthetic-purchase"))
+    assert purchase.verification_started_at == "2026-11-30T05:00:00+00:00"
     assert purchase.auto_renew is expected_renewal
     assert verified_purchase_confers_access(purchase) is access
+
+
+@pytest.mark.parametrize("store", ["ios", "android"])
+@pytest.mark.parametrize("inactive", [False, True])
+def test_client_purchase_reverifies_after_overlapping_store_update(client, monkeypatch, store, inactive):
+    import api_subscription as subscriptions
+    from subscription_projection import CanonicalSubscriptionState, PurchaseReconciliationRetry, VerifiedPurchase
+
+    owner = "synthetic-owner"
+    verification_calls = []
+    persistence_calls = []
+    purchase = VerifiedPurchase(
+        store=store, product_id="synthetic.plus", plan_code="plus", status="revoked" if inactive else "active",
+        verification_status="revoked" if inactive else "verified", store_ref="synthetic-order",
+    )
+
+    async def resolve_owner(access_token):
+        assert access_token == "synthetic-token"
+        return owner
+
+    async def verify(**kwargs):
+        verification_calls.append(kwargs)
+        if inactive:
+            error_type = (
+                subscriptions.AndroidVerificationInactive if store == "android" else subscriptions.IOSVerificationInactive
+            )
+            raise error_type("subscription_revoked", "Subscription was revoked.", purchase)
+        return purchase
+
+    async def reconcile(*, user_id, verified_purchase):
+        assert user_id == owner
+        assert verified_purchase is purchase
+        persistence_calls.append(verified_purchase)
+        if len(persistence_calls) == 1:
+            raise PurchaseReconciliationRetry("Competing committed store write")
+        return CanonicalSubscriptionState(owner, "plus", [])
+
+    monkeypatch.setattr(subscriptions, "_resolve_user_id_from_token", resolve_owner)
+    monkeypatch.setattr(subscriptions, f"is_{store}_verification_configured", lambda: True)
+    monkeypatch.setattr(subscriptions, f"verify_{store}_subscription", verify)
+    monkeypatch.setattr(subscriptions, "persist_verified_purchase", reconcile)
+
+    async def touch(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(subscriptions, "touch_active_user", touch)
+    body = {"platform": store, "subscription_tier": "plus", "product_id": "synthetic.plus"}
+    body["transaction_id" if store == "ios" else "purchase_token"] = "synthetic-order"
+    headers = {"Authorization": "Bearer synthetic-token"}
+    stale = client.post("/subscription/update", headers=headers, json=body)
+    assert stale.status_code == 503
+    assert stale.json()["detail"]["code"] == "subscription_verification_retry"
+    assert len(verification_calls) == len(persistence_calls) == 1
+
+    retried = client.post("/subscription/update", headers=headers, json=body)
+    assert len(verification_calls) == len(persistence_calls) == 2
+    if inactive:
+        assert retried.status_code == 422
+        assert retried.json()["detail"]["code"] == "subscription_revoked"
+    else:
+        assert retried.status_code == 200
+        assert retried.json()["subscription_tier"] == "plus"
+
+
+def test_duplicate_notification_insert_preserves_processed_row(monkeypatch):
+    import subscription_projection as projection
+
+    existing_row = {"id": 9, "store": "ios", "event_id": "duplicate", "processed": True}
+
+    async def insert(path, *, params, json, headers, **kwargs):
+        assert path == "/rest/v1/store_notification_log"
+        assert params == {"on_conflict": "store,event_id"}
+        assert headers["Prefer"] == "resolution=ignore-duplicates,return=representation"
+        assert json["processed"] is False
+        return httpx.Response(201, json=[])
+
+    async def get(path, *, params, **kwargs):
+        assert path == "/rest/v1/store_notification_log"
+        assert params["store"] == "eq.ios"
+        assert params["event_id"] == "eq.duplicate"
+        return httpx.Response(200, json=[existing_row])
+
+    monkeypatch.setattr(projection, "_sb_post_shared", insert)
+    monkeypatch.setattr(projection, "_sb_get_shared", get)
+    monkeypatch.setattr(projection, "_headers", lambda *, prefer=None: {"Prefer": prefer})
+    event = asyncio.run(projection.log_store_notification(
+        store="ios", event_id="duplicate", event_type="did_renew", payload={},
+    ))
+    assert event == existing_row
+
+
+@pytest.mark.parametrize("requested", ["synthetic.old", "synthetic.new", None])
+@pytest.mark.parametrize("renewed", [False, True])
+def test_google_deferred_replacement_uses_the_entitlement_in_force(requested, renewed):
+    from subscription_verifier_android import _select_line_item
+
+    now = datetime.now(timezone.utc)
+    old_line = {
+        "productId": "synthetic.old",
+        "expiryTime": (now + timedelta(days=-1 if renewed else 1)).isoformat(),
+    }
+    new_line = {"productId": "synthetic.new"}
+    if renewed:
+        new_line["expiryTime"] = (now + timedelta(days=30)).isoformat()
+
+    provider_response = {"linkedPurchaseToken": "previous-token", "lineItems": [old_line, new_line]}
+    assert _select_line_item(provider_response, requested) == (new_line if renewed else old_line)

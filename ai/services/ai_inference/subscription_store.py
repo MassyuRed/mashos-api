@@ -103,6 +103,10 @@ def _tier_cache_set(user_id: str, tier: SubscriptionTier) -> None:
     _tier_cache[uid] = (time.time() + float(int(TIER_CACHE_TTL_SECONDS)), tier)
 
 
+def invalidate_subscription_tier(user_id: str) -> None:
+    _tier_cache.pop(user_id, None)
+
+
 def _ensure_supabase_config() -> None:
     # Delegate to the shared config check (single source of truth)
     _ensure_supabase_config_shared()

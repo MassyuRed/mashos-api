@@ -11,11 +11,11 @@ from uuid import UUID
 from subscription import (
     SubscriptionTier,
     allowed_myprofile_modes_for_tier,
-    normalize_subscription_tier,
 )
-from subscription_store import get_subscription_tier_for_user, set_subscription_tier_for_user
+from subscription_store import get_subscription_tier_for_user, invalidate_subscription_tier
 from supabase_client import (
     sb_get as _sb_get_shared,
+    sb_post_rpc,
     sb_patch as _sb_patch_shared,
     sb_post as _sb_post_shared,
     sb_service_role_headers_json as _sb_headers_shared,
@@ -47,6 +47,10 @@ class PurchaseOwnershipConflictError(RuntimeError):
     pass
 
 
+class PurchaseReconciliationRetry(RuntimeError):
+    pass
+
+
 @dataclass(slots=True)
 class VerifiedPurchase:
     store: str
@@ -66,6 +70,7 @@ class VerifiedPurchase:
     raw_payload: Dict[str, Any] = field(default_factory=dict)
     app_user_id_hint: Optional[str] = None
     needs_acknowledge: bool = False
+    verification_started_at: Optional[str] = None
 
 
 @dataclass(slots=True)
@@ -359,7 +364,7 @@ async def insert_row(
     prefer = "return=representation"
     if on_conflict:
         params["on_conflict"] = on_conflict
-        prefer = "resolution=merge-duplicates,return=representation"
+        prefer = "resolution=ignore-duplicates,return=representation"
 
     resp = await _sb_post_shared(
         f"/rest/v1/{table}",
@@ -417,7 +422,7 @@ async def fetch_user_entitlement_rows(user_id: str) -> list[Dict[str, Any]]:
         params={
             "select": "*",
             "user_id": f"eq.{user_id}",
-            "order": "updated_at.desc",
+            "order": "updated_at.desc,id.desc",
             "limit": "20",
         },
     )
@@ -497,10 +502,7 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
             and not any(_blocks_direct_downgrade(row) for row in entitlement_rows)
         )
     else:
-        allow_legacy_profile_tier = str(
-            os.getenv("COCOLON_SUBSCRIPTION_ALLOW_LEGACY_PROFILE_TIER", "") or ""
-        ).strip().lower() in {"1", "true", "yes", "on"}
-        if allow_legacy_profile_tier or not entitlements_loaded:
+        if _allow_legacy_profile_tier() or not entitlements_loaded:
             tier = profile_tier
             plan_code = profile_tier.value if profile_tier in (SubscriptionTier.PLUS, SubscriptionTier.PREMIUM) else None
             entitlement_status = ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER if plan_code else ENTITLEMENT_STATUS_NONE
@@ -532,125 +534,64 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
     )
 
 
-async def _refresh_purchase_claim(existing_claim: Dict[str, Any], verified_purchase: VerifiedPurchase) -> Dict[str, Any]:
-    claim_id = existing_claim.get("id")
-    if claim_id is None:
-        return existing_claim
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-    patch: Dict[str, Any] = {
-        "plan_code": normalize_plan_code(verified_purchase.plan_code),
-        "product_id": clean_optional_str(verified_purchase.product_id),
-        "last_seen_at": now_iso,
-        "raw_payload": verified_purchase.raw_payload,
-        "verification_status": verified_purchase.verification_status,
-    }
-    if verified_purchase.verification_status in {"verified", "replayed", "rejected", "expired", "revoked", "pending", "error"}:
-        patch["verified_at"] = now_iso
-    try:
-        updated = await patch_rows(
-            CLAIMS_TABLE,
-            filters={"id": f"eq.{claim_id}"},
-            patch=patch,
-        )
-        return updated or existing_claim
-    except Exception as exc:
-        logger.warning("Failed to refresh purchase claim: %s", exc)
-        return existing_claim
+def _allow_legacy_profile_tier() -> bool:
+    value = os.getenv("COCOLON_SUBSCRIPTION_ALLOW_LEGACY_PROFILE_TIER", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-async def upsert_purchase_claim(*, user_id: str, verified_purchase: VerifiedPurchase) -> Dict[str, Any]:
-    existing = await find_purchase_claim(
-        store=verified_purchase.store,
-        purchase_token=verified_purchase.purchase_token,
-        transaction_id=verified_purchase.transaction_id,
-        original_transaction_id=verified_purchase.original_transaction_id,
+async def start_store_verification() -> str:
+    response = await sb_post_rpc("subscription_verification_started_at", {}, timeout=6.0)
+    response.raise_for_status()
+    started_at = response.json()
+    if not isinstance(started_at, str) or parse_iso_ts(started_at) <= 0:
+        raise RuntimeError("Could not establish store verification start time")
+    return started_at
+
+
+async def _reconcile_profile(
+    user_id: str,
+    *,
+    purchase: Optional[Dict[str, Any]] = None,
+    started_at: Optional[str] = None,
+) -> CanonicalSubscriptionState:
+    response = await sb_post_rpc(
+        "subscription_reconcile_tier",
+        {
+            "p_user_id": user_id,
+            "p_allow_legacy": _allow_legacy_profile_tier(),
+            "p_purchase": purchase,
+            "p_verification_started_at": started_at,
+        },
+        timeout=6.0,
     )
-    if existing:
-        existing_user_id = str(existing.get("user_id") or "").strip()
-        if existing_user_id and existing_user_id != user_id:
-            raise PurchaseOwnershipConflictError("This purchase is already linked to another Cocolon account.")
-        return await _refresh_purchase_claim(existing, verified_purchase)
+    response.raise_for_status()
+    outcome = response.json()
+    status = outcome.get("status") if isinstance(outcome, dict) else None
+    if status == "conflict":
+        raise PurchaseOwnershipConflictError("This purchase is already linked to another Cocolon account.")
+    if status == "retry":
+        raise PurchaseReconciliationRetry("Purchase state changed during verification.")
+    if status != "ok":
+        raise RuntimeError("Could not reconcile the profile's subscription tier")
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    payload = {
-        "user_id": user_id,
-        "store": verified_purchase.store,
-        "plan_code": normalize_plan_code(verified_purchase.plan_code),
-        "product_id": clean_optional_str(verified_purchase.product_id),
-        "purchase_token": clean_optional_str(verified_purchase.purchase_token),
-        "transaction_id": clean_optional_str(verified_purchase.transaction_id),
-        "original_transaction_id": clean_optional_str(verified_purchase.original_transaction_id),
-        "verification_status": verified_purchase.verification_status,
-        "verified_at": now_iso if verified_purchase.verification_status in {"verified", "replayed", "expired", "revoked", "pending"} else None,
-        "last_seen_at": now_iso,
-        "raw_payload": verified_purchase.raw_payload,
-    }
-    return await insert_row(CLAIMS_TABLE, payload)
-
-
-async def upsert_entitlement_from_verified_purchase(*, user_id: str, verified_purchase: VerifiedPurchase) -> Dict[str, Any]:
-    store_ref = clean_optional_str(verified_purchase.store_ref)
-    if not store_ref:
-        raise RuntimeError("verified_purchase.store_ref is required")
-
-    existing = await find_entitlement_by_store_ref(verified_purchase.store, store_ref)
-    if existing:
-        existing_user_id = str(existing.get("user_id") or "").strip()
-        if existing_user_id and existing_user_id != user_id:
-            raise PurchaseOwnershipConflictError("This purchase entitlement is already linked to another Cocolon account.")
-        patch = {
-            "plan_code": normalize_plan_code(verified_purchase.plan_code),
-            "product_id": clean_optional_str(verified_purchase.product_id),
-            "status": normalize_entitlement_status(verified_purchase.status),
-            "starts_at": iso_or_none(verified_purchase.starts_at),
-            "expires_at": iso_or_none(verified_purchase.expires_at),
-            "auto_renew": bool(verified_purchase.auto_renew),
-            "source": clean_optional_str(verified_purchase.source) or "store_verification",
-            "raw_last_payload": verified_purchase.raw_payload,
-        }
-        updated = await patch_rows(
-            ENTITLEMENTS_TABLE,
-            filters={"id": f"eq.{existing.get('id')}"},
-            patch=patch,
-        )
-        return updated or existing
-
-    payload = {
-        "user_id": user_id,
-        "plan_code": normalize_plan_code(verified_purchase.plan_code),
-        "store": verified_purchase.store,
-        "product_id": clean_optional_str(verified_purchase.product_id),
-        "status": normalize_entitlement_status(verified_purchase.status),
-        "starts_at": iso_or_none(verified_purchase.starts_at),
-        "expires_at": iso_or_none(verified_purchase.expires_at),
-        "auto_renew": bool(verified_purchase.auto_renew),
-        "store_ref": store_ref,
-        "source": clean_optional_str(verified_purchase.source) or "store_verification",
-        "raw_last_payload": verified_purchase.raw_payload,
-    }
-    return await insert_row(ENTITLEMENTS_TABLE, payload)
-
-
-async def project_profile_tier(user_id: str) -> CanonicalSubscriptionState:
+    invalidate_subscription_tier(user_id)
     snapshot = await build_subscription_state(user_id)
-    projected_tier = normalize_subscription_tier(snapshot.subscription_tier, default=SubscriptionTier.FREE)
-    # Profile-only and internal grant tiers can be released by the owner.
-    if snapshot.entitlement_status == ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER or snapshot.can_downgrade_to_free:
-        return snapshot
-    await set_subscription_tier_for_user(user_id, projected_tier)
     try:
         from active_users_store import touch_active_user  # local import avoids an import-time cycle
 
         await touch_active_user(
             user_id,
             activity="subscription/projection",
-            subscription_tier=projected_tier.value,
+            subscription_tier=snapshot.subscription_tier,
             force=True,
         )
     except Exception:
         pass
-    return await build_subscription_state(user_id)
+    return snapshot
+
+
+async def project_profile_tier(user_id: str) -> CanonicalSubscriptionState:
+    return await _reconcile_profile(user_id)
 
 
 async def persist_verified_purchase(*, user_id: str, verified_purchase: VerifiedPurchase) -> CanonicalSubscriptionState:
@@ -663,9 +604,26 @@ async def persist_verified_purchase(*, user_id: str, verified_purchase: Verified
             same_owner = purchase_user_id == owner_user_id
         if not same_owner:
             raise PurchaseOwnershipConflictError("This purchase was created for another Cocolon account.")
-    await upsert_purchase_claim(user_id=user_id, verified_purchase=verified_purchase)
-    await upsert_entitlement_from_verified_purchase(user_id=user_id, verified_purchase=verified_purchase)
-    return await project_profile_tier(user_id)
+    return await _reconcile_profile(
+        user_id,
+        started_at=verified_purchase.verification_started_at,
+        purchase={
+            "store": verified_purchase.store,
+            "store_ref": clean_optional_str(verified_purchase.store_ref),
+            "product_id": clean_optional_str(verified_purchase.product_id),
+            "plan_code": normalize_plan_code(verified_purchase.plan_code),
+            "verification_status": verified_purchase.verification_status,
+            "status": normalize_entitlement_status(verified_purchase.status),
+            "purchase_token": clean_optional_str(verified_purchase.purchase_token),
+            "transaction_id": clean_optional_str(verified_purchase.transaction_id),
+            "original_transaction_id": clean_optional_str(verified_purchase.original_transaction_id),
+            "starts_at": iso_or_none(verified_purchase.starts_at),
+            "expires_at": iso_or_none(verified_purchase.expires_at),
+            "auto_renew": bool(verified_purchase.auto_renew),
+            "source": clean_optional_str(verified_purchase.source) or "store_verification",
+            "raw_payload": verified_purchase.raw_payload,
+        },
+    )
 
 
 async def resolve_user_id_for_purchase(
@@ -689,6 +647,12 @@ async def resolve_user_id_for_purchase(
     claim_user_id = clean_optional_str((claim or {}).get("user_id"))
     if claim_user_id:
         return claim_user_id
+
+    if store == "android" and purchase_token:
+        successor_claim = await find_purchase_claim(store=store, original_transaction_id=purchase_token)
+        successor_user_id = clean_optional_str((successor_claim or {}).get("user_id"))
+        if successor_user_id:
+            return successor_user_id
 
     for store_ref in (
         clean_optional_str(original_transaction_id),
@@ -717,18 +681,7 @@ async def log_store_notification(*, store: str, event_id: str, event_type: str, 
     if not eid:
         raise RuntimeError("event_id is required")
 
-    existing = await fetch_first_row(
-        NOTIFICATION_LOG_TABLE,
-        params={
-            "select": "*",
-            "store": f"eq.{normalized_store}",
-            "event_id": f"eq.{eid}",
-        },
-    )
-    if existing:
-        return existing
-
-    return await insert_row(
+    notification = await insert_row(
         NOTIFICATION_LOG_TABLE,
         {
             "store": normalized_store,
@@ -738,7 +691,18 @@ async def log_store_notification(*, store: str, event_id: str, event_type: str, 
             "processed": False,
             "error_message": None,
         },
+        on_conflict="store,event_id",
     )
+    if notification:
+        return notification
+
+    existing = await fetch_first_row(
+        NOTIFICATION_LOG_TABLE,
+        params={"select": "*", "store": f"eq.{normalized_store}", "event_id": f"eq.{eid}"},
+    )
+    if not existing:
+        raise RuntimeError("Could not load the stored subscription notification")
+    return existing
 
 
 async def mark_store_notification_processed(notification_id: Any, *, processed: bool, error_message: Optional[str] = None) -> Dict[str, Any]:

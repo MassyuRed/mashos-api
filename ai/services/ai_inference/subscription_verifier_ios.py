@@ -18,6 +18,7 @@ from subscription_projection import (
     clean_optional_str,
     normalize_entitlement_status,
     normalize_plan_code,
+    start_store_verification,
     parse_iso_ts,
 )
 
@@ -275,6 +276,11 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
     if not tx:
         raise IOSVerificationError("transaction_id is required for iOS verification")
 
+    try:
+        verification_started_at = await start_store_verification()
+    except Exception as exc:
+        raise IOSVerificationError("Could not establish the subscription verification start time") from exc
+
     data = await _apple_get(f"/inApps/v1/subscriptions/{quote(tx, safe='')}")
     wrapper, tx_payload, renewal_payload = _select_last_transaction(data)
     status = _map_apple_status(wrapper.get("status"))
@@ -326,6 +332,7 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
         },
         app_user_id_hint=app_user_id_hint,
         needs_acknowledge=False,
+        verification_started_at=verification_started_at,
     )
 
     if status in {"expired", "revoked", "account_hold", "pending", "paused"}:
