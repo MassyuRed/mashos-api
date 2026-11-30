@@ -1222,6 +1222,90 @@ def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_end
     assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
 
 
+@pytest.mark.parametrize('history_kind', ['none', 'related', 'unrelated', 'other-owner'])
+def test_plus_initial_history_focus_changes_ordinary_saved_followup(
+        natural_questions, qdb, monkeypatch, history_kind):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+    )
+
+    event = '自分で作った見取り図を主任に褒められた'
+    memo = event + 'のに、嬉しくなかった。'
+    action = 'その理由は、説明の仕方まで見てほしかったからです。'
+    earlier = event + 'のに、悲しかった。'
+    unrelated = '空が晴れたので洗濯物を外に干した。'
+    current_only = '説明の仕方まで見てほしかったのですね。そこまで聞けて、Emlisには今回の言葉が伝わりました。'
+    with_prior = ('前は見取り図を褒められても悲しかったと話していましたね。今回は嬉しくなかったことと、'
+                  '説明の仕方まで見てほしかったという思いを、Emlisはその違いも含めて聞いています。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    past_id = None
+    if history_kind == 'related':
+        past_id = insert_past(qdb, user, earlier)
+        insert_past(qdb, user, '別の部屋で見取り図を貼り直した。')
+    elif history_kind == 'unrelated':
+        insert_past(qdb, user, unrelated)
+    elif history_kind == 'other-owner':
+        different_owner, _, _, _ = natural_questions(tier='plus', memo=unrelated)
+        insert_past(qdb, different_owner, earlier)
+    calls = []
+
+    def provider(request):
+        wire = json.loads(request.content)['messages']
+        calls.append(wire)
+        text = with_prior if 'history_followup' in json.loads(wire[-1]['content']) else current_only
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    stored = run(owner.start(user, parent))
+    assert stored['state'] == 'COMPLETED' and stored['issued_count'] == 0
+    assert len(calls) == 1
+    writer = json.loads(calls[0][-1]['content'])
+    assert memo in calls[0][-1]['content'] and action in calls[0][-1]['content']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['writer_messages_sha256'] == sha256(
+        json.dumps(calls[0], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    if history_kind == 'related':
+        assert writer['history_followup'] == {
+            '双方に書かれた出来事': event, '今回書かれた気持ち': '嬉しくなかった',
+            '以前に別の記録に書かれた気持ち': '悲しかった',
+        }
+        assert earlier in calls[0][-1]['content'] and '別の部屋' not in calls[0][-1]['content']
+        assert '今その人にかける言葉につなげてください' in calls[0][0]['content']
+        assert receipt['writer_context_version'] == SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION
+        assert past_id in {guard[0] for guard in snapshot['thread']['data']['context_guards']}
+    else:
+        assert 'history_followup' not in writer
+        assert earlier not in calls[0][-1]['content'] and unrelated not in calls[0][-1]['content']
+    expected = with_prior if history_kind == 'related' else current_only
+    assert receipt['reply']['text'] == expected
+    assert stored['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == stored['current_observation']
+    assert len(calls) == 1
+
+
+def test_only_terminal_thought_reporting_does_not_link_initial_history():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        _initial_history_scope, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+        SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
+    )
+
+    material = {'current': {'memo': '山の地図を作ろうと思いました。'}, 'past_user_records': [
+        {'input_id': 'common-ending', 'original': {'memo': '赤い花なら良いと思いました。'}, 'answers': []},
+        {'input_id': 'retained', 'original': {'memo': '山の地図を見て歩きました。'}, 'answers': []},
+        {'input_id': 'interior', 'original': {'memo': '姉がそうだと思いましたかと聞いた。'}, 'answers': []},
+    ]}
+    assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
+    assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION) == (
+        {'common-ending'}, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION)
+
+
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [
     ('本当にしんどかった。', '', True, 'なにがしんどかったんですか？'),
     ('嬉しかったです。', '', True, 'なにが嬉しかったんですか？'),

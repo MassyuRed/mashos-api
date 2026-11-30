@@ -1269,7 +1269,7 @@ class EmlisThreadService:
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
-            SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
         from cocolon_meaning_experience_engine.emlis_question import (
@@ -1397,7 +1397,7 @@ class EmlisThreadService:
             scope_feeling_answer_observation=(new_plus_answer
                 or context_version == SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION),
             scope_initial_history=(context_version if context_version in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS
-                else SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION if (
+                else SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION if (
                     prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
                     and self.paid_question_policy and response_stage == 'FINAL' and t['issued_count'] == 0
                     and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')

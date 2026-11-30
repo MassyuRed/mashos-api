@@ -92,6 +92,59 @@ def _anchor(nid, plan, resolver):
     return final_reception_source_anchor_text(nid, {n.nucleus_id:n for n in plan.nuclei}, resolver)
 
 
+def _original_event_contrast(thread):
+    from .emlis_question import original_meaning_plan
+
+    if thread.answers or thread.control.interpretation_corrections:
+        return None
+    plan = original_meaning_plan(thread)
+    contrasts = [relation for relation in plan.relations if relation.type == 'contrast'
+                 and relation.grounding_kind == 'user_stated_relation']
+    if len(contrasts) != 1:
+        return None
+    contrast, = contrasts
+    nuclei = {nucleus.nucleus_id: nucleus for nucleus in plan.nuclei}
+    event, reaction = (nuclei[contrast.from_nucleus_id], nuclei[contrast.to_nucleus_id])
+    if (event.kind != 'event' or event.semantic_frame.modality != 'fact'
+            or reaction.kind != 'reaction' or reaction.semantic_frame.modality != 'feeling'
+            or any(nucleus.semantic_frame.actor != 'current_user' or nucleus.source_fields != ('memo',)
+                   for nucleus in (event, reaction))):
+        return None
+    resolver = thread.resolver()
+    event_text = _anchor(event.nucleus_id, plan, resolver)
+    feeling = _anchor(reaction.nucleus_id, plan, resolver)
+    # The shared event wording includes a written object. A bare predicate
+    # such as 褒められた does not identify a topic across occasions.
+    object_text, particle, predicate_text = event_text.partition('を')
+    if not (object_text and particle and predicate_text and feeling):
+        return None
+    return event_text, feeling
+
+
+def original_contrast_history_focus(thread, eligible_ids):
+    """Ground the comparison in two independent, eligible originals."""
+    from .emlis_thread_source import admit_emlis_thread
+
+    if not eligible_ids or thread.control.frame_feedback_sources:
+        return None
+    try:
+        current = _original_event_contrast(thread)
+        if current is None:
+            return None
+        event, feeling = current
+        for source in reversed(thread.control.admitted_history):
+            past_id = source.source_guard[0]
+            if past_id not in eligible_ids:
+                continue
+            previous = _original_event_contrast(admit_emlis_thread(source.request))
+            if previous and event == previous[0] and feeling != previous[1]:
+                return past_id, event, feeling, previous[1]
+    except ValueError:
+        # Unsupported parsing leaves the ordinary writer material available.
+        pass
+    return None
+
+
 def derive_interpretive_frames(thread):
     if thread.control.capability_snapshot != 'Q3_PREMIUM':
         return ()

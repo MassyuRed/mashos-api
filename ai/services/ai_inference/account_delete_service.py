@@ -11,6 +11,7 @@ logger = logging.getLogger("account_delete_service")
 
 _DELETE_TIMEOUT = 10.0
 _SELECT_TIMEOUT = 8.0
+_INVENTORY_PAGE_SIZE = 1000
 _IN_FILTER_CHUNK_SIZE = 100
 _RANKING_METRIC_KEYS: Sequence[str] = (
     "emotions",
@@ -59,12 +60,36 @@ async def _select_rows(path: str, *, params: Dict[str, str], timeout: float = _S
         data = resp.json()
     except ValueError as exc:
         raise RuntimeError(f"account deletion inventory is not valid JSON: {path}") from exc
-    if isinstance(data, dict):
-        data = [data]
     columns = set(params["select"].split(","))
     if not isinstance(data, list) or any(not isinstance(row, dict) or columns - row.keys() for row in data):
         raise RuntimeError(f"account deletion inventory has an invalid row shape: {path}")
     return data
+
+
+async def _collect_inventory_ids(path: str, *, field: str, owner_field: str, owner_id: str) -> List[str]:
+    """Read every owner ID before deleting anything that depends on it."""
+    params = {
+        "select": field,
+        owner_field: f"eq.{owner_id}",
+        "order": f"{field}.asc",
+        "limit": str(_INVENTORY_PAGE_SIZE),
+        field: "not.is.null",
+    }
+    identifiers: Dict[str, None] = {}
+    while True:
+        page = await _select_rows(path, params=params)
+        if not page:
+            return list(identifiers)
+        values = [row[field] for row in page]
+        if any(type(value) not in (str, int) or not str(value).strip() for value in values):
+            raise RuntimeError(f"account deletion inventory has an invalid identifier: {path}")
+        last = str(values[-1])
+        if last.strip() in identifiers:
+            raise RuntimeError(f"account deletion inventory did not advance: {path}")
+        identifiers.update((str(value).strip(), None) for value in values)
+        # The server may cap a page below the requested limit, so only an
+        # empty page confirms the whole inventory has been read.
+        params[field] = f"gt.{last}"
 
 
 async def _delete_required(path: str, *, params: Dict[str, str], timeout: float = _DELETE_TIMEOUT) -> None:
@@ -164,70 +189,29 @@ async def _collect_today_question_answer_ids(user_id: str) -> List[str]:
     uid = _normalize_user_id(user_id)
     if not uid:
         return []
-    rows = await _select_rows(
-        "/rest/v1/today_question_answers",
-        params={
-            "select": "id",
-            "user_id": f"eq.{uid}",
-            "limit": "2000",
-        },
+    return await _collect_inventory_ids(
+        "/rest/v1/today_question_answers", field="id", owner_field="user_id", owner_id=uid,
     )
-    ids = []
-    for row in rows:
-        value = str(row.get("id") or "").strip()
-        if value:
-            ids.append(value)
-    return ids
 
 
 async def _collect_generated_reflection_instance_ids(user_id: str) -> List[str]:
     uid = _normalize_user_id(user_id)
     if not uid:
         return []
-    rows = await _select_rows(
-        "/rest/v1/mymodel_reflections",
-        params={
-            "select": "public_id",
-            "owner_user_id": f"eq.{uid}",
-            "limit": "1000",
-        },
+    ids = await _collect_inventory_ids(
+        "/rest/v1/mymodel_reflections", field="public_id", owner_field="owner_user_id", owner_id=uid,
     )
-    seen: Set[str] = set()
-    values: List[str] = []
-    for row in rows:
-        public_id = str(row.get("public_id") or "").strip()
-        if not public_id:
-            continue
-        for candidate in (public_id, f"reflection:{public_id}"):
-            if candidate and candidate not in seen:
-                seen.add(candidate)
-                values.append(candidate)
-    return values
+    return list(dict.fromkeys(value for public_id in ids for value in (public_id, f"reflection:{public_id}")))
 
 
 async def _collect_owned_q_instance_ids(user_id: str) -> List[str]:
     uid = _normalize_user_id(user_id)
     if not uid:
         return []
-    rows = await _select_rows(
-        "/rest/v1/mymodel_create_answers",
-        params={
-            "select": "question_id",
-            "user_id": f"eq.{uid}",
-            "limit": "1000",
-        },
+    ids = await _collect_inventory_ids(
+        "/rest/v1/mymodel_create_answers", field="question_id", owner_field="user_id", owner_id=uid,
     )
-    seen: Set[str] = set()
-    values: List[str] = []
-    for row in rows:
-        question_id = str(row.get("question_id") or "").strip()
-        if not question_id:
-            continue
-        q_instance_id = f"{uid}:{question_id}"
-        if q_instance_id not in seen:
-            seen.add(q_instance_id)
-            values.append(q_instance_id)
-    return values
+    return [f"{uid}:{question_id}" for question_id in ids]
 
 
 async def _collect_report_ids(user_id: str) -> List[str]:
@@ -236,22 +220,11 @@ async def _collect_report_ids(user_id: str) -> List[str]:
         return []
 
     report_ids: List[str] = []
-    seen: Set[str] = set()
     for table in ("myweb_reports", "myprofile_reports"):
-        rows = await _select_rows(
-            f"/rest/v1/{table}",
-            params={
-                "select": "id",
-                "user_id": f"eq.{uid}",
-                "limit": "2000",
-            },
-        )
-        for row in rows:
-            report_id = str(row.get("id") or "").strip()
-            if report_id and report_id not in seen:
-                seen.add(report_id)
-                report_ids.append(report_id)
-    return report_ids
+        report_ids.extend(await _collect_inventory_ids(
+            f"/rest/v1/{table}", field="id", owner_field="user_id", owner_id=uid,
+        ))
+    return list(dict.fromkeys(report_ids))
 
 
 async def _invalidate_deleted_user_cache(user_id: str) -> None:
