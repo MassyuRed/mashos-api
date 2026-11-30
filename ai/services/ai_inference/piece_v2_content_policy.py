@@ -823,8 +823,8 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
         piece_public_role_aliases, validate_piece_saved_fields,
         validate_piece_nominal_references, validate_piece_personal_evaluations,
         validate_piece_expression_scopes,
-        piece_text_nodes, piece_source_text, _scoped_self_topic, _qualified_self_topic,
-        _scoped_finite_self_person_action,
+        piece_text_nodes, piece_source_text, saved_action_link_marker, _scoped_self_topic,
+        _qualified_self_topic, _scoped_finite_self_person_action,
     )
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact, PieceArtifactPlan, _WRITTEN_CALM_STATE
 
@@ -1133,6 +1133,13 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
             reject()
         return topic['speaker'], 'は', anchor(topic['body']) + stop, kind
 
+    linked_action_marker = ''
+    if meaning.saved_snapshot is not None and not meaning.original_memo_only:
+        memo, separator, action = original.partition('\n\n')
+        if separator:
+            linked_action_marker = saved_action_link_marker(memo, action) or ''
+    action_ids = {node.node_id for node, evidence in zip(text_nodes, meaning.evidence, strict=True)
+                  if evidence.field_path == 'memo_action'}
     for group, block in zip(plan.block_node_ids, artifact.body_blocks, strict=True):
         if '「' in block:
             # Reuse the same existing quote-boundary asset as source intake,
@@ -1150,10 +1157,13 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
             sentences = re.findall(r'[^。！？!?]+[。！？!?]', block)
         covered = ''.join(sentences)
         final_id = group[-1]
+        final_source = source_nodes[final_id].value
+        if final_id in action_ids:
+            final_source = final_source.removeprefix(linked_action_marker)
         if (covered != block and block.startswith(covered)
                 and duties[final_id] == 'KEEP_COMPLETE_SOURCE_CONTEXT'
                 and ((meaning.saved_snapshot is not None
-                      and _is_unpunctuated_account(source_nodes[final_id].value))
+                      and _is_unpunctuated_account(final_source))
                      or (type(meaning) is PieceSupplementalMeaning and meaning.bound_complete_clause)
                      or supplemental_complete_self_account(meaning))):
             # A source-bound paragraph may end in its complete action line

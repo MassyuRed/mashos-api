@@ -144,11 +144,11 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
     link = re.fullmatch(r'(?P<marker>(?:だから|そのため)[、，,])[^。！？!?「」『』]+[。！!]?', action)
     if link is None:
         return None
+    marker = link['marker']
     if not action.endswith(('。', '！', '!')):
         from piece_v2_generation import _is_unpunctuated_account
-        if not _is_unpunctuated_account(action):
+        if not _is_unpunctuated_account(action[len(marker):]):
             return None
-    marker = link['marker']
     return marker if marker not in memo and action.count(marker) == 1 else None
 
 
@@ -1493,8 +1493,9 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
     for index, (key, start, end) in enumerate(spans):
         # The selected final field may omit stops under the existing account
         # grammar. An earlier field cannot borrow the next field's ending.
+        marker = saved_action_link_marker(*parts) if key == 'memo_action' and len(parts) == 2 else None
         _sentences(source.original_text[start:end], allow_unpunctuated_account=index == len(spans) - 1,
-                   bound_complete_clause=bound_complete_clause and key == 'memo')
+                   bound_complete_clause=bound_complete_clause and key == 'memo', linked_action_marker=marker or '')
     return tuple(spans)
 
 
@@ -1704,8 +1705,12 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
               else (('original_text', 0, len(source.original_text)),))
     text = source.original_text[:fields[-1][2]]
     check_existing_detectors(text)
+    marker = None
+    if len(fields) == 2:
+        (_, memo_start, memo_end), (_, action_start, action_end) = fields
+        marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
     sentences = _sentences(text, allow_unpunctuated_account=source.saved_original_json is not None,
-                           bound_complete_clause=bound_complete_clause)
+                           bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '')
     if bound_complete_clause and len(sentences) != 1:
         raise unavailable('piece_feeling_circumstance_source_binding')
     for sentence in sentences:

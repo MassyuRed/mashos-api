@@ -96,7 +96,7 @@ _NESTED = re.compile(r'[「」『』"“”]|(?:[がは]私)|(?:と(?:彼|彼女
 # with the same affirmative or negative ending. No generic kana stem rule.
 _OMITTED_ACCOUNT_OBJECT = re.compile(r'[一-龥々ァ-ヴ][一-龥々ァ-ヴーぁ-ん]{0,24}\Z')
 _OMITTED_ACCOUNT_PREDICATE = re.compile(r'[一-龥々]{2,}し(?:ませんでした|ました)')
-_ACCOUNT_LEXICAL_STEMS = r'(?:送り|読み|開け|終え|(?P<guarded_stem>始め|受け取り|閉め))'
+_ACCOUNT_LEXICAL_STEMS = r'(?:送り|読み|開け|終え|(?P<guarded_stem>始め|受け取り|閉め|書き))'
 _OMITTED_LEXICAL_PREDICATE = re.compile(_ACCOUNT_LEXICAL_STEMS + r'(?:ませんでした|ました)')
 # An explicit declarative stop can also delimit the already-written polite
 # nonpast forms of these same stems. Omitted stops retain the past-only
@@ -204,7 +204,7 @@ def _is_unpunctuated_account(text: str, *, allow_nonpast: bool = False) -> bool:
 
 
 def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
-               bound_complete_clause: bool = False) -> list[str]:
+               bound_complete_clause: bool = False, linked_action_marker: str = '') -> list[str]:
     # Reuse the existing strict delimiter reader for one literal quotation.
     # Its quote-aware sentence spans keep internal stops inside the same
     # source proposition. This supplies no reported speaker or meaning;
@@ -246,8 +246,9 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
             complete = re.findall(r'[^。！？!?]+[。！？!?]', line)
         if line[-1] not in '。！？!?':
             tail = re.split(r'[。！？!?]', line)[-1]
+            marker = linked_action_marker if tail == line == nonempty[-1] else ''
             if not ((bound_complete_clause and len(nonempty) == 1 and tail == line)
-                    or (allow_unpunctuated_account and _is_unpunctuated_account(tail))):
+                    or (allow_unpunctuated_account and _is_unpunctuated_account(tail.removeprefix(marker)))):
                 raise unavailable('source_line_mid_sentence')
             complete.append(tail)
         if ''.join(complete) != line:

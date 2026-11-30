@@ -1198,6 +1198,7 @@ class EmlisThreadService:
             CURRENT_RECEPTION_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
+            SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
@@ -1258,6 +1259,7 @@ class EmlisThreadService:
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
                                    ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
                                    UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
+                                   SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
                                    *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
@@ -1285,6 +1287,10 @@ class EmlisThreadService:
         plus_question_opening = (self.paid_question_policy and response_stage == 'PRE_QUESTION'
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
+        new_plus_answer = (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
+            and self.paid_question_policy and response_stage == 'REFINED'
+            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+            and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material, safety = prepare_natural_reply(_request(snapshot), response_stage=response_stage,
             bind_writer_context=context_version is not None,
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,
@@ -1301,11 +1307,10 @@ class EmlisThreadService:
             use_issued_answer_reception=use_issued_answer_reception,
             use_first_skipped_distress=use_first_skipped_distress,
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
-            scope_feeling_answer=(context_version == SCOPED_FEELING_ANSWER_CONTEXT_VERSION
-                or (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
-                    and self.paid_question_policy and response_stage == 'REFINED'
-                    and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
-                    and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)),
+            scope_feeling_answer=(new_plus_answer or context_version in {
+                SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION}),
+            scope_feeling_answer_history=(new_plus_answer
+                or context_version == SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION),
             scope_initial_history=(context_version if context_version in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS
                 else SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION if (
                     prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION

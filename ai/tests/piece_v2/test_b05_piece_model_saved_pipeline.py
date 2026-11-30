@@ -274,7 +274,8 @@ def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
-@pytest.mark.parametrize('variant', ('written_action', 'unrelated_action', 'unfinished_action'))
+@pytest.mark.parametrize('variant', ('written_action', 'written_number', 'unrelated_action',
+                                     'unfinished_action', 'quoted_report'))
 def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         saved_piece_db, monkeypatch, tier, variant):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
@@ -282,16 +283,20 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
     memo = '臨時の受付場所が分かりづらそうだったので、来場者が入口を見分けられる印を置くことにしました。'
     action = {
         'written_action': 'そのため、番号を書いた案内札を用意しました',
+        'written_number': 'そのため、片面に雨の日用の番号を書きました',
         'unrelated_action': '会館の窓を閉めました',
         'unfinished_action': 'そのため、番号を書いた案内札を',
+        'quoted_report': 'そのため、「入口に案内札を置きます」と書きました',
     }[variant]
+    if variant == 'written_number':
+        memo = '集会所で傘立ての番号が分かりにくかったので、入口に案内を置くことにしました。'
     case_id = 'ordinary-unpunctuated-action-' + variant
     record = dict(id=case_id,
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
         memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
         emotion_details=[dict(type='平穏', strength='medium')])
 
-    linked = variant == 'written_action'
+    linked = variant in ('written_action', 'written_number')
     seen = _provider(monkeypatch, case_id, [memo, action] if linked else [memo],
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)

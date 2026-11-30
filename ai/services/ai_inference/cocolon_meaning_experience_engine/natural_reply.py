@@ -30,6 +30,7 @@ LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_conte
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
 INITIAL_STANDALONE_FEELING_CONTEXT_VERSION = "bound_field_and_answer_context.v7"
 SCOPED_FEELING_ANSWER_CONTEXT_VERSION = "scoped_feeling_answer.v1"
+SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION = "scoped_feeling_answer.v2"
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSION = "scoped_initial_history.v1"
 SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION = "scoped_initial_history.v2"
 SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION = "scoped_initial_history.v3"
@@ -690,6 +691,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           use_issued_answer_reception=False, use_first_skipped_distress=False,
                           scope_unspecified_concern=False, current_only=False, bind_answer_follow=False,
                           scope_feeling_answer=False,
+                          scope_feeling_answer_history=False,
                           scope_initial_history=None,
                           direct_feeling_correction_context_version=DIRECT_FEELING_CORRECTION_CONTEXT_VERSION):
     """Return admitted user material and the existing independent Safety result."""
@@ -804,9 +806,11 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     record_numbers = {current_id: 1}
     separate_occurrences = (_separate_answered_feeling_occurrences(material, prepared_meaning, response_stage)
                             if scope_feeling_answer and bind_writer_context and not corrected_circumstance else set())
+    answered_inflection_history = (_answered_feeling_inflection_history(material, prepared_meaning, response_stage)
+        if scope_feeling_answer_history and bind_writer_context and not corrected_circumstance else set())
     inflection_only_history, inflection_context_version = (_initial_history_scope(material, scope_initial_history)
         if scope_initial_history and bind_writer_context else (set(), None))
-    omitted_history = separate_occurrences | inflection_only_history
+    omitted_history = separate_occurrences | answered_inflection_history | inflection_only_history
     history_answers = {row['input_id']: row['answers'] for row in history} if bind_writer_context else {}
     for source in histories:
         if source.source_guard[0] not in included_ids or source.source_guard[0] in omitted_history:
@@ -842,8 +846,9 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     elif initial_follow is not None:
         writer.update(source_context_version=initial_observation_follow_context_version,
                       initial_observation_follow=initial_follow)
-    elif separate_occurrences:
-        writer['source_context_version'] = SCOPED_FEELING_ANSWER_CONTEXT_VERSION
+    elif separate_occurrences or answered_inflection_history:
+        writer['source_context_version'] = (SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION
+            if answered_inflection_history - separate_occurrences else SCOPED_FEELING_ANSWER_CONTEXT_VERSION)
         if len(records) == 1 and not writer['user_frame_feedback']:
             writer['bound_feeling_dialogue'] = _bound_feeling_dialogue(
                 admitted, material, prepared_meaning, response_stage, current_only=True)
@@ -1087,6 +1092,10 @@ _HISTORY_VERB_CROSSING_ENDING = re.compile(
     rf'(?<=[0-9a-z一-龯ぁ-んァ-ヶー])[{_POLITE_VERB_STEM_ENDINGS}]ました(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)')
 _HISTORY_VERB_INFLECTION_ENDING = re.compile(
     _HISTORY_VERB_CROSSING_ENDING.pattern + '|' + _HISTORY_POLITE_INFLECTION_ENDING.pattern)
+_ANSWER_HISTORY_INFLECTIONS = _HISTORY_VERB_INFLECTIONS | {'しかっ', 'ったで', 'たです'}
+_ANSWER_HISTORY_INFLECTION_ENDING = re.compile(
+    r'(?<=[0-9a-z一-龯ぁ-んァ-ヶー])しかった(?:です)?(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
+    r'かったです(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|' + _HISTORY_VERB_INFLECTION_ENDING.pattern)
 
 
 def _has_unbound_verb_fragment(text, overlap):
@@ -1112,13 +1121,14 @@ def _initial_history_scope(material, requested_version):
     return omitted, used_version
 
 
-def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inflections=_HISTORY_INFLECTIONS):
+def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inflections=_HISTORY_INFLECTIONS,
+                             additional_focus=()):
     """Screen coarse history matches before forwarding the earlier record to the writer."""
     history = material['past_user_records']
     if not history:
         return set()
     current = material['current']
-    focus = '\n'.join(current.get(field) or '' for field in ('memo', 'memo_action')).lower()
+    focus = '\n'.join((current.get('memo') or '', current.get('memo_action') or '', *additional_focus)).lower()
     segments = _HISTORY_SEARCH_SEGMENT.findall(focus)
     # Use the same fragments as the related-context RPC. Exclude a record
     # only when every visible overlap is a common inflection ending.
@@ -1138,11 +1148,24 @@ def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inf
         written_without_endings = ending.sub(' ', written)
         if any(cue in focus_without_endings or cue in written_without_endings for cue in overlap):
             continue
-        if ending is _HISTORY_VERB_INFLECTION_ENDING and (
+        if ending in {_HISTORY_VERB_INFLECTION_ENDING, _ANSWER_HISTORY_INFLECTION_ENDING} and (
                 _has_unbound_verb_fragment(focus, overlap) or _has_unbound_verb_fragment(written, overlap)):
             continue
         omitted.add(record['input_id'])
     return omitted
+
+
+def _answered_feeling_inflection_history(material, prepared, response_stage):
+    from .emlis_answer_update import bound_feeling_circumstance
+
+    if (response_stage != 'REFINED' or prepared is None or material.get('interpretation_corrections')
+            or not material['past_user_records'] or bound_feeling_circumstance(prepared) is None):
+        return set()
+    answer, = material['current_answers']
+    # Related-context search ranks the original and current answer together.
+    # The original feeling and the new circumstance must use the same terms.
+    return _inflection_only_history(material, ending=_ANSWER_HISTORY_INFLECTION_ENDING,
+        inflections=_ANSWER_HISTORY_INFLECTIONS, additional_focus=(answer['text'],))
 
 
 def _separate_answered_feeling_occurrences(material, prepared, response_stage):
@@ -1710,8 +1733,10 @@ _INITIAL_CALM_FROM_DECISION = re.compile(
     r'(?:生み出している|もたらしている)ように(?:見え|思え)ます。\Z')
 _INITIAL_PEJORATIVE_JOY = re.compile(r'弱々しいけれど確かに喜び(?=を感じていましたね。)')
 _INITIAL_CALM_CAUSE_TAIL = re.compile(
-    r'(?<=[。！？])[ \t\n]*その[^。！？\n]{1,90}が[、，]?(?:平穏な|穏やかな)気持ちに'
-    r'つながっているように(?:感じ|思い)ます。\Z')
+    r'(?<=[。！？])[ \t\n]*(?:その[^。！？\n]{1,90}が[、，]?(?:平穏な|穏やかな)気持ちに'
+    r'つながっているように(?:感じ|思い)ます|(?:平穏な|穏やかな)気持ちで[、，]'
+    r'[^。！？\n]{1,75}(?:成し遂げた|やり遂げた|進められた)ことを[ \t]*Emlis[ \t]*は'
+    r'受け止めました)。\Z')
 _INITIAL_AUTHORED_ACTION_TRANSITION = re.compile(r'\s*(?:そのため|そこで|それで)[、，]')
 _INITIAL_EXPECTATION_WITH_NEW_FEELING = re.compile(
     r'(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
@@ -2300,6 +2325,7 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
                     {'role': 'user', 'content': _compact_json(material)}]
         has_source_context = context_version in (SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
             UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
+            SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS)
         if has_source_context and 'bound_feeling_dialogue' in writer:
             return [{'role': 'system', 'content': _BOUND_FEELING_REPLY_MESSAGE},
@@ -2316,7 +2342,7 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             message += '\n思考・行動・回答の欄は出来事の順番を示しません。「いつ」「何が理由か」「何に対する感情か」は本人の原文に書かれたつながりに従います。別欄をつなぐ根拠がなければ、それぞれを分けて受け取るか、返事の中心となる一つに触れてください。'
         if context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION:
             message += '\n本人が具体的に書いていない不安の対象や、解決した問題の中身は未確認です。カテゴリや別欄の行動から具体例を足さず、今回の原文と本人の回答にある範囲を短く受け取ってください。'
-        if context_version == SCOPED_FEELING_ANSWER_CONTEXT_VERSION:
+        if context_version in {SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION}:
             message += '\n今回の気持ちの事情は、今回の問いへの本人の回答で確かめます。関連する過去の記録に触れるときは、別の時のこととして伝えてください。'
         if context_version == CORRECTED_SOURCE_CONTEXT_VERSION:
             message += '\n本人が訂正した気持ちと、別に答えた出来事をそれぞれの有効な原文から受け取ってください。訂正前のつながりを引き継いだり、新たな理由や順番を決めたりしないでください。'

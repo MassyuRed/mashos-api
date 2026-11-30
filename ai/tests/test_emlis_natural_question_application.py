@@ -417,6 +417,101 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     assert len(messages) == 4
 
 
+@pytest.mark.parametrize('scenario', ['scoped', 'substantive-history', 'saved-legacy-receipt'])
+def test_plus_answer_filters_old_records_matched_only_by_inflection(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine import natural_reply
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
+        SelfHostedNaturalReplySource,
+    )
+
+    memo = '今日はとても寂しかったです。'
+    written = '閉店した写真館の前を通って、いつも出迎えてくれた店主を思い出しました。'
+    blinds = '工房のブラインドを開けて手元が明るくなって嬉しかったです。'
+    tent = '雨が降る前にテントをしまいました。濡れた張り綱を玄関で干しました。雨が怖かったです。'
+    related = '今日は写真館で店主と一緒に古いフィルムを選んだ。'
+    fresh_reply = '閉店した写真館の前を通って、店主を思い出したのですね。出迎えてもらった記憶も大切に聞いています。'
+    contaminated_reply = ('閉店した写真館の前を通り、店主を思い出して寂しく感じたこと、Emlisはよく分かります。\n'
+        '少し前まで、工房のブラインドを上げたり、テントをしまったりして、'
+        '明るい手元や雨上がりの乾いた張り綱で喜びや平穏を感じていたばかりでした。\n'
+        'その中で、いつも出迎えてくれた温かい存在がもうそこにはいない、という現実が、'
+        '今日の「とても寂しい」という気持ちを確かにしています。\n'
+        '写真館という場所が、あなたの日常にどんな光と安心感をもたらしていたのか、'
+        'その思い出が今、胸を締め付けているのですね。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query("update public.emotions set category=array['生活'],emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
+    blinds_id = insert_past(qdb, user, blinds)
+    tent_id = insert_past(qdb, user, tent, days=2)
+    related_id = insert_past(qdb, user, related, days=3) if scenario == 'substantive-history' else None
+    requests = []
+
+    def transport(request):
+        wire = json.loads(request.content)['messages']
+        requests.append(wire)
+        material = wire[-1]['content']
+        if written in material:
+            text = contaminated_reply if '工房のブラインド' in material else fresh_reply
+        else:
+            text = '「今日はとても寂しかったです」と書いてくださったこと、受け取りました。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['pending_question']['text'] == 'なにが寂しかったんですか？'
+
+    save_failed = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal save_failed
+        if not save_failed and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            save_failed = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    legacy = scenario == 'saved-legacy-receipt'
+    with monkeypatch.context() as previous_version:
+        if legacy:
+            previous_version.setattr(natural_reply, '_answered_feeling_inflection_history', lambda *_: set())
+        pending = run(answer(owner, user, started, written))
+
+    assert save_failed and pending['can_retry']
+    assert len(requests) == 2
+    writer_input = requests[-1][-1]['content']
+    assert written in writer_input
+    assert ('工房のブラインド' in writer_input) is legacy
+    assert ('テント' in writer_input) is legacy
+    assert (related in writer_input) is (related_id is not None)
+    snapshot = run(owner.store.read(user, input_id=parent))
+    guards = {row[0] for row in snapshot['thread']['data']['context_guards']}
+    assert {blinds_id, tent_id} <= guards
+    if related_id:
+        assert related_id in guards
+    receipt = [event['payload'] for event in snapshot['events']
+               if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    expected_version = SOURCE_CONTEXT_VERSION if legacy else SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION
+    assert receipt['writer_context_version'] == expected_version
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    expected_reply = contaminated_reply if legacy else fresh_reply
+    assert receipt['reply']['text'] == expected_reply
+    completed = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-photo-reply',
+        operation_id=pending['operation_id']))
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['answer_assessment'] == 'RESOLVED'
+    assert completed['current_observation']['text'] == expected_reply
+    assert run(owner.get(user, parent))['current_observation'] == completed['current_observation']
+    assert run(answer(owner, user, started, written))['current_observation'] == completed['current_observation']
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize('scenario', [
     'bread', 'library', 'existing-receipt', 'polite', 'polite-existing-v1', 'interior', 'verb', 'verb-interior',
 ])
