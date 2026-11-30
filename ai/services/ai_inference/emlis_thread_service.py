@@ -647,7 +647,8 @@ class EmlisThreadService:
                 t['data']['natural_meaning_profile'] = self.natural_meaning_profile
             if self.runtime_profile == Q3_PROFILE:
                 t["data"].update(natural_question_policy=NATURAL_QUESTION_POLICY,
-                    natural_questions_enabled=self.natural_questions_enabled and receive_questions)
+                    natural_questions_enabled=self.natural_questions_enabled and receive_questions,
+                    allow_current_feeling_question=True)
                 if self.natural_context_update_enabled and (
                         not self.natural_context_update_paid_only or snapshot["tier"] in {"plus", "premium"}):
                     # Pin context at thread start so changing the deployment setting
@@ -1160,7 +1161,10 @@ class EmlisThreadService:
             decision, question = await asyncio.to_thread(question_candidate,
                 prepared.thread if prepared is not None else admitted, plan,
                 parent_request_id=request.request_id,
-                allow_affect_question=t["data"].get("natural_context_update_enabled") is True,
+                # New threads can read the current feeling on any plan. Keep
+                # the original decision for a thread already in progress.
+                allow_affect_question=t["data"].get("allow_current_feeling_question",
+                    t["data"].get("natural_context_update_enabled") is True),
                 allow_unspecified_concern=t["data"].get("natural_response_stage") != "FINAL")
         except Exception:
             if prepared is not None:

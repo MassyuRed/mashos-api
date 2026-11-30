@@ -249,25 +249,33 @@ def test_feeling_question_requires_unexplained_self_state_and_enabled_setting(
     assert (dto['pending_question'] or {}).get('text') == expected_question
 
 
-@pytest.mark.parametrize(('tier', 'mode', 'enabled'), [
-    ('free', 'false', False),
-    ('free', 'paid', False),
-    ('plus', 'paid', True),
-    ('premium', 'paid', True),
-    ('free', 'true', True),
-    ('plus', None, False),
+@pytest.mark.parametrize(('tier', 'mode', 'uses_context', 'receives_questions'), [
+    ('free', 'false', False, True),
+    ('free', 'paid', False, True),
+    ('plus', 'paid', True, True),
+    ('premium', 'paid', True, True),
+    ('free', 'true', True, True),
+    ('plus', None, False, True),
+    ('free', 'paid', False, False),
+    ('plus', 'paid', True, False),
 ])
-def test_application_context_mode_pins_new_thread_at_plan_boundary(
-        natural_questions, qdb, monkeypatch, tier, mode, enabled):
+def test_application_feeling_question_uses_saved_preference_independently_of_context(
+        natural_questions, qdb, monkeypatch, tier, mode, uses_context, receives_questions):
     user, parent, service, calls = natural_questions(tier=tier, memo='つらかったんです')
+    assert 'code' not in qdb.query('update public.emotions set receive_emlis_questions=$2 where id=$1',
+        [parent, receives_questions])
     owner = _active_application_owner(monkeypatch, service.natural_reply_source, mode)
     dto = run(owner.start(user, parent))
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['thread']['data']['started_tier'] == tier
-    assert snapshot['thread']['data'].get('natural_context_update_enabled') is (True if enabled else None)
-    assert (dto['pending_question'] or {}).get('text') == ('なにがつらかったんですか？' if enabled else None)
+    assert snapshot['thread']['data'].get('natural_context_update_enabled') is (True if uses_context else None)
+    assert (dto['pending_question'] or {}).get('text') == (
+        'なにがつらかったんですか？' if receives_questions else None)
+    assert dto['state'] == ('AWAITING_ANSWER' if receives_questions else 'COMPLETED')
+    assert dto['current_observation']['text'] == (ACK if receives_questions else FINAL)
+    assert run(owner.get(user, parent))['pending_question'] == dto['pending_question']
     receipt, = [event for event in snapshot['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert receipt['payload'].get('writer_context_version') == (SOURCE_CONTEXT_VERSION if enabled else None)
+    assert receipt['payload'].get('writer_context_version') == (SOURCE_CONTEXT_VERSION if uses_context else None)
     assert len(calls) == 1
 
 
