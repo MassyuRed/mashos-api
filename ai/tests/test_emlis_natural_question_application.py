@@ -438,7 +438,7 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     with monkeypatch.context() as previous_version:
         if legacy_receipt:
             previous_version.setattr(natural_reply, '_separate_answered_feeling_occurrences', lambda *_: set())
-            previous_version.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_: set())
+            previous_version.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_, **__: set())
         pending = run(answer(owner, user, started, written))
     assert pending['can_retry']
     assert len(messages) == 4
@@ -563,13 +563,19 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
 
 @pytest.mark.parametrize('scenario', ['actual-pair', 'strength-only', 'same-scene', 'same-short-scene',
                                       'same-person', 'unsupported-closure', 'authored-closure',
-                                      'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy'])
+                                      'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy',
+                                      'future-other-scene', 'future-other-topic', 'future-same-scene',
+                                      'future-legacy', 'future-retry'])
 def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_helper_verbs(
         natural_questions, qdb, monkeypatch, scenario):
     from cocolon_meaning_experience_engine.natural_reply import (
-        QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+        QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION,
+        SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SelfHostedNaturalReplySource,
     )
 
+    future_history = scenario.startswith('future-')
+    legacy_receipt = scenario in {'legacy', 'future-legacy'}
+    retry_receipt = legacy_receipt or scenario == 'future-retry'
     memo = '今はとても悲しいです。'
     older_memo = '今日はとても寂しかったです。'
     written = '町内の朝市で、毎回来てくれた花屋さんの出店札が外されているのを見ました。'
@@ -588,6 +594,22 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         '今はとても悲しいとのことですが、その感情をそのまま受け止めてあげてください。')
     current_reply = ('町内の朝市で、毎回来てくれた花屋さんの札が外されているのを見たんですね。'
         'そのときのことを教えてくださって、Emlisは今日の悲しさを少し知れました。')
+    if future_history:
+        memo = '今は少し不安です。'
+        older_memo = ('来月の先行きが少し不安です。' if scenario == 'future-other-topic'
+                      else 'この先のことがまだ少し不安です。')
+        written = '帰り道の港で、父とよく寄った売店の看板が取り外されていたのを見ました。'
+        older_answer = {
+            'future-other-scene': '明後日の合唱練習で初めて譜めくりを担当し、合図が決まっていません。',
+            'future-other-topic': '新しい教室の時間割がまだ届かず、仕事の帰りに間に合うか分かりません。',
+            'future-same-scene': '港の売店の看板が昨日から見当たりませんでした。',
+            'future-legacy': '明後日の合唱練習で合図がまだ決まっていません。',
+            'future-retry': '明後日の合唱練習で合図がまだ決まっていません。',
+        }[scenario]
+        current_reply = ('帰り道に、お父さまとよく寄った港の売店の看板が外されていたんですね。'
+            'そこにあった看板のことを聞いて、今の不安をEmlisは受け止めています。')
+        contaminated = (current_reply + '「' + older_memo.rstrip('。') + '」とおっしゃったのは、'
+                        + older_answer.rstrip('。') + 'ことも気になっていたのですね。')
     post_history_reply = current_reply
     if scenario in {'unsupported-closure', 'authored-closure', 'quoted-closure',
                     'mixed-sentence', 'other-sign'}:
@@ -611,8 +633,10 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
                          else observation + '。' + follow)
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     older = insert_past(qdb, user, older_memo)
-    qdb.query("update public.emotions set category=array['生活'],emotions=array['悲しみ'], emotion_details=$3 "
-        "where id in ($1,$2)", [parent, older, json.dumps([dict(type='悲しみ', strength='strong')])])
+    qdb.query("update public.emotions set category=array['生活'],emotions=array[$4::text], emotion_details=$3 "
+        "where id in ($1,$2)", [parent, older, json.dumps([
+            dict(type='不安' if future_history else '悲しみ', strength='strong')]),
+            '不安' if future_history else '悲しみ'])
     requests = []
 
     def transport(request):
@@ -620,11 +644,12 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         requests.append(messages)
         material = messages[-1]['content']
         if written in material:
-            body = contaminated if '写真館' in material else post_history_reply
+            shows_old_record = any(text in material for text in ('写真館', '合唱練習', '教室の時間割'))
+            body = contaminated if shows_old_record else post_history_reply
         elif older_answer in material:
             body = 'そのときのことを教えてくださったのですね。'
         elif memo.rstrip('。') in material:
-            body = '「今はとても悲しいです」と伝えてくださったのですね。'
+            body = f'「{memo.rstrip("。")}」と伝えてくださったのですね。'
         else:
             body = '「今日はとても寂しかったです」と伝えてくださったのですね。'
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
@@ -635,27 +660,33 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     old_started = run(owner.start(user, older))
-    assert old_started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    expected_old_question = ('「来月の先行き」について、どんなことが不安ですか？'
+        if scenario == 'future-other-topic' else '「この先」について、どんなことが不安ですか？'
+        if future_history else 'なにが寂しかったんですか？')
+    assert old_started['pending_question']['text'] == expected_old_question
     old_saved = run(answer(owner, user, old_started, older_answer))
-    assert old_saved['answer_assessment'] == 'RESOLVED'
+    assert old_saved['state'] == 'COMPLETED'
+    assert old_saved['answer_assessment'] == ('UNRESOLVED' if future_history else 'RESOLVED')
     opened = run(owner.start(user, parent))
-    assert opened['pending_question']['text'] == 'なにが悲しいんですか？'
+    assert opened['pending_question']['text'] == ('なにが不安なんですか？' if future_history
+                                                 else 'なにが悲しいんですか？')
     timed_out = False
 
     async def rpc(name, payload, **kwargs):
         nonlocal timed_out
-        if scenario == 'legacy' and not timed_out and any(
+        if retry_receipt and not timed_out and any(
                 event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
             timed_out = True
             return httpx.Response(503, json={'code': '57P03'})
         return await qdb.rpc(name, payload, **kwargs)
 
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
-    if scenario == 'legacy':
+    if retry_receipt:
         from cocolon_meaning_experience_engine import natural_reply
 
         with monkeypatch.context() as previous:
-            previous.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_: set())
+            if legacy_receipt:
+                previous.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_, **__: set())
             pending = run(answer(owner, user, opened, written))
         assert timed_out and pending['can_retry']
         completed = run(owner.action(user, pending['thread_id'], action='retry_response',
@@ -663,10 +694,10 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
             operation_id=pending['operation_id']))
     else:
         completed = run(answer(owner, user, opened, written))
-    included = scenario in {'same-scene', 'same-short-scene', 'same-person', 'legacy'}
+    included = legacy_receipt or scenario in {'same-scene', 'same-short-scene', 'same-person', 'future-same-scene'}
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['answer_assessment'] == 'RESOLVED'
-    assert completed['current_observation']['text'] == (contaminated if scenario == 'legacy' else current_reply)
+    assert completed['current_observation']['text'] == (contaminated if legacy_receipt else current_reply)
     assert len(requests) == 4
     assert written in requests[-1][-1]['content']
     assert (older_answer in requests[-1][-1]['content']) is included
@@ -675,8 +706,11 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     receipt = [row['payload'] for row in saved['events']
                if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
     assert receipt.get('provider_reply_text') == (post_history_reply if post_history_reply != current_reply else None)
-    assert receipt['writer_context_version'] == (SOURCE_CONTEXT_VERSION if included
-        else SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION)
+    expected_context = SOURCE_CONTEXT_VERSION
+    if not included:
+        expected_context = (SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION if future_history
+                            else SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION)
+    assert receipt['writer_context_version'] == expected_context
     assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
          ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     assert run(owner.get(user, parent)) == completed
