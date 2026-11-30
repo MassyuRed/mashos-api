@@ -884,7 +884,8 @@ class EmotionSubmitRequest(BaseModel):
 
     receive_emlis_questions: StrictBool = Field(
         default=True,
-        description="今回の入力でEmlisからの問いを受け取るか。未指定はtrue。既存の履歴参照や保存済み回答は変更しない。",
+        json_schema_extra={"deprecated": True},
+        description="旧アプリ互換用。ホームの新しい会話では、現在のプランと入力内容に沿って問いを判定する。",
     )
 
     notify_friends: Optional[bool] = Field(

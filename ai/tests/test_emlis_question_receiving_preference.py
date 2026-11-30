@@ -67,12 +67,13 @@ def submitted_input(qdb, monkeypatch):
     app = FastAPI()
     submit.register_emotion_submit_routes(app)
 
-    async def submit_one(*, enabled='omitted', natural=True):
+    async def submit_one(*, enabled='omitted', natural=True, application=False, memo=MEMO):
         owner = EmlisThreadService(runtime_profile=Q3_PROFILE,
-            natural_reply_source=provider if natural else None)
+            natural_reply_source=provider if natural else None, enforce_application_policy=application,
+            paid_question_policy=application)
         monkeypatch.setattr(factory, 'application_thread_service', lambda: owner)
         payload = {'emotions': [{'type': '不安', 'strength': 'medium'}],
-                   'memo': MEMO, 'memo_action': '', 'category': ['仕事'],
+                   'memo': memo, 'memo_action': '', 'category': ['仕事'],
                    'send_emotion_notification': False}
         if enabled != 'omitted':
             payload['receive_emlis_questions'] = enabled
@@ -87,6 +88,27 @@ def submitted_input(qdb, monkeypatch):
         return response, None, owner
 
     return user, submit_one, captures, calls
+
+
+@pytest.mark.parametrize(('tier', 'legacy_value', 'memo', 'limit', 'issues'), [
+    ('free', True, MEMO, 0, False),
+    ('plus', 'omitted', MEMO, 1, True),
+    ('plus', False, MEMO, 1, True),
+    ('premium', False, MEMO, 3, True),
+    ('premium', 'omitted', '仕事が終わらなくてつらかった。', 3, False),
+])
+def test_public_submit_issues_questions_from_the_plan_and_current_input(
+        submitted_input, qdb, tier, legacy_value, memo, limit, issues):
+    user, submit_one, _, calls = submitted_input
+    assert 'code' not in qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    response, dto, owner = run(submit_one(enabled=legacy_value, application=True, memo=memo))
+    assert response.status_code == 200, response.text
+    assert dto['question_limit'] == limit and dto['state'] == ('AWAITING_ANSWER' if issues else 'COMPLETED')
+    assert bool(dto['pending_question']) is issues
+    assert dto['current_observation']['text'] == BODY
+    stored = run(owner.store.read(user, input_id=response.json()['id']))
+    assert bool([event for event in stored['events'] if event['kind'] == 'QUESTION']) is issues
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('natural', [False, True])

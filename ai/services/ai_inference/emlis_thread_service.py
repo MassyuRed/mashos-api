@@ -44,10 +44,14 @@ NATURAL_REPLY_PROFILE = "natural_reply.v1"
 NATURAL_QUESTION_POLICY = "native_bound_question.v1"
 _KOKORO_REPLY_TIERS = {'plus', 'premium'}
 _KOKORO_READ_TIMEOUT = 0.75
+_APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
-def question_limit(t, tier):
+def question_limit(t, tier, *, application=False):
     started = t.get("started_question_limit", 1)
     data = t.get("data", {})
+    if application:
+        return min(started, _APPLICATION_QUESTION_LIMITS.get(data.get("started_tier", tier), 0),
+                   _APPLICATION_QUESTION_LIMITS.get(tier, 0))
     if (data.get("runtime_profile") == Q3_PROFILE
             and data.get("response_profile") == NATURAL_REPLY_PROFILE
             and data.get("natural_question_policy") == NATURAL_QUESTION_POLICY):
@@ -377,7 +381,7 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
-def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
+def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, application=False):
     t = _check(snapshot)
     original = {k: snapshot["original"].get(k) for k in ("id", "created_at", "memo", "memo_action")}
     if not t:
@@ -432,6 +436,9 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
                 "assessment": p["assessment"], "operation_key": event["idempotency_key"]})
     q = next((e for e in reversed(timeline) if e["kind"] == "QUESTION"), None)
     failure = "save_result_unknown" if expired else d.get("failure_code")
+    limit = question_limit(t, snapshot["tier"], application=application)
+    started_limit = (question_limit(t, d.get("started_tier", snapshot["tier"]), application=True)
+                     if application else t.get("started_question_limit", 1))
     return {"schema_version": DTO_SCHEMA, "thread_id": t["id"], "revision": t["revision"],
         "state": state, "original": original, "timeline": timeline, "can_write": can_write,
         "pending_question": q if state == "AWAITING_ANSWER" else None,
@@ -446,9 +453,9 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True):
         "requested_attempt_id": requested_attempt_id,
         "can_retry": bool(can_write and state == "RESPONSE_FAILED" and not expired and failure in RETRYABLE_FAILURES and _generation_current(snapshot)),
         "can_continue": bool(can_write and state == "AWAITING_CONTINUE" and d.get("continuation_question")
-            and t["issued_count"] < question_limit(t, snapshot["tier"]) and _generation_current(snapshot)),
-        "issued_count": t["issued_count"], "question_limit": question_limit(t, snapshot["tier"]),
-        "started_question_limit": t.get("started_question_limit", 1),
+            and t["issued_count"] < limit and _generation_current(snapshot)),
+        "issued_count": t["issued_count"], "question_limit": limit,
+        "started_question_limit": started_limit,
         "processing_deadline_at": t.get("processing_deadline_at"),
         **({"saved_original_piece_available": True} if archived_initial else {}),
         "correction_saved": bool(correction_events),
@@ -467,6 +474,7 @@ class EmlisThreadService:
     def __init__(self, store=None, engine=None, *, runtime_profile=RUNTIME_PROFILE, enforce_application_policy=False,
                  semantic_profile=None, offline_candidate_source=None, offline_model_attempt_seconds=None,
                  natural_reply_source=None, response_profile=None, natural_questions_enabled=True,
+                 paid_question_policy=False,
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
                  natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
@@ -487,6 +495,7 @@ class EmlisThreadService:
                 or type(natural_context_update_paid_only) is not bool):
             raise ValueError("natural_question_setting_invalid")
         self.natural_questions_enabled = natural_questions_enabled
+        self.paid_question_policy = paid_question_policy
         self.natural_context_update_enabled = natural_context_update_enabled
         self.natural_context_update_paid_only = natural_context_update_paid_only
         if type(initial_observation_follow_enabled) is not bool:
@@ -536,7 +545,8 @@ class EmlisThreadService:
             raise ThreadStoreError("semantic_offline_configuration_required", 409)
 
     def _dto(self, snapshot, **kwargs):
-        dto = thread_dto(snapshot, can_write=self._writable() and self._semantic_writable(snapshot), **kwargs)
+        dto = thread_dto(snapshot, can_write=self._writable() and self._semantic_writable(snapshot),
+                         application=self.paid_question_policy, **kwargs)
         t = snapshot.get("thread")
         if t and t["data"].get("response_profile") == NATURAL_REPLY_PROFILE:
             # A saved receipt may resume without acquisition. An interrupted
@@ -634,9 +644,9 @@ class EmlisThreadService:
                      "body_state": "UNAVAILABLE", "answer_assessment": "NOT_APPLICABLE"}}
         if self.semantic_profile:
             t["data"].update(semantic_profile=self.semantic_profile, execution_mode=ExecutionMode.OFFLINE_CANDIDATE.value)
-        if self.runtime_profile == Q3_PROFILE:
-            # This belongs to the saved input, not to source meaning. Existing
-            # threads returned above retain the preference they started with.
+        receive_questions = True
+        if self.runtime_profile == Q3_PROFILE and not self.paid_question_policy:
+            # The standalone/fixture runtime still supports the old policy.
             receive_questions = snapshot.get("receive_emlis_questions", True)
             if type(receive_questions) is not bool:
                 raise ThreadStoreError("question_setting_unavailable")
@@ -647,7 +657,8 @@ class EmlisThreadService:
                 t['data']['natural_meaning_profile'] = self.natural_meaning_profile
             if self.runtime_profile == Q3_PROFILE:
                 t["data"].update(natural_question_policy=NATURAL_QUESTION_POLICY,
-                    natural_questions_enabled=self.natural_questions_enabled and receive_questions,
+                    natural_questions_enabled=self.paid_question_policy or (
+                        self.natural_questions_enabled and receive_questions),
                     allow_current_feeling_question=True)
                 if self.natural_context_update_enabled and (
                         not self.natural_context_update_paid_only or snapshot["tier"] in {"plus", "premium"}):
@@ -1155,7 +1166,8 @@ class EmlisThreadService:
                 return snapshot, None, None
         if (not t["data"].get("natural_questions_enabled", True)
                 or t["data"].get("natural_question_stop")
-                or t["issued_count"] >= question_limit(t, snapshot["tier"])):
+                or t["issued_count"] >= question_limit(t, snapshot["tier"],
+                                                       application=self.paid_question_policy)):
             return snapshot, None, prepared
         try:
             decision, question = await asyncio.to_thread(question_candidate,
@@ -1217,6 +1229,13 @@ class EmlisThreadService:
         response_stage = ("FINAL" if correcting or t["data"].get("natural_question_stop") else
             "REFINED" if t.get("latest_answer_event_id") else
             "PRE_QUESTION" if next_question else "FINAL")
+        if (self.paid_question_policy and response_stage == "FINAL"
+                and t["data"].get("natural_response_stage") == "PRE_QUESTION"
+                and (self._natural_receipt(snapshot, "NATURAL_REPLY_RECEIVED")
+                     or self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED"))):
+            # Finish a previously started writer operation under its saved
+            # stage without issuing a question outside today's plan budget.
+            response_stage = "PRE_QUESTION"
         snapshot = copy.deepcopy(snapshot)
         snapshot["thread"]["data"]["natural_response_stage"] = response_stage
         t = snapshot["thread"]
@@ -1564,7 +1583,10 @@ class EmlisThreadService:
                 "stage": "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
                 "meaning_checkpoint_ref": cp["checkpoint_id"], "source_prefix_ref": cp["source_prefix_ref"],
                 "artifact": artifact, "meaning_graph": outcome.meaning_graph}, t)
-            next_question = outcome.question if t["data"].get("receive_emlis_questions", True) else None
+            can_issue = (t["data"].get("receive_emlis_questions", True)
+                         and t["issued_count"] < question_limit(t, snapshot["tier"],
+                                                                application=self.paid_question_policy))
+            next_question = outcome.question if can_issue else None
             followup = bool(next_question and t.get("latest_answer_event_id"))
             question = _event("QUESTION", next_question, t, question_id=next_question.question_id) if next_question and not followup else None
             if followup:

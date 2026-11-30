@@ -128,7 +128,7 @@ def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_
     ('あなたは資料を書いたのですね。', False),
 ])
 def test_fresh_natural_reply_preserves_the_current_written_answer(natural_questions, monkeypatch, reply, accepted):
-    user, parent, _, _ = natural_questions()
+    user, parent, _, _ = natural_questions(tier='plus')
     written = '私は資料を書かなかった。'
     calls = []
 
@@ -249,34 +249,97 @@ def test_feeling_question_requires_unexplained_self_state_and_enabled_setting(
     assert (dto['pending_question'] or {}).get('text') == expected_question
 
 
-@pytest.mark.parametrize(('tier', 'mode', 'uses_context', 'receives_questions'), [
-    ('free', 'false', False, True),
-    ('free', 'paid', False, True),
-    ('plus', 'paid', True, True),
-    ('premium', 'paid', True, True),
-    ('free', 'true', True, True),
-    ('plus', None, False, True),
-    ('free', 'paid', False, False),
-    ('plus', 'paid', True, False),
+@pytest.mark.parametrize(('tier', 'mode', 'uses_context', 'old_preference', 'limit'), [
+    ('free', 'paid', False, True, 0),
+    ('free', 'true', True, True, 0),
+    ('free', 'paid', False, False, 0),
+    ('plus', 'paid', True, True, 1),
+    ('plus', None, False, True, 1),
+    ('plus', 'paid', True, False, 1),
+    ('premium', 'paid', True, True, 3),
+    ('premium', 'paid', True, False, 3),
 ])
-def test_application_feeling_question_uses_saved_preference_independently_of_context(
-        natural_questions, qdb, monkeypatch, tier, mode, uses_context, receives_questions):
+def test_application_feeling_question_respects_plan_and_ignores_old_preference(
+        natural_questions, qdb, monkeypatch, tier, mode, uses_context, old_preference, limit):
     user, parent, service, calls = natural_questions(tier=tier, memo='つらかったんです')
     assert 'code' not in qdb.query('update public.emotions set receive_emlis_questions=$2 where id=$1',
-        [parent, receives_questions])
+        [parent, old_preference])
     owner = _active_application_owner(monkeypatch, service.natural_reply_source, mode)
     dto = run(owner.start(user, parent))
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['thread']['data']['started_tier'] == tier
     assert snapshot['thread']['data'].get('natural_context_update_enabled') is (True if uses_context else None)
-    assert (dto['pending_question'] or {}).get('text') == (
-        'なにがつらかったんですか？' if receives_questions else None)
-    assert dto['state'] == ('AWAITING_ANSWER' if receives_questions else 'COMPLETED')
-    assert dto['current_observation']['text'] == (ACK if receives_questions else FINAL)
+    assert dto['started_question_limit'] == dto['question_limit'] == limit
+    assert dto['issued_count'] == bool(limit)
+    assert (dto['pending_question'] or {}).get('text') == ('なにがつらかったんですか？' if limit else None)
+    assert dto['state'] == ('AWAITING_ANSWER' if limit else 'COMPLETED')
+    assert dto['current_observation']['text'] == (ACK if limit else FINAL)
     assert run(owner.get(user, parent))['pending_question'] == dto['pending_question']
     receipt, = [event for event in snapshot['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert receipt['payload'].get('writer_context_version') == (SOURCE_CONTEXT_VERSION if uses_context else None)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('tier', 'limit'), [('plus', 1), ('premium', 3)])
+def test_application_issues_only_the_plan_rounds(natural_questions, monkeypatch, tier, limit):
+    user, parent, service, calls = natural_questions(tier=tier, memo=THREE)
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    dto = run(owner.start(user, parent))
+    questions = []
+    for round_index, text in enumerate(('その時は重かった。', 'その時は怖かった。', 'その時は苦しかった。')[:limit], 1):
+        questions.append(dto['pending_question']['question_id'])
+        dto = run(answer(owner, user, dto, text, f'answer-{round_index}'))
+        assert dto['issued_count'] == round_index
+        if round_index < limit:
+            assert dto['can_continue'] and dto['pending_question'] is None
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key=f'continue-{round_index}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and dto['pending_question'] is None
+    assert len(questions) == len(set(questions)) == limit
+    assert [row['question_id'] for row in dto['timeline'] if row['kind'] == 'ANSWER'] == questions
+    assert run(owner.get(user, parent))['current_observation'] == dto['current_observation']
+    assert len(calls) == limit + 1
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+def test_application_question_can_be_skipped_without_saving_an_answer(natural_questions, monkeypatch, tier):
+    user, parent, service, calls = natural_questions(tier=tier, memo=THREE)
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    dto = run(owner.start(user, parent))
+    skipped = run(owner.action(user, dto['thread_id'], action='skip',
+        expected_revision=dto['revision'], idempotency_key='skip-first',
+        question_id=dto['pending_question']['question_id']))
+    assert skipped['state'] == 'COMPLETED' and not skipped['answer_saved']
+    assert skipped['pending_question'] is None and not skipped['can_continue']
+    assert skipped['current_observation']['text'] == FINAL
+    assert calls[-1]['current_answers'] == [] and calls[-1]['past_user_records'] == []
+    assert run(owner.get(user, parent))['current_observation'] == skipped['current_observation']
+
+
+def test_application_preserves_an_already_issued_legacy_free_question(natural_questions, monkeypatch):
+    user, parent, old_owner, calls = natural_questions()
+    issued = run(old_owner.start(user, parent))
+    owner = _active_application_owner(monkeypatch, old_owner.natural_reply_source, 'paid')
+    read = run(owner.get(user, parent))
+    assert read['question_limit'] == 0 and read['pending_question'] == issued['pending_question']
+    done = run(answer(owner, user, read, 'その時は重かった。'))
+    assert done['state'] == 'COMPLETED' and done['issued_count'] == 1 and done['answer_saved']
+    assert done['pending_question'] is None and not done['can_continue'] and len(calls) == 2
+
+
+def test_application_rechecks_plan_before_issuing_a_continuation(natural_questions, qdb, monkeypatch):
+    user, parent, service, calls = natural_questions(tier='premium', memo=THREE)
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    first = run(owner.start(user, parent))
+    answered = run(answer(owner, user, first, 'その時は重かった。'))
+    assert answered['can_continue']
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    read = run(owner.get(user, parent))
+    assert read['question_limit'] == 1 and read['issued_count'] == 1 and not read['can_continue']
+    with pytest.raises(ThreadStoreError, match='continue_not_available'):
+        run(owner.action(user, read['thread_id'], action='continue',
+            expected_revision=read['revision'], idempotency_key='continue-after-downgrade'))
+    assert run(owner.get(user, parent))['issued_count'] == 1 and len(calls) == 2
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
@@ -497,6 +560,8 @@ def test_preserves_archived_9b_contrast_reactions_in_the_current_thread(
     user, parent, _, _ = natural_questions(memo=memo, tier=tier)
     assert 'code' not in qdb.query("update public.emotions set created_at='2026-11-28 01:00:01' where id=$1", [parent])
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True, display_name='かれん')
+    # Replay the provider requests recorded before the paid-only change.
+    owner.paid_question_policy = False
     first = run(owner.start(user, parent))
     assert first['state'] == 'AWAITING_ANSWER' and first['current_observation']['text'] == expected[0]
     assert run(owner.get(user, parent)) == first
@@ -573,6 +638,8 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
     owner = _active_application_owner(monkeypatch, source, 'paid', display_name='かれん')
+    # These exact requests were captured under the old three-round policy.
+    owner.paid_question_policy = False
     first = run(owner.start(user, parent))
     answered = run(answer(owner, user, first, written))
     continued = run(owner.action(user, first['thread_id'], action='continue',

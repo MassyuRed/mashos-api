@@ -1745,18 +1745,20 @@ def test_initial_reception_keeps_original_and_provider_text_on_same_version(
 def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
         natural_case, qdb, monkeypatch, tier, action, memo, uses_closing_turn):
     from cocolon_meaning_experience_engine.natural_reply import (
-        FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS)
+        FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, _FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE)
 
     user, parent, _, _ = natural_case
     qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, memo])
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     provider_calls = []
+    # Fictional November 26 example with a recorded 9B closing response.
+    acknowledgement = 'つらかったことを、ここに書いてくださったのですね。' if uses_closing_turn else BODY
     closing = 'お辛い思いをされましたね。'
 
     def infer(request):
         messages = json.loads(request.content)['messages']
         provider_calls.append(messages)
-        content = closing if len(provider_calls) == 2 and uses_closing_turn else BODY
+        content = closing if len(provider_calls) == 2 and uses_closing_turn else acknowledgement
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]})
 
@@ -1765,6 +1767,7 @@ def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
     service = _active_application_owner(monkeypatch, provider, 'paid')
     pending = run(service.start(user, parent))
     assert pending['state'] == 'AWAITING_ANSWER'
+    assert pending['current_observation']['text'] == acknowledgement
     dto = run(service.action(user, pending['thread_id'], action=action,
         question_id=pending['pending_question']['question_id'], expected_revision=pending['revision'],
         idempotency_key='first-skip'))
@@ -1773,6 +1776,8 @@ def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
     assert (provider_calls[1][-1]['content'] == memo) is uses_closing_turn
     assert dto['state'] == 'COMPLETED' and dto['pending_question'] is None
     assert dto['current_observation']['text'] == (closing if uses_closing_turn else BODY)
+    if uses_closing_turn:
+        assert provider_calls[1][0]['content'].startswith(_FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE)
     assert run(service.get(user, parent)) == dto
     stored = run(service.store.read(user, input_id=parent))
     assert stored['original']['memo'] == memo
@@ -1792,14 +1797,14 @@ def test_first_skipped_distress_excludes_past_negation():
 def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monkeypatch, tier):
     from cocolon_meaning_experience_engine import natural_reply
 
-    user, parent, service, calls = natural_case
+    user, parent, prior_owner, calls = natural_case
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     memo = 'つらかったんです。'
     past_memo = '先週の会議はつらかったんです。'
     qdb.query('update public.emotions set memo=$2 where id=$1', [parent, memo])
     past = insert_past(qdb, user, past_memo)
-    service = _active_application_owner(monkeypatch, service.natural_reply_source, 'true')
-    initial = run(service.start(user, parent))
+    service = _active_application_owner(monkeypatch, prior_owner.natural_reply_source, 'true')
+    initial = run((prior_owner if tier == 'free' else service).start(user, parent))
     assert initial['state'] == 'AWAITING_ANSWER', initial
     first = json.loads(calls[0].material_json)
     assert [record['input_id'] for record in first['past_user_records']] == ([] if tier == 'free' else [past])
@@ -1830,14 +1835,16 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
 
 
 @pytest.mark.parametrize('tier,route,memo,action,expected,body', [
-    ('free', 'answer', '気がかりは残っている。この先がまだ不安だからだ。', '今後を考えた。',
+    ('plus', 'answer', '気がかりは残っている。この先がまだ不安だからだ。', '今後を考えた。',
      '「この先」について、どんなことが不安ですか？', 'この先への不安が残っているのですね。'),
     ('plus', 'skip', '今後が不安です。', '',
      '「今後」について、どんなことが不安ですか？', '今後への不安があるのですね。'),
     ('premium', 'answer', '今日は気分が良い。仕事の問題が解決したからだろう。', '自宅で働く予定になった。',
      '「仕事」のことで、どんな問題が解決したんですか？', '仕事の問題が解決した日の、気分の変化を受け取りました。'),
-    ('premium', 'off', '将来が不安だ。', '将来のことを考えた。',
+    ('free', 'final', '将来が不安だ。', '将来のことを考えた。',
      None, '将来のことを考えるなかで、不安が残っているのですね。'),
+    ('premium', 'legacy_off', '今後が不安です。', '',
+     '「今後」について、どんなことが不安ですか？', '今後への不安があるのですね。'),
 ])
 def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         natural_case, qdb, monkeypatch, tier, route, memo, action, expected, body):
@@ -1847,7 +1854,7 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
     user, parent, _, _ = natural_case
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query('update public.emotions set memo=$2,memo_action=$3,receive_emlis_questions=$4 where id=$1',
-        [parent, memo, action, route != 'off'])
+        [parent, memo, action, route != 'legacy_off'])
     qdb.query("insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['仕事'],array['不安'],$4)",
         [str(uuid4()), user, '会費の請求が不安だった。', json.dumps([dict(type='不安', strength='medium')])])
     calls = []
