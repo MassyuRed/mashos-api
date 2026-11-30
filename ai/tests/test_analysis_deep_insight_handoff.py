@@ -270,7 +270,7 @@ def v24_provider(calls, *, received_case=False, plan_packet=None, scoped_node_gu
 
 
 @pytest.mark.parametrize('prior_map', [False, True])
-def test_answer_updates_normal_v24_map_through_provider_and_database(sql_source, monkeypatch, prior_map):
+def test_plus_theme_answer_updates_v24_map_through_provider_and_database(sql_source, monkeypatch, prior_map):
     pytest.importorskip('lmformatenforcer')
     db, rpc = sql_source
     for name in ('20261107071033_analysis_semantic_map_wire.sql',
@@ -282,7 +282,7 @@ def test_answer_updates_normal_v24_map_through_provider_and_database(sql_source,
         sql_script(db, name)
     for user in (OWNER, OTHER):
         assert 'code' not in db.query('insert into auth.users values ($1)', [user])
-        assert 'code' not in db.query("insert into public.profiles values ($1,'free')", [user])
+        assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [user])
 
     if prior_map:
         original = source_snapshot(1)['members'][0]['original']
@@ -303,8 +303,8 @@ def test_answer_updates_normal_v24_map_through_provider_and_database(sql_source,
     provider = v24_provider(calls)
     old = run(cumulative.ensure_map(OWNER, model_source=provider)) if prior_map else None
     assert 'code' not in db.query('''insert into public.deep_insight_questions
-        (id,user_id,lane,question_text,issued_on,question_key,text_key)
-        values ($1,$2,'records',$3,(now() at time zone 'Asia/Tokyo')::date,'question-key','text-key')''',
+        (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+        values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,'question-key','text-key')''',
         [QUESTION_ID, OWNER, QUESTION])
     assert snapshot()['guard'] == before
     assert len(snapshot()['members']) == int(prior_map)
@@ -349,7 +349,7 @@ def test_answer_updates_normal_v24_map_through_provider_and_database(sql_source,
     assert not run(cumulative.read_maps(OWNER, report_id=report, history=True))['items']
 
 
-def test_free_received_meaning_and_deep_insight_keep_original_fields_and_saved_evidence(natural_case, received_map_db, monkeypatch):
+def test_plus_map_keeps_historical_emlis_and_current_theme_answers_separate(natural_case, received_map_db, monkeypatch):
     qdb = received_map_db
     thought, action, supplement = '褒められたのに、嬉しくなかった。', '会議で発表した。', 'その時は重かった。'
     user, parent, emlis, _ = natural_case
@@ -359,6 +359,7 @@ def test_free_received_meaning_and_deep_insight_keep_original_fields_and_saved_e
     assert initial['pending_question']['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
     refined = run(answer(emlis, user, initial, supplement))
     assert refined['body_state'] == 'REFINED' and refined['answer_assessment'] == 'RESOLVED'
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     assert 'code' not in qdb.query("""insert into public.deep_insight_questions
         (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
         values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,'question-key','text-key')""",
@@ -375,7 +376,7 @@ def test_free_received_meaning_and_deep_insight_keep_original_fields_and_saved_e
     issued_answer = run(rpc('deep_insight_answer', dict(p_user_id=user, p_question_id=QUESTION_ID, p_answer_text=ANSWER)))
     assert issued_answer['inserted'] and issued_answer['question']['id'] == QUESTION_ID
     snap = run(rpc('analysis_cumulative_source_snapshot', {'p_user_id': user}))
-    assert snap['tier'] == 'free' and [row['original']['id'] for row in snap['members']] == [parent, QUESTION_ID]
+    assert snap['tier'] == 'plus' and [row['original']['id'] for row in snap['members']] == [parent, QUESTION_ID]
     prepared = semantic.prepare_semantic_map(user, snap, prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
     material = json.loads(prepared.material_json)
     assert not material.get('answered_feeling_circumstances')
@@ -460,6 +461,9 @@ def test_v24_whole_plan_keeps_two_answered_thoughts_and_actions_separate(natural
             body = (replacement if corrections else short_text) + '、と書いてくださったんですね。'
             return NaturalReply(body, 'isolated-direct-feeling', material.source_prefix_ref)
 
+        # Exercise the historical direct-correction flow on a saved reply.
+        # Theme-answer handoff uses the separate paid path above.
+        emlis.natural_questions_enabled = False
         emlis.natural_context_update_enabled = False
         emlis.natural_reply_source = reply
         for short in corrected_records:

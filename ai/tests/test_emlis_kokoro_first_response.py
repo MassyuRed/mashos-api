@@ -85,7 +85,8 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
     assert all(p['user_id'] == f'eq.{owner}' and 'is_secret.eq.false' in p['and'] for p in calls)
 
 
-def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_case, qdb, monkeypatch):
+@pytest.mark.parametrize('crowded', [False, True])
+def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_case, qdb, monkeypatch, crowded):
     user, parent, service, model_calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
@@ -94,6 +95,13 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_
     unrelated = record(user, before - timedelta(minutes=1), {'喜び': 'strong'})
     secret = record(user, before - timedelta(hours=9, minutes=1), {'平穏': 'strong'}, secret=True)
     rows = [current, same_day, previous_day, unrelated, secret]
+    if crowded:
+        # Both days have ordinary volumes, but their combined recent page is
+        # full before the matching selection from the previous day.
+        rows.extend(record(user, before - timedelta(minutes=index), {'悲しみ': 'weak'})
+                    for index in range(20, 38))
+        rows.extend(record(user, before - timedelta(hours=9, minutes=index), {'不安': 'weak'})
+                    for index in range(1, 19))
     calls = []
 
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
@@ -107,7 +115,12 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_
         if 'id' in params:
             ids = params['id'].removeprefix('in.(').removesuffix(')').split(',')
             return httpx.Response(200, json=[row for row in rows if row['id'] in ids and not row['is_secret']])
-        return httpx.Response(200, json=rows)
+        if 'created_at.gt.' in params['and']:
+            return httpx.Response(200, json=[])
+        visible = [row for row in rows if not row['is_secret']]
+        visible.sort(key=lambda row: (row['created_at'], row['id']),
+                     reverse=params['order'] == 'created_at.desc,id.desc')
+        return httpx.Response(200, json=visible[:int(params['limit'])])
 
     monkeypatch.setattr(kokoro, 'sb_get', get)
     service.natural_questions_enabled = False
@@ -124,6 +137,8 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_
     assert observation['text'] == BODY
     receipt = observation['kokoro_comparison']
     assert receipt['source_id'] == same_day['id'] and receipt['previous_day_id'] == previous_day['id']
+    assert [params['limit'] for params in calls if 'id' not in params] == (
+        ['33', '1000', '1000'] if crowded else ['33'])
 
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)

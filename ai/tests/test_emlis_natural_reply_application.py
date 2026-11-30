@@ -808,6 +808,8 @@ _TRAIN_BEFORE = (
 _TRAIN_AFTER = (
     '今朝、遠くで聞こえてきた貨物列車の低い響きについて、以前からそれが自分を落ち着かせていたことに気づかれたんですね。'
     'その平穏な気持ち、弱くても確かに感じ取れました。また、帰りに乾電池を四本購入されたことも受け取りました。')
+_TRAIN_FLATTENED_STATE = '改めて「あの音が落ち着くんだ」と'
+_TRAIN_WRITTEN_STATE = '以前からあの音を聞くと落ち着いていたことに'
 
 
 @pytest.mark.parametrize('variant', ['baseline', 'candidate', 'other-feeling', 'authored-weak',
@@ -835,6 +837,8 @@ def test_initial_free_keeps_weak_selection_out_of_the_saved_reply(variant, natur
     elif variant == 'paid-history':
         recent = insert_past(qdb, user, '貨物列車の低い響きで、少し落ち着いた。')
     expected = raw.replace('弱くても', '') if variant in {'baseline', 'candidate', 'other-feeling'} else raw
+    if variant == 'baseline':
+        expected = expected.replace(_TRAIN_FLATTENED_STATE, _TRAIN_WRITTEN_STATE)
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
               [parent, memo, action, [emotion], json.dumps([dict(type=emotion, strength=strength)])])
@@ -856,6 +860,50 @@ def test_initial_free_keeps_weak_selection_out_of_the_saved_reply(variant, natur
     assert receipt['reply']['text'] == expected and len(calls) == 1
     if recent:
         assert [item['input_id'] for item in json.loads(calls[0].material_json)['past_user_records']] == [recent]
+
+
+@pytest.mark.parametrize('variant', ['same-perception', 'different-object', 'different-day', 'other-knower',
+                                     'source-quotation', 'no-earlier-period', 'already-preserved'])
+def test_free_recognition_keeps_the_earlier_reaction_in_its_own_time(variant, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '昨日、工房の窓の明かりを見て、前々からその柔らかな光を見るとほっとしていたと気づきました。'
+    action = '庭の土をならしました。'
+    raw = ('昨日、工房の窓の柔らかな光について、ふと「その明かりでほっとするんだ」と気づいたんですね。'
+           '庭の土をならしたんですね。')
+    if variant == 'different-object':
+        raw = raw.replace('工房の窓', '学校の窓')
+    elif variant == 'different-day':
+        raw = raw.replace('昨日', '今朝')
+    elif variant == 'other-knower':
+        raw = raw.replace('昨日、', '昨日、妹が見た')
+    elif variant == 'source-quotation':
+        memo = '「' + memo + '」と同僚から聞きました。'
+    elif variant == 'no-earlier-period':
+        memo = memo.replace('前々から', '')
+    elif variant == 'already-preserved':
+        raw = raw.replace('ふと「その明かりでほっとするんだ」と', '前々からその明かりを見るとほっとしていたことに')
+    expected = (raw.replace('ふと「その明かりでほっとするんだ」と',
+                            '前々からその明かりを見るとほっとしていたことに') if variant == 'same-perception' else raw)
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=array['平穏'],emotion_details=$4 where id=$1",
+              [parent, memo, action, json.dumps([dict(type='平穏', strength='medium')])])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [

@@ -674,6 +674,8 @@ async def test_unconfirmed_question_issue_still_times_out_without_a_success_resp
 
 @pytest.mark.parametrize(("write_outcome", "expected_status"), [
     ("committed", 200), ("not_committed", 503), ("downgraded_after_commit", 403),
+    ("committed_at_deadline", 200), ("not_committed_at_deadline", 503),
+    ("downgraded_after_commit_at_deadline", 403),
 ])
 def test_theme_issue_recovers_only_a_confirmed_question_after_a_lost_reply(
         api_harness, monkeypatch, write_outcome, expected_status):
@@ -686,6 +688,10 @@ def test_theme_issue_recovers_only_a_confirmed_question_after_a_lost_reply(
     command = {"lane": "theme", "theme": "仕事・学び"}
     original_rpc = api.sb_post_rpc
     writes = []
+    at_deadline = write_outcome.endswith("_at_deadline")
+    outcome = write_outcome.removesuffix("_at_deadline")
+    if at_deadline:
+        monkeypatch.setattr(api, "_GENERATION_BUDGET_SECONDS", 0.15)
 
     def prepare_theme(material, *, lane, theme):
         from cocolon_meaning_experience_engine.deep_insight_question import prepare_question_material
@@ -701,14 +707,19 @@ def test_theme_issue_recovers_only_a_confirmed_question_after_a_lost_reply(
         return '{"verdict":"accept"}'
 
     async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_question_by_id" and state["can_use_theme"] and state["theme"]:
+            assert payload["p_question_id"] == state["theme"]["id"]
+            return httpx.Response(200, json=state["theme"])
         if name != "deep_insight_issue_grounded":
             return await original_rpc(name, payload, timeout=timeout)
         writes.append(payload["p_question_text"])
-        if write_outcome != "not_committed":
+        if outcome != "not_committed":
             state.update(theme={**Q, **command, "question_text": writes[-1]},
                          theme_available_today=False, theme_next_available_at="2026-11-22T10:00:00Z")
-        if write_outcome == "downgraded_after_commit":
+        if outcome == "downgraded_after_commit":
             state["can_use_theme"] = False
+        if at_deadline:
+            await asyncio.Event().wait()
         raise httpx.ReadError("response lost after request")
 
     monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
@@ -717,11 +728,14 @@ def test_theme_issue_recovers_only_a_confirmed_question_after_a_lost_reply(
     response = client.post("/deep-insight/questions", json=command, headers=AUTH)
     assert response.status_code == expected_status
     assert len(writes) == 1
-    if write_outcome == "committed":
+    if outcome == "committed":
         assert response.json() == {
             "status": "existing", "question": state["theme"], "theme_next_available_at": "2026-11-22T10:00:00Z",
         }
-        assert client.post("/deep-insight/questions", json=command, headers=AUTH).json() == response.json()
+        other_theme = {"lane": "theme", "theme": "人間関係"}
+        assert client.post("/deep-insight/questions", json=other_theme, headers=AUTH).json() == response.json()
+        question_path = f'/deep-insight/questions/{state["theme"]["id"]}'
+        assert client.get(question_path, headers=AUTH).json() == state["theme"]
         assert len(writes) == 1
         assert len([call for call in calls if call[0] == "generator"]) == 2
 

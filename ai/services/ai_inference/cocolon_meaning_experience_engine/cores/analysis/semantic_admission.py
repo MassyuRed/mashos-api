@@ -4135,6 +4135,8 @@ _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々
 
 def _contrasting_choice_conditions(positive, negative, *, godan=False):
     """Name the condition the person wrote on both sides of the comparison."""
+    if positive == negative:
+        return None
     for affirmative, opposite in (('る', 'ない'), ('あった', 'なかった'), ('た', 'なかった')):
         if positive.endswith(affirmative) and negative == positive.removesuffix(affirmative) + opposite:
             return positive, f'{positive}かどうか'

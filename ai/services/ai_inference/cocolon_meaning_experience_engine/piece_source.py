@@ -1447,6 +1447,25 @@ def _piece_editorial_roles(sentences: tuple[str, ...],
     return roles
 
 
+def bound_future_concern_source_topics(record):
+    """Locate the written time topic in the complete original concern fields."""
+    from .emlis_question import _THINKING_ABOUT_FUTURE, _UNSPECIFIED_FUTURE
+
+    memo = record.get('memo') or ''
+    action = record.get('memo_action') or ''
+    concern = _UNSPECIFIED_FUTURE.fullmatch(memo[:-1]) if memo.endswith('。') else None
+    if concern is None:
+        return {}
+    if not action:
+        return {memo: concern.span('topic')}
+    thinking = _THINKING_ABOUT_FUTURE.fullmatch(action[:-1]) if action.endswith('。') else None
+    if thinking is None or thinking['topic'] != concern['topic']:
+        return {}
+    # Separate source fields own separate clauses. Repeated topic words
+    # locate time in each field without joining the thought and the action.
+    return {memo: concern.span('topic'), action: thinking.span('topic')}
+
+
 def _saved_field_projection(source, *, bound_complete_clause=False,
                             original_memo_only=False) -> tuple[tuple[str, int, int], ...]:
     """Map exact stored field strings into a non-narrative text working view.
@@ -1723,7 +1742,9 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                            saved_paragraphs=saved_source)
     if bound_complete_clause and len(sentences) != 1:
-        raise unavailable('piece_feeling_circumstance_source_binding')
+        if not saved_source or tuple(sentences) != tuple(
+                bound_future_concern_source_topics(json.loads(source.saved_original_json))):
+            raise unavailable('piece_feeling_circumstance_source_binding')
     for sentence in sentences:
         _validate_self_predicate_body(sentence)
     aliases = _role_bindings(text)

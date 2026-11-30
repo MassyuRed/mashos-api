@@ -303,6 +303,41 @@ def test_witnessed_observation_and_current_uncertainty_reach_saved_piece(natural
     assert len(calls) == 2 and len(seen) == 1
 
 
+@pytest.mark.parametrize(('action', 'eligible'), [
+    ('この先について考えました。', True),
+    ('来年の先行きについて考えました。', False),
+])
+def test_witnessed_concern_with_both_original_fields_reaches_saved_piece(natural_refined_db, monkeypatch,
+                                                                        action, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    memo = 'この先のことがまだ少し不安です。'
+    written = '駅前の広場で交通規制の案内板を見かけました。来週に路線バスが走るのか、まだ分からないことが気がかりです。'
+    reply = ('駅前の広場で交通規制の案内板を見かけたのですね。'
+             '来週に路線バスが走るのか、まだ分からないことが気がかりなのですね。')
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
+        tier='plus', case_id='witnessed-concern-two-original-fields', memo_text=memo, action_text=action,
+        first_answer=written, paid_reply_bodies=('この先のことが、まだ少し不安なのですね。', reply))
+    assert state['initial_dto']['pending_question']['text'] == '「この先」について、どんなことが不安ですか？'
+    assert handoff.supplemental.answer_text_private == written
+    blocks = [memo, action, written]
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if not eligible:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+        assert state['counts']['preview_rpc'] == 0
+        return
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state,
+                                      expected_blocks=blocks, visual_change=True)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+    assert [row['field_path'] for row in seen[0]['prepared']['control']['block_partition']] == [
+        'memo', 'memo_action', 'answer_text_private',
+    ]
+
+
 def test_confirmed_feeling_circumstance_reaches_model_and_same_saved_piece(natural_refined_db, monkeypatch):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_refined import (

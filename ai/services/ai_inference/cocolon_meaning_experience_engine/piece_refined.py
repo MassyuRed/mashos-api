@@ -23,7 +23,7 @@ from piece_v2_contract import canonical_json_bytes
 from .contracts import EngineStatus
 from .emlis_thread_contracts import SupplementalAnswerSource, InterpretationCorrectionSource
 from .emlis_thread_source import FrozenSupplementalAnswer, freeze_supplemental_answer
-from .piece_source import PieceSourceMeaning, build_piece_source_meaning
+from .piece_source import PieceSourceMeaning, bound_future_concern_source_topics, build_piece_source_meaning
 from .emlis_answer_update import BoundFeelingCircumstance
 
 if TYPE_CHECKING:
@@ -676,12 +676,10 @@ def supplemental_complete_self_account(meaning):
 
 
 def bound_future_concern_topic_span(meaning, sentence):
-    """A complete bound opener uses its written future phrase as a time topic."""
-    from .emlis_question import _UNSPECIFIED_FUTURE
-    if meaning.saved_snapshot is None or not meaning.bound_complete_clause or not sentence.endswith('。'):
+    """Use the exact time-topic range in a complete, bound original field."""
+    if meaning.saved_snapshot is None or not meaning.bound_complete_clause:
         return None
-    future = _UNSPECIFIED_FUTURE.fullmatch(sentence[:-1])
-    return future.span('topic') if future else None
+    return bound_future_concern_source_topics(json.loads(meaning.saved_snapshot.saved_original_json)).get(sentence)
 
 
 def refined_meaning_parts(meaning, plan):
@@ -940,12 +938,9 @@ def build_refined_meaning(request):
                  'piece_refined_active_range_binding')
         _require(not re.search(r'訂正|撤回|ではなく|じゃなく|違います|違った', answer.answer_text_private),
                  'piece_refined_update_not_supported')
-        from .emlis_question import unspecified_concern_focus, witnessed_concern_answer_clauses
-        if witnessed_concern_answer_clauses(answer.answer_text_private):
-            record = json.loads(original.saved_original_json)
-            concern = unspecified_concern_focus(record)
-            witnessed_concern = bool(concern and concern[1] == 'future'
-                and record['memo'] == concern[0] + '。' and not record['memo_action'])
+        from .emlis_question import witnessed_concern_answer_clauses
+        witnessed_concern = bool(witnessed_concern_answer_clauses(answer.answer_text_private)
+            and bound_future_concern_source_topics(json.loads(original.saved_original_json)))
         original_meaning = build_piece_source_meaning(original,
             expected_owner_id=request.expected_owner_id,
             expected_saved_input_id=request.expected_saved_input_id,

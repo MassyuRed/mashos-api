@@ -12,6 +12,7 @@ from supabase_client import sb_get
 logger = logging.getLogger("kokoro_weather_service")
 JST = timezone(timedelta(hours=9))
 DAY = timedelta(days=1)
+COMPARISON_RECENT_LIMIT = 33
 
 EMOTION_KEYS: Tuple[str, ...] = ("joy", "sadness", "anxiety", "anger", "calm")
 KEY_TO_JP = {"joy": "喜び", "sadness": "悲しみ", "anxiety": "不安", "anger": "怒り", "calm": "平穏"}
@@ -667,8 +668,12 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
     current_id = current_record['id']
     exact_day = {'previous_day_id': previous_day_id} if previous_day_id else {}
     fetched = await _fetch_live_weather_rows(user_id, start, before, before, record_id=source_id,
-                                            recent_limit=33 if source_id is None else None,
+                                            recent_limit=COMPARISON_RECENT_LIMIT if source_id is None else None,
                                             current_id=current_id, **exact_day)
+    if source_id is None and len(fetched) >= COMPARISON_RECENT_LIMIT:
+        # The recent page can fill with other selections before reaching a
+        # matching record. Finish the same two-day, owner-scoped read.
+        fetched = await _fetch_live_weather_rows(user_id, start, before, before, current_id=current_id)
     # The ordinary thread snapshot does not carry is_secret. Confirm the
     # anchor's current visibility and selection in the same owner-scoped read.
     anchor = next((row for row in fetched if row.get('id') == current_id), None)

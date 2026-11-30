@@ -701,6 +701,18 @@ class EmlisThreadService:
         snapshot = await self._hydrate(user_id, await self.store.read(user_id, input_id=input_id))
         if _check(snapshot):
             return self._dto(snapshot)
+        if (self.runtime_profile == Q3_PROFILE and self.response_profile == NATURAL_REPLY_PROFILE
+                and self.paid_question_policy and snapshot['tier'] == 'plus'):
+            # The related query's UUID tie-breaker orders rows but does not
+            # establish an earlier occasion. Only pin strictly prior records.
+            history = snapshot['context']['history']
+            current_at = parse_iso_utc(snapshot['original']['created_at'])
+            earlier_guards = [row['guard'] for row in history
+                if (recorded_at := parse_iso_utc(row['original']['created_at'])) is not None
+                and current_at is not None and recorded_at < current_at]
+            if len(earlier_guards) != len(history):
+                snapshot['context'] = await self.store.related_context(
+                    user_id, input_id, context_guards=earlier_guards)
         t = {"id": str(uuid4()), "state": "INITIALIZING", "issued_count": 0,
             "started_question_limit": 3 if self.runtime_profile == Q3_PROFILE and (
                 snapshot["tier"] == "premium" or self.response_profile == NATURAL_REPLY_PROFILE) else 1,

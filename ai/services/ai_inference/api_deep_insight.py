@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 Lane = Literal["records", "theme"]
 QuestionStatus = Literal["issued", "existing", "no_question", "daily_limit"]
 _GENERATION_BUDGET_SECONDS = 96
+_ISSUE_CONFIRMATION_SECONDS = 8.0
 _NO_MERIT_CACHE_SECONDS = 15 * 60
 _PIECE_SOURCE_LOOKUP_SECONDS = 1.5
 _LOCK_RELEASE_SECONDS = 4.0
@@ -238,30 +239,32 @@ def _release_question_lock_in_background(lease) -> None:
     task.add_done_callback(_PENDING_LOCK_RELEASES.discard)
 
 
-async def _issue_from_material(owner, command, day, guard, material, prepared, sources):
+async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline):
     # Foreground and background callers share each owner's daily lane slot.
     lock_key = build_lock_key(namespace="deep-insight", user_id=owner, report_type=command.lane,
                               period_start=day, period_end=f"{command.lane}-slot")
-    try:
-        lease = await try_acquire_lock(lock_key=lock_key, ttl_seconds=120)
-    except (HTTPException, httpx.HTTPError, RuntimeError, ValueError):
-        raise HTTPException(503, "deep_insight_question_unavailable") from None
-    if not lease.acquired:
-        _, result = await _issue_state(owner, command.lane)
-        if result is not None:
-            return _Attempt(result.status, result)
-        raise HTTPException(503, "deep_insight_question_unavailable", headers={"Retry-After": "3"})
+    async with asyncio.timeout_at(deadline):
+        try:
+            lease = await try_acquire_lock(lock_key=lock_key, ttl_seconds=120)
+        except (HTTPException, httpx.HTTPError, RuntimeError, ValueError):
+            raise HTTPException(503, "deep_insight_question_unavailable") from None
+        if not lease.acquired:
+            _, result = await _issue_state(owner, command.lane)
+            if result is not None:
+                return _Attempt(result.status, result)
+            raise HTTPException(503, "deep_insight_question_unavailable", headers={"Retry-After": "3"})
 
     release_in_background = False
     try:
-        state, result = await _issue_state(owner, command.lane)
-        if result is not None:
-            release_in_background = result.status == "existing"
-            return _Attempt(result.status, result)
-        if state.day.isoformat() != day:
-            return _Attempt("source_changed", QuestionResult(status="no_question"))
+        async with asyncio.timeout_at(deadline):
+            state, result = await _issue_state(owner, command.lane)
+            if result is not None:
+                release_in_background = result.status == "existing"
+                return _Attempt(result.status, result)
+            if state.day.isoformat() != day:
+                return _Attempt("source_changed", QuestionResult(status="no_question"))
 
-        run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+            run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
         candidate = run.candidate
         if candidate is None:
             release_in_background = True
@@ -269,18 +272,20 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                             rejection_stage=run.rejection_stage, plan_rejection_reason=run.plan_rejection_reason)
 
         try:
-            result = _stored(QuestionResult, await _rpc("deep_insight_issue_grounded", {
-                "p_user_id": owner, "p_day": day, "p_lane": command.lane, "p_theme": command.theme,
-                "p_question_text": candidate.text, "p_question_key": candidate.question_key,
-                "p_text_key": candidate.text_key, "p_material_guard": guard,
-                "p_grounding_receipt": candidate.receipt,
-            }))
-        except HTTPException as error:
-            if error.status_code != 503:
+            async with asyncio.timeout_at(deadline):
+                result = _stored(QuestionResult, await _rpc("deep_insight_issue_grounded", {
+                    "p_user_id": owner, "p_day": day, "p_lane": command.lane, "p_theme": command.theme,
+                    "p_question_text": candidate.text, "p_question_key": candidate.question_key,
+                    "p_text_key": candidate.text_key, "p_material_guard": guard,
+                    "p_grounding_receipt": candidate.receipt,
+                }))
+        except (HTTPException, TimeoutError) as error:
+            if isinstance(error, HTTPException) and error.status_code != 503:
                 raise
-            # The write can commit before its reply is lost. Verify the
-            # owner's active question without writing or generating again.
-            _, confirmed = await _issue_state(owner, command.lane)
+            # A committed write may lose its reply at the generation deadline.
+            # Give the owner's slot one bounded read without reissuing the write.
+            async with asyncio.timeout(_ISSUE_CONFIRMATION_SECONDS):
+                _, confirmed = await _issue_state(owner, command.lane)
             if confirmed is None or confirmed.status != "existing":
                 raise
             result = confirmed
@@ -323,15 +328,15 @@ async def _try_issue(owner, command, day, guard, material, deadline):
 
     async def attempt():
         try:
-            async with asyncio.timeout_at(deadline):
-                return await _issue_from_material(owner, command, day, guard, material, prepared, sources)
+            async with asyncio.timeout_at(deadline + _ISSUE_CONFIRMATION_SECONDS):
+                return await _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline)
         except TimeoutError:
             return _Attempt("unavailable", error=(503, "deep_insight_question_unavailable", None))
         except HTTPException as exc:
             return _Attempt("unavailable", error=(exc.status_code, exc.detail, exc.headers))
 
     # A caller timing out must not cancel a shared microcache result. The
-    # producer has its own timeout at the same absolute deadline.
+    # producer has the same bounded generation and confirmation budget.
     return await asyncio.shield(get_or_compute(cache_key, 0, attempt,
         ttl_resolver=lambda row: _NO_MERIT_CACHE_SECONDS if row.disposition == "no_merit" else 0))
 
@@ -374,7 +379,7 @@ async def _issue_question(owner, command, deadline, *, expected_map_version=None
 async def _issue_with_deadline(owner, command, *, expected_map_version=None):
     deadline = asyncio.get_running_loop().time() + _GENERATION_BUDGET_SECONDS
     try:
-        async with asyncio.timeout_at(deadline):
+        async with asyncio.timeout_at(deadline + _ISSUE_CONFIRMATION_SECONDS):
             return await _issue_question(owner, command, deadline, expected_map_version=expected_map_version)
     except TimeoutError:
         return _Attempt("unavailable", error=(503, "deep_insight_question_unavailable", None))

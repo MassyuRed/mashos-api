@@ -1211,6 +1211,53 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
     assert len(messages) == 1
 
 
+@pytest.mark.parametrize('same_time', [True, False])
+def test_new_plus_reply_only_uses_strictly_earlier_related_records(
+        natural_questions, qdb, monkeypatch, same_time):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    event = '自分で作った花壇の札を主任に褒められた'
+    current = event + 'のに、嬉しくなかった。'
+    earlier = event + 'のに、寂しかった。'
+    reason = 'その理由は、初めて来た人にも案内が伝わるか確かめたかったからです。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=current)
+    prior = insert_past(qdb, user, earlier)
+    # The candidate RPC orders timestamp ties by UUID. Choose a lower UUID
+    # to reproduce a row that would otherwise be described as earlier.
+    prior_id = f'00000000-0000-0000-0000-00000000000{1 if same_time else 2}'
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, reason])
+    current_at = qdb.query('select created_at::text from public.emotions where id=$1', [parent])['rows'][0]['created_at']
+    qdb.query("update public.emotions set id=$2, created_at=$3::timestamp - ($4::int * interval '1 second') where id=$1",
+              [prior, prior_id, current_at, 0 if same_time else 1])
+    calls = []
+
+    def provider(request):
+        writer = json.loads(json.loads(request.content)['messages'][1]['content'])
+        calls.append(writer)
+        text = ('前の記録では寂しかったと聞いていました。' if 'history_followup' in writer else '')
+        text += '初めて来た人に伝わるかまで確かめたかったのですね。その思いを聞かせてくださってありがとうございます。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    dto = run(owner.start(user, parent))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+    writer, = calls
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert [guard[0] for guard in snapshot['thread']['data']['context_guards']] == ([] if same_time else [prior_id])
+    assert ('history_followup' in writer) is not same_time
+    assert (earlier in json.dumps(writer, ensure_ascii=False)) is not same_time
+    assert ('前の記録では' in dto['current_observation']['text']) is not same_time
+    if same_time:
+        qdb.query('update public.emotions set memo=$2 where id=$1', [prior_id, '記録を追記した。'])
+    assert run(owner.get(user, parent))['current_observation'] == dto['current_observation']
+    assert len(calls) == 1
+
+
 def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_endings():
     from cocolon_meaning_experience_engine.natural_reply import (
         _initial_history_scope, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,

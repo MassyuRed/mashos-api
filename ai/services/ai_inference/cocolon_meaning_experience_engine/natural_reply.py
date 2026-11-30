@@ -2310,6 +2310,40 @@ _WRITTEN_DATED_PREFERENCE = re.compile(
     rf'(?P<day>{_DATED_REALIZATION_TIME})[、，]?(?P<manner>{_REALIZATION_MANNER})?'
     rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)')
 _WRITTEN_DRAWING = re.compile(r'古い(?P<surface>[^。！？、，\r\n]{1,28})に描かれた(?P<drawing>[^。！？、，\r\n]{1,38}の絵)')
+_EARLIER_REACTION_FORMS = {'落ち着いていた': '落ち着く', 'ほっとしていた': 'ほっとする',
+                           '安心していた': '安心する', '心が和んでいた': '心が和む'}
+_WRITTEN_PERCEPTUAL_RECOGNITION = re.compile(
+    rf'(?P<day>{_DATED_REALIZATION_TIME})[、，](?:(?:遠く|近く|隣|手前|向こう)の)?'
+    r'(?P<object>[一-鿿ぁ-ゖァ-ヺ々ーA-Za-z0-9]{2,40})の(?P<perceived>[^。！？、，\r\n]{1,25})'
+    r'を(?P<occurrence>聞いて|見て)[、，]'
+    rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})(?:あの|その)(?P<detail>[^。！？、，\r\n]{{1,30}})'
+    rf'を(?P<condition>聞く|見る)と(?P<state>{"|".join(_EARLIER_REACTION_FORMS)})(?:んだ|のだ)?'
+    rf'(?:と|ことに)(?P<manner>{_REALIZATION_MANNER})?'
+    rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|きました)|(?:分|わ)か(?:った|りました))')
+
+
+def _preserve_recognized_earlier_reaction(text, original):
+    """Keep an earlier reaction inside the later recognition of it."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    source = _WRITTEN_PERCEPTUAL_RECOGNITION.fullmatch(memo)
+    if source is None or not source_context_allows_finite_hints(memo):
+        return text
+    if (source['occurrence'], source['condition']) not in {('聞いて', '聞く'), ('見て', '見る')}:
+        return text
+
+    details = '|'.join(map(re.escape, (source['perceived'], source['detail'])))
+    same_object = rf'{re.escape(source["object"])}の(?:{details})'
+    recognition = re.match(
+        rf'(?P<lead>{re.escape(source["day"])}[、，][^。！？、，がはも「」\r\n]{{0,35}}{same_object}について[、，])'
+        rf'{_REALIZATION_MANNER}?「(?P<reference>(?:あの|その)(?:{details}))(?:が|で)'
+        rf'{_EARLIER_REACTION_FORMS[source["state"]]}(?:んだ|のだ)」と'
+        rf'(?P<knowing>(?:{_INITIAL_REALIZATION_WORD}(?:いた|かれた)|(?:分|わ)かった)んですね。)', text)
+    if recognition is None:
+        return text
+    return (f"{recognition['lead']}{source['earlier']}{recognition['reference']}を{source['condition']}と"
+            f"{source['state']}ことに{source['manner'] or ''}{recognition['knowing']}{text[recognition.end():]}")
 
 
 def _preserve_purchase_without_speculative_future(tail, topic, original):
@@ -2631,6 +2665,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         text = _preserve_separate_action_cause(text, original)
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
         text = _preserve_preference_and_realization_time(text, original)
+        text = _preserve_recognized_earlier_reaction(text, original)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)
