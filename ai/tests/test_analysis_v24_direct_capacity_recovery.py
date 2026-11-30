@@ -89,6 +89,7 @@ def bind_reply(messages):
     ('NODES', 'merge-nodes'), ('NODES', 'merge-relations'), ('NODES', 'restart-relations'),
     ('NODES', 'restart-relations-invalid-cache'), ('NODES', 'restart-relations-legacy-db'),
     ('NODES', 'merge-relations-invalid-cache'), ('NODES', 'merge-relations-rate-limited'),
+    ('NODES', 'leaf-plan-rate-limited'),
 ])
 def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
     db, db_rpc = sql_source
@@ -127,6 +128,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     new_worker = retry_merge and retry_merge.startswith('restart')
     interrupted_phase = 'NODES' if retry_merge == 'merge-nodes' else (
         'RELATIONS' if retry_merge and 'relations' in retry_merge else 'PLAN')
+    interrupted_stage = 'LEAF' if retry_merge == 'leaf-plan-rate-limited' else 'MERGE'
 
     async def tracked_rpc(name, payload):
         if name == 'analysis_cumulative_commit':
@@ -145,10 +147,10 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         seen.append((kind, phase))
         if rejected_phase == 'PROVIDER':
             return httpx.Response(503)
-        if retry_merge and (kind, phase) == ('MERGE', interrupted_phase) and seen.count((kind, phase)) == 1:
+        if retry_merge and (kind, phase) == (interrupted_stage, interrupted_phase) and seen.count((kind, phase)) == 1:
             if new_worker:
                 raise asyncio.CancelledError()
-            if retry_merge == 'merge-relations-rate-limited':
+            if retry_merge in {'merge-relations-rate-limited', 'leaf-plan-rate-limited'}:
                 return httpx.Response(429, headers={'Retry-After': '180'})
             return httpx.Response(503)
         completion = body['max_tokens'] if rejected_phase == 'TOKEN_BUDGET' and phase == 'NODES' else 20
@@ -265,7 +267,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             if new_worker:
                 with pytest.raises(asyncio.CancelledError):
                     await worker._run_map_job(first, generate)
-            elif retry_merge == 'merge-relations-rate-limited':
+            elif retry_merge in {'merge-relations-rate-limited', 'leaf-plan-rate-limited'}:
                 with pytest.raises(HTTPException, match='analysis_model_rate_limited') as error:
                     await worker._run_map_job(first, generate)
                 assert error.value.status_code == 429 and error.value.headers == {'Retry-After': '180'}
@@ -346,8 +348,10 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     if retry_merge in {'merge-relations-invalid-cache', 'restart-relations-invalid-cache'}:
         resumed_index = phases.index('NODES')
     assert seen == ([('DIRECT', phase) for phase in direct_phases]
+        + ([('LEAF', 'PLAN')] if retry_merge == 'leaf-plan-rate-limited' else [])
         + [('LEAF', phase) for _ in range(2) for phase in phases]
-        + ([('MERGE', phase) for phase in phases[:interrupted_index + 1]] if retry_merge else [])
+        + ([('MERGE', phase) for phase in phases[:interrupted_index + 1]]
+            if retry_merge and interrupted_stage == 'MERGE' else [])
         + ([('LEAF', phase) for phase in phases] if retry_merge == 'restart-invalid' else [])
         + [('MERGE', phase) for phase in phases[resumed_index:]])
     assert ownership_checks[0] == seen[:len(direct_phases)]

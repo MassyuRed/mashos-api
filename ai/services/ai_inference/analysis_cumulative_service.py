@@ -1105,7 +1105,7 @@ async def _v24_history_uses_per_phase(source, parent):
 
 async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting_parent=False):
     from analysis_job_progress import (check_map_job_owner, map_history_responses,
-        map_history_response_restored, remember_map_history_response)
+        map_history_response_restored, remember_map_history_response, remember_map_history_split)
     from analysis_model_source import (semantic_analysis_input_fits,
         SEMANTIC_PIPELINE_TIMEOUT_SECONDS, SEMANTIC_REQUEST_TIMEOUT_SECONDS)
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
@@ -1137,6 +1137,8 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
             if split_fitting_parent:
                 planner = partial(planner, split_fitting_parent=True)
             stages = await cpu_step(planner, parent)
+            if split_fitting_parent:
+                remember_map_history_split(source, parent)
             if not per_phase:
                 calls = len(stages) + 1 if stages else 1
                 deadline.reschedule(started + min(SEMANTIC_PIPELINE_TIMEOUT_SECONDS,
@@ -1200,7 +1202,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     Saved reads do not acquire responses. During a rebuild, a v24 whole-history
     prompt overflow can switch once to source-bound leaves and their merge.
     """
-    from analysis_job_progress import (check_map_job_owner, map_history_responses,
+    from analysis_job_progress import (check_map_job_owner, map_history_can_resume,
         reject_map_history_window, resume_map_history_snapshot)
 
     owner = _owner(user_id)
@@ -1260,16 +1262,17 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                             primary_structures=version, recover_witnessed_structures=(
                                 version == 'karen.v3' and analysis_premium_structure_relations_enabled()))
                         prepared = await asyncio.to_thread(prepare, snapshot)
-                        if snapshot is not fresh_snapshot and not map_history_responses(model_source, prepared):
+                        if snapshot is not fresh_snapshot and not map_history_can_resume(model_source, prepared):
                             snapshot = reject_map_history_window(fresh_snapshot)
                             prepared = await asyncio.to_thread(prepare, snapshot)
                     except SemanticMapNoMaterial as excluded:
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:
                         per_phase = await _v24_history_uses_per_phase(model_source, prepared)
-                        if not per_phase and map_history_responses(model_source, prepared):
+                        if not per_phase and map_history_can_resume(model_source, prepared):
                             # This fitting parent overflowed in a later direct phase
-                            # on the previous attempt and already has admitted leaves.
+                            # on a previous attempt. Start with its verified split,
+                            # even if the first leaf was rate limited before admission.
                             per_phase = True
                             artifact, coverage = await _semantic_history_map(model_source, prepared,
                                 per_phase=per_phase, split_fitting_parent=True)

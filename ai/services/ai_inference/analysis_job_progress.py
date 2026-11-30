@@ -26,10 +26,15 @@ class MapHistoryProgress:
     source_identity: tuple[str, str] | None = None
     snapshot_scope: tuple[str, str, str] | None = None
     period_end: str | None = None
+    split_required: bool = False
     responses: dict = field(default_factory=dict, repr=False)
     restored: set = field(default_factory=set, repr=False)
     merge_request_ref: str | None = None
     merge_phases: dict = field(default_factory=dict, repr=False)
+
+    @property
+    def can_resume(self):
+        return self.split_required or bool(self.responses)
 
     def clear_merge(self):
         self.merge_request_ref = None
@@ -52,13 +57,14 @@ async def resume_map_history_snapshot(source, snapshot):
         return snapshot
     history = callbacks[2]
     scope = snapshot['guard'], snapshot['tier'], snapshot['period_start']
-    if history.responses and history.source is source and history.snapshot_scope == scope:
+    if history.can_resume and history.source is source and history.snapshot_scope == scope:
         # The source snapshot is fresh. Its moving analysis period, unlike the
         # read time used for source validation, forms part of the receipt identity.
         return dict(snapshot, period_end=history.period_end)
     history.responses.clear()
     history.restored.clear()
     history.clear_merge()
+    history.split_required = False
     history.snapshot_scope, history.period_end = scope, snapshot['period_end']
     if callbacks[3] is not None:
         from analysis_model_source import analysis_history_resume_binding
@@ -112,7 +118,7 @@ def _restore_history(history, source, saved):
     return True
 
 
-def map_history_responses(source, parent):
+def _bound_map_history(source, parent):
     callbacks = _callbacks.get()
     if callbacks is None or callbacks[2] is None:
         return None
@@ -123,7 +129,25 @@ def map_history_responses(source, parent):
         history.restored.clear()
         history.clear_merge()
         history.source, history.source_identity = source, identity
-    return history.responses
+        history.split_required = False
+    return history
+
+
+def map_history_responses(source, parent):
+    history = _bound_map_history(source, parent)
+    return history.responses if history is not None else None
+
+
+def map_history_can_resume(source, parent):
+    history = _bound_map_history(source, parent)
+    return history is not None and history.can_resume
+
+
+def remember_map_history_split(source, parent):
+    """Do not run the same overflowing direct prompt before a failed leaf retry."""
+    history = _bound_map_history(source, parent)
+    if history is not None:
+        history.split_required = True
 
 
 async def map_merge_phase_responses(source, prepared):

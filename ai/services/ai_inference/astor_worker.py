@@ -3664,7 +3664,7 @@ async def _run_deep_insight_record_assessment(claimed):
     return status if result["settled"] else "claim_changed"
 
 
-# Keep accepted leaves only between ordinary retry attempts on this worker.
+# Keep the completed planning step and accepted leaves between ordinary retries on this worker.
 _map_history_retries = {}
 _map_history_retry_limit = 4
 _map_history_retry_ttl_seconds = 1200
@@ -3686,7 +3686,7 @@ async def _run_map_job(claimed, handler, **kwargs):
                               restore=store if claimed.attempts > 1 else None, save=store):
             return await handler(user_id=claimed.user_id, **kwargs)
     except HTTPException as exc:
-        if (history.responses and claimed.attempts < claimed.max_attempts
+        if (history.can_resume and claimed.attempts < claimed.max_attempts
                 and (exc.status_code, exc.detail) in ((429, 'analysis_model_rate_limited'),
                     (503, 'analysis_model_source_unavailable'), (504, 'analysis_model_source_timeout'))):
             if len(_map_history_retries) == _map_history_retry_limit:
