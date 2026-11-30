@@ -2461,6 +2461,10 @@ class AnalysisSemanticMapError(ValueError):
     """Fixed public-safe reason codes only; never include input/model content."""
 
 
+class _UnboundDirectPrimaryStructures(AnalysisSemanticMapError):
+    """A direct response supplied unbound anchors and no admissible structure."""
+
+
 class AnalysisSemanticMapNoMaterial(AnalysisSemanticMapError):
     """No eligible original remains; the caller must not acquire a model reply."""
 
@@ -4768,9 +4772,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
             display['criterion'] = axis['criterion']
         public.append(display)
         admitted.append(axis)
-    # A valid sibling may be retained. Without one, keep the existing rejection
-    # and retry path and keep unbound proposals out of later recovery.
-    _semantic_map_require(not unbound_direct_proposal or bool(public), reason)
+    if unbound_direct_proposal and not public:
+        raise _UnboundDirectPrimaryStructures(reason)
     _check_public_primary_structures(public, {node['node_id'] for node in nodes})
     for axis, source in zip(public, admitted, strict=True):
         _semantic_v14_visible_text(prepared, (axis['title'], axis['description']),
@@ -4927,8 +4930,17 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
-        axes = _read_primary_structures(
-            prepared, material, nodes, packet['primary_structures'], retained=bindings)
+        try:
+            axes = _read_primary_structures(
+                prepared, material, nodes, packet['primary_structures'], retained=bindings)
+        except _UnboundDirectPrimaryStructures:
+            if received_plan or not prepared.recover_witnessed_structures or not direct_structure_reading:
+                raise
+            # These model proposals have no usable references. The existing
+            # source-only comparison can still read complete original actions.
+            axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
+            if not axes:
+                raise
         if derive_contrast_edges and bindings:
             _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges,
                                                  written_time_only=stage is None)
