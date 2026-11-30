@@ -17,7 +17,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     SOURCE_CONTEXT_VERSION, NaturalReply, build_natural_reply_messages)
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
 from emlis_thread_store import ThreadStoreError
-from test_emlis_natural_reply_application import _active_application_owner, _observe_initial_natural_failures
+from test_emlis_natural_reply_application import _active_application_owner, _observe_initial_natural_failures, insert_past
 import emlis_thread_store
 
 
@@ -281,6 +281,110 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
     assert receipt.get('provider_reply_text') == (provider_text if provider_text != expected else None)
     assert len(requests) == 2
     assert json.loads(requests[1]['messages'][-1]['content'])['本人の回答'] == written
+
+
+@pytest.mark.parametrize('legacy_receipt', [False, True])
+def test_plus_question_scopes_new_opening_and_reuses_saved_receipt(
+        natural_questions, qdb, monkeypatch, legacy_receipt):
+    from cocolon_meaning_experience_engine import natural_reply
+    from cocolon_meaning_experience_engine.natural_reply import (
+        INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    memo = 'つらかったんです'
+    previous_answer = '会議がうまくできませんでした'
+    written = '上司に私の努力を否定されました。'
+    opening = '「つらかったんです」と書いてくださったこと、受け取りました。'
+    previous_answer_reply = '会議がうまくできなかったことにつらさを感じていましたね。'
+    answer_reply = '上司に努力を否定されたことが、つらかったんですね。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past = insert_past(qdb, user, memo)
+    messages = []
+
+    def transport(request):
+        wire = json.loads(request.content)['messages']
+        messages.append(wire)
+        material = wire[-1]['content']
+        if written in material:
+            text = answer_reply
+        elif previous_answer in material:
+            text = previous_answer_reply
+        else:
+            text = opening
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    old = run(owner.start(user, past))
+    old = run(answer(owner, user, old, previous_answer))
+    assert old['state'] == 'COMPLETED' and old['answer_saved']
+
+    failed_save = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal failed_save
+        if not failed_save and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', [])):
+            failed_save = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    initial_standalone_feeling = natural_reply._initial_standalone_feeling
+
+    def legacy_feeling_scope(admitted, original, stage):
+        if stage == 'FINAL':
+            return initial_standalone_feeling(admitted, original, stage)
+        return None
+
+    with monkeypatch.context() as previous_version:
+        if legacy_receipt:
+            previous_version.setattr(natural_reply, '_initial_standalone_feeling', legacy_feeling_scope)
+        pending = run(owner.start(user, parent))
+    assert pending['can_retry'] and not pending['pending_question']
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['thread']['data']['context_guards'][0][0] == past
+    assert len(messages) == 3
+    assert (previous_answer in messages[-1][-1]['content']) is legacy_receipt
+    if not legacy_receipt:
+        before_question = json.loads(messages[-1][-1]['content'])
+        assert before_question['今回の本人の言葉'] == memo
+        assert set(before_question) == {'今回の本人の言葉', '今回の選択情報'}
+    receipt, = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    expected_context = SOURCE_CONTEXT_VERSION if legacy_receipt else INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
+    expected_opening = previous_answer_reply if legacy_receipt else opening
+    assert receipt['writer_context_version'] == expected_context
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(messages[-1],
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    assert receipt['reply']['text'] == expected_opening
+
+    started = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-scoped-opening',
+        operation_id=pending['operation_id']))
+    assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
+    assert started['current_observation']['text'] == expected_opening
+    assert started['pending_question']['text'] == 'なにがつらかったんですか？'
+    assert len(messages) == 3
+    assert run(owner.get(user, parent))['pending_question'] == started['pending_question']
+
+    done = run(answer(owner, user, started, written))
+    assert done['state'] == 'COMPLETED' and done['answer_assessment'] == 'RESOLVED'
+    assert done['current_observation']['text'] == answer_reply
+    assert len(messages) == 4
+    current_record, past_record = json.loads(messages[-1][-1]['content'])['records']
+    assert (current_record['scope'], past_record['scope']) == ('CURRENT_INPUT', 'PAST_RECORD')
+    current_source, past_source = (json.dumps(record, ensure_ascii=False) for record in (current_record, past_record))
+    assert written in current_source and written not in past_source
+    assert previous_answer in past_source and previous_answer not in current_source
+    saved = run(owner.store.read(user, input_id=parent))
+    authored, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
+    assert authored['question_id'] == started['pending_question']['question_id']
+    assert authored['payload']['source']['answer_text_private'] == written
+    assert run(owner.get(user, parent))['current_observation'] == done['current_observation']
+    assert len(messages) == 4
 
 
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [

@@ -12,7 +12,11 @@ import httpx
 import jwt
 from fastapi import FastAPI, Header
 
-from subscription_bootstrap_store import _android_shared_product_ids, _primary_android_base_plan_id
+from subscription_bootstrap_store import (
+    _android_shared_product_ids,
+    _primary_android_base_plan_id,
+    is_premium_subscription_purchasable,
+)
 from subscription_config import (
     clean_optional_str,
     get_android_package_name,
@@ -326,13 +330,15 @@ def _gplay_offer_summary(offer: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _fetch_apple_live_snapshot() -> Dict[str, Any]:
+async def _fetch_apple_live_snapshot(*, premium_purchasable: bool) -> Dict[str, Any]:
     bundle_id = clean_optional_str(get_apple_bundle_id())
     if not bundle_id:
         raise _AppleConsoleConfigError("Apple bundle ID is not configured")
 
     expected_plus_ids = sorted({pid for pid in get_ios_plus_product_ids() if clean_optional_str(pid)})
-    expected_premium_ids = sorted({pid for pid in get_ios_premium_product_ids() if clean_optional_str(pid)})
+    expected_premium_ids = (
+        sorted({pid for pid in get_ios_premium_product_ids() if clean_optional_str(pid)}) if premium_purchasable else []
+    )
 
     apps = await _apple_connect_list("/v1/apps", params={"filter[bundleId]": bundle_id, "limit": 50})
     app_row = apps[0] if apps else {}
@@ -383,12 +389,13 @@ async def _fetch_apple_live_snapshot() -> Dict[str, Any]:
         blocking_issues.append(f"Apple app was not found in App Store Connect for bundleId={bundle_id}.")
     if not expected_plus_ids:
         blocking_issues.append("Apple Plus product IDs are not configured.")
-    if not expected_premium_ids:
-        blocking_issues.append("Apple Premium product IDs are not configured.")
     if missing_plus_ids:
         blocking_issues.append(f"Apple Plus product IDs are missing in App Store Connect: {', '.join(missing_plus_ids)}")
-    if missing_premium_ids:
-        blocking_issues.append(f"Apple Premium product IDs are missing in App Store Connect: {', '.join(missing_premium_ids)}")
+    if premium_purchasable:
+        if not expected_premium_ids:
+            blocking_issues.append("Apple Premium product IDs are not configured.")
+        if missing_premium_ids:
+            blocking_issues.append(f"Apple Premium product IDs are missing in App Store Connect: {', '.join(missing_premium_ids)}")
 
     return {
         "credentials_source": _apple_console_credentials_source(),
@@ -409,17 +416,18 @@ async def _fetch_apple_live_snapshot() -> Dict[str, Any]:
     }
 
 
-async def _fetch_google_live_snapshot() -> Dict[str, Any]:
+async def _fetch_google_live_snapshot(*, premium_purchasable: bool) -> Dict[str, Any]:
     package_name = clean_optional_str(get_android_package_name())
     if not package_name:
         raise _GoogleConsoleConfigError("Google package name is not configured")
 
     expected_plus_ids = sorted({pid for pid in get_android_plus_product_ids() if clean_optional_str(pid)})
-    expected_premium_ids = sorted({pid for pid in get_android_premium_product_ids() if clean_optional_str(pid)})
+    expected_premium_ids = (
+        sorted({pid for pid in get_android_premium_product_ids() if clean_optional_str(pid)}) if premium_purchasable else []
+    )
     purchase_product_ids = _android_shared_product_ids()
     purchase_product_id = purchase_product_ids[0] if purchase_product_ids else None
     plus_purchase_base_plan_id = _primary_android_base_plan_id("plus")
-    premium_purchase_base_plan_id = _primary_android_base_plan_id("premium")
 
     product_ids = sorted(set(expected_plus_ids + expected_premium_ids + ([purchase_product_id] if purchase_product_id else [])))
     product_rows: List[Dict[str, Any]] = []
@@ -505,22 +513,21 @@ async def _fetch_google_live_snapshot() -> Dict[str, Any]:
         )
 
     plus_active_base_plan_present = has_active_purchase_base_plan(plus_purchase_base_plan_id)
-    premium_active_base_plan_present = has_active_purchase_base_plan(premium_purchase_base_plan_id)
-
     if not expected_plus_ids:
         blocking_issues.append("Google Plus product IDs are not configured.")
-    if not expected_premium_ids:
-        blocking_issues.append("Google Premium product IDs are not configured.")
     if not purchase_product_id:
         blocking_issues.append("Google runtime purchase product ID is not configured.")
     if missing_plus_ids:
         blocking_issues.append(f"Google Plus product IDs are missing in Play Console: {', '.join(missing_plus_ids)}")
-    if missing_premium_ids:
-        blocking_issues.append(f"Google Premium product IDs are missing in Play Console: {', '.join(missing_premium_ids)}")
     if not plus_active_base_plan_present:
         blocking_issues.append("Google Plus runtime purchase base plan is missing or not ACTIVE in its purchase product.")
-    if not premium_active_base_plan_present:
-        blocking_issues.append("Google Premium runtime purchase base plan is missing or not ACTIVE in its purchase product.")
+    if premium_purchasable:
+        if not expected_premium_ids:
+            blocking_issues.append("Google Premium product IDs are not configured.")
+        if missing_premium_ids:
+            blocking_issues.append(f"Google Premium product IDs are missing in Play Console: {', '.join(missing_premium_ids)}")
+        if not has_active_purchase_base_plan(_primary_android_base_plan_id("premium")):
+            blocking_issues.append("Google Premium runtime purchase base plan is missing or not ACTIVE in its purchase product.")
 
     return {
         "package_name": package_name,
@@ -538,10 +545,12 @@ async def _fetch_google_live_snapshot() -> Dict[str, Any]:
 
 
 async def build_subscription_live_console_report() -> Dict[str, Any]:
+    premium_purchasable = await is_premium_subscription_purchasable()
     report: Dict[str, Any] = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "environment": _first_non_empty(os.getenv("MYMODEL_ENV"), os.getenv("ENVIRONMENT"), os.getenv("RENDER_ENV")) or "unknown",
         "ready": False,
+        "premium_purchasable": premium_purchasable,
         "providers": {},
         "blocking_issues": [],
         "warnings": [],
@@ -581,7 +590,7 @@ async def build_subscription_live_console_report() -> Dict[str, Any]:
         }
     else:
         try:
-            apple_snapshot = await _fetch_apple_live_snapshot()
+            apple_snapshot = await _fetch_apple_live_snapshot(premium_purchasable=premium_purchasable)
         except Exception as exc:
             apple_snapshot = {
                 "ready": False,
@@ -615,7 +624,7 @@ async def build_subscription_live_console_report() -> Dict[str, Any]:
         }
     else:
         try:
-            google_snapshot = await _fetch_google_live_snapshot()
+            google_snapshot = await _fetch_google_live_snapshot(premium_purchasable=premium_purchasable)
         except Exception as exc:
             google_snapshot = {
                 "ready": False,

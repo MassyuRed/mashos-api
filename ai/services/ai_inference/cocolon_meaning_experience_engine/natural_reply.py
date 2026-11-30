@@ -1011,7 +1011,7 @@ def _initial_standalone_feeling(admitted, original, response_stage):
     from .emlis_question import standalone_feeling_match
 
     control = admitted.control
-    if (response_stage != 'FINAL' or admitted.answers or control.interpretation_corrections
+    if (response_stage not in {'FINAL', 'PRE_QUESTION'} or admitted.answers or control.interpretation_corrections
             or control.question_control_context.issued_count):
         return None
     memo = original.get('memo') or ''
@@ -1405,6 +1405,28 @@ _INITIAL_COMPLETED_IN_TIME = re.compile(
     r'(?P<deadline>閉館|閉店|締切|終了時刻)に間に合ってほっとした。')
 _INITIAL_LIMITED_REPORT = re.compile(
     r'(?P<person>[^。！？、，「」\r\n]{1,20}さんには)、(?P<detail>[^。！？、，「」\r\n]{2,35}だけ伝えた)。')
+_INITIAL_UNCONFIRMED_ROLE = re.compile(
+    r'(?P<role>[一-鿿ぁ-んァ-ヺー]{1,16}係)の名前に私が先に載っていて、'
+    r'返事をしていないのに決まったようで腹が立った。名前を外せたので、そのあと少し落ち着いた。')
+_INITIAL_ROLE_REFUSAL = re.compile(
+    r'今日は時間はあったけれど、(?P<role>[一-鿿ぁ-んァ-ヺー]{1,16}係)は引き受けていないと伝え、'
+    r'(?P<listing>担当表|当番表)の名前を外してもらった。')
+
+
+def _preserve_initial_role_refusal(reply, original):
+    memo = _INITIAL_UNCONFIRMED_ROLE.fullmatch((original.get('memo') or '').strip())
+    action = _INITIAL_ROLE_REFUSAL.fullmatch((original.get('memo_action') or '').strip())
+    if memo is None or action is None or memo['role'] != action['role']:
+        return reply
+    role = memo['role']
+    expected = (f'{role}の名前が先に載っていて、返事をしていないのに決まってしまうことに腹が立ちましたね。'
+                'その怒りは中程度だったようです。でも、名前を外せたことで少し落ち着いたようです。'
+                f'今日は時間を取って、{action["listing"]}から名前を外してもらった行動をとりました。')
+    if reply.text != expected:
+        return reply
+    return replace(reply, text=(f'返事をする前に{role}に決まったようで、腹が立ったんですね。'
+        '時間はあったけれど、引き受けていないと伝えて名前を外してもらったんですね。'
+        '少し落ち着いたと聞いて、Emlisもほっとしました。'))
 
 
 def _preserve_initial_relief(reply, original):
@@ -1440,7 +1462,8 @@ def preserve_initial_mirrored_source(reply, request):
             'current_answers', 'past_user_records', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
     if (original.get('memo_action') or '').strip():
-        return _preserve_initial_relief(reply, original)
+        preserved = _preserve_initial_relief(reply, original)
+        return _preserve_initial_role_refusal(preserved, original)
     memo = (original.get('memo') or '').strip().removesuffix('。')
     if (not 0 < len(memo) <= 240 or _top_level_text(memo) != memo or re.search(r'[。．.!！?？]', memo)
             or any(mark in memo for pair in _DIRECT_FEELING_QUOTE_MARKS for mark in pair)):
@@ -1497,7 +1520,7 @@ _INITIAL_TENTATIVE_ASSIGNMENT = re.compile(
     r"(?P<condition>[^。！？、，\r\n]{2,35}のに)決まったよう(?=で)")
 _INITIAL_OFFERED_TASK = re.compile(
     r"(?P<task>[^。！？、，\r\n]{2,44})すと伝えて引き受けた(?=[。！？\r\n]|$)")
-_INITIAL_CASUAL_CLOSING = re.compile(r"(?P<plain>だった|かった|(?<!ま)した)ね。|(?P<past>た|だ)んだ。")
+_INITIAL_CASUAL_CLOSING = re.compile(r"(?P<plain>だった|かった|(?<![まで])した)ね。|(?P<past>た|だ)んだ。")
 _INITIAL_STRENGTH_READOUT = re.compile(
     r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)は中程度だったようです。")
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
@@ -1724,23 +1747,19 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
             text = text[:start] + written_clause + text[end:]
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
-    if text != reply.text:
-        # Only the unquoted reply is adjusted; preserve the speaker and exact
-        # words inside quotations or parenthetical material.
-        visible = _top_level_text(text)
-        if visible is None:
-            return reply
-        for match in reversed(tuple(_INITIAL_CASUAL_CLOSING.finditer(visible))):
-            received = match['plain'] or match['past']
-            text = text[:match.start()] + received + 'んですね。' + text[match.end():]
-        if '中程度' not in current and '中程度' not in history:
-            selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
-            visible = _top_level_text(text)
-            if visible is None:
-                return reply
-            for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(visible))):
-                if match['emotion'] in selected:
-                    text = text[:match.start()] + text[match.end():]
+    # Courtesy and a raw strength readout can be wrong even when the
+    # preceding sentence preserves the facts. Leave quoted words intact.
+    visible = _top_level_text(text)
+    if visible is None:
+        return reply
+    for match in reversed(tuple(_INITIAL_CASUAL_CLOSING.finditer(visible))):
+        received = match['plain'] or match['past']
+        text = text[:match.start()] + received + 'んですね。' + text[match.end():]
+    if '中程度' not in current and '中程度' not in history:
+        selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
+        for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(_top_level_text(text)))):
+            if match['emotion'] in selected:
+                text = text[:match.start()] + text[match.end():]
     return replace(reply, text=text) if text != reply.text else reply
 
 

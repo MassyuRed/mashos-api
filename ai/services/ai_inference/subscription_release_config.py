@@ -154,7 +154,9 @@ def _detected_public_snapshot() -> Dict[str, Any]:
     }
 
 
-def _comparison_payload(public_snapshot: Optional[Dict[str, Any]], *, backend: Dict[str, Any]) -> Dict[str, Any]:
+def _comparison_payload(
+    public_snapshot: Optional[Dict[str, Any]], *, backend: Dict[str, Any], premium_purchasable: bool,
+) -> Dict[str, Any]:
     snapshot = dict(public_snapshot or {})
     matches: list[Dict[str, str]] = []
     mismatches: list[Dict[str, str]] = []
@@ -191,10 +193,11 @@ def _comparison_payload(public_snapshot: Optional[Dict[str, Any]], *, backend: D
     compare_equal("android_package_name", snapshot.get("android_package_name"), backend.get("android_package_name"))
     compare_membership("plus_sku_ios", snapshot.get("plus_sku_ios"), backend.get("ios_plus_product_ids") or [])
     compare_membership("plus_sku_android", snapshot.get("plus_sku_android"), backend.get("android_plus_product_ids") or [])
-    compare_membership("premium_sku_ios", snapshot.get("premium_sku_ios"), backend.get("ios_premium_product_ids") or [])
-    compare_membership("premium_sku_android", snapshot.get("premium_sku_android"), backend.get("android_premium_product_ids") or [])
     compare_membership("android_plus_base_plan_id", snapshot.get("android_plus_base_plan_id"), backend.get("android_plus_base_plan_ids") or [])
-    compare_membership("android_premium_base_plan_id", snapshot.get("android_premium_base_plan_id"), backend.get("android_premium_base_plan_ids") or [])
+    if premium_purchasable:
+        compare_membership("premium_sku_ios", snapshot.get("premium_sku_ios"), backend.get("ios_premium_product_ids") or [])
+        compare_membership("premium_sku_android", snapshot.get("premium_sku_android"), backend.get("android_premium_product_ids") or [])
+        compare_membership("android_premium_base_plan_id", snapshot.get("android_premium_base_plan_id"), backend.get("android_premium_base_plan_ids") or [])
 
     if _clean(snapshot.get("terms_url")):
         warnings.append("terms_url: EXPO_PUBLIC_TERMS_URL is set, but runtime legal links are now sourced from /subscription/bootstrap.")
@@ -229,6 +232,8 @@ class PublicSubscriptionConfigRequest(BaseModel):
 
 
 async def build_subscription_release_report(*, public_snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    runtime_bootstrap = await audit_subscription_bootstrap_runtime()
+    premium_purchasable = runtime_bootstrap["resolved"]["premium_purchasable"]
     ios_plus_ids = _csv_env("COCOLON_IAP_IOS_PLUS_PRODUCT_IDS")
     ios_premium_ids = _csv_env("COCOLON_IAP_IOS_PREMIUM_PRODUCT_IDS")
     android_plus_ids = _csv_env("COCOLON_IAP_ANDROID_PLUS_PRODUCT_IDS")
@@ -263,14 +268,15 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         backend_missing.append("COCOLON_IAP_GOOGLE_SERVICE_ACCOUNT_JSON / FILE")
     if not android_plus_ids:
         backend_missing.append("COCOLON_IAP_ANDROID_PLUS_PRODUCT_IDS")
-    if not ios_premium_ids:
-        backend_missing.append("COCOLON_IAP_IOS_PREMIUM_PRODUCT_IDS")
-    if not android_premium_ids:
-        backend_missing.append("COCOLON_IAP_ANDROID_PREMIUM_PRODUCT_IDS")
     if not _csv_env("COCOLON_IAP_ANDROID_PLUS_BASE_PLAN_IDS"):
         backend_missing.append("COCOLON_IAP_ANDROID_PLUS_BASE_PLAN_IDS")
-    if not _csv_env("COCOLON_IAP_ANDROID_PREMIUM_BASE_PLAN_IDS"):
-        backend_missing.append("COCOLON_IAP_ANDROID_PREMIUM_BASE_PLAN_IDS")
+    if premium_purchasable:
+        if not ios_premium_ids:
+            backend_missing.append("COCOLON_IAP_IOS_PREMIUM_PRODUCT_IDS")
+        if not android_premium_ids:
+            backend_missing.append("COCOLON_IAP_ANDROID_PREMIUM_PRODUCT_IDS")
+        if not _csv_env("COCOLON_IAP_ANDROID_PREMIUM_BASE_PLAN_IDS"):
+            backend_missing.append("COCOLON_IAP_ANDROID_PREMIUM_BASE_PLAN_IDS")
 
     warnings: list[str] = []
     if allow_unverified:
@@ -310,16 +316,19 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         },
     }
 
+    premium_public_env = [
+        "EXPO_PUBLIC_IAP_PREMIUM_SKU_IOS",
+        "EXPO_PUBLIC_IAP_PREMIUM_SKU_ANDROID",
+        "EXPO_PUBLIC_IAP_ANDROID_PREMIUM_BASE_PLAN_ID",
+    ] if premium_purchasable else []
     public_env_reference = {
         "required": [
             "EXPO_PUBLIC_MYMODEL_API_URL",
             "EXPO_PUBLIC_IAP_PLUS_SKU_IOS",
             "EXPO_PUBLIC_IAP_PLUS_SKU_ANDROID",
-            "EXPO_PUBLIC_IAP_PREMIUM_SKU_IOS",
-            "EXPO_PUBLIC_IAP_PREMIUM_SKU_ANDROID",
             "EXPO_PUBLIC_IAP_ANDROID_PLUS_BASE_PLAN_ID",
-            "EXPO_PUBLIC_IAP_ANDROID_PREMIUM_BASE_PLAN_ID",
             "EXPO_PUBLIC_ANDROID_PACKAGE_NAME",
+            *premium_public_env,
         ],
         "recommended": [
             "EXPO_PUBLIC_IOS_BUNDLE_ID",
@@ -328,13 +337,17 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         "notes": [
             "Legal/support links are runtime-managed via /subscription/bootstrap.",
             "Android uses a shared subscription product with base plans (for example emlis + plus/premium).",
-            "Premium is now sold live. Keep premium identifiers aligned with backend/runtime aliases.",
+            "Keep Premium identifiers aligned with backend/runtime aliases when the Premium plan is for sale."
+            if premium_purchasable else "Plus is the paid plan required for this release check.",
         ],
     }
 
     detected_public = _detected_public_snapshot()
-    comparison = _comparison_payload(public_snapshot if public_snapshot is not None else detected_public, backend=backend_resolved)
-    runtime_bootstrap = await audit_subscription_bootstrap_runtime()
+    comparison = _comparison_payload(
+        public_snapshot if public_snapshot is not None else detected_public,
+        backend=backend_resolved,
+        premium_purchasable=premium_purchasable,
+    )
     warnings.extend(runtime_bootstrap.get("warnings") or [])
 
     ready = (
@@ -370,7 +383,11 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
                 "shared_product_ids": sorted(set(android_plus_ids + android_premium_ids)),
                 "plus_base_plan_ids": android_plus_base_plan_ids,
                 "premium_base_plan_ids": android_premium_base_plan_ids,
-                "offer_expectation": "Plus and Premium should be active base plans under the expected Google Play subscription product.",
+                "offer_expectation": (
+                    "Plus and Premium should be active base plans under the expected Google Play subscription product."
+                    if premium_purchasable else
+                    "Plus should be an active base plan under the expected Google Play subscription product."
+                ),
                 "rtdn_push_url": backend_resolved["google_notifications"]["push_url"],
             },
         },

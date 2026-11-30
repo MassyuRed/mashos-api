@@ -435,9 +435,9 @@ def _default_plan_catalog() -> Dict[str, Dict[str, Any]]:
             },
         },
         "premium": {
-            "visible": True,
-            "purchasable": True,
-            "launch_stage": "live",
+            "visible": False,
+            "purchasable": False,
+            "launch_stage": "hidden",
             "title": "Premiumプラン",
             "price_label": "月額1480円",
             "subtitle": PREMIUM_CANONICAL_SUBTITLE,
@@ -539,6 +539,11 @@ def _merge_plan_catalog(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str
         catalog[plan_code] = _normalize_plan_catalog_item(plan_code, target)
         resolved_plan_codes.add(plan_code)
     return {code: _normalize_plan_catalog_item(code, plan) for code, plan in catalog.items()}
+
+
+async def is_premium_subscription_purchasable() -> bool:
+    catalog = _merge_plan_catalog(await _fetch_plan_catalog_rows())
+    return _bool(catalog["premium"].get("purchasable"), default=False)
 
 
 def _apply_alias_rows(catalog: Dict[str, Dict[str, Any]], rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:

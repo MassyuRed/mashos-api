@@ -411,7 +411,6 @@ THEME_TARGET_FORMS = {
     ("自分の価値観", "giving_credit", "outcome"): "伝えたあと、どんな反応があれば、一人ひとりの働きが伝わったと感じますか？",
     ("自分の価値観", "fairness", "cue"): "対応を決める前に、一人ひとりの事情について何を確かめておきますか？",
     ("自分の価値観", "public_private", "priority"): "その場では、どんなことを決め手にしますか？",
-    ("自分の価値観", "public_private", "change"): "今後のために、決めていたルールそのものを見直すのは、どんなときですか？",
     ("自分の価値観", "public_private", "outcome"): "あとで振り返ったとき、何があれば、その場での選択に納得できますか？",
     ("自分の価値観", "risk", "first_action"): "やってみたい方を少し試すなら、何から始めますか？",
     ("自分の価値観", "risk", "priority"): "どちらに進むかを決めるとき、何を重く見ますか？",
@@ -790,8 +789,8 @@ THEME_VERIFIED_BODIES = {
     ),
 }
 
-# Keep the complete answer target in positions where real 4B drafts repeatedly
-# dropped a condition or asked how, whether or what someone should do instead.
+# Keep the complete answer target when model drafts repeat the scene, drop a
+# condition or ask how, whether or what someone should do instead.
 THEME_EDITING_FORMS = {
     ("人間関係", "personal_topic", "outcome"): "相手のどんな反応なら、打ち明けてよかったと思えますか？",
     ("人間関係", "disagreement", "priority"): "意見をすり合わせるとしたら、何を大切にしますか？",
@@ -803,6 +802,7 @@ THEME_EDITING_FORMS = {
     ("自分の価値観", "money", "priority"): "どの使い道を優先するか、何を目安に決めますか？",
     ("自分の価値観", "unpopular_choice", "outcome"): "そのあと、どんなことがあれば、意見を伝えてよかったと思いますか？",
     ("自分の価値観", "promise", "priority"): "交わした約束を優先するか、何を手がかりに決めますか？",
+    ("自分の価値観", "public_private", "change"): "どんな事情があれば、そのルール自体を見直しますか？",
     ("仕事・学び", "error", "cue"): "直し方を決める前に、誤りがほかの箇所にも影響したかどうか、何を確かめますか？",
     ("仕事・学び", "experiment", "cue"): "切り替えたあとで元の手順に戻せるか、事前に何を確かめますか？",
     ("仕事・学び", "feedback", "change"): "指摘のどんな内容が、今の作業手順を変えるきっかけになりますか？",
@@ -837,6 +837,9 @@ THEME_EDITING_FORMS = {
 THEME_REDUNDANT_BODIES = {
     ("人間関係", "personal_topic", "outcome"): (
         "話したとしたら、相手がどんな反応をしたときに打ち明けてよかったと思いますか？",
+    ),
+    ("自分の価値観", "public_private", "change"): (
+        "今後のために、決めていたルールそのものを見直すのは、どんなときですか？",
     ),
     ("これからのこと", "new_role", "cue"): (
         "役割を引き受ける前に、どんな事実を確認しておきますか？",

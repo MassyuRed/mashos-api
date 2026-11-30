@@ -992,38 +992,41 @@ def test_deep_insight_migration_in_isolated_postgres():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(api_harness, monkeypatch):
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised"), [
+    ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
+     "役割を引き受ける前に、どんな事実を確認しておきますか？",
+     "実際に担うか決める前に、どんな事実を確認しておきますか？"),
+    ("自分の価値観", "public_private", "change", "誰にも見られない場で自分のルールを守るか迷ったとき",
+     "今後のために、決めていたルールそのものを見直すのは、どんなときですか？",
+     "どんな事情があれば、そのルール自体を見直しますか？"),
+])
+def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(
+        api_harness, monkeypatch, theme, scene_id, angle, scene, received, revised):
     from cocolon_meaning_experience_engine.deep_insight_question import (
         _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
     )
 
     client, state, _, _, _ = api_harness
-    theme = "これからのこと"
-    scene = "今後どんな役割を引き受けてみたいか考えるとき"
-    received = "役割を引き受ける前に、どんな事実を確認しておきますか？"
-    revised = "実際に担うか決める前に、どんな事実を確認しておきますか？"
-    state.update(can_use_theme=True, theme_available_today=True)
+    state.update(can_use_theme=True, can_use_records=False, theme_available_today=True)
     prepare = api.prepare_question_material
     rpc = api.sb_post_rpc
     stored = {}
     model_calls = []
 
     def prepare_theme(*args, **kwargs):
-        kwargs["choose_theme"] = lambda choices: next(c for c in choices if c[0] in {"new_role", "cue"})
+        kwargs["choose_theme"] = lambda choices: next(c for c in choices if c[0] in {scene_id, angle})
         return prepare(*args, **kwargs)
 
     async def generate(system, payload):
-        model_calls.append(system)
+        model_calls.append((system, payload))
         if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
             return json.dumps({"question": f"{scene}、{received}"}, ensure_ascii=False)
         assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
-        assert payload["body"] == revised
         return '{"verdict":"accept"}'
 
     async def save_and_read(name, payload, *, timeout):
         if name == "deep_insight_issue_grounded":
-            assert payload["p_question_key"] == _theme_position_key(theme, "new_role", "cue")
-            assert payload["p_question_text"] == f"{scene}、{revised}"
+            assert payload["p_question_key"] == _theme_position_key(theme, scene_id, angle)
             stored[QUESTION] = {**Q, "lane": payload["p_lane"], "theme": payload["p_theme"],
                                 "question_text": payload["p_question_text"]}
             return httpx.Response(200, json={"status": "issued", "question": stored[QUESTION]})
@@ -1042,4 +1045,7 @@ def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(api_harn
 
     assert reread.status_code == 200
     assert reread.json() == question == stored[QUESTION]
-    assert len(model_calls) == 2
+    assert question["question_text"] == f"{scene}、{revised}"
+    (_, writer), (_, reader) = model_calls
+    assert writer["form"] == reader["body"] == revised
+    assert reader["answer_kind"] == angle
