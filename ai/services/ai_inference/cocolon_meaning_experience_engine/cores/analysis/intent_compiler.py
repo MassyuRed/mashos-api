@@ -4660,11 +4660,9 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
         if 'primary_structures' in joined['overview']:
             axes = joined['overview']['primary_structures']
             # A new surface never silently reinstates an interpretation the user rejected.
-            for correction in json.loads(prepared.map_correction_sources_json or '[]'):
-                rejected = correction['source']['target_context']['field_text']
-                if rejected:
-                    axes = [axis for axis in axes if rejected not in (
-                        axis['title'], axis['description'], axis.get('criterion'))]
+            rejected_text = {text for correction in json.loads(prepared.map_correction_sources_json or '[]')
+                             if (text := correction['source']['target_context']['field_text'])}
+            axes = [axis for axis in axes if rejected_text.isdisjoint((axis['title'], axis['description'], axis.get('criterion')))]
             bounded = [(visible, raw) for visible, raw in retained_axes
                        if raw.get('witnessed_request_acceptance') and visible in axes]
             orders = [(visible, raw['witnessed_portion_order']) for visible, raw in retained_axes
@@ -4707,10 +4705,22 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                     [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
                     for roots, _, _ in cases]
             overview['primary_structures'] = axes
+            from .structure_continuity import POOL_KEY, REVIEW_KEY, witnessed_axes
+            if axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes)):
+                review[REVIEW_KEY] = proof
+                if not (assignments or orders or bounded or scoped):
+                    candidates = [visible for visible, _ in retained_axes if visible not in axes
+                                  and rejected_text.isdisjoint((visible['title'], visible['description'], visible.get('criterion')))]
+                    if candidates and (proofs := witnessed_axes(prepared, joined['nodes'], retained_axes, candidates)):
+                        review[POOL_KEY] = [dict(axis=axis, proof=proof) for axis, proof in zip(candidates, proofs, strict=True)]
             recovered = [raw['anchors'] for visible, raw in retained_axes
                          if raw.get('witnessed_choice_fallback') and visible in axes]
             if recovered:
                 review['original_choice_contrast_roots'] = recovered
+            groups = [raw['anchors'] for visible, raw in retained_axes
+                      if raw.get('witnessed_original_choice_group') and visible in axes]
+            if groups:
+                review['original_choice_group_roots'] = groups
             for kind in ('explicit_self_report',):
                 witnessed = [raw['anchors'] for visible, raw in retained_axes
                              if raw.get(f'witnessed_{kind}') and visible in axes]

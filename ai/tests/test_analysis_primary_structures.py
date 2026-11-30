@@ -1330,6 +1330,50 @@ def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind
     assert admitted['label'] == (raw_label if raw_kind == 'valid_edge' else expected)
 
 
+@pytest.mark.parametrize('variant', ['independent', 'different_target', 'another_person', 'future', 'multiple_same_target'])
+def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
+    from analysis_plan_source_choices import WholeMapTitle
+
+    originals = [
+        '手袋が使えたので、私は温室の苗の移動を引き受けた。',
+        '手袋が破れていたので、私は温室の苗の移動を断った。',
+        '棚に空きがあったので、私は石膏の模型を買った。',
+        '棚に空きがなかったので、私は石膏の模型を買わなかった。',
+    ]
+    if variant == 'different_target':
+        originals[1] = originals[1].replace('苗の移動', '植木鉢の移動')
+    elif variant == 'another_person':
+        originals[1] = originals[1].replace('私は', '姉は')
+    elif variant == 'future':
+        originals[1] = originals[1].replace('断った', '断るつもりだった')
+    elif variant == 'multiple_same_target':
+        originals.append('手袋を受け取れたので、私は温室の苗の移動を引き受けた。')
+
+    old, plan, bodies = scenario(*originals, version='karen.v3')
+    prepared = maps.prepare_semantic_map(OWNER, json.loads(old.source_snapshot_json),
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+        recover_witnessed_structures=True)
+    for node in bodies['nodes'].values():
+        node['units']['u1']['source_mode'] = 'RECORDED'
+    nodes = core._semantic_v4_join(plan, bodies)
+    material = json.loads(prepared.material_json)
+    refs = [node['node_id'] for node in nodes]
+    raw = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, edges=[], primary_structures=[dict(v3_reading(), anchors=[
+            ref + '.u1.e1' for ref in refs[:4]], criterion='どの場面でも予定を優先します。')],
+        overview=dict(node_refs=refs, title_proposal='', title=WholeMapTitle(material, nodes).neutral))
+    retained = []
+    joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, raw, retained_axes=retained)
+    surfaces = joined['overview']['primary_structures']
+    expected = [] if variant != 'independent' else [['n1', 'n2']]
+    expected.append(['n3', 'n4'])
+    assert [axis['node_refs'] for axis in surfaces] == expected
+    assert [[edge['from'], edge['to']] for edge in joined['edges']] == expected
+    assert all('どの場面でも' not in axis['description'] for axis in surfaces)
+    assert [bind['anchors'] for _, bind in retained] == [[f'{ref}.u1.e1' for ref in pair] for pair in expected]
+    assert all(bind['criterion'] + bind['case_reading'] == axis['description'] for axis, bind in retained)
+
+
 @pytest.mark.parametrize('source_variant', ['exact', 'different_object', 'different_reason', 'not_performed', 'different_actor'])
 def test_v3_reads_the_confirmed_contrast_when_model_scope_is_too_wide(source_variant):
     first = '机で見返せるので、私は作業手順をノートに書いた。'

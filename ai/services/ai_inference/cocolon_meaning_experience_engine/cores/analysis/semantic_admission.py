@@ -4120,6 +4120,106 @@ def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained):
     return [visible]
 
 
+_COMPARED_CHOICE_FORMS = (
+    ('引き受けた', ('断った', '引き受けなかった'), '引き受ける'),
+    ('買った', ('買わなかった', '見送った'), '買う'),
+    ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
+)
+_CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
+
+
+def _contrasting_choice_conditions(positive, negative):
+    """Name the condition the person wrote on both sides of the comparison."""
+    for affirmative, opposite in (('る', 'ない'), ('あった', 'なかった'), ('た', 'なかった')):
+        if positive.endswith(affirmative) and negative == positive.removesuffix(affirmative) + opposite:
+            return positive, f'{positive}かどうか'
+    left, right = _CONDITION_SUBJECT.match(positive), _CONDITION_SUBJECT.match(negative)
+    if left and right and left[1] == right[1]:
+        return left[1], f'{left[1]}の状況'
+    return None
+
+
+def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained):
+    """Read independent opposite choices from complete original sentences."""
+    if prepared.map_correction_sources_json or prepared.active_source_updates:
+        return []
+    sentences = _semantic_display_sentences(material)
+    groups = {}
+    for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
+        if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
+                or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
+                or unit['unknowns'] or len(unit['evidence']) != 1 or quote != field['text']
+                or not _CHOICE_LINK.search(quote) or node['title'] != quote
+                or any(other['evidence'] != unit['evidence'] for other in node['units'])):
+            continue
+        choice = _bound_choice(field, quote, sentences)
+        if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
+            continue
+        condition, action, forms, _ = choice
+        form = next((value for value in forms if action.endswith(value)), '')
+        ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
+        plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
+        bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+        if not plain or not form or not ending or not bare[:-len(form)].endswith('を'):
+            continue
+        target = bare[:-len(form) - 1]
+        if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
+            continue
+        groups.setdefault(target, {}).setdefault(field['record'], (
+            node['node_id'], anchor, quote, choice, plain, ending))
+    axes, graph_edges, exact_meanings = [], [], {}
+    for target, cases in groups.items():
+        if len(cases) != 2:
+            continue
+        first, second = sorted(cases.values(), key=lambda case: not any(
+            case[4] == positive for positive, _, _ in _COMPARED_CHOICE_FORMS))
+        left, left_anchor, left_quote, left_choice, left_verb, left_form = first
+        right, right_anchor, right_quote, right_choice, right_verb, right_form = second
+        verb = next((outcome for positive, negative, outcome in _COMPARED_CHOICE_FORMS
+                     if left_verb == positive and right_verb in negative), None)
+        left_condition, right_condition = left_choice[0], right_choice[0]
+        compared = _contrasting_choice_conditions(left_condition, right_condition)
+        if verb is None or compared is None or left == right or left in exact_meanings or right in exact_meanings:
+            continue
+        factor, condition_label = compared
+        title = f'{target}を{verb}条件'
+        criterion = f'この二つの場面では、{condition_label}によって、{target}を{verb}かが分かれました。'
+        left_case = f'{left_condition}ので、{target}を{left_form}。'
+        right_case = f'{right_condition}ので、{target}を{right_form}。'
+        case_reading = left_case + right_case
+        visible = dict(scope='across_records', title=title, criterion=criterion,
+            description=criterion + case_reading, node_refs=[left, right])
+        if not all(_semantic_map_text(text, limit) for text, limit in (
+                (title, 60), (criterion, 160), (visible['description'], 360))):
+            continue
+        _semantic_v14_visible_text(prepared, (title, visible['description']), (left_quote, right_quote))
+        anchors = [left_anchor, right_anchor]
+        units = [anchor.rsplit('.', 1)[0] for anchor in anchors]
+        already_drawn = any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
+            and {edge['from'], edge['to']} == {left, right} for edge in edges)
+        if not already_drawn:
+            edge = _v3_choice_contrast_edge([left, right], (left_choice, right_choice), graph_edges, units=units)
+            if edge is None:
+                continue
+            graph_edges.append(edge)
+        axes.append((visible, dict(anchors=anchors, scope='across_records', heading=title, decision_factor=factor,
+            criterion=criterion, case_reading=case_reading, witnessed_original_choice_group=True)))
+        exact_meanings.update({left: {'', left_quote, left_case}, right: {'', right_quote, right_case}})
+    visible = [axis for axis, _ in axes[:3]]
+    _check_public_primary_structures(visible, {node['node_id'] for node in nodes})
+    if visible:
+        # Paid projections show lines only for selected structures. Keep each
+        # proven line available if a later source comparison selects its axis.
+        edges.extend(graph_edges[:max(0, 48 - len(edges))])
+        for node in nodes:
+            ref = node['node_id']
+            if ref in exact_meanings and node['meaning'] not in exact_meanings[ref]:
+                node['meaning'] = ''
+    if retained is not None:
+        retained.extend(axes)
+    return visible
+
+
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
     from .structure_relations import written_structure_factors
@@ -5095,6 +5195,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 axes = _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, retained_axes)
                 if not axes and stage is None:
                     axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
+                if not axes and stage is None:
+                    axes = _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes)
             if binding_error is not None and not axes:
                 raise binding_error
             derived = _v3_source_contrast_edge(material, nodes, axes, edges)

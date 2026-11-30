@@ -410,6 +410,39 @@ async def _retained_map(user_id, tier, *, retained_read):
     return None
 
 
+async def _previous_plus_axes(owner, row):
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY, valid_axis_proof
+    from supabase_client import sb_get
+
+    axes = _plan_structures(row['content_json']['watashiMap'])
+    if not axes:
+        return None, None
+    reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+        'select': f'proof:private_evidence->graph->meaning_review->{REVIEW_KEY}',
+        'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner, 'source_profile': 'eq.' + PROFILE,
+        'limit': '1',
+    }, timeout=3.0)
+    if reply.status_code != 200:
+        raise HTTPException(503, 'analysis_saved_source_unavailable')
+    try:
+        rows = reply.json()
+        if rows == []:
+            raise HTTPException(409, 'analysis_source_changed')
+        saved, = rows
+        proof = saved['proof']
+        if proof is not None and (type(proof) is not list or len(proof) != len(axes)
+                or not all(valid_axis_proof(witness) for witness in proof)):
+            raise ValueError
+        return axes, proof
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(503, 'analysis_saved_artifact_invalid') from None
+
+
+def _unaccepted_plus_refresh(previous, *, monthly, coverage, tier):
+    return _response(None if monthly else previous, monthly=monthly, coverage=coverage, tier=tier,
+                     analysis_unavailable=True)
+
+
 def _checked_coverage(coverage):
     keys = {'profile', 'source_count', 'processed_count', 'mapped_count',
             'unparsed_count', 'excluded_count', 'exclusion_reasons', 'stale_supplement_count'}
@@ -1287,6 +1320,36 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     require_current_analysis_model_source(model_source)
                 except RuntimeError:
                     raise HTTPException(503, 'analysis_model_source_unavailable') from None
+            expected_id = None
+            prefer_existing = False
+            if semantic_source and tier == 'plus' and version == 'karen.v3':
+                from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import (
+                    reconcile_admitted_structure_order,
+                )
+                previous = current_row
+                prefer_existing = current_row is None
+                axes, proof = None, None
+                if previous is None:
+                    prior = await read_maps(owner, retained=True, retained_latest_only=True)
+                    if prior['subscription_tier'] != tier:
+                        raise HTTPException(409, 'analysis_source_changed')
+                    previous = prior['items'][0] if prior['items'] else None
+                if previous is not None:
+                    try:
+                        axes, proof = await _previous_plus_axes(owner, previous)
+                    except (httpx.RequestError, HTTPException) as error:
+                        if isinstance(error, HTTPException) and error.status_code < 500:
+                            raise
+                        if paid_only and not await has_watashi_map_plan(owner):
+                            return _response(None, monthly=monthly, tier='free')
+                        return _unaccepted_plus_refresh(previous, monthly=monthly, coverage=coverage, tier=tier)
+                artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof)
+                if artifact is None:
+                    if paid_only and not await has_watashi_map_plan(owner):
+                        return _response(None, monthly=monthly, tier='free')
+                    return _unaccepted_plus_refresh(previous, monthly=monthly, coverage=coverage, tier=tier)
+                if proof is not None and current_row is not None:
+                    expected_id = current_row['id']
             projection = artifact.safe_projection(authenticated_owner_scope=owner)
             text = artifact.safe_text_projection(authenticated_owner_scope=owner)['text']
             private = artifact.private_evidence() if semantic_source else private_storage_evidence(artifact)
@@ -1307,13 +1370,14 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
                 'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots',
-                'original_assignment_contrast_roots'))
+                'original_assignment_contrast_roots', 'original_choice_group_roots'))
             if paid_only and not await has_watashi_map_plan(owner):
                 return _response(None, monthly=monthly, tier='free')
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
-                p_force=(force or refresh_category_policy) and not bounded_scene))
+                p_force=(force or refresh_category_policy) and not (bounded_scene or prefer_existing),
+                **({'p_existing_id': expected_id} if expected_id is not None else {})))
             refreshed = rid == artifact_id
         # An ID lookup can select a monthly capture of the same artifact.
         # Read the current slot again before confirming a current refresh.
