@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -353,6 +354,8 @@ def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_
 
     db, _, _, _, snapshot = saved_map_source
     first, coverage, _ = _artifact(COEXISTENCE, snapshot)
+    # A previously stored analysis can have valid text and no saved figure.
+    first = replace(first, graph=replace(first.graph, edges_json='[]'))
     second, _, _ = _artifact(COEXISTENCE, snapshot, authored_axes=False)
     proposed = first.safe_projection(authenticated_owner_scope=OWNER)
     assert service.map_projection_for_plan(proposed, 'free')[0]['nodes'] == []

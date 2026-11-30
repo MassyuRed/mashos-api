@@ -3916,32 +3916,30 @@ def _v3_choice_contrast_edge(refs, pair, edges, *, units=None):
             'label': label, 'relation_kind': 'CONTEXT_CONTRAST'}
 
 
-def _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges, *, written_time_only=False):
-    """Draw only the unique complete choice pair already used by an admitted reading."""
+def _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges):
+    """Draw comparisons verified against each admitted reading and its exact source choices."""
     origins = _primary_structure_origins(material, nodes)
     sentences = _semantic_display_sentences(material)
-    for _, axis in bindings:
-        if axis['scope'] != 'across_records' or len(edges) >= 48:
+    for visible, axis in bindings:
+        if axis['scope'] != 'across_records':
             continue
-        supported = []
         for left, right in combinations(axis['anchors'], 2):
+            if len(edges) >= 48:
+                return
             first, second = origins[left], origins[right]
+            refs = [first[0]['node_id'], second[0]['node_id']]
+            if refs[0] == refs[1] or any(len(origin[1]['evidence']) != 1 for origin in (first, second)):
+                continue
+            # The public renderer scopes lines by their node IDs. Reusing
+            # both endpoints would show this comparison under another axis.
+            if any(other is not visible and set(refs) <= set(other['node_refs']) for other, _ in bindings):
+                continue
             pair = next(_choice_pairs((first, second), sentences, allow_same_action=True), None)
-            if pair is not None and _choice_comparison_covers(axis['case_reading'], *pair):
-                supported.append((left, right, pair))
-        if len(supported) != 1:
-            continue
-        left, right, pair = supported[0]
-        pair_origins = [origins[anchor] for anchor in (left, right)]
-        if written_time_only and not any(not _CHOICE_LINK.search(quote) and _CHOICE_TIME_CONDITION.search(quote)
-                                         for *_, quote in pair_origins):
-            continue
-        refs = [node['node_id'] for node, *_ in pair_origins]
-        if len(set(refs)) != 2 or any(len(origins[anchor][1]['evidence']) != 1 for anchor in (left, right)):
-            continue
-        units = [anchor.rsplit('.', 1)[0] for anchor in (left, right)]
-        if edge := _v3_choice_contrast_edge(refs, pair, edges, units=units):
-            edges.append(edge)
+            if pair is None or not _choice_comparison_covers(axis['case_reading'], *pair):
+                continue
+            units = [anchor.rsplit('.', 1)[0] for anchor in (left, right)]
+            if edge := _v3_choice_contrast_edge(refs, pair, edges, units=units):
+                edges.append(edge)
 
 
 def _v3_authored_choice_comparison(axes, refs, pair, stem):
@@ -5073,8 +5071,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 if not axes:
                     raise
         if derive_contrast_edges and bindings:
-            _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges,
-                                                 written_time_only=stage is None)
+            _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges)
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':

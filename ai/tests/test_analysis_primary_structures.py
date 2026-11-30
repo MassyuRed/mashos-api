@@ -1222,6 +1222,78 @@ def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(m
     assert private['node_local_plan']['phase_artifact']['phases'][1]['raw'] == receipts[1]['raw']
 
 
+@pytest.mark.parametrize('axis_count', [1, 2, 3])
+def test_v3_draws_each_grounded_structure_and_all_cases_in_one_structure(axis_count):
+    from analysis_plan_source_choices import WholeMapTitle
+
+    # Same category across all records. The choices and their conditions
+    # determine the structures, including more conditions in a single topic.
+    axes = [
+        ('マイクのある会場', 'マイク', '朗読を引き受けるかはマイクを使えるかで決めています。', (
+            ('マイクが用意されていた', '朗読を引き受けた', '朗読を引き受けました'),
+            ('マイクが別の部屋にあった', '朗読を断った', '朗読を断りました'),
+            ('マイクを交換できた', '朗読を引き受けた', '朗読を引き受けました'),
+            ('マイクが故障していた', '朗読を断った', '朗読を断りました'),
+        )),
+        ('展示台を運ぶには', '重さ', '展示台は、一人で運べる重さかを見て選んでいます。', (
+            ('一人で運べる重さだった', '展示台を選んだ', '展示台を選びました'),
+            ('一人で運べる重さではなかった', '展示台を見送った', '展示台を見送りました'),
+        )),
+        ('時計を修理できる条件', '交換部品', '時計は、交換部品を用意できるかを見て買っています。', (
+            ('交換部品が店に並んでいた', '時計を買った', '時計を買いました'),
+            ('交換部品が廃番だった', '時計を見送った', '時計を見送りました'),
+        )),
+    ][:axis_count]
+    if axis_count > 1:
+        title, factor, criterion, cases = axes[0]
+        axes[0] = (title, factor, criterion, cases[:2])
+    originals = [f'{condition}ので、私は{choice}。'
+                 for _, _, _, cases in axes for condition, choice, _ in cases]
+    prepared, plan, bodies = scenario(*originals, version='karen.v3')
+    for node in bodies['nodes'].values():
+        node['units']['u1']['source_mode'] = 'RECORDED'
+    nodes = core._semantic_v4_join(plan, bodies)
+    authored = []
+    offset = 1
+    for title, factor, criterion, cases in axes:
+        anchors = [f'n{i}.u1.e1' for i in range(offset, offset + len(cases))]
+        authored.append(dict(anchors=anchors, scope='across_records', heading=title,
+            decision_factor=factor, criterion=criterion,
+            case_reading=''.join(f'「{condition}」ときは{polite}。' for condition, _, polite in cases)))
+        offset += len(cases)
+    material = json.loads(prepared.material_json)
+    raw = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, edges=[], primary_structures=authored,
+        overview=dict(node_refs=[node['node_id'] for node in nodes], title_proposal='',
+            title=WholeMapTitle(material, nodes).neutral))
+    joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, raw)
+    assert len(joined['overview']['primary_structures']) == axis_count
+    projected_edges = joined['edges']
+    assert projected_edges and not raw['edges']
+    scoped_edges = []
+    for axis, reading in zip(joined['overview']['primary_structures'], authored, strict=True):
+        refs = set(axis['node_refs'])
+        assert refs == {anchor.split('.')[0] for anchor in reading['anchors']}
+        own_edges = [edge for edge in projected_edges if {edge['from'], edge['to']} <= refs]
+        assert {edge[side] for edge in own_edges for side in ('from', 'to')} == refs
+        scoped_edges.extend(own_edges)
+        for edge in own_edges:
+            assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+            for side, clause in zip(('from', 'to'), edge['label'].split('／'), strict=True):
+                condition, choice = clause.split(' → ')
+                quote = originals[int(edge[side][1:]) - 1]
+                assert quote == f'{condition}ので、{choice}。'
+    assert len({frozenset((edge['from'], edge['to'])) for edge in scoped_edges}) == len(projected_edges)
+
+    # Another structure can refer to the same nodes for different source
+    # units. No new line belongs only to the first structure in that case.
+    visible = joined['overview']['primary_structures'][0]
+    shared = [(visible, authored[0]), (dict(visible), authored[0])]
+    edges = []
+    core._v3_admitted_choice_contrast_edges(material, nodes, shared, edges)
+    assert edges == []
+
+
 @pytest.mark.parametrize('raw_kind', ['absent', 'contradictory_edge', 'valid_edge', 'contradictory_axis'])
 def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind):
     notes = ('机で見返せるので、私は作業手順をノートに書いた。',
