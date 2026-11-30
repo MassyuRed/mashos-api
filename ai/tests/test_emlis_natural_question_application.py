@@ -565,17 +565,20 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
                                       'same-person', 'unsupported-closure', 'authored-closure',
                                       'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy',
                                       'future-other-scene', 'future-other-topic', 'future-same-scene',
-                                      'future-legacy', 'future-retry'])
+                                      'future-legacy', 'future-retry', 'river-pair', 'river-same-sight',
+                                      'river-legacy', 'river-retry'])
 def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_helper_verbs(
         natural_questions, qdb, monkeypatch, scenario):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION,
-        SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+        SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION,
+        SelfHostedNaturalReplySource,
     )
 
     future_history = scenario.startswith('future-')
-    legacy_receipt = scenario in {'legacy', 'future-legacy'}
-    retry_receipt = legacy_receipt or scenario == 'future-retry'
+    river_history = scenario.startswith('river-')
+    legacy_receipt = scenario in {'legacy', 'future-legacy', 'river-legacy'}
+    retry_receipt = legacy_receipt or scenario in {'future-retry', 'river-retry'}
     memo = '今はとても悲しいです。'
     older_memo = '今日はとても寂しかったです。'
     written = '町内の朝市で、毎回来てくれた花屋さんの出店札が外されているのを見ました。'
@@ -610,6 +613,17 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
             'そこにあった看板のことを聞いて、今の不安をEmlisは受け止めています。')
         contaminated = (current_reply + '「' + older_memo.rstrip('。') + '」とおっしゃったのは、'
                         + older_answer.rstrip('。') + 'ことも気になっていたのですね。')
+    if river_history:
+        memo = '今日は少し不安です。'
+        older_memo = '今は少し不安です。'
+        written = '自転車で帰る途中、川沿いの道に見慣れない工事の柵が並んでいるのを見ました。'
+        older_answer = ('ひとりで歩いて、川沿いの道に工事の柵が立っているのを見ました。'
+            if scenario == 'river-same-sight'
+            else '帰り道の港で、父とよく寄った売店の看板が取り外されていたのを見ました。')
+        current_reply = ('自転車で帰る途中、川沿いの道に見慣れない工事の柵が並んでいたんですね。'
+            'そこで見かけたものを教えてくださって、今日の不安をEmlisは少し知ることができました。')
+        contaminated = (current_reply + 'お父さまと寄った港の売店の看板が外されていた日と同じように、'
+            'いつもの道の見慣れた風景が変わると、少し不安になることがあるのですね。')
     post_history_reply = current_reply
     if scenario in {'unsupported-closure', 'authored-closure', 'quoted-closure',
                     'mixed-sentence', 'other-sign'}:
@@ -635,8 +649,8 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     older = insert_past(qdb, user, older_memo)
     qdb.query("update public.emotions set category=array['生活'],emotions=array[$4::text], emotion_details=$3 "
         "where id in ($1,$2)", [parent, older, json.dumps([
-            dict(type='不安' if future_history else '悲しみ', strength='strong')]),
-            '不安' if future_history else '悲しみ'])
+            dict(type='不安' if future_history or river_history else '悲しみ', strength='strong')]),
+            '不安' if future_history or river_history else '悲しみ'])
     requests = []
 
     def transport(request):
@@ -644,7 +658,8 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         requests.append(messages)
         material = messages[-1]['content']
         if written in material:
-            shows_old_record = any(text in material for text in ('写真館', '合唱練習', '教室の時間割'))
+            shows_old_record = ('港で、父' in material if river_history else
+                                any(text in material for text in ('写真館', '合唱練習', '教室の時間割')))
             body = contaminated if shows_old_record else post_history_reply
         elif older_answer in material:
             body = 'そのときのことを教えてくださったのですね。'
@@ -662,13 +677,13 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     old_started = run(owner.start(user, older))
     expected_old_question = ('「来月の先行き」について、どんなことが不安ですか？'
         if scenario == 'future-other-topic' else '「この先」について、どんなことが不安ですか？'
-        if future_history else 'なにが寂しかったんですか？')
+        if future_history else 'なにが不安なんですか？' if river_history else 'なにが寂しかったんですか？')
     assert old_started['pending_question']['text'] == expected_old_question
     old_saved = run(answer(owner, user, old_started, older_answer))
     assert old_saved['state'] == 'COMPLETED'
     assert old_saved['answer_assessment'] == ('UNRESOLVED' if future_history else 'RESOLVED')
     opened = run(owner.start(user, parent))
-    assert opened['pending_question']['text'] == ('なにが不安なんですか？' if future_history
+    assert opened['pending_question']['text'] == ('なにが不安なんですか？' if future_history or river_history
                                                  else 'なにが悲しいんですか？')
     timed_out = False
 
@@ -694,7 +709,8 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
             operation_id=pending['operation_id']))
     else:
         completed = run(answer(owner, user, opened, written))
-    included = legacy_receipt or scenario in {'same-scene', 'same-short-scene', 'same-person', 'future-same-scene'}
+    included = legacy_receipt or scenario in {
+        'same-scene', 'same-short-scene', 'same-person', 'future-same-scene', 'river-same-sight'}
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['answer_assessment'] == 'RESOLVED'
     assert completed['current_observation']['text'] == (contaminated if legacy_receipt else current_reply)
@@ -709,6 +725,7 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     expected_context = SOURCE_CONTEXT_VERSION
     if not included:
         expected_context = (SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION if future_history
+                            else SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION if river_history
                             else SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION)
     assert receipt['writer_context_version'] == expected_context
     assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
