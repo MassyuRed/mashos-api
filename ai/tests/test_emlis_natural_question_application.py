@@ -561,6 +561,51 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize('scenario', ['riverside', 'park', 'authored-habit', 'other-object', 'quoted'])
+def test_plus_answer_keeps_an_unfamiliar_sight_tied_to_its_written_route(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = '今日は少し不安です。'
+    route, item, named = ('公園前の道', '箱', '箱') if scenario == 'park' else ('川沿いの道', '工事の柵', '柵')
+    travel = '歩いて帰る途中' if scenario == 'park' else '自転車で帰る途中'
+    written_route = 'いつも通る' + route if scenario == 'authored-habit' else route
+    written = f'{travel}、{written_route}に見慣れない{item}が並んでいるのを見ました。'
+    received = (f'{travel}に見た「{route}に並ぶ見慣れない{item}」のことを教えてくださったんですね。\n\n')
+    inferred = f'普段よく通る道に、なぜかそこにあるはずのない{named}が並んでいる。'
+    if scenario == 'other-object':
+        inferred = inferred.replace(named, '車')
+    if scenario == 'quoted':
+        inferred = f'「{inferred}」と感じたのでしょうかという読みもありえます。'
+    follow = '見慣れないものが並んでいたことを、今日の不安と一緒にEmlisは受け止めています。'
+    raw = received + inferred + follow
+    expected = received + follow if scenario in {'riverside', 'park'} else raw
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query("update public.emotions set category=array['生活'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='不安', strength='weak')])])
+    requests = []
+
+    def transport(request):
+        wire = json.loads(request.content)['messages']
+        requests.append(wire)
+        body = raw if written in wire[-1]['content'] else '「今日は少し不安です」と聞きました。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['pending_question']['text'] == 'なにが不安なんですか？'
+    result = run(answer(owner, user, started, written))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize('scenario', ['actual-pair', 'strength-only', 'same-scene', 'same-short-scene',
                                       'same-person', 'unsupported-closure', 'authored-closure',
                                       'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy',

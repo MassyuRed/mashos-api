@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+import analysis_cumulative_service
 import api_deep_insight as api
 import response_microcache
 from cocolon_meaning_experience_engine.deep_insight_question import (
@@ -154,19 +155,12 @@ def api_harness(monkeypatch):
     async def release(*, lock_key, owner_id):
         assert owner_id == "test-lease"
 
-    import analysis_cumulative_service
-
-    async def map_eligible(owner):
-        assert owner == OWNER
-        return state.get("map_eligible", True)
-
     monkeypatch.setattr(api, "_resolve_user_id_from_token", resolve)
     monkeypatch.setattr(api, "sb_post_rpc", storage_rpc)
     monkeypatch.setattr(api, "_generate_candidate", generate)
     monkeypatch.setattr(api, "try_acquire_lock", acquire)
     monkeypatch.setattr(api, "release_lock", release)
     monkeypatch.setattr(analysis_cumulative_service, "_map_refresh_queue_enabled", lambda: True)
-    monkeypatch.setattr(analysis_cumulative_service, "has_watashi_map_plan", map_eligible)
     app = FastAPI()
     api.register_deep_insight_routes(app)
     return TestClient(app), state, calls, answers, input_material
@@ -372,9 +366,27 @@ def test_issue_and_exact_answer_pass_verified_owner_to_the_store(api_harness):
     })
 
 
-def test_paid_answer_saves_when_map_refresh_is_unavailable(api_harness):
-    client, state, calls, _, _ = api_harness
-    state["map_eligible"] = False
+def test_paid_answer_enqueues_map_when_map_read_is_unavailable(api_harness, monkeypatch):
+    client, _, calls, _, _ = api_harness
+
+    async def unavailable(_owner):
+        raise HTTPException(503, "analysis_cumulative_storage_unavailable")
+
+    monkeypatch.setattr(analysis_cumulative_service, "has_watashi_map_plan", unavailable)
+    response = client.post("/deep-insight/answers", headers=AUTH, json={
+        "question_id": QUESTION, "answer_text": "本人の回答",
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["question"]["answer_text"] == "本人の回答"
+    assert calls[-1] == ("deep_insight_answer_and_refresh", {
+        "p_user_id": OWNER, "p_question_id": QUESTION,
+        "p_answer_text": "本人の回答", "p_enqueue_map": True,
+    })
+
+
+def test_paid_answer_saves_when_map_refresh_is_disabled(api_harness, monkeypatch):
+    client, _, calls, _, _ = api_harness
+    monkeypatch.setattr(analysis_cumulative_service, "_map_refresh_queue_enabled", lambda: False)
     response = client.post("/deep-insight/answers", headers=AUTH, json={
         "question_id": QUESTION, "answer_text": "本人の回答",
     })

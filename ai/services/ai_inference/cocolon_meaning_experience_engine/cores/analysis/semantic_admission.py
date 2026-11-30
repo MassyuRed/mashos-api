@@ -5256,8 +5256,12 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
             grouped_merge_choices = False
-            if axes and bindings and stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
-                _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
+            if axes and bindings:
+                if merge_witnesses_enabled and merge_choice_groups:
+                    _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes, edges,
+                                                    retained_axes, existing=axes, godan=True)
+                elif stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
+                    _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
                 axes = _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained_axes)
             if not axes and not material.get('history_stage'):

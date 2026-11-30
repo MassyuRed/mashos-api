@@ -1980,6 +1980,37 @@ def _receive_initial_public_calm_effect(reply, original):
         'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
 
 
+_DAILY_ACTION_ENDINGS = {'まとめました': ('まとめる', 'まとめた'), 'たたみました': ('たたむ', 'たたんだ')}
+_DAILY_ACTION = re.compile(
+    r'(?P<action>(?:帰宅してから|夕食の(?:後|あと))[、，]?[ぁ-ゖァ-ヺ一-鿿々ー]{1,25}を)'
+    rf'(?P<verb>{"|".join(_DAILY_ACTION_ENDINGS)})')
+
+
+def _preserve_separate_daily_action(text, original):
+    """Keep the observed action without assigning a judgment to the whole day."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    source = _DAILY_ACTION.fullmatch(action)
+    if (not memo or source is None or re.search(r'丁寧|ていねい', memo)
+            or not source_context_allows_finite_hints(action)):
+        return text
+    stem = source['action']
+    present, past = _DAILY_ACTION_ENDINGS[source['verb']]
+    claim = re.compile(r'(?<=[。！？])[ \t\r\n]*(?P<claim>' + re.escape(stem + present)
+                       + r'という[、，]普段の生活も丁寧に過ごされた一日だったようです(?:ね)?。)')
+    matches = tuple(claim.finditer(_top_level_text(text) or ''))
+    if len(matches) != 1:
+        return text
+    match, = matches
+    start, end = match.span('claim')
+    if text[start:end] != match['claim']:
+        return text
+    return f'{text[:start]}{stem}{past}んですね。{text[end:]}'
+
+
 _INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
 _INITIAL_JOY_SOURCE = re.compile(r'喜び|喜ん|喜ば|嬉|うれし|歓|楽しい|楽しか|楽しん|たのし|幸せ')
 _INITIAL_JOY_ATTRIBUTION = re.compile(
@@ -2134,7 +2165,7 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text):
             'Emlisは、その一瞬の期待も、今回の不安も、大切に受け止めています。')
 
 
-def preserve_initial_request_and_time(reply, request, *, receive_free_praise_contrast=False):
+def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     """Keep written qualifiers when the initial reply restates the same phrase."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -2144,7 +2175,8 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
     if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         return reply
     original = material['current']
-    if receive_free_praise_contrast and not material.get('past_user_records'):
+    records = material.get('past_user_records', ())
+    if free_reception and not records:
         received = _receive_initial_praise_contrast(reply, original)
         if received == reply:
             received = _receive_initial_public_calm_effect(reply, original)
@@ -2154,7 +2186,6 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
     written = _top_level_text(current)
     if written is None:
         return reply
-    records = material.get('past_user_records', ())
     history = '\n'.join(row['original'].get(key) or '' for row in records
                         for key in ('memo', 'memo_action'))
     separated = _preserve_separate_action_and_selection(reply, original, history)
@@ -2203,6 +2234,8 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
     text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history)
+    if free_reception and not records:
+        text = _preserve_separate_daily_action(text, original)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)
@@ -2365,6 +2398,59 @@ _SHOP_ABSENCE_CAUSAL_SENTENCE = re.compile(
     r'(?:が[、，]?(?:今の|今日の|その時の)?(?:あなたの)?'
     r'(?:悲しさ|寂しさ|不安|気持ち)に(?:つながった|繋がった)(?:の|ん)ですね'
     r'|[、，]そしてその変化に気づいた瞬間の重みが[、，]今のあなたの気持ちを強くしているのだと思います)[。．.]')
+
+_WRITTEN_ROUTE_OBSERVATION = re.compile(
+    r'[^。！？\r\n]{1,40}途中[、，](?P<route>[^、。，！？\r\n]{2,24}道)に[、，]?'
+    r'見慣れない(?P<object>[^、。，！？\r\n]{1,18})が並んでいるのを見ました[。．.]?')
+_INFERRED_ROUTE_OBSERVATION = re.compile(
+    r'(?:(?:普段|ふだん)(?:よく)?|いつも)通る道に[、，](?:なぜか)?そこにあるはずのない'
+    r'(?P<object>[^、。，！？\r\n]{1,18})が並んでいる[。．.]')
+_AUTHORED_ROUTE_HABIT = re.compile(r'いつも|普段|ふだん|毎日|よく|通い慣れ|あるはずのない')
+
+
+def preserve_bound_answer_route_observation(reply, request, prepared):
+    """Keep an unfamiliar sight from implying a habitual route or a misplaced object."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import bound_feeling_circumstance
+
+    if (reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None
+            or not _INFERRED_ROUTE_OBSERVATION.search(reply.text)):
+        return reply
+    witness = bound_feeling_circumstance(prepared)
+    if witness is None:
+        return reply
+    answer, = prepared.thread.answers
+    source = answer.source.answer_text_private.strip()
+    start, end = witness.circumstance_range
+    if answer.source.answer_text_private[start:end].strip().rstrip('。．.') != source.rstrip('。．.'):
+        return reply
+    written = _WRITTEN_ROUTE_OBSERVATION.fullmatch(source)
+    if written is None or _top_level_text(source) != source or _AUTHORED_ROUTE_HABIT.search(source):
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json or '{}')
+    if (material.get('interpretation_corrections') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1
+            or any(_AUTHORED_ROUTE_HABIT.search(material['current'].get(field) or '')
+                   for field in ('memo', 'memo_action'))):
+        return reply
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+    for previous, sentence in zip(sentences, sentences[1:]):
+        inferred = _INFERRED_ROUTE_OBSERVATION.fullmatch(sentence.group().strip())
+        if inferred is None or not written['object'].endswith(inferred['object']):
+            continue
+        prior_text = reply.text[previous.start():previous.end()]
+        if not all(cue in prior_text for cue in (written['route'], '見慣れない' + written['object'], '並')):
+            continue
+        repaired = replace(reply, text=reply.text[:sentence.start()] + reply.text[sentence.end():])
+        try:
+            return validate_reply(repaired, request)
+        except NaturalReplyError:
+            return reply
+    return reply
 
 
 def preserve_bound_answer_sign_removal(reply, request, prepared):

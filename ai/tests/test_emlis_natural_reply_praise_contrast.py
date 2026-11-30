@@ -57,4 +57,4 @@ def test_only_the_exact_two_field_filing_notice_is_changed(memo, action, text, o
     material = NaturalReplyInput('same-source', json.dumps(source, ensure_ascii=False))
     source_reply = NaturalReply(text, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
     assert preserve_initial_request_and_time(
-        source_reply, material, receive_free_praise_contrast=enabled) == source_reply
+        source_reply, material, free_reception=enabled) == source_reply

@@ -15,6 +15,7 @@ import analysis_model_source as model_source
 import analysis_semantic_map as maps
 from analysis_plan_source_choices import WholeMapTitle
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
@@ -38,7 +39,7 @@ CHOICE_RECORDS = (
 )
 
 
-@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'grouped', 'grouped_other_actor'])
+@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped', 'grouped_other_actor'])
 def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_source, monkeypatch, variant):
     from fastapi import FastAPI
     import api_self_structure as latest
@@ -65,7 +66,8 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
         sql_script(db, migration)
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
-    other_actor = variant in ('other_actor', 'grouped_other_actor')
+    other_actor = variant.endswith('other_actor')
+    has_authored_axis = variant.startswith('authored')
     for index, (member, memo) in enumerate(zip(source_snapshot(6)['members'], CHOICE_RECORDS, strict=True), 1):
         original = member['original']
         if other_actor and index == 4:
@@ -109,7 +111,7 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
             packet['primary_structures'] = [dict(scope='across_records',
                 heading=authored_heading, decision_factor='返金の条件',
                 criterion=('返金の条件を確認できたかで、切符を買うかを選んでいます。'
-                           if variant == 'authored' else 'どの場面でも予定を優先します。'),
+                           if has_authored_axis else 'どの場面でも予定を優先します。'),
                 case_reading='返金の条件が確認できたので、私は夜行バスの切符を買いました。'
                              '返金の条件が確認できなかったので、私は夜行バスの切符を買いませんでした。',
                 anchors=[roots[record] for record in CHOICE_RECORDS[-2:]])]
@@ -155,8 +157,10 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
     expected = ['裁縫箱を選ぶ条件', '募金受付を引き受ける条件', '夜行バスの切符を買う条件']
     if other_actor:
         expected.remove('募金受付を引き受ける条件')
-    if variant == 'authored':
-        expected = [authored_heading]
+    if has_authored_axis:
+        expected[-1] = authored_heading
+        authored, = [axis for axis in axes if axis['title'] == authored_heading]
+        assert authored['description'].startswith('返金の条件を確認できたかで、切符を買うかを選んでいます。')
     assert sorted(axis['title'] for axis in axes) == sorted(expected)
     assert 'どの場面でも予定を優先します' not in payload['content_text']
     for axis in axes:
@@ -165,7 +169,12 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
     rows = db.query('select private_evidence from public.analysis_observed_artifacts where user_id=$1', [OWNER])['rows']
     assert len(rows) == 1
     review = rows[0]['private_evidence']['graph']['meaning_review']
-    assert len(review.get('original_choice_group_roots', [])) == (0 if variant == 'authored' else len(expected))
+    if has_authored_axis:
+        witnesses = [proof for proof in review[REVIEW_KEY] if proof.get('choice_group')]
+        assert len(witnesses) == len(expected) - 1
+        assert all(len(proof['roots']) == 2 and len(proof['contrasts']) == 1 for proof in witnesses)
+    else:
+        assert len(review.get('original_choice_group_roots', [])) == len(expected)
 
 
 def receipt(phase, messages, packet):

@@ -571,6 +571,57 @@ def test_initial_free_observation_does_not_turn_selected_calm_into_public_outcom
     assert len(calls) == 1
 
 
+_PIANO_REQUEST_MEMO = ('昔は、ピアノの練習を聞かれるのが苦手でした。'
+                      '今日は、自分から妹に一曲だけ聞いてほしいと頼めて嬉しかったです。')
+_PIANO_REQUEST_RECEPTION = ('以前はピアノの練習を聞かれるのが苦手だったんですね。'
+                           '今日は妹さんに自分から一曲だけ聞いてほしいと頼めたことが、嬉しかったんですね。')
+_WHOLE_DAY_FROM_RECYCLING = '帰宅してから資源ごみをまとめるという、普段の生活も丁寧に過ごされた一日だったようです。'
+
+
+@pytest.mark.parametrize('tier,memo,action,initial,follow,repaired', [
+    ('free', _PIANO_REQUEST_MEMO, '帰宅してから資源ごみをまとめました。', _PIANO_REQUEST_RECEPTION,
+     _WHOLE_DAY_FROM_RECYCLING, '帰宅してから資源ごみをまとめたんですね。'),
+    ('free', '練習で間違えても、今日は自分からもう一度弾きたいと言えて嬉しかったです。', '夕食のあと洗濯物をたたみました。',
+     '今日は自分からもう一度弾きたいと言えて嬉しかったんですね。',
+     '\n\n夕食のあと洗濯物をたたむという、普段の生活も丁寧に過ごされた一日だったようですね。',
+     '\n\n夕食のあと洗濯物をたたんだんですね。'),
+    ('free', _PIANO_REQUEST_MEMO + '普段の生活も丁寧に過ごせた一日でした。',
+     '帰宅してから資源ごみをまとめました。', _PIANO_REQUEST_RECEPTION, _WHOLE_DAY_FROM_RECYCLING, None),
+    ('free', _PIANO_REQUEST_MEMO, '帰宅してから新聞をまとめました。',
+     _PIANO_REQUEST_RECEPTION, _WHOLE_DAY_FROM_RECYCLING, None),
+    ('free', _PIANO_REQUEST_MEMO, '帰宅してから資源ごみをまとめました。', _PIANO_REQUEST_RECEPTION,
+     '「' + _WHOLE_DAY_FROM_RECYCLING + '」という言葉も残っていたんですね。', None),
+    ('plus', _PIANO_REQUEST_MEMO, '帰宅してから資源ごみをまとめました。',
+     _PIANO_REQUEST_RECEPTION, _WHOLE_DAY_FROM_RECYCLING, None),
+], ids=['actual-recycling', 'laundry', 'authored-reflection', 'different-action', 'quoted-reply', 'plus'])
+def test_initial_free_reception_keeps_separate_action_at_its_written_scope(
+        natural_case, qdb, tier, memo, action, initial, follow, repaired):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1', [
+        parent, memo, action, ['喜び'], json.dumps([dict(type='喜び', strength='medium')])])
+    raw = initial + follow
+    expected = initial + (repaired if repaired is not None else follow)
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    result = run(service.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(service.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if repaired is not None else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'
