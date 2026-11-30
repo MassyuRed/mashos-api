@@ -2059,6 +2059,48 @@ def _preserve_separate_daily_action(text, original):
     return f'{text[:start]}{stem}{past}んですね。{text[end:]}'
 
 
+_INITIAL_ACTION_CAUSE = (
+    r'(?:その(?:気持ち|思い|嬉しさ|喜び)から|そのため|このため|それで|だから|その結果|結果として)[、，,]'
+)
+_INITIAL_ACTION_OBJECT = re.compile(r'([一-鿿々ァ-ヺー]+)を')
+_INITIAL_ACTION_PAST_ENDINGS = {'いました': 'った', 'きました': 'いた', 'ぎました': 'いだ',
+    'しました': 'した', 'ちました': 'った', 'びました': 'んだ', 'みました': 'んだ', 'りました': 'った'}
+
+
+def _preserve_separate_action_cause(text, original):
+    """Undo a generated causal link to an exact, separately written action."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    target = _INITIAL_ACTION_OBJECT.search(action)
+    if (not memo or target is None or target[1] in memo
+            or not source_context_allows_finite_hints(action)
+            or re.search(_INITIAL_ACTION_CAUSE, action)
+            or not _bounded_structural_action_endpoint(action)):
+        return text
+    actions = [action]
+    for polite, plain in _INITIAL_ACTION_PAST_ENDINGS.items():
+        if action.endswith(polite):
+            actions.append(action.removesuffix(polite) + plain)
+            break
+    surface = '|'.join(re.escape(value) for value in actions)
+    claim = re.compile(r'(?<=[。！？])[ \t\r\n]*(?P<claim>' + _INITIAL_ACTION_CAUSE
+                       + rf'[ \t\u3000]*(?P<action>{surface})'
+                         r'(?:ん?ですね|という(?:行動|こと)[^。！？\r\n]*)。)')
+    matches = tuple(claim.finditer(_top_level_text(text) or ''))
+    if len(matches) != 1:
+        return text
+    match, = matches
+    start, end = match.span('claim')
+    if text[start:end] != match['claim']:
+        return text
+    action = match['action']
+    closing = 'ね。' if action.endswith('ました') else 'んですね。'
+    return text[:start] + action + closing + text[end:]
+
+
 _INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
 _INITIAL_JOY_SOURCE = re.compile(r'喜び|喜ん|喜ば|嬉|うれし|歓|楽しい|楽しか|楽しん|たのし|幸せ')
 _INITIAL_JOY_ATTRIBUTION = re.compile(
@@ -2286,6 +2328,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history)
     if free_reception and not records:
         text = _preserve_separate_daily_action(text, original)
+        text = _preserve_separate_action_cause(text, original)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)

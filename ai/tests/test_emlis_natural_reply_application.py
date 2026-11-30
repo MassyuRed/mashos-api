@@ -622,6 +622,62 @@ def test_initial_free_reception_keeps_separate_action_at_its_written_scope(
     assert len(calls) == 1
 
 
+_BIRD_TICKET_INSIGHT = '前から、切符に描かれた鳥の絵が好きだったんだと今日ふと気づきました。'
+_BIRD_TICKET_RECEPTION = (
+    'ふと気づいた「切符の鳥の絵」が、あなたにとって前から好きだったものだったんですね。そのことに気づいて、嬉しくなりました。')
+_BIRD_TICKET_ACTION = '帰りに封筒を一枚買いました。'
+_BIRD_TICKET_ACTION_CAUSE = 'その気持ちから、帰りに封筒を一枚買ったという行動も、とても自然で素敵に感じます。'
+_BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、その後の行動を大切に思っているのを感じて、一緒に喜んでいました。'
+
+
+@pytest.mark.parametrize(('memo', 'action', 'opening', 'continuation', 'closing', 'expected_action'), [
+    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
+     '\n' + _BIRD_TICKET_ACTION_CAUSE, '\n' + _BIRD_TICKET_FOLLOW, '\n帰りに封筒を一枚買ったんですね。'),
+    ('昔の写真を見て、庭の朝顔が前から好きだったと気づきました。', '休憩中に温かい麦茶を飲みました。',
+     '庭の朝顔が前から好きだったことに気づいたんですね。',
+     'それで、休憩中に温かい麦茶を飲んだんですね。', '写真の話を聞かせてくださり、ありがとうございます。',
+     '休憩中に温かい麦茶を飲んだんですね。'),
+    (_BIRD_TICKET_INSIGHT, 'その気持ちから、' + _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
+     '\n' + _BIRD_TICKET_ACTION_CAUSE, '', None),
+    (_BIRD_TICKET_INSIGHT + '切符を保存したくなったので封筒を買うことにしました。',
+     _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION, '\n' + _BIRD_TICKET_ACTION_CAUSE, '', None),
+    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION.replace('一枚', '二枚'), _BIRD_TICKET_RECEPTION,
+     '\n' + _BIRD_TICKET_ACTION_CAUSE, '', None),
+    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
+     '\n帰りに封筒を一枚買ったんですね。', '', None),
+    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
+     '\n「' + _BIRD_TICKET_ACTION_CAUSE + '」という話も聞いたんですね。', '', None),
+], ids=['live-ticket', 'other-scene', 'authored-action-cause', 'authored-memo-cause', 'different-action',
+        'independent-action', 'quoted-cause'])
+def test_free_initial_reply_preserves_independent_action_without_inventing_a_cause(
+        natural_case, qdb, monkeypatch, memo, action, opening, continuation, closing, expected_action):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1", [
+        parent, memo, action, ['喜び'], json.dumps([dict(type='喜び', strength='weak')], ensure_ascii=False)])
+    raw = opening + continuation + closing
+    expected = opening + (expected_action or continuation) + closing
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    generated = run(owner.start(user, parent))
+    assert generated['state'] == 'COMPLETED' and generated['issued_count'] == 0
+    assert generated['current_observation']['text'] == expected
+    reread = run(owner.get(user, parent))
+    assert reread['revision'] == generated['revision']
+    assert reread['current_observation'] == generated['current_observation']
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected_action is not None else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'
