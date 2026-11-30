@@ -38,7 +38,7 @@ CHOICE_RECORDS = (
 )
 
 
-@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored'])
+@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'grouped', 'grouped_other_actor'])
 def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_source, monkeypatch, variant):
     from fastapi import FastAPI
     import api_self_structure as latest
@@ -65,9 +65,10 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
         sql_script(db, migration)
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+    other_actor = variant in ('other_actor', 'grouped_other_actor')
     for index, (member, memo) in enumerate(zip(source_snapshot(6)['members'], CHOICE_RECORDS, strict=True), 1):
         original = member['original']
-        if variant == 'other_actor' and index == 4:
+        if other_actor and index == 4:
             memo = memo.replace('私は', '姉は')
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [original['id'], OWNER, f'2026-11-1{index}T01:00:00', memo, '', original['category'],
@@ -91,12 +92,20 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
         messages = body['messages']
         kind, phase, packet = bind_reply(messages)
         seen.append((kind, phase))
+        if (kind, phase) == ('MERGE', 'NODES') and variant.startswith('grouped'):
+            codec = wire.response_codec(messages)
+            canonical = codec.decode(packet)
+            # A model may read a definite written decision as a judgement.
+            for node in canonical['nodes'].values():
+                for unit in node['units'].values():
+                    unit['source_mode'] = 'PERSON_JUDGMENT'
+            packet = codec.encode(canonical)
         if (kind, phase) == ('MERGE', 'RELATIONS'):
             material = json.loads(wire.legacy_messages(messages)[1]['content'])
             roots = {root['quote']: f"{node['node_id']}.u{i}.e{j}"
                 for node in material['candidate_nodes'] for i, unit in enumerate(node['units'], 1)
                 for j, root in enumerate(unit['evidence'], 1)}
-            assert set(roots) >= set(CHOICE_RECORDS if variant != 'other_actor' else CHOICE_RECORDS[:3] + CHOICE_RECORDS[4:])
+            assert set(roots) >= set(CHOICE_RECORDS[:3] + CHOICE_RECORDS[4:] if other_actor else CHOICE_RECORDS)
             packet['primary_structures'] = [dict(scope='across_records',
                 heading=authored_heading, decision_factor='返金の条件',
                 criterion=('返金の条件を確認できたかで、切符を買うかを選んでいます。'
@@ -139,11 +148,12 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
 
     payload = asyncio.run(read_normal())
     assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
-    assert payload['map_context']['mapped_count'] == payload['map_context']['source_count'] == 6
+    assert payload['map_context']['source_count'] == 6
+    assert payload['map_context']['mapped_count'] == (4 if variant == 'grouped_other_actor' else 6)
     graph = payload['meta']
     axes = graph['overview']['primary_structures']
     expected = ['裁縫箱を選ぶ条件', '募金受付を引き受ける条件', '夜行バスの切符を買う条件']
-    if variant == 'other_actor':
+    if other_actor:
         expected.remove('募金受付を引き受ける条件')
     if variant == 'authored':
         expected = [authored_heading]

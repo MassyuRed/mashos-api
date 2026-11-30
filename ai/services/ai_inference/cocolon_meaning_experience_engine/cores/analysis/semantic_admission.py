@@ -4259,6 +4259,43 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     return visible
 
 
+def _v3_read_grouped_merge_choices(prepared, material, nodes, retained):
+    """Recover finite choices when the admitted synthesis grouped their exact roots."""
+    if prepared.map_correction_sources_json or prepared.active_source_updates:
+        return []
+    record_fields = {}
+    for field in material['field_manifest']:
+        record_fields.setdefault(field['record'], []).append(field['field'])
+    original_roots = {}
+    for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
+        number = field['field']
+        if (node['perspective'] == 'SELF' and len(quote) <= 80 and quote == field['text']
+                and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
+                and (field['source_role'], field['field_path']) == ('ORIGINAL_INPUT', 'memo')
+                and field.get('fragment_is_complete_field') and record_fields[field['record']] == [number]):
+            original_roots.setdefault(number, (quote, node['node_id']))
+
+    witnesses, source_nodes, edges, bindings = [], {}, [], []
+    for number, (quote, source_node) in sorted(original_roots.items()):
+        if not _CHOICE_LINK.search(quote):
+            continue
+        # The classification of the entire combined unit cannot qualify an
+        # independently written finite clause. The existing reader verifies it.
+        ref = f'n{len(witnesses) + 1}'
+        witnesses.append(dict(node_id=ref, title=quote, perspective='SELF', meaning='',
+            units=[dict(evidence=[dict(field=number, quote=quote)], source_mode='RECORDED', unknowns=[])]))
+        source_nodes[ref] = source_node
+    exact = _v3_read_original_choice_groups(prepared, material, witnesses, edges, bindings, godan=True)
+    if not exact:
+        return []
+    group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
+    visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
+        for axis in exact]
+    if retained is not None:
+        retained.extend((axis, dict(witnessed_grouped_merge_choices=group)) for axis in visible)
+    return visible
+
+
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
     from .structure_relations import written_structure_factors
@@ -5218,6 +5255,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
+            grouped_merge_choices = False
             if axes and bindings and stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
                 _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
@@ -5243,11 +5281,15 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 if not axes and stage is None:
                     axes = _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes)
             if not axes and merge_witnesses_enabled and merge_choice_groups:
-                axes = _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes,
+                view = _semantic_v4_view(prepared)
+                axes = _v3_read_original_choice_groups(view, material, nodes,
                     edges, retained_axes, godan=True)
+                if not axes:
+                    axes = _v3_read_grouped_merge_choices(view, material, nodes, retained_axes)
+                    grouped_merge_choices = bool(axes)
             if binding_error is not None and not axes:
                 raise binding_error
-            derived = _v3_source_contrast_edge(material, nodes, axes, edges)
+            derived = None if grouped_merge_choices else _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
                 edges.append(derived)
             _v3_grounded_choice_meanings(material, nodes)
