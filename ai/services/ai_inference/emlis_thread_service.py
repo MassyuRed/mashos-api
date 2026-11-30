@@ -1252,11 +1252,12 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_bound_answer_frequency, preserve_bound_answer_obstruction,
+            preserve_bound_answer_concern, preserve_bound_answer_frequency, preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_received_contrast_pairs, preserve_standalone_question_opening,
+            preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
@@ -1521,6 +1522,7 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_obstruction(preserved, material, prepared_meaning)
+                    preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
@@ -1544,6 +1546,8 @@ class EmlisThreadService:
                     and (response_stage == 'PRE_QUESTION' or current_only)):
                 if plus_feeling_opening:
                     preserved = preserve_standalone_question_opening(candidate, snapshot['original'])
+                elif concern_anchor:
+                    preserved = preserve_unspecified_concern_opening(candidate, snapshot['original'], concern_anchor)
                 else:
                     preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                                  first_skip=current_only)

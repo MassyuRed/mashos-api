@@ -200,6 +200,60 @@ def test_qualified_concern_preserves_previous_checkpoint_and_unresolved_answers(
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize('scenario', [
+    'live-library', 'independent', 'authored-link', 'other-object', 'quoted', 'existing-receipt',
+])
+def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natural_questions, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    written = '掲示板で工事のお知らせを見かけました。週末に図書館が開くのか、まだ分からないことが気がかりです。'
+    link = '掲示板のお知らせを見て'
+    first = '週末に図書館が開くかどうか、{link}まだ分からないことが気になっていらっしゃるんですね。'
+    follow = ('その「この先のことが少し不安」という気持ち、Emlis もよく分かります。'
+        '不確かな未来に対して、心が少し重くなるのは自然なことだと思います。今は分からないままでも大丈夫ですよ。')
+    if scenario == 'independent':
+        link = ''
+    elif scenario == 'authored-link':
+        written = ('掲示板で工事のお知らせを見たことをきっかけに、'
+            '週末に図書館が開くのか、まだ分からないことが気がかりです。')
+    elif scenario == 'other-object':
+        link = '掲示板の写真を見て'
+    elif scenario == 'quoted':
+        first = '「' + first + '」と聞こえる言葉です。'
+    provider_text = first.format(link=link) + follow
+    expected = first.format(link='') + follow if scenario == 'live-library' else provider_text
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=_CONCERN_MEMO)
+    calls = []
+
+    async def provider(material):
+        data = json.loads(material.material_json)
+        calls.append(data)
+        text = provider_text if data['current_answers'] else 'この先のことが、まだ少し不安なのですね。'
+        return NaturalReply(text, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    initial = run(owner.start(user, parent))
+    assert initial['pending_question']['text'] == '「この先」について、どんなことが不安ですか？'
+    with monkeypatch.context() as previous_version:
+        if scenario == 'existing-receipt':
+            previous_version.setattr('cocolon_meaning_experience_engine.natural_reply.preserve_bound_answer_concern',
+                lambda reply, *_: reply)
+        completed = run(answer(owner, user, initial, written))
+    assert completed['state'] == 'COMPLETED'
+    assert completed['answer_assessment'] == ('UNRESOLVED' if scenario == 'authored-link' else 'RESOLVED')
+    assert completed['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == completed
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt = [row['payload'] for row in saved['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (provider_text if provider_text != expected else None)
+    authored, = [row for row in saved['events'] if row['kind'] == 'ANSWER']
+    assert authored['payload']['source']['answer_text_private'] == written
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(('reply', 'accepted'), [
     ('あなたは資料を書かなかったのですね。', True),
     ('あなたは資料を書いたのですね。', False),

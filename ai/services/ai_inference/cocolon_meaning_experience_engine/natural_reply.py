@@ -1637,6 +1637,48 @@ def preserve_standalone_question_opening(reply, original):
     return replace(reply, text=text) if text != reply.text else reply
 
 
+_CONCERN_QUALIFIERS = r'(?:まだ|少し|とても|ずっと|漠然と){0,2}'
+_WRITTEN_CONCERN_FEELING = re.compile(
+    rf'(?P<qualifiers>{_CONCERN_QUALIFIERS})不安(?:だ|です|なんです|がある)?\Z')
+_UNSUPPORTED_CONCERN_REASON = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?:今は|いまは)?(?:まだ)?'
+    r'(?:先(?:のこと)?が(?:見えない|見通せない|分からない|わからない)|見通しが立たない)'
+    r'(?:からこそ|から|ため|ので)[、，][ \t]*(?:そんな|その)?(?:小さな|少しの)?'
+    r'不安が(?:生まれる|湧いてくる|出てくる)(?:のかもしれません|のでしょう)(?:ね)?。\Z')
+
+
+def preserve_unspecified_concern_opening(reply, original, anchor):
+    """Keep the owned concern and leave its unknown reason to the issued question."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    authored = _WRITTEN_CONCERN_FEELING.search(anchor)
+    memo = (original.get('memo') or '').strip().rstrip('。．.!！')
+    if (reply.model != QWEN_9B_NATURAL_ALIAS or authored is None or memo != anchor
+            or (original.get('memo_action') or '').strip()):
+        return reply
+    topic = re.escape(anchor[:authored.start()])
+    opening = re.match(rf'{topic}(?P<qualifiers>{_CONCERN_QUALIFIERS})不安'
+                       r'(?:だと感じて(?:いる|いらっしゃる)んですね|なんですね|なのですね|がある(?:ん|の)ですね)。',
+                       reply.text)
+    visible = _top_level_text(reply.text)
+    if opening is None or visible is None:
+        return reply
+
+    reason = _UNSUPPORTED_CONCERN_REASON.search(visible, opening.end())
+    end = (reason.start() if reason and reply.text[reason.start():reason.end()] == reason.group()
+           else len(reply.text))
+    text = reply.text[:end].rstrip()
+    for adjective in reversed(tuple(_OPENING_DIMINISHED_FEELING.finditer(visible, opening.end(), end))):
+        start, stop = adjective.span()
+        if text.startswith('不安の気持ち', stop):
+            text = text[:start] + '不安な気持ち' + text[stop + len('不安の気持ち'):]
+        else:
+            text = text[:start] + text[stop:]
+    start, stop = opening.span('qualifiers')
+    text = text[:start] + authored['qualifiers'] + text[stop:]
+    return replace(reply, text=text) if text != reply.text else reply
+
+
 def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
     """Keep source-owned pairs separate and omit unsupported combined labels."""
     from emlis_ai_grounded_human_reception import (
@@ -2060,11 +2102,13 @@ def _preserve_separate_daily_action(text, original):
 
 
 _INITIAL_ACTION_CAUSE = (
-    r'(?:その(?:気持ち|思い|嬉しさ|喜び)から|そのため|このため|それで|だから|その結果|結果として)[、，,]'
+    r'(?:その(?:気持ち|思い|嬉しさ|喜び|気[づ付]き|発見)から|そのため|このため|それで|だから|その結果|結果として)[、，,]'
 )
 _INITIAL_ACTION_OBJECT = re.compile(r'([一-鿿々ァ-ヺー]+)を')
-_INITIAL_ACTION_PAST_ENDINGS = {'いました': 'った', 'きました': 'いた', 'ぎました': 'いだ',
-    'しました': 'した', 'ちました': 'った', 'びました': 'んだ', 'みました': 'んだ', 'りました': 'った'}
+_INITIAL_ACTION_PAST_ENDINGS = {'いました': ('った', 'われた'), 'きました': ('いた', 'かれた'),
+    'ぎました': ('いだ', 'がれた'), 'しました': ('した', 'された'), 'ちました': ('った', 'たれた'),
+    'びました': ('んだ', 'ばれた'), 'みました': ('んだ', 'まれた'), 'りました': ('った', 'られた')}
+_INITIAL_ACTION_USE_INTENT = re.compile(r'たい|つもり|予定|目的|ため|ようと思|教えて|方法|使い道')
 
 
 def _preserve_separate_action_cause(text, original):
@@ -2077,18 +2121,19 @@ def _preserve_separate_action_cause(text, original):
     target = _INITIAL_ACTION_OBJECT.search(action)
     if (not memo or target is None or target[1] in memo
             or not source_context_allows_finite_hints(action)
-            or re.search(_INITIAL_ACTION_CAUSE, action)
+            or any(re.search(_INITIAL_ACTION_CAUSE, source) for source in (memo, action))
             or not _bounded_structural_action_endpoint(action)):
         return text
-    actions = [action]
-    for polite, plain in _INITIAL_ACTION_PAST_ENDINGS.items():
+    actions = {action: action}
+    for polite, (plain, honorific) in _INITIAL_ACTION_PAST_ENDINGS.items():
         if action.endswith(polite):
-            actions.append(action.removesuffix(polite) + plain)
+            stem = action.removesuffix(polite)
+            actions.update({stem + plain: stem + plain, stem + honorific: stem + plain})
             break
     surface = '|'.join(re.escape(value) for value in actions)
     claim = re.compile(r'(?<=[。！？])[ \t\r\n]*(?P<claim>' + _INITIAL_ACTION_CAUSE
                        + rf'[ \t\u3000]*(?P<action>{surface})'
-                         r'(?:ん?ですね|という(?:行動|こと)[^。！？\r\n]*)。)')
+                         r'(?:(?:の|ん)?ですね|という(?:行動|こと)[^。！？\r\n]*)。)')
     matches = tuple(claim.finditer(_top_level_text(text) or ''))
     if len(matches) != 1:
         return text
@@ -2096,9 +2141,17 @@ def _preserve_separate_action_cause(text, original):
     start, end = match.span('claim')
     if text[start:end] != match['claim']:
         return text
-    action = match['action']
-    closing = 'ね。' if action.endswith('ました') else 'んですね。'
-    return text[:start] + action + closing + text[end:]
+    written_action = actions[match['action']]
+    closing = 'ね。' if written_action.endswith('ました') else 'んですね。'
+    tail = text[end:]
+    if (action.endswith(('買いました', '買った'))
+            and not _INITIAL_ACTION_USE_INTENT.search(memo + '\n' + action)):
+        # Preserve a separate purchase without proposing what the writer will use it for.
+        proposed_use = re.compile(rf'[ \t\r\n]*(?:新しい|その|買った){re.escape(target[1])}で[、，]'
+                                  r'[^。！？\r\n]{1,125}できるかもしれません。')
+        if proposed_use.fullmatch(_top_level_text(tail) or '') and proposed_use.fullmatch(tail):
+            tail = ''
+    return text[:start] + written_action + closing + tail
 
 
 _INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
@@ -2122,6 +2175,8 @@ _INITIAL_REALIZATION_VALUE = re.compile(
     r'(?:あなた|ご自身)が[^。！？\r\n]{1,100}?を(?:大切|大事)に思っている'
     r'(?:のを感じ|と感じ|ことが伝わっ)て[、，][ \t]*'
     r'(?:一緒に)?(?:喜んでいました|喜んでいます|(?:嬉|うれ)しいです)。)\Z')
+_INITIAL_REALIZATION_WARMTH = re.compile(
+    r'(?<=ということ)(?P<claim>[、，](?:とても|すごく|本当に)?(?:温|暖|あたた)かい気持ちですね。)')
 
 
 def _preserve_realization_separate_from_selected_joy(text, original, written):
@@ -2151,6 +2206,11 @@ def _preserve_realization_separate_from_selected_joy(text, original, written):
             start, end = cause.span('claim')
             if text[start:end] == cause['claim']:
                 text = text[:cause.start()] + text[end:]
+    warmth = _INITIAL_REALIZATION_WARMTH.search(visible)
+    if warmth is not None and not re.search(r'(?:温|暖|あたた)か', written):
+        start, end = warmth.span('claim')
+        if text[start:end] == warmth['claim'] and not re.search(r'[。！？]', visible[:start]):
+            text = text[:start] + 'が、Emlisにも伝わりました。' + text[end:]
     return text
 
 
@@ -2657,6 +2717,53 @@ def preserve_bound_answer_obstruction(reply, request, prepared):
         except NaturalReplyError:
             return reply
     return reply
+
+
+def preserve_bound_answer_concern(reply, request, prepared):
+    """Remove an unsupported sighting-to-uncertainty link from a received sentence."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import (
+        _CONCERN_ANSWER_CURRENT, _CONCERN_ANSWER_WITNESS, witnessed_concern_answer_clauses,
+    )
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None:
+        return reply
+    update = prepared.checkpoint.answer_update
+    if (prepared.checkpoint.assessment_status != 'RESOLVED' or update is None or len(prepared.thread.answers) != 1
+            or tuple(item.temporal_binding.relative_relation for item in update.updates)
+                != ('past_before_answer', 'answer_present_concern')):
+        return reply
+    answer, = prepared.thread.answers
+    clauses = witnessed_concern_answer_clauses(answer.source.answer_text_private)
+    if clauses is None or update.answer_source_ref != answer.envelope.envelope_id:
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json or '{}')
+    if (material.get('interpretation_corrections') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1):
+        return reply
+
+    observation = _CONCERN_ANSWER_WITNESS.fullmatch(clauses[0])
+    concern = _CONCERN_ANSWER_CURRENT.fullmatch(clauses[1])
+    place, obj = observation['place'], observation['object']
+    objects = {obj}
+    if place:
+        objects.update((place + 'で' + obj, place + 'の' + obj, place + 'の' + obj.rsplit('の', 1)[-1]))
+    sight = '|'.join(re.escape(value) for value in sorted(objects))
+    when, subject, predicate = (re.escape(concern[key]) for key in ('when', 'subject', 'predicate'))
+    link = re.compile(
+        rf'{when}(?:に|の)?[、，]?[ \t]*{subject}が{predicate}(?:のか|か(?:どうか)?)[、，][ \t]*'
+        rf'(?P<link>(?:{sight})を(?:見かけて|目にして|見て)(?:から|ので)?[、，]?[ \t]*)'
+        r'(?=まだ(?:分からない|わからない)ことが(?:気にな|気がかり|気掛かり))')
+    visible = _top_level_text(reply.text)
+    matches = tuple(link.finditer(visible)) if visible is not None else ()
+    if len(matches) != 1 or reply.text[matches[0].start():matches[0].end()] != matches[0].group():
+        return reply
+    start, end = matches[0].span('link')
+    try:
+        return validate_reply(replace(reply, text=reply.text[:start] + reply.text[end:]), request)
+    except NaturalReplyError:
+        return reply
 
 
 def preserve_bound_answer_sign_removal(reply, request, prepared):

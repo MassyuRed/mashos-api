@@ -627,6 +627,11 @@ _BIRD_TICKET_RECEPTION = 'ふと気づいた「切符の鳥の絵」が、あな
 _BIRD_TICKET_ACTION = '帰りに封筒を一枚買いました。'
 _BIRD_TICKET_ACTION_CAUSE = 'その気持ちから、帰りに封筒を一枚買ったという行動も、とても自然で素敵に感じます。'
 _BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、その後の行動を大切に思っているのを感じて、一緒に喜んでいました。'
+_PICTURE_BOOK_INSIGHT = '前から、古い絵本に描かれた猫の絵が好きだったんだと今日ふと気づきました。'
+_PICTURE_BOOK_ACTION = '帰りにクリップを一箱買いました。'
+_PICTURE_BOOK_OPENING = 'ふと気づいた「昔の絵本に描かれた猫の絵が好きだった」ということ'
+_PICTURE_BOOK_CAUSE = 'その気づきから、帰りにクリップを一箱買われたのですね。'
+_PICTURE_BOOK_USE = '新しいクリップで、その好きな猫の絵を大切に飾ったり、新しい思い出を綴ったりできるかもしれません。'
 
 
 @pytest.mark.parametrize(('memo', 'action', 'opening', 'continuation', 'closing', 'expected_action'), [
@@ -676,6 +681,15 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
 
 
 @pytest.mark.parametrize(('memo', 'action', 'emotion', 'raw', 'expected'), [
+    (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION, '喜び',
+     _PICTURE_BOOK_OPENING + '、とても温かい気持ちですね。' + _PICTURE_BOOK_CAUSE + _PICTURE_BOOK_USE,
+     _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。帰りにクリップを一箱買ったんですね。'),
+    (_PICTURE_BOOK_INSIGHT + 'その絵に気づいて、とても温かい気持ちになりました。',
+     'その気づきから、' + _PICTURE_BOOK_ACTION + 'クリップで猫の絵を飾りたいです。', '喜び',
+     _PICTURE_BOOK_OPENING + '、とても温かい気持ちですね。' + _PICTURE_BOOK_CAUSE + _PICTURE_BOOK_USE, None),
+    (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION + '買ったクリップで猫の絵を飾りたいです。', '喜び',
+     _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。帰りにクリップを一箱買ったんですね。'
+     + _PICTURE_BOOK_USE, None),
     (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, '喜び',
      _BIRD_TICKET_RECEPTION + 'そのことに気づいて、嬉しくなりました。\n'
      + _BIRD_TICKET_ACTION_CAUSE + '\n' + _BIRD_TICKET_FOLLOW,
@@ -702,7 +716,8 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
      '図が見やすくなったと気づいたんですね。「そのことに気づいて、嬉しくなりました。」という表現もありますね。', None),
     ('駅の前に本屋さんができたと気づきました。', '近くに本屋さんができて、よかったです。', '喜び',
      '駅の前に本屋さんができたと気づいたんですね。そのことに気づいて、嬉しくなりました。', None),
-], ids=['live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
+], ids=['live-picture-book', 'authored-warmth-cause-and-use', 'authored-use',
+        'live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
         'reported-realization', 'quoted-generation', 'authored-positive-reaction'])
 def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value(
         natural_case, qdb, monkeypatch, memo, action, emotion, raw, expected):
@@ -2566,6 +2581,71 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
     assert result['current_observation']['text'] == expected
     assert result['pending_question']['text'] == '「これから」について、どんなことが不安ですか？'
     assert run(owner.get(user, parent)) == result
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize(('memo', 'raw', 'expected', 'question'), [
+    ('この先のことがまだ少し不安です。',
+     'この先のことが少し不安だと感じているんですね。その弱々しい不安の気持ち、Emlis も確かに受け取りました。'
+     '今はまだ先が見えないからこそ、そんな小さな不安が生まれるのかもしれません。',
+     'この先のことがまだ少し不安だと感じているんですね。その不安な気持ち、Emlis も確かに受け取りました。',
+     '「この先」について、どんなことが不安ですか？'),
+    ('将来について少し不安です。',
+     '将来について少し不安なんですね。その弱々しい気持ち、Emlisにも伝わりました。'
+     '\n先が見通せないので、その不安が湧いてくるのかもしれませんね。',
+     '将来について少し不安なんですね。その気持ち、Emlisにも伝わりました。',
+     '「将来」について、どんなことが不安ですか？'),
+    ('今後がまだ少し不安です。',
+     '今後がまだ少し不安なんですね。その気持ちをEmlisは受け止めています。', None,
+     '「今後」について、どんなことが不安ですか？'),
+    ('今後がとても不安です。',
+     '今後がとても不安なんですね。その気持ちをEmlisは受け止めています。', None,
+     '「今後」について、どんなことが不安ですか？'),
+    ('今後がまだ少し不安です。',
+     '今後がまだ少し不安なんですね。「今はまだ先が見えないからこそ、そんな小さな不安が生まれるのかもしれません。」',
+     None, '「今後」について、どんなことが不安ですか？'),
+    ('次の予定が見通せないので、この先のことがまだ少し不安です。',
+     '次の予定が見通せないので、この先のことがまだ少し不安なんですね。'
+     'その不安を聞かせてくださって、ありがとうございます。', None, None),
+], ids=['actual-plus', 'another-topic', 'authored-mild', 'authored-strong', 'quoted-tail', 'authored-cause'])
+def test_plus_current_concern_saves_authored_qualifiers_without_inventing_a_reason(
+        natural_case, qdb, monkeypatch, memo, raw, expected, question):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+    )
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action='',category=array['生活'],"
+              "emotions=array['不安'],emotion_details=$3 where id=$1",
+              [parent, memo, json.dumps([dict(type='不安', strength='weak')], ensure_ascii=False)])
+    sent = []
+
+    def transport(request):
+        sent.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == ('AWAITING_ANSWER' if question else 'COMPLETED'), opened
+    assert opened['issued_count'] == (1 if question else 0)
+    if question:
+        assert opened['pending_question']['text'] == question
+    text = expected or raw
+    assert opened['current_observation']['text'] == text
+    assert run(owner.get(user, parent)) == opened
+    stored = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in stored['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    if question:
+        assert receipt.get('writer_context_version') == UNSPECIFIED_CONCERN_CONTEXT_VERSION
+    assert receipt['reply']['text'] == text
+    assert receipt.get('provider_reply_text') == (raw if expected else None)
+    assert stored['original']['memo'] == memo
     assert len(sent) == 1
 
 

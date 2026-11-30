@@ -381,13 +381,13 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
 _CONCERN_ANSWER_SELF = r'(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)[、，,]?)?'
 _CONCERN_ANSWER_TERM = r'[^はがも、，,。．.!！?？\s「」『』]{1,48}?'
 _CONCERN_ANSWER_WITNESS = re.compile(
-    rf'{_CONCERN_ANSWER_SELF}(?:{_CONCERN_ANSWER_TERM}で)?{_CONCERN_ANSWER_TERM}を'
+    rf'{_CONCERN_ANSWER_SELF}(?:(?P<place>{_CONCERN_ANSWER_TERM})で)?(?P<object>{_CONCERN_ANSWER_TERM})を'
     r'(?:見かけ(?:た|ました)|目に(?:した|しました)|見(?:た|ました))')
 _CONCERN_ANSWER_CURRENT = re.compile(
     rf'{_CONCERN_ANSWER_SELF}(?:今は[、，,]?)?'
-    r'(?:明日|明後日|週末|来週|来月|来年)(?:に|の)?[、，,]?[ \t\u3000]*'
-    rf'{_CONCERN_ANSWER_TERM}が'
-    r'(?:動く|動かない|運行する|運行しない|走る|走らない|来る|来ない|開く|開かない|'
+    r'(?P<when>明日|明後日|週末|来週|来月|来年)(?:に|の)?[、，,]?[ \t\u3000]*'
+    rf'(?P<subject>{_CONCERN_ANSWER_TERM})が'
+    r'(?P<predicate>動く|動かない|運行する|運行しない|走る|走らない|来る|来ない|開く|開かない|'
     r'開ける|開けない|再開する|再開しない|終わる|終わらない|間に合う|間に合わない|'
     r'使える|使えない|通れる|通れない)(?:の)?か[、，,]?'
     r'まだ(?:分からない|わからない)ことが(?:少し)?気(?:がかり|掛かり)(?:です|だ)')
