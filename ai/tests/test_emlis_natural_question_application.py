@@ -240,14 +240,22 @@ def test_underspecified_feeling_gets_one_bound_question_and_an_event_answer(natu
      'つらかった理由を「上司に私の努力を否定されました」と教えてくださったんですね。'),
     ('会議がうまくできませんでした', '会議がうまくできなかったことが、つらかったんですね。',
      '会議がうまくできなかったことが、つらかったんですね。'),
+    ('会議がうまくできませんでした',
+     '仕事で会議がうまくできず、悲しみを感じてつらかったんですね。そのときの気持ちを Emlis は受け取りました。',
+     '仕事で会議がうまくできず、つらかったんですね。そのときの気持ちを Emlis は受け取りました。'),
+    ('会議で悲しみを抑えられませんでした',
+     '会議で悲しみを抑えられず、悲しみを感じてつらかったんですね。',
+     '会議で悲しみを抑えられず、悲しみを感じてつらかったんですね。'),
 ])
 def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
-        natural_questions, monkeypatch, written, provider_text, expected):
+        natural_questions, qdb, monkeypatch, written, provider_text, expected):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
 
     user, parent, _, _ = natural_questions(tier='plus', memo='つらかったんです')
+    qdb.query("update public.emotions set emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
     requests = []
 
     def complete(request):

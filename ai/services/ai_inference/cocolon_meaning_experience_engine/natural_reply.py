@@ -1778,6 +1778,8 @@ _BOUND_ANSWER_GENERIC = re.compile(
 _DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
     r'(?:そうだった(?:ん|の)です(?:ね)?|教えてくださってありがとうございます'
     r'|お?(?:つら|辛)い思いをされましたね|(?:つら|辛)かった(?:ん|の)ですね)[。．.!！]?')
+_SELECTED_FEELING_JOINED_TO_DISTRESS = re.compile(
+    r'[、，](?P<label>喜び|悲しみ|怒り|不安|平穏)を感じて[、，]?(?=(?:つら|辛)かった)')
 
 
 def _can_quote_answer_scene(scene):
@@ -1792,15 +1794,20 @@ def _bound_answer_observation(scene):
 
 
 def preserve_bound_distress_answer(reply, request, prepared):
-    """Receive the reason when a bound past-distress answer got only an acknowledgement."""
+    """Preserve the answered cause of a stated feeling in the recipient reply."""
+    from emlis_ai_grounded_observation_plan import _top_level_pattern_matches
     from .emlis_answer_update import bound_feeling_circumstance
 
-    if (prepared is None or not _DISTRESS_WITHOUT_CIRCUMSTANCE.fullmatch(reply.text.strip())):
+    if prepared is None:
         return reply
     current = prepared.thread.original.normalized_current_input
     memo = current['memo'].strip()
     distress = _BARE_PAST_DISTRESS.fullmatch(memo)
     if distress is None:
+        return reply
+    acknowledgement_only = _DISTRESS_WITHOUT_CIRCUMSTANCE.fullmatch(reply.text.strip())
+    joined = _top_level_pattern_matches(reply.text, _SELECTED_FEELING_JOINED_TO_DISTRESS)
+    if not acknowledgement_only and len(joined) != 1:
         return reply
     witness = bound_feeling_circumstance(prepared)
     if witness is None:
@@ -1812,7 +1819,19 @@ def preserve_bound_distress_answer(reply, request, prepared):
     if (circumstance.rstrip('。．.!！') != original_answer.strip().rstrip('。．.!！')
             or not _can_quote_answer_scene({'asked_event': memo, 'current_answer': circumstance})):
         return reply
-    repaired = replace(reply, text=f'{distress["feeling"]}理由を「{circumstance}」と教えてくださったんですね。')
+    if acknowledgement_only:
+        text = f'{distress["feeling"]}理由を「{circumstance}」と教えてくださったんですね。'
+    else:
+        match, = joined
+        label = match['label']
+        # The exact answered circumstance is already present in conjunctive
+        # form. The selection supplies a feeling, independently of its cause.
+        if (label not in current['emotions'] or label in circumstance
+                or not circumstance.endswith('できませんでした')
+                or not reply.text[:match.start()].endswith(circumstance.removesuffix('ませんでした') + 'ず')):
+            return reply
+        text = reply.text[:match.start('label')] + reply.text[match.end():]
+    repaired = replace(reply, text=text)
     try:
         return validate_reply(repaired, request)
     except NaturalReplyError:
