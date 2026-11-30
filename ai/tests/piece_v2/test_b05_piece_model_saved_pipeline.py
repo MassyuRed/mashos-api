@@ -186,15 +186,19 @@ def test_two_field_past_self_accounts_keep_model_bytes_and_negation(saved_piece_
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('tier, action', [
+    ('free', '在宅勤務になった。'), ('plus', '在宅勤務になった。'),
+    ('premium', '在宅勤務になった。'),
+    ('free', 'そのため、その会議を取りやめた。'),
+    ('plus', 'そのため、その会議を取りやめた。'),
+])
 @pytest.mark.parametrize('invent_cause', [False, True])
 def test_ordinary_piece_uses_thought_without_appending_independent_action(
-        saved_piece_db, monkeypatch, tier, invent_cause):
+        saved_piece_db, monkeypatch, tier, action, invent_cause):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
 
     memo = '今日はなんだか気分が良い。仕事の問題が解決したからだろう。'
-    action = '在宅勤務になった。'
     author = '今日はなんだか気分が良い。在宅勤務になったので仕事の問題が解決したからだろう。' if invent_cause else memo
     record = dict(id='separate-thought-and-action',
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
@@ -234,20 +238,23 @@ def test_ordinary_piece_can_use_a_record_with_only_action(saved_piece_db, monkey
     assert list(seen[0]['prepared']['control']['field_slots']) == ['memo_action_0']
 
 
-@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('tier, marker', [
+    ('free', 'だから、'), ('plus', 'だから、'), ('premium', 'だから、'),
+    ('free', 'そのため、'), ('plus', 'そのため、'),
+])
 @pytest.mark.parametrize('keep_link', [True, False])
 def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
-        saved_piece_db, monkeypatch, tier, keep_link):
+        saved_piece_db, monkeypatch, tier, marker, keep_link):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
 
     memo = '提出を守りたいが同僚も手伝いたい。提出までに作業を終えられないと分かったので、今日は資料だけ確認すると決めた。'
-    action = 'だから、連絡は断って三ページを確認した。'
+    action = marker + '連絡は断って三ページを確認した。'
     record = dict(id='linked-thought-and-action' if keep_link else 'linked-thought-and-action-changed',
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
         memo=memo, memo_action=action, category=['仕事'], emotions=['平穏'],
         emotion_details=[dict(type='平穏', strength='medium')])
-    model_action = action if keep_link else action.removeprefix('だから、')
+    model_action = action if keep_link else action.removeprefix(marker)
     seen = _provider(monkeypatch, record['id'], [memo, model_action],
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)

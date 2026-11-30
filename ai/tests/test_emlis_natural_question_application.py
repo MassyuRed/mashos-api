@@ -417,13 +417,16 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     assert len(messages) == 4
 
 
-@pytest.mark.parametrize('scenario', ['bread', 'library', 'existing-receipt', 'polite', 'polite-existing-v1', 'interior'])
+@pytest.mark.parametrize('scenario', [
+    'bread', 'library', 'existing-receipt', 'polite', 'polite-existing-v1', 'interior', 'verb', 'verb-interior',
+])
 def test_plus_initial_filters_history_supported_only_by_inflection(
         natural_questions, qdb, monkeypatch, scenario):
     from cocolon_meaning_experience_engine import natural_reply
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION,
-        SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+        SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
+        SelfHostedNaturalReplySource,
     )
 
     if scenario == 'library':
@@ -442,6 +445,18 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         unrelated, earlier_answer = 'つらかったんです', '上司に私の努力を否定されました。'
         related = '先生に楽しかったか尋ねた。'
         fresh_reply = '先生がどう楽しまれたかを尋ねたのですね。'
+    elif scenario == 'verb':
+        memo = '朝、展示室の入口の鍵を受け取りました。閉館の掲示を一文字だけ書き直しました。'
+        action = ''
+        unrelated = '工房のブラインドを半分だけ上げたら手元が明るくなって嬉しかったです。窓際の机で写真を一枚撮りました。'
+        earlier_answer = None
+        related = '配送先で荷物を受け取りました。'
+        fresh_reply = '展示室の鍵を受け取り、閉館の掲示は一文字だけ書き直したのですね。'
+    elif scenario == 'verb-interior':
+        memo, action = '大工が測りましたと話すのを聞いた。', ''
+        unrelated, earlier_answer = '小箱を折りました。', None
+        related = '庭の幅を測りました。'
+        fresh_reply = '大工から、測ったことを聞いたのですね。'
     else:
         memo = '夕方に焼いたパンの皮がぱりっとして嬉しかった。切ってみたら中はふんわりしていて、もう一度焼きたいと思った。'
         action = '夕食のときに、自分で焼いたパンを一切れ食べた。'
@@ -454,6 +469,9 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         misplaced_reply = '工房で手元が明るくなったことが、以前の仕事の重さを和らげたのですね。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    if scenario == 'verb':
+        qdb.query("update public.emotions set emotions=array['平穏'], emotion_details=$2 where id=$1",
+                  [parent, json.dumps([dict(type='平穏', strength='strong')])])
     unrelated_id = insert_past(qdb, user, unrelated, days=2)
     messages = []
 
@@ -461,7 +479,7 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
         wire = json.loads(request.content)['messages']
         messages.append(wire)
         if memo in wire[-1]['content']:
-            text = misplaced_reply if unrelated in wire[-1]['content'] and scenario != 'interior' else fresh_reply
+            text = misplaced_reply if unrelated in wire[-1]['content'] and 'interior' not in scenario else fresh_reply
         else:
             text = 'つらかったことを、ここに書いてくださったのですね。'
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
@@ -479,6 +497,9 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
     earlier_polite = '古い水筒を洗いました。'
     if scenario == 'polite-existing-v1':
         insert_past(qdb, user, earlier_polite, days=3)
+    tent = '雨が降る前にテントをしまえたので良かったです。濡れた張り綱を玄関で干しました。'
+    if scenario == 'verb':
+        insert_past(qdb, user, tent, days=3)
     blocked_once = False
     receipt_ack_lost = False
 
@@ -510,16 +531,19 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
     assert len(messages) == 1
     written_source = messages[0][-1]['content']
     assert memo in written_source and related in written_source
-    retains_unrelated = legacy or saved_scope_v1 or scenario == 'interior'
+    retains_unrelated = legacy or saved_scope_v1 or 'interior' in scenario
     assert (unrelated in written_source) is retains_unrelated
     if earlier_answer:
         assert (earlier_answer in written_source) is retains_unrelated
     if saved_scope_v1:
         assert earlier_polite not in written_source
+    if scenario == 'verb':
+        assert tent not in written_source
     receipt, = [event['payload'] for event in saved['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    expected_context = (SOURCE_CONTEXT_VERSION if legacy or scenario == 'interior'
+    expected_context = (SOURCE_CONTEXT_VERSION if legacy or 'interior' in scenario
         else SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION if scenario == 'polite'
+        else SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION if scenario == 'verb'
         else SCOPED_INITIAL_HISTORY_CONTEXT_VERSION)
     assert receipt['writer_context_version'] == expected_context
     result = run(owner.action(user, pending['thread_id'], action='retry_response',
@@ -529,6 +553,17 @@ def test_plus_initial_filters_history_supported_only_by_inflection(
     assert result['current_observation']['text'] == (misplaced_reply if legacy or saved_scope_v1 else fresh_reply)
     assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
     assert len(messages) == 1
+
+
+def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_endings():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        _initial_history_scope, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
+    )
+
+    material = {'current': {'memo': 'みました。'}, 'past_user_records': [
+        {'input_id': 'matching', 'original': {'memo': 'みました。'}, 'answers': []},
+    ]}
+    assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
 
 
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [

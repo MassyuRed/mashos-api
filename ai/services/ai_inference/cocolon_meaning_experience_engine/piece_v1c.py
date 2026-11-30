@@ -30,7 +30,7 @@ from .piece_source import (
     _FINITE_RESERVATION_QUESTION,
     piece_public_role_aliases, validate_piece_nominal_references, validate_piece_saved_fields,
     validate_piece_personal_evaluations, validate_piece_expression_scopes,
-    piece_text_nodes, piece_source_text,
+    piece_text_nodes, piece_source_text, saved_action_link_marker,
 )
 
 _WRITTEN_ACCOUNT_END = re.compile(
@@ -297,6 +297,13 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
     focal = False
     has_calendar_time_context = False
     text_nodes = piece_text_nodes(meaning)
+    # At the saved field boundary, the conjunction refers to the preceding
+    # thought. Other demonstratives still need an independent source binding.
+    linked_action_start, linked_marker_width = -1, 0
+    if meaning.saved_snapshot is not None and not meaning.original_memo_only:
+        memo, separator, action = piece_source_text(meaning).partition('\n\n')
+        if separator and (marker := saved_action_link_marker(memo, action)):
+            linked_action_start, linked_marker_width = len(memo) + len(separator), len(marker)
     for index, (node, semantic) in enumerate(zip(text_nodes, meaning.sentences, strict=True)):
         sentence = node.value
         admitted = [r.reference_scalar_span for r in meaning.nominal_references
@@ -312,7 +319,9 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
                         time_scope.scope_scalar_span[1] - len(time_scope.marker) - semantic.source_start)
         has_calendar_time_context = has_calendar_time_context or temporal is not None
         if _DEICTIC.search(sentence) or any(
-                m.span() != temporal and not (
+                m.span() != temporal
+                and not (semantic.source_start == linked_action_start and m.end() <= linked_marker_width)
+                and not (
                     answer_time is not None and answer_time[0] <= m.start()
                     and m.end() <= answer_time[1]) and not any(
                     a <= semantic.source_start + m.start()

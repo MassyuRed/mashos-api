@@ -140,7 +140,7 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
     """Read an explicit link between two single-paragraph authored fields."""
     if re.search(r'[\r\n]', memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
         return None
-    link = re.fullmatch(r'(?P<marker>だから[、，,])[^。！？!?「」『』]+[。！!]', action.rstrip())
+    link = re.fullmatch(r'(?P<marker>(?:だから|そのため)[、，,])[^。！？!?「」『』]+[。！!]', action.rstrip())
     if link is None:
         return None
     marker = link['marker']
