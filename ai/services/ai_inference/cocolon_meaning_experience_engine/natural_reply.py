@@ -1514,6 +1514,7 @@ def _preserve_mirrored_reason(reply, source):
 
 _INITIAL_REQUESTED_TASK = re.compile(
     r"(?P<task>[^。！？、，\r\n]{2,44}?)(?P<particle>を|も)頼まれた(?=[。！？\r\n]|$)")
+_INITIAL_REQUEST_SETTING = re.compile(r'(?P<setting>[^。！？、，\r\n]{1,22}当番で)[、，]')
 _INITIAL_TIME_CONCESSION = re.compile(
     r"(?P<scope>[^。！？、，\r\n]{0,25}時間)は(?P<state>あった|少なかった)(?:けれど|が)[、，]")
 _INITIAL_TENTATIVE_ASSIGNMENT = re.compile(
@@ -1522,7 +1523,8 @@ _INITIAL_OFFERED_TASK = re.compile(
     r"(?P<task>[^。！？、，\r\n]{2,44})すと伝えて引き受けた(?=[。！？\r\n]|$)")
 _INITIAL_CASUAL_CLOSING = re.compile(r"(?P<plain>だった|かった|(?<![まで])した)ね。|(?P<past>た|だ)んだ。")
 _INITIAL_STRENGTH_READOUT = re.compile(
-    r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)は中程度だったようです。")
+    r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)[はが]中程度だったよう"
+    r"(?P<closing>です。|ですが[、，])")
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
     r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
 _INITIAL_ACTION_PREDICATES = {'見た': '見る', '開けた': '開ける', '閉じた': '閉じる',
@@ -1719,12 +1721,18 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
             continue
         task, particle = match.group('task', 'particle')
         repairs[f'{task}を任された'] = f'{task}{particle}頼まれた'
+        prefix = re.split(r'[。！？\r\n]', written[:match.start()])[-1]
+        setting = _INITIAL_REQUEST_SETTING.fullmatch(prefix)
+        if setting is not None and current[match.start() - len(prefix):match.start()] == prefix:
+            repairs[f'{task}{particle}頼まれた{setting["setting"]}、'] = (
+                f'{setting[0]}{task}{particle}頼まれて、')
     for match in _INITIAL_TIME_CONCESSION.finditer(written):
         if current[match.start():match.end()] != match.group():
             continue
         scope, state = match.group('scope', 'state')
         apparent = f'{scope}を取って、' if state == 'あった' else f'{scope}が少なかったため、'
         repairs[apparent] = match.group()
+        repairs[f'{scope}が{state}ので、'] = match.group()
     for match in _INITIAL_TENTATIVE_ASSIGNMENT.finditer(written):
         if current[match.start():match.end()] == match.group():
             repairs[f"{match['condition']}決まってしまうことに"] = match.group() + 'で'
@@ -1759,7 +1767,8 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
         selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
         for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(_top_level_text(text)))):
             if match['emotion'] in selected:
-                text = text[:match.start()] + text[match.end():]
+                transition = '' if match['closing'] == 'です。' else 'でも、'
+                text = text[:match.start()] + transition + text[match.end():]
     return replace(reply, text=text) if text != reply.text else reply
 
 
