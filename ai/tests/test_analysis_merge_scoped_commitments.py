@@ -299,6 +299,118 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
     asyncio.run(read_normal())
 
 
+def test_item_correction_keeps_an_independent_original_choice_visible(choice_sql_source, monkeypatch):
+    from fastapi import FastAPI
+    import api_self_structure as latest
+    import api_self_structure_reports as reports
+
+    db = choice_sql_source
+    notes = (
+        '棚に置けたので、私は広口ポットを選んだ。',
+        '棚に置けなかったので、私は広口ポットを選ばなかった。',
+        '時間が確認できたので、私は案内板の設置を引き受けた。',
+        '時間が確認できなかったので、私は案内板の設置を引き受けなかった。',
+    )
+    explanation = '選んだのは店員です。私は広口ポットを選んでいません。'
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+    members = source_snapshot(len(notes))['members']
+    for index, (member, note) in enumerate(zip(members, notes, strict=True)):
+        original = member['original']
+        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [original['id'], OWNER, f'2026-11-1{index}T01:00:00', note, '', original['category'],
+             original['emotions'], '[]'])
+    acquired = []
+
+    original_wire = core.semantic_node_local_v4_wire_messages
+
+    def force_history(prepared, phase='PLAN', **kwargs):
+        messages = original_wire(prepared, phase, **kwargs)
+        if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                and not prepared.request_ref.startswith('analysis-semantic-stage:')):
+            return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+        return messages
+
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+
+    def handle(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, raw = bind_reply(messages)
+        acquired.append((kind, phase))
+        if (kind, phase) == ('MERGE', 'RELATIONS'):
+            # The model selected each full original and the correction, but
+            # did not formulate a comparison of the unaffected pair.
+            raw['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(raw)))]))
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    notify, queued = AsyncMock(), AsyncMock(return_value='queued')
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+    monkeypatch.setattr(service, 'request_map_refresh', queued)
+    profile, = db.query('select subscription_tier from public.profiles where id=$1', [OWNER])['rows']
+    monkeypatch.setattr('subscription_store._fetch_profile_row', AsyncMock(return_value=profile))
+    monkeypatch.setattr('analysis_observed_service._rpc', service._rpc)
+    monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    latest.register_self_structure_routes(app)
+    reports.register_self_structure_report_routes(app)
+
+    async def check_maps():
+        headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v3'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
+                                     headers=headers) as client:
+            async def get(path):
+                response = await client.get(path)
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            previous = await get('/self-structure/latest?ensure=true')
+            assert previous['meta'], (previous, acquired)
+            assert len(previous['meta']['overview']['primary_structures']) == 2
+            assert notify.await_count == 1
+            target = next(node for node in previous['meta']['nodes'] if node['title'] == notes[0])
+            response = await client.post('/self-structure/map-corrections', json=dict(
+                artifact_ref=previous['meta']['projection_of'], kind='node', ref=target['node_ref'],
+                field='title', target_text=notes[0], explanation=explanation,
+                idempotency_key='pot-choice-by-other-person'))
+            assert response.status_code == 200 and response.json()['source_state'] == 'ACTIVE', response.text
+            assert queued.await_count == 1
+            snapshot = db.query('select public.analysis_cumulative_source_snapshot($1) as snapshot', [OWNER]
+                )['rows'][0]['snapshot']
+            saved_correction, = snapshot['map_corrections']
+            assert [row['record_ref'] for row in saved_correction['target_context']['cohort']] == [
+                members[0]['original']['id']]
+            updated = await get('/self-structure/latest?ensure=true&force=true')
+            assert updated['report_id'] and updated['report_id'] != previous['report_id'], (updated, acquired)
+            axis, = updated['meta']['overview']['primary_structures']
+            assert '時間が確認できなかった' in axis['description'] and '時間が確認できた' in axis['description']
+            assert '広口ポット' not in updated['content_text']
+            refs = set(axis['node_refs'])
+            assert len(refs) == 2
+            assert any({edge['from_ref'], edge['to_ref']} == refs for edge in updated['meta']['edges'])
+
+            calls = len(acquired)
+            saved = await get('/self-structure/latest?ensure=false')
+            detail = (await get('/self-structure/reports/' + updated['report_id']))['item']
+            archived = (await get('/self-structure/reports/' + previous['report_id']))['item']
+            assert saved['report_id'] == updated['report_id']
+            assert saved['content_text'] == detail['content_text'] == updated['content_text']
+            assert saved['meta'] == detail['content_json']['watashiMap'] == updated['meta']
+            assert archived['content_text'] == previous['content_text']
+            assert archived['content_json']['watashiMap'] == previous['meta']
+            assert len(acquired) == calls and notify.await_count == 2
+
+    asyncio.run(check_maps())
+
+
 def receipt(phase, messages, packet):
     raw = wire.compact_json(packet)
     result = dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,

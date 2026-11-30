@@ -4171,12 +4171,21 @@ def _matching_original_choice_pairs(cases, *, godan=False):
 
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False):
     """Read independent opposite choices from complete original sentences."""
-    if prepared.map_correction_sources_json or prepared.active_source_updates:
+    if prepared.active_source_updates:
         return []
+    # The saved correction already binds its target to specific record IDs.
+    # Automatic recovery must skip those records while keeping independent pairs.
+    corrected_records = set()
+    if prepared.map_correction_sources_json:
+        corrected_refs = {ref for correction in json.loads(prepared.map_correction_sources_json)
+                          for ref in correction['cohort_refs']}
+        corrected_records = {i for i, member in enumerate(prepared.frozen.members, 1)
+                             if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
     groups = {}
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
+                or field['record'] in corrected_records
                 or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
                 or unit['unknowns'] or len(unit['evidence']) != 1 or quote != field['text']
                 or not _CHOICE_LINK.search(quote) or node['title'] != quote
