@@ -16,6 +16,8 @@ import analysis_semantic_map as maps
 from analysis_plan_source_choices import WholeMapTitle
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER, source_snapshot
+from test_analysis_cumulative_model_source import sql_source  # noqa: F401
+from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_node_local_v4_phases import response
 from test_analysis_occurrence_v17_record_owners import packet
 from test_analysis_v24_direct_capacity_recovery import bind_reply
@@ -25,6 +27,135 @@ THOUGHTS = ('無理なく対応できる範囲を先に伝えようと思いま�
             '自分が担当できる部分を先に伝えて分担が決まり、安心しました。')
 ACCEPTED = '友人も承諾したので、荷物の片づけだけを引き受けました。'
 DIVIDED = '今回は飾りつけまで対応できると伝えて、受付は先輩に頼みました。'
+
+CHOICE_RECORDS = (
+    '引き出しに入ったので、私は裁縫箱を選んだ。',
+    '引き出しに入らなかったので、私は裁縫箱を選ばなかった。',
+    '列の案内を分担できたので、私は募金受付を引き受けた。',
+    '列の案内を分担できなかったので、私は募金受付を引き受けなかった。',
+    '返金の条件が確認できたので、私は夜行バスの切符を買った。',
+    '返金の条件が確認できなかったので、私は夜行バスの切符を買わなかった。',
+)
+
+
+@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored'])
+def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_source, monkeypatch, variant):
+    from fastapi import FastAPI
+    import api_self_structure as latest
+    import api_self_structure_reports as reports
+
+    db, _ = sql_source
+    for migration in (
+        '20261107071033_analysis_semantic_map_wire.sql',
+        '20261114032520_analysis_interpretation_correction_sources.sql',
+        '20261114120000_analysis_if_route_artifacts.sql',
+        '20261114123000_analysis_emlis_material_handoff.sql',
+        '20261114132000_analysis_map_interpretation_corrections.sql',
+        '20261114133000_analysis_map_correction_handoff.sql',
+        '20261121132000_deep_insight_questions.sql',
+        '20261121133000_analysis_deep_insight_answer_handoff.sql',
+        '20261121134000_deep_insight_grounded_questions.sql',
+        '20261122145000_deep_insight_effective_emlis_corrections.sql',
+        '20261125184500_analysis_scoped_map_correction.sql',
+        '20261125191500_analysis_plan_independent_map_identity.sql',
+        '20261125205000_analysis_premium_structure_relations.sql',
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261128053557_analysis_cumulative_retained_read.sql',
+    ):
+        sql_script(db, migration)
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+    for index, (member, memo) in enumerate(zip(source_snapshot(6)['members'], CHOICE_RECORDS, strict=True), 1):
+        original = member['original']
+        if variant == 'other_actor' and index == 4:
+            memo = memo.replace('私は', '姉は')
+        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [original['id'], OWNER, f'2026-11-1{index}T01:00:00', memo, '', original['category'],
+             original['emotions'], '[]'])
+
+    original_wire = core.semantic_node_local_v4_wire_messages
+
+    def force_history(prepared, phase='PLAN', **kwargs):
+        messages = original_wire(prepared, phase, **kwargs)
+        if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                and not prepared.request_ref.startswith('analysis-semantic-stage:')):
+            return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+        return messages
+
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+    seen = []
+    authored_heading = '夜行バスの返金の条件'
+
+    def handle(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, packet = bind_reply(messages)
+        seen.append((kind, phase))
+        if (kind, phase) == ('MERGE', 'RELATIONS'):
+            material = json.loads(wire.legacy_messages(messages)[1]['content'])
+            roots = {root['quote']: f"{node['node_id']}.u{i}.e{j}"
+                for node in material['candidate_nodes'] for i, unit in enumerate(node['units'], 1)
+                for j, root in enumerate(unit['evidence'], 1)}
+            assert set(roots) >= set(CHOICE_RECORDS if variant != 'other_actor' else CHOICE_RECORDS[:3] + CHOICE_RECORDS[4:])
+            packet['primary_structures'] = [dict(scope='across_records',
+                heading=authored_heading, decision_factor='返金の条件',
+                criterion=('返金の条件を確認できたかで、切符を買うかを選んでいます。'
+                           if variant == 'authored' else 'どの場面でも予定を優先します。'),
+                case_reading='返金の条件が確認できたので、私は夜行バスの切符を買いました。'
+                             '返金の条件が確認できなかったので、私は夜行バスの切符を買いませんでした。',
+                anchors=[roots[record] for record in CHOICE_RECORDS[-2:]])]
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    latest.register_self_structure_routes(app)
+    reports.register_self_structure_report_routes(app)
+
+    async def read_normal():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
+            headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v3'}
+            response = await client.get('/self-structure/latest?ensure=true', headers=headers)
+            assert response.status_code == 200, response.text
+            generated = response.json()
+            assert generated['report_id'], generated
+            count = len(seen)
+            latest_saved = await client.get('/self-structure/latest?ensure=false', headers=headers)
+            assert latest_saved.status_code == 200, latest_saved.text
+            detail = await client.get('/self-structure/reports/' + generated['report_id'], headers=headers)
+            assert detail.status_code == 200, detail.text
+            saved = detail.json()['item']
+            assert latest_saved.json()['content_text'] == saved['content_text'] == generated['content_text']
+            assert latest_saved.json()['meta'] == saved['content_json']['watashiMap'] == generated['meta']
+            assert len(seen) == count and not latest_saved.json()['refreshed']
+            return generated
+
+    payload = asyncio.run(read_normal())
+    assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
+    assert payload['map_context']['mapped_count'] == payload['map_context']['source_count'] == 6
+    graph = payload['meta']
+    axes = graph['overview']['primary_structures']
+    expected = ['裁縫箱を選ぶ条件', '募金受付を引き受ける条件', '夜行バスの切符を買う条件']
+    if variant == 'other_actor':
+        expected.remove('募金受付を引き受ける条件')
+    if variant == 'authored':
+        expected = [authored_heading]
+    assert sorted(axis['title'] for axis in axes) == sorted(expected)
+    assert 'どの場面でも予定を優先します' not in payload['content_text']
+    for axis in axes:
+        assert len(axis['node_refs']) == 2
+        assert any({edge['from_ref'], edge['to_ref']} == set(axis['node_refs']) for edge in graph['edges'])
+    rows = db.query('select private_evidence from public.analysis_observed_artifacts where user_id=$1', [OWNER])['rows']
+    assert len(rows) == 1
+    review = rows[0]['private_evidence']['graph']['meaning_review']
+    assert len(review.get('original_choice_group_roots', [])) == (0 if variant == 'authored' else len(expected))
 
 
 def receipt(phase, messages, packet):
@@ -60,7 +191,7 @@ def merged_history():
     return core.prepare_semantic_merge(parent, tuple(leaves))
 
 
-def merge_artifact(stage, *, source_reading, primary_structures=()):
+def merge_artifact(stage, *, source_reading, primary_structures=(), choice_groups=True):
     material = json.loads(stage.material_json)
     raw_plan = packet(stage, [[[(f['field'], f['text'])] for f in material['fields'] if f['record'] == i]
                               for i in (1, 2)])
@@ -77,7 +208,7 @@ def merge_artifact(stage, *, source_reading, primary_structures=()):
         qualification_review={}, edges=[], primary_structures=list(primary_structures),
         overview=dict(node_refs=list(nodes['nodes']), title_proposal='', title=WholeMapTitle(material, joined).neutral))
     rel_messages = core.semantic_node_local_v4_wire_messages(stage, 'RELATIONS', plan=plan, nodes=nodes,
-                                                            merge_source_reading=source_reading)
+        merge_source_reading=source_reading, merge_choice_groups=choice_groups)
     return dict(schema_version=core.semantic_node_local_v4_artifact_schema(stage), merge_wire_version=wire.JUDGMENT_VERSION,
         phases=[receipt('PLAN', plan_messages, wire.response_codec(plan_messages).encode(raw_plan)),
                 receipt('NODES', node_messages, physical_nodes),
@@ -89,6 +220,10 @@ def test_current_history_merge_recovers_a_grounded_comparison_without_changing_o
     historical = merge_artifact(stage, source_reading=False)
     assert core.assemble_semantic_node_local_v4(stage, historical)['overview']['primary_structures'] == []
     artifact = merge_artifact(stage, source_reading=True)
+    prior_v10 = merge_artifact(stage, source_reading=True, choice_groups=False)
+    assert prior_v10['phases'][:2] == artifact['phases'][:2]
+    assert prior_v10['phases'][-1]['messages_sha256'] != artifact['phases'][-1]['messages_sha256']
+    assert core.assemble_semantic_node_local_v4(stage, prior_v10) == core.assemble_semantic_node_local_v4(stage, artifact)
     retained = []
     joined = core.assemble_semantic_node_local_v4(stage, artifact, retained_axes=retained)
     reading, = joined['overview']['primary_structures']

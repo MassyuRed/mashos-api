@@ -386,7 +386,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         axes = value.get('primary_structures') if isinstance(value, dict) else None
                         proposed_axes = len(axes) if isinstance(axes, list) else None
                         core.semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=compact_merge,
-                                                              merge_source_reading=merge_source_reading)
+                            merge_source_reading=merge_source_reading, merge_choice_groups=merge_source_reading)
                     if per_phase:
                         stage = 'checkpoint'
                         if loop.time() >= phase_end:
