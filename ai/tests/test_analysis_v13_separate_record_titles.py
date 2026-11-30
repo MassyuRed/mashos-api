@@ -32,7 +32,8 @@ def combined(plan, bodies):
 def wire(prepared, plan, canonical):
     compact = deepcopy(canonical)
     compact['plan_sha256'] = core.semantic_map_hash(['analysis.node-facts.v1', 'NODES', prepared.request_ref, plan])
-    for (node, unit, key), (ordinal, quote) in core._semantic_node_fact_sources(plan, json.loads(prepared.material_json)).items():
+    for (node, unit, key), (ordinal, quote) in core._semantic_node_fact_sources(
+            plan, json.loads(prepared.material_json), prepared.prompt_version).items():
         assert compact['nodes'][node]['units'][unit]['fact_parts'][key] == quote
         compact['nodes'][node]['units'][unit]['fact_parts'][key] = ordinal
     return compact

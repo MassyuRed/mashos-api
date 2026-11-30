@@ -458,7 +458,7 @@ async def test_confirmed_question_returns_and_rereads_while_lock_release_is_pend
             assert first.json()["question"] == question
             await asyncio.wait_for(started.wait(), timeout=1)
             assert not released.is_set()
-            release_task, = api._ISSUED_LOCK_RELEASES
+            release_task, = api._PENDING_LOCK_RELEASES
             if cancel_release:
                 release_task.cancel()
                 with pytest.raises(asyncio.CancelledError):
@@ -474,7 +474,53 @@ async def test_confirmed_question_returns_and_rereads_while_lock_release_is_pend
             finish_release.set()
     await asyncio.wait_for(released.wait(), timeout=1)
     await asyncio.sleep(0)
-    assert not api._ISSUED_LOCK_RELEASES
+    assert not api._PENDING_LOCK_RELEASES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["records", "theme"])
+async def test_withheld_question_returns_while_lock_release_is_pending(api_harness, monkeypatch, lane):
+    sync_client, state, calls, answers, context = api_harness
+    state.update(can_use_theme=True, theme_available_today=True)
+    context["guard"] = "withheld-question-pending-release"
+    answers[PLAN_SYSTEM_MESSAGE] = {"decision": "skip"}
+    original_generate = api._generate_candidate
+    started, finish_release, released = (asyncio.Event() for _ in range(3))
+
+    async def generate(system, material):
+        if lane == "theme":
+            return "{}"  # No theme candidate passes review.
+        return await original_generate(system, material)
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        started.set()
+        try:
+            await finish_release.wait()
+        finally:
+            released.set()
+
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "release_lock", release)
+    monkeypatch.setattr(api, "_GENERATION_BUDGET_SECONDS", 0.1)
+    body = {"lane": lane, **({"theme": "人間関係"} if lane == "theme" else {})}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(sync_client.app),
+                                 base_url="http://testserver", headers=AUTH) as client:
+        try:
+            response = await client.post("/deep-insight/questions", json=body)
+            assert response.status_code == 200
+            assert response.json()["status"] == "no_question" and response.json()["question"] is None
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert not released.is_set()
+            if lane == "records":
+                repeat = await client.post("/deep-insight/questions", json=body)
+                assert repeat.json() == response.json()
+                assert len([row for row in calls if row[0] == "4B"]) == 1
+            assert not [row for row in calls if row[0] == "deep_insight_issue_grounded"]
+        finally:
+            finish_release.set()
+    await asyncio.wait_for(released.wait(), timeout=1)
 
 
 @pytest.mark.asyncio
@@ -502,7 +548,7 @@ async def test_unconfirmed_question_issue_still_times_out_without_a_success_resp
     assert issue_started.is_set()
     assert response.status_code == 503
     await asyncio.wait_for(released.wait(), timeout=1)
-    assert not api._ISSUED_LOCK_RELEASES
+    assert not api._PENDING_LOCK_RELEASES
 
 
 @pytest.mark.parametrize("read_by_id", [False, True], ids=["save-answer", "read-answer-by-id"])

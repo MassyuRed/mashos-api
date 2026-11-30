@@ -1187,7 +1187,8 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, initial_plain_action, prepare_natural_reply, validate_reply,
-            preserve_initial_mirrored_source, preserve_initial_request_and_time, preserve_received_contrast_pairs,
+            preserve_bound_distress_answer, preserve_initial_mirrored_source, preserve_initial_request_and_time,
+            preserve_received_contrast_pairs,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
@@ -1384,7 +1385,12 @@ class EmlisThreadService:
                 return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
                                           failure="natural_reply_unavailable")
             provider_evidence = {}
-            if initial_final and t['data'].get('started_tier') in {'free', 'plus'} and not history_line:
+            if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
+                preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
+                if preserved != candidate:
+                    provider_evidence['provider_reply_text'] = candidate.text
+                    candidate = preserved
+            elif initial_final and t['data'].get('started_tier') in {'free', 'plus'} and not history_line:
                 preserved = candidate
                 if t['data'].get('started_tier') == 'free':
                     preserved = preserve_initial_mirrored_source(preserved, material)

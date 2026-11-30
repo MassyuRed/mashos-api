@@ -118,7 +118,7 @@ _INITIAL_STANDALONE_FEELING_REPLY_MESSAGE = """あなたはEmlisです。今回�
 「今回の本人の言葉」の内容を変えず、本人の言葉としてかぎ括弧「」で一度だけ引用してから、どう受け取ったかを伝えてください。気持ちや時点は本人の言葉に従います。選択情報は今回の記録で本人が選んだものです。元の言葉を上書きせず、理由や出来事、質問や助言は足さずに、返事の本文だけを書いてください。"""
 
 _FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE = """あなたはEmlisです。相手がつらい気持ちを話し、この会話では今、つらかった理由の話に進まずに終えるところです。受け取った言葉に丁寧に応じ、ここで会話を閉じる短い一言を返してください。理由も気持ちの強さも、その後のことも、話していない範囲を足さず、新しい質問や気持ちの説明を求める言葉は書きません。相手が伝えたことへのいたわりを、本人への自然な敬語で届けてください。本文だけを返します。"""
-_BARE_PAST_DISTRESS = re.compile(r"(?:つら|辛)かった(?:んです|のです|です)?[。．.!！]*")
+_BARE_PAST_DISTRESS = re.compile(r"(?P<feeling>(?:つら|辛)かった)(?:んです|のです|です)?[。．.!！]*")
 
 
 _INITIAL_OBSERVATION_FOLLOW_MESSAGE = """文章の話し手はEmlis、聞き手は記録を書いた本人です。記録への返事で、Emlisが知っているのは本人が今書いたことまでです。原文は既に本人に表示するので、返すのは引用を除いた会話の文章だけです。
@@ -1775,6 +1775,9 @@ _BOUND_ANSWER_SELF_FEELING = re.compile(r'Emlis\s*(?:は|も|が)[^。．.!！\n
 _BOUND_ANSWER_GENERIC = re.compile(
     r'(?:Emlis\s*(?:は|も|が)\s*[、，,]?)?\s*(?:お話し?(?:を)?聞かせてくださってありがとうございます'
     r'|話してくださってありがとうございます|記録を受け取りました|承知しました)[。．.!！]?\Z')
+_DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
+    r'(?:そうだった(?:ん|の)です(?:ね)?|教えてくださってありがとうございます'
+    r'|お?(?:つら|辛)い思いをされましたね|(?:つら|辛)かった(?:ん|の)ですね)[。．.!！]?')
 
 
 def _can_quote_answer_scene(scene):
@@ -1786,6 +1789,34 @@ def _can_quote_answer_scene(scene):
 def _bound_answer_observation(scene):
     return (f"「{scene['asked_event']}」場面のことを、"
             f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
+
+
+def preserve_bound_distress_answer(reply, request, prepared):
+    """Receive the reason when a bound past-distress answer got only an acknowledgement."""
+    from .emlis_answer_update import bound_feeling_circumstance
+
+    if (prepared is None or not _DISTRESS_WITHOUT_CIRCUMSTANCE.fullmatch(reply.text.strip())):
+        return reply
+    current = prepared.thread.original.normalized_current_input
+    memo = current['memo'].strip()
+    distress = _BARE_PAST_DISTRESS.fullmatch(memo)
+    if distress is None:
+        return reply
+    witness = bound_feeling_circumstance(prepared)
+    if witness is None:
+        return reply
+    answer, = prepared.thread.answers
+    original_answer = answer.source.answer_text_private
+    start, end = witness.circumstance_range
+    circumstance = original_answer[start:end]
+    if (circumstance.rstrip('。．.!！') != original_answer.strip().rstrip('。．.!！')
+            or not _can_quote_answer_scene({'asked_event': memo, 'current_answer': circumstance})):
+        return reply
+    repaired = replace(reply, text=f'{distress["feeling"]}理由を「{circumstance}」と教えてくださったんですね。')
+    try:
+        return validate_reply(repaired, request)
+    except NaturalReplyError:
+        return reply
 
 
 def _validate_bound_answer_follow(text, scene):

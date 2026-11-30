@@ -4483,6 +4483,22 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
 
 _FUTURE_ANSWER_WISH = re.compile(
     r'(?:次に|次回|今後|これから|次の機会に)[^。！？「」『』\r\n]{1,140}(?:て|で)みたい(?:です)?。')
+_ANSWER_WISH_RESERVATION = re.compile(
+    r'まだ(?:毎回|いつも)(?:は)?そう(?:できて|して)いるわけではありません。')
+
+
+def _v3_answer_wish_root(root, wishes):
+    quote = root['quote']
+    sentences = wishes.get(root['field'])
+    if not sentences:
+        return False
+    if quote in sentences:
+        return True
+    # PLAN also admits two adjacent sentences in a single root. A reservation
+    # about repeating the same action does not establish it as a past act.
+    parts = _semantic_qualification_spans(quote)
+    return (len(parts) == 2 and parts[0] in sentences
+            and _ANSWER_WISH_RESERVATION.fullmatch(parts[1]) is not None)
 
 
 def _v3_grounded_answer_wishes(material, nodes):
@@ -4490,14 +4506,13 @@ def _v3_grounded_answer_wishes(material, nodes):
     answer_fields = [field for field in material['fields'] if field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER']
     if not answer_fields:
         return
-    wishes = {(number, sentence) for number, sentences in _semantic_display_sentences({'fields': answer_fields}).items()
-              for sentence in sentences if _FUTURE_ANSWER_WISH.fullmatch(sentence)}
+    wishes = {number: {sentence for sentence in sentences if _FUTURE_ANSWER_WISH.fullmatch(sentence)}
+              for number, sentences in _semantic_display_sentences({'fields': answer_fields}).items()}
     for node in nodes:
         if node['perspective'] != 'SELF':
             continue
         for unit in node['units']:
-            if unit['source_mode'] != 'PERSON_WISH' and all(
-                    (root['field'], root['quote']) in wishes for root in unit['evidence']):
+            if unit['source_mode'] != 'PERSON_WISH' and all(_v3_answer_wish_root(root, wishes) for root in unit['evidence']):
                 unit['source_mode'] = 'PERSON_WISH'
                 # The prose was written under a different qualification. The
                 # literal facts remain visible, and raw NODES stays intact.

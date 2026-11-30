@@ -247,6 +247,33 @@ async def test_confirmed_intent_save_retries_only_transient_read_failures(setup,
 
 
 @pytest.mark.asyncio
+async def test_confirmed_scenario_set_retry_does_not_repeat_model_or_write(setup, monkeypatch):
+    base, rpc = setup
+    model = AsyncMock(side_effect=response)
+    body = request_body(base)
+    read = store.read
+    read_calls = []
+
+    async def read_after_temporary_failure(owner, kind, **kwargs):
+        read_calls.append((owner, kind, kwargs['identity']))
+        if len(read_calls) == 1:
+            raise HTTPException(503, 'analysis_storage_unavailable')
+        return await read(owner, kind, **kwargs)
+
+    monkeypatch.setattr(store, 'read', read_after_temporary_failure)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == 'GENERATED'
+    assert created['idempotency_replayed'] is False
+    assert read_calls == [(OWNER, 'scenario_set', created['id'])] * 2
+    assert await service.get_artifact(OWNER, 'scenario_set', created['id']) == created
+    replayed = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert replayed == dict(created, idempotency_replayed=True)
+    assert len(rpc.rows['scenario_set']) == 1
+    assert sum(name == 'analysis_if_set_commit' for name, _ in rpc.calls) == 1
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_missing_intent_or_constraints_asks_before_model_or_write(setup):
     base, rpc = setup
     for field,value,reason in [('branch_intent_text',None,'analysis_if_intent_required'),

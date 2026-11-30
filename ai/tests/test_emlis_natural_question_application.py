@@ -233,6 +233,48 @@ def test_underspecified_feeling_gets_one_bound_question_and_an_event_answer(natu
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize(('written', 'provider_text', 'expected'), [
+    ('会議がうまくできませんでした', 'そうだったんですね。',
+     'つらかった理由を「会議がうまくできませんでした」と教えてくださったんですね。'),
+    ('上司に私の努力を否定されました。', 'お辛い思いをされましたね。',
+     'つらかった理由を「上司に私の努力を否定されました」と教えてくださったんですね。'),
+    ('会議がうまくできませんでした', '会議がうまくできなかったことが、つらかったんですね。',
+     '会議がうまくできなかったことが、つらかったんですね。'),
+])
+def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
+        natural_questions, monkeypatch, written, provider_text, expected):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    user, parent, _, _ = natural_questions(tier='plus', memo='つらかったんです')
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        text = ACK if len(requests) == 1 else provider_text
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS,
+            'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://example.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['pending_question']['text'] == 'なにがつらかったんですか？'
+    completed = run(answer(owner, user, started, written))
+    assert (completed['state'], completed['body_state'], completed['answer_assessment']) == (
+        'COMPLETED', 'REFINED', 'RESOLVED')
+    assert completed['issued_count'] == 1 and not completed['can_continue']
+    assert completed['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == completed['current_observation']
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt = [event['payload'] for event in saved['events']
+               if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt.get('provider_reply_text') == (provider_text if provider_text != expected else None)
+    assert len(requests) == 2
+    assert json.loads(requests[1]['messages'][-1]['content'])['本人の回答'] == written
+
+
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [
     ('本当にしんどかった。', '', True, 'なにがしんどかったんですか？'),
     ('嬉しかったです。', '', True, 'なにが嬉しかったんですか？'),

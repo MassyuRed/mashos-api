@@ -265,7 +265,7 @@ async def create_scenario_set(owner, request, *, model_source=None):
             raise HTTPException(503, 'analysis_if_model_source_unavailable') from None
         identity = await store.commit_set(owner, prepared.request.base_observed_map_ref, prepared.request.base_source_guard,
             key_hash, request_hash, storage)
-        return await get_artifact(owner, 'scenario_set', identity)
+        return await _read_after_commit(owner, 'scenario_set', identity)
 
 
 async def save_intent(owner, request):
@@ -300,14 +300,18 @@ async def save_intent(owner, request):
         except ValueError:
             raise HTTPException(422, 'analysis_if_selection_invalid') from None
         identity = await store.commit_intent(owner, request['source_scenario_set_ref'], key_hash, request_hash, saved.to_storage())
-        try:
-            return await get_artifact(owner, 'saved_intent', identity)
-        except HTTPException as exc:
-            if (exc.status_code, exc.detail) != (503, 'analysis_storage_unavailable'):
-                raise
-        # The write is confirmed. A second read still checks the owner, plan,
-        # current sources and storage before returning the saved selection.
-        return await get_artifact(owner, 'saved_intent', identity)
+        return await _read_after_commit(owner, 'saved_intent', identity)
+
+
+async def _read_after_commit(owner, kind, identity):
+    try:
+        return await get_artifact(owner, kind, identity)
+    except HTTPException as exc:
+        if (exc.status_code, exc.detail) != (503, 'analysis_storage_unavailable'):
+            raise
+    # The write is confirmed. The second read rechecks the owner, plan,
+    # current sources and immutable stored artifact.
+    return await get_artifact(owner, kind, identity)
 
 
 async def list_artifacts(owner, kind, *, limit=60, offset=0):

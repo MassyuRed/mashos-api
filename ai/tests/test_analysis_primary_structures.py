@@ -1134,20 +1134,23 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
 
 
 @pytest.mark.parametrize('misclassified', [False, True])
-def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified):
+@pytest.mark.parametrize('with_reservation', [False, True])
+def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified, with_reservation):
     from test_analysis_cumulative import source_snapshot
 
     handoff = ('でも閉館までに終わらない日は、無理に途中でばらばらの場所へ置くより、'
                '未整理の本を返却箱にまとめて次の当番に場所を伝える形に見直しました。')
     past = '前に配布チラシを見直したときは、持ち帰れる時間が少なくても、最初の一面だけと決めて引き受けました。'
     wish = '次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。'
+    reservation = 'まだ毎回そうできているわけではありません。'
+    wish_source = wish + reservation if with_reservation else wish
     unsupported = '担当する範囲と時間を毎回事前に確認してから引き受けています。'
     written_wish = '次に頼まれたら、引き受ける時間と範囲を確かめてから返事をしたいと考えています。'
     original_answers = [
         '閉館前に一人で整理するときは、返ってきた本を全部棚に戻すと決めていました。' + handoff
         + '次の人が探し回りそうだと分かったときは、誰も見ていなくても自分で決めたルールを変えます。',
         'その日に終われる時刻と、どこまでが私の担当か、残りを引き継ぐ人がいるかを先に確かめます。'
-        + past + wish + 'まだ毎回そうできているわけではありません。',
+        + past + wish + reservation,
     ]
     snapshot = source_snapshot(2, 'plus')
     for member, answer, theme in zip(snapshot['members'], original_answers, ['自分の価値観', 'これからのこと'], strict=True):
@@ -1156,7 +1159,8 @@ def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(m
             question_text='選ぶ前にどんなことを確かめますか？', issued_on='2025-01-01')
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
-    raw_plan = packet(prepared, [[[(1, handoff)]], [[(2, past)], [(2, wish)]]])
+    raw_plan = packet(prepared, [[[(1, handoff)]], [[(2, past)], [(2, wish_source)]]])
+    assert accepts(raw_plan, prepared.messages())
     plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw_plan)
     authored = {}
     for node in plan['nodes']:
@@ -1164,7 +1168,7 @@ def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(m
         units = {}
         for i, unit in enumerate(node['units'], 1):
             roots = unit['evidence']
-            use_wish_mode = roots[0]['quote'] == wish and not misclassified
+            use_wish_mode = roots[0]['quote'] == wish_source and not misclassified
             units[f'u{i}'] = dict(evidence_ref=f'{ref}.u{i}', source_mode='PERSON_WISH' if use_wish_mode else 'RECORDED',
                 fact_parts={core._semantic_fact_part_key(roots, 0): roots[0]['quote']}, unknowns=[])
         authored[ref] = dict(units=units, node_kind='STATE_CONTEXT', perspective='SELF',
@@ -1179,7 +1183,7 @@ def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(m
     handoff_unit, = joined['nodes'][0]['units']
     past_unit, wish_unit = joined['nodes'][1]['units']
     assert handoff_unit['source_mode'] == past_unit['source_mode'] == 'RECORDED'
-    assert [unit['fact'] for unit in (handoff_unit, past_unit, wish_unit)] == [handoff, past, wish]
+    assert [unit['fact'] for unit in (handoff_unit, past_unit, wish_unit)] == [handoff, past, wish_source]
     assert wish_unit['source_mode'] == 'PERSON_WISH'
     assert joined['nodes'][1]['meaning'] == ('' if misclassified else written_wish)
     assert bodies['nodes']['n2']['units']['u2']['source_mode'] == ('RECORDED' if misclassified else 'PERSON_WISH')
@@ -1197,7 +1201,7 @@ def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(m
     artifact, coverage = maps.build_semantic_map(prepared, response(prepared, received))
     assert coverage['source_count'] == coverage['mapped_count'] == 2
     text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
-    assert all(sentence in text for sentence in (handoff, past, wish))
+    assert all(sentence in text for sentence in (handoff, past, wish_source))
     assert unsupported not in text
     assert (written_wish in text) is not misclassified
     private = artifact.private_evidence()['graph']['meaning_review']

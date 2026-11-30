@@ -32,8 +32,8 @@ QuestionStatus = Literal["issued", "existing", "no_question", "daily_limit"]
 _GENERATION_BUDGET_SECONDS = 96
 _NO_MERIT_CACHE_SECONDS = 15 * 60
 _PIECE_SOURCE_LOOKUP_SECONDS = 1.5
-_ISSUED_LOCK_RELEASE_SECONDS = 4.0
-_ISSUED_LOCK_RELEASES: set[asyncio.Task] = set()
+_LOCK_RELEASE_SECONDS = 4.0
+_PENDING_LOCK_RELEASES: set[asyncio.Task] = set()
 PAID_PLAN_REQUIRED = "deep_insight_paid_plan_required"
 
 
@@ -223,19 +223,19 @@ async def _issue_state(owner: str, lane: Lane):
     return state, None if available else QuestionResult(status="daily_limit", theme_next_available_at=next_available)
 
 
-def _release_issued_question_lock(lease) -> None:
-    # The answerable question and its notification are already committed.
-    # Give the existing owner-bound lock release its own transport budget.
+def _release_question_lock_in_background(lease) -> None:
+    # Issuance or withholding has already finished. Give the owner-bound
+    # cleanup its own budget so it cannot turn that outcome into a timeout.
     async def release() -> None:
         try:
-            async with asyncio.timeout(_ISSUED_LOCK_RELEASE_SECONDS):
+            async with asyncio.timeout(_LOCK_RELEASE_SECONDS):
                 await release_lock(lock_key=lease.lock_key, owner_id=lease.owner_id)
         except Exception:
             logger.warning("DeepInsight generation lock cleanup incomplete")
 
     task = asyncio.create_task(release())
-    _ISSUED_LOCK_RELEASES.add(task)
-    task.add_done_callback(_ISSUED_LOCK_RELEASES.discard)
+    _PENDING_LOCK_RELEASES.add(task)
+    task.add_done_callback(_PENDING_LOCK_RELEASES.discard)
 
 
 async def _issue_from_material(owner, command, day, guard, material, prepared, sources):
@@ -252,7 +252,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             return _Attempt(result.status, result)
         raise HTTPException(503, "deep_insight_question_unavailable", headers={"Retry-After": "3"})
 
-    issued = False
+    release_in_background = False
     try:
         state, result = await _issue_state(owner, command.lane)
         if result is not None:
@@ -263,6 +263,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
         run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
         candidate = run.candidate
         if candidate is None:
+            release_in_background = True
             return _Attempt(run.disposition, QuestionResult(status="no_question"),
                             rejection_stage=run.rejection_stage, plan_rejection_reason=run.plan_rejection_reason)
 
@@ -273,12 +274,13 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             "p_grounding_receipt": candidate.receipt,
         })
         result = _stored(QuestionResult, saved)
-        issued = result.status == "issued" and result.question is not None
+        release_in_background = result.status == "issued" and result.question is not None
         return _Attempt("source_changed_or_duplicate" if result.status == "no_question" else result.status, result)
     finally:
-        if issued:
-            _release_issued_question_lock(lease)
+        if release_in_background:
+            _release_question_lock_in_background(lease)
         else:
+            # A conflicting write may immediately retry under the same lock.
             await release_lock(lock_key=lease.lock_key, owner_id=lease.owner_id)
 
 
