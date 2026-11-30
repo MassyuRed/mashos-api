@@ -1258,6 +1258,83 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('scenario', [
+    'related', 'past-authored', 'appraisal', 'none', 'unselected', 'selected', 'authored-priority', 'quoted',
+])
+def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    current = '自分で作った演奏会の案内を先輩に褒められたのに、嬉しくなかった。'
+    reason = '初めて来た人にも控室の場所が伝わるか確かめたかった'
+    opening = '先輩に褒められたのに嬉しくなかった、その理由が「初めて来た人にも場所が伝わるか確かめたい」という点だったのですね。'
+    exact_opening = f'先輩に褒められたのに嬉しくなかった、その理由が「{reason}」という点だったのですね。'
+    temporal = '昨日は「悲しかった」と記録しておられ、今日は「嬉しくなかった」と書かれていますね。'
+    reception = f'「{reason}」という意図が、Emlis にはとても伝わってきます。'
+    related = ('Emlis は、先輩から褒められたという出来事に対して、あなたの気持ちの変化を確かに受け止めました。'
+               + temporal + '\n\nその変化の背景にある、あなたが大切にしている' + reception
+               + '褒められた結果が、あなたが目指していた「誰にでも分かりやすい案内」という本質的な成功を意味するかどうか、'
+               'その点で少し不安や複雑な気持ちを抱えておられたのかもしれません。\n\n'
+               'Emlis は、あなたが「褒められたこと」そのものよりも、自分の作った案内が本当に役立っているかという点に'
+               '焦点を当てて考えている姿を尊重します。')
+    ungrounded_priority = ('Emlis は、自分の作った案内が評価されることよりも、その案内が実際に誰にでも役立つかという'
+                           '「届くこと」への期待や、まだ不安が残っている気持ちがより強く働いていたのだと受け取りました。')
+    ungrounded_none = ('Emlis は、自分の作った案内が評価されることよりも、その案内が実際に誰にでも役立つかという'
+                       '「届くこと」への真摯な思いを、この記録から確かに感じ取れました。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=current)
+    if scenario in {'related', 'past-authored'}:
+        prior = insert_past(qdb, user, current.replace('嬉しくなかった', '悲しかった'))
+        if scenario == 'past-authored':
+            qdb.query('update public.emotions set memo_action=$2 where id=$1',
+                      [prior, '当日は、予定を守ることを何よりも優先し、不安も残っていた。'])
+        raw, expected = related, temporal + '\n\n' + reception
+    elif scenario == 'none':
+        raw, expected = opening + ungrounded_none, exact_opening
+    elif scenario == 'authored-priority':
+        reason = '評価されることよりも、案内を見て来た方のために役立つか確かめたかった'
+        raw = expected = (f'その理由を「{reason}」と話してくださったんですね。'
+                          '褒められることよりも、実際に来た方に役立つかに焦点を当てて考えている姿を尊重します。')
+    elif scenario == 'quoted':
+        prior = insert_past(qdb, user, current.replace('嬉しくなかった', '悲しかった'))
+        qdb.query('update public.emotions set memo_action=$2 where id=$1', [prior,
+            '先輩が「その点で少し不安や複雑な気持ちを抱えておられたのかもしれません」と話した。'])
+        raw = expected = (exact_opening + '前に聞いた「その点で少し不安や複雑な気持ちを抱えておられたのかもしれません」'
+                          'という言葉もここにありますね。')
+    else:
+        insert_past(qdb, user, '手荷物の札を分ける係を館長に頼まれたのに、嬉しくなかった。')
+        raw, expected = opening + ungrounded_priority, exact_opening
+        if scenario == 'selected':
+            raw += '当回には不安も選んでいましたね。'
+            expected += '当回には不安も選んでいましたね。'
+        elif scenario == 'unselected':
+            qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1', [parent,
+                ['平穏'], json.dumps([dict(type='平穏', strength='medium')])])
+    qdb.query('update public.emotions set memo_action=$2 where id=$1',
+              [parent, f'その理由は、{reason}からです。'])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    dto = run(owner.start(user, parent))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+    assert dto['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == dto['current_observation']
+    assert len(calls) == 1
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+
+
 def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_endings():
     from cocolon_meaning_experience_engine.natural_reply import (
         _initial_history_scope, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,

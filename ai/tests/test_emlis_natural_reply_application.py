@@ -955,6 +955,73 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     assert len(calls) == 1
 
 
+_WIND_CHIME_MEMO = '今朝、作業室のそばの風鈴の音を聞いて、以前からあの短い音を聞くとほっとしていたんだと分かりました。'
+_WIND_CHIME_ACTION = '昼休みに小さな工具箱を拭きました。'
+_WIND_CHIME_OPENING = (
+    '今朝の作業室のそばで聞こえた風鈴の音、その短い音を聞いて「ほっとしていたんだ」と気づかれたこと、'
+    'とても温かい気持ちに包まれますね。')
+_WIND_CHIME_JOINED_ACTION = (
+    '昼休みに小さな工具箱を拭くという、静かで丁寧な行動も、その平穏な感覚とよく似合っていました。')
+_UNSTATED_CALM_DAY = 'そんな穏やかな一日を過ごされたことを、Emlis は心から嬉しく思います。'
+_WIND_CHIME_GROUNDED_OPENING = (
+    '今朝、作業室のそばの風鈴の音を聞いて、以前からその短い音を聞くとほっとしていたことに気づかれたんですね。')
+_WIND_CHIME_AUTHORED_LINK = (
+    '風鈴の音でほっとしながら、昼休みに小さな工具箱を丁寧に拭いたんですね。')
+
+
+@pytest.mark.parametrize(('memo', 'action', 'raw', 'expected'), [
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION, _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION + _UNSTATED_CALM_DAY,
+     _WIND_CHIME_GROUNDED_OPENING + '昼休みに小さな工具箱を拭きましたね。'),
+    ('昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたと分かりました。',
+     '夕食後に布巾を洗いました。',
+     '昨日の玄関の近くで見えたランプの光、その淡い光を見て「安心していたんだ」と分かったこと、'
+     'あたたかい気持ちに包まれますね。夕食後に布巾を洗うという、丁寧なひと手間も、その穏やかな気持ちと重なっていました。',
+     '昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたことが分かったんですね。'
+     '夕食後に布巾を洗いましたね。'),
+    (_WIND_CHIME_MEMO, '温かい気持ちで' + _WIND_CHIME_ACTION,
+     _WIND_CHIME_GROUNDED_OPENING + '温かい気持ちで昼休みに小さな工具箱を拭いたんですね。', None),
+    (_WIND_CHIME_MEMO, '風鈴の音でほっとしながら、昼休みに小さな工具箱を丁寧に拭きました。',
+     _WIND_CHIME_OPENING + _WIND_CHIME_AUTHORED_LINK,
+     _WIND_CHIME_GROUNDED_OPENING + _WIND_CHIME_AUTHORED_LINK),
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION,
+     _WIND_CHIME_OPENING.replace('作業室', '音楽室') + _WIND_CHIME_JOINED_ACTION, None),
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION.replace('工具箱', '戸棚'),
+     _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION,
+     _WIND_CHIME_GROUNDED_OPENING + _WIND_CHIME_JOINED_ACTION),
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION,
+     _WIND_CHIME_OPENING + '「' + _WIND_CHIME_JOINED_ACTION + _UNSTATED_CALM_DAY + '」',
+     _WIND_CHIME_GROUNDED_OPENING + '「' + _WIND_CHIME_JOINED_ACTION + _UNSTATED_CALM_DAY + '」'),
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION,
+     _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION + 'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。',
+     _WIND_CHIME_GROUNDED_OPENING + '昼休みに小さな工具箱を拭きましたね。'
+     'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。'),
+], ids=['live-wind-chime', 'light-and-independent-action', 'authored-warmth', 'authored-action-link',
+        'different-place', 'different-action', 'quoted-evaluation', 'distinct-listener-follow'])
+def test_free_recognition_preserves_a_specific_reaction_without_extending_it_to_the_day(
+        memo, action, raw, expected, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=array['平穏'],emotion_details=$4 where id=$1",
+              [parent, memo, action, json.dumps([dict(type='平穏', strength='medium')])])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == (expected or raw)
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'

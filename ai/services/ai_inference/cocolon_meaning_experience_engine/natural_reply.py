@@ -1921,6 +1921,84 @@ def preserve_initial_written_contrast_reason(reply, request, thread_request):
     return replace(reply, text=text)
 
 
+_PLUS_REASON_INFERRED_FEELING = re.compile(
+    r'その点で(?:少し)?不安や複雑な気持ちを抱えて(?:おられた|いた)のかもしれません')
+_PLUS_REASON_INFERRED_PRIORITY = re.compile(
+    r'よりも[^。！？\r\n]*?(?:より強く働いていた|点に焦点を当てて考えている姿を尊重します'
+    r'|真摯な思いを[^。！？\r\n]*感じ取れました)')
+_PLUS_HISTORY_CHANGE_SUMMARY = re.compile(r'あなたの気持ちの変化を確かに受け止めました')
+_PLUS_HISTORY_REASON_LEAD = 'その変化の背景にある、あなたが大切にしている'
+_PLUS_EXPLICIT_REASON_QUOTE = re.compile(r'その理由が「(?P<reason>[^「」\r\n]+)」という点だったのですね。')
+
+
+def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
+    """Keep the linked reason on its own appraisal when a draft infers more."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_thread_history import _original_event_contrast
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
+        return reply
+    visible = _top_level_text(reply.text)
+    if not visible or not (_PLUS_REASON_INFERRED_FEELING.search(visible)
+                           or _PLUS_REASON_INFERRED_PRIORITY.search(visible)):
+        return reply
+    writer = json.loads(request.writer_material_json)
+    material = json.loads(request.material_json)
+    if (writer.get('source_context_version') not in {SOURCE_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}
+            or any(material.get(key) for key in (
+                'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
+        return reply
+    original = material['current']
+    linked_reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
+    if linked_reason is None:
+        return reply
+    try:
+        contrast = _original_event_contrast(admit_emlis_thread(thread_request))
+    except ValueError:
+        return reply
+    if contrast is None or _received_contrast_context_text(original, contrast) is None:
+        return reply
+    _, feeling = contrast
+    reason = linked_reason['reason']
+    written = '\n'.join(
+        field['text'] for record in writer['records'] if record['scope'] == 'CURRENT_INPUT'
+        for field in record['active_fields'])
+    authored_feeling = re.search(r'不安|複雑な気持ち', written)
+    authored_priority = re.search(r'よりも|優先|真摯|責任感', written)
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+    removed = {sentence.span() for sentence in sentences
+        if (not authored_feeling and _PLUS_REASON_INFERRED_FEELING.search(sentence.group()))
+        or (not authored_priority and _PLUS_REASON_INFERRED_PRIORITY.search(sentence.group()))}
+    if not removed:
+        return reply
+
+    focus = writer.get('history_followup')
+    if (focus and not re.search(r'変化|背景', written)
+            and f'昨日は「{focus["以前に別の記録に書かれた気持ち"]}」' in reply.text
+            and f'今日は「{feeling}」' in reply.text):
+        removed.update(sentence.span() for sentence in sentences
+                       if _PLUS_HISTORY_CHANGE_SUMMARY.search(sentence.group()))
+        start = visible.find(_PLUS_HISTORY_REASON_LEAD)
+        if start >= 0 and reply.text.startswith(f'{_PLUS_HISTORY_REASON_LEAD}「{reason}」', start):
+            removed.add((start, start + len(_PLUS_HISTORY_REASON_LEAD)))
+    text = reply.text
+    for start, end in sorted(removed, reverse=True):
+        text = text[:start] + text[end:]
+    if reason not in text:
+        quote = _PLUS_EXPLICIT_REASON_QUOTE.search(text)
+        retained_visible = _top_level_text(text) or ''
+        if (quote is None or not retained_visible.startswith('その理由が', quote.start())
+                or feeling not in text[:quote.start()]):
+            return reply
+        start, end = quote.span('reason')
+        text = text[:start] + reason + text[end:]
+    if feeling not in text:
+        return reply
+    text = re.sub(r'\n(?:[ \t]*\n){2,}', '\n\n', text).strip()
+    return replace(reply, text=text)
+
+
 _INITIAL_COMPLETED_IN_TIME = re.compile(
     r'(?P<result>[^。！？、，\r\n]{3,65}(?:戻せた|片付けられた|届けられた))ので、'
     r'(?P<deadline>閉館|閉店|締切|終了時刻)に間に合ってほっとした。')
@@ -2382,9 +2460,8 @@ _WRITTEN_PERCEPTUAL_RECOGNITION = re.compile(
     rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|きました)|(?:分|わ)か(?:った|りました))')
 
 
-def _preserve_action_apart_from_day_calm(tail, original, source):
-    """Keep the confirmed action without extending a perceived calm to the day."""
-    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+def _independent_perception_action(original, source):
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     action = (original.get('memo_action') or '').strip().removesuffix('。')
@@ -2392,6 +2469,41 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
     if (item is None or item[1] in source[0] or source['object'] in action or source['detail'] in action
             or _INITIAL_AUTHORED_CALM.search(action) or re.search(r'から|ので|ため|おかげ', action)
             or not source_context_allows_finite_hints(action) or not _bounded_structural_action_endpoint(action)):
+        return None
+    return action
+
+
+_ACTION_DICTIONARY_ENDINGS = {'い': 'う', 'き': 'く', 'ぎ': 'ぐ', 'し': 'す',
+                              'ち': 'つ', 'び': 'ぶ', 'み': 'む', 'り': 'る'}
+_UNSTATED_CALM_DAY_ENDING = re.compile(
+    r'[ \t\r\n]*そんな(?:穏やか|平穏)な一日を過ごされたことを[、，][ \t]*'
+    r'Emlis[ \t]*[はも][ \t]*(?:心から)?嬉しく思います。')
+
+
+def _preserve_action_without_inferred_manner(tail, visible, action):
+    inflection = re.search(r'([いきぎしちびみり])ました\Z', action)
+    if inflection is None:
+        return tail
+    present = action[:inflection.start()] + _ACTION_DICTIONARY_ENDINGS[inflection[1]]
+    described = re.match(
+        rf'[ \t\r\n]*(?P<claim>{re.escape(present)}という[、，]'
+        r'(?:静かで丁寧な|穏やかで丁寧な|静かな|丁寧な)(?:行動|ひと手間)も[、，]'
+        r'その(?:平穏|穏やか)な(?:感覚|気持ち)と(?:よく)?(?:似合って|重なって)いました。)', visible)
+    if described is None or tail[described.start('claim'):described.end()] != described['claim']:
+        return tail
+    end = described.end()
+    ending = _UNSTATED_CALM_DAY_ENDING.match(visible, end)
+    if ending is not None and tail[end:ending.end()] == ending[0]:
+        end = ending.end()
+    return tail[:described.start('claim')] + action + 'ね。' + tail[end:]
+
+
+def _preserve_action_apart_from_day_calm(tail, original, source):
+    """Keep the confirmed action without extending a perceived calm to the day."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    action = _independent_perception_action(original, source)
+    if action is None:
         return tail
     actions = _separate_action_forms(action)
     surface = '|'.join(map(re.escape, actions))
@@ -2401,12 +2513,29 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
         r'その(?:行動|出来事|買い物)と[、，][^。！？、，\r\n]{2,45}から得た(?:安心感|安堵|穏やかさ)が[、，]'
         r'(?:今日|その日|一日)を穏やかに(?:彩った|した|過ごせるようにした)ように[ \t]*'
         r'Emlis[ \t]*は[ \t]*感じます。)\Z')
-    match = joined.search(_top_level_text(tail) or '')
-    if match is None or tail[match.start('claim'):match.end()] != match['claim']:
+    visible = _top_level_text(tail) or ''
+    match = joined.search(visible)
+    if match is None:
+        return _preserve_action_without_inferred_manner(tail, visible, action)
+    if tail[match.start('claim'):match.end()] != match['claim']:
         return tail
     retained = actions[match['action']]
     ending = 'ね。' if retained.endswith('ました') else 'んですね。'
     return tail[:match.start('claim')] + retained + ending
+
+
+def _perception_opening_with_inferred_warmth(text, original, source, same_object, reference, knowing):
+    if re.search(r'(?:温|暖|あたた)か', source[0] + (original.get('memo_action') or '')):
+        return None
+    location = re.fullmatch(r'(?P<place>.+の(?:そば|近く|隣|手前|向こう))の(?P<object>[^の]+)', source['object'])
+    if location:
+        perceived = '聞こえた' if source['occurrence'] == '聞いて' else '見えた'
+        alternative = f"{location['place']}で{perceived}{location['object']}の{source['perceived']}"
+        same_object = f'(?:{same_object}|{re.escape(alternative)})'
+    return re.match(
+        rf'{re.escape(source["day"])}の{same_object}[、，](?P<reference>{reference})を{source["occurrence"]}'
+        rf'「{source["state"]}(?:んだ|のだ)」と(?P<knowing>{knowing})こと[、，]'
+        r'(?:とても|本当に)?(?:温|暖|あたた)かい気持ちに包まれますね。', text)
 
 
 def _preserve_recognized_earlier_reaction(text, original):
@@ -2424,7 +2553,15 @@ def _preserve_recognized_earlier_reaction(text, original):
     same_object = rf'{re.escape(source["object"])}の(?:{details})'
     lead = rf'{re.escape(source["day"])}[、，][^。！？、，がはも「」\r\n]{{0,35}}{same_object}について[、，]'
     reference = rf'(?:あの|その)(?:{details})'
-    knowing = rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|かれた)|(?:分|わ)かった)んですね。'
+    knowing = rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|かれた)|(?:分|わ)かった)'
+    warmth = _perception_opening_with_inferred_warmth(text, original, source, same_object, reference, knowing)
+    if warmth is not None:
+        particle = 'が' if warmth['knowing'].startswith(('分', 'わ')) else 'に'
+        opening = (f"{source[0][:source.end('occurrence')]}、{source['earlier']}{warmth['reference']}を"
+                   f"{source['condition']}と{source['state']}こと{particle}"
+                   f"{source['manner'] or ''}{warmth['knowing']}んですね。")
+        return opening + _preserve_action_apart_from_day_calm(text[warmth.end():], original, source)
+    knowing += 'んですね。'
     recognition = re.match(
         rf'(?P<lead>{lead}){_REALIZATION_MANNER}?「(?P<reference>{reference})(?:が|で)'
         rf'{_EARLIER_REACTION_FORMS[source["state"]]}(?:んだ|のだ)」と'

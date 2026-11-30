@@ -1269,7 +1269,7 @@ class EmlisThreadService:
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_distinct_initial_history_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
-            preserve_initial_written_contrast_reason,
+            preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
             preserve_received_contrast_pairs, preserve_standalone_question_opening,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1550,6 +1550,7 @@ class EmlisThreadService:
                     if snapshot['tier'] == 'plus':
                         repaired = preserve_initial_written_contrast_reason(
                             repaired, material, thread_request)
+                        repaired = preserve_plus_initial_authored_reason_scope(repaired, material, thread_request)
                     repaired = preserve_initial_request_and_time(repaired, material,
                         free_reception=snapshot['tier'] == 'free')
                     try:
