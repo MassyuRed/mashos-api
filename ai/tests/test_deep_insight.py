@@ -629,6 +629,60 @@ async def test_unconfirmed_question_issue_still_times_out_without_a_success_resp
     assert not api._PENDING_LOCK_RELEASES
 
 
+@pytest.mark.parametrize(("write_outcome", "expected_status"), [
+    ("committed", 200), ("not_committed", 503), ("downgraded_after_commit", 403),
+])
+def test_theme_issue_recovers_only_a_confirmed_question_after_a_lost_reply(
+        api_harness, monkeypatch, write_outcome, expected_status):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
+    )
+
+    client, state, calls, _, _ = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    command = {"lane": "theme", "theme": "仕事・学び"}
+    original_rpc = api.sb_post_rpc
+    writes = []
+
+    def prepare_theme(material, *, lane, theme):
+        from cocolon_meaning_experience_engine.deep_insight_question import prepare_question_material
+
+        choose = lambda options: next(row for row in options if row[0] in {"feedback", "cue"})
+        return prepare_question_material(material, lane=lane, theme=theme, choose_theme=choose)
+
+    async def generate(system, payload):
+        calls.append(("generator", system))
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            return '{"question":"何を手がかりに考えますか？"}'
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        return '{"verdict":"accept"}'
+
+    async def rpc(name, payload, *, timeout):
+        if name != "deep_insight_issue_grounded":
+            return await original_rpc(name, payload, timeout=timeout)
+        writes.append(payload["p_question_text"])
+        if write_outcome != "not_committed":
+            state.update(theme={**Q, **command, "question_text": writes[-1]},
+                         theme_available_today=False, theme_next_available_at="2026-11-22T10:00:00Z")
+        if write_outcome == "downgraded_after_commit":
+            state["can_use_theme"] = False
+        raise httpx.ReadError("response lost after request")
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    response = client.post("/deep-insight/questions", json=command, headers=AUTH)
+    assert response.status_code == expected_status
+    assert len(writes) == 1
+    if write_outcome == "committed":
+        assert response.json() == {
+            "status": "existing", "question": state["theme"], "theme_next_available_at": "2026-11-22T10:00:00Z",
+        }
+        assert client.post("/deep-insight/questions", json=command, headers=AUTH).json() == response.json()
+        assert len(writes) == 1
+        assert len([call for call in calls if call[0] == "generator"]) == 2
+
+
 @pytest.mark.parametrize("read_by_id", [False, True], ids=["save-answer", "read-answer-by-id"])
 @pytest.mark.parametrize("path", ["eligible", "unavailable", "timeout", "missing", "theme", "preview-disabled"])
 def test_owned_answer_offers_only_an_eligible_piece_source(api_harness, monkeypatch, path, read_by_id):

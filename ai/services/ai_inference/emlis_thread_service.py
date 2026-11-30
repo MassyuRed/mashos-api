@@ -46,6 +46,7 @@ NATURAL_QUESTION_POLICY = "native_bound_question.v1"
 _KOKORO_REPLY_TIERS = {'plus', 'premium'}
 _KOKORO_READ_TIMEOUT = 0.75
 _KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
+_KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -305,6 +306,27 @@ def _kokoro_strength_paragraph(comparison):
     period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
     direction = '強く' if current_strength > previous_strength else '弱く'
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
+
+
+def _kokoro_mixed_strength_paragraph(comparison):
+    previous, current = comparison['previous'], comparison['current']
+    if max(len(previous), len(current)) <= 1:
+        return None
+    changes = []
+    for label, strength in current.items():
+        earlier = STRENGTH_SCORE.get(previous.get(label))
+        later = STRENGTH_SCORE.get(strength)
+        if earlier is not None and later is not None and earlier != later:
+            direction = '強く' if later > earlier else '弱く'
+            changes.append(f'{label}を{direction}')
+    if not changes:
+        return None
+    directions = '、'.join(changes)
+    if previous.keys() == current.keys():
+        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+        labels = 'と'.join(current)
+        return f'{period}にも{labels}があり、今回はそのときより{directions}記録していましたね。'
+    return f'{_kokoro_paragraph(comparison)}そのときより{directions}記録しています。'
 
 
 def _observation_text(snapshot, payload, *, include_kokoro=False):
@@ -640,6 +662,10 @@ class EmlisThreadService:
                 strength_text = _kokoro_strength_paragraph(comparison)
                 if strength_text:
                     version, text = _KOKORO_STRENGTH_COMPARISON_VERSION, strength_text
+            if saved_version in {None, _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION}:
+                mixed_strength_text = _kokoro_mixed_strength_paragraph(comparison)
+                if mixed_strength_text:
+                    version, text = _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, mixed_strength_text
             return {'version': version, 'revision': comparison['revision'],
                     'source_id': comparison['source_id'], 'text': text}
         return None

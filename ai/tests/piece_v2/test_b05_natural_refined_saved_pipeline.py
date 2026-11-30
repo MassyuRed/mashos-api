@@ -222,17 +222,29 @@ def test_answer_owned_relative_feeling_keeps_three_field_source(natural_refined_
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
 
 
-@pytest.mark.parametrize('memo,action,answer', [
-    ('誘われたのに、悲しかった。', '', '今は少し嬉しい。'),
-    ('褒められたのに、嬉しくなかった。', '靴のひもを結び直した。', '今は楽しい。今は少し悲しいです。'),
+@pytest.mark.parametrize('memo,action,answer,times', [
+    ('誘われたのに、悲しかった。', '', '今は少し嬉しい。', ['ANSWER_TIME']),
+    ('褒められたのに、嬉しくなかった。', '靴のひもを結び直した。',
+     '今は楽しい。今は少し悲しいです。', ['ANSWER_TIME', 'ANSWER_TIME']),
+    ('褒められたのに、嬉しくなかった。', '雨具を干した。',
+     'その時は寂しかった。今は少し嬉しい。', ['ORIGINAL_OCCASION', 'ANSWER_TIME']),
+    ('誘われたのに、悲しかった。', '', '現在は少し楽しいです。当時は怖かった。',
+     ['ANSWER_TIME', 'ORIGINAL_OCCASION']),
 ])
-def test_current_answer_feelings_keep_their_own_words_in_saved_piece(
-        natural_refined_db, monkeypatch, memo, action, answer):
+def test_answer_feelings_keep_their_own_time_and_words_in_saved_piece(
+        natural_refined_db, monkeypatch, memo, action, answer, times):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
-        tier='plus', case_id='current-answer-feelings', memo_text=memo, action_text=action,
+        tier='plus', case_id='answer-feeling-times', memo_text=memo, action_text=action,
         first_answer=answer)
+    snapshot = state['snapshot_before']
+    checkpoint = next(event['payload'] for event in snapshot['events']
+                      if event['id'] == snapshot['thread']['current_meaning_event_id'])
+    assert [item['temporal_binding']['about_time'] for item in checkpoint['answer_update']['updates']] == times
     blocks = [text for text in (memo, action, answer) if text]
-    seen = _provider(monkeypatch, state['case_id'], blocks)
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert handoff.feeling_question_id == handoff.supplemental.question_id

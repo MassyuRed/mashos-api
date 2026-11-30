@@ -268,13 +268,22 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             return _Attempt(run.disposition, QuestionResult(status="no_question"),
                             rejection_stage=run.rejection_stage, plan_rejection_reason=run.plan_rejection_reason)
 
-        saved = await _rpc("deep_insight_issue_grounded", {
-            "p_user_id": owner, "p_day": day, "p_lane": command.lane, "p_theme": command.theme,
-            "p_question_text": candidate.text, "p_question_key": candidate.question_key,
-            "p_text_key": candidate.text_key, "p_material_guard": guard,
-            "p_grounding_receipt": candidate.receipt,
-        })
-        result = _stored(QuestionResult, saved)
+        try:
+            result = _stored(QuestionResult, await _rpc("deep_insight_issue_grounded", {
+                "p_user_id": owner, "p_day": day, "p_lane": command.lane, "p_theme": command.theme,
+                "p_question_text": candidate.text, "p_question_key": candidate.question_key,
+                "p_text_key": candidate.text_key, "p_material_guard": guard,
+                "p_grounding_receipt": candidate.receipt,
+            }))
+        except HTTPException as error:
+            if error.status_code != 503:
+                raise
+            # The write can commit before its reply is lost. Verify the
+            # owner's active question without writing or generating again.
+            _, confirmed = await _issue_state(owner, command.lane)
+            if confirmed is None or confirmed.status != "existing":
+                raise
+            result = confirmed
         release_in_background = result.status in ("issued", "existing") and result.question is not None
         return _Attempt("source_changed_or_duplicate" if result.status == "no_question" else result.status, result)
     finally:

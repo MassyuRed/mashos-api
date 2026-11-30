@@ -178,25 +178,41 @@ def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph
     assert len(model_calls) == 1
 
 
-@pytest.mark.parametrize(('earlier_strength', 'hours', 'legacy', 'version', 'paragraph'), [
-    ('weak', 1, False, 'v2', '同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'),
-    ('strong', 24, False, 'v2', '前日の記録にも平穏があり、今回はそのときより弱く記録していましたね。'),
-    (None, 1, False, 'v1', '同じ日の前の記録にも平穏を残していましたね。'),
-    ('weak', 1, True, 'v1', '同じ日の前の記録にも平穏を残していましたね。'),
+@pytest.mark.parametrize(('earlier', 'selected', 'hours', 'legacy', 'version', 'paragraph'), [
+    ({'平穏': 'weak'}, {'平穏': 'medium'}, 1, False, 'v2',
+     '同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'),
+    ({'平穏': 'strong'}, {'平穏': 'medium'}, 24, False, 'v2',
+     '前日の記録にも平穏があり、今回はそのときより弱く記録していましたね。'),
+    ({'平穏': None}, {'平穏': 'medium'}, 1, False, 'v1',
+     '同じ日の前の記録にも平穏を残していましたね。'),
+    ({'平穏': 'weak'}, {'平穏': 'medium'}, 1, True, 'v1',
+     '同じ日の前の記録にも平穏を残していましたね。'),
+    ({'喜び': 'strong', '平穏': 'weak'}, {'喜び': 'weak', '平穏': 'medium'}, 1, False, 'v3',
+     '同じ日の前の記録にも喜びと平穏があり、今回はそのときより喜びを弱く、平穏を強く記録していましたね。'),
+    ({'不安': 'medium', '平穏': 'strong'}, {'平穏': 'weak'}, 24, False, 'v3',
+     '前日の記録では不安と強い平穏、今回は平穏を選んでいましたね。そのときより平穏を弱く記録しています。'),
+    ({'平穏': 'weak'}, {'喜び': 'medium', '平穏': 'medium'}, 1, False, 'v3',
+     '同じ日の前の記録では平穏、今回は喜びと平穏を選んでいましたね。そのときより平穏を強く記録しています。'),
+    ({'平穏': None, '喜び': 'medium'}, {'喜び': 'medium', '平穏': 'strong'}, 1, False, 'v1',
+     '同じ日の前の記録にも喜びと平穏を残していましたね。'),
+    ({'喜び': 'strong', '平穏': 'weak'}, {'喜び': 'weak', '平穏': 'medium'}, 1, True, 'v1',
+     '同じ日の前の記録にも喜びと平穏を残していましたね。'),
 ])
 def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
-        natural_case, qdb, monkeypatch, earlier_strength, hours, legacy, version, paragraph):
+        natural_case, qdb, monkeypatch, earlier, selected, hours, legacy, version, paragraph):
     user, parent, service, model_calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
-    qdb.query("update public.emotions set created_at=$2,memo='水槽の台に布を敷きました。',memo_action='' where id=$1",
-              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
-    previous = record(user, before - timedelta(hours=hours), {'平穏': earlier_strength})
-    current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    previous = record(user, before - timedelta(hours=hours), earlier)
+    current = {**record(user, before, selected), 'id': parent}
+    qdb.query("update public.emotions set created_at=$2,memo='水槽の台に布を敷きました。',memo_action='',"
+              "emotions=$3,emotion_details=$4 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
+               list(selected), json.dumps(current['emotion_details'], ensure_ascii=False)])
     rows = [previous, current]
     if hours == 1:
         rows.append(record(user, before - timedelta(minutes=2), {'悲しみ': 'strong'}))
-    if earlier_strength is None:
+    if earlier == {'平穏': None}:
         previous.update(emotion_details=None, emotions=['平穏'])
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
@@ -209,6 +225,8 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
     with monkeypatch.context() as before_deploy:
         if legacy:
             before_deploy.setattr(emlis_thread_service, '_kokoro_strength_paragraph', lambda comparison: None,
+                                raising=False)
+            before_deploy.setattr(emlis_thread_service, '_kokoro_mixed_strength_paragraph', lambda comparison: None,
                                 raising=False)
         created = run(service.start(user, parent))
 
