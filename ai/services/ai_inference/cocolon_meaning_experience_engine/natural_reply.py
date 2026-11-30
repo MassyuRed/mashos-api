@@ -1950,6 +1950,36 @@ _INITIAL_REPORTED_PRAISE_WITHOUT_JOY = re.compile(
     r"を褒められた(?:けれど|けど|のに)[、，])"
     r"(?P<time>あのとき|あの時|そのとき|その時)は(?P<feeling>嬉しくなかった|うれしくなかった)")
 _INITIAL_SEPARATE_MAILING = re.compile(r"帰りにポスト[へに]封筒を入れた")
+_INITIAL_SELF_UNDERSTANDING = re.compile(
+    r'私は(?P<activity>[^。！？、，「」『』\r\n]{1,32})そのものが嫌なのではない。'
+    r'(?P<condition>[^。！？、，「」『』\r\n]{4,64}(?:できる|決められる|選べる)と)、'
+    r'(?P<wish>[^。！？、，「」『』\r\n]{1,24}たい)と思うことがある。')
+_INITIAL_WRITTEN_REFLECTION = re.compile(
+    r'(?P<setting>家で|帰宅して)、そのことを(?P<note>ノート|手帳)に一行書いた。')
+
+
+def _receive_initial_self_understanding(reply, original):
+    """Lead with the person's own condition when the reply leads with note-taking."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if original.get('emotions') != ['自己理解']:
+        return reply
+    insight = _INITIAL_SELF_UNDERSTANDING.fullmatch((original.get('memo') or '').strip())
+    written = _INITIAL_WRITTEN_REFLECTION.fullmatch((original.get('memo_action') or '').strip())
+    if insight is None or written is None:
+        return reply
+    activity, condition, wish = insight.group('activity', 'condition', 'wish')
+    parts = (activity, condition.replace('自分で', ''), wish.removesuffix('たい'))
+    if any(_WRITER_RELATIVE_REASON.search(part) for part in parts) or not source_context_allows_finite_hints(*parts):
+        return reply
+    reported_note = f"{written['setting']}{written['note']}に一行書いた"
+    quoted = (f'あなたが{reported_note}ことは、Emlis にも伝わりました。'
+              f'「{activity}そのものが嫌なのではない」ということ、そして'
+              f'「{condition}、{wish}と思うことがある」というあなたの考えを、そのまま受け取っています。')
+    if reply.text != quoted:
+        return reply
+    return replace(reply, text=(f'{condition}、{wish}と思うこともあるんですね。'
+                               f'{activity}そのものが嫌というわけではないことも、Emlisには伝わりました。'))
 
 
 def _receive_initial_praise_contrast(reply, original):
@@ -2191,7 +2221,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     original = material['current']
     records = material.get('past_user_records', ())
     if free_reception and not records:
-        received = _receive_initial_praise_contrast(reply, original)
+        received = _receive_initial_self_understanding(reply, original)
+        if received == reply:
+            received = _receive_initial_praise_contrast(reply, original)
         if received == reply:
             received = _receive_initial_public_calm_effect(reply, original)
         if received != reply:

@@ -4210,7 +4210,17 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     existing_refs = {ref for axis in existing for ref in axis['node_refs']}
     existing_titles = {_primary_structure_text_key(axis['title']) for axis in existing}
     for target, cases in groups.items():
-        pairs = _matching_original_choice_pairs(list(cases.values()), godan=godan)
+        distinct_cases = {}
+        for case in cases.values():
+            # Preserve the full written scope when recognizing a repeat.
+            # Prefer the witness already used in an authored comparison.
+            key = case[2].rstrip('。．. \t')
+            if key.endswith(case[5]):
+                key = key.removesuffix(case[5]) + case[4]
+            chosen = distinct_cases.setdefault(key, case)
+            if case[0] in existing_refs and chosen[0] not in existing_refs:
+                distinct_cases[key] = case
+        pairs = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan)
         if not pairs:
             continue
         witnesses = [case for pair in pairs for case in pair[:2]]

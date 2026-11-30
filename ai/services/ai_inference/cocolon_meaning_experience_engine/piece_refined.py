@@ -690,14 +690,16 @@ def _supplemental_feeling_prefix_end(text, *, bound_answer=False):
     neither the original's recorded date nor its selected feeling fills them.
     """
     from piece_v2_expression import _SELF_TOPIC
-    from .emlis_answer_update import _FEELING, _NOW, _THEN
+    from .emlis_answer_update import _FEELING, _NOW, _THEN, colloquial_answer_time_feeling
     from .piece_source import _written_feeling_expression
     if type(text) is not str or not text.endswith('。'):
         return None
-    prefix = _NOW.match(text) or _THEN.match(text)
+    now = _NOW.match(text)
+    prefix = now or _THEN.match(text)
     end = prefix.end() if prefix is not None else 0
     body = text[end:]
-    if bound_answer and prefix is not None and _FEELING.fullmatch(body[:-1]):
+    if (bound_answer and prefix is not None
+            and (_FEELING.fullmatch(body[:-1]) or now and colloquial_answer_time_feeling(body[:-1]))):
         return end
     topic = _SELF_TOPIC.fullmatch(body)
     if topic is None or not (

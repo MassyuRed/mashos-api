@@ -230,6 +230,10 @@ def test_answer_owned_relative_feeling_keeps_three_field_source(natural_refined_
      'その時は寂しかった。今は少し嬉しい。', ['ORIGINAL_OCCASION', 'ANSWER_TIME']),
     ('誘われたのに、悲しかった。', '', '現在は少し楽しいです。当時は怖かった。',
      ['ANSWER_TIME', 'ORIGINAL_OCCASION']),
+    ('誘われたのに、悲しかった。', '', '今はちょっと楽しいです。当時は怖かった。',
+     ['ANSWER_TIME', 'ORIGINAL_OCCASION']),
+    ('褒められたのに、嬉しくなかった。', '窓を少し開けた。',
+     'その時は重かった。現在はちょっと寂しくないです。', ['ORIGINAL_OCCASION', 'ANSWER_TIME']),
 ])
 def test_answer_feelings_keep_their_own_time_and_words_in_saved_piece(
         natural_refined_db, monkeypatch, memo, action, answer, times):

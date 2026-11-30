@@ -918,6 +918,70 @@ def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_addr
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('topic,tier,style', [
+    ('help', 'free', 'archived'), ('speaking', 'free', 'mock'),
+    ('help', 'free', 'already-received'), ('help', 'free', 'other-action'),
+    ('help', 'plus', 'archived'),
+])
+def test_free_self_understanding_prioritizes_the_written_condition_over_the_note(
+        natural_case, qdb, monkeypatch, topic, tier, style):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    # F05 is the fictional standard-route 9B receipt in ordinary_cmee_evidence.json.
+    if topic == 'help':
+        activity = '手伝い'
+        conditional = '自分でできる範囲を決めてから返事ができると'
+        wish = '手伝いたい'
+        setting, note = '家で', 'ノート'
+    else:
+        activity = '人前で話すこと'
+        conditional = '先に話す時間を自分で決められると'
+        wish = '話したい'
+        setting, note = '帰宅して', '手帳'
+    negative = f'{activity}そのものが嫌なのではない'
+    memo = f'私は{negative}。{conditional}、{wish}と思うことがある。'
+    action = f'{setting}、そのことを{note}に一行書いた。'
+    raw = (f'あなたが{setting}{note}に一行書いたことは、Emlis にも伝わりました。'
+           f'「{negative}」ということ、そして「{conditional}、{wish}と思うことがある」という'
+           'あなたの考えを、そのまま受け取っています。')
+    expected = (f'{conditional}、{wish}と思うこともあるんですね。'
+                f'{activity}そのものが嫌というわけではないことも、Emlisには伝わりました。')
+    if style == 'already-received':
+        raw = '先にできる範囲を自分で決められると、手伝いたい気持ちも出てくるんですね。'
+        expected = raw
+    if style == 'other-action':
+        action = '家で、洗い物を片付けた。'
+        expected = raw
+    if tier != 'free':
+        expected = raw
+    user, parent, _, _ = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=array['自己理解'],"
+              'emotion_details=$4 where id=$1',
+              [parent, memo, action, json.dumps([dict(type='自己理解', strength='medium')])])
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(('scenario', 'tier', 'legacy'), [
     ('concern', 'free', False), ('joy', 'free', False), ('concern', 'free', True), ('joy', 'plus', False),
 ])

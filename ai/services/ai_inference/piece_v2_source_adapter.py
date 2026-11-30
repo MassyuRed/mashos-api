@@ -1735,7 +1735,9 @@ def _saved_personal_feeling_question(prepared, decision, frozen):
 
 def _saved_answer_time_feelings_match(prepared, frozen, update):
     """Keep each clause of an answer-time account at its own confirmed time."""
-    from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN
+    from cocolon_meaning_experience_engine.emlis_answer_update import (
+        _FEELING, _NOW, _THEN, colloquial_answer_time_feeling,
+    )
 
     text = frozen.source.answer_text_private
     if frozen.source.round_index != 1 or not text.endswith('。'):
@@ -1755,8 +1757,11 @@ def _saved_answer_time_feelings_match(prepared, frozen, update):
         else:
             binding, frame_time = 'QUESTION_FOCUS', 'past'
             temporal_scope = ('ORIGINAL_OCCASION', None)
-        if (prefix is None or clause[prefix.end():].startswith(('私', '自分', '僕'))
-                or not _FEELING.fullmatch(clause[prefix.end():])
+        if prefix is None:
+            return False
+        predicate = clause[prefix.end():]
+        if (predicate.startswith(('私', '自分', '僕'))
+                or not (_FEELING.fullmatch(predicate) or now and colloquial_answer_time_feeling(predicate))
                 or (item.operation, item.binding_kind) != ('ADD', binding)
                 or item.changed_claim_refs != (claim.nucleus_id,)
                 or claim.source_fields != ('answer_text_private',) or len(claim.source_span_ids) != 1

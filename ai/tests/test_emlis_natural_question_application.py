@@ -123,6 +123,35 @@ def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_
     assert len(calls) == 2
 
 
+def test_saved_partial_answer_keeps_its_checkpoint_after_colloquial_feeling_support(
+        natural_questions, monkeypatch):
+    from cocolon_meaning_experience_engine import emlis_answer_update
+    from emlis_thread_service import _json, _request
+
+    user, parent, service, calls = natural_questions(tier='plus')
+    written = '今はちょっと楽しいです。当時は怖かった。'
+
+    async def provider(material):
+        data = json.loads(material.material_json)
+        calls.append(data)
+        text = '当時は怖かったのですね。' if data['current_answers'] else ACK
+        return NaturalReply(text, 'synthetic-single-provider', material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    initial = run(service.start(user, parent))
+    with monkeypatch.context() as previous_version:
+        previous_version.setattr(emlis_answer_update, 'colloquial_answer_time_feeling', lambda _: False)
+        completed = run(answer(service, user, initial, written))
+    assert completed['answer_assessment'] == 'PARTIAL'
+    saved = run(service.store.read(user, input_id=parent))
+    checkpoint, = [event['payload'] for event in saved['events'] if event['kind'] == 'MEANING_UPDATE']
+    assert checkpoint['assessment_status'] == 'PARTIAL'
+    restored = emlis_answer_update.prepare_emlis_meaning(_request(saved, checkpoint_ref=checkpoint['checkpoint_id']))
+    assert _json(restored.checkpoint) == checkpoint
+    assert run(service.get(user, parent))['current_observation'] == completed['current_observation']
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(('reply', 'accepted'), [
     ('あなたは資料を書かなかったのですね。', True),
     ('あなたは資料を書いたのですね。', False),

@@ -35,6 +35,15 @@ _THEN = re.compile(r"^(?:あの時|その時|当時)(?:は|も)?(?:本当は|実
 _NOW = re.compile(r"^(?:今|現在)(?:は|も)[、,\s]*")
 _FEELING = re.compile(r"^(?:私は|私も|自分は|私には|僕には)?(?:少し|とても|本当は|まだ|全然|あまり)?(?:嬉し|うれし|寂し|さびし|悲し|苦し|つら|辛|怖|こわ|重|楽し|軽)(?:い|かった|くない|くなかった)(?:です)?$")
 _PAST = re.compile(r"(?:た|だった|でした|ました)(?:んです|のです|です)?$")
+
+
+def colloquial_answer_time_feeling(text):
+    """Recognize the written degree without substituting words in the answer."""
+    degree = 'ちょっと'
+    return (text.startswith(degree) and not _PAST.search(text)
+            and _FEELING.fullmatch('少し' + text[len(degree):]) is not None)
+
+
 _BELIEF = re.compile(r"^.+(?:と思った|と感じた|と思いました|と感じました)$")
 _FOREIGN_HOST = re.compile(r"(?:と|って).{1,16}(?:は|が|も)(?:思|感じ|言)|^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)")
 _PERCEIVED_REACTION = re.compile(r"^.+(?:ようで|ように感じて|気がして|と思って)[、,](?:少し|とても|まだ)?(?:重|苦し|つら|辛|怖|悲し|寂し|嬉し|うれし|軽)(?:かった|くなかった)(?:です)?$")
@@ -127,7 +136,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -218,7 +227,8 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         kind = "reaction"
         frame = replace(frame, predicate_kind="feeling", modality="feeling",
                         polarity="negative" if re.search(r"ない|なかった|重|苦|つら|辛", bounded) else "neutral")
-    elif _FEELING.fullmatch(bounded) or explained_feeling or nominal_feeling:
+    elif (_FEELING.fullmatch(bounded) or explained_feeling or nominal_feeling
+          or allow_colloquial_feeling and colloquial_answer_time_feeling(bounded)):
         kind = "reaction"
         negative = bool(negative_nominal or re.search(r"くない|くなかった|寂|さび|悲|苦|つら|辛|怖|こわ|重", bounded))
         frame = replace(frame, predicate_kind="feeling", modality="feeling",
@@ -1753,11 +1763,19 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
         if (str(exc) != "emlis_checkpoint_source_prefix_mismatch"
             or thread.control.prepared_meaning_checkpoint_ref is None or not thread.answers):
             raise
+        if thread.control.capability_snapshot == 'Q3_PLUS' and any(
+                'ちょっと' in answer.source.answer_text_private for answer in thread.answers):
+            try:
+                return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                    allow_colloquial_feeling=False, **legacy_options)
+            except ValueError as prior_exc:
+                if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                    raise
         return _prepare_emlis_meaning_from_plan_version(request, thread, original,
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1792,7 +1810,8 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_reason_withdrawal=legacy_reason_withdrawal,
                 legacy_withdrawal_precedence=legacy_withdrawal_precedence,
                 legacy_relief_cognition_update_retention=legacy_relief_cognition_update_retention,
-                legacy_unknown_replacement_time=legacy_unknown_replacement_time)
+                legacy_unknown_replacement_time=legacy_unknown_replacement_time,
+                allow_colloquial_feeling=allow_colloquial_feeling)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1814,7 +1833,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1833,6 +1852,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     question = thread.control.question_control_context.pending_question
     focus = question.decision.affected_meaning_refs
     outcome_standard = question.decision.target_kind == _APPRAISAL_STANDARD
+    colloquial_feeling = (allow_colloquial_feeling and thread.control.capability_snapshot == 'Q3_PLUS'
+        and len(thread.answers) == 1 and question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
+        and not thread.control.interpretation_corrections)
     spans = tuple(resolver.resolve(sid) for sid in resolver.span_ids
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
@@ -1994,7 +2016,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             offset = (then.end() if then else now.end() if now else 0)
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private,
                                       about_time=about, source_start=offset, outcome_standard=outcome_standard,
-                                      feeling_circumstance=feeling_circumstance)
+                                      feeling_circumstance=feeling_circumstance,
+                                      allow_colloquial_feeling=colloquial_feeling and bool(now) and not correcting_then)
             if nucleus is None:
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_syntax_unsupported"))
                 continue

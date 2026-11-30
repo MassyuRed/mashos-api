@@ -39,8 +39,10 @@ def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None,
             # private wire format changes; semantic/save expectations do not.
             keys = [item['field_path'] + '_' + str(index) for index, item
                     in enumerate(prepared['control']['block_partition'])]
+            blocks = ([default_blocks[key] for key in keys] if isinstance(default_blocks, dict)
+                      else default_blocks)
             response['choices'][0]['message']['content'] = json.dumps(
-                {'field_blocks': dict(zip(keys, default_blocks, strict=True))}, ensure_ascii=False)
+                {'field_blocks': dict(zip(keys, blocks, strict=True))}, ensure_ascii=False)
         seen.append(dict(prepared=prepared, response=response))
         if realization_profile is not None:
             seen[-1]['messages'] = material['messages']
@@ -276,7 +278,9 @@ def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
 @pytest.mark.parametrize('tier', ['free', 'plus'])
 @pytest.mark.parametrize('variant', ('written_action', 'written_number', 'explicit_cause',
                                      'explicit_cause_with_stop', 'written_result',
-                                     'written_result_with_stop', 'unfinished_result', 'unrelated_action',
+                                     'written_result_with_stop', 'report_result', 'report_result_with_stop',
+                                     'unfinished_report_result',
+                                     'unfinished_result', 'unrelated_action',
                                      'unfinished_action', 'quoted_report'))
 def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         saved_piece_db, monkeypatch, tier, variant):
@@ -290,6 +294,9 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         'explicit_cause_with_stop': 'このため、東口用の案内札を用意しました。',
         'written_result': 'その結果、開会までに参加者全員分の封筒を準備しました',
         'written_result_with_stop': 'その結果、開会までに参加者全員分の封筒を準備しました。',
+        'report_result': '結果として、午前中に植え替えを完了しました',
+        'report_result_with_stop': '結果として、担当者への取り次ぎを減らせました。',
+        'unfinished_report_result': '結果として、午前中に植え替えを',
         'unfinished_result': 'その結果、開会までに参加者全員分の封筒を',
         'unrelated_action': '会館の窓を閉めました',
         'unfinished_action': 'そのため、番号を書いた案内札を',
@@ -301,6 +308,10 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         memo = '公民館の正面入口が工事中だったので、東口に案内を置くことにしました。'
     if variant in ('written_result', 'written_result_with_stop', 'unfinished_result'):
         memo = '受付で探す手間を減らしたくて、前の晩に封筒と資料を参加者ごとに分けました。'
+    if variant in ('report_result', 'unfinished_report_result'):
+        memo = '午後から雨の予報だったので、植え替えに必要な鉢を朝のうちにまとめました。'
+    if variant == 'report_result_with_stop':
+        memo = '電話が重なる時間帯に備えて、問い合わせの種類ごとに一覧を作りました。'
     case_id = 'ordinary-unpunctuated-action-' + variant
     record = dict(id=case_id,
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
@@ -308,8 +319,8 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         emotion_details=[dict(type='平穏', strength='medium')])
 
     linked = variant in ('written_action', 'written_number', 'explicit_cause', 'explicit_cause_with_stop',
-                         'written_result', 'written_result_with_stop')
-    seen = _provider(monkeypatch, case_id, [memo, action] if linked else [memo],
+                         'written_result', 'written_result_with_stop', 'report_result', 'report_result_with_stop')
+    seen = _provider(monkeypatch, case_id, {'memo_0': memo, 'memo_action_1': action},
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
     fields = ['memo_0', 'memo_action_1'] if linked else ['memo_0']

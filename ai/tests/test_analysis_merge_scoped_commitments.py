@@ -183,7 +183,8 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
         assert len(review.get('original_choice_group_roots', [])) == len(expected)
 
 
-def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize('repeat', [False, True], ids=['two_distinct_conditions', 'same_condition_repeated'])
+def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(choice_sql_source, monkeypatch, repeat):
     from fastapi import FastAPI
     import api_self_structure as latest
     import api_self_structure_reports as reports
@@ -197,6 +198,19 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
         '棚に置けたので、私は布地の見本を選んだ。',
         '棚に置けなかったので、私は布地の見本を選ばなかった。',
     )
+    target, first_condition = 'カヌーの体験券', '風が静ま'
+    authored_heading = '風の状態とカヌー'
+    if repeat:
+        notes = (
+            '入口の時刻が決まったので、私は見学券を買った。',
+            '入口の時刻が決まらなかったので、私は見学券を買わなかった。',
+            '渡し船が出たので、私は見学券を買った。',
+            '渡し船が出なかったので、私は見学券を買わなかった。',
+            notes[4], notes[5],
+            '入口の時刻が決まったので、私は見学券を買いました。',
+        )
+        target, first_condition = '見学券', '入口の時刻が決ま'
+        authored_heading = '入口の時刻と見学券'
     members = source_snapshot(len(notes))['members']
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
@@ -232,11 +246,12 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             roots = {root['quote']: f"{node['node_id']}.u{i}.e{j}"
                 for node in material['candidate_nodes'] for i, unit in enumerate(node['units'], 1)
                 for j, root in enumerate(unit['evidence'], 1)}
-            packet['primary_structures'] = [dict(scope='across_records', heading='風の状態とカヌー',
-                decision_factor='風が静ま', criterion='風が静まったかで、カヌーの体験券を買うかを選んでいます。',
-                case_reading='風が静まったので、私はカヌーの体験券を買いました。'
-                             '風が静まらなかったので、私はカヌーの体験券を買いませんでした。',
-                anchors=[roots[note] for note in notes[:2]])]
+            case_reading = notes[0].replace('買った。', '買いました。') + notes[1].replace(
+                '買わなかった。', '買いませんでした。')
+            packet['primary_structures'] = [dict(scope='across_records', heading=authored_heading,
+                decision_factor=first_condition,
+                criterion=f'{first_condition}ったかで、{target}を買うかを選んでいます。',
+                case_reading=case_reading, anchors=[roots[note] for note in notes[:2]])]
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
@@ -273,15 +288,15 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
 
             previous = await get('/self-structure/latest?ensure=true')
             axis, = previous['meta']['overview']['primary_structures']
-            assert axis['title'] == '風の状態とカヌー' and len(axis['node_refs']) == 2
+            assert axis['title'] == authored_heading and len(axis['node_refs']) == 2
             assert notify.await_count == 1
             insert_notes(2, len(notes))
             updated = await get('/self-structure/latest?ensure=true&force=true')
             assert updated['report_id'] != previous['report_id'] and updated['refreshed']
             assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
             original, separate = updated['meta']['overview']['primary_structures']
-            assert len(original['node_refs']) == 4 and '案内が届かなかった' in original['description']
-            assert '風が静まらなかった' in original['description']
+            assert len(original['node_refs']) == 4
+            assert all(note.partition('ので')[0] in original['description'] for note in notes[:4])
             assert '布地の見本' in separate['description']
             for reading, count in ((original, 2), (separate, 1)):
                 refs = set(reading['node_refs'])
