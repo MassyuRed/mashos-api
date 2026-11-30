@@ -1210,8 +1210,9 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_bound_distress_answer, preserve_initial_mirrored_source, preserve_initial_request_and_time,
-            preserve_received_contrast_pairs,
+            preserve_bound_answer_frequency, preserve_bound_distress_answer,
+            preserve_initial_mirrored_source, preserve_initial_request_and_time,
+            preserve_received_contrast_pairs, preserve_standalone_question_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
             FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
@@ -1383,12 +1384,12 @@ class EmlisThreadService:
             concern = unspecified_concern_focus(snapshot['original'])
             if concern and concern[2] == next_question.prompt_private:
                 concern_anchor = concern[0]
+        plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
+            and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
-            pre_question_standalone_feeling=(prior is None and plus_question_opening
-                and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
-                and next_question is not None
-                and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE))
+            pre_question_standalone_feeling=(plus_feeling_opening
+                and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:
@@ -1457,6 +1458,8 @@ class EmlisThreadService:
             provider_evidence = {}
             if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
                 preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
+                if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
+                    preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
@@ -1478,8 +1481,11 @@ class EmlisThreadService:
             elif (t['data'].get('started_tier') == snapshot['tier']
                     and snapshot['tier'] in {'free', 'plus'} and not history_line
                     and (response_stage == 'PRE_QUESTION' or current_only)):
-                preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
-                                                             first_skip=current_only)
+                if plus_feeling_opening:
+                    preserved = preserve_standalone_question_opening(candidate)
+                else:
+                    preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
+                                                                 first_skip=current_only)
                 if preserved != candidate:
                     try:
                         preserved = validate_reply(preserved, material)

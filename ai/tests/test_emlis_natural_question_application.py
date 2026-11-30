@@ -471,6 +471,95 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     assert len(messages) == 4
 
 
+@pytest.mark.parametrize('scenario', ['live', 'other-event', 'authored', 'quoted', 'other-place', 'legacy'])
+def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+    )
+
+    opening = '今日はちょっと寂しかったです。'
+    written = '地域の発表会で、いつも来てくれた先輩の席が空いているのを見ました。'
+    reply = ('いつも来てくれた先輩の席が空いていたこと、それが今日の寂しさにつながったんですね。'
+        '発表会といういつもの場なのに、そこに欠けていた存在を思い知らされた瞬間だったのですね。\n\n'
+        'その「席が空いている」という事実が、あなたの心に弱くても確かに響いた理由を、Emlis は受け取りました。')
+    expected = ('地域の発表会で、いつも来てくれた先輩の席が空いていたこと、それが今日の寂しさにつながったんですね。\n\n'
+        'その「席が空いている」という事実が、あなたの心に弱くても確かに響いた理由を、Emlis は受け取りました。')
+    if scenario == 'other-event':
+        written = '市の展示会で、毎回顔を出してくださった先生の名札がないのを見ました。'
+        reply = '展示会といういつもの場所で、毎回顔を出してくださった先生の名札がなかったのですね。'
+        expected = '市の展示会で、毎回顔を出してくださった先生の名札がなかったのですね。'
+    elif scenario == 'authored':
+        written = '毎年参加している地域の発表会で、いつも来てくれた先輩の席が空いているのを見ました。'
+        expected = reply
+    elif scenario == 'quoted':
+        reply = reply.replace('発表会といういつもの場', '「発表会といういつもの場」')
+        expected = reply
+    elif scenario == 'other-place':
+        reply = reply.replace('発表会といういつもの場', '練習会といういつもの場')
+        expected = reply
+    elif scenario == 'legacy':
+        expected = reply
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=opening)
+    qdb.query("update public.emotions set category=array['生活'],emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='悲しみ', strength='weak')])])
+    insert_past(qdb, user, '昨日の会議が終わってから、少し悲しかったです。')
+    requests = []
+
+    def transport(request):
+        wire = json.loads(request.content)['messages']
+        requests.append(wire)
+        body = reply if written in wire[-1]['content'] else (
+            '「今日はちょっと寂しかったです」と聞きました。その気持ちを、Emlisは受け止めています。')
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    server_saved = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal server_saved
+        if scenario == 'legacy' and not server_saved and any(
+                event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            server_saved = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    if scenario == 'legacy':
+        from cocolon_meaning_experience_engine import natural_reply
+
+        with monkeypatch.context() as previous_version:
+            previous_version.setattr(natural_reply, 'preserve_bound_answer_frequency', lambda body, *_: body)
+            pending = run(answer(owner, user, started, written))
+        assert server_saved and pending['can_retry']
+        result = run(owner.action(user, pending['thread_id'], action='retry_response',
+            expected_revision=pending['revision'], idempotency_key='resume-bound-habit-old',
+            operation_id=pending['operation_id']))
+    else:
+        result = run(answer(owner, user, started, written))
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt = [row['payload'] for row in snapshot['events']
+               if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
+    assert result['answer_assessment'] == 'RESOLVED'
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (reply if reply != expected else None)
+    if scenario in {'live', 'legacy'}:
+        assert receipt['writer_context_version'] == SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize('scenario', ['scoped', 'substantive-history', 'saved-legacy-receipt'])
 def test_plus_answer_filters_old_records_matched_only_by_inflection(
         natural_questions, qdb, monkeypatch, scenario):

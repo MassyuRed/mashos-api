@@ -29,12 +29,18 @@ class MapHistoryProgress:
     split_required: bool = False
     responses: dict = field(default_factory=dict, repr=False)
     restored: set = field(default_factory=set, repr=False)
+    leaf_request_ref: str | None = None
+    leaf_phases: dict = field(default_factory=dict, repr=False)
     merge_request_ref: str | None = None
     merge_phases: dict = field(default_factory=dict, repr=False)
 
     @property
     def can_resume(self):
-        return self.split_required or bool(self.responses)
+        return self.split_required or bool(self.responses or self.leaf_phases)
+
+    def clear_leaf(self):
+        self.leaf_request_ref = None
+        self.leaf_phases.clear()
 
     def clear_merge(self):
         self.merge_request_ref = None
@@ -63,6 +69,7 @@ async def resume_map_history_snapshot(source, snapshot):
         return dict(snapshot, period_end=history.period_end)
     history.responses.clear()
     history.restored.clear()
+    history.clear_leaf()
     history.clear_merge()
     history.split_required = False
     history.snapshot_scope, history.period_end = scope, snapshot['period_end']
@@ -127,6 +134,7 @@ def _bound_map_history(source, parent):
     if history.source is not source or history.source_identity != identity:
         history.responses.clear()
         history.restored.clear()
+        history.clear_leaf()
         history.clear_merge()
         history.source, history.source_identity = source, identity
         history.split_required = False
@@ -148,6 +156,17 @@ def remember_map_history_split(source, parent):
     history = _bound_map_history(source, parent)
     if history is not None:
         history.split_required = True
+
+
+def map_leaf_phase_responses(source, prepared):
+    """Hold only the unfinished leaf's phase receipts in the worker retry state."""
+    history = _bound_map_history(source, prepared.parent)
+    if history is None:
+        return None
+    if history.leaf_request_ref != prepared.request_ref:
+        history.clear_leaf()
+        history.leaf_request_ref = prepared.request_ref
+    return history.leaf_phases
 
 
 async def map_merge_phase_responses(source, prepared):
@@ -214,6 +233,8 @@ async def remember_map_history_response(source, parent, stage, response):
         return
     history.responses[stage.request_ref] = response
     history.restored.discard(stage.request_ref)
+    if history.leaf_request_ref == stage.request_ref:
+        history.clear_leaf()
     if callbacks[4] is None or history.snapshot_scope is None:
         return
     from analysis_model_source import analysis_history_resume_binding

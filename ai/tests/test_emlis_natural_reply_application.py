@@ -2276,6 +2276,56 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize('memo,emotion,raw,expected_follow', [
+    ('今日はちょっと寂しかったです。', '悲しみ',
+     'とおっしゃるその弱々しい悲しみを、Emlis は確かに受け止めました。'
+     'あなたのその言葉が、Emlis にも少しだけ寂しさを感じさせてしまいました。',
+     'とおっしゃるその悲しみを、Emlis は確かに受け止めました。'),
+    ('今は少し怖いです。', '不安',
+     'という弱々しいお気持ちが、Emlisにも伝わりました。Emlisは、ここでお話をうかがいます。',
+     'というお気持ちが、Emlisにも伝わりました。Emlisは、ここでお話をうかがいます。'),
+    ('今日はとても悲しかったです。', '悲しみ',
+     'と聞いて、Emlisも胸が痛みました。', 'と聞いて、Emlisも胸が痛みました。'),
+], ids=['actual-festival', 'another-feeling', 'listener-voice'])
+def test_plus_feeling_question_receives_authored_strength_without_diminishing_person(
+        natural_case, qdb, monkeypatch, memo, emotion, raw, expected_follow):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION,
+    )
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,emotions=array[$3]::text[],emotion_details=$4 where id=$1",
+        [parent, memo, emotion, json.dumps([dict(type=emotion, strength='weak')])])
+    insert_past(qdb, user, '昨日の会議が終わってから、少し悲しかったです。怖さもありました。')
+    excerpt = f'「{memo.removesuffix("。")}」'
+    original = excerpt + raw
+    expected = excerpt + expected_follow
+    sent = []
+
+    def provider(request):
+        sent.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': original}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    service = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(service.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1, opened
+    assert opened['current_observation']['text'] == expected
+    assert run(service.get(user, parent)) == opened
+    saved = run(service.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    context = SOURCE_CONTEXT_VERSION if emotion == '不安' else INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
+    assert receipt['writer_context_version'] == context
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (original if expected != original else None)
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize('tier,route,memo,action,expected,body', [
     ('plus', 'answer', '気がかりは残っている。この先がまだ不安だからだ。', '今後を考えた。',
      '「この先」について、どんなことが不安ですか？', 'この先への不安が残っているのですね。'),

@@ -1509,6 +1509,28 @@ def _has_changed_direct_feeling_quote(text, excerpt):
     return any(mark in text for pair in _DIRECT_FEELING_QUOTE_MARKS for mark in pair)
 
 
+_OPENING_DIMINISHED_FEELING = re.compile(
+    r'弱々しい(?=(?:喜び|悲しみ|寂しさ|怒り|不安|平穏|お気持ち|気持ち))')
+_OPENING_LISTENER_BURDEN = re.compile(
+    r'(?<=[。！？])[ \t\n]*(?:あなたの(?:その)?|その)(?:言葉|お話)が[、，]?[ \t]*'
+    r'Emlis[ \t]*(?:にも|に)[^。！？\r\n]{1,45}を感じさせてしまいました。\Z')
+
+
+def preserve_standalone_question_opening(reply):
+    """Keep the author's quoted strength and the listening voice in a fresh opening."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    closing = _OPENING_LISTENER_BURDEN.search(visible)
+    end = closing.start() if closing else len(reply.text)
+    text = reply.text[:end]
+    for adjective in reversed(tuple(_OPENING_DIMINISHED_FEELING.finditer(visible, 0, end))):
+        text = text[:adjective.start()] + text[adjective.end():]
+    return replace(reply, text=text) if text != reply.text else reply
+
+
 def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
     """Keep source-owned pairs separate and omit unsupported combined labels."""
     from emlis_ai_grounded_human_reception import (
@@ -2163,6 +2185,85 @@ def _can_quote_answer_scene(scene):
 def _bound_answer_observation(scene):
     return (f"「{scene['asked_event']}」場面のことを、"
             f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
+
+
+_HABITUAL_VISITOR = re.compile(
+    r'(?P<scene>[一-鿿々ぁ-んァ-ヺー]{2,40})で[、，]'
+    r'(?P<visitor>(?:いつも|毎回)(?:来て|足を運んで|顔を出して)(?:くれた|くださった)'
+    r'[一-鿿々ぁ-んァ-ヺー]{1,20}?)の(?P<detail>[^。！？\r\n]+)')
+_FAMILIARITY_CUE = re.compile(r'いつも|毎回|毎年|毎日|普段|ふだん|慣れ|恒例|おなじみ')
+_INFERRED_ABSENCE_REALIZATION = re.compile(
+    r'(?:そこに)?(?:欠けていた存在|その方の不在|その人の不在)を'
+    r'(?:思い知らされた|実感した)(?:瞬間|場面)だった(?:の|ん)ですね。')
+
+
+def preserve_bound_answer_frequency(reply, request, prepared):
+    """Keep habitual attendance attached to the visitor, not the venue."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import bound_feeling_circumstance
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None or 'いつもの' not in reply.text:
+        return reply
+    witness = bound_feeling_circumstance(prepared)
+    if witness is None:
+        return reply
+    answer, = prepared.thread.answers
+    source = answer.source.answer_text_private.strip().rstrip('。．.')
+    start, end = witness.circumstance_range
+    if answer.source.answer_text_private[start:end].strip().rstrip('。．.') != source:
+        return reply
+    scene = _HABITUAL_VISITOR.fullmatch(source)
+    if (scene is None or _top_level_text(source) != source
+            or _FAMILIARITY_CUE.search(scene['scene'] + scene['detail'])):
+        return reply
+    material = json.loads(request.material_json)
+    place = scene['scene']
+    place_names = tuple(dict.fromkeys((place, place.rsplit('の', 1)[-1])))
+    if (material['user_frame_feedback'] or any(_FAMILIARITY_CUE.search(material['current'].get(field) or '')
+            for field in ('memo', 'memo_action'))):
+        return reply
+    for record in material['past_user_records']:
+        original = record['original']
+        history_text = '\n'.join((
+            *(original.get(field) or '' for field in ('memo', 'memo_action')),
+            *(row['text'] for row in record['answers']),
+            *(row['user_explanation'] for row in record.get('interpretation_corrections', ())),
+        ))
+        if any(name in history_text for name in place_names) and _FAMILIARITY_CUE.search(history_text):
+            return reply
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    names = '|'.join(map(re.escape, place_names))
+    phrase = re.compile(rf'(?<![一-鿿々ぁ-んァ-ヺー])(?:{names})といういつもの(?:場所|場)'
+        r'(?P<ending>なのに[、，]|で(?:は)?|に(?:は)?)')
+    matches = tuple(phrase.finditer(visible))
+    if len(matches) != 1:
+        return reply
+    match, = matches
+    if not match['ending'].startswith('なのに'):
+        text = reply.text[:match.start()] + place + match['ending'] + reply.text[match.end():]
+    else:
+        # The adjacent observation already states the authored circumstance.
+        # Move its location there and omit only the separate inferred reaction.
+        sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+        for previous, current in zip(sentences, sentences[1:]):
+            observed = previous.group().strip()
+            if (current.group().lstrip() == visible[match.start():current.end()]
+                    and _INFERRED_ABSENCE_REALIZATION.fullmatch(visible[match.end():current.end()])
+                    and observed.startswith(scene['visitor'] + 'の')
+                    and re.split(r'(?:が|を|に)', scene['detail'], 1)[0] in observed
+                    and place not in observed
+                    and observed.endswith('。')):
+                text = (reply.text[:previous.start()] + place + 'で、'
+                        + reply.text[previous.start():previous.end()] + reply.text[current.end():])
+                break
+        else:
+            return reply
+    try:
+        return validate_reply(replace(reply, text=text), request)
+    except NaturalReplyError:
+        return reply
 
 
 def preserve_bound_distress_answer(reply, request, prepared):

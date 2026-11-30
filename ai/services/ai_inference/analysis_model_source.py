@@ -223,7 +223,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         """Admit the three phases in order, with a bounded deadline for each HTTP call.
 
         All unmodified raw/finish/message hashes survive in the final private
-        artifact. A worker can reuse admitted MERGE phases on a later
+        artifact. A worker can reuse admitted LEAF and MERGE phases on a later
         queue attempt. Failure or cancellation ends the current attempt.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
@@ -246,10 +246,13 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             if pipeline_deadline is not None:
                 end = min(pipeline_deadline, loop.time() +
                     len(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES) * SEMANTIC_HTTP_TIMEOUT_SECONDS)
-        merge_phase_responses = None
-        if per_phase and compact_merge:
-            from analysis_job_progress import map_merge_phase_responses
-            merge_phase_responses = await map_merge_phase_responses(self, prepared)
+        phase_responses = None
+        if per_phase:
+            from analysis_job_progress import map_leaf_phase_responses, map_merge_phase_responses
+            if compact_merge:
+                phase_responses = await map_merge_phase_responses(self, prepared)
+            elif prepared.kind == 'LEAF':
+                phase_responses = map_leaf_phase_responses(self, prepared)
         remaining_tokens = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
@@ -281,16 +284,16 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     messages_hash = core.semantic_map_hash(messages)
                     logical_messages_hash = core.semantic_map_hash(legacy_messages(messages)) if compact_merge else None
                     stage = 'resume_phase'
-                    cached = merge_phase_responses.get(phase) if merge_phase_responses is not None else None
+                    cached = phase_responses.get(phase) if phase_responses is not None else None
                     receipt = cached[1] if cached and cached[0] == tokens else None
                     reused = (receipt is not None and receipt['messages_sha256'] == messages_hash
-                        and receipt['logical_messages_sha256'] == logical_messages_hash
+                        and receipt.get('logical_messages_sha256') == logical_messages_hash
                         and hashlib.sha256(receipt['raw'].encode()).hexdigest() == receipt['raw_sha256'])
                     if reused:
                         raw, completion = receipt['raw'], receipt['completion_tokens']
                     else:
                         if cached is not None:
-                            merge_phase_responses.pop(phase)
+                            phase_responses.pop(phase)
                         stage = 'deadline'
                         if not per_phase:
                             phase_end = min(end, loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS)
@@ -390,14 +393,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             raise TimeoutError('analysis_model_source_timeout')
                         if not reused:
                             from analysis_job_progress import checkpoint_v24_phase
-                            merge_phase = ((tokens, receipt) if merge_phase_responses is not None
+                            retained = ((tokens, receipt) if phase_responses is not None
                                 and len(raw.encode()) <= 65536 else None)
                             async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
-                                await checkpoint_v24_phase(merge_phase=merge_phase)
+                                await checkpoint_v24_phase(merge_phase=retained if compact_merge else None)
                             # Keep the native receipt intact for the existing
                             # build, with the same byte bound as a retained leaf.
-                            if merge_phase is not None:
-                                merge_phase_responses[phase] = merge_phase
+                            if retained is not None:
+                                phase_responses[phase] = retained
             phase, stage, status = 'ASSEMBLE', 'artifact', None
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:
