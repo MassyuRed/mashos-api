@@ -1774,6 +1774,7 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
 _HISTORY_SAME_OCCASION = re.compile(r'同じ(?:出来事|場面)(?:に対して|について|を)')
 _HISTORY_REINTERPRETATION = re.compile(
     r'捉え直したことに(?:触れ|応じ)|捉え直されています|測り直している(?:のだ|よう)')
+_HISTORY_AUTHORED_TIME = re.compile(r'以前|前回|先日|昨日|今日|その(?:時|とき)|当時|[0-9０-９]+日')
 _HISTORY_CURRENT_REASON = re.compile(
     r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
 
@@ -1789,17 +1790,27 @@ def preserve_distinct_initial_history_occasions(reply, request):
     if writer.get('source_context_version') != SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION or not focus:
         return reply
     visible = _top_level_text(reply.text)
-    if (not visible or not _HISTORY_SAME_OCCASION.search(visible)
-            or not _HISTORY_REINTERPRETATION.search(visible)):
+    if not visible:
+        return reply
+    previous, current = (focus['以前に別の記録に書かれた気持ち'], focus['今回書かれた気持ち'])
+    reinterpreted = _HISTORY_SAME_OCCASION.search(visible) and _HISTORY_REINTERPRETATION.search(visible)
+    merged = re.search(
+        r'(?P<occasion>という出来事ですが[、,]\s*その(?:時|とき)[、,]?(?:あなたは)?)'
+        rf'「{re.escape(previous)}」と感じ[、,]\s*そして今日[、,]?「{re.escape(current)}」と書',
+        reply.text)
+    # Match the two quotes against the independently bound appraisals, but
+    # only if the claim joining their occasions is generated top-level prose.
+    if not reinterpreted and not (merged and visible.startswith(merged['occasion'], merged.start())):
         return reply
     written = [field['text'] for record in writer['records'] for field in record['active_fields']]
     if any(_HISTORY_SAME_OCCASION.search(text) or _HISTORY_REINTERPRETATION.search(text) for text in written):
+        return reply
+    if not reinterpreted and any(_HISTORY_AUTHORED_TIME.search(text) for text in written):
         return reply
     original = json.loads(request.material_json)['current']
     reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
     if reason is None:
         return reply
-    previous, current = (focus['以前に別の記録に書かれた気持ち'], focus['今回書かれた気持ち'])
     text = (f'前の記録では「{previous}」と聞かせてくださいましたね。'
             f'今回は「{current}」と書いて、その理由も「{reason["reason"]}」と伝えてくださいました。'
             'その言葉をEmlisは大切に受け止めています。')
@@ -1987,6 +1998,11 @@ _INITIAL_SHARED_STRENGTH_READOUT = re.compile(
     rf"(?P<emotions>{_INITIAL_EMOTION_LABEL}(?:[とや・]{_INITIAL_EMOTION_LABEL})+)"
     r"(?P<readout>[、，][ \t\u3000]*(?:どちらも|両方とも|ともに|いずれも|それぞれ)中程度の(?:強さ|強度)で)"
     r"(?=交錯|重な|入り[交混]じ|混[じざ])")
+_INITIAL_AUTHORED_WEAK_INTENSITY = re.compile(r'弱|少し|わずか|僅か|かすか|微か|ほんのり|ちょっと')
+_INITIAL_WEAK_STRENGTH_READOUT = re.compile(
+    rf'(?<=[。！？\r\n])[ \t]*(?:その|今回の)(?P<emotion>{_INITIAL_EMOTION_LABEL})'
+    r'(?:な|の)?(?:気持ち|感覚)(?:が)?[、，][ \t]*(?P<readout>弱くても[、，]?[ \t]*)'
+    r'(?=確かに(?:感じ取れました|感じ取れていると[ \t]*Emlis[ \t]*は受け止めました)。)')
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
     r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
 _INITIAL_ACTION_PREDICATES = {'見た': '見る', '開けた': '開ける', '閉じた': '閉じる',
@@ -2623,6 +2639,12 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     for match in reversed(tuple(_INITIAL_CASUAL_CLOSING.finditer(visible))):
         received = match['plain'] or match['past']
         text = text[:match.start()] + received + 'んですね。' + text[match.end():]
+    if free_reception and not records and not _INITIAL_AUTHORED_WEAK_INTENSITY.search(current):
+        weak = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'weak'}
+        for match in reversed(tuple(_INITIAL_WEAK_STRENGTH_READOUT.finditer(_top_level_text(text)))):
+            if match['emotion'] in weak:
+                start, end = match.span('readout')
+                text = text[:start] + text[end:]
     if '中程度' not in current and '中程度' not in history:
         selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
         for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(_top_level_text(text)))):

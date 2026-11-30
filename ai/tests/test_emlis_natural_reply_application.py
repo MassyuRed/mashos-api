@@ -798,6 +798,66 @@ def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value
     assert len(calls) == 1
 
 
+_TRAIN_MEMO = '今朝、遠くの貨物列車の音を聞いて、以前からあの低い響きを聞くと落ち着いていたんだと分かりました。'
+_TRAIN_ACTION = '帰りに乾電池を四本買いました。'
+_TRAIN_BEFORE = (
+    '今朝、遠くで聞こえてきた貨物列車の低い響きについて、改めて「あの音が落ち着くんだ」と気づかれたんですね。'
+    'その平穏な感覚が、弱くても確かに感じ取れていると Emlis は受け止めました。\n\n'
+    'その後に、帰りに乾電池を四本買われたことも記録されています。その行動と、列車の音から得た安心感が、'
+    '今日を穏やかに彩ったように Emlis は感じます。')
+_TRAIN_AFTER = (
+    '今朝、遠くで聞こえてきた貨物列車の低い響きについて、以前からそれが自分を落ち着かせていたことに気づかれたんですね。'
+    'その平穏な気持ち、弱くても確かに感じ取れました。また、帰りに乾電池を四本購入されたことも受け取りました。')
+
+
+@pytest.mark.parametrize('variant', ['baseline', 'candidate', 'other-feeling', 'authored-weak',
+                                     'authored-mild', 'quoted', 'medium-selection', 'paid-history'])
+def test_initial_free_keeps_weak_selection_out_of_the_saved_reply(variant, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo, action, emotion, strength = _TRAIN_MEMO, _TRAIN_ACTION, '平穏', 'weak'
+    tier = 'plus' if variant == 'paid-history' else 'free'
+    raw = _TRAIN_BEFORE if variant == 'baseline' else _TRAIN_AFTER
+    recent = None
+    if variant == 'other-feeling':
+        memo, action, emotion = '町内会の展示で、紙の飾りが一つずつ違う形なのがうれしかったです。', '', '喜び'
+        raw = '紙の飾りは一つずつ違う形だったんですね。その喜びの気持ち、弱くても確かに感じ取れました。'
+    elif variant == 'authored-weak':
+        memo += '弱くても確かに残る穏やかさです。'
+    elif variant == 'authored-mild':
+        memo = memo.replace('落ち着いていた', '少し落ち着いていた')
+    elif variant == 'quoted':
+        utterance = 'その平穏な気持ち、弱くても確かに感じ取れました。'
+        raw = raw.replace(utterance, f'「{utterance}」という言い方もありますね。')
+    elif variant == 'medium-selection':
+        strength = 'medium'
+    elif variant == 'paid-history':
+        recent = insert_past(qdb, user, '貨物列車の低い響きで、少し落ち着いた。')
+    expected = raw.replace('弱くても', '') if variant in {'baseline', 'candidate', 'other-feeling'} else raw
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+              [parent, memo, action, [emotion], json.dumps([dict(type=emotion, strength=strength)])])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert receipt['reply']['text'] == expected and len(calls) == 1
+    if recent:
+        assert [item['input_id'] for item in json.loads(calls[0].material_json)['past_user_records']] == [recent]
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'

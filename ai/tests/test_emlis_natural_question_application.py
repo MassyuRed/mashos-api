@@ -1223,7 +1223,8 @@ def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_end
 
 
 @pytest.mark.parametrize('history_kind', [
-    'none', 'related', 'related-reinterpretation', 'related-saved-legacy', 'unrelated', 'other-owner',
+    'none', 'related', 'related-reinterpretation', 'related-merged-occasion',
+    'related-saved-legacy', 'unrelated', 'other-owner',
 ])
 def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         natural_questions, qdb, monkeypatch, history_kind):
@@ -1231,10 +1232,14 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION, SelfHostedNaturalReplySource,
     )
 
-    event = '自分で作った見取り図を主任に褒められた'
+    merged_occasion = history_kind == 'related-merged-occasion'
+    event = '自分で作った花壇の札を主任に褒められた' if merged_occasion else '自分で作った見取り図を主任に褒められた'
     memo = event + 'のに、嬉しくなかった。'
-    action = 'その理由は、説明の仕方まで見てほしかったからです。'
-    earlier = event + 'のに、悲しかった。'
+    reason = ('初めて来た人にも案内が伝わるか確かめたかった' if merged_occasion
+              else '説明の仕方まで見てほしかった')
+    action = f'その理由は、{reason}からです。'
+    earlier_feeling = '寂しかった' if merged_occasion else '悲しかった'
+    earlier = f'{event}のに、{earlier_feeling}。'
     unrelated = '空が晴れたので洗濯物を外に干した。'
     current_only = '説明の仕方まで見てほしかったのですね。そこまで聞けて、Emlisには今回の言葉が伝わりました。'
     with_prior = ('前は見取り図を褒められても悲しかったと話していましたね。今回は嬉しくなかったことと、'
@@ -1250,11 +1255,21 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         'その評価があなたの内なる基準（説明まで見てほしいという欲求）を満たし得たかどうかという点で、'
         'その出来事の重みを測り直しているのだと感じます。昨日の「悲しみ」と今日の「嬉しくない」という感情は、'
         '同じ出来事に対するあなたの内なる対話の過程として、自然に受け止められます。')
-    repaired = ('前の記録では「悲しかった」と聞かせてくださいましたね。今回は「嬉しくなかった」と書いて、'
-                'その理由も「説明の仕方まで見てほしかった」と伝えてくださいました。'
+    merged = (
+        '主任から自分で作った花壇の札を褒められたという出来事ですが、その時あなたは「寂しかった」と感じ、'
+        'そして今日「嬉しくなかった」と書かれていますね。\n\n'
+        'その裏には、単なる褒め言葉への反応というより、「初めて来た人にも案内が伝わるか確かめたかった」という、'
+        '自分自身の作ったものが本当に役立っているかという強い思いがあったように感じます。'
+        '褒められたことで一時的な安心や喜びよりも、その札が本当に必要な役割を果たしているかという不安や、'
+        'まだ十分ではないという感覚が先立っていたのかもしれません。\n\n'
+        'Emlis には、あなたが花壇の札を作ることに込めた「誰かのために」という気持ちは、'
+        '主任の褒め言葉よりもずっと重く、そして誠実なものだったように見えます。')
+    repaired = (f'前の記録では「{earlier_feeling}」と聞かせてくださいましたね。今回は「嬉しくなかった」と書いて、'
+                f'その理由も「{reason}」と伝えてくださいました。'
                 'その言葉をEmlisは大切に受け止めています。')
     related = history_kind.startswith('related')
-    needs_repair = history_kind in {'related-reinterpretation', 'related-saved-legacy'}
+    unsafe = {'related-reinterpretation': reinterpreted, 'related-saved-legacy': reinterpreted,
+              'related-merged-occasion': merged}.get(history_kind)
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     past_id = None
@@ -1272,7 +1287,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         wire = json.loads(request.content)['messages']
         calls.append(wire)
         has_focus = 'history_followup' in json.loads(wire[-1]['content'])
-        text = (reinterpreted if needs_repair else with_prior) if has_focus else current_only
+        text = (unsafe or with_prior) if has_focus else current_only
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
         ]})
@@ -1298,7 +1313,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     if related:
         assert writer['history_followup'] == {
             '双方に書かれた出来事': event, '今回書かれた気持ち': '嬉しくなかった',
-            '以前に別の記録に書かれた気持ち': '悲しかった',
+            '以前に別の記録に書かれた気持ち': earlier_feeling,
         }
         assert earlier in calls[0][-1]['content'] and '別の部屋' not in calls[0][-1]['content']
         assert '今その人にかける言葉につなげてください' in calls[0][0]['content']
@@ -1307,9 +1322,9 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     else:
         assert 'history_followup' not in writer
         assert earlier not in calls[0][-1]['content'] and unrelated not in calls[0][-1]['content']
-    expected = {'related-reinterpretation': repaired, 'related-saved-legacy': reinterpreted,
+    expected = {'related-reinterpretation': repaired, 'related-merged-occasion': repaired, 'related-saved-legacy': reinterpreted,
                 'related': with_prior}.get(history_kind, current_only)
-    assert receipt.get('provider_reply_text') == (reinterpreted if history_kind == 'related-reinterpretation' else None)
+    assert receipt.get('provider_reply_text') == (unsafe if unsafe and unsafe != expected else None)
     assert receipt['reply']['text'] == expected
     assert stored['current_observation']['text'] == expected
     assert run(owner.get(user, parent))['current_observation'] == stored['current_observation']
