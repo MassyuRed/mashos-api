@@ -254,12 +254,21 @@ def test_real_q3_saved_answers_cross_trimmed_sql_source_and_cumulative_lifecycle
         assert built['map_context']['processed_count'] + built['map_context']['excluded_count'] == 2
         historical = run(service.ensure_map(OWNER, monthly=True))
         assert historical['meta'] == built['meta']
+        nodes = built['meta']['nodes']
+        assert nodes
+        with pytest.raises(HTTPException) as denied:
+            run(service.map_evidence(OWNER, built['report_id'], nodes[0]['node_ref'], month=historical['snapshot_month']))
+        assert (denied.value.status_code, denied.value.detail) == (403, service.WATASHI_MAP_PAID_PLAN_REQUIRED)
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+        paid_reread = run(service.ensure_map(OWNER, ensure=False, monthly=True, paid_only=True))
+        assert paid_reread['report_id'] == historical['report_id']
+        assert paid_reread['meta'] == historical['meta'] and paid_reread['content_text'] == historical['content_text']
         for node in built['meta']['nodes']:
             evidence = run(service.map_evidence(OWNER, built['report_id'], node['node_ref'], month=historical['snapshot_month']))
             assert evidence['items']
             assert all(x['version_state'] == 'CURRENT' for x in evidence['items'])
         # A later Emlis body-only change must not dirty the map source identity.
-        guard = snap['guard']
+        guard = run(rpc('analysis_cumulative_source_snapshot', {'p_user_id':OWNER}))['guard']
         db.query("update public.emlis_input_threads set revision=revision+1 where original_emotion_id=$1", [parent])
         assert run(rpc('analysis_cumulative_source_snapshot', {'p_user_id':OWNER}))['guard'] == guard
         # Explicit source deletion purges the saved derivative and monthly reference.
