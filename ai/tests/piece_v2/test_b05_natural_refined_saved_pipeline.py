@@ -304,6 +304,8 @@ def test_confirmed_answer_paragraphs_and_times_reach_saved_piece(natural_refined
             requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
 
 
+@pytest.mark.parametrize('separator', ['', '\n', '\n\n', '\r\n', '\r', '\u2028', '\u2029'],
+                         ids=['inline', 'lf', 'blank-line', 'crlf', 'cr', 'line-separator', 'paragraph-separator'])
 @pytest.mark.parametrize(('written', 'reply'), [
     ('川沿いの歩道で工事柵を見かけました。週末に渡し船が動くのか、まだ分からないことが気がかりです。',
      '川沿いの歩道で工事柵を見かけたのですね。週末に渡し船が動くのか、まだ分からないことが気がかりなのですね。'),
@@ -312,12 +314,16 @@ def test_confirmed_answer_paragraphs_and_times_reach_saved_piece(natural_refined
     ('掲示板で工事のお知らせを見かけました。週末に図書館が開くのか、まだ分からないことが気がかりです。',
      '掲示板で工事のお知らせを見かけたのですね。週末に図書館が開くのか、まだ分からないことが気がかりなのですね。'),
 ])
-def test_witnessed_observation_and_current_uncertainty_reach_saved_piece(natural_refined_db, monkeypatch, written, reply):
+def test_witnessed_observation_and_current_uncertainty_reach_saved_piece(
+        natural_refined_db, monkeypatch, written, reply, separator):
     from cocolon_meaning_experience_engine.emlis_answer_update import prepare_emlis_meaning, build_updated_grounded_plan
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from emlis_thread_service import _request
 
     memo = 'この先のことがまだ少し不安です。'
+    first, second = written.split('。', 1)
+    answer_paragraphs = [first + '。', second] if separator else [written]
+    written = separator.join(answer_paragraphs)
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
         tier='plus', case_id='witnessed-current-concern', memo_text=memo,
         first_answer=written, paid_reply_bodies=('この先のことが、まだ少し不安なのですね。', reply))
@@ -334,13 +340,16 @@ def test_witnessed_observation_and_current_uncertainty_reach_saved_piece(natural
         for n in prepared.accepted_nuclei] == [('event', 'fact', 'past'), ('reaction', 'feeling', 'present')]
     assert build_updated_grounded_plan(prepared).relations == prepared.original_plan.relations
     assert handoff.supplemental.answer_text_private == written
-    blocks = [memo, written]
+    blocks = [memo, *answer_paragraphs]
     seen = _provider(monkeypatch, state['case_id'], blocks,
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
+    answer_slots = [slot for slot in seen[0]['prepared']['control']['block_partition']
+                    if slot['field_path'] == 'answer_text_private']
+    assert [written[slot['scalar_start']:slot['scalar_end']] for slot in answer_slots] == answer_paragraphs
 
 
 @pytest.mark.parametrize(('action', 'eligible'), [

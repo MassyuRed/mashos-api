@@ -399,7 +399,9 @@ _CONCERN_ANSWER_FOREIGN_OR_NONFACT = re.compile(
 def witnessed_concern_answer_clauses(text):
     """Read a firsthand observation and a separate current concern verbatim."""
     first, stop, second = text.partition('。')
-    second = second.lstrip(' \t\u3000')
+    # The source ledger retains the exact separators. Ignore them only after
+    # the first complete sentence when matching the second authored clause.
+    second = second.lstrip(' \t\u3000\r\n\u2028\u2029')
     if (not stop or not second.endswith('。')
             or not _CONCERN_ANSWER_WITNESS.fullmatch(first)
             or not _CONCERN_ANSWER_CURRENT.fullmatch(second[:-1])):

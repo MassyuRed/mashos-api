@@ -1929,6 +1929,10 @@ _PLUS_REASON_INFERRED_PRIORITY = re.compile(
 _PLUS_HISTORY_CHANGE_SUMMARY = re.compile(r'あなたの気持ちの変化を確かに受け止めました')
 _PLUS_HISTORY_REASON_LEAD = 'その変化の背景にある、あなたが大切にしている'
 _PLUS_EXPLICIT_REASON_QUOTE = re.compile(r'その理由が「(?P<reason>[^「」\r\n]+)」という点だったのですね。')
+_PLUS_PRAISED_DIRECTIONS = re.compile(
+    r'(?P<self>自分で)?(?P<event>作った[^、，。！？\r\n]{0,36}案内を[^、，。！？がはもを\r\n]{1,24}に褒められた)')
+_PLUS_LOCATION_DIRECTION_REASON = re.compile(
+    r'[^、，。！？\r\n]{2,24}にも[^、，。！？\r\n]{1,24}場所が伝わるか(?:確かめ|確認し)たかった')
 
 
 def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
@@ -1959,7 +1963,7 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
         return reply
     if contrast is None or _received_contrast_context_text(original, contrast) is None:
         return reply
-    _, feeling = contrast
+    event, feeling = contrast
     reason = linked_reason['reason']
     written = '\n'.join(
         field['text'] for record in writer['records'] if record['scope'] == 'CURRENT_INPUT'
@@ -1998,6 +2002,21 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
     if feeling not in text:
         return reply
     text = re.sub(r'\n(?:[ \t]*\n){2,}', '\n\n', text).strip()
+    # If pruning left only the reason summary, let Emlis respond to the
+    # explicitly stated audience of the directions without claiming they arrived.
+    directions = _PLUS_PRAISED_DIRECTIONS.fullmatch(event)
+    if (not focus and len(writer['records']) == 1
+            and directions is not None
+            and _PLUS_LOCATION_DIRECTION_REASON.fullmatch(reason)
+            and feeling in {'嬉しくなかった', 'うれしくなかった'}
+            and (original.get('memo') or '').strip().removesuffix('。') in {
+                f'{event}のに、{feeling}', f'{event}のに{feeling}', f'{event}のに,{feeling}'}
+            and len(tuple(_OPENING_SENTENCE.finditer(_top_level_text(text) or ''))) == 1):
+        call = f'{request.recipient_display_name_call}、'
+        prefix = call if request.recipient_display_name_call and text.startswith(call) else ''
+        event_text = ('ご自身で' if directions['self'] else '') + directions['event']
+        text = (f'{prefix}{event_text}のに、{feeling}んですね。'
+                f'{reason}と聞いて、その案内が届いていたらいいなとEmlisは思いました。')
     return replace(reply, text=text)
 
 

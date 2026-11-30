@@ -86,15 +86,19 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
 
 
 @pytest.mark.parametrize('crowded', [False, True])
-def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_case, qdb, monkeypatch, crowded):
+@pytest.mark.parametrize('same_day_matches', [True, False])
+def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
+        natural_case, qdb, monkeypatch, crowded, same_day_matches):
     user, parent, service, model_calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
-    same_day = record(user, before - timedelta(minutes=15), {'平穏': 'weak'})
+    same_day = record(user, before - timedelta(minutes=15), {'平穏' if same_day_matches else '悲しみ': 'weak'})
     previous_day = record(user, before - timedelta(hours=10), {'平穏': 'strong', '不安': 'medium'})
     unrelated = record(user, before - timedelta(minutes=1), {'喜び': 'strong'})
     secret = record(user, before - timedelta(hours=9, minutes=1), {'平穏': 'strong'}, secret=True)
-    rows = [current, same_day, previous_day, unrelated, secret]
+    rows = [current, same_day, previous_day, secret]
+    if same_day_matches:
+        rows.append(unrelated)
     if crowded:
         # Both days have ordinary volumes, but their combined recent page is
         # full before the matching selection from the previous day.
@@ -127,10 +131,10 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
     assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
-    expected = (
-        BODY + '\n\n前日の記録にも平穏を残していましたね。'
+    same_day_text = (
         '今回と同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'
-    )
+        if same_day_matches else '今回と同じ日の前の記録では悲しみ、今回は平穏を選んでいましたね。')
+    expected = BODY + '\n\n前日の記録にも平穏を残していましたね。' + same_day_text
     assert created['current_observation']['text'] == expected
     stored = run(service.store.read(user, input_id=parent))
     observation = next(event['payload'] for event in stored['events'] if event['kind'] == 'OBSERVATION')

@@ -291,8 +291,14 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
         assert len(review.get('original_choice_group_roots', [])) == len(expected)
 
 
-@pytest.mark.parametrize('repeat', [False, True], ids=['two_distinct_conditions', 'same_condition_repeated'])
-def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(choice_sql_source, monkeypatch, repeat):
+@pytest.mark.parametrize(('repeat', 'commit_fault'), [
+    pytest.param(False, None, id='two_distinct_conditions'),
+    pytest.param(True, None, id='same_condition_repeated'),
+    pytest.param(False, 'lost_ack', id='committed_map_ack_lost'),
+    pytest.param(False, 'not_committed', id='map_commit_never_completed'),
+])
+def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(
+        choice_sql_source, monkeypatch, repeat, commit_fault):
     from fastapi import FastAPI, HTTPException
     import api_self_structure as latest
     import api_self_structure_reports as reports
@@ -365,6 +371,22 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
     proof_failure = None
+    simulate_commit_fault = False
+    candidate_ids = []
+    sql_rpc = service._rpc
+
+    async def commit_with_fault(name, payload):
+        if name != 'analysis_cumulative_commit' or 'p_artifact_id' not in payload:
+            return await sql_rpc(name, payload)
+        candidate_ids.append(str(UUID(payload['p_artifact_id'][9:])))
+        if simulate_commit_fault and commit_fault == 'not_committed':
+            raise HTTPException(503, 'analysis_storage_unavailable')
+        result = await sql_rpc(name, payload)
+        if simulate_commit_fault and commit_fault == 'lost_ack':
+            raise HTTPException(503, 'analysis_storage_unavailable')
+        return result
+
+    monkeypatch.setattr(service, '_rpc', commit_with_fault)
 
     async def previous_proof(path, *, params, timeout):
         assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
@@ -393,7 +415,7 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
     reports.register_self_structure_report_routes(app)
 
     async def read_normal():
-        nonlocal proof_failure
+        nonlocal proof_failure, simulate_commit_fault
         headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v3'}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
                                      headers=headers) as client:
@@ -426,9 +448,22 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
                     assert retained['content_text'] == previous['content_text'] and retained['meta'] == previous['meta']
                     assert notify.await_count == 1
                 proof_failure = None
+                simulate_commit_fault = commit_fault is not None
+                if commit_fault == 'not_committed':
+                    with pytest.raises(HTTPException) as failure:
+                        await refresh_myprofile_latest_report(user_id=OWNER, force=True)
+                    assert (failure.value.status_code, failure.value.detail) == (503, 'analysis_storage_unavailable')
+                    assert db.query('select id from public.analysis_observed_artifacts')['rows'] == [
+                        {'id': previous['report_id']}]
+                    assert (await get('/self-structure/latest?ensure=false'))['report_id'] == previous['report_id']
+                    assert len(candidate_ids) == 2 and notify.await_count == 1
+                    simulate_commit_fault = False
                 outcome = await refresh_myprofile_latest_report(user_id=OWNER, force=True)
+                simulate_commit_fault = False
                 assert outcome['status'] == 'ok'
                 updated = await get('/self-structure/latest?ensure=false')
+                assert updated['report_id'] == candidate_ids[-1]
+                assert len(candidate_ids) == (3 if commit_fault == 'not_committed' else 2)
                 assert notify.await_args.kwargs['data']['report_id'] == updated['report_id']
             assert updated['report_id'] != previous['report_id']
             assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
@@ -442,6 +477,9 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
 
             calls = len(seen)
             saved = await get('/self-structure/latest?ensure=false')
+            if commit_fault == 'lost_ack':
+                reused = await get('/self-structure/latest?ensure=true')
+                assert reused['report_id'] == saved['report_id'] and not reused['refreshed']
             detail = (await get('/self-structure/reports/' + updated['report_id']))['item']
             archived = (await get('/self-structure/reports/' + previous['report_id']))['item']
             assert saved['content_text'] == detail['content_text'] == updated['content_text']

@@ -1225,6 +1225,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     declined_saved = result.get('withheld', False)
     refreshed, coverage = False, None
     if ensure and observed_mode() == 'development':
+        unconfirmed_commit = None
         current = await read_maps(owner, limit=1) if monthly else result
         tier = current.get('subscription_tier', tier)
         if paid_only and not watashi_map_plan_allowed(tier):
@@ -1381,11 +1382,20 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 'original_assignment_contrast_roots', 'original_choice_group_roots'))
             if paid_only and not await has_watashi_map_plan(owner):
                 return _response(None, monthly=monthly, tier='free')
-            rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
+            commit = dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
                 p_force=(force or refresh_category_policy) and not (bounded_scene or prefer_existing),
-                **({'p_existing_id': expected_id} if expected_id is not None else {})))
+                **({'p_existing_id': expected_id} if expected_id is not None else {}))
+            try:
+                rid = await _rpc('analysis_cumulative_commit', commit)
+            except HTTPException as error:
+                if error.status_code != 503 or not semantic_source or monthly:
+                    raise
+                # The write may have finished even though its acknowledgment
+                # was lost. An exact current read can confirm it without a rewrite.
+                unconfirmed_commit = error
+                rid = artifact_id
             refreshed = rid == artifact_id
         # An ID lookup can select a monthly capture of the same artifact.
         # Read the current slot again before confirming a current refresh.
@@ -1395,6 +1405,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             return _response(None, monthly=monthly, tier=tier)
         row = checked['items'][0] if checked['items'] else None
         if not row or (not monthly and row['id'] != rid):
+            if unconfirmed_commit is not None:
+                raise unconfirmed_commit
             raise HTTPException(409, 'analysis_source_changed')
         if refreshed and row['id'] == str(UUID(artifact.artifact_id[9:])):
             await _queue_map_update_notification(owner, row)

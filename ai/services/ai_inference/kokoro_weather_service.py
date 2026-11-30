@@ -702,12 +702,14 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
     previous_at = _parse_iso_utc(earlier["created_at"]).astimezone(JST)
     previous = _recorded_emotion_selection(earlier)
     same_day = previous_at.date() == as_of.date()
-    shared = current.keys() & previous.keys() if same_day else set()
     version = "emlis.kokoro.comparison.v1"
     evidence = [version, user_id, (current_id, as_of.isoformat(), current),
                 (earlier["id"], previous_at.isoformat(), previous)]
     repeat = {}
-    if shared and (source_id is None or previous_day_id is not None):
+    if same_day and (source_id is None or previous_day_id is not None):
+        # Keep the existing three-record repeat when one is available. An
+        # intervening different selection does not erase a repeat across days.
+        matching_labels = (current.keys() & previous.keys()) or current.keys()
         yesterday = as_of.date() - DAY
         for row in reversed(rows):
             if previous_day_id is not None and row['id'] != previous_day_id:
@@ -716,7 +718,7 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
             if at.date() != yesterday:
                 continue
             selected = _recorded_emotion_selection(row)
-            labels = [label for label in current if label in shared and label in selected]
+            labels = [label for label in current if label in matching_labels and label in selected]
             if labels:
                 version = 'emlis.kokoro.comparison.v4'
                 evidence[0] = version

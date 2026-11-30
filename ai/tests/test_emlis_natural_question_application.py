@@ -159,11 +159,14 @@ _CONCERN_ANSWER = '週末に渡し船が動くのか、まだ分からないこ�
 
 @pytest.mark.parametrize(('written', 'legacy'), [
     (_CONCERN_OBSERVATION + _CONCERN_ANSWER, True),
+    (_CONCERN_OBSERVATION + '\n\n' + _CONCERN_ANSWER, True),
     ('友人が' + _CONCERN_OBSERVATION + _CONCERN_ANSWER, False),
+    ('友人によると' + _CONCERN_OBSERVATION + '\u2028' + _CONCERN_ANSWER, False),
     ('友人によると' + _CONCERN_OBSERVATION + _CONCERN_ANSWER, False),
     (_CONCERN_OBSERVATION + _CONCERN_ANSWER.replace('気がかりです', '母の気がかりです'), False),
     (_CONCERN_OBSERVATION.replace('見かけました', '見かけませんでした') + _CONCERN_ANSWER, False),
     ('「' + _CONCERN_OBSERVATION + _CONCERN_ANSWER + '」と友人が言いました。', False),
+    ('「' + _CONCERN_OBSERVATION + '\n' + _CONCERN_ANSWER + '」と友人が言いました。', False),
     (_CONCERN_OBSERVATION + '週末に渡し船が動くということが気がかりです。', False),
     (_CONCERN_OBSERVATION + 'まだ分からないです。', False),
 ])
@@ -201,7 +204,7 @@ def test_qualified_concern_preserves_previous_checkpoint_and_unresolved_answers(
 
 
 @pytest.mark.parametrize('scenario', [
-    'live-library', 'independent', 'authored-link', 'other-object', 'quoted', 'existing-receipt',
+    'live-library', 'live-library-paragraph', 'independent', 'authored-link', 'other-object', 'quoted', 'existing-receipt',
 ])
 def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natural_questions, monkeypatch, scenario):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -211,7 +214,9 @@ def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natur
     first = '週末に図書館が開くかどうか、{link}まだ分からないことが気になっていらっしゃるんですね。'
     follow = ('その「この先のことが少し不安」という気持ち、Emlis もよく分かります。'
         '不確かな未来に対して、心が少し重くなるのは自然なことだと思います。今は分からないままでも大丈夫ですよ。')
-    if scenario == 'independent':
+    if scenario == 'live-library-paragraph':
+        written = written.replace('。週末', '。\n\n週末')
+    elif scenario == 'independent':
         link = ''
     elif scenario == 'authored-link':
         written = ('掲示板で工事のお知らせを見たことをきっかけに、'
@@ -221,7 +226,7 @@ def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natur
     elif scenario == 'quoted':
         first = '「' + first + '」と聞こえる言葉です。'
     provider_text = first.format(link=link) + follow
-    expected = first.format(link='') + follow if scenario == 'live-library' else provider_text
+    expected = first.format(link='') + follow if scenario in {'live-library', 'live-library-paragraph'} else provider_text
 
     user, parent, _, _ = natural_questions(tier='plus', memo=_CONCERN_MEMO)
     calls = []
@@ -1259,7 +1264,8 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
 
 
 @pytest.mark.parametrize('scenario', [
-    'related', 'joined-inference', 'past-authored', 'appraisal', 'none', 'unselected', 'selected', 'authored-priority', 'quoted',
+    'related', 'joined-inference', 'past-authored', 'appraisal', 'none', 'unselected', 'selected',
+    'authored-priority', 'quoted', 'other-directions', 'negative-check', 'third-party-author', 'grounded-follow', 'named',
 ])
 def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
         natural_questions, qdb, monkeypatch, scenario):
@@ -1267,8 +1273,22 @@ def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
 
     current = '自分で作った演奏会の案内を先輩に褒められたのに、嬉しくなかった。'
     reason = '初めて来た人にも控室の場所が伝わるか確かめたかった'
+    if scenario == 'other-directions':
+        current = '作った散策会の案内を担当の方に褒められたのに、嬉しくなかった。'
+        reason = '途中から来た人にも集合場所が伝わるか確認したかった'
+    elif scenario == 'negative-check':
+        reason = '初めて来た人にも控室の場所が伝わらないか確かめたかった'
+    elif scenario == 'third-party-author':
+        current = '妹が作った案内を先輩に褒められたのに、嬉しくなかった。'
     opening = '先輩に褒められたのに嬉しくなかった、その理由が「初めて来た人にも場所が伝わるか確かめたい」という点だったのですね。'
-    exact_opening = f'先輩に褒められたのに嬉しくなかった、その理由が「{reason}」という点だったのですね。'
+    if scenario == 'other-directions':
+        opening = '担当の方に褒められたのに嬉しくなかった、その理由が「集合場所が参加者に伝わるか確認したい」という点だったのですね。'
+    elif scenario == 'negative-check':
+        opening = '先輩に褒められたのに嬉しくなかった、その理由が「初めて来た人にも場所が伝わらないか確かめたい」という点だったのですね。'
+    exact_opening = opening[:opening.index('「') + 1] + reason + '」という点だったのですね。'
+    current_observation = current.removesuffix('。').replace('自分で', 'ご自身で', 1) + 'んですね。'
+    current_follow = f'{reason}と聞いて、その案内が届いていたらいいなとEmlisは思いました。'
+    display_name = 'まどか' if scenario == 'named' else None
     temporal = '昨日は「悲しかった」と記録しておられ、今日は「嬉しくなかった」と書かれていますね。'
     reception = f'「{reason}」という意図が、Emlis にはとても伝わってきます。'
     related = ('Emlis は、先輩から褒められたという出来事に対して、あなたの気持ちの変化を確かに受け止めました。'
@@ -1290,8 +1310,15 @@ def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
         raw, expected = related, temporal + '\n\n' + reception
         if scenario == 'joined-inference':
             raw = related.replace(reception, reception.removesuffix('。') + '、') + '\n\n' + reception
-    elif scenario == 'none':
+    elif scenario in {'none', 'other-directions'}:
+        raw, expected = opening + ungrounded_none, current_observation + current_follow
+    elif scenario == 'named':
+        raw, expected = ('まどかさん、' + opening + ungrounded_none,
+                         'まどかさん、' + current_observation + current_follow)
+    elif scenario in {'negative-check', 'third-party-author'}:
         raw, expected = opening + ungrounded_none, exact_opening
+    elif scenario == 'grounded-follow':
+        raw = expected = current_observation + current_follow
     elif scenario == 'authored-priority':
         reason = '評価されることよりも、案内を見て来た方のために役立つか確かめたかった'
         raw = expected = (f'その理由を「{reason}」と話してくださったんですね。'
@@ -1304,10 +1331,10 @@ def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
                           'という言葉もここにありますね。')
     else:
         insert_past(qdb, user, '手荷物の札を分ける係を館長に頼まれたのに、嬉しくなかった。')
-        raw, expected = opening + ungrounded_priority, exact_opening
+        raw, expected = opening + ungrounded_priority, current_observation + current_follow
         if scenario == 'selected':
             raw += '当回には不安も選んでいましたね。'
-            expected += '当回には不安も選んでいましたね。'
+            expected = exact_opening + '当回には不安も選んでいましたね。'
         elif scenario == 'unselected':
             qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1', [parent,
                 ['平穏'], json.dumps([dict(type='平穏', strength='medium')])])
@@ -1323,7 +1350,7 @@ def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _active_application_owner(monkeypatch, source, 'paid', display_name=display_name)
     owner.kokoro_comparison_source = None
     dto = run(owner.start(user, parent))
     assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
