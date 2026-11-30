@@ -597,6 +597,20 @@ def test_history_merge_keeps_24_record_bindings_and_draws_the_admitted_choice_pa
         assert axis['criterion'] in description
         assert (axis['case_reading'] in description) == (tier != 'free')
 
+    for anchors in (['n1.u2.e1', 'n1.u2.e1'], ['n1.u2.e1', 'n99.u1.e1']):
+        rejected = dict(axis, anchors=anchors)
+        repaired = receipts_for(source_reading=True, primary_structures=[rejected, axis])
+        graph = core.build_semantic_stage(stage, response(stage, repaired)).artifact.safe_projection(
+            authenticated_owner_scope=OWNER)
+        assert {key: value for key, value in graph.items() if key != 'projection_of'} == {
+            key: value for key, value in public.items() if key != 'projection_of'}
+        with pytest.raises(core.AnalysisSemanticMapError, match='analysis_primary_structure_unbound'):
+            core.assemble_semantic_node_local_v4(stage, receipts_for(
+                source_reading=True, primary_structures=[rejected]))
+        with pytest.raises(core.AnalysisSemanticMapError, match='analysis_primary_structure_unbound'):
+            core.assemble_semantic_node_local_v4(stage, receipts_for(
+                source_reading=False, primary_structures=[rejected, axis]))
+
 
 @pytest.mark.parametrize('model_generation, configured, enabled', [
     ('4B', None, False), ('4B', 'karen.v3', False), ('4B', 'free_plus.v1', False),

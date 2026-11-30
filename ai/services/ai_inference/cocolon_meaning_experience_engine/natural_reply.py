@@ -29,6 +29,7 @@ UNSPECIFIED_CONCERN_CONTEXT_VERSION = "unspecified_concern_context.v1"
 LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v5"
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
 INITIAL_STANDALONE_FEELING_CONTEXT_VERSION = "bound_field_and_answer_context.v7"
+SCOPED_FEELING_ANSWER_CONTEXT_VERSION = "scoped_feeling_answer.v1"
 FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION = "first_skipped_distress.v1"
 DIRECT_FEELING_CORRECTION_RECIPIENT_CONTEXT_VERSION = "bound_field_and_answer_context.v8"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v9"
@@ -676,6 +677,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           include_initial_standalone_feeling=False, initial_observation_follow_context_version=None,
                           use_issued_answer_reception=False, use_first_skipped_distress=False,
                           scope_unspecified_concern=False, current_only=False, bind_answer_follow=False,
+                          scope_feeling_answer=False,
                           direct_feeling_correction_context_version=DIRECT_FEELING_CORRECTION_CONTEXT_VERSION):
     """Return admitted user material and the existing independent Safety result."""
     if response_stage not in _RESPONSE_STAGES:
@@ -787,9 +789,11 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         correction_targets=admitted.control.interpretation_corrections,
         answers=material["current_answers"] if bind_writer_context and not corrected_circumstance else ())]
     record_numbers = {current_id: 1}
+    separate_occurrences = (_separate_answered_feeling_occurrences(material, prepared_meaning, response_stage)
+                            if scope_feeling_answer and bind_writer_context and not corrected_circumstance else set())
     history_answers = {row['input_id']: row['answers'] for row in history} if bind_writer_context else {}
     for source in histories:
-        if source.source_guard[0] not in included_ids:
+        if source.source_guard[0] not in included_ids or source.source_guard[0] in separate_occurrences:
             continue
         past_original = source.request.current_input_bundle.raw_current_input
         past_active = prepare_emlis_analysis_material(source.request, owner_scope=owner_scope,
@@ -801,8 +805,9 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     # The full original view remains the input to existing Safety, comparison
     # and frame owners. Only the sole writer receives the effective source
     # ranges; disjoint ranges are never joined into a synthetic original.
+    writer_feedback = (item for item in material['user_frame_feedback'] if item['input_id'] not in separate_occurrences)
     writer = {'schema_version': ACTIVE_MEANING_PROFILE, 'records': records,
-        'user_frame_feedback': _active_writer_feedback(material['user_frame_feedback'], record_numbers)}
+        'user_frame_feedback': _active_writer_feedback(writer_feedback, record_numbers)}
     initial_follow = None
     if initial_observation_follow_context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS and not history and not feedback:
         initial_follow = _initial_observation_follow(admitted, original, response_stage)
@@ -821,6 +826,11 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     elif initial_follow is not None:
         writer.update(source_context_version=initial_observation_follow_context_version,
                       initial_observation_follow=initial_follow)
+    elif separate_occurrences:
+        writer['source_context_version'] = SCOPED_FEELING_ANSWER_CONTEXT_VERSION
+        if len(records) == 1 and not writer['user_frame_feedback']:
+            writer['bound_feeling_dialogue'] = _bound_feeling_dialogue(
+                admitted, material, prepared_meaning, response_stage, current_only=True)
     elif bind_writer_context:
         writer['source_context_version'] = (CORRECTED_SOURCE_CONTEXT_VERSION if corrected_circumstance
             else SOURCE_CONTEXT_VERSION)
@@ -1049,12 +1059,32 @@ def _direct_feeling_correction_dialogue(admitted, active, response_stage):
     return {'本人が訂正した気持ち': field['text']}
 
 
-def _bound_feeling_dialogue(admitted, material, prepared_meaning, response_stage):
+def _separate_answered_feeling_occurrences(material, prepared, response_stage):
+    from .emlis_answer_update import bound_feeling_circumstance
+    from .emlis_question import standalone_feeling_match
+
+    current = material['current']
+    memo = (current.get('memo') or '').strip()
+    if (response_stage != 'REFINED' or prepared is None or material.get('interpretation_corrections')
+            or not material['past_user_records'] or not standalone_feeling_match(memo, current.get('memo_action') or '')
+            or bound_feeling_circumstance(prepared) is None):
+        return set()
+    answer, = material['current_answers']
+    # Each earlier answer belongs to the occasion named by its own issued question.
+    return {record['input_id'] for record in material['past_user_records']
+            if (record['original'].get('memo') or '').strip() == memo
+            and not (record['original'].get('memo_action') or '').strip()
+            and not record.get('interpretation_corrections')
+            and any(previous['ai_question_context'] == answer['ai_question_context']
+                    and previous['text'] != answer['text'] for previous in record['answers'])}
+
+
+def _bound_feeling_dialogue(admitted, material, prepared_meaning, response_stage, *, current_only=False):
     from .emlis_question import PERSONAL_FEELING_CIRCUMSTANCE
 
     if (response_stage != 'REFINED' or prepared_meaning is None
             or prepared_meaning.checkpoint.assessment_status != 'RESOLVED'
-            or material['past_user_records'] or material['user_frame_feedback']
+            or (not current_only and (material['past_user_records'] or material['user_frame_feedback']))
             or material.get('interpretation_corrections') or len(material['current_answers']) != 1):
         return None
     question = admitted.control.question_control_context.pending_question
@@ -2062,7 +2092,7 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             return [{'role': 'system', 'content': _BOUND_ANSWER_FOLLOW_MESSAGE},
                     {'role': 'user', 'content': _compact_json(material)}]
         has_source_context = context_version in (SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
-                                                  UNSPECIFIED_CONCERN_CONTEXT_VERSION)
+            UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION)
         if has_source_context and 'bound_feeling_dialogue' in writer:
             return [{'role': 'system', 'content': _BOUND_FEELING_REPLY_MESSAGE},
                     {'role': 'user', 'content': _compact_json(writer['bound_feeling_dialogue'])}]
@@ -2078,6 +2108,8 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             message += '\n思考・行動・回答の欄は出来事の順番を示しません。「いつ」「何が理由か」「何に対する感情か」は本人の原文に書かれたつながりに従います。別欄をつなぐ根拠がなければ、それぞれを分けて受け取るか、返事の中心となる一つに触れてください。'
         if context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION:
             message += '\n本人が具体的に書いていない不安の対象や、解決した問題の中身は未確認です。カテゴリや別欄の行動から具体例を足さず、今回の原文と本人の回答にある範囲を短く受け取ってください。'
+        if context_version == SCOPED_FEELING_ANSWER_CONTEXT_VERSION:
+            message += '\n今回の気持ちの事情は、今回の問いへの本人の回答で確かめます。関連する過去の記録に触れるときは、別の時のこととして伝えてください。'
         if context_version == CORRECTED_SOURCE_CONTEXT_VERSION:
             message += '\n本人が訂正した気持ちと、別に答えた出来事をそれぞれの有効な原文から受け取ってください。訂正前のつながりを引き継いだり、新たな理由や順番を決めたりしないでください。'
         message += """

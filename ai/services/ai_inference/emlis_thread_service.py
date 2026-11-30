@@ -1197,7 +1197,8 @@ class EmlisThreadService:
             QWEN_9B_NATURAL_ALIAS,
             RECIPIENT_VOICE_VERSION,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
-            RECEIVED_ANSWER_CONTEXT_VERSION, SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+            RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
+            SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
         from cocolon_meaning_experience_engine.emlis_question import unspecified_concern_focus
         from cocolon_meaning_experience_engine.natural_reply_meaning import (
@@ -1255,7 +1256,7 @@ class EmlisThreadService:
         if context_version not in {None, SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
                                    ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
-                                   UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+                                   UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
                                    *DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS}:
@@ -1298,6 +1299,11 @@ class EmlisThreadService:
             use_issued_answer_reception=use_issued_answer_reception,
             use_first_skipped_distress=use_first_skipped_distress,
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+            scope_feeling_answer=(context_version == SCOPED_FEELING_ANSWER_CONTEXT_VERSION
+                or (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
+                    and self.paid_question_policy and response_stage == 'REFINED'
+                    and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                    and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)),
             current_only=current_only,
             bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
                 or (prior is None and t.get('latest_answer_event_id') is not None and not correcting

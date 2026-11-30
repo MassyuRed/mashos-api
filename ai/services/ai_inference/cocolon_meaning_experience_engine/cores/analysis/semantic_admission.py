@@ -2461,8 +2461,8 @@ class AnalysisSemanticMapError(ValueError):
     """Fixed public-safe reason codes only; never include input/model content."""
 
 
-class _UnboundDirectPrimaryStructures(AnalysisSemanticMapError):
-    """A direct response supplied unbound anchors and no admissible structure."""
+class _UnboundPrimaryStructures(AnalysisSemanticMapError):
+    """The response supplied unbound anchors and no admissible structure."""
 
 
 class AnalysisSemanticMapNoMaterial(AnalysisSemanticMapError):
@@ -4683,7 +4683,8 @@ def _check_public_primary_structures(axes, node_refs):
         descriptions.add(axis['description'])
 
 
-def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, allow_written_negative=False):
+def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
+                             allow_written_negative=False, allow_unbound_merge_anchors=False):
     """Resolve decision structures using the already admitted PLAN/NODES for this snapshot."""
     reason = 'analysis_primary_structure_unbound'
     _semantic_map_require(prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -4695,7 +4696,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
     public, admitted, factors, admitted_roots = [], [], set(), set()
     version = material.get('primary_structure_reading')
     independently_compared = version == 'karen.v3'
-    unbound_direct_proposal = False
+    unbound_proposal = False
     conclusion_first = version in ('karen.v2', 'karen.v3')
     sentences = _semantic_display_sentences(material) if independently_compared else {}
     parts = ('criterion', 'case_reading') if conclusion_first else ('reading',)
@@ -4707,8 +4708,19 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
         anchors = axis['anchors']
         anchored = (_semantic_map_strings(anchors, maximum=4, text_maximum=15)
                     and bool(anchors) and set(anchors) <= origins.keys())
-        if not anchored and independently_compared and not material.get('history_stage'):
-            unbound_direct_proposal = True
+        if not anchored and allow_unbound_merge_anchors:
+            # Distinguish unusable references from an invalid packet. Keep
+            # the original shape, bounds and text checks for a dropped row.
+            _semantic_map_require(type(anchors) is list and 1 <= len(anchors) <= min(4, len(origins))
+                and all(_semantic_map_text(ref, 15) and re.fullmatch(r'n[1-9][0-9]*\.u[1-9][0-9]*\.e[1-9][0-9]*', ref)
+                        for ref in anchors)
+                and axis['scope'] in ('across_records', 'in_this_record', 'self_report')
+                and _semantic_map_text(axis['heading'], 60)
+                and _semantic_map_text(axis['decision_factor'], 32)
+                and _semantic_map_text(axis['criterion'], 160)
+                and _semantic_map_text(axis['case_reading'], 200), reason)
+        if not anchored and independently_compared and (allow_unbound_merge_anchors or not material.get('history_stage')):
+            unbound_proposal = True
             continue
         _semantic_map_require(anchored, reason)
         selected = [origins[key] for key in anchors]
@@ -4787,8 +4799,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None, 
             display['criterion'] = axis['criterion']
         public.append(display)
         admitted.append(axis)
-    if unbound_direct_proposal and not public:
-        raise _UnboundDirectPrimaryStructures(reason)
+    if unbound_proposal and not public:
+        raise _UnboundPrimaryStructures(reason)
     _check_public_primary_structures(public, {node['node_id'] for node in nodes})
     for axis, source in zip(public, admitted, strict=True):
         _semantic_v14_visible_text(prepared, (axis['title'], axis['description']),
@@ -4942,27 +4954,33 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
              for edge in raw_edges] if source_cued else raw_edges
     if 'primary_structures' in packet:
         stage = material.get('history_stage', {}).get('kind')
+        merge_witnesses_enabled = not received_plan and merge_source_reading and stage == 'MERGE'
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
+        binding_error = None
         try:
             axes = _read_primary_structures(
-                prepared, material, nodes, packet['primary_structures'], retained=bindings)
-        except _UnboundDirectPrimaryStructures:
-            if received_plan or not prepared.recover_witnessed_structures or not direct_structure_reading:
+                prepared, material, nodes, packet['primary_structures'], retained=bindings,
+                allow_unbound_merge_anchors=merge_witnesses_enabled and derive_contrast_edges)
+        except _UnboundPrimaryStructures as exc:
+            if merge_witnesses_enabled:
+                binding_error, axes = exc, []
+            elif received_plan or not prepared.recover_witnessed_structures or not direct_structure_reading:
                 raise
-            # These model proposals have no usable references. The existing
-            # source-only comparison can still read complete original actions.
-            axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
-            if not axes:
-                raise
+            else:
+                # These model proposals have no usable references. The existing
+                # source-only comparison can still read complete original actions.
+                axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
+                if not axes:
+                    raise
         if derive_contrast_edges and bindings:
             _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges,
                                                  written_time_only=stage is None)
             if retained_axes is not None:
                 retained_axes.extend(bindings)
         if material.get('primary_structure_reading') == 'karen.v3':
-            if not axes and merge_source_reading and stage == 'MERGE' and not received_plan:
+            if not axes and merge_witnesses_enabled:
                 axes = _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained_axes)
             if not axes and not material.get('history_stage'):
                 comparison = _v3_read_confirmed_choice_contrast(prepared, material, nodes, packet['primary_structures'])
@@ -4975,11 +4993,13 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     if not axes and direct_structure_reading:
                         axes = _v3_read_witnessed_request_acceptance(
                             prepared, material, nodes, packet['primary_structures'], retained_axes)
-            if not axes and not received_plan and (merge_source_reading and stage == 'MERGE'
-                    or prepared.recover_witnessed_structures and direct_structure_reading and stage is None):
+            if not axes and not received_plan and (merge_witnesses_enabled
+                    or stage is None and direct_structure_reading and prepared.recover_witnessed_structures):
                 axes = _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, retained_axes)
                 if not axes and stage is None:
                     axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
+            if binding_error is not None and not axes:
+                raise binding_error
             derived = _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
                 edges.append(derived)

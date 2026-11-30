@@ -6,6 +6,7 @@ import json
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
 
 import analysis_cumulative_service as service
@@ -59,7 +60,7 @@ def merged_history():
     return core.prepare_semantic_merge(parent, tuple(leaves))
 
 
-def merge_artifact(stage, *, source_reading):
+def merge_artifact(stage, *, source_reading, primary_structures=()):
     material = json.loads(stage.material_json)
     raw_plan = packet(stage, [[[(f['field'], f['text'])] for f in material['fields'] if f['record'] == i]
                               for i in (1, 2)])
@@ -73,7 +74,7 @@ def merge_artifact(stage, *, source_reading):
     nodes = core.admit_semantic_node_local_v4_nodes_response(stage, plan, raw_nodes, bound_titles=True, ordered_titles=True)
     joined = core._semantic_v4_join(plan, nodes)
     raw_rel = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(joined),
-        qualification_review={}, edges=[], primary_structures=[],
+        qualification_review={}, edges=[], primary_structures=list(primary_structures),
         overview=dict(node_refs=list(nodes['nodes']), title_proposal='', title=WholeMapTitle(material, joined).neutral))
     rel_messages = core.semantic_node_local_v4_wire_messages(stage, 'RELATIONS', plan=plan, nodes=nodes,
                                                             merge_source_reading=source_reading)
@@ -112,6 +113,55 @@ def test_current_history_merge_recovers_a_grounded_comparison_without_changing_o
         assert not any(text in json.dumps(graph, ensure_ascii=False) for text in (*THOUGHTS, ACCEPTED, DIVIDED))
         assert reading['criterion'] in description
         assert ('受付は先輩に頼みました' in description) == (tier != 'free')
+
+
+@pytest.mark.parametrize('anchors', [['n1.u1.e1', 'n1.u1.e1'], ['n1.u1.e1', 'n99.u1.e1']])
+def test_unbound_merge_candidate_can_recover_only_the_existing_witnessed_comparison(merged_history, anchors):
+    stage = merged_history
+    proposal = dict(scope='across_records', heading='いつも全てを引き受ける', decision_factor='引き受け方',
+                    criterion='誰に頼まれても全部引き受けます。', case_reading='どの場面でも全てを担当しました。',
+                    anchors=anchors)
+    artifact = merge_artifact(stage, source_reading=True, primary_structures=[proposal])
+    requests = []
+
+    def generate(request):
+        saved = artifact['phases'][len(requests)]
+        body = json.loads(request.content)
+        requests.append(saved['phase'])
+        assert core.semantic_map_hash(body['messages']) == saved['messages_sha256']
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=saved['raw']))]))
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=stage.prompt_version, transport=httpx.MockTransport(generate))
+    model_reply = asyncio.run(source(stage, per_phase=True))
+    assert requests == ['PLAN', 'NODES', 'RELATIONS']
+    result = core.build_semantic_stage(stage, model_reply).artifact
+    control = core.build_semantic_stage(stage, response(stage, merge_artifact(stage, source_reading=True))).artifact
+    public = result.safe_projection(authenticated_owner_scope=OWNER)
+    expected = control.safe_projection(authenticated_owner_scope=OWNER)
+    assert {key: value for key, value in public.items() if key != 'projection_of'} == {
+        key: value for key, value in expected.items() if key != 'projection_of'}
+    text = result.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    assert text == control.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    assert proposal['criterion'] not in text
+    private_review = result.private_evidence()['graph']['meaning_review']
+    assert [len(roots) for roots in private_review['original_scoped_commitment_roots']] == [2, 2]
+    assert private_review['node_local_plan']['phase_artifact']['phases'][-1] == artifact['phases'][-1]
+
+
+@pytest.mark.parametrize('change', [{'anchors': ['n1.u1.e1', {'ref': 'n2.u1.e1'}]},
+                                    {'anchors': ['n1.u1.e1', 'not_a_source_ref']},
+                                    {'scope': 'unsupported'}, {'criterion': ['malformed']}])
+def test_merge_primary_structure_malformed_proposals_are_not_silently_accepted(merged_history, change):
+    stage = merged_history
+    proposal = dict(scope='across_records', heading='引き受け方', decision_factor='範囲',
+                    criterion='範囲を見ます。', case_reading='二つの場面で引き受けました。',
+                    anchors=['n1.u1.e1', 'n1.u1.e1'])
+    artifact = merge_artifact(stage, source_reading=True, primary_structures=[dict(proposal, **change)])
+    with pytest.raises(core.AnalysisSemanticMapError, match='analysis_primary_structure_unbound'):
+        core.assemble_semantic_node_local_v4(stage, artifact)
 
 
 def test_scoped_recovery_does_not_force_replace_an_existing_same_source_map(monkeypatch, merged_history):

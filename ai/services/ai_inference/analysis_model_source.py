@@ -238,9 +238,11 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 and getattr(prepared, 'kind', None) in ('LEAF', 'MERGE') and pipeline_deadline is None,
                 'analysis_semantic_phase_scope_invalid')
         end = None if per_phase else loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS
+        merge_source_reading = False
         if compact_merge:
             from analysis_merge_wire import VERSION, legacy_messages, response_codec
             from analysis_plan_source_choices import uses_attributed_context, uses_speaker_context
+            merge_source_reading = core._merge_primary_source_reading(prepared, VERSION)
             if pipeline_deadline is not None:
                 end = min(pipeline_deadline, loop.time() +
                     len(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES) * SEMANTIC_HTTP_TIMEOUT_SECONDS)
@@ -380,7 +382,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     else:
                         axes = value.get('primary_structures') if isinstance(value, dict) else None
                         proposed_axes = len(axes) if isinstance(axes, list) else None
-                        core.semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=compact_merge)
+                        core.semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=compact_merge,
+                                                              merge_source_reading=merge_source_reading)
                     if per_phase:
                         stage = 'checkpoint'
                         if loop.time() >= phase_end:
