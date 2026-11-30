@@ -14,13 +14,13 @@ import httpx
 import pytest
 import api_account_visibility
 import emlis_thread_store
-from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
 from piece_v2_contract import PieceContractError
 from piece_v2_source_adapter import PieceSavedSourceAdapter
 from test_emlis_q2_application import answer as answer_question
 from test_emlis_natural_reply_application import (
-    _natural_failure_diagnostics, _observe_initial_natural_failures,
+    _active_application_owner, _natural_failure_diagnostics, _observe_initial_natural_failures,
 )
 from test_cmee_piece_request_saved_pipeline import saved_piece_db
 from test_b05_piece_model_saved_pipeline import _provider
@@ -83,7 +83,7 @@ def _bind(db, monkeypatch, owner, token):
 
 def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id='natural', with_history=False,
                      with_frame_target=False, rounds=1, action_text='', first_answer=ANSWER, memo_text=None,
-                     failed_refined_saves=0, prior_frame_feedback=None):
+                     failed_refined_saves=0, prior_frame_feedback=None, paid_reply_bodies=None):
     owner, parent = str(uuid4()), str(uuid4())
     token = 'synthetic-natural-refined-owner'
     _update(db, 'insert into auth.users values ($1)', [owner])
@@ -105,8 +105,15 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
     async def provider(material):
         data = json.loads(material.material_json)
         calls.append(data)
+        if paid_reply_bodies is not None:
+            text = paid_reply_bodies[bool(data['current_answers'])]
+            return NaturalReply(text, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
         return NaturalReply('記録を受け取る合成の返事です。', 'synthetic-natural-provider', material.source_prefix_ref)
-    service = EmlisThreadService(runtime_profile=Q3_PROFILE,natural_reply_source=provider)
+    if paid_reply_bodies is not None:
+        provider.model = QWEN_9B_NATURAL_ALIAS
+        service = _active_application_owner(monkeypatch, provider, 'paid')
+    else:
+        service = EmlisThreadService(runtime_profile=Q3_PROFILE,natural_reply_source=provider)
     phases = _observe_initial_natural_failures(service, monkeypatch, calls)
     frame_origin = None
     if with_frame_target:
@@ -253,6 +260,45 @@ def test_answer_feelings_keep_their_own_time_and_words_in_saved_piece(
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert handoff.feeling_question_id == handoff.supplemental.question_id
     assert handoff.relative_feeling_anchor is None
+    assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+
+
+@pytest.mark.parametrize(('written', 'reply'), [
+    ('川沿いの歩道で工事柵を見かけました。週末に渡し船が動くのか、まだ分からないことが気がかりです。',
+     '川沿いの歩道で工事柵を見かけたのですね。週末に渡し船が動くのか、まだ分からないことが気がかりなのですね。'),
+    ('市役所前で案内板を見ました。明日、会館が開かないのか、まだわからないことが気掛かりです。',
+     '市役所前で案内板を見たのですね。明日、会館が開かないのか、まだわからないことが気掛かりなのですね。'),
+    ('掲示板で工事のお知らせを見かけました。週末に図書館が開くのか、まだ分からないことが気がかりです。',
+     '掲示板で工事のお知らせを見かけたのですね。週末に図書館が開くのか、まだ分からないことが気がかりなのですね。'),
+])
+def test_witnessed_observation_and_current_uncertainty_reach_saved_piece(natural_refined_db, monkeypatch, written, reply):
+    from cocolon_meaning_experience_engine.emlis_answer_update import prepare_emlis_meaning, build_updated_grounded_plan
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from emlis_thread_service import _request
+
+    memo = 'この先のことがまだ少し不安です。'
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
+        tier='plus', case_id='witnessed-current-concern', memo_text=memo,
+        first_answer=written, paid_reply_bodies=('この先のことが、まだ少し不安なのですね。', reply))
+    assert state['initial_dto']['pending_question']['text'] == '「この先」について、どんなことが不安ですか？'
+    checkpoint, = [row['payload'] for row in state['snapshot_before']['events'] if row['kind'] == 'MEANING_UPDATE']
+    updates = checkpoint['answer_update']['updates']
+    assert [item['temporal_binding']['about_time'] for item in updates] == ['BEFORE_ANSWER_TIME', 'ANSWER_TIME']
+    assert all(item['temporal_binding']['anchor_source_ref'] == checkpoint['answer_update']['answer_source_ref']
+               for item in updates)
+    assert all(item['temporal_binding']['resolved_interval'] is None for item in updates)
+    assert not updates[0]['target_meaning_refs'] and len(updates[1]['target_meaning_refs']) == 1
+    prepared = prepare_emlis_meaning(_request(state['snapshot_before'], checkpoint_ref=checkpoint['checkpoint_id']))
+    assert [(n.kind, n.semantic_frame.modality, n.semantic_frame.time_scope)
+        for n in prepared.accepted_nuclei] == [('event', 'fact', 'past'), ('reaction', 'feeling', 'present')]
+    assert build_updated_grounded_plan(prepared).relations == prepared.original_plan.relations
+    assert handoff.supplemental.answer_text_private == written
+    blocks = [memo, written]
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
 

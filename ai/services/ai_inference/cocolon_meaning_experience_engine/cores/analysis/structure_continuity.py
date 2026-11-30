@@ -154,6 +154,26 @@ def _selection(current, previous):
     return selected
 
 
+def project_grouped_choice_graph(graph, axes, nodes, edges):
+    """Keep only the selected comparisons and renumber their shared graph."""
+    from .semantic_admission import semantic_map_canonical
+
+    active = {ref for axis in axes for ref in axis['node_refs']}
+    selected_nodes = [node for node in nodes if node['node_ref'] in active]
+    refs = {node['node_ref']: f'n{index}' for index, node in enumerate(selected_nodes, 1)}
+    shown_nodes = [dict(node, node_ref=refs[node['node_ref']]) for node in selected_nodes]
+    selected_edges = [edge for edge in edges if {edge['from_ref'], edge['to_ref']} <= active]
+    shown_edges = [dict(edge, edge_ref=f'e{index}', from_ref=refs[edge['from_ref']], to_ref=refs[edge['to_ref']])
+                   for index, edge in enumerate(selected_edges, 1)]
+    shown_axes = [dict(axis, node_refs=[refs[ref] for ref in axis['node_refs']]) for axis in axes]
+    coverage = json.loads(graph.coverage_json)
+    mapped = len({ref for node in selected_nodes for ref in node['record_refs']})
+    coverage.update(mapped_count=mapped, unparsed_count=coverage['processed_count'] - mapped)
+    return replace(graph, nodes_json=semantic_map_canonical(shown_nodes),
+                   edges_json=semantic_map_canonical(shown_edges),
+                   coverage_json=semantic_map_canonical(coverage)), shown_axes
+
+
 def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof):
     """Return an admitted new artifact, or keep the still-valid predecessor."""
     from .semantic_admission import _check_public_primary_structures, semantic_map_canonical
@@ -163,7 +183,8 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof):
     review = json.loads(graph.meaning_review_json)
     axes = overview.get('primary_structures', [])
     current_proof = review.get(REVIEW_KEY)
-    pool = review.pop(POOL_KEY, [])
+    grouped = json.loads(graph.grouped_choice_candidates_json)
+    pool = review.pop(POOL_KEY, []) + grouped
     if not previous_proof and not pool:
         return artifact
     if not current_proof or len(current_proof) != len(axes):
@@ -179,6 +200,15 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof):
         if tied and axis['scope'] == previous_axes[index]['scope']:
             axis = dict(previous_axes[index], node_refs=axis['node_refs'])
         shown.append(axis)
+    if grouped:
+        nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
+        for candidate in grouped:
+            nodes.extend(candidate['nodes'])
+            edges.extend(candidate['edges'])
+        graph, shown = project_grouped_choice_graph(graph, shown, nodes, edges)
+        graph = replace(graph, grouped_choice_candidates_json='[]')
+        overview['summary'] = ''.join(axis['criterion'] for axis in shown)
+        review['original_choice_group_roots'] = [[f'{ref}.u1.e1' for ref in axis['node_refs']] for axis in shown]
     try:
         _check_public_primary_structures(shown, {node['node_ref'] for node in json.loads(graph.nodes_json)})
     except ValueError:

@@ -18,7 +18,8 @@ from emlis_ai_safety_triage import classify_emlis_safety_triage_text, TRIAGE_SAF
 
 from .contracts import GenerationRequest
 from .emlis_question import (
-    PERSONAL_FEELING_CIRCUMSTANCE, original_meaning_plan, validate_question_binding, _APPRAISAL_STANDARD,
+    PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, original_meaning_plan,
+    unspecified_concern_focus, validate_question_binding, witnessed_concern_answer_clauses, _APPRAISAL_STANDARD,
 )
 from .emlis_thread_contracts import (
     ANSWER_FIELD, SEMANTIC_SCHEMA, THREAD_SCHEMA, AnswerMeaningUpdateV1,
@@ -136,7 +137,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -216,7 +217,15 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         and gp._source_operator_owner_scope_is_bound(bounded))
     # A finite self belief is retained as a belief, not its complement's
     # truth. The question only supplies the omitted response target.
-    if outcome_standard and _past_desire_source(bounded):
+    if witnessed_concern_role == 'observation':
+        kind = 'event'
+        frame = replace(frame, predicate_kind='event', modality='fact', polarity='neutral')
+    elif witnessed_concern_role == 'concern':
+        # The main predicate is a present feeling. Its embedded future event
+        # stays within the author's unknown and never becomes a fact claim.
+        kind = 'reaction'
+        frame = replace(frame, predicate_kind='feeling', modality='feeling', polarity='negative')
+    elif outcome_standard and _past_desire_source(bounded):
         kind = "wish"
         frame = replace(frame, predicate_kind="wish", modality="wish", polarity="positive")
     elif (any(pattern.fullmatch(bounded) for pattern in (_BELIEF, _PERCEIVED_REACTION, _SELF_CORRECTIVE_STATE))
@@ -252,11 +261,14 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
                 and frame.modality == "feeling" and previous and revised
                 and previous.groupdict() == revised.groupdict()):
             return None
-    if (not bounded or (not circumstance_event and kind in {"event", "other_explicit"})
+    if (not bounded or (not circumstance_event and not witnessed_concern_role and kind in {"event", "other_explicit"})
             or _FOREIGN_HOST.search(bounded)):
         return None
     time_scope = "present" if about_time in {"ANSWER_TIME","PRIOR_ANSWER_TIME"} else "past"
     codes = tuple(c for c in frame.attribute_codes if not c.startswith(("time_scope:", "operator:change", "operator:positive_change")))
+    if witnessed_concern_role:
+        codes = tuple(c for c in codes if not c.startswith('operator:')) + (
+            ('operator:feeling',) if witnessed_concern_role == 'concern' else ())
     frame = replace(frame, time_scope=time_scope, attribute_codes=(
         *codes, f"time_scope:{time_scope}", f"thread_time:{about_time.lower()}",
         *(("thread_subject:feeling_circumstance",) if circumstance_event else ()),
@@ -1019,6 +1031,8 @@ def _active_plan(original, thread, added, inactive, updates, unresolved=(), *, p
     focus = question.decision.affected_meaning_refs
     def subject_targets(item):
         if item.operation == "ADD":
+            if item.temporal_binding.relative_relation == 'answer_present_concern':
+                return ()
             return item.target_meaning_refs
         if (item.operation == "REVISE" and item.binding_kind == "EXPLICIT_CORRECTION"
             and any(n.nucleus_id in item.target_meaning_refs and n.kind == "reaction"
@@ -1763,6 +1777,14 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
         if (str(exc) != "emlis_checkpoint_source_prefix_mismatch"
             or thread.control.prepared_meaning_checkpoint_ref is None or not thread.answers):
             raise
+        if (thread.control.capability_snapshot == 'Q3_PLUS' and len(thread.answers) == 1
+                and witnessed_concern_answer_clauses(thread.answers[0].source.answer_text_private)):
+            try:
+                return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                    allow_witnessed_concern=False, **legacy_options)
+            except ValueError as prior_exc:
+                if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                    raise
         if thread.control.capability_snapshot == 'Q3_PLUS' and any(
                 'ちょっと' in answer.source.answer_text_private for answer in thread.answers):
             try:
@@ -1775,7 +1797,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1811,7 +1833,8 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_withdrawal_precedence=legacy_withdrawal_precedence,
                 legacy_relief_cognition_update_retention=legacy_relief_cognition_update_retention,
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
-                allow_colloquial_feeling=allow_colloquial_feeling)
+                allow_colloquial_feeling=allow_colloquial_feeling,
+                allow_witnessed_concern=allow_witnessed_concern)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1833,7 +1856,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1858,6 +1881,17 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     spans = tuple(resolver.resolve(sid) for sid in resolver.span_ids
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
+    concern_claims = {}
+    if (allow_witnessed_concern and thread.control.capability_snapshot == 'Q3_PLUS'
+            and len(thread.answers) == 1 and len(focus) == 1
+            and question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN
+            and not thread.control.interpretation_corrections):
+        concern_focus = unspecified_concern_focus(thread.original.normalized_current_input)
+        if concern_focus and concern_focus[1] == 'future':
+            clauses = witnessed_concern_answer_clauses(answer.source.answer_text_private)
+            if tuple(s.raw_text for s in spans) == clauses:
+                observation, concern = spans
+                concern_claims = {observation.span_id: 'observation', concern.span_id: 'concern'}
     # Resolve quote ownership before either clause interpretation or the
     # answer-wide correction flag. A quoted report cannot authorize revision
     # of the user's original reaction, even when a later self answer is valid.
@@ -2005,6 +2039,16 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if replacement and nucleus is None:
                 unresolved.append(EmlisUnresolvedPartV1(ev, "correction_replacement_unsupported"))
                 operation = "WITHDRAW"
+        elif span.span_id in concern_claims:
+            role = concern_claims[span.span_id]
+            about = 'BEFORE_ANSWER_TIME' if role == 'observation' else 'ANSWER_TIME'
+            nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private,
+                                      about_time=about, witnessed_concern_role=role)
+            if nucleus is None:
+                unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                continue
+            targets = () if role == 'observation' else focus
+            temporal_anchor = answer.envelope.envelope_id
         else:
             if _OTHER_TIME.match(text):
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
@@ -2043,8 +2087,12 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                             for row in original.nuclei if row.nucleus_id in focus)):
                 known_unchanged = True
                 continue
-        temporal = AnswerTemporalBindingV1(about, temporal_anchor,
-            ev if then or now else (), "revision_of_answer_time" if prior_answer_time else "answer_deictic_now" if now else None)
+        if span.span_id in concern_claims:
+            temporal = AnswerTemporalBindingV1(about, temporal_anchor, ev,
+                'past_before_answer' if about == 'BEFORE_ANSWER_TIME' else 'answer_present_concern')
+        else:
+            temporal = AnswerTemporalBindingV1(about, temporal_anchor,
+                ev if then or now else (), "revision_of_answer_time" if prior_answer_time else "answer_deictic_now" if now else None)
         superseded = targets if operation in {"REVISE", "WITHDRAW"} else ()
         dependencies = _dependent_refs(original, superseded)
         changed = (nucleus.nucleus_id,) if nucleus else ()

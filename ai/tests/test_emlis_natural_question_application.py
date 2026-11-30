@@ -152,6 +152,54 @@ def test_saved_partial_answer_keeps_its_checkpoint_after_colloquial_feeling_supp
     assert len(calls) == 2
 
 
+_CONCERN_MEMO = 'この先のことがまだ少し不安です。'
+_CONCERN_OBSERVATION = '川沿いの歩道で工事柵を見かけました。'
+_CONCERN_ANSWER = '週末に渡し船が動くのか、まだ分からないことが気がかりです。'
+
+
+@pytest.mark.parametrize(('written', 'legacy'), [
+    (_CONCERN_OBSERVATION + _CONCERN_ANSWER, True),
+    ('友人が' + _CONCERN_OBSERVATION + _CONCERN_ANSWER, False),
+    ('友人によると' + _CONCERN_OBSERVATION + _CONCERN_ANSWER, False),
+    (_CONCERN_OBSERVATION + _CONCERN_ANSWER.replace('気がかりです', '母の気がかりです'), False),
+    (_CONCERN_OBSERVATION.replace('見かけました', '見かけませんでした') + _CONCERN_ANSWER, False),
+    ('「' + _CONCERN_OBSERVATION + _CONCERN_ANSWER + '」と友人が言いました。', False),
+    (_CONCERN_OBSERVATION + '週末に渡し船が動くということが気がかりです。', False),
+    (_CONCERN_OBSERVATION + 'まだ分からないです。', False),
+])
+def test_qualified_concern_preserves_previous_checkpoint_and_unresolved_answers(
+        natural_questions, monkeypatch, written, legacy):
+    from cocolon_meaning_experience_engine import emlis_answer_update
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+    from emlis_thread_service import _json, _request
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=_CONCERN_MEMO)
+    calls = []
+
+    async def provider(material):
+        data = json.loads(material.material_json)
+        calls.append(data)
+        text = '気がかりについて、言葉にされたのですね。' if data['current_answers'] else 'この先のことが、まだ少し不安なのですね。'
+        return NaturalReply(text, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    initial = run(owner.start(user, parent))
+    assert initial['pending_question']['text'] == '「この先」について、どんなことが不安ですか？'
+    with monkeypatch.context() as previous_version:
+        if legacy:
+            previous_version.setattr(emlis_answer_update, 'witnessed_concern_answer_clauses', lambda _: None)
+        completed = run(answer(owner, user, initial, written))
+    assert completed['answer_saved'] and completed['answer_assessment'] == 'UNRESOLVED'
+    assert not completed['meaning_updated']
+    saved = run(owner.store.read(user, input_id=parent))
+    checkpoint, = [event['payload'] for event in saved['events'] if event['kind'] == 'MEANING_UPDATE']
+    restored = emlis_answer_update.prepare_emlis_meaning(_request(saved, checkpoint_ref=checkpoint['checkpoint_id']))
+    assert _json(restored.checkpoint) == checkpoint and not restored.accepted_nuclei
+    assert run(owner.get(user, parent))['current_observation'] == completed['current_observation']
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(('reply', 'accepted'), [
     ('あなたは資料を書かなかったのですね。', True),
     ('あなたは資料を書いたのですね。', False),

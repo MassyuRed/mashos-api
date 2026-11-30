@@ -63,7 +63,8 @@ def choice_sql_source(sql_source):
     return db
 
 
-@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped', 'grouped_other_actor'])
+@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
+                                    'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth'])
 def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_sql_source, monkeypatch, variant):
     from fastapi import FastAPI
     import api_self_structure as latest
@@ -74,13 +75,28 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
     other_actor = variant.endswith('other_actor')
     has_authored_axis = variant.startswith('authored')
-    for index, (member, memo) in enumerate(zip(source_snapshot(6)['members'], CHOICE_RECORDS, strict=True), 1):
-        original = member['original']
-        if other_actor and index == 4:
-            memo = memo.replace('私は', '姉は')
-        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
-            [original['id'], OWNER, f'2026-11-1{index}T01:00:00', memo, '', original['category'],
-             original['emotions'], '[]'])
+    fourth = (
+        '予算が足りたので、私は琥珀の箱を買った。',
+        '予算が足りなかったので、私は琥珀の箱を買わなかった。',
+        '棚に収まったので、私は琥珀の箱を買った。',
+        '棚に収まらなかったので、私は琥珀の箱を買わなかった。',
+    )
+    if variant == 'grouped_tied_fourth':
+        fourth = fourth[:2]
+    elif variant != 'grouped_stronger_fourth':
+        fourth = ()
+    originals = source_snapshot(len(CHOICE_RECORDS) + len(fourth))['members']
+
+    def insert_choices(notes, start):
+        for index, memo in enumerate(notes, start):
+            original = originals[index]['original']
+            if other_actor and index == 3:
+                memo = memo.replace('私は', '姉は')
+            assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+                [original['id'], OWNER, f'2026-11-{index + 11:02d}T01:00:00', memo, '', original['category'],
+                 original['emotions'], '[]'])
+
+    insert_choices(CHOICE_RECORDS, 0)
 
     original_wire = core.semantic_node_local_v4_wire_messages
 
@@ -132,6 +148,17 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
     monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
     app = FastAPI()
     latest.register_self_structure_routes(app)
     reports.register_self_structure_report_routes(app)
@@ -152,6 +179,48 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
             assert latest_saved.json()['content_text'] == saved['content_text'] == generated['content_text']
             assert latest_saved.json()['meta'] == saved['content_json']['watashiMap'] == generated['meta']
             assert len(seen) == count and not latest_saved.json()['refreshed']
+            if fourth:
+                assert notify.await_count == 1
+                insert_choices(fourth, len(CHOICE_RECORDS))
+                updated = await client.get('/self-structure/latest?ensure=true&force=true', headers=headers)
+                assert updated.status_code == 200, updated.text
+                refreshed = updated.json()
+                old_axes = generated['meta']['overview']['primary_structures']
+                axes = refreshed['meta']['overview']['primary_structures']
+                assert [axis['title'] for axis in axes[:2]] == [axis['title'] for axis in old_axes[:2]]
+                if len(fourth) == 4:
+                    assert axes[-1]['title'] == '琥珀の箱を買う条件'
+                    assert len(axes[-1]['node_refs']) == 4
+                    assert '棚に収まった' in axes[-1]['description'] and '予算が足りなかった' in axes[-1]['description']
+                    refs = set(axes[-1]['node_refs'])
+                    edges = [edge for edge in refreshed['meta']['edges'] if {edge['from_ref'], edge['to_ref']} <= refs]
+                    assert len(edges) == 2
+                    for condition in ('予算が足りた', '棚に収まった'):
+                        assert any(condition in edge['label'] and '買わなかった' in edge['label'] for edge in edges)
+                    assert old_axes[-1]['description'] not in refreshed['content_text']
+                    assert refreshed['map_context']['mapped_count'] == 8
+                    assert refreshed['report_id'] != generated['report_id'] and notify.await_count == 2
+                else:
+                    assert axes == old_axes and '琥珀の箱' not in refreshed['content_text']
+                    assert refreshed['map_context']['mapped_count'] == 6
+
+                count = len(seen)
+                saved_current = await client.get('/self-structure/latest?ensure=false', headers=headers)
+                assert saved_current.status_code == 200, saved_current.text
+                assert saved_current.json()['report_id'] == refreshed['report_id']
+                assert saved_current.json()['meta'] == refreshed['meta']
+                assert saved_current.json()['content_text'] == refreshed['content_text']
+                assert saved['snapshot_month']
+                archived = await client.get('/self-structure/reports/' + generated['report_id'],
+                                            params={'month': saved['snapshot_month']}, headers=headers)
+                assert archived.status_code == 200 and archived.json()['item'] == saved
+                selected_graph, = db.query(
+                    "select private_evidence->'graph' as graph from public.analysis_observed_artifacts where id=$1",
+                    [refreshed['report_id']])['rows']
+                assert len(selected_graph['graph']['nodes']) == refreshed['map_context']['mapped_count']
+                assert sum('琥珀の箱' in node['title'] for node in selected_graph['graph']['nodes']) == (
+                    len(fourth) if len(fourth) == 4 else 0)
+                assert len(seen) == count
             return generated
 
     payload = asyncio.run(read_normal())
@@ -173,7 +242,8 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
         assert len(axis['node_refs']) == 2
         assert any({edge['from_ref'], edge['to_ref']} == set(axis['node_refs']) for edge in graph['edges'])
     rows = db.query('select private_evidence from public.analysis_observed_artifacts where user_id=$1', [OWNER])['rows']
-    assert len(rows) == 1
+    if not fourth:
+        assert len(rows) == 1
     review = rows[0]['private_evidence']['graph']['meaning_review']
     if has_authored_axis:
         witnesses = [proof for proof in review[REVIEW_KEY] if proof.get('choice_group')]

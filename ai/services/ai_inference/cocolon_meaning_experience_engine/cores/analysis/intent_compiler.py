@@ -3706,6 +3706,7 @@ class AnalysisSemanticMapGraph:
     compact_source_captions: bool = False
     source_ordered_detail: bool = False
     original_field_sections: bool = False
+    grouped_choice_candidates_json: str = '[]'
 
 
 def analysis_semantic_source_duties(frozen, fields):
@@ -4644,21 +4645,32 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
 
 def _witnessed_grouped_choice_graph(graph, prepared, joined, group):
     from .semantic_admission import semantic_map_canonical
+    from .structure_continuity import project_grouped_choice_graph, witnessed_axes
 
-    selected = {ref for axis in group['axes'] for ref in axis['node_refs']}
-    witnesses = [node for node in group['nodes'] if node['node_id'] in selected]
+    axes = [axis for axis, _ in group['bindings']]
+    shown_count = len(group['axes'])
+    shown_refs = {ref for axis in axes[:shown_count] for ref in axis['node_refs']}
+    axis_for_ref = {ref: axis for axis in axes for ref in axis['node_refs']}
+    witnesses = sorted((node for node in group['nodes'] if node['node_id'] in axis_for_ref),
+                       key=lambda node: node['node_id'] not in shown_refs)
     refs = {node['node_id']: f'n{i}' for i, node in enumerate(witnesses, 1)}
     scenes = [(node['units'][0]['evidence'], node['title'], node['title']) for node in witnesses]
     graph = _witnessed_scene_graph(graph, prepared, joined, scenes, source_roots=True)
-    edges = []
-    for edge in group['edges']:
-        left, right = edge['from'], edge['to']
-        if left in refs and right in refs:
-            axis = next(axis for axis in group['axes'] if {left, right} <= set(axis['node_refs']))
-            edges.append(dict(edge_ref=f'e{len(edges) + 1}', from_ref=refs[left], to_ref=refs[right],
-                relation_kind=edge['relation_kind'], label=edge['label'], explanation=axis['criterion']))
-    axes = [dict(axis, node_refs=[refs[ref] for ref in axis['node_refs']]) for axis in group['axes']]
-    return replace(graph, edges_json=semantic_map_canonical(edges)), axes
+    nodes = json.loads(graph.nodes_json)
+    edges = [dict(from_ref=refs[edge['from']], to_ref=refs[edge['to']], relation_kind=edge['relation_kind'],
+                  label=edge['label'], explanation=axis_for_ref[edge['from']]['criterion']) for edge in group['edges']]
+    proof = witnessed_axes(prepared, group['nodes'], group['bindings'], axes)
+    axes = [dict(axis, node_refs=[refs[ref] for ref in axis['node_refs']]) for axis in axes]
+    graph, shown = project_grouped_choice_graph(graph, axes[:shown_count], nodes, edges)
+    pending = []
+    if proof:
+        for axis, witness in zip(axes[shown_count:], proof[shown_count:], strict=True):
+            selected = set(axis['node_refs'])
+            pending.append(dict(axis=axis, proof=witness,
+                nodes=[node for node in nodes if node['node_ref'] in selected],
+                edges=[edge for edge in edges if {edge['from_ref'], edge['to_ref']} <= selected]))
+    return replace(graph, grouped_choice_candidates_json=semantic_map_canonical(pending)), shown, (
+        proof[:shown_count] if proof else None)
 
 
 def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_parent=None):
@@ -4693,7 +4705,7 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             grouped = next((raw['witnessed_grouped_merge_choices'] for visible, raw in retained_axes
                 if raw.get('witnessed_grouped_merge_choices') and visible in axes), None)
             if grouped:
-                graph, axes = _witnessed_grouped_choice_graph(graph, prepared, joined, grouped)
+                graph, axes, grouped_proof = _witnessed_grouped_choice_graph(graph, prepared, joined, grouped)
                 overview.update(title='記録に表れた選び方', summary=''.join(axis['criterion'] for axis in axes))
             elif assignments:
                 (visible, scenes), = assignments
@@ -4731,9 +4743,8 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             overview['primary_structures'] = axes
             from .structure_continuity import POOL_KEY, REVIEW_KEY, witnessed_axes
             if grouped:
-                proof = witnessed_axes(prepared, grouped['nodes'], grouped['bindings'], grouped['axes'])
-                if proof:
-                    review[REVIEW_KEY] = proof
+                if grouped_proof:
+                    review[REVIEW_KEY] = grouped_proof
                     review['original_choice_group_roots'] = [
                         [f'{ref}.u1.e1' for ref in axis['node_refs']] for axis in axes]
             elif axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes)):
@@ -4848,6 +4859,8 @@ def compile_analysis_semantic_stage(stage, packet, *, response_sha256):
         author_packet=original_packet)
     graph = _semantic_event_plan_review(graph, view, original_packet, packet, source_parent=parent)
     nodes = json.loads(graph.nodes_json)
+    for candidate in json.loads(graph.grouped_choice_candidates_json):
+        nodes.extend(candidate['nodes'])
     _semantic_map_require(all(root_is_shown(root) for node in nodes
         for root in node['evidence_refs']), 'analysis_semantic_history_evidence_not_shown')
     leaf_candidates, scoped_unknowns = [], []

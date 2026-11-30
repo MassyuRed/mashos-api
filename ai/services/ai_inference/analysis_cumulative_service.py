@@ -1354,6 +1354,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     if paid_only and not await has_watashi_map_plan(owner):
                         return _response(None, monthly=monthly, tier='free')
                     return _unaccepted_plus_refresh(previous, monthly=monthly, coverage=coverage, tier=tier)
+                coverage = _checked_coverage(json.loads(artifact.graph.coverage_json))
                 if proof is not None and current_row is not None:
                     expected_id = current_row['id']
             projection = artifact.safe_projection(authenticated_owner_scope=owner)

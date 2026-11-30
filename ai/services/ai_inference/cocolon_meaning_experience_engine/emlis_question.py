@@ -378,6 +378,39 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
     return decision, question
 
 
+_CONCERN_ANSWER_SELF = r'(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)[、，,]?)?'
+_CONCERN_ANSWER_TERM = r'[^はがも、，,。．.!！?？\s「」『』]{1,48}?'
+_CONCERN_ANSWER_WITNESS = re.compile(
+    rf'{_CONCERN_ANSWER_SELF}(?:{_CONCERN_ANSWER_TERM}で)?{_CONCERN_ANSWER_TERM}を'
+    r'(?:見かけ(?:た|ました)|目に(?:した|しました)|見(?:た|ました))')
+_CONCERN_ANSWER_CURRENT = re.compile(
+    rf'{_CONCERN_ANSWER_SELF}(?:今は[、，,]?)?'
+    r'(?:明日|明後日|週末|来週|来月|来年)(?:に|の)?[、，,]?[ \t\u3000]*'
+    rf'{_CONCERN_ANSWER_TERM}が'
+    r'(?:動く|動かない|運行する|運行しない|走る|走らない|来る|来ない|開く|開かない|'
+    r'開ける|開けない|再開する|再開しない|終わる|終わらない|間に合う|間に合わない|'
+    r'使える|使えない|通れる|通れない)(?:の)?か[、，,]?'
+    r'まだ(?:分からない|わからない)ことが(?:少し)?気(?:がかり|掛かり)(?:です|だ)')
+_CONCERN_ANSWER_FOREIGN_OR_NONFACT = re.compile(
+    r'[「」『』"“”()（）]|かもしれ|そうだ|らしい|なら|たら|れば|場合|'
+    r'によると|いわく|曰く|(?:と|って)(?:聞|読|言|思|感じ)')
+
+
+def witnessed_concern_answer_clauses(text):
+    """Read a firsthand observation and a separate current concern verbatim."""
+    first, stop, second = text.partition('。')
+    second = second.lstrip(' \t\u3000')
+    if (not stop or not second.endswith('。')
+            or not _CONCERN_ANSWER_WITNESS.fullmatch(first)
+            or not _CONCERN_ANSWER_CURRENT.fullmatch(second[:-1])):
+        return None
+    # Case noun ranges do not authorize a reported, imagined or conditional
+    # event. In particular, a quoted speaker cannot donate authorship.
+    if _CONCERN_ANSWER_FOREIGN_OR_NONFACT.search(text):
+        return None
+    return first, second[:-1]
+
+
 def unspecified_concern_focus(original):
     """Find one broad topic in authored text without treating labels as evidence."""
     memo = original.get('memo') or ''

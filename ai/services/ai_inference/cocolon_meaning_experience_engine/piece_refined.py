@@ -99,6 +99,7 @@ class PieceSupplementalMeaning(PieceSourceMeaning):
     grammar_owner_id: str = ''
     feeling_question_id: str | None = None
     active_range: tuple[int, int] | None = None
+    witnessed_concern: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -497,7 +498,7 @@ def validate_correction_meaning(meaning):
 
 
 def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_question_id=None,
-                          bound_complete_clause=False):
+                          bound_complete_clause=False, witnessed_concern=False):
     """Adapt existing finite grammar, then bind every node to its answer source.
 
     The temporary text view is only a parser input. It is not retained as
@@ -526,6 +527,14 @@ def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_questi
     parsed = build_piece_source_meaning(view, expected_owner_id=owner_id,
         expected_saved_input_id=answer.answer_id, expected_source_version=answer.source_version,
         bound_complete_clause=bound_complete_clause)
+    if witnessed_concern:
+        from .emlis_question import witnessed_concern_answer_clauses
+        clauses = witnessed_concern_answer_clauses(raw)
+        _require(active_range is None and clauses is not None
+            and tuple(n.value for n in parsed.graph.nodes) == tuple(clause + '。' for clause in clauses)
+            and not (parsed.role_bindings or parsed.nominal_references
+                     or parsed.personal_evaluations or parsed.expression_scopes),
+            'piece_refined_answer_not_self_contained')
     _require(bool(frozen.evidence_refs))
     if active_range is not None:
         _require(len(parsed.graph.nodes) == 1 and not parsed.role_bindings
@@ -566,7 +575,7 @@ def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_questi
             source_start=start + s.source_start, source_end=start + min(s.source_end, len(literal)))
             for s in parsed.sentences))
     return PieceSupplementalMeaning(**values, frozen_answer=frozen, grammar_owner_id=owner_id,
-                                    active_range=active_range, feeling_question_id=feeling_question_id)
+        active_range=active_range, feeling_question_id=feeling_question_id, witnessed_concern=witnessed_concern)
 
 
 def validate_supplemental_meaning(meaning):
@@ -577,7 +586,8 @@ def validate_supplemental_meaning(meaning):
     _require(type(meaning.grammar_owner_id) is str and bool(meaning.grammar_owner_id.strip()))
     expected = _supplemental_meaning(meaning.frozen_answer.source, meaning.grammar_owner_id, meaning.active_range,
                                      feeling_question_id=meaning.feeling_question_id,
-                                     bound_complete_clause=meaning.bound_complete_clause)
+                                     bound_complete_clause=meaning.bound_complete_clause,
+                                     witnessed_concern=meaning.witnessed_concern)
     # The grammar's local owner is not part of its graph/source identity.
     _require(meaning == expected, 'piece_refined_answer_evidence_binding')
 
@@ -663,6 +673,15 @@ def supplemental_complete_self_account(meaning):
             and ((type(meaning) is PieceCorrectionMeaning and meaning.bound_complete_clause)
                 or _literal_self_account(supplemental_statement_view(meaning, node)))
             for node in meaning.graph.nodes))
+
+
+def bound_future_concern_topic_span(meaning, sentence):
+    """A complete bound opener uses its written future phrase as a time topic."""
+    from .emlis_question import _UNSPECIFIED_FUTURE
+    if meaning.saved_snapshot is None or not meaning.bound_complete_clause or not sentence.endswith('。'):
+        return None
+    future = _UNSPECIFIED_FUTURE.fullmatch(sentence[:-1])
+    return future.span('topic') if future else None
 
 
 def refined_meaning_parts(meaning, plan):
@@ -883,6 +902,7 @@ def build_refined_meaning(request):
     _require(type(source.effective_round_sources) is bool
         and type(source.prior_revisions) is tuple, 'piece_refined_active_range_binding')
     circumstance = source.feeling_circumstance
+    witnessed_concern = False
     if circumstance is not None:
         _validate_feeling_circumstance_source(source)
     if source.effective_round_sources:
@@ -920,13 +940,20 @@ def build_refined_meaning(request):
                  'piece_refined_active_range_binding')
         _require(not re.search(r'訂正|撤回|ではなく|じゃなく|違います|違った', answer.answer_text_private),
                  'piece_refined_update_not_supported')
+        from .emlis_question import unspecified_concern_focus, witnessed_concern_answer_clauses
+        if witnessed_concern_answer_clauses(answer.answer_text_private):
+            record = json.loads(original.saved_original_json)
+            concern = unspecified_concern_focus(record)
+            witnessed_concern = bool(concern and concern[1] == 'future'
+                and record['memo'] == concern[0] + '。' and not record['memo_action'])
         original_meaning = build_piece_source_meaning(original,
             expected_owner_id=request.expected_owner_id,
             expected_saved_input_id=request.expected_saved_input_id,
             expected_source_version=request.expected_source_version,
-            bound_complete_clause=circumstance is not None)
+            bound_complete_clause=circumstance is not None or witnessed_concern)
         supplemental = _supplemental_meaning(answer, original.owner_id,
-            feeling_question_id=source.feeling_question_id, bound_complete_clause=circumstance is not None)
+            feeling_question_id=source.feeling_question_id, bound_complete_clause=circumstance is not None,
+            witnessed_concern=witnessed_concern)
     else:
         original_meaning = _active_original_meaning(original, source.original_active_ranges)
         if source.supplemental_update_operation == 'REVISE':
@@ -937,7 +964,7 @@ def build_refined_meaning(request):
         else:
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
-    if supplemental is not None and circumstance is None:
+    if supplemental is not None and circumstance is None and not witnessed_concern:
         _require(all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None

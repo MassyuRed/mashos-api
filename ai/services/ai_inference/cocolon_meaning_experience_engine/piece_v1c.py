@@ -291,7 +291,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
     evaluations = {frame.node_id: frame for frame in meaning.personal_evaluations}
     validate_piece_expression_scopes(meaning)
     scopes = {scope.node_id: scope for scope in meaning.expression_scopes}
-    from .piece_refined import supplemental_feeling_time_span
+    from .piece_refined import PieceSupplementalMeaning, bound_future_concern_topic_span, supplemental_feeling_time_span
     duties: list[PieceTextDuty] = []
     intents: list[int] = []
     focal = False
@@ -309,7 +309,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
         admitted = [r.reference_scalar_span for r in meaning.nominal_references
                     if r.reference_node_id == node.node_id]
         temporal = _calendar_time_adverb_span(sentence)
-        answer_time = supplemental_feeling_time_span(meaning, node)
+        written_time = supplemental_feeling_time_span(meaning, node) or bound_future_concern_topic_span(meaning, sentence)
         time_scope = scopes.get(node.node_id)
         if time_scope is not None and time_scope.relation == 'SOURCE_EXPLICIT_TIME_CONTEXT':
             # The source scope was recomputed above, including its complete
@@ -322,8 +322,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
                 m.span() != temporal
                 and not (semantic.source_start == linked_action_start and m.end() <= linked_marker_width)
                 and not (
-                    answer_time is not None and answer_time[0] <= m.start()
-                    and m.end() <= answer_time[1]) and not any(
+                    written_time is not None and written_time[0] <= m.start()
+                    and m.end() <= written_time[1]) and not any(
                     a <= semantic.source_start + m.start()
                     and semantic.source_start + m.end() <= b for a, b in admitted)
                 for m in _REFERENCE.finditer(sentence)):
@@ -454,7 +454,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
         if not (meaning.bound_complete_clause or feeling_account or written_state_account
                 or self_insight_account or literal_account
                 or scoped_action_account or past_self_account
-                or supplemental_feeling_account(meaning) or supplemental_complete_self_account(meaning)):
+                or supplemental_feeling_account(meaning) or supplemental_complete_self_account(meaning)
+                or type(meaning) is PieceSupplementalMeaning and meaning.witnessed_concern):
             raise unavailable('expression_meaning_not_admitted')
     ids = tuple(node.node_id for node in text_nodes)
     # A newly admitted temporal context must not be moved behind a later wish.
