@@ -535,7 +535,10 @@ def test_unstated_feeling_cause_preserves_written_facts_and_selected_feelings(
     ('台に用紙を並べました。', '', 'strong',
      '棚に記念の写真を並べる、そんなひと手間にも、強い喜びを感じていらっしゃるんですね。'
      'Emlisにも、お話を聞けた喜びがあります。', None),
-], ids=['actual-sheet-music', 'action-field', 'authored-joy', 'quoted-action', 'unmatched-action'])
+    ('私が展示台に赤い札を並べました。', '', 'medium',
+     '展示台に赤い札を並べる、そんなひと手間にも、喜びを感じていたんですね。'
+     'Emlisにも、お話を聞けた喜びがあります。', None),
+], ids=['actual-sheet-music', 'action-field', 'authored-joy', 'quoted-action', 'unmatched-action', 'speaker-perspective'])
 def test_initial_joy_uses_the_written_action_without_assigning_it_a_selected_feeling(
         natural_case, qdb, memo, action, detail, raw, expected_initial):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS

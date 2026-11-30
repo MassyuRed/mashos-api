@@ -1856,7 +1856,7 @@ def _preserve_written_action_separate_from_selected_joy(text, original, history)
         return text
     fields = [(original.get(key) or '').strip() for key in ('memo', 'memo_action')]
     source = next((field.removesuffix('。') for field in fields if field), '')
-    if (all(fields) or _INITIAL_JOY_SOURCE.search(source)
+    if (all(fields) or _INITIAL_JOY_SOURCE.search(source) or _WRITER_RELATIVE_REASON.search(source)
             or re.search(r'[。．.!！？?？]', source) or not source_context_allows_finite_hints(source)):
         return text
     visible = _top_level_text(text)
