@@ -2107,6 +2107,52 @@ _INITIAL_JOY_ATTRIBUTION = re.compile(
     r'(?P<action>[^。！？、，\r\n]{2,75})[、，]そんな[^。！？、，\r\n]{1,45}(?:にまで|にも|まで)[、，]'
     r'(?:強い)?喜びを感じて(?:いらっしゃる|おられる|いた|いる)んですね。')
 
+_INITIAL_REALIZATION_WORD = r'気(?:[づ付]|が[つ付])'
+_INITIAL_RECORDED_REALIZATION = re.compile(
+    r'(?:^|(?<=[。！？\r\n]))[^。！？\r\n]{2,100}?と'
+    r'(?:(?:今日|きょう|昨日|そのとき|後から|あとから)[、， \t]*)?'
+    r'(?:(?:ふと|改めて|はっきり)[ \t]*)?'
+    rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)(?=[。！？\r\n]|$)')
+_INITIAL_REALIZATION_JOY_CAUSE = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?P<claim>(?:(?:その|この)(?:こと|点|事実|違い|気持ち)に|それに)'
+    rf'{_INITIAL_REALIZATION_WORD}(?:いて|いた(?:ことで|ため|から))[、，][ \t]*'
+    r'(?:少し|とても)?(?:嬉|うれ)しくな(?:りました|った(?:んですね|のですね|ようです(?:ね)?))。)')
+_INITIAL_REALIZATION_VALUE = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?P<claim>Emlis[ \t]*[はも][、，][ \t]*'
+    r'(?:あなた|ご自身)が[^。！？\r\n]{1,100}?を(?:大切|大事)に思っている'
+    r'(?:のを感じ|と感じ|ことが伝わっ)て[、，][ \t]*'
+    r'(?:一緒に)?(?:喜んでいました|喜んでいます|(?:嬉|うれ)しいです)。)\Z')
+
+
+def _preserve_realization_separate_from_selected_joy(text, original, written):
+    """Keep an explicit realization without inventing its emotional effect or value."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    fields = [(original.get(key) or '').strip() for key in ('memo', 'memo_action')]
+    if (set(original.get('emotions', ())) != {'喜び'}
+            or not source_context_allows_finite_hints(*fields)
+            or len(_INITIAL_RECORDED_REALIZATION.findall(written)) != 1):
+        return text
+    visible = _top_level_text(text)
+    if visible is None or not re.search(rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)',
+                                        re.split(r'[。！？]', visible, maxsplit=1)[0]):
+        return text
+
+    value = _INITIAL_REALIZATION_VALUE.search(visible)
+    if value is not None and not re.search(r'大切|大事|重ん|宝物|価値|思い入れ', written):
+        start, end = value.span('claim')
+        if text[start:end] == value['claim']:
+            text = text[:start] + 'この気づきを聞かせてもらえて、Emlisもうれしいです。'
+    if not (_INITIAL_JOY_SOURCE.search(written) or re.search(r'[良よ]かった|胸が弾|気分が上が', written)):
+        matches = tuple(_INITIAL_REALIZATION_JOY_CAUSE.finditer(visible))
+        if len(matches) == 1:
+            cause, = matches
+            start, end = cause.span('claim')
+            if text[start:end] == cause['claim']:
+                text = text[:cause.start()] + text[end:]
+    return text
+
 
 def _preserve_written_action_separate_from_selected_joy(text, original, history):
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -2329,6 +2375,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if free_reception and not records:
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
+        text = _preserve_realization_separate_from_selected_joy(text, original, written)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)

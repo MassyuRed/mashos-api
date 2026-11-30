@@ -1966,6 +1966,7 @@ async def _post_submit_background_async(
     # Only the durable worker generates it; the input response never waits for
     # the model, and the 30s side-effect timeout cannot cancel its generation.
     cumulative_refresh_handled = False
+    cumulative_refresh_checked = False
     if ASTOR_WORKER_QUEUE_ENABLED and MYPROFILE_LATEST_AUTO_REFRESH_ENABLED:
         from analysis_observed_service import observed_enabled
         if observed_enabled():
@@ -1975,6 +1976,7 @@ async def _post_submit_background_async(
                 await request_map_refresh(user_id, trigger="emotion_submit",
                     requested_at=created_at,
                     debounce_seconds=ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS)
+                cumulative_refresh_checked = True
             except Exception:
                 # The saved input remains valid. The background map read can
                 # reserve the same job again if this best-effort enqueue failed.
@@ -2046,6 +2048,7 @@ async def _post_submit_background_async(
                                 "requested_at": created_at,
                                 "scope": "global",
                                 "debounce_seconds": delay,
+                                **({"cumulative_refresh_checked": True} if cumulative_refresh_checked else {}),
                             },
                             priority=20,
                             run_after_iso=run_after_iso,

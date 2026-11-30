@@ -228,6 +228,36 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 180)
         self.assertEqual(requeue.await_args.kwargs['error'], 'analysis_model_rate_limited')
 
+    async def test_snapshot_does_not_dispatch_a_second_map_after_input_refresh_check(self):
+        import analysis_observed_service as observed
+        import astor_worker as worker
+
+        self.job.job_type = 'snapshot_generate_v1'
+        self.job.user_id = '00000000-0000-4000-8000-000000000001'
+        self.job.payload = {'scope': 'global', 'requested_at': '2026-11-08T00:00:00Z'}
+        snap = dict(status='ok', internal={'source_hash': 'internal'}, public={'source_hash': 'public'})
+        for checked, trigger, cumulative_enabled, expected in (
+            (True, 'emotion_submit', True, False),
+            (False, 'emotion_submit', True, True),
+            (True, 'emotion_submit', False, True),
+            (True, 'recovery', True, True),
+        ):
+            with self.subTest(checked=checked, trigger=trigger, cumulative_enabled=cumulative_enabled):
+                self.job.payload.update(trigger=trigger, cumulative_refresh_checked=checked)
+                with patch.object(observed, 'observed_enabled', return_value=cumulative_enabled), \
+                        patch.object(worker, '_handle_snapshot_generate_v1', AsyncMock(return_value=snap)), \
+                        patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
+                        patch.object(worker, 'fetch_next_queued_job',
+                                     AsyncMock(side_effect=[self.job, asyncio.CancelledError()])), \
+                        patch.object(worker, 'claim_job', AsyncMock(return_value=self.job)), \
+                        patch.object(worker, 'mark_done_if_unchanged', AsyncMock(return_value=True)), \
+                        patch.object(worker, 'enqueue_job', AsyncMock()) as enqueue:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker._worker_loop()
+                job_types = [call.kwargs['job_type'] for call in enqueue.await_args_list]
+                self.assertEqual('analyze_self_structure_standard_v1' in job_types, expected)
+                self.assertEqual(job_types.count('snapshot_generate_v1'), 2)
+
 
 class WorkerPostgrestPollTests(unittest.IsolatedAsyncioTestCase):
     async def test_queue_fetch_and_claim_surface_only_transient_postgrest_codes(self):

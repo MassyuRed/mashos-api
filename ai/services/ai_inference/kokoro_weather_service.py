@@ -600,8 +600,9 @@ def build_live_kokoro_weather_from_rows(
 
 
 async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=None,
-                                   recent_limit=None, current_id=None):
+                                   recent_limit=None, current_id=None, previous_day_id=None):
     rows, cursor = [], None
+    exact_ids = [identity for identity in (record_id, current_id, previous_day_id) if identity is not None]
     while True:
         cutoff = f"created_at.lt.{_iso_z(end)}"
         if current_id is not None:
@@ -616,8 +617,8 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=N
             "limit": str(recent_limit or 1000),
         }
         if record_id is not None:
-            params["id"] = f"in.({record_id},{current_id})" if current_id is not None else f"eq.{record_id}"
-            params['limit'] = '2' if current_id is not None else '1'
+            params['id'] = f"in.({','.join(exact_ids)})" if len(exact_ids) > 1 else f'eq.{record_id}'
+            params['limit'] = str(len(exact_ids))
         response = await sb_get("/rest/v1/emotions", params=params, timeout=8.0)
         if response.status_code >= 300:
             raise RuntimeError("failed_to_load_kokoro_weather")
@@ -631,7 +632,7 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=N
             raise RuntimeError("invalid_kokoro_weather_owner")
         if record_id is not None:
             received_ids = {row.get('id') for row in batch}
-            if len(received_ids) != len(batch) or not received_ids <= {record_id, current_id}:
+            if len(received_ids) != len(batch) or not received_ids <= set(exact_ids):
                 raise RuntimeError("invalid_kokoro_weather_record")
         rows.extend(batch)
         # A deployment may cap PostgREST below our requested page size.
@@ -652,18 +653,22 @@ def _recorded_emotion_selection(row):
     return {KEY_TO_JP[key]: selected[key] for key in EMOTION_KEYS if key in selected}
 
 
-async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None):
-    """An optional comparison between two recorded selections, without either memo."""
+async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None,
+                                       previous_day_id=None):
+    """Compare recorded selections, without using any memo."""
     as_of = before.astimezone(JST)
     current = _recorded_emotion_selection(current_record)
     start = datetime.combine(as_of.date() - DAY, datetime.min.time(), JST)
     if history_start_utc is not None:
         start = max(start, history_start_utc)
-    if not current or start >= before or current_record.get('is_secret') is True:
+    if (not current or start >= before or current_record.get('is_secret') is True
+            or (previous_day_id is not None and source_id is None)):
         return None
     current_id = current_record['id']
+    exact_day = {'previous_day_id': previous_day_id} if previous_day_id else {}
     fetched = await _fetch_live_weather_rows(user_id, start, before, before, record_id=source_id,
-                                            recent_limit=33 if source_id is None else None, current_id=current_id)
+                                            recent_limit=33 if source_id is None else None,
+                                            current_id=current_id, **exact_day)
     # The ordinary thread snapshot does not carry is_secret. Confirm the
     # anchor's current visibility and selection in the same owner-scoped read.
     anchor = next((row for row in fetched if row.get('id') == current_id), None)
@@ -691,12 +696,33 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
                 break
     previous_at = _parse_iso_utc(earlier["created_at"]).astimezone(JST)
     previous = _recorded_emotion_selection(earlier)
+    same_day = previous_at.date() == as_of.date()
+    shared = current.keys() & previous.keys() if same_day else set()
     version = "emlis.kokoro.comparison.v1"
     evidence = [version, user_id, (current_id, as_of.isoformat(), current),
                 (earlier["id"], previous_at.isoformat(), previous)]
+    repeat = {}
+    if shared and (source_id is None or previous_day_id is not None):
+        yesterday = as_of.date() - DAY
+        for row in reversed(rows):
+            if previous_day_id is not None and row['id'] != previous_day_id:
+                continue
+            at = _parse_iso_utc(row['created_at']).astimezone(JST)
+            if at.date() != yesterday:
+                continue
+            selected = _recorded_emotion_selection(row)
+            labels = [label for label in current if label in shared and label in selected]
+            if labels:
+                version = 'emlis.kokoro.comparison.v4'
+                evidence[0] = version
+                evidence.append((row['id'], at.isoformat(), selected))
+                repeat = {'previous_day_id': row['id'], 'repeated_labels': labels}
+                break
+    if previous_day_id is not None and not repeat:
+        return None
     revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"version": version, "revision": revision, "source_id": earlier["id"],
-            "same_day": previous_at.date() == as_of.date(), "previous": previous, "current": current}
+            "same_day": same_day, "previous": previous, "current": current, **repeat}
 
 
 async def build_live_kokoro_weather_revisions(

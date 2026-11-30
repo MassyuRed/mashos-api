@@ -282,8 +282,14 @@ def archived_initial_observation(snapshot):
     return observation
 
 
+def _kokoro_period(comparison):
+    if comparison.get('previous_day_id'):
+        return '今回と同じ日の前の記録'
+    return '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+
+
 def _kokoro_paragraph(comparison):
-    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    period = _kokoro_period(comparison)
     previous, current = comparison['previous'], comparison['current']
     if set(previous) == set(current):
         shared = 'と'.join(current)
@@ -303,7 +309,7 @@ def _kokoro_strength_paragraph(comparison):
     current_strength = STRENGTH_SCORE.get(current[label])
     if previous_strength is None or current_strength is None or previous_strength == current_strength:
         return None
-    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    period = _kokoro_period(comparison)
     direction = '強く' if current_strength > previous_strength else '弱く'
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
@@ -323,7 +329,7 @@ def _kokoro_mixed_strength_paragraph(comparison):
         return None
     directions = '、'.join(changes)
     if previous.keys() == current.keys():
-        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+        period = _kokoro_period(comparison)
         labels = 'と'.join(current)
         return f'{period}にも{labels}があり、今回はそのときより{directions}記録していましたね。'
     return f'{_kokoro_paragraph(comparison)}そのときより{directions}記録しています。'
@@ -625,7 +631,8 @@ class EmlisThreadService:
                                if e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_comparison')), None)
             if snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison and comparison.get('source_id'):
                 context, comparison = await asyncio.gather(related, self._read_kokoro_comparison(
-                    user_id, snapshot, source_id=comparison['source_id'], saved_version=comparison.get('version')))
+                    user_id, snapshot, source_id=comparison['source_id'], saved_version=comparison.get('version'),
+                    previous_day_id=comparison.get('previous_day_id')))
                 snapshot['kokoro_comparison'] = comparison
             else:
                 context = await related
@@ -639,7 +646,8 @@ class EmlisThreadService:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
 
-    async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None):
+    async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
+                                      previous_day_id=None):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -648,14 +656,22 @@ class EmlisThreadService:
         if before is None or before > now:
             return None
         history_start = history_retention_window_utc(snapshot['tier'], now)['start_utc']
+        exact_day = {'previous_day_id': previous_day_id} if previous_day_id else {}
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(
-                user_id, before, current_record=original, history_start_utc=history_start, source_id=source_id),
+                user_id, before, current_record=original, history_start_utc=history_start,
+                source_id=source_id, **exact_day),
                 timeout=_KOKORO_READ_TIMEOUT)
         except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
             return None
         if comparison:
             version, text = comparison['version'], _kokoro_paragraph(comparison)
+            if comparison.get('previous_day_id'):
+                pair = _kokoro_mixed_strength_paragraph(comparison) or _kokoro_strength_paragraph(comparison) or text
+                labels = 'と'.join(comparison['repeated_labels'])
+                return {'version': version, 'revision': comparison['revision'], 'source_id': comparison['source_id'],
+                        'previous_day_id': comparison['previous_day_id'],
+                        'text': f'前日の記録にも{labels}を残していましたね。{pair}'}
             # A saved paragraph retains its own wording; the evidence digest
             # still validates exactly the same two records and strengths.
             if saved_version in {None, _KOKORO_STRENGTH_COMPARISON_VERSION}:

@@ -85,6 +85,61 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
     assert all(p['user_id'] == f'eq.{owner}' and 'is_secret.eq.false' in p['and'] for p in calls)
 
 
+def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(natural_case, qdb, monkeypatch):
+    user, parent, service, model_calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    same_day = record(user, before - timedelta(minutes=15), {'平穏': 'weak'})
+    previous_day = record(user, before - timedelta(hours=10), {'平穏': 'strong', '不安': 'medium'})
+    unrelated = record(user, before - timedelta(minutes=1), {'喜び': 'strong'})
+    secret = record(user, before - timedelta(hours=9, minutes=1), {'平穏': 'strong'}, secret=True)
+    rows = [current, same_day, previous_day, unrelated, secret]
+    calls = []
+
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2,memo='棚にノートを戻しました。',memo_action='' where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+
+    async def get(path, *, params, timeout):
+        assert path == '/rest/v1/emotions' and params['user_id'] == f'eq.{user}'
+        assert 'is_secret.eq.false' in params['and']
+        calls.append(params)
+        if 'id' in params:
+            ids = params['id'].removeprefix('in.(').removesuffix(')').split(',')
+            return httpx.Response(200, json=[row for row in rows if row['id'] in ids and not row['is_secret']])
+        return httpx.Response(200, json=rows)
+
+    monkeypatch.setattr(kokoro, 'sb_get', get)
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    created = run(service.start(user, parent))
+    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    expected = (
+        BODY + '\n\n前日の記録にも平穏を残していましたね。'
+        '今回と同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'
+    )
+    assert created['current_observation']['text'] == expected
+    stored = run(service.store.read(user, input_id=parent))
+    observation = next(event['payload'] for event in stored['events'] if event['kind'] == 'OBSERVATION')
+    assert observation['text'] == BODY
+    receipt = observation['kokoro_comparison']
+    assert receipt['source_id'] == same_day['id'] and receipt['previous_day_id'] == previous_day['id']
+
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
+                                  kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
+    rows.append(record(user, before - timedelta(hours=9, minutes=10), {'平穏': 'weak'}))
+    assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
+    assert set(calls[-1]['id'].removeprefix('in.(').removesuffix(')').split(',')) == {
+        parent, same_day['id'], previous_day['id']}
+    assert calls[-1]['limit'] == '3'
+    previous_day['is_secret'] = True
+    assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
+    previous_day['is_secret'] = False
+    previous_day['emotion_details'][0]['strength'] = 'weak'
+    assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
+    assert len(model_calls) == 1 and previous_day['id'] not in model_calls[0].material_json
+
+
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 @pytest.mark.parametrize(('memo', 'action'), [
     (None, '鍵を棚に戻した。'), ('赤い鉛筆を箱に戻した。', ''), ('黄いろい紙を箱に入れた。', ''),

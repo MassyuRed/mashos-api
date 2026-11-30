@@ -18,6 +18,7 @@ from subscription_projection import (
     clean_optional_str,
     normalize_entitlement_status,
     normalize_plan_code,
+    parse_iso_ts,
 )
 
 logger = logging.getLogger("subscription_verifier_ios")
@@ -295,6 +296,10 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
     original_transaction_id = clean_optional_str(tx_payload.get("originalTransactionId")) or tx
     app_user_id_hint = clean_optional_str(tx_payload.get("appAccountToken"))
     expires_at = _parse_millis_to_iso(tx_payload.get("expiresDate") or tx_payload.get("expiresDateMs"))
+    if status == "grace_period":
+        grace_expires_at = _parse_millis_to_iso(renewal_payload.get("gracePeriodExpiresDate"))
+        if parse_iso_ts(grace_expires_at) > 0:
+            expires_at = grace_expires_at
     starts_at = _parse_millis_to_iso(tx_payload.get("purchaseDate") or tx_payload.get("purchaseDateMs"))
     auto_renew_raw = renewal_payload.get("autoRenewStatus")
     auto_renew = auto_renew_raw in (1, "1", True, "true", "TRUE")

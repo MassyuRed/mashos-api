@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -132,3 +133,110 @@ def test_google_purchase_acknowledgement_propagates_unsuccessful_response(monkey
     else:
         with pytest.raises(verifier.AndroidVerificationError, match="HTTP 503"):
             asyncio.run(acknowledgement)
+
+
+@pytest.mark.parametrize(
+    ("apple_status", "end_days", "grace_days", "effective_end_days", "access"),
+    [
+        (4, -1, 2, 2, True),  # Billing grace continues past the paid term.
+        (4, -2, -1, -1, False),  # A grace period has its own end.
+        (4, -1, None, -1, False),
+        (4, -1, "invalid", -1, False),
+        (1, 1, 2, 1, True),  # Active renewal consumes the new paid term.
+        (3, -1, 2, -1, False),  # Billing retry outside grace has no access.
+        (5, 1, 2, 1, False),  # Revoked rights never inherit grace.
+    ],
+)
+def test_apple_billing_grace_projects_the_verified_access_period(
+    monkeypatch, apple_status, end_days, grace_days, effective_end_days, access,
+):
+    import subscription_verifier_ios as verifier
+    from subscription_projection import verified_purchase_confers_access
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def stamp(days):
+        return int((now + timedelta(days=days)).timestamp() * 1000)
+
+    payloads = {
+        "transaction": {
+            "productId": "synthetic.plus", "bundleId": "synthetic.mobile",
+            "originalTransactionId": "original-transaction", "expiresDate": stamp(end_days),
+        },
+        "renewal": {"autoRenewStatus": 1},
+    }
+    if grace_days is not None:
+        payloads["renewal"]["gracePeriodExpiresDate"] = (
+            stamp(grace_days) if isinstance(grace_days, int) else grace_days
+        )
+
+    async def get_status(_):
+        return {"data": [{"lastTransactions": [{
+            "status": apple_status,
+            "signedTransactionInfo": "transaction",
+            "signedRenewalInfo": "renewal",
+        }]}]}
+
+    async def resolve_plan(*_):
+        return "plus"
+
+    monkeypatch.setattr(verifier, "_apple_get", get_status)
+    monkeypatch.setattr(verifier, "decode_apple_jws_payload", payloads.get)
+    monkeypatch.setattr(verifier, "_apple_bundle_id", lambda: "synthetic.mobile")
+    monkeypatch.setattr(verifier, "resolve_plan_code_by_product_id", resolve_plan)
+
+    async def verify():
+        try:
+            return await verifier.verify_ios_subscription(transaction_id="original-transaction")
+        except verifier.IOSVerificationInactive as exc:
+            return exc.verified_purchase
+
+    purchase = asyncio.run(verify())
+    assert purchase.expires_at == (now + timedelta(days=effective_end_days)).isoformat()
+    assert verified_purchase_confers_access(purchase) is access
+
+
+@pytest.mark.parametrize(
+    ("store_state", "enabled", "end_days", "expected_renewal", "access"),
+    [
+        ("ACTIVE", True, 1, True, True),
+        ("CANCELED", False, 1, False, True),
+        ("CANCELED", False, -1, False, False),
+        ("ACTIVE", None, 1, False, True),
+    ],
+)
+def test_google_purchase_uses_renewal_flag_without_changing_access_until_expiry(
+    monkeypatch, store_state, enabled, end_days, expected_renewal, access,
+):
+    import subscription_verifier_android as verifier
+    from subscription_projection import verified_purchase_confers_access
+
+    async def access_token():
+        return "synthetic-provider-token"
+
+    async def resolve_plan(*_):
+        return "plus"
+
+    def google_response(request):
+        assert request.method == "GET"
+        renewal_plan = {"recurringPrice": {"units": "680"}}
+        if enabled is not None:
+            renewal_plan["autoRenewEnabled"] = enabled
+        return httpx.Response(200, json={
+            "subscriptionState": f"SUBSCRIPTION_STATE_{store_state}",
+            "lineItems": [{
+                "productId": "synthetic.plus",
+                "expiryTime": (datetime.now(timezone.utc) + timedelta(days=end_days)).isoformat(),
+                "autoRenewingPlan": renewal_plan,
+            }],
+        })
+
+    provider_client = httpx.AsyncClient(transport=httpx.MockTransport(google_response))
+    monkeypatch.setattr(verifier, "_get_google_access_token", access_token)
+    monkeypatch.setattr(verifier, "_google_package_name", lambda: "synthetic.mobile")
+    monkeypatch.setattr(verifier, "resolve_plan_code_for_purchase", resolve_plan)
+    monkeypatch.setattr(verifier.httpx, "AsyncClient", lambda **kwargs: provider_client)
+
+    purchase = asyncio.run(verifier.verify_android_subscription(purchase_token="synthetic-purchase"))
+    assert purchase.auto_renew is expected_renewal
+    assert verified_purchase_confers_access(purchase) is access

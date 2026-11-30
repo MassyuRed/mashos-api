@@ -3870,10 +3870,19 @@ async def _worker_loop() -> None:
                             # would never trigger downstream processing.
                             # Job coalescing is handled by astor_job_queue via job_key.
                             if scope == SNAPSHOT_SCOPE_DEFAULT:
-                                # Global internal snapshot committed -> enqueue self structure standard analysis.
+                                # The input path already applied the current map's
+                                # plan/source checks. Keep this fallback for older
+                                # snapshot jobs and unacknowledged input checks.
+                                from analysis_observed_service import observed_enabled
+                                payload = claimed.payload or {}
+                                map_already_checked = (
+                                    payload.get("trigger") == "emotion_submit"
+                                    and payload.get("cumulative_refresh_checked") is True
+                                    and observed_enabled()
+                                )
                                 try:
                                     internal_hash = str(internal.get("source_hash") or "")
-                                    if internal_hash:
+                                    if not map_already_checked and internal_hash:
                                         await enqueue_job(
                                             job_key=f"analysis_self_structure_standard:{claimed.user_id}:global:{internal_hash}",
                                             job_type="analyze_self_structure_standard_v1",
@@ -3886,7 +3895,7 @@ async def _worker_loop() -> None:
                                             },
                                             priority=18,
                                         )
-                                    else:
+                                    elif not map_already_checked:
                                         raise RuntimeError("internal source_hash missing for global scope")
                                 except Exception as exc:
                                     logger.error("Self structure downstream enqueue failed: %s", exc)

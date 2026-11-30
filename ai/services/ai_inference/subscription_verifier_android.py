@@ -273,8 +273,12 @@ async def verify_android_subscription(*, purchase_token: str, product_id: Option
 
     status = _map_google_state_to_status(data.get("subscriptionState"))
     verification_status = _verification_status_from_status(status)
-    auto_renew_plan = line_item.get("autoRenewingPlan") if isinstance(line_item, dict) else None
-    auto_renew = bool(auto_renew_plan) and status not in {"expired", "revoked", "paused", "account_hold"}
+    auto_renew_plan = line_item.get("autoRenewingPlan")
+    auto_renew = (
+        isinstance(auto_renew_plan, dict)
+        and auto_renew_plan.get("autoRenewEnabled") is True
+        and status not in {"expired", "revoked", "paused", "account_hold"}
+    )
     expires_at = clean_optional_str(line_item.get("expiryTime"))
     starts_at = clean_optional_str(data.get("startTime"))
     external_ids = data.get("externalAccountIdentifiers") if isinstance(data.get("externalAccountIdentifiers"), dict) else {}

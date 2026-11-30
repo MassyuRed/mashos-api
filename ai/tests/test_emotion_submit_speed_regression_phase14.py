@@ -280,8 +280,8 @@ def test_phase14_diagnostic_lockdown_carries_speed_summary_without_body() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('enqueue_fails', [False, True])
-async def test_map_job_is_reserved_before_unrelated_side_effects_without_generating(monkeypatch, enqueue_fails):
+@pytest.mark.parametrize('refresh_outcome', ['queued', None, 'unavailable'])
+async def test_map_job_is_reserved_before_unrelated_side_effects_without_generating(monkeypatch, refresh_outcome):
     import analysis_cumulative_service as maps
     import analysis_observed_service as observed
     import astor_job_queue as queue
@@ -290,9 +290,9 @@ async def test_map_job_is_reserved_before_unrelated_side_effects_without_generat
 
     async def reserve(owner, **kwargs):
         events.append(('reserve', owner, kwargs))
-        if enqueue_fails:
+        if refresh_outcome == 'unavailable':
             raise RuntimeError('queue unavailable')
-        return 'queued'
+        return refresh_outcome
 
     async def notify(**kwargs):
         events.append(('notify', kwargs['owner_user_id']))
@@ -302,7 +302,7 @@ async def test_map_job_is_reserved_before_unrelated_side_effects_without_generat
 
     monkeypatch.setattr(submit, 'ASTOR_WORKER_QUEUE_ENABLED', True)
     monkeypatch.setattr(submit, 'MYPROFILE_LATEST_AUTO_REFRESH_ENABLED', True)
-    monkeypatch.setattr(submit, 'ASTOR_SNAPSHOT_ENQUEUE_ENABLED', False)
+    monkeypatch.setattr(submit, 'ASTOR_SNAPSHOT_ENQUEUE_ENABLED', True)
     monkeypatch.setattr(observed, 'observed_enabled', lambda: True)
     monkeypatch.setattr(maps, 'request_map_refresh', reserve)
     generate = AsyncMock(side_effect=AssertionError('model in submit side effect'))
@@ -324,5 +324,9 @@ async def test_map_job_is_reserved_before_unrelated_side_effects_without_generat
     assert events[0][2]['trigger'] == 'emotion_submit'
     assert events[0][2]['requested_at'] == '2026-11-08T00:00:00Z'
     assert events[0][2]['debounce_seconds'] == submit.ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS
-    queued.assert_not_awaited()  # no duplicate legacy profile job
+    queued.assert_awaited_once()  # Central snapshot stays available to its other consumers.
+    snapshot_job = queued.await_args.kwargs
+    assert snapshot_job['job_type'] == 'snapshot_generate_v1'
+    assert snapshot_job['payload'].get('cumulative_refresh_checked') is (
+        None if refresh_outcome == 'unavailable' else True)
     generate.assert_not_awaited()

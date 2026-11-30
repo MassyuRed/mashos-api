@@ -623,16 +623,13 @@ def test_initial_free_reception_keeps_separate_action_at_its_written_scope(
 
 
 _BIRD_TICKET_INSIGHT = '前から、切符に描かれた鳥の絵が好きだったんだと今日ふと気づきました。'
-_BIRD_TICKET_RECEPTION = (
-    'ふと気づいた「切符の鳥の絵」が、あなたにとって前から好きだったものだったんですね。そのことに気づいて、嬉しくなりました。')
+_BIRD_TICKET_RECEPTION = 'ふと気づいた「切符の鳥の絵」が、あなたにとって前から好きだったものだったんですね。'
 _BIRD_TICKET_ACTION = '帰りに封筒を一枚買いました。'
 _BIRD_TICKET_ACTION_CAUSE = 'その気持ちから、帰りに封筒を一枚買ったという行動も、とても自然で素敵に感じます。'
 _BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、その後の行動を大切に思っているのを感じて、一緒に喜んでいました。'
 
 
 @pytest.mark.parametrize(('memo', 'action', 'opening', 'continuation', 'closing', 'expected_action'), [
-    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
-     '\n' + _BIRD_TICKET_ACTION_CAUSE, '\n' + _BIRD_TICKET_FOLLOW, '\n帰りに封筒を一枚買ったんですね。'),
     ('昔の写真を見て、庭の朝顔が前から好きだったと気づきました。', '休憩中に温かい麦茶を飲みました。',
      '庭の朝顔が前から好きだったことに気づいたんですね。',
      'それで、休憩中に温かい麦茶を飲んだんですね。', '写真の話を聞かせてくださり、ありがとうございます。',
@@ -647,7 +644,7 @@ _BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、そ
      '\n帰りに封筒を一枚買ったんですね。', '', None),
     (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, _BIRD_TICKET_RECEPTION,
      '\n「' + _BIRD_TICKET_ACTION_CAUSE + '」という話も聞いたんですね。', '', None),
-], ids=['live-ticket', 'other-scene', 'authored-action-cause', 'authored-memo-cause', 'different-action',
+], ids=['other-scene', 'authored-action-cause', 'authored-memo-cause', 'different-action',
         'independent-action', 'quoted-cause'])
 def test_free_initial_reply_preserves_independent_action_without_inventing_a_cause(
         natural_case, qdb, monkeypatch, memo, action, opening, continuation, closing, expected_action):
@@ -675,6 +672,62 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
     receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt.get('provider_reply_text') == (raw if expected_action is not None else None)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('memo', 'action', 'emotion', 'raw', 'expected'), [
+    (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, '喜び',
+     _BIRD_TICKET_RECEPTION + 'そのことに気づいて、嬉しくなりました。\n'
+     + _BIRD_TICKET_ACTION_CAUSE + '\n' + _BIRD_TICKET_FOLLOW,
+     _BIRD_TICKET_RECEPTION + '\n帰りに封筒を一枚買ったんですね。\nこの気づきを聞かせてもらえて、Emlisもうれしいです。'),
+    ('お店が静かだと気がついた。', '', '喜び',
+     '静かなお店だったと気がついたんですね。このことに気がついたことで、少しうれしくなったんですね。'
+     'お店のお話を聞かせてもらえて、Emlisもうれしいです。',
+     '静かなお店だったと気がついたんですね。お店のお話を聞かせてもらえて、Emlisもうれしいです。'),
+    ('図書館が近いと改めて気づきました。', '図書館の近さを大事に思っています。', '喜び',
+     '図書館が近いと改めて気づいたんですね。それに気づいて、嬉しくなったんですね。'
+     'Emlisは、あなたが図書館の近さを大事に思っていると感じて、うれしいです。',
+     '図書館が近いと改めて気づいたんですね。'
+     'Emlisは、あなたが図書館の近さを大事に思っていると感じて、うれしいです。'),
+    ('図書館が近いと気づきました。そのことが嬉しかったです。', '', '喜び',
+     '図書館が近いと気づいたんですね。そのことに気づいて、嬉しくなりました。'
+     'Emlisも、あなたが図書館の近さを大切に思っているのを感じて、一緒に喜んでいました。',
+     '図書館が近いと気づいたんですね。そのことに気づいて、嬉しくなりました。'
+     'この気づきを聞かせてもらえて、Emlisもうれしいです。'),
+    ('前より風が強いと気づいた。', '', '喜び',
+     '前より風が強いと気づいたんですね。Emlisもその話を聞けて、うれしいです。', None),
+    ('同僚から「風が強いと気づいた」と聞きました。', '', '喜び',
+     '同僚のお話だったんですね。そのことに気づいて、嬉しくなりました。', None),
+    ('何度も直した図が見やすいと気づきました。', '', '喜び',
+     '図が見やすくなったと気づいたんですね。「そのことに気づいて、嬉しくなりました。」という表現もありますね。', None),
+    ('駅の前に本屋さんができたと気づきました。', '近くに本屋さんができて、よかったです。', '喜び',
+     '駅の前に本屋さんができたと気づいたんですね。そのことに気づいて、嬉しくなりました。', None),
+], ids=['live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
+        'reported-realization', 'quoted-generation', 'authored-positive-reaction'])
+def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value(
+        natural_case, qdb, monkeypatch, memo, action, emotion, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1", [
+        parent, memo, action, [emotion], json.dumps([dict(type=emotion, strength='weak')], ensure_ascii=False)])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    generated = run(owner.start(user, parent))
+    assert generated['state'] == 'COMPLETED' and generated['issued_count'] == 0
+    assert generated['current_observation']['text'] == (expected or raw)
+    reread = run(owner.get(user, parent))
+    assert reread['revision'] == generated['revision']
+    assert reread['current_observation'] == generated['current_observation']
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected is not None else None)
     assert len(calls) == 1
 
 
