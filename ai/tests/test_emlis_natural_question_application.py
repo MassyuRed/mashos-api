@@ -417,6 +417,93 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     assert len(messages) == 4
 
 
+@pytest.mark.parametrize('scenario', ['bread', 'library', 'existing-receipt'])
+def test_plus_initial_filters_history_supported_only_by_inflection(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine import natural_reply
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+    )
+
+    if scenario == 'library':
+        memo, action = '図書館で漫画を読みました。', ''
+        unrelated, earlier_answer = '水筒を洗いました。', None
+        related = '図書館で漫画を探し、窓の下で読んだ。'
+        fresh_reply = '図書館で漫画を読んだことを、教えてくださったのですね。'
+    else:
+        memo = '夕方に焼いたパンの皮がぱりっとして嬉しかった。切ってみたら中はふんわりしていて、もう一度焼きたいと思った。'
+        action = '夕食のときに、自分で焼いたパンを一切れ食べた。'
+        unrelated, earlier_answer = 'つらかったんです', '上司に私の努力を否定されました。'
+        related = '夕食用にパンを焼いた。冷まして切ると中はふんわりしていた。'
+        fresh_reply = '夕方に焼いたパンの皮と中の違いが嬉しく、また焼きたいと思ったのですね。夕食では一切れ食べたのですね。'
+    misplaced_reply = ('少し前まで仕事でつらい思いをしたり、否定されたことで心が重かったようですが、'
+                       '自分で焼いたパンを夕食で食べられたことで、その重さが和らぎ、新しい喜びが生まれているのですね。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    unrelated_id = insert_past(qdb, user, unrelated, days=2)
+    messages = []
+
+    def provider(request):
+        wire = json.loads(request.content)['messages']
+        messages.append(wire)
+        if memo in wire[-1]['content']:
+            text = misplaced_reply if unrelated in wire[-1]['content'] else fresh_reply
+        else:
+            text = 'つらかったことを、ここに書いてくださったのですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    if earlier_answer:
+        old = run(owner.start(user, unrelated_id))
+        assert run(answer(owner, user, old, earlier_answer))['answer_saved']
+        messages.clear()
+    related_id = insert_past(qdb, user, related)
+    blocked_once = False
+    receipt_ack_lost = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal blocked_once, receipt_ack_lost
+        events = payload.get('p_events', ())
+        if not receipt_ack_lost and any(event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED' for event in events):
+            await qdb.rpc(name, payload, **kwargs)
+            receipt_ack_lost = True
+            raise httpx.ReadTimeout('test-only saved receipt acknowledgement')
+        if not blocked_once and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            blocked_once = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    legacy = scenario == 'existing-receipt'
+    with monkeypatch.context() as previous_version:
+        if legacy:
+            previous_version.setattr(natural_reply, '_inflection_only_history', lambda _: set())
+        pending = run(owner.start(user, parent))
+    assert receipt_ack_lost and pending['can_retry']
+    saved = run(owner.store.read(user, input_id=parent))
+    assert {unrelated_id, related_id} <= {guard[0] for guard in saved['thread']['data']['context_guards']}
+    assert len(messages) == 1
+    written_source = messages[0][-1]['content']
+    assert memo in written_source and related in written_source
+    assert (unrelated in written_source) is legacy
+    if earlier_answer:
+        assert (earlier_answer in written_source) is legacy
+    receipt, = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['writer_context_version'] == (SOURCE_CONTEXT_VERSION if legacy else SCOPED_INITIAL_HISTORY_CONTEXT_VERSION)
+    result = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='preserve-initial-scope',
+        operation_id=pending['operation_id']))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == (misplaced_reply if legacy else fresh_reply)
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(messages) == 1
+
+
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [
     ('本当にしんどかった。', '', True, 'なにがしんどかったんですか？'),
     ('嬉しかったです。', '', True, 'なにが嬉しかったんですか？'),

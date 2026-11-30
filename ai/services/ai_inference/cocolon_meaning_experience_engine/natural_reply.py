@@ -30,6 +30,7 @@ LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_conte
 DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION = "bound_field_and_answer_context.v6"
 INITIAL_STANDALONE_FEELING_CONTEXT_VERSION = "bound_field_and_answer_context.v7"
 SCOPED_FEELING_ANSWER_CONTEXT_VERSION = "scoped_feeling_answer.v1"
+SCOPED_INITIAL_HISTORY_CONTEXT_VERSION = "scoped_initial_history.v1"
 FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION = "first_skipped_distress.v1"
 DIRECT_FEELING_CORRECTION_RECIPIENT_CONTEXT_VERSION = "bound_field_and_answer_context.v8"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v9"
@@ -678,6 +679,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           use_issued_answer_reception=False, use_first_skipped_distress=False,
                           scope_unspecified_concern=False, current_only=False, bind_answer_follow=False,
                           scope_feeling_answer=False,
+                          scope_initial_history=False,
                           direct_feeling_correction_context_version=DIRECT_FEELING_CORRECTION_CONTEXT_VERSION):
     """Return admitted user material and the existing independent Safety result."""
     if response_stage not in _RESPONSE_STAGES:
@@ -791,9 +793,12 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     record_numbers = {current_id: 1}
     separate_occurrences = (_separate_answered_feeling_occurrences(material, prepared_meaning, response_stage)
                             if scope_feeling_answer and bind_writer_context and not corrected_circumstance else set())
+    inflection_only_history = (_inflection_only_history(material)
+                               if scope_initial_history and bind_writer_context else set())
+    omitted_history = separate_occurrences | inflection_only_history
     history_answers = {row['input_id']: row['answers'] for row in history} if bind_writer_context else {}
     for source in histories:
-        if source.source_guard[0] not in included_ids or source.source_guard[0] in separate_occurrences:
+        if source.source_guard[0] not in included_ids or source.source_guard[0] in omitted_history:
             continue
         past_original = source.request.current_input_bundle.raw_current_input
         past_active = prepare_emlis_analysis_material(source.request, owner_scope=owner_scope,
@@ -805,7 +810,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     # The full original view remains the input to existing Safety, comparison
     # and frame owners. Only the sole writer receives the effective source
     # ranges; disjoint ranges are never joined into a synthetic original.
-    writer_feedback = (item for item in material['user_frame_feedback'] if item['input_id'] not in separate_occurrences)
+    writer_feedback = (item for item in material['user_frame_feedback'] if item['input_id'] not in omitted_history)
     writer = {'schema_version': ACTIVE_MEANING_PROFILE, 'records': records,
         'user_frame_feedback': _active_writer_feedback(writer_feedback, record_numbers)}
     initial_follow = None
@@ -833,6 +838,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                 admitted, material, prepared_meaning, response_stage, current_only=True)
     elif bind_writer_context:
         writer['source_context_version'] = (CORRECTED_SOURCE_CONTEXT_VERSION if corrected_circumstance
+            else SCOPED_INITIAL_HISTORY_CONTEXT_VERSION if inflection_only_history
             else SOURCE_CONTEXT_VERSION)
         dialogue = _bound_feeling_dialogue(admitted, material, prepared_meaning, response_stage)
         direct_correction = (_direct_feeling_correction_dialogue(admitted, active, response_stage)
@@ -1057,6 +1063,38 @@ def _direct_feeling_correction_dialogue(admitted, active, response_stage):
             or field['source_id'] != corrections[0].correction_id):
         return None
     return {'本人が訂正した気持ち': field['text']}
+
+
+_HISTORY_SEARCH_SEGMENT = re.compile(r'[0-9a-z一-龯ぁ-んァ-ヶー]+')
+_HISTORY_INFLECTIONS = {'かった', 'ました', 'でした'}
+_HISTORY_INFLECTION_ENDING = re.compile(r'(?:かった|ました|でした)(?=(?:んです|のです)?(?:[^0-9a-z一-龯ぁ-んァ-ヶー]|$))')
+
+
+def _inflection_only_history(material):
+    """Screen coarse history matches before forwarding the earlier record to the writer."""
+    history = material['past_user_records']
+    if not history:
+        return set()
+    current = material['current']
+    focus = '\n'.join(current.get(field) or '' for field in ('memo', 'memo_action')).lower()
+    segments = _HISTORY_SEARCH_SEGMENT.findall(focus)
+    # Use the same fragments as the related-context RPC. Exclude a record
+    # only when every visible overlap is a common inflection ending.
+    cues = {segment[index:index + 3] for segment in segments for index in range(len(segment) - 2)}
+    cues.update(segment for segment in segments if len(segment) == 2)
+    if not cues.intersection(_HISTORY_INFLECTIONS):
+        return set()
+    focus_without_endings = _HISTORY_INFLECTION_ENDING.sub(' ', focus)
+    omitted = set()
+    for record in history:
+        written = '\n'.join((record['original'].get('memo') or '', record['original'].get('memo_action') or '',
+            *(answer['text'] for answer in record['answers']),
+            *(row.get('user_explanation') or '' for row in record.get('interpretation_corrections', ())))).lower()
+        overlap = {cue for cue in cues if cue in written}
+        if overlap and overlap <= _HISTORY_INFLECTIONS and not any(
+                cue in focus_without_endings or cue in _HISTORY_INFLECTION_ENDING.sub(' ', written) for cue in overlap):
+            omitted.add(record['input_id'])
+    return omitted
 
 
 def _separate_answered_feeling_occurrences(material, prepared, response_stage):
@@ -2092,7 +2130,8 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             return [{'role': 'system', 'content': _BOUND_ANSWER_FOLLOW_MESSAGE},
                     {'role': 'user', 'content': _compact_json(material)}]
         has_source_context = context_version in (SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
-            UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION)
+            UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_CONTEXT_VERSION)
         if has_source_context and 'bound_feeling_dialogue' in writer:
             return [{'role': 'system', 'content': _BOUND_FEELING_REPLY_MESSAGE},
                     {'role': 'user', 'content': _compact_json(writer['bound_feeling_dialogue'])}]
