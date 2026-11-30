@@ -479,6 +479,16 @@ def test_initial_relief_does_not_replace_the_authored_description_of_a_handoff()
      {'平穏': 'medium'},
      '札を読んだお話だったんですね。「その時、穏やかな気持ちで過ごせたのですね。」と声をかけられたことも、Emlisには伝わりました。',
      '札を読んだお話だったんですね。「その時、穏やかな気持ちで過ごせたのですね。」と声をかけられたことも、Emlisには伝わりました。'),
+    ('free', '市民ホールの階段に手袋が落ちていたので、案内係に届けました。',
+     '案内係は、落とし物の係に回すと言いました。', {'平穏': 'weak'},
+     '市民ホールの階段で見つけた手袋を、案内係の方へ届けてくださったんですね。案内係も落とし物の係に回すと言ってくれたので、その手袋がちゃんと届くよう安心しました。そんな小さなことでも、平穏な気持ちで過ごせたのですね。',
+     '市民ホールの階段で見つけた手袋を、案内係の方へ届けてくださったんですね。案内係も落とし物の係に回すと言ってくれたので、その手袋がちゃんと届くよう安心しました。今回の穏やかな気持ちも、Emlisには伝わりました。'),
+    ('plus', '水やりのために朝のうちにホースを出しました。', '', {'平穏': 'medium'},
+     '朝のうちにホースを出したんですね。それだけで、ほっとできたのですね。',
+     '朝のうちにホースを出したんですね。今回の穏やかな気持ちも、Emlisには伝わりました。'),
+    ('free', '集合時刻を確認しただけで肩の力が抜けました。', '', {'平穏': 'medium'},
+     '集合時刻を確かめたのですね。それだけで、ほっとできたのですね。',
+     '集合時刻を確かめたのですね。それだけで、ほっとできたのですね。'),
 ])
 def test_unstated_feeling_cause_preserves_written_facts_and_selected_feelings(
         natural_case, qdb, tier, memo, action, details, raw, expected):
@@ -505,6 +515,64 @@ def test_unstated_feeling_cause_preserves_written_facts_and_selected_feelings(
     assert receipt['reply']['text'] == expected
     assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
+    ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
+     '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'
+     'Emlis も、その青い付せんが練習のスタートを告げるような、とても温かい気持ちにさせてもらいました。',
+     '練習で使う譜面の角に、青い付せんを貼ったんですね。今回伝えてくださった喜びも、受け取りました。'),
+    ('', '手芸教室の机に、色ごとの糸を並べました。', 'medium',
+     '机に色ごとの糸を並べる、そんなひと手間にも、喜びを感じていたんですね。'
+     'Emlisも、机に色が広がっていく様子を聞けてうれしいです。',
+     '手芸教室の机に、色ごとの糸を並べたんですね。今回伝えてくださった喜びも、受け取りました。'),
+    ('台に早苗の札を並べました。受け取る人の名前を書けたのがうれしかったです。', '', 'strong',
+     '台に早苗の札を並べる、そんなひと手間にも、強い喜びを感じていらっしゃるんですね。'
+     'Emlisにも、お話を聞けた喜びがあります。', None),
+    ('係の方に「譜面の角に青い付せんを貼りました」と教えてもらいました。', '', 'strong',
+     '譜面の角に青い付せんを貼る、そんな小さな準備まで、強い喜びを感じていらっしゃるんですね。'
+     'Emlisにも、お話を聞けた喜びがあります。', None),
+    ('台に用紙を並べました。', '', 'strong',
+     '棚に記念の写真を並べる、そんなひと手間にも、強い喜びを感じていらっしゃるんですね。'
+     'Emlisにも、お話を聞けた喜びがあります。', None),
+], ids=['actual-sheet-music', 'action-field', 'authored-joy', 'quoted-action', 'unmatched-action'])
+def test_initial_joy_uses_the_written_action_without_assigning_it_a_selected_feeling(
+        natural_case, qdb, memo, action, detail, raw, expected_initial):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1', [
+        parent, memo, action, ['喜び'], json.dumps([dict(type='喜び', strength=detail)])])
+    original_follow = raw[raw.index('。') + 1:]
+    expected = expected_initial + original_follow if expected_initial else raw
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    earlier = str(uuid4())
+
+    async def chart(owner, _, *, current_record, history_start_utc, source_id=None):
+        assert owner == user and current_record['id'] == parent
+        assert source_id in (None, earlier)
+        return {'version': 'emlis.kokoro.comparison.v1', 'revision': 'a' * 64,
+                'source_id': earlier, 'same_day': True, 'previous': {'喜び': 'medium'}, 'current': {'喜び': detail}}
+
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    if detail == 'strong':
+        service.kokoro_comparison_source = chart
+    result = run(service.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    chart_tail = '\n\n同じ日の前の記録にも喜びがあり、今回はそのときより強く記録していましたね。' if detail == 'strong' else ''
+    assert result['current_observation']['text'] == expected + chart_tail
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(service.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if expected_initial else None)
+    assert len(calls) == 1 and 'kokoro' not in calls[0].material_json
 
 
 def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_assignment():

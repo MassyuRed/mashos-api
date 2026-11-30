@@ -1740,13 +1740,14 @@ _INITIAL_CALM_CAUSE_TAIL = re.compile(
     r'つながっているように(?:感じ|思い)ます|(?:平穏な|穏やかな)気持ちで[、，]'
     r'[^。！？\n]{1,75}(?:成し遂げた|やり遂げた|進められた)ことを[ \t]*Emlis[ \t]*は'
     r'受け止めました)。\Z')
-_INITIAL_CALM_AT_EVENT = re.compile(
+_INITIAL_CALM_TIED_TO_EVENT = re.compile(
     r'(?<=[。！？\n])[ \t\n]*(?P<claim>'
-    r'(?:[そあこ]の(?:時|とき|瞬間|場|直後|後|あと))(?:には|に|は)?[、，]?[ \t]*'
+    r'(?:[そあこ]の(?:時|とき|瞬間|場|直後|後|あと)(?:には|に|は)?'
+    r'|(?:それ|[そあこ]んな[^。！？、，\n]{1,28}?)(?:だけで|でも|から|で))[、，]?[ \t]*'
     r'(?:(?:平穏な|穏やかな)気持ちで(?:過ごせた|過ごした|いられた)'
     r'|(?:平穏|穏やかさ|安心感)(?:があった|を感じた)|(?:少し)?(?:ほっと|安心)できた)'
     r'(?:よう)?(?:です(?:ね)?|なのですね|んですね|のですね)。)\Z')
-_INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ')
+_INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
 _INITIAL_AUTHORED_ACTION_TRANSITION = re.compile(r'\s*(?:そのため|そこで|それで)[、，]')
 _INITIAL_EXPECTATION_WITH_NEW_FEELING = re.compile(
     r'(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
@@ -1840,6 +1841,41 @@ def _receive_initial_praise_contrast(reply, original):
     return reply
 
 
+_INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
+_INITIAL_JOY_SOURCE = re.compile(r'喜び|喜ん|喜ば|嬉|うれし|歓|楽しい|楽しか|楽しん|たのし|幸せ')
+_INITIAL_JOY_ATTRIBUTION = re.compile(
+    r'(?P<action>[^。！？、，\r\n]{2,75})[、，]そんな[^。！？、，\r\n]{1,45}(?:にまで|にも|まで)[、，]'
+    r'(?:強い)?喜びを感じて(?:いらっしゃる|おられる|いた|いる)んですね。')
+
+
+def _preserve_written_action_separate_from_selected_joy(text, original, history):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if set(original.get('emotions', ())) != {'喜び'}:
+        return text
+    fields = [(original.get(key) or '').strip() for key in ('memo', 'memo_action')]
+    source = next((field.removesuffix('。') for field in fields if field), '')
+    if (all(fields) or _INITIAL_JOY_SOURCE.search(source)
+            or re.search(r'[。．.!！？?？]', source) or not source_context_allows_finite_hints(source)):
+        return text
+    visible = _top_level_text(text)
+    match = _INITIAL_JOY_ATTRIBUTION.match(visible or '')
+    if match is None or match.group() != text[:match.end()]:
+        return text
+    for polite, (plain, past) in _INITIAL_JOY_ACTION_VERBS.items():
+        if source.endswith(polite):
+            action = source[:-len(polite)]
+            compact_action = re.sub(r'[、， \t　]', '', action)
+            if (action.endswith('を') and match['action'].endswith(plain)
+                    and compact_action.endswith(match['action'][:-len(plain)])
+                    and match['action'][:-len(plain)] not in re.sub(r'[、， \t　]', '', history)):
+                return (f'{action}{past}んですね。今回伝えてくださった喜びも、受け取りました。'
+                        + text[match.end():])
+            break
+    return text
+
+
 def _preserve_earlier_relief(text, original, current, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from publish_governance import parse_iso_utc
@@ -1930,7 +1966,7 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text):
     selected = set(original.get('emotions', ()))
     if (selected == {'平穏'} and written.strip()
             and not (_INITIAL_AUTHORED_CALM.search(source_text) or _INITIAL_AUTHORED_RELIEF.search(source_text))):
-        occasion = _INITIAL_CALM_AT_EVENT.search(visible)
+        occasion = _INITIAL_CALM_TIED_TO_EVENT.search(visible)
         if occasion is not None:
             start, end = occasion.span('claim')
             if text[start:end] == occasion['claim']:
@@ -2021,6 +2057,7 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
             if text[start:end] != apparent or _INITIAL_UNCERTAIN_RESTATEMENT.match(visible, end):
                 continue
             text = text[:start] + written_clause + text[end:]
+    text = _preserve_written_action_separate_from_selected_joy(text, original, history)
     text = _preserve_later_realization(text, written, current, history)
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
