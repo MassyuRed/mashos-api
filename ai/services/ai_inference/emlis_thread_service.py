@@ -20,6 +20,7 @@ import httpx
 
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
+from kokoro_weather_service import STRENGTH_SCORE
 from publish_governance import history_retention_window_utc, parse_iso_utc, timestamp_in_history_retention
 from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode
@@ -44,6 +45,7 @@ NATURAL_REPLY_PROFILE = "natural_reply.v1"
 NATURAL_QUESTION_POLICY = "native_bound_question.v1"
 _KOKORO_REPLY_TIERS = {'plus', 'premium'}
 _KOKORO_READ_TIMEOUT = 0.75
+_KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -289,6 +291,20 @@ def _kokoro_paragraph(comparison):
                                for label, strength in previous.items())
     current_labels = 'と'.join(current)
     return f'{period}では{previous_labels}、今回は{current_labels}を選んでいましたね。'
+
+
+def _kokoro_strength_paragraph(comparison):
+    previous, current = comparison['previous'], comparison['current']
+    if len(current) != 1 or previous.keys() != current.keys():
+        return None
+    label, = current
+    previous_strength = STRENGTH_SCORE.get(previous[label])
+    current_strength = STRENGTH_SCORE.get(current[label])
+    if previous_strength is None or current_strength is None or previous_strength == current_strength:
+        return None
+    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    direction = '強く' if current_strength > previous_strength else '弱く'
+    return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
 
 def _observation_text(snapshot, payload, *, include_kokoro=False):
@@ -587,7 +603,7 @@ class EmlisThreadService:
                                if e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_comparison')), None)
             if snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison and comparison.get('source_id'):
                 context, comparison = await asyncio.gather(related, self._read_kokoro_comparison(
-                    user_id, snapshot, source_id=comparison['source_id']))
+                    user_id, snapshot, source_id=comparison['source_id'], saved_version=comparison.get('version')))
                 snapshot['kokoro_comparison'] = comparison
             else:
                 context = await related
@@ -601,7 +617,7 @@ class EmlisThreadService:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
 
-    async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None):
+    async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -617,8 +633,15 @@ class EmlisThreadService:
         except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
             return None
         if comparison:
-            return {'version': comparison['version'], 'revision': comparison['revision'],
-                    'source_id': comparison['source_id'], 'text': _kokoro_paragraph(comparison)}
+            version, text = comparison['version'], _kokoro_paragraph(comparison)
+            # A saved paragraph retains its own wording; the evidence digest
+            # still validates exactly the same two records and strengths.
+            if saved_version in {None, _KOKORO_STRENGTH_COMPARISON_VERSION}:
+                strength_text = _kokoro_strength_paragraph(comparison)
+                if strength_text:
+                    version, text = _KOKORO_STRENGTH_COMPARISON_VERSION, strength_text
+            return {'version': version, 'revision': comparison['revision'],
+                    'source_id': comparison['source_id'], 'text': text}
         return None
 
     async def _commit(self, user_id, snapshot, next_state, events, **kwargs):
@@ -1202,7 +1225,9 @@ class EmlisThreadService:
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
-        from cocolon_meaning_experience_engine.emlis_question import PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus
+        from cocolon_meaning_experience_engine.emlis_question import (
+            PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
+        )
         from cocolon_meaning_experience_engine.natural_reply_meaning import (
             SCHEMA as MEANING_REVIEW_SCHEMA, compare_reply_meaning)
         t = snapshot["thread"]
@@ -1359,7 +1384,11 @@ class EmlisThreadService:
             if concern and concern[2] == next_question.prompt_private:
                 concern_anchor = concern[0]
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
-                           pre_question_concern_anchor=concern_anchor)
+            pre_question_concern_anchor=concern_anchor,
+            pre_question_standalone_feeling=(prior is None and plus_question_opening
+                and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
+                and next_question is not None
+                and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:

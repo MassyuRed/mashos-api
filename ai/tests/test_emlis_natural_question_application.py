@@ -283,6 +283,60 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
     assert json.loads(requests[1]['messages'][-1]['content'])['本人の回答'] == written
 
 
+@pytest.mark.parametrize(('tier', 'opening', 'question', 'expected'), [
+    ('plus', '「今日は少し悲しかったです」と聞きました。その気持ちを、Emlisは大切に受け取っています。',
+     'どんなことがあったのですか。', True),
+    ('plus', '「今日は少し悲しかったです」と聞きました。Emlisはその気持ちを大切に受け止めています。',
+     '\nどんなことがあったのですか？', True),
+    ('plus', '「今日はとても悲しかったです」と聞きました。', 'どんなことがあったのですか。', False),
+    ('plus', '', 'どんなことがあったのですか。', False),
+    ('plus', 'どんなことがあったのですか。「今日は少し悲しかったです」と聞きました。', '', False),
+    ('plus', '「今日は少し悲しかったです」と聞きました。', '「どんなことがあったのですか？」', False),
+    ('free', '「今日は少し悲しかったです」と聞きました。', 'どんなことがあったのですか。', False),
+])
+def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_question(
+        natural_questions, qdb, monkeypatch, tier, opening, question, expected):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    memo = '今日は少し悲しかったです。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    qdb.query("update public.emotions set emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
+    insert_past(qdb, user, '昨日の発表が終わり、少し悲しかったです。')
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS,
+            'choices': [{'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': opening + question}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    dto = run(owner.start(user, parent))
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipts = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+
+    assert len(requests) == 1
+    if tier == 'plus':
+        assert json.loads(requests[0]['messages'][-1]['content'])['今回の本人の言葉'] == memo.rstrip('。')
+    if not expected:
+        assert dto['state'] == 'RESPONSE_FAILED' and dto['issued_count'] == 0 and not receipts
+        return
+    assert dto['state'] == 'AWAITING_ANSWER' and dto['issued_count'] == 1
+    assert dto['current_observation']['text'] == opening
+    assert dto['pending_question']['text'] == 'なにが悲しかったんですか？'
+    receipt, = receipts
+    assert receipt['reply']['text'] == opening
+    assert receipt['writer_context_version'] == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
+    assert run(owner.get(user, parent)) == dto
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize(('legacy_receipt', 'independent_history'), [(False, False), (False, True), (True, False)])
 def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
         natural_questions, qdb, monkeypatch, legacy_receipt, independent_history):

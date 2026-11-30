@@ -178,6 +178,55 @@ def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph
     assert len(model_calls) == 1
 
 
+@pytest.mark.parametrize(('earlier_strength', 'hours', 'legacy', 'version', 'paragraph'), [
+    ('weak', 1, False, 'v2', '同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'),
+    ('strong', 24, False, 'v2', '前日の記録にも平穏があり、今回はそのときより弱く記録していましたね。'),
+    (None, 1, False, 'v1', '同じ日の前の記録にも平穏を残していましたね。'),
+    ('weak', 1, True, 'v1', '同じ日の前の記録にも平穏を残していましたね。'),
+])
+def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
+        natural_case, qdb, monkeypatch, earlier_strength, hours, legacy, version, paragraph):
+    user, parent, service, model_calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2,memo='水槽の台に布を敷きました。',memo_action='' where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+    previous = record(user, before - timedelta(hours=hours), {'平穏': earlier_strength})
+    current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    rows = [previous, current]
+    if hours == 1:
+        rows.append(record(user, before - timedelta(minutes=2), {'悲しみ': 'strong'}))
+    if earlier_strength is None:
+        previous.update(emotion_details=None, emotions=['平穏'])
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and end == before
+        return rows if record_id is None else [row for row in rows if row['id'] in {record_id, current_id}]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    with monkeypatch.context() as before_deploy:
+        if legacy:
+            before_deploy.setattr(emlis_thread_service, '_kokoro_strength_paragraph', lambda comparison: None,
+                                raising=False)
+        created = run(service.start(user, parent))
+
+    assert created['current_observation']['text'] == f'{BODY}\n\n{paragraph}'
+    saved = run(service.store.read(user, input_id=parent))
+    observation = next(event['payload'] for event in saved['events'] if event['kind'] == 'OBSERVATION')
+    assert observation['text'] == BODY
+    assert observation['kokoro_comparison']['version'] == f'emlis.kokoro.comparison.{version}'
+    assert observation['kokoro_comparison']['source_id'] == previous['id']
+    assert run(service.get(user, parent)) == created
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
+                                  kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
+    assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
+    previous['is_secret'] = True
+    assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
+    assert len(model_calls) == 1 and 'kokoro' not in model_calls[0].material_json
+
+
 def test_kokoro_timeout_finishes_the_normal_reply(natural_case, qdb, monkeypatch):
     user, parent, service, model_calls = natural_case
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])

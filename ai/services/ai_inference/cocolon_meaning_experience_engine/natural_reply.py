@@ -444,6 +444,7 @@ class NaturalReplyInput:
     recipient_voice_version: str | None = None
     recipient_display_name_call: str = ""
     pre_question_concern_anchor: str | None = None
+    pre_question_standalone_feeling: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1453,7 +1454,7 @@ def _has_unpunctuated_question(text):
     return bool(_QUESTION_ENDING.search(text if top_level is None else top_level))
 
 
-def _recover_concern_opening(text, anchor):
+def _recover_pre_question_opening(text, fallback_anchor):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
@@ -1476,6 +1477,8 @@ def _recover_concern_opening(text, anchor):
     if (len(sentences) > 1 and opening.endswith(('。', '．', '.', '!', '！'))
             and not any(mark in opening for mark in ('?', '？')) and not _has_unpunctuated_question(opening)):
         return opening
+    if not fallback_anchor:
+        return None
     # Discard the whole generated opening only if it consists of complete,
     # top-level questions. Preserve ambiguous or malformed output rejection.
     end = 0
@@ -1483,7 +1486,7 @@ def _recover_concern_opening(text, anchor):
         if text[end:sentence.start()].strip() or not is_question(sentence):
             return None
         end = sentence.end()
-    return f'「{anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
+    return f'「{fallback_anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
 
 
 def _has_first_person_feeling_declaration(text):
@@ -1737,6 +1740,13 @@ _INITIAL_CALM_CAUSE_TAIL = re.compile(
     r'つながっているように(?:感じ|思い)ます|(?:平穏な|穏やかな)気持ちで[、，]'
     r'[^。！？\n]{1,75}(?:成し遂げた|やり遂げた|進められた)ことを[ \t]*Emlis[ \t]*は'
     r'受け止めました)。\Z')
+_INITIAL_CALM_AT_EVENT = re.compile(
+    r'(?<=[。！？\n])[ \t\n]*(?P<claim>'
+    r'(?:[そあこ]の(?:時|とき|瞬間|場|直後|後|あと))(?:には|に|は)?[、，]?[ \t]*'
+    r'(?:(?:平穏な|穏やかな)気持ちで(?:過ごせた|過ごした|いられた)'
+    r'|(?:平穏|穏やかさ|安心感)(?:があった|を感じた)|(?:少し)?(?:ほっと|安心)できた)'
+    r'(?:よう)?(?:です(?:ね)?|なのですね|んですね|のですね)。)\Z')
+_INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ')
 _INITIAL_AUTHORED_ACTION_TRANSITION = re.compile(r'\s*(?:そのため|そこで|それで)[、，]')
 _INITIAL_EXPECTATION_WITH_NEW_FEELING = re.compile(
     r'(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
@@ -1918,13 +1928,18 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text):
     if visible is None:
         return text
     selected = set(original.get('emotions', ()))
-    if (selected == {'平穏'} and original.get('memo')
-            and _INITIAL_AUTHORED_ACTION_TRANSITION.match(original.get('memo_action') or '')
-            and not _INITIAL_AUTHORED_CALM.search(source_text)):
-        cause = _INITIAL_CALM_CAUSE_TAIL.search(visible)
-        if cause is not None:
-            return (text[:cause.start()] +
-                    'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
+    if (selected == {'平穏'} and written.strip()
+            and not (_INITIAL_AUTHORED_CALM.search(source_text) or _INITIAL_AUTHORED_RELIEF.search(source_text))):
+        occasion = _INITIAL_CALM_AT_EVENT.search(visible)
+        if occasion is not None:
+            start, end = occasion.span('claim')
+            if text[start:end] == occasion['claim']:
+                return text[:start] + '今回の穏やかな気持ちも、Emlisには伝わりました。'
+        if original.get('memo') and _INITIAL_AUTHORED_ACTION_TRANSITION.match(original.get('memo_action') or ''):
+            cause = _INITIAL_CALM_CAUSE_TAIL.search(visible)
+            if cause is not None:
+                return (text[:cause.start()] +
+                        'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
     if (selected != {'喜び', '不安'} or _INITIAL_EXPECTATION_FEELING_SOURCE.search(source_text)
             or not re.search(r'嬉しくな|うれしくな', written)):
         return text
@@ -2453,9 +2468,10 @@ class SelfHostedNaturalReplySource:
             try:
                 return validate_reply(reply, request)
             except _NaturalReplyValidationError as exc:
-                if not request.pre_question_concern_anchor or exc.reason not in {'question_marker', 'question_ending'}:
+                if (exc.reason not in {'question_marker', 'question_ending'}
+                        or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling)):
                     raise
-                opening = _recover_concern_opening(text, request.pre_question_concern_anchor)
+                opening = _recover_pre_question_opening(text, request.pre_question_concern_anchor)
                 if opening is None:
                     raise
                 return validate_reply(replace(reply, text=opening), request)
