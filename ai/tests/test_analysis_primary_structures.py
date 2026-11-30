@@ -1370,3 +1370,123 @@ def test_v3_keeps_explicit_ability_and_two_actual_choices_when_model_paraphrases
         assert comparison['node_refs'] == ['n1', 'n2']
         assert admitted['edges'][0]['label'] == (
             '机で照合できる → 私は鍵の番号を手帳に書いた／廊下で照合できない → 私は鍵の番号を手帳に書かなかった')
+
+
+@pytest.mark.parametrize(('first', 'second', 'role', 'activity'), [
+    ('時間内に説明できる範囲を自分で決められたので、勉強会の説明役を引き受けた。',
+     '説明する範囲を自分で決められなかったので、勉強会の説明役は断った。', '勉強会の説明役', '説明'),
+    ('案内できる範囲を自分で決められたので、展示会の案内係を引き受けました。',
+     '案内する範囲を自分で決められなかったので、展示会の案内係は断りました。', '展示会の案内係', '案内'),
+])
+@pytest.mark.parametrize('fault', [None, 'other_role', 'other_actor', 'reported_reason', 'wish', 'other_activity'])
+def test_v3_compares_only_the_opposite_written_decisions_about_the_same_role(first, second, role, activity, fault):
+    replacements = {
+        'other_role': (role, '講座の受付担当'),
+        'other_actor': (role, '同僚が' + role),
+        'reported_reason': ('できる範囲', 'できる範囲の説明を聞いたので、受け持つ範囲'),
+        'wish': ('ので、', 'と思ったので、'),
+        'other_activity': (activity + 'する範囲', '確認する範囲'),
+    }
+    if fault == 'reported_reason':
+        first = first.replace(*replacements[fault])
+    elif fault:
+        second = second.replace(*replacements[fault])
+    prepared, plan, bodies = scenario(first, second, version='karen.v3')
+    nodes = core._semantic_v4_join(plan, bodies)
+    candidate = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, edges=[], primary_structures=[],
+        overview=dict(node_refs=['n1', 'n2'], title_proposal='', title='2件の記録を振り返って'))
+    retained = []
+    joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, candidate, retained_axes=retained)
+    if fault:
+        assert joined['overview']['primary_structures'] == joined['edges'] == retained == []
+        return
+    axis, = joined['overview']['primary_structures']
+    assert role in axis['criterion'] and activity + 'する範囲' in axis['criterion']
+    assert f'{role}を引き受けました。' in axis['description']
+    assert f'{role}を断りました。' in axis['description']
+    assert [row['node_id'] for row in joined['nodes']] == axis['node_refs'] == ['n1', 'n2']
+    assert [entry[1]['anchors'] for entry in retained] == [['n1.u1.e1', 'n2.u1.e1']]
+    edge, = joined['edges']
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+    assert (edge['from'], edge['to']) == ('n1', 'n2')
+    raw_plan = packet(prepared, [[[(1, first)]], [[(2, second)]]])
+    artifact, coverage = _build_role_scope_artifact(prepared, raw_plan, plan, bodies, candidate)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert coverage['mapped_count'] == 2
+    _, description = service.map_projection_for_plan(graph, 'plus')
+    assert axis['description'] in description
+
+
+def _build_role_scope_artifact(prepared, raw_plan, plan, bodies, candidate):
+    receipts = []
+    for phase, authored in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
+                               (raw_plan, wire(prepared, plan, bodies), candidate), strict=True):
+        messages = core.semantic_node_local_v4_messages(prepared, phase, plan=plan if phase != 'PLAN' else None,
+            nodes=bodies if phase == 'RELATIONS' else None)
+        raw = json.dumps(authored, ensure_ascii=False, separators=(',', ':'))
+        receipts.append(dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,
+            raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100))
+    received = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
+    return maps.build_semantic_map(prepared, response(prepared, received))
+
+
+@pytest.mark.parametrize('separate_action_nodes', [False, True])
+def test_role_scope_keeps_the_independent_action_fields_from_the_two_live_source_records(separate_action_nodes):
+    from analysis_plan_source_choices import paired_node_meanings
+    from test_analysis_cumulative import source_snapshot
+
+    memos = ('時間内に説明できる範囲を自分で決められたので、勉強会の説明役を引き受けた。',
+             '説明する範囲を自分で決められなかったので、勉強会の説明役は断った。')
+    actions = ('最初の章だけ説明した。', '資料の配布だけを手伝った。')
+    snapshot = source_snapshot(2, 'plus')
+    for member, memo, action, label in zip(snapshot['members'], memos, actions, ('喜び', '平穏'), strict=True):
+        member['original'].update(memo=memo, memo_action=action, category=['生活'], emotions=[label],
+            emotion_details=[dict(type=label, strength='medium')])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    refs = {field['text']: field['field'] for field in material['fields']}
+    if separate_action_nodes:
+        groups = [[[(refs[quote], quote)]] for quote in (*memos, *actions)]
+    else:
+        groups = [[[(refs[action], action)], [(refs[memo], memo)]]
+                  for memo, action in zip(memos, actions, strict=True)]
+    raw_plan = packet(prepared, groups)
+    plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw_plan)
+    sentences = core._semantic_display_sentences(material)
+    authored = {}
+    for node in plan['nodes']:
+        node_id = node['node_id']
+        units = {}
+        for index, unit in enumerate(node['units'], 1):
+            source, = unit['evidence']
+            units[f'u{index}'] = dict(evidence_ref=f'{node_id}.u{index}', source_mode='RECORDED',
+                fact_parts={core._semantic_fact_part_key(unit['evidence'], 0): source['quote']}, unknowns=[])
+        meanings = paired_node_meanings(material['fields'], node['units'], sentences)
+        authored[node_id] = dict(units=units, node_kind='STATE_CONTEXT', perspective='SELF',
+            title=node['units'][0]['evidence'][0]['quote'], meaning=next(iter(meanings), ''))
+    bodies = dict(schema_version=core._semantic_v4_schema('NODES'), nodes=authored,
+                  plan_sha256=core.semantic_map_hash(plan))
+    nodes = core._semantic_v4_join(plan, bodies)
+    candidate = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+        qualification_review={}, edges=[], primary_structures=[],
+        overview=dict(node_refs=list(authored), title_proposal='', title='2件の記録を振り返って'))
+    retained = []
+    joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, candidate, retained_axes=retained)
+    observed = [unit['fact'] for node in joined['nodes'] for unit in node['units']]
+    assert set(observed) == set(memos + actions)
+    axis, = joined['overview']['primary_structures']
+    assert axis['node_refs'] == ['n1', 'n2']
+    assert all(action not in axis['description'] for action in actions)
+    edge, = joined['edges']
+    unit = 1 if separate_action_nodes else 2
+    assert [edge['from_unit'], edge['to_unit']] == [f'n1.u{unit}', f'n2.u{unit}']
+    assert retained[0][1]['anchors'] == [f'n1.u{unit}.e1', f'n2.u{unit}.e1']
+    artifact, coverage = _build_role_scope_artifact(prepared, raw_plan, plan, bodies, candidate)
+    assert coverage['mapped_count'] == 2
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert all(action in json.dumps(graph['nodes'], ensure_ascii=False) for action in actions)
+    diagram, description = service.map_projection_for_plan(graph, 'plus')
+    assert axis['description'] in description
+    assert diagram['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'

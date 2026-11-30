@@ -86,7 +86,10 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
-@pytest.mark.parametrize(('memo', 'action'), [(None, '鍵を棚に戻した。'), ('赤い鉛筆を箱に戻した。', '')])
+@pytest.mark.parametrize(('memo', 'action'), [
+    (None, '鍵を棚に戻した。'), ('赤い鉛筆を箱に戻した。', ''), ('黄いろい紙を箱に入れた。', ''),
+    ('友人から手紙が届きました。返事をすることにしました。', '返事を書いて投函した。'),
+])
 def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph(
         natural_case, qdb, monkeypatch, tier, memo, action):
     user, parent, service, model_calls = natural_case

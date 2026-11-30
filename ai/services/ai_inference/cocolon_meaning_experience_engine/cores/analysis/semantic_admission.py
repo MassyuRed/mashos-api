@@ -3584,7 +3584,7 @@ def _direct_structure_relation_guidance(material):
     sentences = _semantic_display_sentences(material)
     origins = _primary_structure_origins(material, material['candidate_nodes'])
     choices = [(anchor, origin[2]['record']) for anchor, origin in origins.items()
-               if _choice_from_origin(origin, sentences) is not None]
+               if _choice_from_origin(origin, sentences, allow_role_scope=False) is not None]
     insight = _primary_self_insight_records(material)
     guidance = ('\n出典番号はanchorsだけに書きます。実際に一部を引き受けた場面にはその範囲を書き、'
         'すべて断った場面として扱いません。出典の各条件と選択は同じ文か節に置きます。'
@@ -3634,6 +3634,15 @@ _CHOICE_ACTION = (
 )
 _CHOICE_ARGUMENT = re.compile(r'(?:(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*)?'
     r'(?:[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,48}(?:を))?')
+_ROLE_CHOICE_CONDITION = re.compile(
+    r'(?:[一-鿿々ァ-ヺ0-9０-９ー]{1,12}(?:に|で))?'
+    r'(?P<activity>[一-鿿々ァ-ヺー]{2,12})(?:できる|する)範囲を自分で'
+    r'(?P<ability>決められた|決められなかった)')
+_ROLE_CHOICE_ACTION = re.compile(
+    r'(?:(?:私|わたし|自分|僕|ぼく)(?:は|が)[、，, ]*)?'
+    r'(?P<role>(?:[一-鿿々ァ-ヺ0-9０-９ー]{1,18}の){0,2}'
+    r'[一-鿿々ァ-ヺ0-9０-９ー]{0,18}(?:役|係|担当))'
+    r'(?:を|は)(?P<choice>引き受けた|引き受けました|断った|断りました)')
 _CHOICE_LOCATION = re.compile(r'^[^、，,。]{1,24}(?:では|には|時は|ときは)[、，,]\s*')
 _CHOICE_TERM = re.compile(r'[一-鿿々ァ-ヺー][ぁ-ゖ一-鿿々ァ-ヺー0-9]{2}')
 _CHOICE_CASE_BOUNDARY = re.compile(
@@ -3657,10 +3666,43 @@ def _choice_added_action(text, source):
     return any(action.search(text) and not action.search(source) for action in _CHOICE_ADDED_ACTIONS)
 
 
-def _bound_choice(field, quote, sentences, *, allow_written_negative=False):
+def _bound_role_choice(field, quote):
+    """Bind a whole written choice about the scope of one particular role."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    if field['text'] != quote or not field.get('fragment_is_complete_field', True):
+        return None
+    link = _CHOICE_LINK.search(quote)
+    if link is None:
+        return None
+    condition = quote[:link.start()]
+    action = quote[link.end():].strip('、，, \t。．.')
+    reason = _ROLE_CHOICE_CONDITION.fullmatch(_CHOICE_SELF_ACTOR.sub('', condition, count=1))
+    role = _ROLE_CHOICE_ACTION.fullmatch(action)
+    if reason is None or role is None:
+        return None
+    if role['role'].endswith(('の説明役', 'の説明係', 'の説明担当')):
+        # The shared reader treats 「の説明」 as a report cue. Here that
+        # sequence is inside a verified role noun; keep all other qualifiers.
+        split = action.rindex('の説明') + 1
+        context = (quote[:link.end()], action[:split], action[split:])
+    else:
+        context = (quote,)
+    if not source_context_allows_finite_hints(*context):
+        return None
+    forms = _CHOICE_ACTION[0 if role['choice'].startswith('引き受け') else 1]
+    continuative, plain, polite, *_ = forms
+    return (condition, action, (plain, polite), continuative), reason, role['role']
+
+
+def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allow_role_scope=True):
     from ...natural_reply_cognition import source_context_allows_finite_hints
     from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES, _proposition
 
+    if quote not in sentences.get(field['field'], ()):
+        return None
+    if allow_role_scope and (role_choice := _bound_role_choice(field, quote)):
+        return role_choice[0]
     context = (field['text'],)
     if allow_written_negative and field['text'] == quote:
         # A clause-final にならない before ので explicitly negates the reason.
@@ -3668,8 +3710,7 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False):
         negative = re.search(r'にならない(?=ので[、，,])', quote)
         if negative is not None:
             context = quote[:negative.start()], quote[negative.end():]
-    if (quote not in sentences.get(field['field'], ())
-            or not source_context_allows_finite_hints(*context)):
+    if not source_context_allows_finite_hints(*context):
         return None
     causal_link = _CHOICE_LINK.search(quote)
     link = causal_link or _CHOICE_TIME_CONDITION.search(quote)
@@ -3723,12 +3764,13 @@ def _primary_self_insight_records(material):
             if any(emotion in ('自己理解', 'self_insight') for emotion in (record.get('selected_emotions') or ()))}
 
 
-def _choice_from_origin(origin, sentences, *, allow_written_negative=False):
+def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allow_role_scope=True):
     node, unit, field, quote = origin
     if (node['perspective'] == 'SELF' and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
             and (field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
                  or field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo')):
-        return _bound_choice(field, quote, sentences, allow_written_negative=allow_written_negative)
+        return _bound_choice(field, quote, sentences, allow_written_negative=allow_written_negative,
+                             allow_role_scope=allow_role_scope)
     return None
 
 
@@ -3748,7 +3790,7 @@ def _primary_structure_merge_guidance(material):
     # Only suggest passages that the same admission reader recognizes. The
     # passage references do not assert a relationship between the records.
     choices = [f"{anchor} (record {origin[2]['record']})" for anchor, origin in origins.items()
-               if _choice_from_origin(origin, sentences) is not None]
+               if _choice_from_origin(origin, sentences, allow_role_scope=False) is not None]
     insight = _primary_self_insight_records(material)
     guidance = ('\nprimary_structuresは本人の選び方を説明する0〜3件です。先に別々の原記録の条件と実際の選択を照合します。'
         'across_recordsは、本人が選択に結びつけた条件を、選び方の変わった場面で照合できる場合に使います。'
@@ -3775,8 +3817,16 @@ def _choice_matched_clauses(clauses, choice, other):
     condition, action, forms, continuative = choice
     terms = {condition[i:i + 3] for i in range(len(condition) - 2)
              if _CHOICE_TERM.fullmatch(condition[i:i + 3]) and condition[i:i + 3] not in other[0]}
+    self_condition = _CHOICE_SELF_ACTOR.sub('', condition, count=1)
+    role = _ROLE_CHOICE_ACTION.fullmatch(action) if _ROLE_CHOICE_CONDITION.fullmatch(self_condition) else None
+    if role:
+        choices = '|'.join(map(re.escape, forms))
+        complete = re.compile(rf'(?:私は|本人は)?{re.escape(self_condition)}(?:ため|ので)[、，, ]*'
+                              rf'(?:私は|本人は)?{re.escape(role["role"])}[をはも](?:{choices})')
     for i, clause in enumerate(clauses):
         if not any(term in clause for term in terms) or _choice_added_action(clause, f'{condition}、{action}'):
+            continue
+        if role and not complete.fullmatch(clause.strip(' 、，,\t')):
             continue
         if (any(re.search(re.escape(form) + r'(?!かった|く|ら|り)', clause) for form in forms)
                 or continuative and any(_CHOICE_OUTPUT_CONTINUATION.match(clause[match.end():])
@@ -4022,6 +4072,54 @@ def _v3_read_confirmed_choice_contrast(prepared, material, nodes, authored_axes)
         return None
     _semantic_v14_visible_text(prepared, (factor, display['description']), (origin[3] for origin in origins))
     return display
+
+
+def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained):
+    """Compare opposite outcomes only for the same written role and condition."""
+    if (prepared.map_correction_sources_json or prepared.active_source_updates
+            or len(material['records']) != 2):
+        return []
+    sentences = _semantic_display_sentences(material)
+    cases = {}
+    for anchor, origin in _primary_structure_origins(material, nodes).items():
+        node, unit, field, quote = origin
+        if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
+                or len(unit['evidence']) != 1 or unit['unknowns']):
+            continue
+        role_choice = _bound_role_choice(field, quote)
+        if role_choice is None or _choice_from_origin(origin, sentences) != role_choice[0]:
+            continue
+        choice, reason, role = role_choice
+        if reason['ability'] in cases:
+            return []
+        cases[reason['ability']] = (field['record'], node['node_id'], anchor, quote, choice, role, reason['activity'])
+    if set(cases) != {'決められた', '決められなかった'}:
+        return []
+    accepted, refused = cases['決められた'], cases['決められなかった']
+    accepted_record, accepted_node, accepted_anchor, accepted_quote, accepted_choice, role, activity = accepted
+    refused_record, refused_node, refused_anchor, refused_quote, refused_choice, other_role, other_activity = refused
+    accepted_condition, _, (_, accepted_action), _ = accepted_choice
+    refused_condition, _, (_, refused_action), _ = refused_choice
+    if (role != other_role or activity != other_activity
+            or accepted_record == refused_record or accepted_node == refused_node
+            or accepted_action != '引き受けました' or refused_action != '断りました'):
+        return []
+    title = '自分で決められる範囲'
+    criterion = f'この二つの記録では、{activity}する範囲を自分で決められるかで、{role}を引き受けるかが変わりました。'
+    comparison = f'{accepted_condition}ので、{role}を{accepted_action}。{refused_condition}ので、{role}を{refused_action}。'
+    refs = [accepted_node, refused_node]
+    anchors = [accepted_anchor, refused_anchor]
+    visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + comparison,
+                   node_refs=refs)
+    _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
+    _semantic_v14_visible_text(prepared, (title, visible['description']), (accepted_quote, refused_quote))
+    if retained is not None:
+        retained.append((visible, dict(anchors=anchors, witnessed_choice_fallback=True)))
+    edge = _v3_choice_contrast_edge(refs, (accepted_choice, refused_choice), edges,
+                                   units=[anchor.rsplit('.', 1)[0] for anchor in anchors])
+    if edge is not None:
+        edges.append(edge)
+    return [visible]
 
 
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
@@ -4986,7 +5084,9 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 comparison = _v3_read_confirmed_choice_contrast(prepared, material, nodes, packet['primary_structures'])
                 if comparison is not None:
                     axes.append(comparison)
-                elif prepared.recover_witnessed_structures:
+                elif direct_structure_reading:
+                    axes = _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained_axes)
+                if not axes and prepared.recover_witnessed_structures:
                     axes = _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained_axes)
                     if not axes and direct_structure_reading:
                         axes = _v3_read_witnessed_portion_order(prepared, material, nodes, retained_axes)
