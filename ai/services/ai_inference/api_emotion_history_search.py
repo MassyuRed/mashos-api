@@ -262,7 +262,8 @@ async def _resolve_history_tier_str_async(user_id: str) -> str:
     if SubscriptionTier is None or get_subscription_tier_for_user is None:
         return "free"
     try:
-        tier = await get_subscription_tier_for_user(user_id, default=SubscriptionTier.FREE)
+        # History access depends on a committed tier change even if this process handled an earlier read.
+        tier = await get_subscription_tier_for_user(user_id, default=SubscriptionTier.FREE, fresh=True)
         return str(getattr(tier, "value", tier) or "free").strip().lower() or "free"
     except Exception:
         return "free"

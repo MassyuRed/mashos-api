@@ -397,6 +397,18 @@ def _map_claim_params(job: AstorJob) -> Dict[str, str]:
             'run_after': 'eq.' + job.run_after if job.run_after else 'is.null'}
 
 
+def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
+    if job.job_type != "send_fcm_push_v1":
+        return _map_claim_params(job)
+    if not job.worker_id or job.attempts < 1 or not job.started_at or not job.updated_at:
+        raise MapJobClaimUnavailable("push_claim_incomplete")
+    return {
+        "job_key": "eq." + job.job_key, "job_type": "eq." + job.job_type, "status": "eq.running",
+        "user_id": "eq." + job.user_id, "worker_id": "eq." + job.worker_id,
+        "attempts": f"eq.{job.attempts}", "started_at": "eq." + job.started_at,
+    }
+
+
 async def renew_map_job_progress(job: AstorJob) -> None:
     # run_after schedules queued rows only. While running it holds the last
     # accepted phase; started_at continues to report the original claim time.
@@ -491,7 +503,7 @@ async def mark_done_if_unchanged(
 
     params: Dict[str, str] = {"job_key": f"eq.{jk}", "status": "eq.running"}
     if claim is not None:
-        params.update(_map_claim_params(claim))
+        params.update(_settlement_claim_params(claim))
     if expected_updated_at:
         params["updated_at"] = f"eq.{expected_updated_at}"
 
@@ -521,10 +533,10 @@ async def mark_done_if_unchanged(
     return bool(isinstance(data, list) and len(data) > 0)
 
 
-async def _settle_map_retry(job: AstorJob, patch: Dict[str, Any], *, now: str) -> None:
+async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str) -> None:
     # Settle only the revision which ran. A new input (same still-owned claim,
     # different revision) gets its own budget without undoing a replacement claim.
-    owner = _map_claim_params(job)
+    owner = _settlement_claim_params(job)
     if job.attempts >= job.max_attempts:
         patch.update(status='failed', finished_at=now)
     response = await _patch_claim_settlement(patch=patch,
@@ -568,7 +580,7 @@ async def requeue(
         "updated_at": now_iso,
     }
     if claim is not None:
-        return await _settle_map_retry(claim, patch, now=now_iso)
+        return await _settle_claim_retry(claim, patch, now=now_iso)
     resp = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch,
@@ -600,7 +612,7 @@ async def mark_failed(
         "updated_at": now_iso,
     }
     if claim is not None:
-        return await _settle_map_retry(claim, patch, now=now_iso)
+        return await _settle_claim_retry(claim, patch, now=now_iso)
     resp = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch,

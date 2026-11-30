@@ -419,11 +419,14 @@ async def _previous_plus_axes(owner, row):
     axes = _plan_structures(row['content_json']['watashiMap'])
     if not axes:
         return None, None
-    reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
-        'select': f'proof:private_evidence->graph->meaning_review->{REVIEW_KEY}',
-        'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner, 'source_profile': 'eq.' + PROFILE,
-        'limit': '1',
-    }, timeout=3.0)
+    try:
+        reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+            'select': f'proof:private_evidence->graph->meaning_review->{REVIEW_KEY}',
+            'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner, 'source_profile': 'eq.' + PROFILE,
+            'limit': '1',
+        }, timeout=3.0)
+    except httpx.RequestError:
+        raise HTTPException(503, 'analysis_saved_source_unavailable') from None
     if reply.status_code != 200:
         raise HTTPException(503, 'analysis_saved_source_unavailable')
     try:
@@ -1343,12 +1346,10 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 if previous is not None:
                     try:
                         axes, proof = await _previous_plus_axes(owner, previous)
-                    except (httpx.RequestError, HTTPException) as error:
-                        if isinstance(error, HTTPException) and error.status_code < 500:
-                            raise
-                        if paid_only and not await has_watashi_map_plan(owner):
+                    except HTTPException as error:
+                        if error.status_code >= 500 and paid_only and not await has_watashi_map_plan(owner):
                             return _response(None, monthly=monthly, tier='free')
-                        return _unaccepted_plus_refresh(previous, monthly=monthly, coverage=coverage, tier=tier)
+                        raise
                 artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof)
                 if artifact is None:
                     if paid_only and not await has_watashi_map_plan(owner):

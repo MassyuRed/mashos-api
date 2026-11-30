@@ -255,9 +255,10 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
 
 @pytest.mark.parametrize('repeat', [False, True], ids=['two_distinct_conditions', 'same_condition_repeated'])
 def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(choice_sql_source, monkeypatch, repeat):
-    from fastapi import FastAPI
+    from fastapi import FastAPI, HTTPException
     import api_self_structure as latest
     import api_self_structure_reports as reports
+    from astor_self_structure_report import refresh_myprofile_latest_report
 
     db = choice_sql_source
     notes = (
@@ -325,8 +326,14 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
+    proof_failure = None
+
     async def previous_proof(path, *, params, timeout):
         assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        if proof_failure == 'offline':
+            raise httpx.ConnectError('synthetic predecessor proof outage')
+        if proof_failure == 'malformed':
+            return httpx.Response(200, json=[{'proof': [{}]}])
         result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
             'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
             [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
@@ -348,6 +355,7 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
     reports.register_self_structure_report_routes(app)
 
     async def read_normal():
+        nonlocal proof_failure
         headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v3'}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
                                      headers=headers) as client:
@@ -361,8 +369,30 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             assert axis['title'] == authored_heading and len(axis['node_refs']) == 2
             assert notify.await_count == 1
             insert_notes(2, len(notes))
-            updated = await get('/self-structure/latest?ensure=true&force=true')
-            assert updated['report_id'] != previous['report_id'] and updated['refreshed']
+            if repeat:
+                updated = await get('/self-structure/latest?ensure=true&force=true')
+                assert updated['refreshed']
+            else:
+                for proof_failure, detail in (
+                    ('offline', 'analysis_saved_source_unavailable'),
+                    ('malformed', 'analysis_saved_artifact_invalid'),
+                ):
+                    with pytest.raises(HTTPException) as failure:
+                        await refresh_myprofile_latest_report(user_id=OWNER, force=True)
+                    assert (failure.value.status_code, failure.value.detail) == (503, detail)
+                    assert db.query('select id from public.analysis_observed_artifacts')['rows'] == [
+                        {'id': previous['report_id']}]
+                    retained = await get('/self-structure/latest?ensure=false')
+                    assert retained['reason'] == service.PREVIOUS_MAP_RETAINED
+                    assert retained['report_id'] == previous['report_id']
+                    assert retained['content_text'] == previous['content_text'] and retained['meta'] == previous['meta']
+                    assert notify.await_count == 1
+                proof_failure = None
+                outcome = await refresh_myprofile_latest_report(user_id=OWNER, force=True)
+                assert outcome['status'] == 'ok'
+                updated = await get('/self-structure/latest?ensure=false')
+                assert notify.await_args.kwargs['data']['report_id'] == updated['report_id']
+            assert updated['report_id'] != previous['report_id']
             assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
             original, separate = updated['meta']['overview']['primary_structures']
             assert len(original['node_refs']) == 4

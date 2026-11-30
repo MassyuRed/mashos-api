@@ -59,3 +59,69 @@ def test_write_transport_failure_never_retries_even_with_read_override(monkeypat
                 await sb.sb_request(method, '/rest/v1/synthetic', read_retry_count=2)
     asyncio.run(run())
     assert calls == [method]
+
+
+@pytest.mark.parametrize("failure", ("done_ack_lost", "done_not_written", "replacement_claim", "provider_failed"))
+def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkeypatch, failure):
+    import astor_job_queue as queue
+    import astor_worker as worker
+
+    row = {
+        "job_key": "synthetic-notification", "job_type": "send_fcm_push_v1",
+        "user_id": "00000000-0000-4000-8000-000000000001", "payload": {}, "status": "queued",
+        "attempts": 0, "max_attempts": 5, "priority": 5, "run_after": "2026-11-30T09:00:00Z",
+        "updated_at": "2026-11-30T09:00:00Z", "started_at": None, "worker_id": None,
+    }
+    delivery_count = 0
+    provider_calls = 0
+    commit_failed = False
+
+    async def get_next(**kwargs):
+        if row["status"] != "queued" or row["attempts"] >= 2:
+            raise asyncio.CancelledError
+        return queue._row_to_job(dict(row))
+
+    async def patch_row(path, *, json, params, prefer, timeout):
+        nonlocal commit_failed
+        for field, condition in params.items():
+            if field == "select":
+                continue
+            operator, _, value = condition.partition(".")
+            actual = row.get(field)
+            if ((operator == "eq" and str(actual) != value)
+                    or (operator == "neq" and str(actual) == value)
+                    or (operator == "is" and actual is not None)):
+                return httpx.Response(200, json=[])
+        fail_now = json["status"] == "done" and not commit_failed and failure in ("done_ack_lost", "done_not_written")
+        if not (fail_now and failure == "done_not_written"):
+            row.update(json)
+        if fail_now:
+            commit_failed = True
+            raise httpx.ReadTimeout("synthetic lost completion response")
+        return httpx.Response(200, json=[dict(row)] if prefer == "return=representation" else [])
+
+    async def send(*, user_id, payload):
+        nonlocal provider_calls, delivery_count
+        provider_calls += 1
+        if failure == "provider_failed" and provider_calls == 1:
+            raise RuntimeError("synthetic provider unavailable")
+        delivery_count += 1
+        if failure == "replacement_claim":
+            row.update(worker_id="replacement", started_at="2026-11-30T09:01:00Z",
+                       updated_at="2026-11-30T09:01:00Z", attempts=2)
+        return {"status": "sent"}
+
+    monkeypatch.setenv("ASTOR_WORKER_ID", "fixture-worker")
+    monkeypatch.setattr(queue, "ensure_supabase_config", lambda: None)
+    monkeypatch.setattr(queue, "sb_patch", patch_row)
+    monkeypatch.setattr(queue.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(worker, "fetch_next_queued_job", get_next)
+    monkeypatch.setattr(worker, "_run_worker_maintenance", AsyncMock())
+    monkeypatch.setattr(worker, "_handle_send_fcm_push_v1", send)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(worker._worker_loop())
+    assert delivery_count == 1
+    assert provider_calls == (2 if failure == "provider_failed" else 1)
+    assert row["status"] == ("running" if failure == "replacement_claim" else "done")
+    if failure == "replacement_claim":
+        assert row["worker_id"] == "replacement"

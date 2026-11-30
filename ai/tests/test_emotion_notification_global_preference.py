@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -40,6 +41,27 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
         primary key (viewer_user_id, owner_user_id))""")
     sql("create temporary table permitted_followers(user_id uuid primary key)")
     sql("insert into permitted_followers values ($1), ($2)", [ALICE, BOB])
+    sql("alter table public.profiles add column push_token text, add column push_enabled boolean")
+    sql("grant select on public.profiles to service_role")
+    for uid in (AUTHOR, ALICE, BOB, OUTSIDER):
+        sql("insert into auth.users(id) values ($1)", [uid])
+        sql("insert into public.profiles(id,push_token,push_enabled) values ($1,$2,true)", [uid, f"token:{uid}"])
+    migration = Path(__file__).resolve().parents[2] / "supabase/migrations/20261130190000_emotion_notification_unique_token_owners.sql"
+    definition, grants = migration.read_text().split("$$;", 1)
+    sql(definition + "$$")
+    for statement in grants.strip().split(";"):
+        if statement.strip():
+            sql(statement)
+    for role in ("anon", "authenticated"):
+        denied = db.query("select public.emotion_notification_unique_tokens($1)", ["{" + BOB + "}"],
+                          role=role, error_message=True)
+        assert denied["code"] == "42501"
+
+    async def resolve_tokens(name, params, **_):
+        assert name == "emotion_notification_unique_tokens"
+        rows = sql("select public.emotion_notification_unique_tokens($1) as targets",
+                   ["{" + ",".join(params["p_recipient_ids"]) + "}"], role="service_role")
+        return httpx.Response(200, json=rows[0]["targets"])
 
     async def settings_read(path, *, params, **_):
         if path == "/rest/v1/friend_notification_settings":
@@ -102,8 +124,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
     monkeypatch.setattr(submit, "_insert_emotion_log_feed_rows", feed_insert)
     monkeypatch.setattr(submit, "enqueue_emotion_log_feed_refresh_many", AsyncMock())
     monkeypatch.setattr(fcm_push_queue, "enqueue_job", enqueue_job)
-    monkeypatch.setattr(worker, "_fetch_push_tokens_for_users", AsyncMock(
-        side_effect=lambda ids: {uid: f"token:{uid}" for uid in ids}))
+    monkeypatch.setattr(submit, "sb_post_rpc", resolve_tokens)
     monkeypatch.setattr(worker, "_send_fcm_push", push_send)
 
     app = FastAPI()
@@ -142,6 +163,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             assert packet["job_type"] == "send_fcm_push_v1"
             assert packet["payload"]["recipient_user_ids"] == [BOB]
             assert packet["payload"]["event_type"] == "emotion_log"
+            assert packet["payload"]["data"] == {"type": "emotion_log", "target": "emotion_log"}
 
             # A global OFF saved after enqueue must still stop the prior push.
             assert (await client.post(f"{prefix}/{GLOBAL}", headers=bob_auth,
@@ -157,7 +179,18 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             delivered = await worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet["payload"])
             assert delivered["status"] == "sent" and delivered["recipient_count"] == 1
             assert push_send.await_args.kwargs["tokens"] == [f"token:{BOB}"]
+            assert push_send.await_args.kwargs["data"] == {
+                "type": "emotion_log", "target": "emotion_log", "user_id": BOB,
+            }
             assert "喜び" in push_send.await_args.kwargs["body"]
+
+            # A shared token outside the selected queue chunk must block native delivery.
+            sql("update public.profiles set push_token=$2,push_enabled=false where id=$1", [OUTSIDER, f"token:{BOB}"])
+            push_send.reset_mock()
+            assert (await worker._handle_send_fcm_push_v1(user_id=AUTHOR,
+                payload=packet["payload"]))["status"] == "skipped_no_token"
+            push_send.assert_not_awaited()
+            sql("update public.profiles set push_token=null where id=$1", [OUTSIDER])
 
             assert (await client.post(f"{prefix}/{AUTHOR}", headers=bob_auth,
                 json={"is_enabled": False})).status_code == 200

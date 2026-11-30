@@ -369,3 +369,118 @@ def test_google_deferred_replacement_uses_the_entitlement_in_force(requested, re
 
     provider_response = {"linkedPurchaseToken": "previous-token", "lineItems": [old_line, new_line]}
     assert _select_line_item(provider_response, requested) == (new_line if renewed else old_line)
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_history_observes_a_purchase_change_written_by_another_process(client, monkeypatch, method):
+    import api_emotion_history_search as history
+    import subscription_projection as projection
+    import subscription_store as store
+    import subscription_webhooks as webhooks
+    from publish_governance import parse_iso_utc
+
+    owner = "synthetic-owner"
+    auth = {"Authorization": "Bearer synthetic-token"}
+    now = datetime.now(timezone.utc)
+    old_record = {"id": "retained-owner-record", "created_at": (now - timedelta(days=100)).isoformat()}
+    recent_record = {"id": "owner-recent-record", "created_at": now.isoformat()}
+    profile_reads = []
+    history_reads = []
+    canonical_tier = "plus"
+    event_stage = "revoked"
+    event_number = 0
+    reader_cache = {}
+    webhook_cache = {}
+
+    async def fetch_profile(user_id):
+        assert user_id == owner
+        profile_reads.append(user_id)
+        return {store.TIER_COLUMN: canonical_tier}
+
+    async def resolve_owner(token):
+        assert token == "synthetic-token"
+        return owner
+
+    async def read_history(*, params):
+        assert ("user_id", f"eq.{owner}") in params
+        history_reads.append(params)
+        start = next(value.removeprefix("gte.") for name, value in params if name == "created_at" and value.startswith("gte."))
+        return httpx.Response(200, json=[
+            row for row in (recent_record, old_record) if parse_iso_utc(row["created_at"]) >= parse_iso_utc(start)
+        ])
+
+    async def verify_order(**_kwargs):
+        return projection.VerifiedPurchase(
+            store="android", product_id="synthetic.plus", plan_code="plus",
+            status=event_stage, verification_status="revoked" if event_stage == "revoked" else "verified",
+            store_ref="synthetic-store-ref", app_user_id_hint=owner,
+            verification_started_at="2026-11-30T10:00:00+00:00",
+        )
+
+    async def persist_projection(name, payload, **_kwargs):
+        nonlocal canonical_tier
+        assert name == "subscription_reconcile_tier"
+        assert payload["p_user_id"] == owner
+        canonical_tier = "free" if payload["p_purchase"]["status"] == "revoked" else "plus"
+        return httpx.Response(200, json={"status": "ok", "subscription_tier": canonical_tier},
+                              request=httpx.Request("POST", "https://example.invalid"))
+
+    async def fetch_entitlements(user_id):
+        assert user_id == owner
+        return [{
+            "plan_code": "plus", "status": event_stage, "expires_at": "2099-01-01T00:00:00Z",
+            "store": "android", "store_ref": "synthetic-store-ref", "source": "google_play_verification",
+        }]
+
+    async def log_event(**_kwargs):
+        return {"id": event_number, "processed": False}
+
+    async def mark_event(*_args, **_kwargs):
+        pass
+
+    async def resolve_purchase_user(**kwargs):
+        return kwargs["app_user_id_hint"]
+
+    monkeypatch.setattr(store, "_fetch_profile_row", fetch_profile)
+    monkeypatch.setattr(store, "TIER_CACHE_TTL_SECONDS", 60)
+    monkeypatch.setattr(history, "_resolve_user_id_from_token", resolve_owner)
+    monkeypatch.setattr(history, "_sb_get_emotions", read_history)
+    monkeypatch.setattr(webhooks, "is_android_verification_configured", lambda: True)
+    monkeypatch.delenv("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER", raising=False)
+    monkeypatch.setattr(webhooks, "_decode_google_pubsub_message", lambda _: (
+        str(event_number), "subscriptionNotification", {"subscriptionNotification": {"purchaseToken": "synthetic"}},
+    ))
+    monkeypatch.setattr(webhooks, "log_store_notification", log_event)
+    monkeypatch.setattr(webhooks, "mark_store_notification_processed", mark_event)
+    monkeypatch.setattr(webhooks, "resolve_user_id_for_purchase", resolve_purchase_user)
+    monkeypatch.setattr(webhooks, "verify_android_subscription", verify_order)
+    monkeypatch.setattr(projection, "sb_post_rpc", persist_projection)
+    monkeypatch.setattr(projection, "fetch_user_entitlement_rows", fetch_entitlements)
+    monkeypatch.setattr("active_users_store.touch_active_user", mark_event)
+
+    def read(tier, records):
+        monkeypatch.setattr(store, "_tier_cache", reader_cache)
+        profile_reads.clear()
+        history_reads.clear()
+        request_args = {"json": {"query": None}} if method == "POST" else {}
+        response = client.request(method, "/emotion/history/search", headers=auth, **request_args)
+        assert profile_reads == [owner]
+        assert len(history_reads) == 1
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["meta"]["applied"]["subscription_tier"] == tier
+        assert [item["id"] for item in body["items"]] == records
+
+    def deliver(stage):
+        nonlocal event_number, event_stage
+        event_number += 1
+        event_stage = stage
+        monkeypatch.setattr(store, "_tier_cache", webhook_cache)
+        response = client.post("/subscription/webhooks/google", json={})
+        assert response.status_code == 200 and response.json()["processed"]
+
+    read("plus", [recent_record["id"], old_record["id"]])
+    deliver("revoked")
+    read("free", [recent_record["id"]])
+    deliver("active")
+    read("plus", [recent_record["id"], old_record["id"]])

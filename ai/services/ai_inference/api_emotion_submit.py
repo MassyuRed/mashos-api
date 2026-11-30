@@ -78,6 +78,7 @@ from supabase_client import (
     sb_auth_headers as _sb_auth_headers_shared,
     sb_get as _sb_get_shared,
     sb_post as _sb_post_shared,
+    sb_post_rpc,
 )
 from supabase_auth_token_cache import resolve_user_id_verified_cached
 from emotion_follower_visibility import permitted_emotion_recipients
@@ -1679,6 +1680,41 @@ async def _send_fcm_push(
 
     return await _send_fcm_push_legacy(tokens=tokens, title=title, body=body, data=data)
 
+
+async def _resolve_emotion_log_push_targets(recipients: Sequence[str]) -> Dict[str, str]:
+    from follow_content_visibility import canonical_user_id
+
+    targets: Dict[str, str] = {}
+    try:
+        ids = list(dict.fromkeys(canonical_user_id(uid) for uid in recipients))
+        for batch in _chunk_list(ids, 200):
+            response = await sb_post_rpc("emotion_notification_unique_tokens", {"p_recipient_ids": batch}, timeout=5.0)
+            rows = response.json()
+            if response.status_code != 200 or not isinstance(rows, list):
+                raise ValueError
+            for row in rows:
+                uid = row["user_id"]
+                token = row["token"]
+                if uid not in batch or not isinstance(token, str) or not token.strip() or token in targets:
+                    raise ValueError
+                targets[token] = uid
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+        raise RuntimeError("Emotion notification token ownership unavailable") from None
+    return targets
+
+
+async def _send_emotion_log_push(*, targets: Dict[str, str], title: str, body: str, send) -> Dict[str, Any]:
+    delivered = 0
+    for token, owner in targets.items():
+        try:
+            result = await send(tokens=[token], title=title, body=body,
+                                data={"type": "emotion_log", "target": "emotion_log", "user_id": owner})
+            delivered += int(result.get("status") == "sent")
+        except Exception:
+            logger.warning("Emotion notification delivery unavailable for a recipient")
+    return {"status": "sent" if delivered else "failed", "success": delivered, "failure": len(targets) - delivered}
+
+
 async def _push_notify_followers_about_emotion(
     *,
     viewer_user_ids: List[str],
@@ -1725,7 +1761,7 @@ async def _push_notify_followers_about_emotion(
                 recipient_user_ids=viewer_ids,
                 title="Cocolon",
                 body=body,
-                data=None,
+                data={"type": "emotion_log", "target": "emotion_log"},
                 actor_user_id=owner_user_id,
                 exclude_user_ids=[owner_user_id],
                 event_type="emotion_log",
@@ -1748,45 +1784,13 @@ async def _push_notify_followers_about_emotion(
     if not _is_fcm_enabled():
         return
 
-    token_map = await _fetch_push_tokens_for_users(viewer_ids)
-    owner_token_map = await _fetch_push_tokens_for_users([owner_user_id]) if owner_user_id else {}
-    owner_tokens = {
-        str(token or "").strip()
-        for token in owner_token_map.values()
-        if isinstance(token, str) and token.strip()
-    }
-
-    # Tokens are server-private. Authorize recipients against the latest
-    # relation and receiver preferences just before contacting FCM.
+    # Recheck current follower grants and resolve device ownership just before push.
     current = await _filter_current_emotion_recipients(
-        viewer_user_ids=list(token_map), owner_user_id=owner_user_id,
+        viewer_user_ids=viewer_ids, owner_user_id=owner_user_id,
     )
-    token_map = {uid: token_map[uid] for uid in current if uid in token_map}
-
-    tokens: List[str] = []
-    seen_tokens = set()
-    filtered_owner_token_count = 0
-    for token in token_map.values():
-        t = str(token or "").strip()
-        if not t or t in seen_tokens:
-            continue
-        if t in owner_tokens:
-            filtered_owner_token_count += 1
-            continue
-        seen_tokens.add(t)
-        tokens.append(t)
-
-    if filtered_owner_token_count:
-        logger.info(
-            "Emotion notification push filtered owner-matching tokens: owner_user_id=%s count=%s",
-            owner_user_id,
-            filtered_owner_token_count,
-        )
-
-    if not tokens:
-        return
-
-    await _send_fcm_push(tokens=tokens, title="Cocolon", body=body, data=None)
+    targets = await _resolve_emotion_log_push_targets(current)
+    if targets:
+        await _send_emotion_log_push(targets=targets, title="Cocolon", body=body, send=_send_fcm_push)
 
 async def _insert_emotion_log_feed_rows(
     *,

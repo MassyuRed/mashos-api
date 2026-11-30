@@ -198,8 +198,8 @@ def test_submit_needs_sender_grant_as_well_as_receiver_opt_in(monkeypatch):
 def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch):
     packet = {"body": "通知本文", "event_type": "emotion_log", "recipient_mode": "user_ids",
               "actor_user_id": AUTHOR, "recipient_user_ids": [VIEWER, SECOND_VIEWER]}
-    monkeypatch.setattr(worker, "_fetch_push_tokens_for_users", AsyncMock(
-        return_value={VIEWER: "revoked-token", SECOND_VIEWER: "permitted-token"}))
+    token_owner = AsyncMock(return_value={"permitted-token": SECOND_VIEWER})
+    monkeypatch.setattr(worker, "_resolve_emotion_log_push_targets", token_owner)
     permission = AsyncMock(return_value=[SECOND_VIEWER])
     monkeypatch.setattr(worker, "_filter_current_emotion_recipients", permission)
     sent = AsyncMock(return_value={"status": "sent"})
@@ -208,7 +208,9 @@ def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch):
     result = asyncio.run(worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet))
     assert result["status"] == "sent" and result["recipient_count"] == 1
     permission.assert_awaited_once_with(viewer_user_ids=[VIEWER, SECOND_VIEWER], owner_user_id=AUTHOR)
+    token_owner.assert_awaited_once_with([SECOND_VIEWER])
     assert sent.await_args.kwargs["tokens"] == ["permitted-token"]
+    assert sent.await_args.kwargs["data"]["user_id"] == SECOND_VIEWER
 
     sent.reset_mock()
     skipped = asyncio.run(worker._handle_send_fcm_push_v1(user_id=VIEWER, payload=packet))
@@ -219,6 +221,49 @@ def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch):
     with pytest.raises(RuntimeError, match="visibility unavailable"):
         asyncio.run(worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet))
     sent.assert_not_awaited()
+
+
+def test_emotion_push_binds_distinct_recipients_and_rejects_a_prefilled_owner(monkeypatch):
+    recipients = [VIEWER, SECOND_VIEWER]
+    sent = AsyncMock(return_value={"status": "sent"})
+    permission = AsyncMock(return_value=recipients)
+    packet = {"body": "送信者さんが喜びを入力しました", "event_type": "emotion_log",
+              "recipient_mode": "user_ids", "actor_user_id": AUTHOR, "recipient_user_ids": recipients,
+              "data": {"type": "emotion_log", "target": "emotion_log"}, "exclude_user_ids": [AUTHOR]}
+    tokens_by_owner = {VIEWER: "viewer-device", SECOND_VIEWER: "second-device", AUTHOR: "author-device"}
+    tokens = AsyncMock(side_effect=lambda ids: {tokens_by_owner[uid]: uid for uid in ids})
+    monkeypatch.setattr(worker, "_resolve_emotion_log_push_targets", tokens)
+    monkeypatch.setattr(worker, "_filter_current_emotion_recipients", permission)
+    monkeypatch.setattr(worker, "_send_fcm_push", sent)
+
+    delivered = asyncio.run(worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet))
+    assert delivered["token_count"] == 2
+    assert [(call.kwargs["tokens"], call.kwargs["data"]) for call in sent.await_args_list] == [
+        ([tokens_by_owner[uid]], {**packet["data"], "user_id": uid}) for uid in recipients
+    ]
+    sent.reset_mock()
+    spoofed = asyncio.run(worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload={
+        **packet, "data": {**packet["data"], "user_id": AUTHOR},
+    }))
+    assert spoofed["status"] == "skipped_invalid_emotion_notification"
+    sent.assert_not_awaited()
+
+
+def test_direct_emotion_push_uses_the_same_recipient_route(monkeypatch):
+    sent = AsyncMock(return_value={"status": "sent"})
+    monkeypatch.setattr(submit, "FCM_PUSH_ENABLED", True)
+    monkeypatch.setattr(submit, "FCM_PUSH_QUEUE_ENABLED", False)
+    monkeypatch.setattr(submit, "_is_fcm_enabled", lambda: True)
+    monkeypatch.setattr(submit, "_resolve_emotion_log_push_targets", AsyncMock(
+        side_effect=lambda ids: {f"token:{uid}": uid for uid in ids}))
+    monkeypatch.setattr(submit, "_filter_current_emotion_recipients", AsyncMock(return_value=[VIEWER]))
+    monkeypatch.setattr(submit, "_send_fcm_push", sent)
+    asyncio.run(submit._push_notify_followers_about_emotion(
+        viewer_user_ids=[VIEWER, SECOND_VIEWER], owner_user_id=AUTHOR, owner_name="送信者",
+        emotion_details=[{"type": "喜び", "strength": "medium"}], created_at=HEAD,
+    ))
+    assert sent.await_args.kwargs["tokens"] == [f"token:{VIEWER}"]
+    assert sent.await_args.kwargs["data"] == {"type": "emotion_log", "target": "emotion_log", "user_id": VIEWER}
 
 
 def test_recipient_rpc_must_only_return_the_checked_uuids(monkeypatch):

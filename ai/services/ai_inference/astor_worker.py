@@ -157,6 +157,8 @@ from api_analysis_reports import _build_analysis_target_period
 from api_emotion_submit import (  # type: ignore
     _fetch_push_tokens_for_users,
     _filter_current_emotion_recipients,
+    _resolve_emotion_log_push_targets,
+    _send_emotion_log_push,
     _send_fcm_push,
 )
 from follow_content_visibility import canonical_user_id
@@ -3496,8 +3498,14 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     actor_user_id = str(payload.get("actor_user_id") or "").strip() if managed_emotion else ""
     if managed_emotion and (mode != "user_ids" or not actor_user_id or actor_user_id != str(user_id).strip()):
         return {"status": "skipped_invalid_emotion_notification"}
+    routed_emotion = data_payload == {"type": "emotion_log", "target": "emotion_log"}
+    if (data_payload.get("type") == "emotion_log" and not managed_emotion) or (
+            managed_emotion and data_payload and not routed_emotion
+    ):
+        return {"status": "skipped_invalid_emotion_notification"}
 
     tokens: List[str] = []
+    emotion_targets: Dict[str, str] = {}
     recipient_count = 0
     if follow_request:
         # Read the current preference and token together. A failed preference
@@ -3576,9 +3584,6 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
         if not recipient_ids:
             return {"status": "skipped_no_recipient", "user_id": str(user_id or "").strip()}
 
-        token_map = await _fetch_push_tokens_for_users(recipient_ids)
-        exclude_token_map = await _fetch_push_tokens_for_users(exclude_ids) if exclude_ids else {}
-        exclude_tokens = {str(t or "").strip() for t in (exclude_token_map or {}).values() if str(t or "").strip()}
         if managed_emotion:
             recipient_ids = await _filter_current_emotion_recipients(
                 viewer_user_ids=recipient_ids, owner_user_id=actor_user_id,
@@ -3586,14 +3591,19 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
             recipient_count = len(recipient_ids)
             if not recipient_ids:
                 return {"status": "skipped_no_recipient", "user_id": str(user_id or "").strip()}
-            token_map = {uid: token_map[uid] for uid in recipient_ids if uid in token_map}
-        seen_tokens = set()
-        for raw_token in (token_map or {}).values():
-            tok = str(raw_token or "").strip()
-            if not tok or tok in seen_tokens or tok in exclude_tokens:
-                continue
-            seen_tokens.add(tok)
-            tokens.append(tok)
+            emotion_targets = await _resolve_emotion_log_push_targets(recipient_ids)
+            tokens = list(emotion_targets)
+        else:
+            token_map = await _fetch_push_tokens_for_users(recipient_ids)
+            exclude_token_map = await _fetch_push_tokens_for_users(exclude_ids) if exclude_ids else {}
+            exclude_tokens = {str(t or "").strip() for t in exclude_token_map.values() if str(t or "").strip()}
+            seen_tokens = set()
+            for raw_token in (token_map or {}).values():
+                tok = str(raw_token or "").strip()
+                if not tok or tok in seen_tokens or tok in exclude_tokens:
+                    continue
+                seen_tokens.add(tok)
+                tokens.append(tok)
 
     if not tokens:
         return {
@@ -3604,7 +3614,12 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
         }
 
     try:
-        send_res = await _send_fcm_push(tokens=tokens, title=title, body=body, data=data_payload)
+        if managed_emotion:
+            send_res = await _send_emotion_log_push(
+                targets=emotion_targets, title=title, body=body, send=_send_fcm_push,
+            )
+        else:
+            send_res = await _send_fcm_push(tokens=tokens, title=title, body=body, data=data_payload)
     except Exception:
         if notice_lane:
             raise RuntimeError("deep_insight_notification_delivery_unavailable") from None
@@ -3800,6 +3815,7 @@ async def _worker_loop() -> None:
 
         # Only a MAP claimant may settle its running generation.
         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
+        settlement_claim = claimed if map_claim is not None or claimed.job_type == "send_fcm_push_v1" else None
         # Process claimed job
         try:
             if claimed.job_type == "myprofile_latest_refresh_v1":
@@ -4533,6 +4549,7 @@ async def _worker_loop() -> None:
                     job_key=claimed.job_key,
                     worker_id=worker_id,
                     expected_updated_at=claimed.updated_at,
+                    claim=claimed,
                 )
                 if not done:
                     await requeue(
@@ -4540,6 +4557,7 @@ async def _worker_loop() -> None:
                         worker_id=worker_id,
                         error="updated_while_running",
                         delay_seconds=1,
+                        claim=claimed,
                     )
                 logger.info(
                     "job done. key=%s type=%s user=%s res=%s",
@@ -4561,9 +4579,8 @@ async def _worker_loop() -> None:
             except Exception:
                 logger.warning('MAP claimant could not confirm requeue; awaiting stale recovery')
         except MapJobClaimUnavailable:
-            # A missing PATCH acknowledgement could mean the lease changed.
-            # Stop local work. The conditional stale recovery owns the decision.
-            logger.warning('MAP progress acknowledgement unavailable; awaiting stale recovery')
+            # An unconfirmed write must not reopen a delivery or generation that already settled.
+            logger.warning('Job acknowledgement unavailable; awaiting stale recovery. type=%s', claimed.job_type)
         except AnalysisMapContentUnavailable as exc:
             try:
                 await mark_failed(job_key=claimed.job_key, worker_id=worker_id, error=str(exc), claim=map_claim)
@@ -4631,17 +4648,18 @@ async def _worker_loop() -> None:
                                 )
                     except Exception:
                         pass
-                    await mark_failed(job_key=claimed.job_key, worker_id=worker_id, error=last_error, claim=map_claim)
+                    await mark_failed(job_key=claimed.job_key, worker_id=worker_id, error=last_error, claim=settlement_claim)
                 else:
                     # simple backoff: 5s, 10s, 20s, 40s... capped
                     delay = min(120, max(5, 5 * (2 ** max(0, attempts - 1))))
                     if model_limited:
                         provider_delay = int((exc.headers or {}).get('Retry-After') or 0)
                         delay = max(provider_delay, min(300, 30 * (2 ** max(0, attempts - 1))))
-                    await requeue(job_key=claimed.job_key, worker_id=worker_id, error=last_error, delay_seconds=delay, claim=map_claim)
+                    await requeue(job_key=claimed.job_key, worker_id=worker_id, error=last_error, delay_seconds=delay,
+                                  claim=settlement_claim)
             except Exception:
-                if map_claim is not None:
-                    logger.warning('MAP claimant could not confirm settlement; awaiting stale recovery')
+                if settlement_claim is not None:
+                    logger.warning('Claimant could not confirm settlement; awaiting stale recovery. type=%s', claimed.job_type)
             logger.exception("job failed. key=%s type=%s err=%s", claimed.job_key, claimed.job_type, exc)
 
     logger.info("ASTOR worker stopping.")
