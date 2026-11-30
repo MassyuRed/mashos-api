@@ -1359,6 +1359,8 @@ def test_new_nonpast_account_reader_does_not_supply_missing_source_or_generic_pr
     ('資料を読みます', 'まだ決めていません。'),
     ('予定を確認しません', '資料を読みました。'),
     ('資料を\n読みます。', None),
+    ('資料を\u2028読みます。', None),
+    ('資料を\u2029読みます。', None),
     ('資料を', '読みます。'),
     ('資料を読みます。まだ決め', 'ていません。'),
 ])

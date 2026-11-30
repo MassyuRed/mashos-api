@@ -136,9 +136,15 @@ class PieceSourceMeaning:
     original_memo_only: bool = False
 
 
+# A pasted Unicode line/paragraph separator delimits a written paragraph
+# just as CR or LF does. Match the original strings to keep exact offsets.
+SAVED_PIECE_PARAGRAPH_SEPARATORS = '\r\n\u2028\u2029'
+SAVED_PIECE_PARAGRAPH_BREAK = re.compile(f'[{SAVED_PIECE_PARAGRAPH_SEPARATORS}]')
+
+
 def saved_action_link_marker(memo: str, action: str) -> str | None:
     """Read an explicit link between two single-paragraph authored fields."""
-    if re.search(r'[\r\n]', memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
+    if SAVED_PIECE_PARAGRAPH_BREAK.search(memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
         return None
     action = action.rstrip()
     link = re.fullmatch(
@@ -1497,7 +1503,8 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         # grammar. An earlier field cannot borrow the next field's ending.
         marker = saved_action_link_marker(*parts) if key == 'memo_action' and len(parts) == 2 else None
         _sentences(source.original_text[start:end], allow_unpunctuated_account=index == len(spans) - 1,
-                   bound_complete_clause=bound_complete_clause and key == 'memo', linked_action_marker=marker or '')
+                   bound_complete_clause=bound_complete_clause and key == 'memo',
+                   linked_action_marker=marker or '', saved_paragraphs=True)
     return tuple(spans)
 
 
@@ -1711,8 +1718,10 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     if len(fields) == 2:
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
         marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
-    sentences = _sentences(text, allow_unpunctuated_account=source.saved_original_json is not None,
-                           bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '')
+    saved_source = source.saved_original_json is not None
+    sentences = _sentences(text, allow_unpunctuated_account=saved_source,
+                           bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
+                           saved_paragraphs=saved_source)
     if bound_complete_clause and len(sentences) != 1:
         raise unavailable('piece_feeling_circumstance_source_binding')
     for sentence in sentences:

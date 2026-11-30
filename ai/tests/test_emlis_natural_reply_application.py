@@ -2086,6 +2086,60 @@ def test_9b_initial_follow_is_not_selected_by_model_alias_alone(natural_case, qd
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('memo,raw,expected', [
+    pytest.param(
+        '図書室の蔵書印にある鳥の模様が好きでした。',
+        '図書室の蔵書印にある鳥の模様が大好きだったと聞けて、その頃のあなたの気持ちが少し知れた気がします。',
+        '図書室の蔵書印にある鳥の模様が好きだったと聞けて、その頃のあなたの気持ちが少し知れた気がします。',
+        id='recorded-9b-like'),
+    pytest.param(
+        '図書室の蔵書印にある鳥の模様が大好きでした。',
+        '図書室の蔵書印にある鳥の模様が大好きだったと聞けて、その時の気持ちを Emlis は大切に受け止めています。',
+        '図書室の蔵書印にある鳥の模様が大好きだったと聞けて、その時の気持ちを Emlis は大切に受け止めています。',
+        id='recorded-9b-love'),
+    pytest.param(
+        '祖父は古い入場券の裏の星の形が大好きでした。',
+        '祖父は古い入場券の裏の星の形が好きだったと聞いて、Emlisもその星を見てみたくなりました。',
+        '祖父は古い入場券の裏の星の形が好きだったと聞いて、Emlisもその星を見てみたくなりました。',
+        id='other-referent'),
+    pytest.param(
+        '古い入場券の裏の星の形が大好きでした。',
+        '古い入場券の裏の星の形が好きだったと聞いて、Emlisもその星を見てみたくなりました。',
+        '古い入場券の裏の星の形が大好きだったと聞いて、Emlisもその星を見てみたくなりました。',
+        id='new-scene'),
+])
+def test_free_initial_past_preference_preserves_degree_in_listener_reply(
+        natural_case, qdb, monkeypatch, memo, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    # The two recorded replies are from the fictional 2026-11-25 v31 comparison.
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, memo])
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['pending_question'] is None
+    assert result['current_observation']['text'] == expected
+    reread = run(_active_application_owner(monkeypatch, source, 'paid').get(user, parent))
+    assert reread['revision'] == result['revision']
+    assert reread['current_observation'] == result['current_observation']
+    receipt = next(e['payload'] for e in run(owner.store.read(user, input_id=parent))['events']
+                   if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(('memo', 'raw', 'expected'), [
     ('工房で作った琥珀色のしおりが好きでした。', '工房で作った琥珀色のしおりが、とても好きだったんですね。',
      '工房で作った琥珀色のしおりが、好きだったんですね。'),

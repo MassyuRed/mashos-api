@@ -424,6 +424,12 @@ async def _attach_piece_source_inputs(app: FastAPI, owner: str, questions: list[
             question.piece_source_input_id = input_id
 
 
+async def _read_question(owner: str, question_id: UUID) -> HistoryQuestion:
+    return _stored(HistoryQuestion, await _rpc("deep_insight_question_by_id", {
+        "p_user_id": owner, "p_question_id": str(question_id),
+    }))
+
+
 def register_deep_insight_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/deep-insight")
 
@@ -439,9 +445,7 @@ def register_deep_insight_routes(app: FastAPI) -> None:
     async def read_deep_insight_question(question_id: UUID, response: Response, request: Request,
                                          owner: str = Depends(_owner)):
         response.headers["Cache-Control"] = "no-store"
-        question = _stored(HistoryQuestion, await _rpc("deep_insight_question_by_id", {
-            "p_user_id": owner, "p_question_id": str(question_id),
-        }))
+        question = await _read_question(owner, question_id)
         await _attach_piece_source_inputs(request.app, owner, [question])
         return question
 
@@ -477,11 +481,21 @@ def register_deep_insight_routes(app: FastAPI) -> None:
 
         response.headers["Cache-Control"] = "no-store"
         # The RPC rechecks the paid plan under a profile lock before saving and queueing.
-        saved = _stored(_StoredAnswer, await _rpc("deep_insight_answer_and_refresh", {
-            "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
-            "p_enqueue_map": _map_refresh_queue_enabled(),
-        }))
-        await _attach_piece_source_inputs(request.app, owner, [saved.question])
-        return saved
+        try:
+            saved = _stored(_StoredAnswer, await _rpc("deep_insight_answer_and_refresh", {
+                "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
+                "p_enqueue_map": _map_refresh_queue_enabled(),
+            }))
+            question = saved.question
+        except HTTPException as error:
+            if error.status_code != 503:
+                raise
+            # The answer and map refresh can commit before the reply is lost.
+            question = await _read_question(owner, command.question_id)
+            if (question.id != command.question_id or question.answered_at is None
+                    or question.answer_text != command.answer_text):
+                raise
+        await _attach_piece_source_inputs(request.app, owner, [question])
+        return AnswerResult(question=question)
 
     app.include_router(router)

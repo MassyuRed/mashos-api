@@ -192,7 +192,8 @@ _INITIAL_SELF_TOPIC = r"(?:私|わたし|僕|ぼく|俺|おれ)は"
 _INITIAL_PREFERENCE = re.compile(
     rf"(?P<speaker>{_INITIAL_SELF_TOPIC})?(?P<anchor>[^、，,\r\n]+)が(?P<feeling>大?好き)(?P<time>だ|です|だった|でした)")
 _PAST_PREFERENCE_RECEPTION = re.compile(
-    r"が[、，,]?[ \t]*(?P<degree>(?:とても|すごく|大)?)好き(?:だった|でした)(?:の|ん)ですね[。．]?")
+    r"が[、，,]?[ \t]*(?P<degree>(?:とても|すごく|大)?)好き"
+    r"(?:(?:だった|でした)(?:の|ん)ですね[。．]?\Z|だったと聞(?:いて|けて)[、，][ \t]*(?=\S))")
 _INITIAL_REASON = re.compile(
     rf"(?P<anchor>[^、，,\r\n]+)(?P<connector>ので|から)[、，,]\s*{_INITIAL_SELF_TOPIC}(?P<feeling>{_INITIAL_FEELING})")
 _INITIAL_REASON_RECEPTION = re.compile(
@@ -1778,7 +1779,7 @@ def preserve_initial_mirrored_source(reply, request):
             or not reply.text.startswith(anchor)):
         return reply
     tail = reply.text[len(anchor):]
-    reception = _PAST_PREFERENCE_RECEPTION.fullmatch(tail)
+    reception = _PAST_PREFERENCE_RECEPTION.match(tail)
     strong = source['feeling'] == '大好き'
     if reception is None or bool(reception['degree']) == strong:
         return reply

@@ -180,6 +180,7 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         SOURCE_KIND, SOURCE_VERSION, ANSWER_FIELD, DEEP_INSIGHT_ANSWER_ROLE,
     )
     from .emlis_thread_source import freeze_supplemental_answer
+    from .piece_source import SAVED_PIECE_PARAGRAPH_SEPARATORS
 
     if type(source) is PieceCorrectedSourceSnapshot:
         return _corrected_piece_model_material(source, expected_owner_id=expected_owner_id, tier=tier)
@@ -309,9 +310,10 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue
+            line_endings = SAVED_PIECE_PARAGRAPH_SEPARATORS if item['role'] == 'ORIGINAL_INPUT' else '\r\n'
             offset = 0
             for line in text.splitlines(keepends=True):
-                body = line.rstrip('\r\n')
+                body = line.rstrip(line_endings)
                 if body.strip():
                     partition.append(dict(source_id=item['source_id'], field_path=field,
                                           scalar_start=offset, scalar_end=offset + len(body)))

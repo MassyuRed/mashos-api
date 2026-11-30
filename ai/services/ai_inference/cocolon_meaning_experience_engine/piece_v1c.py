@@ -30,7 +30,7 @@ from .piece_source import (
     _FINITE_RESERVATION_QUESTION,
     piece_public_role_aliases, validate_piece_nominal_references, validate_piece_saved_fields,
     validate_piece_personal_evaluations, validate_piece_expression_scopes,
-    piece_text_nodes, piece_source_text, saved_action_link_marker,
+    piece_text_nodes, piece_source_text, saved_action_link_marker, SAVED_PIECE_PARAGRAPH_BREAK,
 )
 
 _WRITTEN_ACCOUNT_END = re.compile(
@@ -498,7 +498,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
         previous = None
         for node, evidence, sentence in zip(text_nodes, meaning.evidence, meaning.sentences, strict=True):
             if (previous is None or evidence.field_path != previous[0]
-                    or re.search(r'[\r\n]', original[previous[1]:sentence.source_start])):
+                    or SAVED_PIECE_PARAGRAPH_BREAK.search(original[previous[1]:sentence.source_start])):
                 paragraphs.append([])
             paragraphs[-1].append(node.node_id)
             previous = (evidence.field_path, sentence.source_end)

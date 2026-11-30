@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 from piece_v2_content_policy import unavailable, validate_source_meaning_preservation
-from cocolon_meaning_experience_engine.piece_source import _PLAIN_EVALUATION_MODAL
+from cocolon_meaning_experience_engine.piece_source import (
+    SAVED_PIECE_PARAGRAPH_BREAK, _PLAIN_EVALUATION_MODAL,
+)
 
 
 @dataclass(frozen=True, repr=False)
@@ -204,11 +206,13 @@ def _is_unpunctuated_account(text: str, *, allow_nonpast: bool = False) -> bool:
 
 
 def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
-               bound_complete_clause: bool = False, linked_action_marker: str = '') -> list[str]:
+               bound_complete_clause: bool = False, linked_action_marker: str = '',
+               saved_paragraphs: bool = False) -> list[str]:
     # Reuse the existing strict delimiter reader for one literal quotation.
     # Its quote-aware sentence spans keep internal stops inside the same
     # source proposition. This supplies no reported speaker or meaning;
     # quoted newlines, multiple quotes and nesting retain their refusal.
+    paragraph_break = SAVED_PIECE_PARAGRAPH_BREAK if saved_paragraphs else re.compile(r'[\r\n]')
     quote_spans = ()
     if any(c in text for c in '「」『』"“”'):
         from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
@@ -218,12 +222,12 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
                 or any(c in text for c in '『』"“”')):
             raise unavailable('quoted_discourse_not_yet_supported')
         quoted = text[slice(*spans[0])]
-        quote_tail = re.split(r'[\r\n]', text[spans[0][1] + 1:], maxsplit=1)[0].rstrip()
-        if (not quoted.strip() or re.search(r'[\r\n]', quoted)
+        quote_tail = paragraph_break.split(text[spans[0][1] + 1:], maxsplit=1)[0].rstrip()
+        if (not quoted.strip() or paragraph_break.search(quoted)
                 or not quote_tail or quote_tail[-1] not in '。！？!?'):
             raise unavailable('quoted_discourse_not_yet_supported')
         quote_spans = spans
-    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    lines = paragraph_break.split(text)
     nonempty = [line.strip() for line in lines if line.strip()]
     pieces = []
     for line in nonempty:

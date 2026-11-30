@@ -211,7 +211,7 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
         )
         target, first_condition = '見学券', '入口の時刻が決ま'
         authored_heading = '入口の時刻と見学券'
-    members = source_snapshot(len(notes))['members']
+    members = source_snapshot(len(notes) + 1)['members']
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
 
@@ -309,6 +309,28 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             assert saved['content_text'] == detail['content_text'] == updated['content_text']
             assert saved['meta'] == detail['content_json']['watashiMap'] == updated['meta']
             assert archived['content_json']['watashiMap'] == previous['meta']
+            assert len(seen) == calls and notify.await_count == 2
+
+            # This ordinary entry changes the live source guard while the latest
+            # saved map is still readable and has no monthly capture of its own.
+            extra = members[-1]['original']
+            assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+                [extra['id'], OWNER, '2026-11-28T01:00:00', '博物館の窓から雨が止むのを見た。', '',
+                 ['生活'], extra['emotions'], '[]'])
+            retained = await get('/self-structure/latest?ensure=false')
+            assert retained['report_id'] == updated['report_id']
+            assert retained['reason'] == service.PREVIOUS_MAP_RETAINED
+            detail_path = '/self-structure/reports/' + updated['report_id']
+            detail = (await get(detail_path))['item']
+            assert detail['content_text'] == retained['content_text'] == updated['content_text']
+            assert detail['content_json']['watashiMap'] == retained['meta'] == updated['meta']
+            assert detail['snapshot_month'] is None
+            assert (await client.get(detail_path + '?month=' + archived['snapshot_month'])).status_code == 404
+            assert (await get('/self-structure/reports/' + previous['report_id']))['item'] == archived
+            assert 'code' not in db.query("update public.profiles set subscription_tier='free' where id=$1", [OWNER])
+            assert (await client.get(detail_path)).status_code == 403
+            assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+            assert (await get(detail_path))['item'] == detail
             assert len(seen) == calls and notify.await_count == 2
 
     asyncio.run(read_normal())

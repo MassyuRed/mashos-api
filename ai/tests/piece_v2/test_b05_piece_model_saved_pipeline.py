@@ -240,6 +240,33 @@ def test_ordinary_piece_can_use_a_record_with_only_action(saved_piece_db, monkey
     assert list(seen[0]['prepared']['control']['field_slots']) == ['memo_action_0']
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('separator', ['\n', '\r\n', '\u2028', '\u2029'])
+def test_ordinary_piece_preserves_pasted_paragraph_breaks(saved_piece_db, monkeypatch, tier, separator):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    paragraphs = ['窓辺に植木鉢を用意しました。', '夕方に鳥の声を聞きながら本を読みました。']
+    memo = separator.join(paragraphs)
+    record = dict(id='ordinary-pasted-paragraphs',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], paragraphs,
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    slots = seen[0]['prepared']['control']['field_slots']
+    assert [(slot['scalar_start'], slot['scalar_end'], slot['literal']) for slot in slots.values()] == [
+        (0, len(paragraphs[0]), paragraphs[0]),
+        (len(paragraphs[0]) + len(separator), len(memo), paragraphs[1]),
+    ]
+    assert result['original']['memo'] == memo
+    assert result['detail']['content_payload']['body_blocks'] == paragraphs
+    assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+    _evidence(record['id'] + '-' + tier, result, seen)
+
+
 @pytest.mark.parametrize('tier, marker', [
     ('free', 'だから、'), ('plus', 'だから、'), ('premium', 'だから、'),
     ('free', 'そのため、'), ('plus', 'そのため、'),

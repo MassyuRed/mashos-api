@@ -5,6 +5,7 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -261,8 +262,17 @@ async def get_detail(
         result = await read_maps(me, report_id=rid, month=month, limit=1)
         observed_tier = result['subscription_tier']
         require_watashi_map_plan(observed_tier)
-        if result['items']:
-            item, scoped = map_report_for_plan(result['items'][0], observed_tier)
+        items = result['items']
+        if observed_tier == 'plus' and month is None and result['matched'] and not items:
+            # The previous latest map can still be readable after a new entry
+            # even when the map has no monthly capture.
+            retained = await read_maps(me, retained=True, retained_latest_only=True)
+            require_watashi_map_plan(retained['subscription_tier'])
+            if retained['subscription_tier'] == observed_tier:
+                requested = str(UUID(rid))
+                items = [row for row in retained['items'] if row['id'] == requested]
+        if items:
+            item, scoped = map_report_for_plan(items[0], observed_tier)
             return dict(status='ok', item=item, map_subscription_tier=observed_tier,
                         **({'_map_plan_projected': True} if scoped else {}))
         if result['matched']:

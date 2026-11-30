@@ -398,6 +398,49 @@ def test_paid_answer_saves_when_map_refresh_is_disabled(api_harness, monkeypatch
     })
 
 
+@pytest.mark.parametrize(("outcome", "expected_status"), [
+    ("saved", 200), ("unsaved", 503), ("different_answer", 503),
+    ("plan_ended", 403), ("another_owner", 404),
+])
+def test_theme_answer_recovers_only_the_same_saved_answer_after_a_lost_reply(
+        api_harness, monkeypatch, outcome, expected_status):
+    client, state, calls, _, _ = api_harness
+    original_rpc = api.sb_post_rpc
+    answer = "週末の公園なら話しやすいです。\n時計を気にせず聞いてもらえるからです。"
+    question = {**Q, "lane": "theme", "theme": "人間関係"}
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_answer_and_refresh":
+            calls.append((name, payload))
+            if outcome == "plan_ended":
+                state["can_use_theme"] = False
+            if outcome in {"saved", "different_answer", "plan_ended"}:
+                question.update(answer_text=answer if outcome != "different_answer" else "別の回答",
+                                answered_at="2026-11-21T10:00:00Z")
+            raise httpx.ReadError("response lost after answer request")
+        if name == "deep_insight_question_by_id" and state["can_use_theme"]:
+            calls.append((name, payload))
+            if outcome == "another_owner":
+                return httpx.Response(404, json={"code": "P0002"})
+            return httpx.Response(200, json=question)
+        return await original_rpc(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    response = client.post("/deep-insight/answers", headers=AUTH, json={
+        "question_id": QUESTION, "answer_text": answer,
+    })
+    assert response.status_code == expected_status
+    assert calls == [
+        ("deep_insight_answer_and_refresh", {"p_user_id": OWNER, "p_question_id": QUESTION,
+                                             "p_answer_text": answer, "p_enqueue_map": True}),
+        ("deep_insight_question_by_id", {"p_user_id": OWNER, "p_question_id": QUESTION}),
+    ]
+    if outcome == "saved":
+        reread = client.get(f"/deep-insight/questions/{QUESTION}", headers=AUTH)
+        assert response.json()["question"] == reread.json()
+        assert reread.json()["answer_text"] == answer
+
+
 def test_free_status_is_compatible_and_feature_endpoints_are_locked(api_harness):
     client, state, calls, _, _ = api_harness
     state.update(can_use_theme=False, can_use_records=False, record_available_today=False)

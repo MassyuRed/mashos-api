@@ -824,7 +824,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
         validate_piece_nominal_references, validate_piece_personal_evaluations,
         validate_piece_expression_scopes,
         piece_text_nodes, piece_source_text, saved_action_link_marker, _scoped_self_topic,
-        _qualified_self_topic, _scoped_finite_self_person_action,
+        _qualified_self_topic, _scoped_finite_self_person_action, SAVED_PIECE_PARAGRAPH_BREAK,
     )
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact, PieceArtifactPlan, _WRITTEN_CALM_STATE
 
@@ -875,7 +875,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
         for node, evidence in zip(text_nodes, meaning.evidence, strict=True):
             span = spans[node.node_id]
             if (previous is None or evidence.field_path != previous[0]
-                    or re.search(r'[\r\n]', original[previous[1]:span.source_start])):
+                    or SAVED_PIECE_PARAGRAPH_BREAK.search(original[previous[1]:span.source_start])):
                 paragraphs.append([])
             paragraphs[-1].append(node.node_id)
             previous = (evidence.field_path, span.source_end)
