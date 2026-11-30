@@ -57,13 +57,14 @@ async def _select_rows(path: str, *, params: Dict[str, str], timeout: float = _S
         raise RuntimeError(f"select failed path={path} status={resp.status_code} body={(resp.text or '')[:1000]}")
     try:
         data = resp.json()
-    except Exception:
-        return []
-    if isinstance(data, list):
-        return [row for row in data if isinstance(row, dict)]
+    except ValueError as exc:
+        raise RuntimeError(f"account deletion inventory is not valid JSON: {path}") from exc
     if isinstance(data, dict):
-        return [data]
-    return []
+        data = [data]
+    columns = set(params["select"].split(","))
+    if not isinstance(data, list) or any(not isinstance(row, dict) or columns - row.keys() for row in data):
+        raise RuntimeError(f"account deletion inventory has an invalid row shape: {path}")
+    return data
 
 
 async def _delete_required(path: str, *, params: Dict[str, str], timeout: float = _DELETE_TIMEOUT) -> None:

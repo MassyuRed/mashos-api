@@ -223,8 +223,13 @@ def test_first_release_does_not_require_premium_store_skus(catalog, monkeypatch,
     assert all("Plus" in issue for issue in report["blocking_issues"])
 
 
-@pytest.mark.parametrize("premium_live", [False, True])
-def test_release_config_requires_premium_identifiers_only_when_purchasable(monkeypatch, premium_live):
+@pytest.mark.parametrize(
+    "premium_live, ios_ready, android_ready",
+    [(False, True, True), (True, True, True), (False, False, True), (False, True, False)],
+)
+def test_release_config_requires_verification_and_identifiers_for_on_sale_plans(
+    monkeypatch, premium_live, ios_ready, android_ready,
+):
     config = {
         "COCOLON_IAP_PUBLIC_API_BASE_URL": "https://synthetic.invalid",
         "COCOLON_IAP_APPLE_BUNDLE_ID": "synthetic.app",
@@ -248,11 +253,15 @@ def test_release_config_requires_premium_identifiers_only_when_purchasable(monke
         return {"ready": True, "resolved": {"premium_purchasable": premium_live}}
 
     monkeypatch.setattr(release_config, "audit_subscription_bootstrap_runtime", audit_catalog)
+    monkeypatch.setattr(release_config, "_is_ios_verification_ready", lambda: ios_ready)
+    monkeypatch.setattr(release_config, "_is_android_verification_ready", lambda: android_ready)
     report = asyncio.run(release_config.build_subscription_release_report(public_snapshot={
         "plus_sku_ios": "synthetic.plus", "android_plus_base_plan_id": "plus",
         "android_premium_base_plan_id": "unmatched-premium",
     }))
-    assert report["ready"] is not premium_live
+    assert report["ready"] is (ios_ready and android_ready and not premium_live)
+    assert report["backend"]["resolved"]["apple_verification_ready"] is ios_ready
+    assert report["backend"]["resolved"]["google_verification_ready"] is android_ready
     assert bool(report["backend"]["missing_required"]) is premium_live
     assert bool(report["comparison"]["mismatches"]) is premium_live
     required_public = report["public_env_reference"]["required"]

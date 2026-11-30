@@ -12,7 +12,7 @@ Emotion Submit API for Cocolon
 
 設計メモ:
 - 認証:
-    - 原則 Authorization: Bearer <access_token> を必須とする
+    - Authorization: Bearer <access_token> を必須とする
     - access_token は Supabase Auth で発行された JWT を想定
     - 検証は Supabase Auth REST API `/auth/v1/user` を利用する
 - Supabase 接続:
@@ -22,9 +22,7 @@ Emotion Submit API for Cocolon
     - Insert 時は service_role で /rest/v1/emotions に書き込む
       （RLSをバイパスしつつ、明示的に user_id を保存する）
 - 後方互換:
-    - payload.user_id は CURRENT_USER_ID 時代との互換用。基本は使わない。
-    - Authorization ヘッダが無い場合に user_id を使ってよいかどうかは
-      EMOTION_SUBMIT_ALLOW_LEGACY_USER_ID=true で明示的に有効化する。
+    - payload.user_id は旧クライアントとの互換用。保存先は認証した本人とする。
 """
 
 from __future__ import annotations
@@ -112,12 +110,6 @@ FRIEND_EMOTION_FEED_TABLE = (
     or os.getenv("FRIEND_EMOTION_FEED_TABLE")
     or "friend_emotion_feed"
 ).strip() or "friend_emotion_feed"
-ALLOW_LEGACY_USER_ID = os.getenv("EMOTION_SUBMIT_ALLOW_LEGACY_USER_ID", "false").lower() in (
-    "1",
-    "true",
-    "yes",
-)
-
 # Current bridge view is backend read-only. Emotion notification write paths stay
 # on public.friend_notification_settings; this table is for SELECT-only filtering.
 EMOTION_NOTIFICATION_SETTINGS_READ_TABLE = (
@@ -857,7 +849,7 @@ class EmotionItem(BaseModel):
 class EmotionSubmitRequest(BaseModel):
     user_id: Optional[str] = Field(
         default=None,
-        description="後方互換用。原則としてサーバー側では JWT から user_id を確定する。",
+        description="後方互換用。保存先は認証した本人です。",
     )
     emotions: List[Union[EmotionItem, str]] = Field(
         ...,
@@ -2250,17 +2242,9 @@ def register_emotion_submit_routes(app: FastAPI) -> None:
         # 1) ユーザーIDを確定
         access_token = _extract_bearer_token(authorization)
 
-        if access_token:
-            user_id = await _resolve_user_id_from_token(access_token)
-        else:
-            # Authorization が無い場合は、原則 401。
-            if ALLOW_LEGACY_USER_ID and payload.user_id:
-                logger.warning(
-                    "Authorization header is missing; falling back to payload.user_id (legacy mode)."
-                )
-                user_id = payload.user_id  # type: ignore[assignment]
-            else:
-                raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
+        if not access_token:
+            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
+        user_id = await _resolve_user_id_from_token(access_token)
 
         client_meta = extract_client_meta(request.headers)
         has_memo_input = bool(str(payload.memo or "").strip() or str(payload.memo_action or "").strip())

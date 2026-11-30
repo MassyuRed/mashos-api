@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 
 def test_subscription_bootstrap_contract_shape(client, monkeypatch):
     import api_subscription as subscription_module
@@ -103,6 +105,7 @@ def test_subscription_bootstrap_contract_shape(client, monkeypatch):
         }
 
     monkeypatch.setattr(subscription_module, "build_subscription_bootstrap", fake_build_subscription_bootstrap)
+    monkeypatch.setattr(subscription_module, "is_ios_verification_configured", lambda: True)
 
     response = client.get(
         "/subscription/bootstrap",
@@ -185,3 +188,42 @@ def test_subscription_bootstrap_respects_disabled_reason_shape(client, monkeypat
     assert body["client_sales_disabled_reason"] == "このバージョンでは購入できません。"
     assert body["policy"]["review_notice"] == "現在、サブスクリプション販売を一時停止しています。"
     assert body["plans"]["plus"]["emlis_ai"]["reply_length_mode"] == "input_scaled"
+
+
+@pytest.mark.parametrize(
+    "platform, ios_ready, android_ready, client_sales_enabled",
+    [
+        ("ios", False, False, False),
+        ("android", False, False, False),
+        ("ios", True, False, True),
+        ("android", False, True, True),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_subscription_bootstrap_requires_store_verification(
+    client, monkeypatch, platform, ios_ready, android_ready, client_sales_enabled,
+):
+    import api_subscription as subscription_module
+    import subscription_bootstrap_store as catalog
+
+    async def empty_catalog_rows(table, *, params):
+        return []
+
+    monkeypatch.setattr(catalog, "_fetch_rows", empty_catalog_rows)
+    monkeypatch.setattr(subscription_module, "is_ios_verification_configured", lambda: ios_ready)
+    monkeypatch.setattr(subscription_module, "is_android_verification_configured", lambda: android_ready)
+
+    response = client.get("/subscription/bootstrap", headers={"X-Platform": platform} if platform else {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sales_enabled"] is True
+    assert body["client_sales_enabled"] is client_sales_enabled
+    assert bool(body["client_sales_disabled_reason"]) is not client_sales_enabled
+    assert body["plans"]["plus"]["visible"] is True
+    assert body["plans"]["plus"]["purchasable"] is client_sales_enabled
+    assert body["plans"]["premium"]["visible"] is False
+    assert body["plans"]["premium"]["purchasable"] is False
+    assert body["policy"]["restore_enabled"] is True
+    assert body["policy"]["manage_enabled"] is True

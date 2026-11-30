@@ -29,7 +29,6 @@ from typing import Any, Dict, Optional, Sequence, Union
 from fastapi import HTTPException
 
 from api_emotion_submit import (
-    ALLOW_LEGACY_USER_ID,
     EmotionItem,
     _extract_bearer_token,
     _global_summary_activity_date_from_created_at,
@@ -1180,15 +1179,11 @@ def _log_emlis_ai_reply_failure(exc: Exception) -> None:
 async def resolve_authenticated_user_id(
     *,
     authorization: Optional[str],
-    legacy_user_id: Optional[str] = None,
 ) -> str:
     """Resolve authenticated user id with the same policy as `/emotion/submit`."""
     access_token = _extract_bearer_token(authorization)
     if access_token:
         return await _resolve_user_id_from_token(access_token)
-
-    if ALLOW_LEGACY_USER_ID and legacy_user_id:
-        return str(legacy_user_id)
 
     raise HTTPException(
         status_code=401,

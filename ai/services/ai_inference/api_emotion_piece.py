@@ -157,10 +157,7 @@ def register_emotion_piece_routes(app: FastAPI, *, include_preview: bool = True,
         payload: EmotionPiecePreviewRequest,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> EmotionPiecePreviewResponse:
-        user_id = await ResolveEmotionPieceAuthenticatedUserId(
-            authorization=authorization,
-            legacy_user_id=payload.user_id,
-        )
+        user_id = await ResolveEmotionPieceAuthenticatedUserId(authorization=authorization)
         _ = ExtractEmotionPieceClientMeta(request.headers)
 
         normalized = NormalizeEmotionPieceSubmissionPayload(

@@ -523,6 +523,42 @@ def test_background_latest_responds_without_generating_and_status_never_requeues
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('path', ['/self-structure/latest?background=true&ensure=false', '/self-structure/latest/status'])
+def test_retained_map_outage_is_distinct_from_confirmed_empty_for_plus(monkeypatch, path):
+    import api_self_structure as latest
+
+    empty = dict(items=[], subscription_tier='plus', matched=False, history_limit=12)
+    unavailable = True
+
+    async def rpc(name, params):
+        assert params['p_user_id'] == OWNER
+        if name == 'analysis_cumulative_retained_read' and unavailable:
+            raise HTTPException(503, 'analysis_saved_source_unavailable')
+        assert name in {'analysis_cumulative_read', 'analysis_cumulative_retained_read'}
+        return empty
+
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setattr(service, '_rpc', rpc)
+    monkeypatch.setattr(service, 'map_refresh_status', AsyncMock(return_value=None))
+    monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    latest.register_self_structure_routes(app)
+
+    async def scenario():
+        nonlocal unavailable
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://synthetic') as client:
+            headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Retained-Read': 'v1'}
+            failed = await client.get(path, headers=headers)
+            assert failed.status_code == 503
+            unavailable = False
+            confirmed = await client.get(path, headers=headers)
+            assert confirmed.status_code == 200
+            assert confirmed.json()['has_visible_content'] is False
+            assert confirmed.json()['skip_reason'] == 'analysis_saved_map_unavailable'
+
+    asyncio.run(scenario())
+
+
 def test_background_manual_update_keeps_current_until_worker_commits_and_preserves_sync_default(monkeypatch):
     import api_self_structure as latest
     store = OwnedStore()

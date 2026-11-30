@@ -2107,6 +2107,21 @@ def test_9b_initial_follow_is_not_selected_by_model_alias_alone(natural_case, qd
         '古い入場券の裏の星の形が好きだったと聞いて、Emlisもその星を見てみたくなりました。',
         '古い入場券の裏の星の形が大好きだったと聞いて、Emlisもその星を見てみたくなりました。',
         id='new-scene'),
+    pytest.param(
+        '祭りの手ぬぐいの藍色が、とても好きでした。',
+        '祭りの手ぬぐいの藍色が好きだったと聞いて、その藍色のことを教えてくださって、Emlisもうれしいです。',
+        '祭りの手ぬぐいの藍色がとても好きだったと聞いて、その藍色のことを教えてくださって、Emlisもうれしいです。',
+        id='written-strong-adverb'),
+    pytest.param(
+        '海辺の古い案内板の絵が好きでした。',
+        '海辺の古い案内板の絵が、すごく好きだったんですね。絵のことを教えてもらえて、Emlisもうれしいです。',
+        '海辺の古い案内板の絵が、好きだったんですね。絵のことを教えてもらえて、Emlisもうれしいです。',
+        id='ordinary-follow-after-reception'),
+    pytest.param(
+        '海辺の古い案内板の絵がすごく好きでした。',
+        '海辺の古い案内板の絵が、すごく好きだったんですね。絵のことを教えてもらえて、Emlisもうれしいです。',
+        '海辺の古い案内板の絵が、すごく好きだったんですね。絵のことを教えてもらえて、Emlisもうれしいです。',
+        id='authored-strength-with-follow'),
 ])
 def test_free_initial_past_preference_preserves_degree_in_listener_reply(
         natural_case, qdb, monkeypatch, memo, raw, expected):

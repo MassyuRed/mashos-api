@@ -5,7 +5,7 @@ import base64
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, NoReturn, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
@@ -40,6 +40,11 @@ async def _read_json_body(request: Request) -> Dict[str, Any]:
     except Exception:
         return {}
 
+
+
+async def _retry_notification(notification_id: Any, reason: str) -> NoReturn:
+    await mark_store_notification_processed(notification_id, processed=False, error_message=reason)
+    raise HTTPException(status_code=503, detail="Store notification processing is temporarily unavailable.")
 
 
 def _require_optional_bearer(header_value: Optional[str], expected_token_env: str) -> None:
@@ -115,8 +120,7 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
                 return {"ok": True, "logged_only": True}
 
             if not is_android_verification_configured():
-                await mark_store_notification_processed(notification.get("id"), processed=False, error_message="google_verification_not_configured")
-                return {"ok": True, "logged_only": True}
+                await _retry_notification(notification.get("id"), "google_verification_not_configured")
 
             try:
                 verified = await verify_android_subscription(purchase_token=purchase_token, product_id=product_id)
@@ -145,10 +149,11 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
         except PurchaseOwnershipConflictError as exc:
             await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
             return {"ok": True, "conflict": True}
+        except HTTPException:
+            raise
         except Exception as exc:
-            logger.warning("Google webhook processing failed: %s", exc)
-            await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
-            return {"ok": True, "processed": False}
+            logger.warning("Google webhook processing failed: %s", type(exc).__name__)
+            await _retry_notification(notification.get("id"), "processing_failed")
 
     @app.post("/subscription/webhooks/apple")
     async def apple_subscription_webhook(request: Request) -> Dict[str, Any]:
@@ -176,8 +181,7 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
                 return {"ok": True, "logged_only": True}
 
             if not is_ios_verification_configured():
-                await mark_store_notification_processed(notification.get("id"), processed=False, error_message="ios_verification_not_configured")
-                return {"ok": True, "logged_only": True}
+                await _retry_notification(notification.get("id"), "ios_verification_not_configured")
 
             try:
                 verified = await verify_ios_subscription(transaction_id=transaction_id, product_id=product_id)
@@ -201,7 +205,8 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
         except PurchaseOwnershipConflictError as exc:
             await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
             return {"ok": True, "conflict": True}
+        except HTTPException:
+            raise
         except Exception as exc:
-            logger.warning("Apple webhook processing failed: %s", exc)
-            await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
-            return {"ok": True, "processed": False}
+            logger.warning("Apple webhook processing failed: %s", type(exc).__name__)
+            await _retry_notification(notification.get("id"), "processing_failed")

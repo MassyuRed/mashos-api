@@ -174,6 +174,14 @@ def _normalize_platform(platform: Optional[str]) -> Optional[str]:
 
 
 
+def _store_verification_ready(platform: Optional[str]) -> bool:
+    if platform == "ios":
+        return is_ios_verification_configured()
+    if platform == "android":
+        return is_android_verification_configured()
+    return is_ios_verification_configured() and is_android_verification_configured()
+
+
 def _receipt_fingerprint(receipt: Optional[str]) -> Optional[str]:
     raw = str(receipt or "").strip()
     if not raw:
@@ -449,7 +457,14 @@ async def _persist_or_conflict(user_id: str, verified_purchase: VerifiedPurchase
 def register_subscription_routes(app: FastAPI) -> None:
     @app.get("/subscription/bootstrap", response_model=SubscriptionBootstrapResponse)
     async def subscription_bootstrap(request: Request) -> SubscriptionBootstrapResponse:
-        bundle = await build_subscription_bootstrap(client_meta=extract_client_meta(request.headers))
+        client_meta = extract_client_meta(request.headers)
+        bundle = await build_subscription_bootstrap(client_meta=client_meta)
+        platform = _normalize_platform(client_meta.get("platform"))
+        if bundle["client_sales_enabled"] and not _store_verification_ready(platform):
+            bundle["client_sales_enabled"] = False
+            bundle["client_sales_disabled_reason"] = "現在、サブスクリプションのお申し込みを受け付けていません。"
+            for plan in bundle["plans"].values():
+                plan["purchasable"] = False
         return SubscriptionBootstrapResponse(**bundle)
 
     @app.get("/subscription/me", response_model=SubscriptionMeResponse)
@@ -546,9 +561,7 @@ def register_subscription_routes(app: FastAPI) -> None:
         raw_payload = _storage_payload(req, plan_code=desired_plan_code, store_ref=store_ref)
         verification_mode = ""
 
-        verifier_available = (
-            is_android_verification_configured() if store == "android" else is_ios_verification_configured()
-        )
+        verifier_available = _store_verification_ready(store)
 
         if verifier_available:
             verified_purchase: Optional[VerifiedPurchase] = None

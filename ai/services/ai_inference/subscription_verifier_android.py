@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import time
 from typing import Any, Dict, Optional
@@ -19,7 +18,6 @@ from subscription_projection import (
     normalize_plan_code,
 )
 
-logger = logging.getLogger("subscription_verifier_android")
 
 _GOOGLE_SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 _GOOGLE_TOKEN_CACHE: Dict[str, Any] = {"access_token": None, "expires_at": 0.0}
@@ -230,11 +228,7 @@ async def acknowledge_android_subscription(*, purchase_token: str, product_id: s
             json={},
         )
     if resp.status_code >= 300:
-        logger.warning(
-            "Failed to acknowledge Android subscription: status=%s body=%s",
-            resp.status_code,
-            resp.text[:800],
-        )
+        raise AndroidVerificationError(f"Google Play acknowledgement failed: HTTP {resp.status_code}")
 
 
 async def verify_android_subscription(*, purchase_token: str, product_id: Optional[str] = None) -> VerifiedPurchase:

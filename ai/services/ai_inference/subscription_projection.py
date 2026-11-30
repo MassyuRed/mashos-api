@@ -747,8 +747,8 @@ async def mark_store_notification_processed(notification_id: Any, *, processed: 
         "processed_at": datetime.now(timezone.utc).isoformat(),
         "error_message": clean_optional_str(error_message),
     }
-    return await patch_rows(
-        NOTIFICATION_LOG_TABLE,
-        filters={"id": f"eq.{notification_id}"},
-        patch=patch,
-    )
+    filters = {"id": f"eq.{notification_id}"}
+    if not processed:
+        # A late retry failure must not reopen a notification already processed by another delivery.
+        filters["processed"] = "eq.false"
+    return await patch_rows(NOTIFICATION_LOG_TABLE, filters=filters, patch=patch)

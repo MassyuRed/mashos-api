@@ -395,14 +395,16 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
         raise HTTPException(503, 'analysis_saved_artifact_invalid') from None
 
 
-async def _retained_map(user_id, tier, *, retained_read):
+async def _retained_map(user_id, tier, *, retained_read, confirmed_no_structure):
     # Older Premium clients can open an IF from any map they receive as "latest".
     if tier == 'premium' and not retained_read:
         return None
     try:
         previous = await read_maps(user_id, retained=True, retained_latest_only=not retained_read)
     except HTTPException as exc:
-        if not 500 <= exc.status_code < 600:
+        # For Plus, an unavailable retained read cannot establish an empty map.
+        # Preserve a structural result already established by the current read.
+        if not 500 <= exc.status_code < 600 or (tier == 'plus' and not confirmed_no_structure):
             raise
         return None
     if previous['items'] and (retained_read or previous['subscription_tier'] != 'premium'):
@@ -940,7 +942,8 @@ async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_
             return current
         if not monthly and not current['has_visible_content']:
             previous = await _retained_map(owner, current['map_subscription_tier'],
-                retained_read=retained_read)
+                retained_read=retained_read,
+                confirmed_no_structure=current['skip_reason'] == NO_ACCEPTED_MAP_STRUCTURE)
             if previous:
                 if paid_only and not watashi_map_plan_allowed(previous['subscription_tier']):
                     return _response(None, tier=previous['subscription_tier'])
@@ -1454,16 +1457,17 @@ async def map_status(user_id, *, retained_read=False):
         logging.getLogger(__name__).warning('Analysis refresh status read failed')
         refresh_status = 'failed'
     retained = False
+    confirmed_no_structure = refresh_status == NO_ACCEPTED_MAP_STRUCTURE or result.get('withheld', False)
     if row is None:
         previous = await _retained_map(user_id, result['subscription_tier'],
-            retained_read=retained_read)
+            retained_read=retained_read, confirmed_no_structure=confirmed_no_structure)
         if previous:
             if not watashi_map_plan_allowed(previous['subscription_tier']):
                 return dict(has_visible_content=False, map_subscription_tier=previous['subscription_tier'])
             result = previous
             row = previous['items'][0]
             retained = True
-    analysis_unavailable = row is None and (refresh_status == NO_ACCEPTED_MAP_STRUCTURE or result.get('withheld'))
+    analysis_unavailable = row is None and confirmed_no_structure
     skip_reason = PREVIOUS_MAP_RETAINED if retained else None
     if row is None:
         skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'

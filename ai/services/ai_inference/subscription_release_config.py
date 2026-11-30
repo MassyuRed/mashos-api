@@ -288,6 +288,13 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
     if android_plus_ids and android_premium_ids and set(android_plus_ids) == set(android_premium_ids):
         warnings.append("Android plus/premium product ids are shared. This is expected when Google Play uses one subscription product with multiple base plans.")
 
+    apple_verification_ready = _is_ios_verification_ready()
+    google_verification_ready = _is_android_verification_ready()
+    if not apple_verification_ready:
+        warnings.append("iOS purchase verification could not load its runtime configuration.")
+    if not google_verification_ready:
+        warnings.append("Android purchase verification could not load its runtime configuration.")
+
     backend_resolved = {
         "public_api_base_url": public_api_base_url,
         "ios_bundle_id": ios_bundle_id,
@@ -304,8 +311,8 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         "allow_unverified": allow_unverified,
         "allow_unverified_user_ids_count": len(_csv_env("COCOLON_IAP_ALLOW_UNVERIFIED_USER_IDS")),
         "apple_try_sandbox": try_sandbox,
-        "apple_verification_ready": _is_ios_verification_ready(),
-        "google_verification_ready": _is_android_verification_ready(),
+        "apple_verification_ready": apple_verification_ready,
+        "google_verification_ready": google_verification_ready,
         "apple_notifications": {
             "production_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
             "sandbox_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
@@ -353,6 +360,8 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
     ready = (
         len(backend_missing) == 0
         and not allow_unverified
+        and apple_verification_ready
+        and google_verification_ready
         and comparison.get("ready", False)
         and runtime_bootstrap.get("ready", False)
     )

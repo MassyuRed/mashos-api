@@ -16,7 +16,6 @@ DAY = timedelta(days=1)
 EMOTION_KEYS: Tuple[str, ...] = ("joy", "sadness", "anxiety", "anger", "calm")
 KEY_TO_JP = {"joy": "喜び", "sadness": "悲しみ", "anxiety": "不安", "anger": "怒り", "calm": "平穏"}
 JP_TO_KEY = {v: k for k, v in KEY_TO_JP.items()}
-SELF_INSIGHT_LABELS = {"自己理解", "SelfInsight"}
 STRENGTH_SCORE = {"weak": 1, "medium": 2, "strong": 3}
 
 LABEL_CURRENT_WEATHER = "今のこころグラフ"
@@ -180,21 +179,27 @@ def _normalize_details(row: Dict[str, Any]) -> List[Dict[str, Any]]:
     if isinstance(details, list) and details:
         return [item for item in details if isinstance(item, dict)]
     emotions = row.get("emotions") if isinstance(row.get("emotions"), list) else []
-    return [{"type": token, "strength": "medium"} for token in emotions if str(token or "").strip()]
+    return [{"type": token} for token in emotions if str(token or "").strip()]
+
+
+def _row_emotion_selection(row: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    selected: Dict[str, Optional[str]] = {}
+    for item in _normalize_details(row):
+        key = _map_emotion_key(item.get("type") or item.get("emotion") or item.get("key"))
+        if not key:
+            continue
+        selected.setdefault(key, None)
+        strength = str(item.get("strength") or item.get("level") or "").strip().lower()
+        # Legacy aliases can repeat a selection. Keep the strongest explicit
+        # choice, independent of the chart's fallback for an unstated strength.
+        if STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected[key] or "", 0):
+            selected[key] = strength
+    return selected
 
 
 def _row_emotion_weights(row: Dict[str, Any]) -> Dict[str, int]:
-    weights = {key: 0 for key in EMOTION_KEYS}
-    for item in _normalize_details(row):
-        raw_type = str(item.get("type") or item.get("emotion") or item.get("key") or "").strip()
-        if raw_type in SELF_INSIGHT_LABELS:
-            continue
-        key = _map_emotion_key(raw_type)
-        if not key:
-            continue
-        strength = str(item.get("strength") or item.get("level") or "medium").strip().lower()
-        weights[key] += int(STRENGTH_SCORE.get(strength, STRENGTH_SCORE["medium"]))
-    return weights
+    selected = _row_emotion_selection(row)
+    return {key: STRENGTH_SCORE[selected[key] or "medium"] if key in selected else 0 for key in EMOTION_KEYS}
 
 
 def _dominant_key_from_weights(weights: Dict[str, int]) -> Optional[str]:
@@ -643,16 +648,8 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=N
 
 
 def _recorded_emotion_selection(row):
-    selected = {KEY_TO_JP[key]: None for key, weight in _row_emotion_weights(row).items() if weight}
-    details = row.get("emotion_details")
-    for item in details if isinstance(details, list) else ():
-        if not isinstance(item, dict):
-            continue
-        label = KEY_TO_JP.get(_map_emotion_key(item.get("type") or item.get("emotion") or item.get("key")))
-        strength = str(item.get("strength") or item.get("level") or "").strip().lower()
-        if label in selected and STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected[label], 0):
-            selected[label] = strength
-    return selected
+    selected = _row_emotion_selection(row)
+    return {KEY_TO_JP[key]: selected[key] for key in EMOTION_KEYS if key in selected}
 
 
 async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None):

@@ -54,6 +54,26 @@ def test_actual_input_shape_counts_records_once_and_strength_weights_sum_to_100(
     assert "memo" not in str(result)
 
 
+@pytest.mark.parametrize("details,legacy_tags,weight,strength", [
+    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "strong"}], [], 3, "strong"),
+    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "unknown"}], [], 1, "weak"),
+    ([], ["joy", "喜び"], 2, None),
+])
+def test_chart_counts_one_strength_per_emotion_per_record(details, legacy_tags, weight, strength):
+    duplicate = dict(row("2026-11-08T09:10:00+09:00", id="duplicate"),
+                     emotion_details=details, emotions=legacy_tags)
+    another = row("2026-11-08T10:10:00+09:00", ("喜び", "weak"), ("不安", "medium"), id="another")
+
+    for period in ("today", "week", "month"):
+        result = build([duplicate, another], period=period)
+        assert result["summary"]["input_count"] == 2
+        assert result["summary"]["emotion_weights"]["joy"] == weight + 1
+        assert result["summary"]["emotion_weights"]["anxiety"] == 2
+    records = build([duplicate, another])["time_buckets"][1]["records"]
+    assert records[0]["emotions"] == [{"key": "joy", "weight": weight}]
+    assert weather._recorded_emotion_selection(duplicate) == {"喜び": strength}
+
+
 def test_today_bands_are_JST_and_future_slots_are_separate_from_missing():
     result = weather.build_live_kokoro_weather_from_rows([
         row("2026-11-07T14:59:59Z", ("喜び", "strong")),

@@ -191,9 +191,13 @@ _INITIAL_FEELING = (
 _INITIAL_SELF_TOPIC = r"(?:私|わたし|僕|ぼく|俺|おれ)は"
 _INITIAL_PREFERENCE = re.compile(
     rf"(?P<speaker>{_INITIAL_SELF_TOPIC})?(?P<anchor>[^、，,\r\n]+)が(?P<feeling>大?好き)(?P<time>だ|です|だった|でした)")
+_PAST_PREFERENCE_DEGREE = r"が[、，,]?[ \t\u3000]*(?P<degree>(?:とても|すごく|大)?)好き"
+_PAST_PREFERENCE_SOURCE = re.compile(
+    rf"(?:{_INITIAL_SELF_TOPIC})?(?P<anchor>[^、，,\r\n]+)"
+    rf"{_PAST_PREFERENCE_DEGREE}(?:だった|でした)")
 _PAST_PREFERENCE_RECEPTION = re.compile(
-    r"が[、，,]?[ \t]*(?P<degree>(?:とても|すごく|大)?)好き"
-    r"(?:(?:だった|でした)(?:の|ん)ですね[。．]?\Z|だったと聞(?:いて|けて)[、，][ \t]*(?=\S))")
+    rf"{_PAST_PREFERENCE_DEGREE}"
+    r"(?:(?:だった|でした)(?:の|ん)ですね(?:[。．]|\Z)|だったと聞(?:いて|けて)[、，][ \t]*(?=\S))")
 _INITIAL_REASON = re.compile(
     rf"(?P<anchor>[^、，,\r\n]+)(?P<connector>ので|から)[、，,]\s*{_INITIAL_SELF_TOPIC}(?P<feeling>{_INITIAL_FEELING})")
 _INITIAL_REASON_RECEPTION = re.compile(
@@ -1771,8 +1775,8 @@ def preserve_initial_mirrored_source(reply, request):
     reason = _INITIAL_REASON.fullmatch(memo)
     if reason is not None:
         return _preserve_mirrored_reason(reply, reason)
-    source = _INITIAL_PREFERENCE.fullmatch(memo)
-    if source is None or source['time'] not in {'だった', 'でした'}:
+    source = _PAST_PREFERENCE_SOURCE.fullmatch(memo)
+    if source is None:
         return reply
     anchor = source['anchor']
     if (any(cue in anchor for cue in ('は', 'も', 'が', 'けど', 'けれど', 'のに', '一方', 'によると'))
@@ -1780,11 +1784,10 @@ def preserve_initial_mirrored_source(reply, request):
         return reply
     tail = reply.text[len(anchor):]
     reception = _PAST_PREFERENCE_RECEPTION.match(tail)
-    strong = source['feeling'] == '大好き'
-    if reception is None or bool(reception['degree']) == strong:
+    degree = source['degree']
+    if reception is None or bool(reception['degree']) == bool(degree):
         return reply
     start, end = reception.span('degree')
-    degree = '大' if strong else ''
     return replace(reply, text=anchor + tail[:start] + degree + tail[end:])
 
 
