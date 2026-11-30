@@ -478,6 +478,72 @@ async def test_confirmed_question_returns_and_rereads_while_lock_release_is_pend
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("competition", ["acquired", "write"])
+async def test_concurrent_plus_theme_uses_the_confirmed_question_while_lock_cleanup_waits(
+        api_harness, monkeypatch, competition):
+    sync_client, state, calls, _, _ = api_harness
+    question = {**Q, "lane": "theme", "theme": "人間関係"}
+    available_at = "2026-11-22T10:00:00Z"
+    state.update(can_use_records=False, theme_available_today=True)
+    saved_rpc, acquire = api.sb_post_rpc, api.try_acquire_lock
+    started, finish_release, released = (asyncio.Event() for _ in range(3))
+    model_calls, issue_writes = [], []
+
+    async def grant(**kwargs):
+        lease = await acquire(**kwargs)
+        if competition == "acquired":
+            state.update(theme=question, theme_next_available_at=available_at)
+        return lease
+
+    async def generate(*_args, **_kwargs):
+        model_calls.append(QUESTION)
+        return SimpleNamespace(candidate=SimpleNamespace(
+            text=question["question_text"], question_key="question-key", text_key="text-key", receipt={}))
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            issue_writes.append(payload)
+            state.update(theme=question, theme_next_available_at=available_at)
+            return httpx.Response(200, json={"status": "existing", "question": question,
+                                             "theme_next_available_at": available_at})
+        if name == "deep_insight_question_by_id":
+            assert payload == {"p_user_id": OWNER, "p_question_id": QUESTION}
+            return httpx.Response(200, json=question)
+        return await saved_rpc(name, payload, timeout=timeout)
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        started.set()
+        try:
+            await finish_release.wait()
+        finally:
+            released.set()
+
+    monkeypatch.setattr(api, "try_acquire_lock", grant)
+    monkeypatch.setattr(api, "generate_question", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "release_lock", release)
+    monkeypatch.setattr(api, "_GENERATION_BUDGET_SECONDS", 0.1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(sync_client.app),
+                                 base_url="http://testserver", headers=AUTH) as client:
+        try:
+            result = await client.post("/deep-insight/questions", json={"lane": "theme", "theme": "仕事・学び"})
+            assert result.status_code == 200, result.text
+            assert result.json() == {"status": "existing", "question": question,
+                                     "theme_next_available_at": available_at}
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert not released.is_set()
+            by_id = await client.get(f"/deep-insight/questions/{QUESTION}")
+            assert by_id.status_code == 200 and by_id.json() == question
+            expected = 1 if competition == "write" else 0
+            assert len(model_calls) == len(issue_writes) == expected
+            assert not any(name == "deep_insight_answer_and_refresh" for name, _ in calls)
+        finally:
+            finish_release.set()
+    await asyncio.wait_for(released.wait(), timeout=1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lane", ["records", "theme"])
 async def test_withheld_question_returns_while_lock_release_is_pending(api_harness, monkeypatch, lane):
     sync_client, state, calls, answers, context = api_harness

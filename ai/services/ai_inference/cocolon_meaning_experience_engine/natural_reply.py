@@ -1638,14 +1638,24 @@ _INITIAL_REQUESTED_TASK = re.compile(
 _INITIAL_REQUEST_SETTING = re.compile(r'(?P<setting>[^。！？、，\r\n]{1,22}当番で)[、，]')
 _INITIAL_TIME_CONCESSION = re.compile(
     r"(?P<scope>[^。！？、，\r\n]{0,25}時間)は(?P<state>あった|少なかった)(?:けれど|が)[、，]")
+_INITIAL_LATER_REALIZATION = re.compile(
+    r'(?:^|(?<=[。！？\r\n]))(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
+    r'(?P<fact>[^。！？、，\r\n]{4,70}?)と(?:気づいた|気付きました|気づきました|分かった|わかった)'
+    r'(?=[。！？\r\n]|$)')
+_IMMEDIATE_TIME = r'(?:その)?直後(?:に(?:は|も)?)?|すぐ(?:に(?:は|も)?)?'
 _INITIAL_TENTATIVE_ASSIGNMENT = re.compile(
     r"(?P<condition>[^。！？、，\r\n]{2,35}のに)決まったよう(?=で)")
 _INITIAL_OFFERED_TASK = re.compile(
     r"(?P<task>[^。！？、，\r\n]{2,44})すと伝えて引き受けた(?=[。！？\r\n]|$)")
 _INITIAL_CASUAL_CLOSING = re.compile(r"(?P<plain>だった|かった|(?<![まで])した)ね。|(?P<past>た|だ)んだ。")
+_INITIAL_EMOTION_LABEL = r"(?:喜び|悲しみ|怒り|不安|平穏)"
 _INITIAL_STRENGTH_READOUT = re.compile(
-    r"(?<=[。！？])その(?P<emotion>喜び|悲しみ|怒り|不安|平穏)[はが]中程度だったよう"
+    rf"(?<=[。！？])その(?P<emotion>{_INITIAL_EMOTION_LABEL})[はが]中程度だったよう"
     r"(?P<closing>です。|ですが[、，])")
+_INITIAL_SHARED_STRENGTH_READOUT = re.compile(
+    rf"(?P<emotions>{_INITIAL_EMOTION_LABEL}(?:[とや・]{_INITIAL_EMOTION_LABEL})+)"
+    r"(?P<readout>[、，][ \t\u3000]*(?:どちらも|両方とも|ともに|いずれも|それぞれ)中程度の(?:強さ|強度)で)"
+    r"(?=交錯|重な|入り[交混]じ|混[じざ])")
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
     r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
 _INITIAL_ACTION_PREDICATES = {'見た': '見る', '開けた': '開ける', '閉じた': '閉じる',
@@ -1812,6 +1822,28 @@ def _preserve_calm_as_selection(text, original, current):
     return retained
 
 
+def _preserve_later_realization(text, written, current, history):
+    """Keep relative timing on a realization whose wording can be matched."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    sources = tuple(_INITIAL_LATER_REALIZATION.finditer(written))
+    if len(sources) != 1 or re.search(_IMMEDIATE_TIME, current + '\n' + history):
+        return text
+    source, = sources
+    if current[source.start():source.end()] != source.group() or not source['fact'].strip():
+        return text
+    visible = _top_level_text(text)
+    if visible is None:
+        return text
+    realization = re.compile(rf'(?<![ぁ-んァ-ヶ一-龯])(?P<time>{_IMMEDIATE_TIME})[、， ]*{re.escape(source["fact"])}'
+        r'(?:と(?:いう(?:事実|現実)が)?|こと(?:が|に))(?:気[づ付]|分か|わか)')
+    matches = tuple(realization.finditer(visible))
+    if len(matches) != 1:
+        return text
+    start, end = matches[0].span('time')
+    return text[:start] + source['time'] + text[end:]
+
+
 def preserve_initial_request_and_time(reply, request, *, receive_free_praise_contrast=False):
     """Keep written qualifiers when the initial reply restates the same phrase."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -1874,6 +1906,7 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
             if text[start:end] != apparent or _INITIAL_UNCERTAIN_RESTATEMENT.match(visible, end):
                 continue
             text = text[:start] + written_clause + text[end:]
+    text = _preserve_later_realization(text, written, current, history)
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
     # Courtesy and a raw strength readout can be wrong even when the
@@ -1890,6 +1923,11 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
             if match['emotion'] in selected:
                 transition = '' if match['closing'] == 'です。' else 'でも、'
                 text = text[:match.start()] + transition + text[match.end():]
+        for match in reversed(tuple(_INITIAL_SHARED_STRENGTH_READOUT.finditer(_top_level_text(text)))):
+            emotions = set(re.split('[とや・]', match['emotions']))
+            if len(emotions) > 1 and emotions <= selected:
+                start, end = match.span('readout')
+                text = text[:start] + 'が' + text[end:]
     return replace(reply, text=text) if text != reply.text else reply
 
 

@@ -292,6 +292,75 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
     assert all(x not in public for x in ("source_prefix_ref", "material_json", "NATURAL_REPLY", "self-hosted-test-4b"))
 
 
+@pytest.mark.parametrize('variant', ['stored-replay', 'another-pair', 'authored', 'quoted', 'tempered', 'old-receipt'])
+def test_initial_shared_strength_uses_the_authored_feelings_without_reading_the_scale(
+        natural_case, qdb, monkeypatch, variant):
+    from cocolon_meaning_experience_engine import natural_reply
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    memo = '祖父が使っていた木の定規を見つけました。懐かしくて嬉しいのに、もう話せないと思うと寂しくもなりました。'
+    raw = ('祖父が使っていた木の定規を見つけ、懐かしさと喜びを感じたその瞬間、Emlisもその温かさに触れたようです。'
+           'でも、同時に「もう話せない」という寂しさも、その定規の重みと共に確かにありましたね。'
+           '喜びと悲しみ、どちらも中程度の強さで交錯するその気持ち、Emlisはよく分かります。')
+    expected = raw.replace('喜びと悲しみ、どちらも中程度の強さで', '喜びと悲しみが')
+    emotions = ['喜び', '悲しみ']
+    if variant == 'another-pair':
+        memo = '発表の順番が決まって少し不安でした。やることが分かるとほっとする気持ちもありました。'
+        raw = '発表の順番が決まったのですね。不安と平穏、いずれも中程度の強度で重なっていたと伝わりました。'
+        expected = '発表の順番が決まったのですね。不安と平穏が重なっていたと伝わりました。'
+        emotions = ['不安', '平穏']
+    elif variant == 'authored':
+        memo += '喜びと悲しみはどちらも中程度の強さで交錯していました。'
+        expected = raw
+    elif variant == 'quoted':
+        raw = '「喜びと悲しみ、どちらも中程度の強さで交錯する」と表現していたのですね。'
+        expected = raw
+    elif variant == 'tempered':
+        raw = 'どうしても懐かしく、同時に少し寂しくなったのですね。Emlisも、その両方を大切に受け止めたいです。'
+        expected = raw
+    elif variant == 'old-receipt':
+        expected = raw
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action='',emotions=$3,emotion_details=$4 where id=$1", [
+        parent, memo, emotions, json.dumps([dict(type=label, strength='medium') for label in emotions])])
+    sent = []
+
+    def transport(request):
+        sent.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+
+    async def rpc(name, payload, **kwargs):
+        if any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    with monkeypatch.context() as previous_operation:
+        if variant == 'old-receipt':
+            previous_operation.setattr(natural_reply, '_INITIAL_SHARED_STRENGTH_READOUT', re.compile(r'(?!)'))
+            previous_operation.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+        result = run(owner.start(user, parent))
+    if variant == 'old-receipt':
+        assert result['can_retry']
+        result = run(owner.action(user, result['thread_id'], action='retry_response', expected_revision=result['revision'],
+            idempotency_key='finish-saved-strength-receipt', operation_id=result['operation_id']))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize('tier,memo,action,emotions,raw,expected', [
     ('free', '返却棚の青い札を今日中に戻せたので、閉館に間に合ってほっとした。',
      '返却棚に青い札を戻した。由衣さんには、戻した場所だけ伝えた。', ['平穏'],
@@ -386,6 +455,31 @@ def test_initial_reply_does_not_rewrite_quoted_assignment_or_an_explicit_past_as
     material = dict(current=current, past_user_records=[dict(original=old)])
     assert preserve_initial_request_and_time(
         reply, NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))) == reply
+
+
+@pytest.mark.parametrize(('memo', 'raw', 'expected'), [
+    ('先輩が電話で「この案も読んでみる」と言っただけなのに、採用された気がして一瞬喜んだ。後からまだ何も決まっていないと気づいた。',
+     '先輩の「この案も読んでみる」という言葉に、一瞬だけ「採用された」という期待で喜ばれたんですね。'
+     'でも、その直後にはまだ何も決まっていないという現実がわかり、不安も湧いてきたのですね。',
+     '先輩の「この案も読んでみる」という言葉に、一瞬だけ「採用された」という期待で喜ばれたんですね。'
+     'でも、後からまだ何も決まっていないという現実がわかり、不安も湧いてきたのですね。'),
+    ('カレンダーを閉じた。あとで時間割がまだ届いていないと分かった。',
+     '時間割を待っていたんですね。すぐに時間割がまだ届いていないことに気づいたのですね。',
+     '時間割を待っていたんですね。あとで時間割がまだ届いていないことに気づいたのですね。'),
+    ('カレンダーを閉じた。すぐに時間割がまだ届いていないと分かった。',
+     'すぐに時間割がまだ届いていないことに気づいたのですね。', None),
+    ('カレンダーを閉じた。あとで時間割がまだ届いていないと分かった。',
+     '「すぐに時間割がまだ届いていないことに気づいた」と聞いたのですね。', None),
+    ('カレンダーを閉じた。あとで時間割がまだ届いていないと分かった。',
+     '直後に予定がまだ変更されていないことに気づいたのですね。', None),
+])
+def test_initial_reply_preserves_a_written_later_realization(memo, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time
+
+    material = {'current': {'memo': memo, 'memo_action': '', 'emotion_details': []}}
+    request = NaturalReplyInput('source', json.dumps(material, ensure_ascii=False))
+    reply = NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert preserve_initial_request_and_time(reply, request).text == (expected or raw)
 
 
 @pytest.mark.parametrize('variant', ['earlier', 'also_current', 'no_history', 'future', 'corrected', 'reported', 'distinct'])

@@ -256,6 +256,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
     try:
         state, result = await _issue_state(owner, command.lane)
         if result is not None:
+            release_in_background = result.status == "existing"
             return _Attempt(result.status, result)
         if state.day.isoformat() != day:
             return _Attempt("source_changed", QuestionResult(status="no_question"))
@@ -274,7 +275,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             "p_grounding_receipt": candidate.receipt,
         })
         result = _stored(QuestionResult, saved)
-        release_in_background = result.status == "issued" and result.question is not None
+        release_in_background = result.status in ("issued", "existing") and result.question is not None
         return _Attempt("source_changed_or_duplicate" if result.status == "no_question" else result.status, result)
     finally:
         if release_in_background:
