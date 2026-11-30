@@ -1771,6 +1771,88 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
     return replace(reply, text=separated + reception)
 
 
+_HISTORY_SAME_OCCASION = re.compile(r'同じ(?:出来事|場面)(?:に対して|について|を)')
+_HISTORY_REINTERPRETATION = re.compile(
+    r'捉え直したことに(?:触れ|応じ)|捉え直されています|測り直している(?:のだ|よう)')
+_HISTORY_CURRENT_REASON = re.compile(
+    r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
+
+
+def preserve_distinct_initial_history_occasions(reply, request):
+    """Repair a cross-record reinterpretation unsupported by either original."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
+        return reply
+    writer = json.loads(request.writer_material_json)
+    focus = writer.get('history_followup')
+    if writer.get('source_context_version') != SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION or not focus:
+        return reply
+    visible = _top_level_text(reply.text)
+    if (not visible or not _HISTORY_SAME_OCCASION.search(visible)
+            or not _HISTORY_REINTERPRETATION.search(visible)):
+        return reply
+    written = [field['text'] for record in writer['records'] for field in record['active_fields']]
+    if any(_HISTORY_SAME_OCCASION.search(text) or _HISTORY_REINTERPRETATION.search(text) for text in written):
+        return reply
+    original = json.loads(request.material_json)['current']
+    reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
+    if reason is None:
+        return reply
+    previous, current = (focus['以前に別の記録に書かれた気持ち'], focus['今回書かれた気持ち'])
+    text = (f'前の記録では「{previous}」と聞かせてくださいましたね。'
+            f'今回は「{current}」と書いて、その理由も「{reason["reason"]}」と伝えてくださいました。'
+            'その言葉をEmlisは大切に受け止めています。')
+    return replace(reply, text=text)
+
+
+_UNWRITTEN_JOY_EXPECTATION = re.compile(r'(?:嬉|うれ)しいはずなのに')
+_UNWRITTEN_MIXED_FEELING = re.compile(r'(?:寂|さみ)しいような[、,]\s*(?:あるいは)?焦りのような不安が混ざ')
+_AUTHORED_EXPECTATION_OR_FEELING = re.compile(r'(?:嬉|うれ)しい(?:はず|に違いない|と思)|寂|さみし|焦')
+
+
+def preserve_initial_written_contrast_reason(reply, request, thread_request):
+    """Keep a stated negative appraisal and its reason when the reply invents other feelings."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_thread_history import _original_event_contrast
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
+        return reply
+    visible = _top_level_text(reply.text)
+    if (not visible or not _UNWRITTEN_JOY_EXPECTATION.search(visible)
+            or not _UNWRITTEN_MIXED_FEELING.search(visible)):
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json)
+    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+            or any(material.get(key) for key in (
+                'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
+        return reply
+    original = material['current']
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip()
+    written = [field['text'] for record in writer['records'] for field in record['active_fields']]
+    if (any(_AUTHORED_EXPECTATION_OR_FEELING.search(text) for text in written)
+            or '悲しみ' in original.get('emotions', ())):
+        return reply
+    reason = _HISTORY_CURRENT_REASON.fullmatch(action)
+    if reason is None:
+        return reply
+    try:
+        contrast = _original_event_contrast(admit_emlis_thread(thread_request))
+    except ValueError:
+        return reply
+    if contrast is None:
+        return reply
+    event, feeling = contrast
+    if (feeling not in {'嬉しくなかった', 'うれしくなかった'}
+            or not re.fullmatch(re.escape(event) + r'のに[、,]?' + re.escape(feeling) + r'[。．.]?', memo)):
+        return reply
+    text = (f'「{feeling}」と話し、その理由を「{reason["reason"]}」と伝えてくださったのですね。'
+            'その言葉をEmlisは大切に受け止めています。')
+    return replace(reply, text=text)
+
+
 _INITIAL_COMPLETED_IN_TIME = re.compile(
     r'(?P<result>[^。！？、，\r\n]{3,65}(?:戻せた|片付けられた|届けられた))ので、'
     r'(?P<deadline>閉館|閉店|締切|終了時刻)に間に合ってほっとした。')
@@ -2211,6 +2293,30 @@ _WRITTEN_DATED_PREFERENCE = re.compile(
     rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだった(?:んだ|のだ)?と[、，]?'
     rf'(?P<day>{_DATED_REALIZATION_TIME})[、，]?(?P<manner>{_REALIZATION_MANNER})?'
     rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)')
+_WRITTEN_DRAWING = re.compile(r'古い(?P<surface>[^。！？、，\r\n]{1,28})に描かれた(?P<drawing>[^。！？、，\r\n]{1,38}の絵)')
+
+
+def _preserve_purchase_without_speculative_future(tail, topic, original):
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    drawing = _WRITTEN_DRAWING.fullmatch(topic)
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    item = _INITIAL_ACTION_OBJECT.search(action)
+    if (drawing is None or item is None or item[1] in topic or not action.endswith('買いました')
+            or _INITIAL_ACTION_USE_INTENT.search(action) or not source_context_allows_finite_hints(action)
+            or not _bounded_structural_action_endpoint(action)):
+        return tail
+    purchase = re.escape(action.removesuffix('買いました'))
+    speculated = re.compile(
+        rf'(?P<receipt>[ \t\r\n]*{purchase}買(?:いましたね|った(?:ん|の)ですね)。)[ \t\r\n]*'
+        rf'{re.escape(drawing["drawing"])}が描かれた新しい{re.escape(drawing["surface"])}(?:や|と)'
+        rf'{re.escape(item[1])}が[、，](?:あなたの)?(?:日常|毎日|暮らし)に[^。！？、，\r\n]{{1,65}}'
+        r'もたらしてくれるか[、，]楽しみにしています。')
+    candidate = speculated.fullmatch(tail)
+    if candidate and _top_level_text(tail) == tail:
+        return candidate['receipt']
+    return tail
 
 
 def _preserve_preference_and_realization_time(text, original):
@@ -2226,17 +2332,29 @@ def _preserve_preference_and_realization_time(text, original):
     if source['topic'].startswith('古い'):
         # Accept the age paraphrase only when the rest names the identical object.
         topic = r'(?:古い|昔の)' + re.escape(source['topic'][len('古い'):])
-    preference = rf'{topic}が(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだった'
+    preferred = rf'が(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだった'
+    preference = topic + preferred
     realization = (rf'(?:(?P<day>{_DATED_REALIZATION_TIME})[、，]?)?'
                    rf'{_REALIZATION_MANNER}?{_INITIAL_REALIZATION_WORD}いた')
     echoed = re.match(rf'{realization}「{preference}」ということが[、，]?Emlis[ \t]*にも伝わりました。', text)
-    opening = echoed or re.match(rf'{preference}(?:んだと|のだと|ことに|と)[、，]?{realization}んですね。', text)
-    earlier = source['prefix'] or source['earlier']
-    if opening is None or (opening['earlier'], opening['day']) == (earlier, source['day']):
+    listener = re.match(
+        rf'{realization}「{topic}」{preferred}という気持ち[、，]Emlis[ \t]*も'
+        r'(?P<reaction>(?:とても|すごく|本当に)?(?:温|暖|あたた)かく感じました。)', text)
+    opening = echoed or listener or re.match(
+        rf'{preference}(?:んだと|のだと|ことに|と)[、，]?{realization}んですね。', text)
+    if opening is None:
         return text
+    tail = _preserve_purchase_without_speculative_future(text[opening.end():], source['topic'], original)
+    earlier = source['prefix'] or source['earlier']
+    if (opening['earlier'], opening['day']) == (earlier, source['day']):
+        return text[:opening.end()] + tail
     observed = f"{source['topic']}が{earlier}好きだったと、{source['day']}{source['manner'] or ''}気づいた"
-    closing = 'ことが、Emlisにも伝わりました。' if echoed else 'んですね。'
-    return observed + closing + text[opening.end():]
+    closing = 'んですね。'
+    if echoed:
+        closing = 'ことが、Emlisにも伝わりました。'
+    elif listener:
+        closing = 'と聞いて、Emlisも' + listener['reaction']
+    return observed + closing + tail
 
 
 def _preserve_realization_separate_from_selected_joy(text, original, written):

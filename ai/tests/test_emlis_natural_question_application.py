@@ -1222,7 +1222,9 @@ def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_end
     assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
 
 
-@pytest.mark.parametrize('history_kind', ['none', 'related', 'unrelated', 'other-owner'])
+@pytest.mark.parametrize('history_kind', [
+    'none', 'related', 'related-reinterpretation', 'related-saved-legacy', 'unrelated', 'other-owner',
+])
 def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         natural_questions, qdb, monkeypatch, history_kind):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -1237,10 +1239,26 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     current_only = '説明の仕方まで見てほしかったのですね。そこまで聞けて、Emlisには今回の言葉が伝わりました。'
     with_prior = ('前は見取り図を褒められても悲しかったと話していましたね。今回は嬉しくなかったことと、'
                   '説明の仕方まで見てほしかったという思いを、Emlisはその違いも含めて聞いています。')
+    reinterpreted = (
+        '主任から自分で作った見取り図を褒められたという出来事について、Emlis はあなたが'
+        '「悲しかった」と「嬉しくなかった」という、一見すると矛盾するように見える二つの感情を、'
+        '同じ出来事に対して異なる時点や視点で捉え直したことに触れたいと思います。\n\n'
+        '昨日の記録では、その出来事に対して「悲しかった」と平穏な感情の隣に記していましたが、'
+        '今日はその同じ出来事に対して「褒められたのに嬉しくなかった」という、期待していた'
+        '「説明の仕方まで見てほしかった」という部分への落胆や、評価の質に対する複雑な心境として捉え直されています。\n\n'
+        'Emlis は、あなたが単に結果（褒められたこと）に対して感情を揺さぶられたのではなく、'
+        'その評価があなたの内なる基準（説明まで見てほしいという欲求）を満たし得たかどうかという点で、'
+        'その出来事の重みを測り直しているのだと感じます。昨日の「悲しみ」と今日の「嬉しくない」という感情は、'
+        '同じ出来事に対するあなたの内なる対話の過程として、自然に受け止められます。')
+    repaired = ('前の記録では「悲しかった」と聞かせてくださいましたね。今回は「嬉しくなかった」と書いて、'
+                'その理由も「説明の仕方まで見てほしかった」と伝えてくださいました。'
+                'その言葉をEmlisは大切に受け止めています。')
+    related = history_kind.startswith('related')
+    needs_repair = history_kind in {'related-reinterpretation', 'related-saved-legacy'}
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     past_id = None
-    if history_kind == 'related':
+    if related:
         past_id = insert_past(qdb, user, earlier)
         insert_past(qdb, user, '別の部屋で見取り図を貼り直した。')
     elif history_kind == 'unrelated':
@@ -1253,7 +1271,8 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     def provider(request):
         wire = json.loads(request.content)['messages']
         calls.append(wire)
-        text = with_prior if 'history_followup' in json.loads(wire[-1]['content']) else current_only
+        has_focus = 'history_followup' in json.loads(wire[-1]['content'])
+        text = (reinterpreted if needs_repair else with_prior) if has_focus else current_only
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
         ]})
@@ -1261,7 +1280,12 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
     owner = _active_application_owner(monkeypatch, source, 'paid')
-    stored = run(owner.start(user, parent))
+    with monkeypatch.context() as previous_version:
+        if history_kind == 'related-saved-legacy':
+            previous_version.setattr(
+                'cocolon_meaning_experience_engine.natural_reply.preserve_distinct_initial_history_occasions',
+                lambda reply, request: reply)
+        stored = run(owner.start(user, parent))
     assert stored['state'] == 'COMPLETED' and stored['issued_count'] == 0
     assert len(calls) == 1
     writer = json.loads(calls[0][-1]['content'])
@@ -1271,7 +1295,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert receipt['writer_messages_sha256'] == sha256(
         json.dumps(calls[0], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-    if history_kind == 'related':
+    if related:
         assert writer['history_followup'] == {
             '双方に書かれた出来事': event, '今回書かれた気持ち': '嬉しくなかった',
             '以前に別の記録に書かれた気持ち': '悲しかった',
@@ -1283,11 +1307,67 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     else:
         assert 'history_followup' not in writer
         assert earlier not in calls[0][-1]['content'] and unrelated not in calls[0][-1]['content']
-    expected = with_prior if history_kind == 'related' else current_only
+    expected = {'related-reinterpretation': repaired, 'related-saved-legacy': reinterpreted,
+                'related': with_prior}.get(history_kind, current_only)
+    assert receipt.get('provider_reply_text') == (reinterpreted if history_kind == 'related-reinterpretation' else None)
     assert receipt['reply']['text'] == expected
     assert stored['current_observation']['text'] == expected
     assert run(owner.get(user, parent))['current_observation'] == stored['current_observation']
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('authored', 'older'), [
+    (None, False), (None, True), ('expectation', False), ('feeling', True),
+])
+def test_plus_initial_replay_preserves_own_appraisal_without_inventing_mixed_feelings(
+        natural_questions, qdb, monkeypatch, authored, older):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = '自分で作った見取り図を主任に褒められたのに、嬉しくなかった。'
+    actions = {
+        None: 'その理由は、説明の仕方まで見てほしかったからです。',
+        'expectation': 'その理由は、嬉しいはずだと思っていて、説明の仕方まで見てほしかったからです。',
+        'feeling': 'その理由は、説明の仕方まで見てほしかったのに、寂しさと焦りが残ったからです。',
+    }
+    raw = (
+        '主任から褒められたのに、嬉しくなかったという気持ち、Emlis は確かに受け取りました。\n\n'
+        '自分で作った見取り図の完成を認められた瞬間なのに、その理由が「説明の仕方まで見てほしかった」'
+        'という期待の裏返しだったのですね。結果が認められたこと自体は嬉しいはずなのに、'
+        'それだけでは満たされない、もっと自分の考えや伝え方を深く理解してほしいという、'
+        '少し寂しいような、あるいは焦りのような不安が混ざっているように感じます。\n\n'
+        '仕事という場での出来事ですが、自分の努力が形になったことを評価されたのに、'
+        'なぜか心が軽くなれなかったその重み、Emlis もよく分かります。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, actions[authored]])
+    former = ['実習で説明の仕方を習った。', '別の仕事で主任に予定を出した。', '紙飛行機を作った。']
+    if older:
+        for days, text in enumerate(former, 1):
+            insert_past(qdb, user, text, days=days)
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    stored = run(owner.start(user, parent))
+    expected = ('「嬉しくなかった」と話し、その理由を「説明の仕方まで見てほしかった」と伝えてくださったのですね。'
+                'その言葉をEmlisは大切に受け止めています。') if authored is None else raw
+    assert stored['state'] == 'COMPLETED' and stored['issued_count'] == 0
+    assert stored['current_observation']['text'] == expected
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if authored is None else None)
+    assert run(owner.get(user, parent))['current_observation'] == stored['current_observation']
+    assert len(calls) == 1 and len(json.loads(calls[0][-1]['content'])['records']) == (4 if older else 1)
+    if older:
+        assert all(text in calls[0][-1]['content'] for text in former)
 
 
 def test_only_terminal_thought_reporting_does_not_link_initial_history():

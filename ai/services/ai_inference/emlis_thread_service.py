@@ -1255,7 +1255,9 @@ class EmlisThreadService:
             preserve_bound_answer_concern, preserve_bound_answer_frequency, preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
+            preserve_distinct_initial_history_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
+            preserve_initial_written_contrast_reason,
             preserve_received_contrast_pairs, preserve_standalone_question_opening,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1366,7 +1368,8 @@ class EmlisThreadService:
             and self.paid_question_policy and response_stage == 'REFINED'
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
-        material, safety = prepare_natural_reply(_request(snapshot), response_stage=response_stage,
+        thread_request = _request(snapshot)
+        material, safety = prepare_natural_reply(thread_request, response_stage=response_stage,
             bind_writer_context=context_version is not None,
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,
             include_received_answer=context_version in {RECEIVED_ANSWER_CONTEXT_VERSION,
@@ -1531,7 +1534,11 @@ class EmlisThreadService:
                 if t['data'].get('started_tier') == 'free':
                     preserved = preserve_initial_mirrored_source(preserved, material)
                 if t['data'].get('started_tier') == snapshot['tier']:
-                    repaired = preserve_initial_request_and_time(preserved, material,
+                    repaired = preserve_distinct_initial_history_occasions(preserved, material)
+                    if snapshot['tier'] == 'plus':
+                        repaired = preserve_initial_written_contrast_reason(
+                            repaired, material, thread_request)
+                    repaired = preserve_initial_request_and_time(repaired, material,
                         free_reception=snapshot['tier'] == 'free')
                     try:
                         if repaired != preserved:

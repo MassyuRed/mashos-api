@@ -633,6 +633,12 @@ _PICTURE_BOOK_OPENING = 'ふと気づいた「昔の絵本に描かれた猫の�
 _PICTURE_BOOK_TIMED_RECEPTION = '古い絵本に描かれた猫の絵が前から好きだったと、今日ふと気づいたことが、Emlisにも伝わりました。'
 _PICTURE_BOOK_CAUSE = 'その気づきから、帰りにクリップを一箱買われたのですね。'
 _PICTURE_BOOK_USE = '新しいクリップで、その好きな猫の絵を大切に飾ったり、新しい思い出を綴ったりできるかもしれません。'
+_LIGHTHOUSE_INSIGHT = '前から、古い地図に描かれた灯台の絵が好きだったんだと今日ふと気づきました。'
+_LIGHTHOUSE_ACTION = '帰りに便箋を一冊買いました。'
+_LIGHTHOUSE_OPENING = 'ふと気づいた「古い地図に描かれた灯台の絵」が好きだったという気持ち、Emlis もとても温かく感じました。'
+_LIGHTHOUSE_TIMED = '古い地図に描かれた灯台の絵が前から好きだったと、今日ふと気づいたと聞いて、Emlisもとても温かく感じました。'
+_STATIONERY_RECEPTION = '帰りに便箋を一冊買ったんですね。'
+_LIGHTHOUSE_FUTURE = '灯台の絵が描かれた新しい地図や便箋が、あなたの日常にどんな新しい景色をもたらしてくれるか、楽しみにしています。'
 
 
 @pytest.mark.parametrize(('memo', 'action', 'opening', 'continuation', 'closing', 'expected_action'), [
@@ -708,6 +714,31 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
     (_PICTURE_BOOK_INSIGHT, '', '喜び', '妹が' + _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。', None),
     (_PICTURE_BOOK_INSIGHT.replace('前から、', ''), '', '喜び',
      _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。', None),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION, '喜び',
+     _LIGHTHOUSE_OPENING + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE,
+     _LIGHTHOUSE_TIMED + _STATIONERY_RECEPTION),
+    ('以前から、古い暦に描かれた白い花の絵が好きだったと昨日改めて気づきました。',
+     '昼休みに手帳を一冊買いました。', '喜び',
+     '改めて気づいた「古い暦に描かれた白い花の絵」が好きだったという気持ち、Emlisも温かく感じました。'
+     '昼休みに手帳を一冊買いましたね。白い花の絵が描かれた新しい暦や手帳が、毎日に何をもたらしてくれるか、楽しみにしています。',
+     '古い暦に描かれた白い花の絵が以前から好きだったと、昨日改めて気づいたと聞いて、Emlisも温かく感じました。'
+     '昼休みに手帳を一冊買いましたね。'),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION + '便箋に灯台の絵を描きたいです。', '喜び',
+     _LIGHTHOUSE_OPENING + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE,
+     _LIGHTHOUSE_TIMED + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION.replace('一冊', '二冊'), '喜び',
+     _LIGHTHOUSE_OPENING + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE,
+     _LIGHTHOUSE_TIMED + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION, '喜び',
+     _LIGHTHOUSE_OPENING + _STATIONERY_RECEPTION + '「' + _LIGHTHOUSE_FUTURE + '」',
+     _LIGHTHOUSE_TIMED + _STATIONERY_RECEPTION + '「' + _LIGHTHOUSE_FUTURE + '」'),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION, '喜び',
+     _LIGHTHOUSE_OPENING.replace('ふと気づいた', '今日ふと気づいた').replace('が好きだった', 'が前から好きだった')
+     + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE,
+     _LIGHTHOUSE_OPENING.replace('ふと気づいた', '今日ふと気づいた').replace('が好きだった', 'が前から好きだった')
+     + _STATIONERY_RECEPTION),
+    (_LIGHTHOUSE_INSIGHT, _LIGHTHOUSE_ACTION, '喜び',
+     _LIGHTHOUSE_OPENING.replace('灯台', '展望台') + _STATIONERY_RECEPTION + _LIGHTHOUSE_FUTURE, None),
     (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, '喜び',
      _BIRD_TICKET_RECEPTION + 'そのことに気づいて、嬉しくなりました。\n'
      + _BIRD_TICKET_ACTION_CAUSE + '\n' + _BIRD_TICKET_FOLLOW,
@@ -736,7 +767,8 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
      '駅の前に本屋さんができたと気づいたんですね。そのことに気づいて、嬉しくなりました。', None),
 ], ids=['live-picture-book', 'prior-fixed-body', 'authored-warmth-cause-and-use', 'authored-use',
         'another-time-and-topic', 'already-grounded-dates', 'different-object', 'reported-preference',
-        'different-knower', 'no-earlier-period',
+        'different-knower', 'no-earlier-period', 'live-lighthouse', 'different-drawn-object-and-purchase',
+        'authored-purchase-purpose', 'different-written-quantity', 'quoted-future', 'already-timed-future', 'different-drawing',
         'live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
         'reported-realization', 'quoted-generation', 'authored-positive-reaction'])
 def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value(
