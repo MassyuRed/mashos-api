@@ -580,6 +580,77 @@ def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_addr
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(('scenario', 'tier', 'legacy'), [
+    ('concern', 'free', False), ('joy', 'free', False), ('concern', 'free', True), ('joy', 'plus', False),
+])
+def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, qdb, monkeypatch, scenario, tier, legacy):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        CURRENT_RECEPTION_VOICE_VERSION, QWEN_9B_NATURAL_ALIAS, RECIPIENT_VOICE_VERSION,
+    )
+
+    if scenario == 'concern':
+        memo = '駅で傘を貸してくれた人に、お礼を言う前に電車が来た。言えなかったことが帰り道も気にかかった。'
+        action = ''
+        reply = 'お礼を伝えたかったお気持ちが、帰り道にも残っていたのですね。Emlisにも、その方を気にかけていたことが伝わりました。'
+    else:
+        memo = '植え替えた鉢を見たら、昨日より葉が開いていました。それが嬉しかったです。'
+        action = '受け皿にたまった水は捨てました。'
+        reply = '植え替えた鉢の葉が昨日より開いていたんですね。その変化が嬉しかったと聞いて、Emlisも嬉しいです。'
+    user, parent, _, _ = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    sent = []
+    improved = tier == 'free' and not legacy
+
+    def transport(request):
+        messages = json.loads(request.content)['messages']
+        sent.append(messages)
+        system, source = messages
+        assert ('本人が今回大事にしている一点に沿って' in system['content']) is improved
+        if improved:
+            for guidance in ('話を聞いたEmlisから本人に言葉を返', '語尾は丁寧な話し言葉',
+                             '別の行動は、この気持ちや受け止めを伝えるのに必要な場合', '感覚、本人の理由'):
+                assert guidance in system['content']
+        assert not any(word in system['content'] for word in ('傘', '電車', '受け皿', '植え替えた鉢'))
+        assert memo in source['content'] and (not action or action in source['content'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': reply}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    rolled_back = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal rolled_back
+        if not rolled_back and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', ())):
+            rolled_back = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    with monkeypatch.context() as old_application:
+        if legacy:
+            old_application.setattr(owner, 'paid_question_policy', False)
+        pending = run(owner.start(user, parent))
+    assert pending['can_retry'] and len(sent) == 1
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt, = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['recipient_voice_version'] == (CURRENT_RECEPTION_VOICE_VERSION if improved else RECIPIENT_VOICE_VERSION)
+    if tier == 'free':
+        assert 'writer_context_version' not in receipt
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(sent[0],
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    result = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='save-reception-voice',
+        operation_id=pending['operation_id']))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == reply
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(sent) == 1
+
+
 def test_prechange_receipt_retries_with_original_prompt_and_reader_keeps_a_correctable_suffix(natural_case, qdb, monkeypatch):
     import cocolon_meaning_experience_engine.natural_reply as natural_reply
 
@@ -1865,7 +1936,8 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
 def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         natural_case, qdb, monkeypatch, tier, route, memo, action, expected, body):
     from cocolon_meaning_experience_engine.natural_reply import (
-        QWEN_9B_NATURAL_ALIAS, UNSPECIFIED_CONCERN_CONTEXT_VERSION)
+        CURRENT_RECEPTION_VOICE_VERSION, QWEN_9B_NATURAL_ALIAS, RECIPIENT_VOICE_VERSION,
+        UNSPECIFIED_CONCERN_CONTEXT_VERSION)
 
     user, parent, _, _ = natural_case
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
@@ -1905,11 +1977,19 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         assert final['current_observation']['text'] == (answered_body if route == 'answer' else body)
         assert run(service.get(user, parent)) == final
     assert len(calls) == (2 if expected else 1)
-    for messages in calls:
+    saved = run(service.store.read(user, input_id=parent))
+    receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert len(receipts) == len(calls)
+    for index, (messages, receipt) in enumerate(zip(calls, receipts, strict=True)):
         writer = json.loads(messages[-1]['content'])
         assert writer['source_context_version'] == UNSPECIFIED_CONCERN_CONTEXT_VERSION
         assert [record['scope'] for record in writer['records']] == ['CURRENT_INPUT']
         assert '会費' not in messages[-1]['content']
+        reception_voice = tier == 'plus' and (index == 0 or route == 'answer')
+        assert receipt['recipient_voice_version'] == (
+            CURRENT_RECEPTION_VOICE_VERSION if reception_voice else RECIPIENT_VOICE_VERSION)
+        assert ('選択欄の強度やカテゴリの名前を読み上げたり' in messages[0]['content']) is reception_voice
+        assert ('回答を受けたときは、そこで分かったことを一度受け止め' in messages[0]['content']) is reception_voice
     assert ('PRE_QUESTION' in calls[0][-1]['content']) is bool(expected)
     if route == 'answer':
         assert answer_text in calls[1][-1]['content'] and expected in calls[1][-1]['content']

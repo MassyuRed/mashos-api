@@ -49,8 +49,13 @@ DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS = frozenset({
 REQUEST_SECONDS = 240
 ARTIFACT_SCHEMA = "cocolon.emlis.recipient_reply.v1"
 RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v1"
+CURRENT_RECEPTION_VOICE_VERSION = "emlis_recipient_voice.v2"
+RECIPIENT_VOICE_VERSIONS = frozenset({RECIPIENT_VOICE_VERSION, CURRENT_RECEPTION_VOICE_VERSION})
 _RECIPIENT_VOICE_MESSAGE = """
 話し手はEmlis、聞き手は記録を書いた本人です。自分を示す必要がある箇所では「Emlisも」「Emlisには」のように文の一部にし、冒頭や文頭で「Emlis、」と相手を呼ぶ形にしません。記録を説明し直す前置きは省き、今その人に伝えたいことから自然に話します。"""
+_CURRENT_RECEPTION_VOICE_MESSAGE = """
+本人が今回大事にしている一点に沿って、話を聞いたEmlisから本人に言葉を返してください。本人が何を嬉しく思い、何を気にかけていたかに応じて、一緒に喜ぶ言葉やいたわりを伝え、語尾は丁寧な話し言葉でそろえます。出来事を繰り返さず、別の行動は、この気持ちや受け止めを伝えるのに必要な場合に限って触れます。
+出来事、時点、感覚、本人の理由や今の気持ちは、原文と本人の回答で確かめられる範囲で扱います。回答を受けたときは、そこで分かったことを一度受け止め、本人に返したい言葉につなげます。気持ちの強さは本人の表現に沿って伝え、選択欄の強度やカテゴリの名前を読み上げたり、事情や評価に置き換えたりしません。"""
 _BOUND_ANSWER_RECIPIENT_FOCUS_MESSAGE = """
 時を示す語は本人が結びつけた出来事や気持ちにだけ掛けます。選択欄の感情は出来事と別に本人が選んだ情報です。本人が理由を結びつけていない場合は、どの出来事にも理由を割り当てません。
 出来事や気持ちの確認を続けるより、そこで聞けた一点に応じた喜び、いたわり、願いを、今聞いたEmlisから伝えます。元の文を言い直すだけの一文や、資料の受領を知らせる結びは入れません。"""
@@ -1970,7 +1975,7 @@ def validate_reply(reply, request, *, check_initial_availability=False):
         raise _NaturalReplyValidationError("question_ending")
     if any(ord(x) < 32 and x not in "\n\t\r" for x in reply.text):
         raise _NaturalReplyValidationError("control_character")
-    if request.recipient_voice_version and request.recipient_voice_version == RECIPIENT_VOICE_VERSION:
+    if request.recipient_voice_version in RECIPIENT_VOICE_VERSIONS:
         addressed = repair_emlis_reply_address(reply.text, recipient_call=request.recipient_display_name_call)
         if not addressed:
             raise _NaturalReplyValidationError("empty_reply")
@@ -2017,7 +2022,7 @@ def validate_reply(reply, request, *, check_initial_availability=False):
 
 def build_natural_reply_messages(request, *, correction_target_context=False):
     messages = _build_natural_reply_messages(request, correction_target_context=correction_target_context)
-    if not request.recipient_voice_version or request.recipient_voice_version != RECIPIENT_VOICE_VERSION:
+    if request.recipient_voice_version not in RECIPIENT_VOICE_VERSIONS:
         return messages
     messages[0]["content"] += _RECIPIENT_VOICE_MESSAGE
     if request.recipient_display_name_call:
@@ -2034,6 +2039,8 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
             or any(isinstance(record, dict) and record.get("scope") == "PAST_RECORD"
                    for record in writer_material.get("records") or ()))):
         messages[0]["content"] += _RECIPIENT_HISTORY_MESSAGE
+    if request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION:
+        messages[0]["content"] += _CURRENT_RECEPTION_VOICE_MESSAGE
     return messages
 
 

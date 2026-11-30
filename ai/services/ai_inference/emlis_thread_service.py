@@ -1195,7 +1195,7 @@ class EmlisThreadService:
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
             ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
-            RECIPIENT_VOICE_VERSION,
+            CURRENT_RECEPTION_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
@@ -1319,8 +1319,18 @@ class EmlisThreadService:
             prepared_meaning=prepared_meaning,
             meaning_profile=t['data'].get('natural_meaning_profile'), owner_scope=user_id,
             original_record=snapshot['original'], as_of=t['data'].get('natural_meaning_as_of'))
+        writer_material = json.loads(material.writer_material_json) if material.writer_material_json else {}
+        writer_context = writer_material.get('source_context_version')
         voice_version = prior["payload"].get("recipient_voice_version") if prior else RECIPIENT_VOICE_VERSION
-        if voice_version not in (None, RECIPIENT_VOICE_VERSION):
+        free_reception = (writer_context is None and snapshot['tier'] == 'free' and response_stage == 'FINAL'
+            and not t['issued_count'] and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
+        concern_reception = (writer_context == UNSPECIFIED_CONCERN_CONTEXT_VERSION and snapshot['tier'] == 'plus'
+            and response_stage in {'PRE_QUESTION', 'REFINED'})
+        if (prior is None and self.paid_question_policy and material.meaning_profile is not None and not correcting
+                and t['data'].get('started_tier') == snapshot['tier'] and (free_reception or concern_reception)
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+            voice_version = CURRENT_RECEPTION_VOICE_VERSION
+        if voice_version is not None and voice_version not in RECIPIENT_VOICE_VERSIONS:
             raise NaturalReplyError("natural_reply_writer_identity_changed")
         name_call = ""
         if voice_version:
@@ -1344,8 +1354,6 @@ class EmlisThreadService:
             writer_identity.update({'meaning_profile': material.meaning_profile,
                 'writer_messages_sha256': hashlib.sha256(json.dumps(build_natural_reply_messages(material),
                     ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()})
-            writer_material = json.loads(material.writer_material_json)
-            writer_context = writer_material.get('source_context_version')
             history_line = writer_material.get('history_line')
             if writer_context is not None:
                 writer_identity['writer_context_version'] = writer_context
