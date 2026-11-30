@@ -1210,7 +1210,7 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_bound_answer_frequency, preserve_bound_distress_answer,
+            preserve_bound_answer_frequency, preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_received_contrast_pairs, preserve_standalone_question_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1464,6 +1464,7 @@ class EmlisThreadService:
                 preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
+                    preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved

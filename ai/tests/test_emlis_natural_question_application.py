@@ -562,7 +562,8 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
 
 
 @pytest.mark.parametrize('scenario', ['actual-pair', 'strength-only', 'same-scene', 'same-short-scene',
-                                      'same-person', 'legacy'])
+                                      'same-person', 'unsupported-closure', 'authored-closure',
+                                      'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy'])
 def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_helper_verbs(
         natural_questions, qdb, monkeypatch, scenario):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -587,6 +588,27 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         '今はとても悲しいとのことですが、その感情をそのまま受け止めてあげてください。')
     current_reply = ('町内の朝市で、毎回来てくれた花屋さんの札が外されているのを見たんですね。'
         'そのときのことを教えてくださって、Emlisは今日の悲しさを少し知れました。')
+    post_history_reply = current_reply
+    if scenario in {'unsupported-closure', 'authored-closure', 'quoted-closure',
+                    'mixed-sentence', 'other-sign'}:
+        observation, closure, _ = contaminated.split('。', 2)
+        follow = '毎回来てくれた花屋さんの札に目が留まったと聞いて、今の悲しさがEmlisにも伝わってきました。'
+        if scenario == 'authored-closure':
+            written = written.replace('毎回来てくれた', '閉店を知らせてくれた')
+            older_answer = '公民館の前を通って、いつも出迎えてくれた方を思い出しました。'
+            follow = follow.replace('毎回来てくれた', '閉店を知らせてくれた')
+        elif scenario == 'quoted-closure':
+            closure = '「お店がなくなったことが、今の悲しさにつながったのですね」という言い方を考えました'
+        elif scenario == 'mixed-sentence':
+            closure = 'お店がなくなったことが悲しく、朝市で出店札が外されているのを見たのですね'
+        elif scenario == 'other-sign':
+            written = '夕方の駅前で、何度かお菓子を買った売店の看板が取り外されていたのを見ました。'
+            observation = '駅前の売店の看板が取り外されていたのを見て、とても悲しくなりましたね'
+            closure = 'お店がなくなったことが、今の悲しさにつながったのですね'
+            follow = '何度かお菓子を買った売店の看板だったと聞いて、その悲しさをEmlisは受け止めています。'
+        post_history_reply = observation + '。' + closure + '。' + follow
+        current_reply = (post_history_reply if scenario in {'authored-closure', 'quoted-closure', 'mixed-sentence'}
+                         else observation + '。' + follow)
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     older = insert_past(qdb, user, older_memo)
     qdb.query("update public.emotions set category=array['生活'],emotions=array['悲しみ'], emotion_details=$3 "
@@ -598,7 +620,7 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
         requests.append(messages)
         material = messages[-1]['content']
         if written in material:
-            body = contaminated if '写真館' in material else current_reply
+            body = contaminated if '写真館' in material else post_history_reply
         elif older_answer in material:
             body = 'そのときのことを教えてくださったのですね。'
         elif memo.rstrip('。') in material:
@@ -652,6 +674,7 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     assert older in {guard[0] for guard in saved['thread']['data']['context_guards']}
     receipt = [row['payload'] for row in saved['events']
                if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt.get('provider_reply_text') == (post_history_reply if post_history_reply != current_reply else None)
     assert receipt['writer_context_version'] == (SOURCE_CONTEXT_VERSION if included
         else SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION)
     assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],

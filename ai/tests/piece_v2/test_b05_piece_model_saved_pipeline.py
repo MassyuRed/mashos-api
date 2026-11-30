@@ -274,7 +274,8 @@ def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
-@pytest.mark.parametrize('variant', ('written_action', 'written_number', 'unrelated_action',
+@pytest.mark.parametrize('variant', ('written_action', 'written_number', 'explicit_cause',
+                                     'explicit_cause_with_stop', 'unrelated_action',
                                      'unfinished_action', 'quoted_report'))
 def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
         saved_piece_db, monkeypatch, tier, variant):
@@ -284,19 +285,23 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
     action = {
         'written_action': 'そのため、番号を書いた案内札を用意しました',
         'written_number': 'そのため、片面に雨の日用の番号を書きました',
+        'explicit_cause': 'このため、東口用の案内札を用意しました',
+        'explicit_cause_with_stop': 'このため、東口用の案内札を用意しました。',
         'unrelated_action': '会館の窓を閉めました',
         'unfinished_action': 'そのため、番号を書いた案内札を',
         'quoted_report': 'そのため、「入口に案内札を置きます」と書きました',
     }[variant]
     if variant == 'written_number':
         memo = '集会所で傘立ての番号が分かりにくかったので、入口に案内を置くことにしました。'
+    if variant in ('explicit_cause', 'explicit_cause_with_stop'):
+        memo = '公民館の正面入口が工事中だったので、東口に案内を置くことにしました。'
     case_id = 'ordinary-unpunctuated-action-' + variant
     record = dict(id=case_id,
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
         memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
         emotion_details=[dict(type='平穏', strength='medium')])
 
-    linked = variant in ('written_action', 'written_number')
+    linked = variant in ('written_action', 'written_number', 'explicit_cause', 'explicit_cause_with_stop')
     seen = _provider(monkeypatch, case_id, [memo, action] if linked else [memo],
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)

@@ -2315,6 +2315,63 @@ def preserve_bound_answer_frequency(reply, request, prepared):
         return reply
 
 
+_REMOVED_SIGN = re.compile(
+    r'(?P<sign>出店札|看板|案内板|掲示札)(?:が|は)[ \t]*(?:取り)?外されて(?:いる|いた)')
+_SIGN_REMOVAL_ENDING = re.compile(r'の(?:を見ました|に気づきました)[。．.]?\Z')
+_SHOP_ABSENCE = re.compile(
+    r'閉店|廃業|(?:お店|店舗|店|売店|出店|屋台)(?:が|は)[ \t]*(?:[な無]くな|営業を終)')
+_SHOP_ABSENCE_CAUSAL_SENTENCE = re.compile(
+    r'(?:(?:いつも|毎回)(?:来てくれた|来てくださった|そこにあった))?'
+    r'(?:お店|店舗|店|売店|出店|屋台)(?:が|は)[ \t]*'
+    r'(?:[な無]くな(?:った|ってしまった)|閉店した|廃業した|営業を終えた)こと'
+    r'(?:が[、，]?(?:今の|今日の|その時の)?(?:あなたの)?'
+    r'(?:悲しさ|寂しさ|不安|気持ち)に(?:つながった|繋がった)(?:の|ん)ですね'
+    r'|[、，]そしてその変化に気づいた瞬間の重みが[、，]今のあなたの気持ちを強くしているのだと思います)[。．.]')
+
+
+def preserve_bound_answer_sign_removal(reply, request, prepared):
+    """Keep a witnessed sign removal from becoming a claim the business closed."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import bound_feeling_circumstance
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None or not _SHOP_ABSENCE.search(reply.text):
+        return reply
+    witness = bound_feeling_circumstance(prepared)
+    if witness is None:
+        return reply
+    answer, = prepared.thread.answers
+    source = answer.source.answer_text_private
+    start, end = witness.circumstance_range
+    if source[start:end].strip().rstrip('。．.') != source.strip().rstrip('。．.'):
+        return reply
+    sign = _REMOVED_SIGN.search(source)
+    if (sign is None or _top_level_text(source) != source
+            or not _SIGN_REMOVAL_ENDING.fullmatch(source[sign.end():].strip())):
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json or '{}')
+    if (material.get('interpretation_corrections') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1):
+        return reply
+    written = (source, *(material['current'].get(field) or '' for field in ('memo', 'memo_action')))
+    if any(_SHOP_ABSENCE.search(text) for text in written):
+        return reply
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+    for previous, current in zip(sentences, sentences[1:]):
+        observed_sign = _REMOVED_SIGN.search(previous.group())
+        if (observed_sign is not None and observed_sign['sign'] == sign['sign']
+                and _SHOP_ABSENCE_CAUSAL_SENTENCE.fullmatch(current.group().strip())):
+            repaired = replace(reply, text=reply.text[:current.start()] + reply.text[current.end():])
+            try:
+                return validate_reply(repaired, request)
+            except NaturalReplyError:
+                return reply
+    return reply
+
+
 def preserve_bound_distress_answer(reply, request, prepared):
     """Preserve the answered cause of a stated feeling in the recipient reply."""
     from emlis_ai_grounded_observation_plan import _top_level_pattern_matches
