@@ -1980,8 +1980,10 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
         removed.update(sentence.span() for sentence in sentences
                        if _PLUS_HISTORY_CHANGE_SUMMARY.search(sentence.group()))
         start = visible.find(_PLUS_HISTORY_REASON_LEAD)
-        if start >= 0 and reply.text.startswith(f'{_PLUS_HISTORY_REASON_LEAD}「{reason}」', start):
-            removed.add((start, start + len(_PLUS_HISTORY_REASON_LEAD)))
+        end = start + len(_PLUS_HISTORY_REASON_LEAD)
+        if (start >= 0 and reply.text.startswith(f'{_PLUS_HISTORY_REASON_LEAD}「{reason}」', start)
+                and not any(left < end and start < right for left, right in removed)):
+            removed.add((start, end))
     text = reply.text
     for start, end in sorted(removed, reverse=True):
         text = text[:start] + text[end:]

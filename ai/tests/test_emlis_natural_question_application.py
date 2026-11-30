@@ -1259,7 +1259,7 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
 
 
 @pytest.mark.parametrize('scenario', [
-    'related', 'past-authored', 'appraisal', 'none', 'unselected', 'selected', 'authored-priority', 'quoted',
+    'related', 'joined-inference', 'past-authored', 'appraisal', 'none', 'unselected', 'selected', 'authored-priority', 'quoted',
 ])
 def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
         natural_questions, qdb, monkeypatch, scenario):
@@ -1282,12 +1282,14 @@ def test_plus_initial_reason_keeps_authored_reception_without_inferred_priority(
     ungrounded_none = ('Emlis は、自分の作った案内が評価されることよりも、その案内が実際に誰にでも役立つかという'
                        '「届くこと」への真摯な思いを、この記録から確かに感じ取れました。')
     user, parent, _, _ = natural_questions(tier='plus', memo=current)
-    if scenario in {'related', 'past-authored'}:
+    if scenario in {'related', 'joined-inference', 'past-authored'}:
         prior = insert_past(qdb, user, current.replace('嬉しくなかった', '悲しかった'))
         if scenario == 'past-authored':
             qdb.query('update public.emotions set memo_action=$2 where id=$1',
                       [prior, '当日は、予定を守ることを何よりも優先し、不安も残っていた。'])
         raw, expected = related, temporal + '\n\n' + reception
+        if scenario == 'joined-inference':
+            raw = related.replace(reception, reception.removesuffix('。') + '、') + '\n\n' + reception
     elif scenario == 'none':
         raw, expected = opening + ungrounded_none, exact_opening
     elif scenario == 'authored-priority':
