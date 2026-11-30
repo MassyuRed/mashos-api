@@ -1748,6 +1748,12 @@ _INITIAL_CALM_TIED_TO_EVENT = re.compile(
     r'|(?:平穏|穏やかさ|安心感)(?:があった|を感じた)|(?:少し)?(?:ほっと|安心)できた)'
     r'(?:よう)?(?:です(?:ね)?|なのですね|んですね|のですね)。)\Z')
 _INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
+_INITIAL_PUBLIC_CALM_EVIDENCE = re.compile(r'和やか|なごやか|和ん|静か|笑顔|微笑')
+_INITIAL_PUBLIC_CALM_EFFECT = re.compile(
+    r'(?<=[。！？])[ \t\n]*(?P<claim>'
+    r'(?:その|この)(?:小さな)?(?:お?気遣い|お?心遣い|ひと手間|工夫)が[、，]?'
+    r'(?:周囲|周り|まわり|その場)に(?:も)?(?:平穏な|穏やかな|和やかな)(?:空気|雰囲気)を'
+    r'(?:広げ|もたらし)(?:てくれ)?た(?:よう)?です(?:ね)?。)\Z')
 _INITIAL_AUTHORED_ACTION_TRANSITION = re.compile(r'\s*(?:そのため|そこで|それで)[、，]')
 _INITIAL_EXPECTATION_WITH_NEW_FEELING = re.compile(
     r'(?P<time>後から|あとから|後になって|あとになって|後で|あとで)[、，]?'
@@ -1839,6 +1845,30 @@ def _receive_initial_praise_contrast(reply, original):
             return replace(reply, text=f"{memo}んですね。"
                 'そのときの気持ちも、Emlisは大事に受け止めています。')
     return reply
+
+
+def _receive_initial_public_calm_effect(reply, original):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    fields = [(original.get(key) or '').strip() for key in ('memo', 'memo_action')]
+    source = (fields[0] or fields[1]).removesuffix('。')
+    if (set(original.get('emotions', ())) != {'平穏'} or all(fields) or not source.endswith('ました')
+            or re.search(r'[。．.!！？?？]', source) or not re.search(r'(?:ため|ように)', source)
+            or not source_context_allows_finite_hints(source)
+            or any(pattern.search(source) for pattern in (
+                _INITIAL_AUTHORED_CALM, _INITIAL_AUTHORED_RELIEF, _INITIAL_PUBLIC_CALM_EVIDENCE))):
+        return reply
+    visible = _top_level_text(reply.text)
+    match = _INITIAL_PUBLIC_CALM_EFFECT.search(visible or '')
+    if match is None:
+        return reply
+    start, end = match.span('claim')
+    if (reply.text[start:end] != match['claim']
+            or not re.fullmatch(r'[^。！？\n]+(?:ん|の)ですね。', visible[:match.start()])):
+        return reply
+    return replace(reply, text=reply.text[:start] +
+        'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
 
 
 _INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
@@ -2007,6 +2037,8 @@ def preserve_initial_request_and_time(reply, request, *, receive_free_praise_con
     original = material['current']
     if receive_free_praise_contrast and not material.get('past_user_records'):
         received = _receive_initial_praise_contrast(reply, original)
+        if received == reply:
+            received = _receive_initial_public_calm_effect(reply, original)
         if received != reply:
             return received
     current = '\n'.join(original.get(key) or '' for key in ('memo', 'memo_action'))

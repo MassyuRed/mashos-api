@@ -517,6 +517,60 @@ def test_unstated_feeling_cause_preserves_written_facts_and_selected_feelings(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('tier,memo,action,initial,follow,should_separate', [
+    ('free', '商店街の通路に緑の傘が倒れていたので、通り道を空けるため傘を壁ぎわに移しました。', '',
+     '商店街の通路で倒れていた緑の傘を、壁ぎわにそっと移して通り道を空けてくださったんですね。',
+     'その小さな気遣いが、周囲に平穏な空気を広げてくれたようです。', True),
+    ('free', '', '図書室の入口の案内板が傾いていたので、案内が読めるように向きを戻しました。',
+     '入口の案内が読めるよう、傾いた案内板の向きを戻されたんですね。',
+     'このひと手間が、まわりにも穏やかな雰囲気をもたらしてくれたようですね。', True),
+    ('free', '休憩室の窓を閉めたら、近くにいた方たちがほっとして話し始めました。', '',
+     '休憩室の窓を閉めたあと、近くの方たちがほっとして話し始めたんですね。',
+     'その気遣いが、周囲に穏やかな空気を広げたようですね。', False),
+    ('free', '近くの方が少し休めるように作業を中断しました。', '',
+     '近くの方が少し休めるように、作業を止めたんですね。',
+     '周りにも穏やかな空気が広がるといいですね。', False),
+    ('free', '共有机の横に椅子を置きました。', '',
+     '共有机の横に椅子を置いたんですね。「その工夫が、その場に穏やかな空気を広げたようです。」',
+     'と声をかけられたお話も、Emlisには伝わりました。', False),
+    ('free', '部屋を歩きやすいように椅子を少し離しました。', '',
+     '部屋を歩きやすいよう、椅子を少し離したんですね。',
+     'その工夫が、その場に穏やかな空気を広げたようです。Emlisも、そのひと手間を大切に受け止めたいです。', False),
+    ('free', '窓の横に小さな鉢を移しました。', '',
+     '窓の横に小さな鉢を移したんですね。',
+     'その工夫が、その場に穏やかな空気を広げたようです。', False),
+    ('plus', '用具を取りやすいように受け皿を棚に出しました。', '',
+     '用具を取りやすいように受け皿を出したんですね。',
+     'その工夫が、その場に穏やかな空気を広げたようです。', False),
+], ids=['actual-umbrella', 'action-field', 'authored-outcome', 'authored-intent', 'reply-quotation',
+        'separate-follow', 'bare-action', 'plus'])
+def test_initial_free_observation_does_not_turn_selected_calm_into_public_outcome(
+        natural_case, qdb, tier, memo, action, initial, follow, should_separate):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    raw = initial + follow
+    expected = initial + 'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。' if should_separate else raw
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    result = run(service.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    saved = run(service.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if should_separate else None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'
