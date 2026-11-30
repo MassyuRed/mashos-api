@@ -1222,7 +1222,7 @@ class EmlisThreadService:
             CURRENT_RECEPTION_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
-            SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
+            SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
@@ -1286,6 +1286,7 @@ class EmlisThreadService:
                                    ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
                                    UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
                                    SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
+                                   SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION,
                                    *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS,
                                    FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION,
                                    INITIAL_STANDALONE_FEELING_CONTEXT_VERSION, *INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
@@ -1334,9 +1335,12 @@ class EmlisThreadService:
             use_first_skipped_distress=use_first_skipped_distress,
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             scope_feeling_answer=(new_plus_answer or context_version in {
-                SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION}),
-            scope_feeling_answer_history=(new_plus_answer
-                or context_version == SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION),
+                SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
+                SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION}),
+            scope_feeling_answer_history=(new_plus_answer or context_version in {
+                SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION}),
+            scope_feeling_answer_circumstance=(new_plus_answer
+                or context_version == SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION),
             scope_initial_history=(context_version if context_version in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS
                 else SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION if (
                     prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION

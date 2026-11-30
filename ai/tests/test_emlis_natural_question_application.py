@@ -438,6 +438,7 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     with monkeypatch.context() as previous_version:
         if legacy_receipt:
             previous_version.setattr(natural_reply, '_separate_answered_feeling_occurrences', lambda *_: set())
+            previous_version.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_: set())
         pending = run(answer(owner, user, started, written))
     assert pending['can_retry']
     assert len(messages) == 4
@@ -558,6 +559,104 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
     assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
         ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize('scenario', ['actual-pair', 'strength-only', 'same-scene', 'same-short-scene',
+                                      'same-person', 'legacy'])
+def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_helper_verbs(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+    )
+
+    memo = '今はとても悲しいです。'
+    older_memo = '今日はとても寂しかったです。'
+    written = '町内の朝市で、毎回来てくれた花屋さんの出店札が外されているのを見ました。'
+    older_answer = {
+        'same-scene': '町内の朝市で、先月まで並んでいた日よけを外したのを見ました。',
+        'same-short-scene': '朝市からの帰り道で、近所の人と挨拶しました。',
+        'same-person': '夜の屋台で、花屋さんが渡してくれた苗のことを思い出しました。',
+        'strength-only': '会議がうまくできませんでした',
+    }.get(scenario, '閉店した写真館の前を通って、いつも出迎えてくれた店主を思い出しました。')
+    contaminated = ('朝市で花屋さんの出店札が外されているのを見て、とても悲しくなりましたね。'
+        '毎回来てくれたお店がなくなってしまったこと、そしてその変化に気づいた瞬間の重みが、'
+        '今のあなたの気持ちを強くしているのだと思います。\n\n'
+        'Emlis には、その「いつもそこにあったはずの温かさが、突然消えてしまった」という感覚が、'
+        'とても切なく響いてきます。閉店した写真館の前を通って店主を思い出した時の寂しさと、'
+        '今回の朝市での悲しみは、同じように「失われた日常」への痛みとして重なっているように感じます。\n\n'
+        '今はとても悲しいとのことですが、その感情をそのまま受け止めてあげてください。')
+    current_reply = ('町内の朝市で、毎回来てくれた花屋さんの札が外されているのを見たんですね。'
+        'そのときのことを教えてくださって、Emlisは今日の悲しさを少し知れました。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    older = insert_past(qdb, user, older_memo)
+    qdb.query("update public.emotions set category=array['生活'],emotions=array['悲しみ'], emotion_details=$3 "
+        "where id in ($1,$2)", [parent, older, json.dumps([dict(type='悲しみ', strength='strong')])])
+    requests = []
+
+    def transport(request):
+        messages = json.loads(request.content)['messages']
+        requests.append(messages)
+        material = messages[-1]['content']
+        if written in material:
+            body = contaminated if '写真館' in material else current_reply
+        elif older_answer in material:
+            body = 'そのときのことを教えてくださったのですね。'
+        elif memo.rstrip('。') in material:
+            body = '「今はとても悲しいです」と伝えてくださったのですね。'
+        else:
+            body = '「今日はとても寂しかったです」と伝えてくださったのですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    old_started = run(owner.start(user, older))
+    assert old_started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    old_saved = run(answer(owner, user, old_started, older_answer))
+    assert old_saved['answer_assessment'] == 'RESOLVED'
+    opened = run(owner.start(user, parent))
+    assert opened['pending_question']['text'] == 'なにが悲しいんですか？'
+    timed_out = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal timed_out
+        if scenario == 'legacy' and not timed_out and any(
+                event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            timed_out = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    if scenario == 'legacy':
+        from cocolon_meaning_experience_engine import natural_reply
+
+        with monkeypatch.context() as previous:
+            previous.setattr(natural_reply, '_answered_feeling_circumstance_history', lambda *_: set())
+            pending = run(answer(owner, user, opened, written))
+        assert timed_out and pending['can_retry']
+        completed = run(owner.action(user, pending['thread_id'], action='retry_response',
+            expected_revision=pending['revision'], idempotency_key='save-legacy-flower-stall',
+            operation_id=pending['operation_id']))
+    else:
+        completed = run(answer(owner, user, opened, written))
+    included = scenario in {'same-scene', 'same-short-scene', 'same-person', 'legacy'}
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['answer_assessment'] == 'RESOLVED'
+    assert completed['current_observation']['text'] == (contaminated if scenario == 'legacy' else current_reply)
+    assert len(requests) == 4
+    assert written in requests[-1][-1]['content']
+    assert (older_answer in requests[-1][-1]['content']) is included
+    saved = run(owner.store.read(user, input_id=parent))
+    assert older in {guard[0] for guard in saved['thread']['data']['context_guards']}
+    receipt = [row['payload'] for row in saved['events']
+               if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt['writer_context_version'] == (SOURCE_CONTEXT_VERSION if included
+        else SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION)
+    assert receipt['writer_messages_sha256'] == sha256(json.dumps(requests[-1],
+         ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    assert run(owner.get(user, parent)) == completed
 
 
 @pytest.mark.parametrize('scenario', ['scoped', 'substantive-history', 'saved-legacy-receipt'])
