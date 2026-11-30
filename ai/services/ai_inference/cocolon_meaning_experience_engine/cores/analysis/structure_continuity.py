@@ -117,9 +117,11 @@ def _selection(current, previous):
     """Prior slots are retained on ties. A slot requires fresh proof to write."""
     slots, used = {}, set()
     for index, old in enumerate(previous):
-        matches = [i for i, new in enumerate(current) if _reproves(new, old)]
-        if len(matches) == 1 and matches[0] not in used:
-            found, = matches
+        matches = sorted((i for i, new in enumerate(current) if _reproves(new, old)),
+                         key=lambda i: _strength(current[i]), reverse=True)
+        if (matches and matches[0] not in used
+                and (len(matches) == 1 or _strength(current[matches[0]]) > _strength(current[matches[1]]))):
+            found = matches[0]
             slots[index] = (found, _strength(current[found]) == _strength(old)
                             and current[found]['roots'] == old['roots']
                             and current[found]['contrasts'] == old['contrasts'])

@@ -1698,17 +1698,20 @@ def _natural_refined_observation_handoff(saved: PieceSavedOriginal, snapshot: di
 
 
 def _saved_personal_feeling_question(prepared, decision, frozen):
-    """Bind the omitted speaker only to this resolved, answer-owned feeling."""
-    from cocolon_meaning_experience_engine.emlis_answer_update import _THEN, _FEELING
+    """Bind an omitted speaker only through the confirmed personal question."""
+    from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN
     text = frozen.source.answer_text_private
-    then = _THEN.match(text)
     update = prepared.checkpoint.answer_update
-    if (not then or not text.endswith('。') or text[then.end():].startswith(('私', '自分', '僕'))
-            or not _FEELING.fullmatch(text[then.end():-1])
-            or decision.get('target_kind') != 'PERSONAL_RECEIVED_MEANING'
+    if (decision.get('target_kind') != 'PERSONAL_RECEIVED_MEANING'
             or decision.get('missing_dimension') != 'personal_received_meaning'
-            or update.question_ref != frozen.source.question_id
-            or update.answer_source_ref != frozen.envelope.envelope_id or len(update.updates) != 1):
+            or update is None or update.question_ref != frozen.source.question_id
+            or update.answer_source_ref != frozen.envelope.envelope_id):
+        return None
+    if _NOW.match(text) and _saved_current_feelings_match(prepared, frozen, update):
+        return frozen.source.question_id
+    then = _THEN.match(text)
+    if (not then or not text.endswith('。') or text[then.end():].startswith(('私', '自分', '僕'))
+            or not _FEELING.fullmatch(text[then.end():-1]) or len(update.updates) != 1):
         return None
     item = update.updates[0]
     if (item.operation != 'ADD' or item.binding_kind != 'QUESTION_FOCUS'
@@ -1728,6 +1731,40 @@ def _saved_personal_feeling_question(prepared, decision, frozen):
             and ref.evidence.evidence_id in item.evidence_refs):
         return frozen.source.question_id
     return None
+
+
+def _saved_current_feelings_match(prepared, frozen, update):
+    """Each complete NOW clause must be a saved personal answer-time assertion."""
+    from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW
+
+    text = frozen.source.answer_text_private
+    if frozen.source.round_index != 1 or not text.endswith('。'):
+        return False
+    clauses = text[:-1].split('。')
+    claims = prepared.accepted_nuclei
+    if not len(clauses) == len(update.updates) == len(claims):
+        return False
+    resolver = prepared.thread.resolver()
+    for clause, claim, item in zip(clauses, claims, update.updates, strict=True):
+        prefix = _NOW.match(clause)
+        if (prefix is None or clause[prefix.end():].startswith(('私', '自分', '僕'))
+                or not _FEELING.fullmatch(clause[prefix.end():])
+                or (item.operation, item.binding_kind) != ('ADD', 'SAME_OCCASION_CURRENT_STATE')
+                or item.changed_claim_refs != (claim.nucleus_id,)
+                or claim.source_fields != ('answer_text_private',) or len(claim.source_span_ids) != 1
+                or (claim.semantic_frame.actor, claim.semantic_frame.predicate_kind,
+                    claim.semantic_frame.time_scope) != ('current_user', 'feeling', 'present')):
+            return False
+        ref = resolver.qualified_ref(claim.source_span_ids[0])
+        temporal = item.temporal_binding
+        if (ref.source_envelope_id != frozen.envelope.envelope_id
+                or item.evidence_refs != (ref.evidence.evidence_id,)
+                or temporal.time_expression_evidence_refs != item.evidence_refs
+                or (temporal.about_time, temporal.relative_relation) != ('ANSWER_TIME', 'answer_deictic_now')
+                or temporal.anchor_source_ref != prepared.thread.original.envelope.envelope_id
+                or resolver.resolve(claim.source_span_ids[0]).raw_text != clause):
+            return False
+    return True
 
 
 def _saved_relative_feeling_anchor(saved, prepared, feeling_question_id):

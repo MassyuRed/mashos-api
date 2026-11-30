@@ -2348,8 +2348,21 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
     ('今は少し怖いです。', '不安',
      'というお気持ちが、Emlisにも伝わりました。「無理に前を向かなくていいですよ。」',
      'というお気持ちが、Emlisにも伝わりました。「無理に前を向かなくていいですよ。」'),
+    ('今日も少し不安でした。', '不安',
+     'というあなたの言葉を受け取って、Emlis もその弱々しい不安の重みを感じました。',
+     'と伝えてくださったことを、Emlisは大切に受け止めています。'),
+    ('今日はちょっと寂しかったです。', '悲しみ',
+     'とお話しくださって、Emlisもその寂しさの重みを感じました。',
+     'とお話しくださって、Emlisはその寂しさを受け止めています。'),
+    ('今日はとても悲しかったです。', '悲しみ',
+     'とお話しくださって、Emlisもその悲しみの重みを感じました。',
+     'とお話しくださって、Emlisもその悲しみの重みを感じました。'),
+    ('今は少し怖いです。', '不安',
+     'とお話しくださったんですね。「Emlisもその怖さの重みを感じました。」',
+     'とお話しくださったんですね。「Emlisもその怖さの重みを感じました。」'),
 ], ids=['actual-festival', 'another-feeling', 'listener-voice', 'actual-harbor',
-        'different-advice-ending', 'quoted-advice'])
+        'different-advice-ending', 'quoted-advice', 'actual-postal-opening',
+        'different-slight-feeling', 'explicit-strong-feeling', 'quoted-weight'])
 def test_plus_feeling_question_receives_authored_strength_without_diminishing_person(
         natural_case, qdb, monkeypatch, memo, emotion, raw, expected_follow):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -2388,7 +2401,8 @@ def test_plus_feeling_question_receives_authored_strength_without_diminishing_pe
     saved = run(service.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in saved['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    context = (SOURCE_CONTEXT_VERSION if memo in {'今は少し怖いです。', '今はとても悲しいです。'}
+    context = (SOURCE_CONTEXT_VERSION if memo in {'今は少し怖いです。', '今はとても悲しいです。',
+                                                  '今日も少し不安でした。'}
                else INITIAL_STANDALONE_FEELING_CONTEXT_VERSION)
     assert receipt['writer_context_version'] == context
     assert receipt['reply']['text'] == expected

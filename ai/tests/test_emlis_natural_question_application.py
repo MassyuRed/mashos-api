@@ -606,6 +606,75 @@ def test_plus_answer_keeps_an_unfamiliar_sight_tied_to_its_written_route(
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize('scenario', ['postal-replay', 'library', 'authored-habit', 'quoted', 'different-state'])
+def test_plus_bound_answer_keeps_a_witnessed_barrier_at_the_written_scope(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    opening = '今日も少し不安でした。'
+    written = '昼に郵便局へ寄ったとき、返送用の箱の投入口が板で塞がれているのを見ました。'
+    observation = ('かれんさん、今日も少し不安を感じていましたね。'
+        'その不安の背景には、昼に郵便局で返送用の箱の投入口が板で塞がれていたという出来事があったようです。')
+    guess = ('普段使っているはずの場所が突然塞がれているのを見て、何かの予定が立消えたり、'
+        '手続きがうまくいかなくなったりするかもしれないという心配が湧いたのかもしれません。')
+    traits = ('Emlis には、あなたが普段の生活の細部まで気を配りながら過ごしていることが伝わってきます。'
+        'そんな中、ふと目にした「塞がれた口」が、あなたの心にも小さな影を落としたのでしょう。'
+        '今日は、その不安をそのまま受け止めつつ、明日への準備も少しだけ進められた一日だったのかもしれませんね。')
+    follow = ''
+    if scenario == 'library':
+        written = '夕方に図書室へ行ったとき、返却棚の入口が椅子でふさがれているのを見ました。'
+        observation = ('今日も少し不安だったんですね。夕方に図書室で返却棚の入口が椅子でふさがれていたことを、'
+                       '教えてくださったんですね。')
+        guess = ('いつも利用する場所が急にふさがれているのを見て、用事が間に合わないかもしれないという'
+                 '心配が湧いたのかもしれません。')
+        traits = ('Emlisには、あなたが普段から細かいところまで気を配っていることが伝わります。'
+                  '今日は、その不安を胸に、翌日の用事も進められた一日だったのかもしれませんね。')
+        follow = 'その場のことを伝えてくださって、Emlisは今日の気持ちを少し知れました。'
+    elif scenario == 'authored-habit':
+        written = '昼に普段から使っている郵便局へ寄ったとき、返送用の箱の投入口が板で塞がれているのを見ました。'
+        traits = ''
+    elif scenario == 'quoted':
+        guess = f'「{guess}」という応答例もありました。'
+        traits = ''
+    elif scenario == 'different-state':
+        observation = observation.replace('板で塞がれていた', '閉じられていた')
+        traits = ''
+    raw = observation + guess + ('\n\n' + traits + follow if traits or follow else '')
+    expected = (observation + ('\n\n' + follow if follow else '')
+        if scenario in {'postal-replay', 'library'} else raw)
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=opening)
+    qdb.query("update public.emotions set category=array['生活'], emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='不安', strength='weak')])])
+    requests = []
+
+    def transport(request):
+        wire = json.loads(request.content)['messages']
+        requests.append(wire)
+        body = raw if written in wire[-1]['content'] else '「今日も少し不安でした」と伝えてくださったんですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['pending_question']['text'] == 'なにが不安だったんですか？'
+    result = run(answer(owner, user, started, written))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
+    assert result['answer_assessment'] == 'RESOLVED'
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt = [row['payload'] for row in saved['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+    authored, = [row for row in saved['events'] if row['kind'] == 'ANSWER']
+    assert authored['payload']['source']['answer_text_private'] == written
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize('scenario', ['actual-pair', 'strength-only', 'same-scene', 'same-short-scene',
                                       'same-person', 'unsupported-closure', 'authored-closure',
                                       'quoted-closure', 'mixed-sentence', 'other-sign', 'legacy',

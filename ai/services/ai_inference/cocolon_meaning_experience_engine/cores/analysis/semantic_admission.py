@@ -4201,18 +4201,30 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     existing_refs = {ref for axis in existing for ref in axis['node_refs']}
     existing_titles = {_primary_structure_text_key(axis['title']) for axis in existing}
     for target, cases in groups.items():
-        if any(case[0] in existing_refs for case in cases.values()):
-            continue
         pairs = _matching_original_choice_pairs(list(cases.values()), godan=godan)
         if not pairs:
             continue
         witnesses = [case for pair in pairs for case in pair[:2]]
         refs, anchors, quotes, choices, _, endings = zip(*witnesses, strict=True)
+        existing_choice = None
+        if existing_refs.intersection(case[0] for case in cases.values()):
+            shared = [axis for axis in existing if set(axis['node_refs']).intersection(refs)]
+            if len(pairs) != 2 or len(shared) != 1:
+                continue
+            existing_choice, = shared
+            # Only grow an already shown comparison when it is one whole pair
+            # in the same original choice, with a second disjoint pair.
+            if (existing_choice['scope'] != 'across_records'
+                    or not any(set(existing_choice['node_refs']) == {left[0], right[0]}
+                               for left, right, *_ in pairs)):
+                continue
         if any(ref in exact_meanings for ref in refs):
             continue
         _, _, verb, factor, _ = pairs[0]
         title = f'{target}を{verb}条件'
-        if _primary_structure_text_key(title) in existing_titles:
+        title_key = _primary_structure_text_key(title)
+        if (title_key in existing_titles and (existing_choice is None
+                or title_key != _primary_structure_text_key(existing_choice['title']))):
             continue
         scene_count = '二つ' if len(pairs) == 1 else '四つ'
         condition_labels = 'や'.join(pair[4] for pair in pairs)

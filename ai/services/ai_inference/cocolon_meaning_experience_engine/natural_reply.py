@@ -1588,6 +1588,9 @@ def _has_changed_direct_feeling_quote(text, excerpt):
 
 _OPENING_DIMINISHED_FEELING = re.compile(
     r'弱々しい(?=(?:喜び|悲しみ|寂しさ|怒り|不安|平穏|お気持ち|気持ち))')
+_OPENING_FEELING_WEIGHT = re.compile(
+    r'(?P<echo>というあなたの言葉を受け取って、)?Emlis[ \t]*もその'
+    r'(?P<feeling>不安|悲しみ|寂しさ|怖さ|つらさ|お気持ち|気持ち)の重みを感じました(?=。|$)')
 _OPENING_LISTENER_BURDEN = re.compile(
     r'(?<=[。！？])[ \t\n]*(?:あなたの(?:その)?|その)(?:言葉|お話)が[、，]?[ \t]*'
     r'Emlis[ \t]*(?:にも|に)[^。！？\r\n]{1,45}を感じさせてしまいました。\Z')
@@ -1597,9 +1600,10 @@ _OPENING_BEHAVIOR_ADVICE = re.compile(
     r'|(?:前を向く|明るく振る舞う)必要はありません)[。！]\s*\Z')
 
 
-def preserve_standalone_question_opening(reply):
+def preserve_standalone_question_opening(reply, original):
     """Keep the author's quoted strength and the listening voice in a fresh opening."""
     from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import standalone_feeling_match
 
     visible = _top_level_text(reply.text)
     if visible is None:
@@ -1615,6 +1619,16 @@ def preserve_standalone_question_opening(reply):
     text = reply.text[:end]
     for adjective in reversed(tuple(_OPENING_DIMINISHED_FEELING.finditer(visible, 0, end))):
         text = text[:adjective.start()] + text[adjective.end():]
+    if 'の重みを感じました' in text:
+        authored = standalone_feeling_match(original.get('memo') or '', original.get('memo_action') or '')
+        if authored and authored['intensity'] in {'少し', 'ちょっと'}:
+            matches = tuple(_OPENING_FEELING_WEIGHT.finditer(_top_level_text(text) or ''))
+            if len(matches) == 1:
+                claim, = matches
+                if text[claim.start():claim.end()] == claim.group():
+                    reception = ('と伝えてくださったことを、Emlisは大切に受け止めています' if claim['echo']
+                                 else f"Emlisはその{claim['feeling']}を受け止めています")
+                    text = text[:claim.start()] + reception + text[claim.end():]
     return replace(reply, text=text) if text != reply.text else reply
 
 
@@ -2448,6 +2462,72 @@ def preserve_bound_answer_route_observation(reply, request, prepared):
         repaired = replace(reply, text=reply.text[:sentence.start()] + reply.text[sentence.end():])
         try:
             return validate_reply(repaired, request)
+        except NaturalReplyError:
+            return reply
+    return reply
+
+
+_WITNESSED_OBSTRUCTION = re.compile(
+    r'(?:[^、。，！？\r\n]{1,48}[、，][ \t]*)?'
+    r'(?P<clause>[^、。，！？\r\n]{1,65}が[^、。，！？\r\n]{1,15}で(?:塞|ふさ)がれて)'
+    r'(?:いる|いた)のを見ました[。．.]?')
+_INFERRED_OBSTRUCTION_HABIT = re.compile(
+    r'(?:いつも|普段|ふだん)(?:から)?(?:使っている|利用している|使う|利用する|通う)'
+    r'(?:はずの|の)?場所が(?:突然|急に)?(?:塞|ふさ)がれて(?:いた|いる)のを見て[、，]'
+    r'[^。．.!！\r\n]{1,100}という(?:心配|不安)が(?:湧いた|生まれた)のかもしれません(?:ね)?[。．.]')
+_INFERRED_OBSTRUCTION_FOLLOW = re.compile(
+    r'Emlis[ \t]*(?:には|に)[、，]?[ \t]*(?:あなたが)?(?:普段|ふだん)'
+    r'[^。．.!！\r\n]{0,40}気を配[^。．.!！\r\n]{1,35}ことが伝わ(?:ります|ってきます)[。．.]'
+    r'|そんな中[、，]ふと目にした[ \t]+が[、，](?:あなたの)?心(?:に(?:も)?|へ)'
+    r'(?:小さな)?影を落とした(?:のでしょう|のかもしれません)[。．.]'
+    r'|(?:今日は[、，])?[^。．.!！\r\n]{0,32}(?:明日|翌日)(?:への|の)'
+    r'[^。．.!！\r\n]{1,16}(?:を|も)(?:少しだけ)?進められた一日だったのかもしれません(?:ね)?[。．.]')
+
+
+def preserve_bound_answer_obstruction(reply, request, prepared):
+    """Keep a concrete witnessed obstruction separate from inferred habits and reactions."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import bound_feeling_circumstance
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if (reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None
+            or not _INFERRED_OBSTRUCTION_HABIT.search(reply.text)):
+        return reply
+    witness = bound_feeling_circumstance(prepared)
+    if witness is None:
+        return reply
+    answer, = prepared.thread.answers
+    start, end = witness.circumstance_range
+    source = answer.source.answer_text_private.strip().rstrip('。．.')
+    written = _WITNESSED_OBSTRUCTION.fullmatch(source)
+    if (written is None or _FAMILIARITY_CUE.search(source) or _AUTHORED_ROUTE_HABIT.search(source)
+            or not source_context_allows_finite_hints(source)
+            or source != answer.source.answer_text_private[start:end].strip().rstrip('。．.')):
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json or '{}')
+    if (material.get('interpretation_corrections') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1):
+        return reply
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+    for index, (observed, inferred) in enumerate(zip(sentences, sentences[1:])):
+        if (written['clause'] + 'いた' not in observed.group()
+                or not _INFERRED_OBSTRUCTION_HABIT.fullmatch(inferred.group().strip())):
+            continue
+        tail_end = inferred.end()
+        for following in sentences[index + 2:]:
+            if not _INFERRED_OBSTRUCTION_FOLLOW.fullmatch(following.group().strip()):
+                break
+            tail_end = following.end()
+        before, after = reply.text[:inferred.start()], reply.text[tail_end:]
+        text = before + after if after.strip() else before.rstrip()
+        if after.strip() and '\n\n' in reply.text[observed.end():tail_end]:
+            text = before.rstrip() + '\n\n' + after.lstrip()
+        try:
+            return validate_reply(replace(reply, text=text), request)
         except NaturalReplyError:
             return reply
     return reply

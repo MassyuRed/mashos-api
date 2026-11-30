@@ -697,7 +697,7 @@ def _supplemental_feeling_prefix_end(text, *, bound_answer=False):
     prefix = _NOW.match(text) or _THEN.match(text)
     end = prefix.end() if prefix is not None else 0
     body = text[end:]
-    if bound_answer and _THEN.match(text) and _FEELING.fullmatch(body[:-1]):
+    if bound_answer and prefix is not None and _FEELING.fullmatch(body[:-1]):
         return end
     topic = _SELF_TOPIC.fullmatch(body)
     if topic is None or not (
@@ -708,16 +708,17 @@ def _supplemental_feeling_prefix_end(text, *, bound_answer=False):
 
 
 def supplemental_feeling_time_span(meaning, node):
-    """Locate only a fully read answer feeling's written THEN prefix.
+    """Locate the written time prefix of a fully read answer feeling.
 
     This is a local temporal-token exemption, not a nominal-reference
     resolver. Other source types and references elsewhere remain unchanged.
     """
-    from .emlis_answer_update import _THEN
+    from .emlis_answer_update import _NOW, _THEN
     if type(meaning) is not PieceSupplementalMeaning or node not in meaning.graph.nodes:
         return None
-    prefix = _THEN.match(node.value)
-    end = _supplemental_feeling_prefix_end(node.value, bound_answer=meaning.feeling_question_id is not None)
+    bound = meaning.feeling_question_id is not None
+    prefix = _THEN.match(node.value) or (_NOW.match(node.value) if bound else None)
+    end = _supplemental_feeling_prefix_end(node.value, bound_answer=bound)
     return (0, end) if prefix is not None and end == prefix.end() else None
 
 

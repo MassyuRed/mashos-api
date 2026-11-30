@@ -39,12 +39,8 @@ CHOICE_RECORDS = (
 )
 
 
-@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped', 'grouped_other_actor'])
-def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_source, monkeypatch, variant):
-    from fastapi import FastAPI
-    import api_self_structure as latest
-    import api_self_structure_reports as reports
-
+@pytest.fixture
+def choice_sql_source(sql_source):
     db, _ = sql_source
     for migration in (
         '20261107071033_analysis_semantic_map_wire.sql',
@@ -64,6 +60,16 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
         '20261128053557_analysis_cumulative_retained_read.sql',
     ):
         sql_script(db, migration)
+    return db
+
+
+@pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped', 'grouped_other_actor'])
+def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_sql_source, monkeypatch, variant):
+    from fastapi import FastAPI
+    import api_self_structure as latest
+    import api_self_structure_reports as reports
+
+    db = choice_sql_source
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
     other_actor = variant.endswith('other_actor')
@@ -175,6 +181,122 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(sql_sour
         assert all(len(proof['roots']) == 2 and len(proof['contrasts']) == 1 for proof in witnesses)
     else:
         assert len(review.get('original_choice_group_roots', [])) == len(expected)
+
+
+def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_comparison(choice_sql_source, monkeypatch):
+    from fastapi import FastAPI
+    import api_self_structure as latest
+    import api_self_structure_reports as reports
+
+    db = choice_sql_source
+    notes = (
+        '風が静まったので、私はカヌーの体験券を買った。',
+        '風が静まらなかったので、私はカヌーの体験券を買わなかった。',
+        '案内が届いたので、私はカヌーの体験券を買った。',
+        '案内が届かなかったので、私はカヌーの体験券を買わなかった。',
+        '棚に置けたので、私は布地の見本を選んだ。',
+        '棚に置けなかったので、私は布地の見本を選ばなかった。',
+    )
+    members = source_snapshot(len(notes))['members']
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+
+    def insert_notes(start, end):
+        for index in range(start, end):
+            original = members[index]['original']
+            response = db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+                [original['id'], OWNER, f'2026-11-1{index}T01:00:00', notes[index], '',
+                 ['趣味'] if index < 4 else ['生活'], original['emotions'], '[]'])
+            assert 'code' not in response, response
+
+    insert_notes(0, 2)
+    original_wire = core.semantic_node_local_v4_wire_messages
+
+    def force_history(prepared, phase='PLAN', **kwargs):
+        messages = original_wire(prepared, phase, **kwargs)
+        if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                and not prepared.request_ref.startswith('analysis-semantic-stage:')):
+            return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+        return messages
+
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+    seen = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, packet = bind_reply(messages)
+        seen.append((kind, phase))
+        if (kind, phase) == ('MERGE', 'RELATIONS'):
+            material = json.loads(wire.legacy_messages(messages)[1]['content'])
+            roots = {root['quote']: f"{node['node_id']}.u{i}.e{j}"
+                for node in material['candidate_nodes'] for i, unit in enumerate(node['units'], 1)
+                for j, root in enumerate(unit['evidence'], 1)}
+            packet['primary_structures'] = [dict(scope='across_records', heading='風の状態とカヌー',
+                decision_factor='風が静ま', criterion='風が静まったかで、カヌーの体験券を買うかを選んでいます。',
+                case_reading='風が静まったので、私はカヌーの体験券を買いました。'
+                             '風が静まらなかったので、私はカヌーの体験券を買いませんでした。',
+                anchors=[roots[note] for note in notes[:2]])]
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+    monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    latest.register_self_structure_routes(app)
+    reports.register_self_structure_report_routes(app)
+
+    async def read_normal():
+        headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v3'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
+                                     headers=headers) as client:
+            async def get(path):
+                response = await client.get(path)
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            previous = await get('/self-structure/latest?ensure=true')
+            axis, = previous['meta']['overview']['primary_structures']
+            assert axis['title'] == '風の状態とカヌー' and len(axis['node_refs']) == 2
+            assert notify.await_count == 1
+            insert_notes(2, len(notes))
+            updated = await get('/self-structure/latest?ensure=true&force=true')
+            assert updated['report_id'] != previous['report_id'] and updated['refreshed']
+            assert seen[-3:] == [('MERGE', phase) for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES]
+            original, separate = updated['meta']['overview']['primary_structures']
+            assert len(original['node_refs']) == 4 and '案内が届かなかった' in original['description']
+            assert '風が静まらなかった' in original['description']
+            assert '布地の見本' in separate['description']
+            for reading, count in ((original, 2), (separate, 1)):
+                refs = set(reading['node_refs'])
+                assert sum({edge['from_ref'], edge['to_ref']} <= refs for edge in updated['meta']['edges']) == count
+
+            calls = len(seen)
+            saved = await get('/self-structure/latest?ensure=false')
+            detail = (await get('/self-structure/reports/' + updated['report_id']))['item']
+            archived = (await get('/self-structure/reports/' + previous['report_id']))['item']
+            assert saved['content_text'] == detail['content_text'] == updated['content_text']
+            assert saved['meta'] == detail['content_json']['watashiMap'] == updated['meta']
+            assert archived['content_json']['watashiMap'] == previous['meta']
+            assert len(seen) == calls and notify.await_count == 2
+
+    asyncio.run(read_normal())
 
 
 def receipt(phase, messages, packet):

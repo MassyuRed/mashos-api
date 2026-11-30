@@ -222,6 +222,25 @@ def test_answer_owned_relative_feeling_keeps_three_field_source(natural_refined_
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
 
 
+@pytest.mark.parametrize('memo,action,answer', [
+    ('誘われたのに、悲しかった。', '', '今は少し嬉しい。'),
+    ('褒められたのに、嬉しくなかった。', '靴のひもを結び直した。', '今は楽しい。今は少し悲しいです。'),
+])
+def test_current_answer_feelings_keep_their_own_words_in_saved_piece(
+        natural_refined_db, monkeypatch, memo, action, answer):
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
+        tier='plus', case_id='current-answer-feelings', memo_text=memo, action_text=action,
+        first_answer=answer)
+    blocks = [text for text in (memo, action, answer) if text]
+    seen = _provider(monkeypatch, state['case_id'], blocks)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert handoff.feeling_question_id == handoff.supplemental.question_id
+    assert handoff.relative_feeling_anchor is None
+    assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+
+
 def test_confirmed_feeling_circumstance_reaches_model_and_same_saved_piece(natural_refined_db, monkeypatch):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_refined import (
