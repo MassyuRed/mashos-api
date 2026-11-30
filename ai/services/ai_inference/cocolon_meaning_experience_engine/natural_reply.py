@@ -2178,6 +2178,41 @@ _INITIAL_REALIZATION_VALUE = re.compile(
 _INITIAL_REALIZATION_WARMTH = re.compile(
     r'(?<=ということ)(?P<claim>[、，](?:とても|すごく|本当に)?(?:温|暖|あたた)かい気持ちですね。)')
 
+_EARLIER_PREFERENCE_TIME = r'(?:ずっと前から|前々から|以前から|昔から|前から)'
+_DATED_REALIZATION_TIME = r'(?:今日|きょう|昨日|きのう|今朝|さっき|先ほど)'
+_REALIZATION_MANNER = r'(?:ふと|改めて|はっきり)'
+_WRITTEN_DATED_PREFERENCE = re.compile(
+    rf'(?:(?P<prefix>{_EARLIER_PREFERENCE_TIME})[、，]?)?(?P<topic>[^。！？、，\r\n]{{2,85}}?)が'
+    rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだった(?:んだ|のだ)?と[、，]?'
+    rf'(?P<day>{_DATED_REALIZATION_TIME})[、，]?(?P<manner>{_REALIZATION_MANNER})?'
+    rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)')
+
+
+def _preserve_preference_and_realization_time(text, original):
+    """Restore each written time in a reception of the same preference."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    source = _WRITTEN_DATED_PREFERENCE.fullmatch(memo)
+    if (source is None or not source_context_allows_finite_hints(memo)
+            or bool(source['prefix']) == bool(source['earlier'])):
+        return text
+    topic = re.escape(source['topic'])
+    if source['topic'].startswith('古い'):
+        # Accept the age paraphrase only when the rest names the identical object.
+        topic = r'(?:古い|昔の)' + re.escape(source['topic'][len('古い'):])
+    preference = rf'{topic}が(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだった'
+    realization = (rf'(?:(?P<day>{_DATED_REALIZATION_TIME})[、，]?)?'
+                   rf'{_REALIZATION_MANNER}?{_INITIAL_REALIZATION_WORD}いた')
+    echoed = re.match(rf'{realization}「{preference}」ということが[、，]?Emlis[ \t]*にも伝わりました。', text)
+    opening = echoed or re.match(rf'{preference}(?:んだと|のだと|ことに|と)[、，]?{realization}んですね。', text)
+    earlier = source['prefix'] or source['earlier']
+    if opening is None or (opening['earlier'], opening['day']) == (earlier, source['day']):
+        return text
+    observed = f"{source['topic']}が{earlier}好きだったと、{source['day']}{source['manner'] or ''}気づいた"
+    closing = 'ことが、Emlisにも伝わりました。' if echoed else 'んですね。'
+    return observed + closing + text[opening.end():]
+
 
 def _preserve_realization_separate_from_selected_joy(text, original, written):
     """Keep an explicit realization without inventing its emotional effect or value."""
@@ -2436,6 +2471,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
+        text = _preserve_preference_and_realization_time(text, original)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)

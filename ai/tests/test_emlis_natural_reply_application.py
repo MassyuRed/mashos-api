@@ -630,6 +630,7 @@ _BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、そ
 _PICTURE_BOOK_INSIGHT = '前から、古い絵本に描かれた猫の絵が好きだったんだと今日ふと気づきました。'
 _PICTURE_BOOK_ACTION = '帰りにクリップを一箱買いました。'
 _PICTURE_BOOK_OPENING = 'ふと気づいた「昔の絵本に描かれた猫の絵が好きだった」ということ'
+_PICTURE_BOOK_TIMED_RECEPTION = '古い絵本に描かれた猫の絵が前から好きだったと、今日ふと気づいたことが、Emlisにも伝わりました。'
 _PICTURE_BOOK_CAUSE = 'その気づきから、帰りにクリップを一箱買われたのですね。'
 _PICTURE_BOOK_USE = '新しいクリップで、その好きな猫の絵を大切に飾ったり、新しい思い出を綴ったりできるかもしれません。'
 
@@ -683,13 +684,30 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
 @pytest.mark.parametrize(('memo', 'action', 'emotion', 'raw', 'expected'), [
     (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION, '喜び',
      _PICTURE_BOOK_OPENING + '、とても温かい気持ちですね。' + _PICTURE_BOOK_CAUSE + _PICTURE_BOOK_USE,
-     _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。帰りにクリップを一箱買ったんですね。'),
+     _PICTURE_BOOK_TIMED_RECEPTION + '帰りにクリップを一箱買ったんですね。'),
+    (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION, '喜び',
+     _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。帰りにクリップを一箱買ったんですね。',
+     _PICTURE_BOOK_TIMED_RECEPTION + '帰りにクリップを一箱買ったんですね。'),
     (_PICTURE_BOOK_INSIGHT + 'その絵に気づいて、とても温かい気持ちになりました。',
      'その気づきから、' + _PICTURE_BOOK_ACTION + 'クリップで猫の絵を飾りたいです。', '喜び',
      _PICTURE_BOOK_OPENING + '、とても温かい気持ちですね。' + _PICTURE_BOOK_CAUSE + _PICTURE_BOOK_USE, None),
     (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION + '買ったクリップで猫の絵を飾りたいです。', '喜び',
      _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。帰りにクリップを一箱買ったんですね。'
-     + _PICTURE_BOOK_USE, None),
+     + _PICTURE_BOOK_USE, _PICTURE_BOOK_TIMED_RECEPTION + '帰りにクリップを一箱買ったんですね。'
+     + _PICTURE_BOOK_USE),
+    ('駅の時計が以前から好きだったと昨日改めて気がつきました。', '切符の控えを整理しました。', '喜び',
+     '駅の時計が好きだったことに、改めて気づいたんですね。切符の控えを整理したんですね。',
+     '駅の時計が以前から好きだったと、昨日改めて気づいたんですね。切符の控えを整理したんですね。'),
+    ('駅の時計が以前から好きだったと昨日改めて気がつきました。', '', '喜び',
+     '駅の時計が以前から好きだったことに、昨日改めて気づいたんですね。'
+     'その時計のお話を聞かせてもらえて、Emlisもうれしいです。', None),
+    (_PICTURE_BOOK_INSIGHT, '', '喜び',
+     'ふと気づいた「古い絵本に描かれた犬の絵が好きだった」ということが、Emlisにも伝わりました。', None),
+    ('同僚が、昨日、前から駅の時計が好きだったと気づいたそうです。', '', '喜び',
+     'ふと気づいた「駅の時計が好きだった」ということが、Emlisにも伝わりました。', None),
+    (_PICTURE_BOOK_INSIGHT, '', '喜び', '妹が' + _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。', None),
+    (_PICTURE_BOOK_INSIGHT.replace('前から、', ''), '', '喜び',
+     _PICTURE_BOOK_OPENING + 'が、Emlisにも伝わりました。', None),
     (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, '喜び',
      _BIRD_TICKET_RECEPTION + 'そのことに気づいて、嬉しくなりました。\n'
      + _BIRD_TICKET_ACTION_CAUSE + '\n' + _BIRD_TICKET_FOLLOW,
@@ -716,7 +734,9 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
      '図が見やすくなったと気づいたんですね。「そのことに気づいて、嬉しくなりました。」という表現もありますね。', None),
     ('駅の前に本屋さんができたと気づきました。', '近くに本屋さんができて、よかったです。', '喜び',
      '駅の前に本屋さんができたと気づいたんですね。そのことに気づいて、嬉しくなりました。', None),
-], ids=['live-picture-book', 'authored-warmth-cause-and-use', 'authored-use',
+], ids=['live-picture-book', 'prior-fixed-body', 'authored-warmth-cause-and-use', 'authored-use',
+        'another-time-and-topic', 'already-grounded-dates', 'different-object', 'reported-preference',
+        'different-knower', 'no-earlier-period',
         'live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
         'reported-realization', 'quoted-generation', 'authored-positive-reaction'])
 def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value(
