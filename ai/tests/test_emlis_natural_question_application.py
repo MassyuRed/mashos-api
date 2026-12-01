@@ -209,6 +209,94 @@ def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natu
     assert completed['issued_count'] == 1
 
 
+@pytest.mark.parametrize(('case', 'reply_exists'), [
+    ('related_history', True),
+    ('bound_answer', True),
+    ('bound_answer_no_question', True),
+    ('bound_answer_question_only', False),
+    ('bound_answer_reported_wish', False),
+])
+def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current_evidence(
+        natural_questions, qdb, monkeypatch, case, reply_exists):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    first = case == 'related_history'
+    memo = ('夜の練習は一人が好きだと思っていたけれど、今は初めての曲なら仲間と練習する方が好きだと分かった。'
+            if first else '手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。')
+    history = ('夜の練習は曲に関係なく一人の方が好きだと思っていました。'
+               if first else '以前は人に頼られたらどんなときも嬉しいと思っていました。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1', [parent, ['自己理解'], details])
+    past = insert_past(qdb, user, history)
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1', [past, ['自己理解'], details])
+    authored_answer = 'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'
+    if case == 'bound_answer_reported_wish':
+        authored_answer = '姉は、できるところを自分で選べる頼み方なら手伝いたいと言いました。'
+
+    # Responses from the approved December 1 9B run, with no user records.
+    first_raw = ('夜の練習について、一人が好きなことと仲間と練習することのどちらが好きなか、その基準が「曲」によって変わることに気づかれたんですね。'
+                 '以前は曲に関係なく一人の方が好きだと思っていたけれど、今回は初めての曲なら仲間と練習する方が好きだと分かった、という変化を Emlis は受け取っています。'
+                 '\n'
+                 '\n'
+                 '「何をするか」によって「誰とやるか」の好みが柔軟に変わるという、自分自身の新しい見方を見つけたこと、とても素敵だと思います。'
+                 'この気づきによって、練習の準備や環境作りがこれまでとどう違うのか、あるいはどんな新しい楽しみ方ができるのか、もう少し詳しく教えていただけますか？')
+    answer_raw = ('以前は「頼られたらどんなときも嬉しい」と思っていたけれど、今回は「できるところを自分で選べる頼み方なら、手伝いたい」という気持ちになったと書いていますね。'
+                 '\n'
+                 '\n'
+                 'Emlis は、その変化をとても大切に受け取りました。'
+                 '以前は相手の要請そのものへの反応で嬉しかったのに対し、今は「自分がどこまでできるか」を自分で判断して関われることが、より手伝いたいという意欲を湧かせているのだと理解できました。'
+                 '\n'
+                 '\n'
+                 '自分で選べる範囲で関わりたい、というその具体的な感覚は、どんな場面で特に強く感じられるのでしょうか？')
+    grounded_answer = 'できるところを自分で選べる頼み方なら手伝いたいと思ったんですね。'
+    raw = first_raw if first else answer_raw
+    if case == 'bound_answer_no_question':
+        raw = grounded_answer
+    if case == 'bound_answer_question_only':
+        raw = 'どんな場面でそう感じるのでしょうか？'
+    messages = []
+
+    def complete(request):
+        messages.append(json.loads(request.content)['messages'])
+        text = 'どんなときに手伝いたくなるのか、まだ考えているんですね。' if not first and len(messages) == 1 else raw
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert history in messages[0][-1]['content']
+    if not first:
+        assert result['state'] == 'AWAITING_ANSWER'
+        assert result['pending_question']['text'] == '「どんなときに手伝いたくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'
+        question = result['pending_question']['question_id']
+        opened = result
+        result = run(answer(owner, user, opened, authored_answer))
+        assert result['answer_saved'] and authored_answer in messages[-1][-1]['content']
+        assert [row['question_id'] for row in result['timeline'] if row['kind'] == 'ANSWER'] == [question]
+        replay = run(answer(owner, user, opened, authored_answer))
+        assert replay['current_observation'] == result['current_observation']
+    assert result['issued_count'] == (0 if first else 1)
+    assert not result['pending_question'] and not result['can_continue']
+    if first:
+        expected = ('夜の練習は一人が好きだと思っていたけれど、今は初めての曲なら、仲間と練習する方が好きだと分かったんですね。'
+                    '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+    elif case == 'bound_answer_no_question':
+        expected = grounded_answer
+    else:
+        expected = ('できるところを自分で選べる頼み方なら、手伝いたいと思ったんですね。'
+                    'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+    assert result['state'] == ('COMPLETED' if reply_exists else 'RESPONSE_FAILED')
+    if reply_exists:
+        assert result['current_observation']['text'] == expected
+    else:
+        assert result['current_observation'] is None
+    assert run(owner.get(user, parent)) == result
+    assert len(messages) == (1 if first else 2)
+
+
 def test_home_self_understanding_preserves_a_legacy_final_reply_on_retry(natural_questions, qdb, monkeypatch):
     from cocolon_meaning_experience_engine import emlis_question
 

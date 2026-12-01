@@ -1341,7 +1341,7 @@ class EmlisThreadService:
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
-            build_natural_reply_messages)
+            build_natural_reply_messages, prepare_self_understanding_question_recovery)
         from cocolon_meaning_experience_engine.emlis_question import (
             PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
         )
@@ -1541,11 +1541,21 @@ class EmlisThreadService:
             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
             and not has_reply_history
         )
+        self_understanding_recovery = None
+        if (prior is None and self.paid_question_policy and not correcting
+                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
+                and ((response_stage == 'FINAL' and not t['issued_count'] and has_reply_history)
+                     or (response_stage == 'REFINED' and prepared_meaning is not None))):
+            self_understanding_recovery = prepare_self_understanding_question_recovery(
+                material, prepared_answer=prepared_meaning)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
-            recover_trailing_question=plus_initial_without_history)
+            recover_trailing_question=plus_initial_without_history,
+            self_understanding_question_recovery=self_understanding_recovery)
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:

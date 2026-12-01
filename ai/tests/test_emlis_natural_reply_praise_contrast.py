@@ -8,7 +8,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, NaturalReplyInput, QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
 )
 from test_emlis_q2_application import run
-from test_emlis_natural_reply_application import natural_case, qdb
+from test_emlis_natural_reply_application import _active_application_owner, insert_past, natural_case, qdb
 
 
 MEMO = '告知カードの案を褒められたけれど、あのときは嬉しくなかった。'
@@ -38,6 +38,50 @@ def test_f03_free_reply_retains_the_written_contrast_and_is_saved(natural_case, 
                    if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt['provider_reply_text'] == RECORDED_REPLY
     assert receipt['reply']['text'] == EXPECTED and len(calls) == 1
+
+
+@pytest.mark.parametrize(('feeling', 'claim', 'prior_feeling', 'changed'), [
+    ('嬉しくはなかった', '今回は、褒められたことで、うれしい気持ちになったのですね。', None, True),
+    ('喜べなかった', '今日は褒められたこと自体が、少し嬉しかったんですね。', '寂しかった', True),
+    ('嬉しいとは思わなかった', '今回褒められたこと自体は喜べたんですね。', None, True),
+    ('嬉しくはなかった', '今回は褒められたこと自体は嬉しかったんですね。', '嬉しかった', True),
+    ('嬉しくはなかった', '前回は褒められたこと自体は嬉しかったのですね。', '嬉しかった', False),
+    ('嬉しくはなかった', '今回は褒められたことで、Emlisもうれしくなりました。', None, False),
+    ('嬉しくはなかった', '「今回は、褒められたことで、うれしい気持ちになったのですね。」と言われたのですね。', None, False),
+    ('嬉しかった', '今回は、褒められたことで、うれしい気持ちになったのですね。', None, False),
+])
+def test_plus_current_praise_keeps_the_persons_written_polarity(
+        natural_case, qdb, monkeypatch, feeling, claim, prior_feeling, changed):
+    user, parent, _, _ = natural_case
+    event = '蒸し時間を見直したことを褒められた'
+    link = 'ので' if feeling == '嬉しかった' else 'けれど'
+    appraisal = f'{event}{link}、{feeling}'
+    verification = '初めて作る人でも固くならずに作れるか確かめたかった'
+    memo = f'{appraisal}。{verification}。'
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, memo])
+    if prior_feeling:
+        insert_past(qdb, user, f'{event}けれど、{prior_feeling}。')
+    raw = claim + f'{verification}のですね。'
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.writer_material_json))
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    expected = raw
+    if changed:
+        history = f'前の記録には「{prior_feeling}」と書かれていましたね。' if prior_feeling else ''
+        expected = (f'{appraisal}んですね。{history}\n\n{verification}と聞いて、'
+                    '実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    assert len(calls) == 1 and len(calls[0]['records']) == (2 if prior_feeling else 1)
 
 
 @pytest.mark.parametrize('memo,action,text,other_context,enabled', [

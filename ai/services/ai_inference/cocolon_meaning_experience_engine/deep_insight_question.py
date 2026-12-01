@@ -91,6 +91,7 @@ _THEME_COORDINATED_ANSWERS = re.compile(
     rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
+_THEME_DEGREE_WORDING = re.compile(r"どのくらい|どれくらい|どの程度")
 _PREMISE_MARKERS = re.compile(r"はず|に違いない|ということですよね|させられた|診断|性格タイプ")
 _REASON_QUESTION = re.compile(r"なぜ|どうして|理由(?:は|から|で|を|が)|どういう理由")
 _RECORD_REASON_BODY = re.compile(
@@ -1072,6 +1073,16 @@ def _text_key(normalized):
     return identity("deep-insight-text", normalized)
 
 
+def _theme_degree_key(question, normalized):
+    # A quoted phrase can be the subject of the question. Compare an
+    # unquoted degree synonym only when the rest of the question matches.
+    if any(mark in question for mark in '「」『』｢｣“”‘’"＂'):
+        return None
+    if _THEME_DEGREE_WORDING.search(normalized):
+        return _THEME_DEGREE_WORDING.sub("どのくらい", normalized)
+    return None
+
+
 def _candidate(question, *, plan, lane, material, question_key=None):
     anchor = plan.anchor
     condition_key = identity("deep-insight-condition", _normal(plan.condition)).rsplit("-", 1)[1] if plan.condition else None
@@ -1086,10 +1097,15 @@ def _candidate(question, *, plan, lane, material, question_key=None):
     issued = material["questions"] if lane == "theme" else material["prior"]
     if any(question_key == p.get("question_key") or text_key == p.get("text_key") for p in issued):
         return None
-    if lane == "theme" and any(
-        isinstance(text := row.get("question_text"), str) and normalized == _normal(text) for row in issued
-    ):
-        return None
+    if lane == "theme":
+        degree_key = _theme_degree_key(question, normalized)
+        for row in issued:
+            text = row.get("question_text")
+            if not isinstance(text, str):
+                continue
+            previous = _normal(text)
+            if normalized == previous or (degree_key is not None and degree_key == _theme_degree_key(text, previous)):
+                return None
     if lane == "records":
         known = [p["question_text"] for p in issued if p.get("question_text")]
         known += [row["emlis_open_question"] for row in material["records"] if row.get("emlis_open_question")]

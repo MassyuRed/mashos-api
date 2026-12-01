@@ -1322,6 +1322,36 @@ def test_theme_checks_cited_wording_then_rechecks_the_rest_of_the_history():
     assert list(calls[1][1]) == ["previous", "question"]
 
 
+@pytest.mark.parametrize(("previous_body", "repeats"), [
+    ("ほかの予定と両立するには、どの程度の時間まで使えそうですか？", True),
+    ("ほかの予定と両立するには、どれくらいの時間まで使えそうですか？", True),
+    ("ほかの予定を動かせるなら、どの程度の時間まで使えそうですか？", False),
+    ("ほかの予定と両立するには、どの程度の費用まで使えそうですか？", False),
+    ("ほかの予定と両立するには、「どの程度」の時間まで使えそうですか？", False),
+])
+def test_theme_rejects_only_a_degree_wording_change_in_an_issued_question(previous_body, repeats):
+    theme = "これからのこと"
+    body = "ほかの予定と両立するには、どのくらいの時間まで使えそうですか？"
+    choose = select_theme_angle("time_budget", "boundary")
+    selected, _ = theme_run(theme, body, choose_theme=choose)
+    previous_text = selected.candidate.text.removesuffix(body) + previous_body
+    previous = {
+        "question_key": _theme_position_key(theme, "generated:以前の場面", "boundary"),
+        "text_key": deep_insight_question._text_key(deep_insight_question._normal(previous_text)),
+        "question_text": previous_text,
+    }
+
+    result, calls = theme_run(theme, body, questions=[previous], choose_theme=choose,
+                              comparison={"verdict": "distinct"})
+
+    if repeats:
+        assert result.candidate is None and result.rejection_stage == "duplicate"
+        assert len(calls) == 1
+    else:
+        assert result.candidate.text == selected.candidate.text
+        assert calls[-1][0] == _THEME_COMPARE_SYSTEM_MESSAGE
+
+
 @pytest.mark.parametrize("pair", [
     {"verdict": "distinct"},
     {**theme_pair_result(), "question_answer": " "},

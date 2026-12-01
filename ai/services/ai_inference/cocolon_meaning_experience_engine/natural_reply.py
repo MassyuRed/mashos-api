@@ -476,6 +476,7 @@ class NaturalReplyInput:
     pre_question_concern_anchor: str | None = None
     pre_question_standalone_feeling: bool = False
     recover_trailing_question: bool = False
+    self_understanding_question_recovery: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1695,6 +1696,50 @@ def _recover_reply_before_question(text, fallback_anchor):
     return f'「{fallback_anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
 
 
+_SELF_UNDERSTANDING_CLAUSE = r'[^。．.!！?？、，,\r\n]{2,96}'
+_SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
+    rf'(?P<before>{_SELF_UNDERSTANDING_CLAUSE})と思って(?:いた(?:けれど|けど)|いましたが)[、，]'
+    rf'今は[、，]?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
+    rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
+_SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
+    rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
+    rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
+    r'(?P<ending>と思いました|と思った|です)[。．.]?')
+
+
+def prepare_self_understanding_question_recovery(material, *, prepared_answer):
+    """Read two explicit forms for recovery when the writer appends an unissued question."""
+    from .emlis_question import PERSONAL_SELF_UNDERSTANDING_FOCUS
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    source = json.loads(material.material_json)
+    if source['current']['emotions'] != ['自己理解'] or source['user_frame_feedback']:
+        return None
+    if prepared_answer is not None:
+        question = prepared_answer.thread.control.question_control_context.pending_question
+        if (question is None or question.decision.target_kind != PERSONAL_SELF_UNDERSTANDING_FOCUS
+                or len(source['current_answers']) != 1):
+            return None
+        answer, = source['current_answers']
+        text = answer['text'].strip()
+        match = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(text)
+        if match is None:
+            return None
+        wish_stem = match['wish'].removesuffix('たくない').removesuffix('たい')
+        if 'は' in match['condition'] or not source_context_allows_finite_hints(match['condition'], wish_stem):
+            return None
+        ending = 'と思ったんですね' if match['ending'].startswith('と') else 'んですね'
+        return (f"{match['condition']}なら、{match['wish']}{ending}。"
+                'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+    if source['current_answers'] or (source['current'].get('memo_action') or '').strip():
+        return None
+    match = _SELF_UNDERSTANDING_CHANGED_VIEW.fullmatch((source['current'].get('memo') or '').strip())
+    if match is None or not source_context_allows_finite_hints(match['before'], match['condition'], match['after']):
+        return None
+    return (f"{match['before']}と思っていたけれど、今は{match['condition']}なら、{match['after']}と分かったんですね。"
+            '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+
+
 def _has_first_person_feeling_declaration(text):
     """Reject a standalone declaration in the recorded person's voice."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -1878,13 +1923,20 @@ _HISTORY_CURRENT_REASON = re.compile(
     r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
 _HISTORY_OPEN_VERIFICATION = re.compile(
     r'[^「」『』。．.!！?？\r\n]{2,100}か(?:確かめ|確認し)たかった')
+_NEGATIVE_PRAISE_FEELING = r'(?:(?:嬉|うれ)しく(?:は)?なかった|(?:嬉|うれ)しいとは思わなかった|喜べなかった)'
 _HISTORY_PRAISE_APPRAISAL = re.compile(
     r'(?P<event>[^「」『』。．.!！?？\r\n]{2,100}を褒められた)'
-    r'(?:のに|けれども?|けど)[、,]?(?P<feeling>嬉しくなかった|うれしくなかった|悲しかった|寂しかった|不安だった)')
+    rf'(?:のに|けれども?|けど)[、,]?[ \t]*'
+    rf'(?P<feeling>{_NEGATIVE_PRAISE_FEELING}|(?:嬉|うれ)しかった|悲しかった|寂しかった|不安だった)')
 _HISTORY_INFERRED_APPRAISAL = re.compile(
     r'(?:嬉しさ|喜び)よりも[^。！？\r\n]*(?:方が強く|優先)|'
     r'不安が(?:表面化|表に出)|よりも[^。！？\r\n]*(?:優先されて|一番の焦点)|'
     r'褒められたこと自体は[、，]?[ \t]*(?:嬉|うれ)しい気持ち(?:も湧いた|にもなる)')
+_CURRENT_PRAISE_POSITIVE_FEELING = re.compile(
+    r'(?:\A|(?<=[。！？]))[ \t\r\n]*(?:今回は?|今日は?)[、，]?[ \t]*'
+    r'褒められたこと(?:で|自体(?:が|は))[、，]?[ \t]*'
+    r'(?:(?:少し)?(?:嬉|うれ)しかった|(?:嬉|うれ)しい気持ちになった|喜べた)'
+    r'(?:ん|の)ですね。')
 
 
 def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
@@ -1915,7 +1967,7 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
 
 def _preserve_history_open_verification(reply, request, writer, material, visible):
     """Receive an explicitly written open check without rating the two appraisals."""
-    if not _HISTORY_INFERRED_APPRAISAL.search(visible):
+    if not (_HISTORY_INFERRED_APPRAISAL.search(visible) or _CURRENT_PRAISE_POSITIVE_FEELING.search(visible)):
         return reply
     original = material['current']
     if (original.get('memo_action') or '').strip():
@@ -1925,7 +1977,7 @@ def _preserve_history_open_verification(reply, request, writer, material, visibl
     current = _HISTORY_PRAISE_APPRAISAL.fullmatch(appraisal)
     records = writer['records']
     if (not stop or not _HISTORY_OPEN_VERIFICATION.fullmatch(verification) or not current
-            or current['feeling'] not in {'嬉しくなかった', 'うれしくなかった'}
+            or not re.fullmatch(_NEGATIVE_PRAISE_FEELING, current['feeling'])
             or len(records) not in {1, 2}
             or re.search(r'よりも|優先|表面化|表に出|一番の焦点', appraisal + verification)):
         return reply
@@ -2054,7 +2106,8 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
         return reply
     visible = _top_level_text(reply.text)
     if not visible or not any(pattern.search(visible) for pattern in (
-            _PLUS_REASON_INFERRED_FEELING, _PLUS_REASON_INFERRED_PRIORITY, _HISTORY_INFERRED_APPRAISAL)):
+            _PLUS_REASON_INFERRED_FEELING, _PLUS_REASON_INFERRED_PRIORITY,
+            _HISTORY_INFERRED_APPRAISAL, _CURRENT_PRAISE_POSITIVE_FEELING)):
         return reply
     writer = json.loads(request.writer_material_json)
     material = json.loads(request.material_json)
@@ -3921,11 +3974,13 @@ class SelfHostedNaturalReplySource:
             except _NaturalReplyValidationError as exc:
                 if (exc.reason not in {'question_marker', 'question_ending'}
                         or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling
-                                or request.recover_trailing_question)):
+                                or request.recover_trailing_question or request.self_understanding_question_recovery)):
                     raise
                 opening = _recover_reply_before_question(text, request.pre_question_concern_anchor)
                 if opening is None:
                     raise
+                if request.self_understanding_question_recovery:
+                    opening = request.self_understanding_question_recovery
                 return validate_reply(replace(reply, text=opening), request)
         except _NaturalReplyValidationError as exc:
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',
