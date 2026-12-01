@@ -10,7 +10,7 @@ from access_policy.viewer_access_policy import resolve_piece_view_tiers
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_global_summary_enqueue import enqueue_global_summary_refresh
 from astor_ranking_enqueue import enqueue_ranking_board_refresh
-from follow_content_visibility import hidden_share_code_owner_ids
+from follow_content_visibility import filter_piece_visible_owner_ids, hidden_share_code_owner_ids
 from piece_generated_display import get_public_generated_reflection_text
 from piece_generated_identity import generated_instance_aliases
 from piece_generated_access import (
@@ -156,21 +156,22 @@ async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str,
     metrics_task = asyncio.create_task(fetch_instance_metrics(q_instance_ids, alias_groups=alias_groups))
     reads_task = asyncio.create_task(fetch_reads(viewer_user_id, q_instance_ids, alias_groups=alias_groups))
     resonated_task = asyncio.create_task(fetch_resonated_instances(viewer_user_id, q_instance_ids, alias_groups=alias_groups))
-    followed_owner_ids_task = asyncio.create_task(
-        fetch_followed_owner_ids(viewer_user_id=viewer_user_id, limit=5000)
-    )
-    metrics, read_set, resonated_set, followed_owner_ids = await asyncio.gather(
+    metrics, read_set, resonated_set = await asyncio.gather(
         metrics_task,
         reads_task,
         resonated_task,
-        followed_owner_ids_task,
     )
+    # An author can withdraw access while the feed is loading. Check the actual
+    # authors again before projecting either the post or its owner information.
+    visible_owner_ids = await filter_piece_visible_owner_ids(viewer_user_id, owner_ids)
     items: List[Dict[str, Any]] = []
     for row in rows:
         iid = generated_public_id(row)
         if not iid:
             continue
         owner_user_id = str((row or {}).get("owner_user_id") or "").strip()
+        if owner_user_id not in visible_owner_ids:
+            continue
         owner_profile = profiles_map.get(owner_user_id) or {}
         question_text = str((row or {}).get("question") or "").strip()
         body = get_public_generated_reflection_text(row)
@@ -200,11 +201,7 @@ async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str,
                 "viewer_state": {
                     "is_new": owner_user_id != viewer_user_id and iid not in read_set,
                     "is_resonated": iid in resonated_set,
-                    "can_resonate": bool(
-                        owner_user_id
-                        and owner_user_id != str(viewer_user_id)
-                        and owner_user_id in followed_owner_ids
-                    ),
+                    "can_resonate": owner_user_id != viewer_user_id,
                 },
             }
         )
@@ -264,6 +261,12 @@ async def _build_public_piece_detail_response(
 ) -> Dict[str, Any]:
     iid = str(q_instance_id or "").strip()
     row = await resolve_generated_reflection_access(viewer_user_id=viewer_user_id, q_instance_id=iid)
+    target_user_id = str((row or {}).get("owner_user_id") or "").strip()
+    is_self = target_user_id == viewer_user_id
+    if not is_self and not await has_myprofile_link(
+        viewer_user_id=viewer_user_id, owner_user_id=target_user_id,
+    ):
+        raise HTTPException(status_code=404, detail="Reflection not found")
     body = get_public_generated_reflection_text(row)
     if not body:
         raise HTTPException(status_code=404, detail="Reflection not found")
@@ -271,19 +274,10 @@ async def _build_public_piece_detail_response(
     title = str((row or {}).get("question") or "").strip()
     if not title:
         raise HTTPException(status_code=404, detail="Reflection not found")
-    target_user_id = str((row or {}).get("owner_user_id") or "").strip()
     iid = generated_public_id(row)
     if not iid:
         raise HTTPException(status_code=404, detail="Reflection not found")
     alias_groups = _generated_alias_groups([row])
-    is_self = target_user_id == str(viewer_user_id)
-    followed_owner_ids: Set[str] = set()
-    if target_user_id and not is_self:
-        followed_owner_ids = await fetch_followed_owner_ids(
-            viewer_user_id=str(viewer_user_id),
-            limit=5000,
-        )
-    can_resonate = bool(target_user_id and not is_self and target_user_id in followed_owner_ids)
     resonated_task = asyncio.create_task(is_resonated(viewer_user_id, iid, alias_groups=alias_groups))
 
     views = 0
@@ -349,7 +343,7 @@ async def _build_public_piece_detail_response(
         "resonances": int(resonances or 0),
         "is_new": bool(is_new),
         "is_resonated": bool(is_resonated_now),
-        "can_resonate": bool(can_resonate),
+        "can_resonate": not is_self,
     }
 
 

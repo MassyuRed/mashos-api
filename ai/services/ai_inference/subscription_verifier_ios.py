@@ -241,7 +241,7 @@ def _verification_status_from_status(status: str) -> str:
 
 
 
-def _select_last_transaction(data: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+def _select_last_transaction(data: Dict[str, Any], transaction_id: str) -> tuple[Any, Dict[str, Any], Dict[str, Any]]:
     groups = data.get("data") or []
     if not isinstance(groups, list):
         groups = []
@@ -256,7 +256,11 @@ def _select_last_transaction(data: Dict[str, Any]) -> tuple[Dict[str, Any], Dict
         for last_tx in group_dict.get("lastTransactions") or []:
             row = last_tx if isinstance(last_tx, dict) else {}
             tx_payload = decode_apple_jws_payload(row.get("signedTransactionInfo") or "")
-            renewal_payload = decode_apple_jws_payload(row.get("signedRenewalInfo") or "")
+            if transaction_id not in (
+                clean_optional_str(tx_payload.get("originalTransactionId")),
+                clean_optional_str(tx_payload.get("transactionId")),
+            ):
+                continue
             expires_ms = tx_payload.get("expiresDate") or tx_payload.get("expiresDateMs") or 0
             try:
                 expires_num = int(float(str(expires_ms)))
@@ -266,9 +270,9 @@ def _select_last_transaction(data: Dict[str, Any]) -> tuple[Dict[str, Any], Dict
                 best_expires = expires_num
                 best_status = row.get("status")
                 best_tx = tx_payload
-                best_renewal = renewal_payload
+                best_renewal = decode_apple_jws_payload(row.get("signedRenewalInfo") or "")
 
-    return {"status": best_status}, best_tx, best_renewal
+    return best_status, best_tx, best_renewal
 
 
 async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[str] = None) -> VerifiedPurchase:
@@ -281,9 +285,26 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
     except Exception as exc:
         raise IOSVerificationError("Could not establish the subscription verification start time") from exc
 
-    data = await _apple_get(f"/inApps/v1/subscriptions/{quote(tx, safe='')}")
-    wrapper, tx_payload, renewal_payload = _select_last_transaction(data)
-    status = _map_apple_status(wrapper.get("status"))
+    expected_bundle_id = _apple_bundle_id()
+    path_transaction = quote(tx, safe="")
+    data = await _apple_get(f"/inApps/v1/subscriptions/{path_transaction}")
+    apple_status, tx_payload, renewal_payload = _select_last_transaction(data, tx)
+    if not tx_payload:
+        # Status responses cover all of this customer's groups and list only recent
+        # transactions. Resolve a historical restore ID to its original ID first.
+        transaction = await _apple_get(f"/inApps/v1/transactions/{path_transaction}")
+        previous = decode_apple_jws_payload(transaction.get("signedTransactionInfo") or "")
+        original_id = clean_optional_str(previous.get("originalTransactionId"))
+        if (
+            not original_id
+            or clean_optional_str(previous.get("transactionId")) != tx
+            or clean_optional_str(previous.get("bundleId")) != expected_bundle_id
+        ):
+            raise IOSVerificationError("Apple transaction does not identify the requested subscription.")
+        apple_status, tx_payload, renewal_payload = _select_last_transaction(data, original_id)
+        if not tx_payload:
+            raise IOSVerificationError("Apple subscription status for the requested transaction was not found.")
+    status = _map_apple_status(apple_status)
 
     resolved_product_id = clean_optional_str(tx_payload.get("productId")) or clean_optional_str(product_id)
     plan_code = normalize_plan_code(await resolve_plan_code_by_product_id("ios", resolved_product_id))
@@ -293,7 +314,6 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
         )
 
     bundle_id = clean_optional_str(tx_payload.get("bundleId"))
-    expected_bundle_id = _apple_bundle_id()
     if bundle_id and bundle_id != expected_bundle_id:
         raise IOSVerificationError(
             f"Apple bundleId mismatch: expected={expected_bundle_id} actual={bundle_id}"

@@ -43,6 +43,10 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
     async def owners(**kwargs):
         return {AUTHOR} if state["eligible"] else set()
 
+    async def visible_owners(viewer, candidates):
+        assert viewer == VIEWER
+        return candidates & ({AUTHOR, VIEWER} if state["eligible"] else {VIEWER})
+
     async def rows(owner, **kwargs):
         if owner == VIEWER:
             return [_legacy("own", VIEWER, latest)]
@@ -94,6 +98,7 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
     monkeypatch.setattr(api_nexus, "_resolve_user_id_from_token", resolve)
     monkeypatch.setattr(api_nexus, "piece_feature_flags_for_app", lambda app: {"piece_v2_public_read_enabled": True})
     monkeypatch.setattr(pieces, "fetch_followed_owner_ids", owners)
+    monkeypatch.setattr(pieces, "filter_piece_visible_owner_ids", visible_owners)
     monkeypatch.setattr(pieces, "fetch_active_emotion_generated_reflections_for_owner", rows)
     monkeypatch.setattr(pieces, "resolve_generated_reflection_access", lookup)
     monkeypatch.setattr(pieces, "fetch_native_public_piece_posts", fetch_native)
@@ -142,6 +147,79 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
             state["eligible"] = False
             assert (await client.put(native_mark, headers=HEADERS)).status_code == 404
             assert (await client.get(status_url, headers=HEADERS)).json()["latest_post_id"] is None
+
+    asyncio.run(verify())
+
+
+def test_legacy_feed_and_detail_hide_a_piece_when_access_is_withdrawn(monkeypatch):
+    state = {"withdrawn": False}
+    timestamp = "2026-11-28T22:00:00+00:00"
+
+    async def resolve(token):
+        return VIEWER if token == "test" else None
+
+    async def owners(**kwargs):
+        return set() if state["withdrawn"] else {AUTHOR}
+
+    async def rows(owner, **kwargs):
+        if owner == AUTHOR:
+            state["withdrawn"] = True
+            return [_legacy("withdrawn", AUTHOR, timestamp)]
+        assert owner == VIEWER
+        return [_legacy("own", VIEWER, timestamp)]
+
+    async def visible_owners(viewer, candidates):
+        assert viewer == VIEWER and candidates == {AUTHOR, VIEWER} and state["withdrawn"]
+        return {VIEWER}
+
+    async def lookup(**kwargs):
+        assert kwargs == {"viewer_user_id": VIEWER, "q_instance_id": "reflection:withdrawn"}
+        return _legacy("withdrawn", AUTHOR, timestamp)
+
+    async def allowed(**kwargs):
+        assert kwargs == {"viewer_user_id": VIEWER, "owner_user_id": AUTHOR}
+        assert state["withdrawn"]
+        return False
+
+    async def record_view(*args, **kwargs):
+        raise AssertionError("withdrawn piece must not be marked as viewed")
+
+    async def no_metadata(*args, **kwargs):
+        return {}
+
+    async def no_state(*args, **kwargs):
+        return set()
+
+    def display_text(row):
+        return "Own piece" if row["owner_user_id"] == VIEWER else "Withdrawn piece"
+
+    monkeypatch.setattr(api_nexus, "_resolve_user_id_from_token", resolve)
+    monkeypatch.setattr(pieces, "fetch_followed_owner_ids", owners)
+    monkeypatch.setattr(pieces, "fetch_active_emotion_generated_reflections_for_owner", rows)
+    monkeypatch.setattr(pieces, "filter_piece_visible_owner_ids", visible_owners)
+    monkeypatch.setattr(pieces, "resolve_generated_reflection_access", lookup)
+    monkeypatch.setattr(pieces, "has_myprofile_link", allowed)
+    monkeypatch.setattr(pieces, "upsert_read", record_view)
+    monkeypatch.setattr(pieces, "fetch_profiles_by_ids", no_metadata)
+    monkeypatch.setattr(pieces, "fetch_instance_metrics", no_metadata)
+    monkeypatch.setattr(pieces, "hidden_share_code_owner_ids", no_state)
+    monkeypatch.setattr(pieces, "fetch_reads", no_state)
+    monkeypatch.setattr(pieces, "fetch_resonated_instances", no_state)
+    monkeypatch.setattr(pieces, "get_public_generated_reflection_text", display_text)
+
+    app = FastAPI()
+    api_nexus.register_nexus_routes(app)
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nexus.test") as client:
+            response = await client.get("/nexus/pieces?following_only=false", headers=HEADERS)
+            assert response.status_code == 200
+            body = response.json()
+            assert body["total_items"] == 1
+            assert [item["q_instance_id"] for item in body["items"]] == ["reflection:own"]
+            assert "withdrawn" not in response.text.lower() and AUTHOR not in response.text
+            detail = await client.get("/nexus/pieces/reflection:withdrawn?mark_viewed=true", headers=HEADERS)
+            assert detail.status_code == 404 and detail.json() == {"detail": "Reflection not found"}
 
     asyncio.run(verify())
 

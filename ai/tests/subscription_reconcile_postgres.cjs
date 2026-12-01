@@ -96,7 +96,12 @@ async function main() {
             );
         }
         await db.exec("SET ROLE service_role");
-        const begin = async () => (await db.query("SELECT public.subscription_verification_started_at()::text AS started")).rows[0].started;
+        const begin = async () => {
+            // PGlite can stamp adjacent calls in the same millisecond. The production
+            // fence conservatively retries ties, so give sequential fixtures distinct times.
+            await db.query("SELECT pg_sleep(0.002)");
+            return (await db.query("SELECT public.subscription_verification_started_at()::text AS started")).rows[0].started;
+        };
         const reconcile = async (user, result, started, allowLegacy = false) =>
             (await db.query("SELECT public.subscription_reconcile_tier($1, $2, $3, $4) AS result",
                 [user, allowLegacy, result, started])).rows[0].result;

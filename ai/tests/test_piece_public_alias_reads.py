@@ -114,6 +114,10 @@ def alias_case(sql_db, monkeypatch):
     async def following(**kwargs):
         return {owner}
 
+    async def visible_owners(viewer_id, candidates):
+        assert viewer_id == state['viewer']
+        return candidates & {state['viewer'], owner}
+
     async def profiles(ids):
         return {owner: {'display_name': '公開名'}}
 
@@ -129,6 +133,7 @@ def alias_case(sql_db, monkeypatch):
     monkeypatch.setattr(service, 'resolve_generated_reflection_access', access)
     monkeypatch.setattr(service, 'fetch_active_emotion_generated_reflections_for_owner', owner_rows)
     monkeypatch.setattr(service, 'fetch_followed_owner_ids', following)
+    monkeypatch.setattr(service, 'filter_piece_visible_owner_ids', visible_owners)
     monkeypatch.setattr(service, 'fetch_profiles_by_ids', profiles)
     monkeypatch.setattr(service, 'has_myprofile_link', allowed)
     monkeypatch.setattr(service, 'get_public_generated_reflection_text', lambda row: '保存済み本文です。')

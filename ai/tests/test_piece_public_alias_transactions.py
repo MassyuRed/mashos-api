@@ -82,6 +82,9 @@ def case(alias_db, monkeypatch):
             raise HTTPException(status_code=404, detail='Reflection not found')
         return row
     async def following(**kwargs): return {owner} if state['followed'] else set()
+    async def visible_owners(viewer_id, candidates):
+        assert viewer_id == state['viewer']
+        return candidates & {owner}
     async def noop(*args, **kwargs): return None
     async def rpc(name, payload):
         assert name == 'piece_apply_legacy_reaction'
@@ -99,6 +102,7 @@ def case(alias_db, monkeypatch):
     monkeypatch.setattr(api, 'resolve_generated_reflection_access', access)
     monkeypatch.setattr(api, 'get_public_generated_reflection_text', lambda _: '公開用に検査済みの本文。')
     monkeypatch.setattr(api, '_fetch_followed_owner_ids', following)
+    monkeypatch.setattr(api, 'filter_piece_visible_owner_ids', visible_owners)
     monkeypatch.setattr(api, '_sb_post_rpc', rpc)
     for name in ('_is_resonated', '_sb_post', '_sb_delete', '_inc_metric'):
         monkeypatch.setattr(api, name, forbidden)

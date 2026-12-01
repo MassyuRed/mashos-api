@@ -40,6 +40,7 @@ logger = logging.getLogger("subscription_webhooks")
 GOOGLE_PUBSUB_AUDIENCE_ENV = "COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE"
 GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV = "COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL"
 GOOGLE_RELAY_BEARER_ENV = "COCOLON_IAP_GOOGLE_WEBHOOK_BEARER"
+GOOGLE_VOIDED_PRODUCT_TYPE_SUBSCRIPTION = 1
 
 
 async def _read_json_body(request: Request) -> Dict[str, Any]:
@@ -98,7 +99,10 @@ def _decode_google_pubsub_message(payload: Dict[str, Any]) -> tuple[str, str, Di
     elif isinstance(payload.get("developerNotification"), dict):
         decoded = payload
     subscription_notification = decoded.get("subscriptionNotification") if isinstance(decoded.get("subscriptionNotification"), dict) else {}
-    event_type = clean_optional_str(subscription_notification.get("notificationType")) or "subscriptionNotification"
+    if isinstance(decoded.get("voidedPurchaseNotification"), dict):
+        event_type = "voidedPurchaseNotification"
+    else:
+        event_type = clean_optional_str(subscription_notification.get("notificationType")) or "subscriptionNotification"
     return message_id, event_type, decoded
 
 
@@ -126,6 +130,11 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
             sub_n = decoded.get("subscriptionNotification") if isinstance(decoded.get("subscriptionNotification"), dict) else {}
             purchase_token = clean_optional_str(sub_n.get("purchaseToken"))
             product_id = clean_optional_str(sub_n.get("subscriptionId"))
+            voided = decoded.get("voidedPurchaseNotification")
+            if not purchase_token and isinstance(voided, dict) and voided.get("productType") == GOOGLE_VOIDED_PRODUCT_TYPE_SUBSCRIPTION:
+                # A refunded renewal can belong to an older order on the same token.
+                # Always re-read Play's current state before updating entitlement.
+                purchase_token = clean_optional_str(voided.get("purchaseToken"))
             if not purchase_token:
                 await mark_store_notification_processed(notification.get("id"), processed=True, error_message="no_purchase_token")
                 return {"ok": True, "logged_only": True}
@@ -187,7 +196,7 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
             return {"ok": True, "duplicate": True}
 
         try:
-            transaction_id = clean_optional_str(tx_payload.get("transactionId")) or clean_optional_str(tx_payload.get("originalTransactionId"))
+            transaction_id = clean_optional_str(tx_payload.get("originalTransactionId")) or clean_optional_str(tx_payload.get("transactionId"))
             product_id = clean_optional_str(tx_payload.get("productId"))
             if not transaction_id:
                 await mark_store_notification_processed(notification.get("id"), processed=True, error_message="no_transaction_id")

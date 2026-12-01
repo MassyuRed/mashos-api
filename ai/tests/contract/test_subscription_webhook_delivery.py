@@ -338,6 +338,71 @@ def test_late_store_notification_failure_cannot_reopen_a_processed_event(monkeyp
     assert asyncio.run(projection.mark_store_notification_processed(19, processed=False)) == {}
 
 
+@pytest.mark.parametrize(("product_type", "store_status"), [(1, "expired"), (1, "active"), (2, None)])
+def test_google_voided_purchase_reconciles_only_a_subscription(
+    client, monkeypatch, google_relay_auth, product_type, store_status,
+):
+    import subscription_webhooks as webhooks
+    from subscription_projection import VerifiedPurchase
+    from subscription_verifier_android import AndroidVerificationInactive
+
+    events = []
+    projected = []
+    verified = VerifiedPurchase(
+        store="android", product_id="emlis", plan_code="plus", status=store_status or "active",
+        verification_status="expired" if store_status == "expired" else "verified",
+        store_ref="synthetic-purchase", purchase_token="synthetic-purchase",
+        expires_at="2099-01-01T00:00:00+00:00" if store_status == "active" else None,
+    )
+
+    async def log_event(**event):
+        events.append(event)
+        return {"id": 19, "processed": False}
+
+    async def verify(*, purchase_token, product_id):
+        assert purchase_token == "synthetic-purchase"
+        assert product_id is None  # Voided RTDN has no subscription ID.
+        assert store_status is not None
+        if store_status == "expired":
+            raise AndroidVerificationInactive("subscription_inactive", "Expired", verified)
+        return verified  # An older voided order must not revoke a subsequent renewal.
+
+    async def resolve_owner(**kwargs):
+        return "synthetic-owner"
+
+    async def project(**args):
+        projected.append(args)
+
+    async def mark_event(event_id, *, processed, error_message=None):
+        assert event_id == 19
+        assert processed is True
+        assert error_message == (None if product_type == 1 else "no_purchase_token")
+
+    monkeypatch.setattr(webhooks, "log_store_notification", log_event)
+    monkeypatch.setattr(webhooks, "is_android_verification_configured", lambda: True)
+    monkeypatch.setattr(webhooks, "verify_android_subscription", verify)
+    monkeypatch.setattr(webhooks, "resolve_user_id_for_purchase", resolve_owner)
+    monkeypatch.setattr(webhooks, "persist_verified_purchase", project)
+    monkeypatch.setattr(webhooks, "mark_store_notification_processed", mark_event)
+
+    decoded = {
+        "version": "1.0",
+        "packageName": "synthetic.mobile",
+        "eventTimeMillis": "1503349566168",
+        "voidedPurchaseNotification": {
+            "purchaseToken": "synthetic-purchase", "orderId": "GPA.0000-0000-0000-00000..0",
+            "productType": product_type, "refundType": 1,
+        },
+    }
+    response = client.post("/subscription/webhooks/google", headers=google_relay_auth, json={
+        "message": {"messageId": "voided-event", "data": b64encode(json.dumps(decoded).encode()).decode()},
+    })
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "processed" if product_type == 1 else "logged_only": True}
+    assert events == [{"store": "android", "event_id": "voided-event", "event_type": "voidedPurchaseNotification", "payload": decoded}]
+    assert projected == ([{"user_id": "synthetic-owner", "verified_purchase": verified}] if product_type == 1 else [])
+
+
 @pytest.mark.parametrize("status_code", [200, 503])
 def test_google_purchase_acknowledgement_propagates_unsuccessful_response(monkeypatch, status_code):
     import subscription_verifier_android as verifier
@@ -425,6 +490,68 @@ def test_apple_billing_grace_projects_the_verified_access_period(
     assert purchase.verification_started_at == "2026-11-30T05:00:00+00:00"
     assert purchase.expires_at == (now + timedelta(days=effective_end_days)).isoformat()
     assert verified_purchase_confers_access(purchase) is access
+
+
+@pytest.mark.parametrize("transaction_id", ["target-original", "target-latest", "target-previous", "unrelated"])
+def test_apple_status_only_projects_the_requested_subscription_lineage(monkeypatch, verification_clock, transaction_id):
+    import subscription_verifier_ios as verifier
+
+    payloads = {
+        "target": {
+            "transactionId": "target-latest", "originalTransactionId": "target-original",
+            "productId": "cocolon_plus_monthly", "bundleId": "synthetic.mobile",
+            "appAccountToken": "target-user", "expiresDate": 1800000000000,
+        },
+        "other": {
+            "transactionId": "other-latest", "originalTransactionId": "other-original",
+            "productId": "another-product", "bundleId": "synthetic.mobile",
+            "appAccountToken": "other-user", "expiresDate": 1900000000000,
+        },
+        "prior": {"transactionId": "target-previous", "originalTransactionId": "target-original", "bundleId": "synthetic.mobile"},
+        "renewal": {},
+    }
+    requests = []
+
+    async def apple_get(path):
+        requests.append(path)
+        if path == "/inApps/v1/transactions/target-previous":
+            return {"signedTransactionInfo": "prior"}
+        if path == "/inApps/v1/transactions/unrelated":
+            return {"signedTransactionInfo": "other"}
+        assert path == f"/inApps/v1/subscriptions/{transaction_id}"
+        return {"data": [
+            {"subscriptionGroupIdentifier": "target-group", "lastTransactions": [{
+                "originalTransactionId": "target-original", "status": 5,
+                "signedTransactionInfo": "target", "signedRenewalInfo": "renewal",
+            }]},
+            {"subscriptionGroupIdentifier": "other-group", "lastTransactions": [{
+                "originalTransactionId": "other-original", "status": 1,
+                "signedTransactionInfo": "other", "signedRenewalInfo": "renewal",
+            }]},
+        ]}
+
+    async def resolve_plan(store, product_id):
+        assert (store, product_id) == ("ios", "cocolon_plus_monthly")
+        return "plus"
+
+    monkeypatch.setattr(verifier, "_apple_get", apple_get)
+    monkeypatch.setattr(verifier, "decode_apple_jws_payload", lambda token: payloads.get(token, {}))
+    monkeypatch.setattr(verifier, "_apple_bundle_id", lambda: "synthetic.mobile")
+    monkeypatch.setattr(verifier, "resolve_plan_code_by_product_id", resolve_plan)
+
+    if transaction_id == "unrelated":
+        with pytest.raises(verifier.IOSVerificationError, match="does not identify"):
+            asyncio.run(verifier.verify_ios_subscription(transaction_id=transaction_id))
+    else:
+        with pytest.raises(verifier.IOSVerificationInactive) as revoked:
+            asyncio.run(verifier.verify_ios_subscription(transaction_id=transaction_id))
+        purchase = revoked.value.verified_purchase
+        assert (purchase.status, purchase.original_transaction_id, purchase.app_user_id_hint) == (
+            "revoked", "target-original", "target-user",
+        )
+    assert requests == [f"/inApps/v1/subscriptions/{transaction_id}"] + (
+        [f"/inApps/v1/transactions/{transaction_id}"] if transaction_id in {"target-previous", "unrelated"} else []
+    )
 
 
 @pytest.mark.parametrize(

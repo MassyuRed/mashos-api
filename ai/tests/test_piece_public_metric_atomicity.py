@@ -210,8 +210,9 @@ def test_public_detail_overlap_reaches_actual_store_and_actual_sql(sql_db, monke
         assert kwargs == dict(viewer_user_id='viewer', q_instance_id=iid)
         return row
 
-    async def following(**kwargs):
-        return {'owner'}
+    async def allowed(**kwargs):
+        assert kwargs == {'viewer_user_id': 'viewer', 'owner_user_id': 'owner'}
+        return True
 
     async def no_resonance(*args, **kwargs):
         return False
@@ -244,7 +245,7 @@ def test_public_detail_overlap_reaches_actual_store_and_actual_sql(sql_db, monke
     assert public_service.inc_metric is public_store.inc_metric
     monkeypatch.setattr(public_service, 'resolve_generated_reflection_access', access)
     monkeypatch.setattr(public_service, 'get_public_generated_reflection_text', lambda row: '保存済み本文です。')
-    monkeypatch.setattr(public_service, 'fetch_followed_owner_ids', following)
+    monkeypatch.setattr(public_service, 'has_myprofile_link', allowed)
     monkeypatch.setattr(public_service, 'is_resonated', no_resonance)
     monkeypatch.setattr(public_service, 'upsert_read', noop)
     for name in ('enqueue_ranking_board_refresh', 'enqueue_account_status_refresh',
@@ -293,6 +294,10 @@ def reaction_app(monkeypatch):
     async def following(**kwargs):
         return {'owner'} if not state.get('unfollowed') else set()
 
+    async def visible_owners(viewer_id, candidates):
+        assert viewer_id == state['viewer']
+        return candidates & {'owner'}
+
     async def rpc(name, payload):
         assert name == 'piece_apply_legacy_reaction'
         assert payload['p_source_id'] == 'db-id'
@@ -338,6 +343,7 @@ def reaction_app(monkeypatch):
     monkeypatch.setattr(api, 'get_public_generated_reflection_text', lambda row: '保存済み本文です。')
     monkeypatch.setattr(api, '_fetch_instance_metrics', metrics)
     monkeypatch.setattr(api, '_fetch_followed_owner_ids', following)
+    monkeypatch.setattr(api, 'filter_piece_visible_owner_ids', visible_owners)
     monkeypatch.setattr(api, '_inc_metric', forbidden)
     monkeypatch.setattr(api, '_sb_post', forbidden)
     monkeypatch.setattr(api, '_sb_delete', forbidden)
