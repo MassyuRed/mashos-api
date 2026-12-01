@@ -94,7 +94,7 @@ async function run() {
     '20261107071033_analysis_semantic_map_wire.sql',
     '20261114032520_analysis_interpretation_correction_sources.sql',
     '20261114120000_analysis_if_route_artifacts.sql',
-    '20261201051231_analysis_if_history_offsets.sql',
+    '20261201051517_analysis_if_history_offsets.sql',
   ]) {
     await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations', file), 'utf8'));
   }
