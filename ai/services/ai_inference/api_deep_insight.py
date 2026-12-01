@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64decode, urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
@@ -12,8 +13,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
 
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from cocolon_meaning_experience_engine.deep_insight_question import (
@@ -53,6 +54,30 @@ class HistoryQuestion(Question):
     piece_source_input_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class HistoryPage(BaseModel):
+    items: list[HistoryQuestion]
+    next_cursor: str | None
+
+
+class _HistoryPosition(BaseModel):
+    issued_on: date
+    issued_at: AwareDatetime
+    id: UUID
+
+
+class _HistoryCursor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: Literal[1] = 1
+    owner: UUID
+    position: _HistoryPosition
+
+
+class _StoredHistoryPage(BaseModel):
+    items: list[HistoryQuestion]
+    next_position: _HistoryPosition | None
+    can_use_records: bool
+
+
 class DeepInsightState(BaseModel):
     can_use_theme: bool
     can_use_records: bool = True
@@ -63,10 +88,12 @@ class DeepInsightState(BaseModel):
     theme_next_available_at: datetime | None = None
     theme_notification_enabled: bool = False
     history: list[HistoryQuestion]
+    history_next_cursor: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _StoredState(DeepInsightState):
     day: date
+    history_next_position: _HistoryPosition | None = None
 
 
 class QuestionCommand(BaseModel):
@@ -448,6 +475,26 @@ async def _read_question(owner: str, question_id: UUID) -> HistoryQuestion:
     }))
 
 
+def _history_cursor(owner: str, position: _HistoryPosition | None) -> str | None:
+    if position is None:
+        return None
+    encoded = _HistoryCursor(owner=UUID(owner), position=position).model_dump_json().encode()
+    return urlsafe_b64encode(encoded).decode().rstrip("=")
+
+
+def _history_position(owner: str, cursor: str | None) -> _HistoryPosition | None:
+    if cursor is None:
+        return None
+    try:
+        raw = b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+        decoded = _HistoryCursor.model_validate_json(raw)
+        if str(decoded.owner) != owner:
+            raise ValueError
+        return decoded.position
+    except ValueError:
+        raise HTTPException(422, "deep_insight_history_cursor_invalid") from None
+
+
 def register_deep_insight_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/deep-insight")
 
@@ -455,9 +502,25 @@ def register_deep_insight_routes(app: FastAPI) -> None:
     async def read_deep_insight(response: Response, request: Request, owner: str = Depends(_owner)):
         response.headers["Cache-Control"] = "no-store"
         state = _stored(_StoredState, await _rpc("deep_insight_state", {"p_user_id": owner}))
+        if state.can_use_theme:
+            state.history_next_cursor = _history_cursor(owner, state.history_next_position)
         if state.can_use_records:
             await _attach_piece_source_inputs(request.app, owner, state.history)
         return state
+
+    @router.get("/history", response_model=HistoryPage)
+    async def read_deep_insight_history(response: Response, request: Request, owner: str = Depends(_owner),
+                                        limit: int = Query(default=30, ge=1, le=40),
+                                        cursor: str | None = Query(default=None, max_length=512, pattern=r"^[A-Za-z0-9_-]+$")):
+        response.headers["Cache-Control"] = "no-store"
+        after = _history_position(owner, cursor)
+        payload = {"p_user_id": owner, "p_limit": limit}
+        if after is not None:
+            payload.update({f"p_after_{key}": value for key, value in after.model_dump(mode="json").items()})
+        page = _stored(_StoredHistoryPage, await _rpc("deep_insight_history_page", payload))
+        if page.can_use_records:
+            await _attach_piece_source_inputs(request.app, owner, page.items)
+        return HistoryPage(items=page.items, next_cursor=_history_cursor(owner, page.next_position))
 
     @router.get("/questions/{question_id}", response_model=HistoryQuestion)
     async def read_deep_insight_question(question_id: UUID, response: Response, request: Request,

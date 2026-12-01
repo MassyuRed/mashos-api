@@ -22,6 +22,9 @@ const registerPush = (user, token) => db.query(
   'update public.profiles set push_token=$2,push_deep_insight_token_sha256=$3 where id=$1',
   [user, token, sha256(token)]);
 const state = (user) => value('select public.deep_insight_state($1) as v', [user]);
+const historyPage = (user, limit = 30, cursor = null) => value(
+  'select public.deep_insight_history_page($1,$2,$3,$4,$5) as v',
+  [user, limit, cursor?.issued_on ?? null, cursor?.issued_at ?? null, cursor?.id ?? null]);
 const context = (user) => value('select public.deep_insight_candidate_context($1) as v', [user]);
 const themeContext = (user, theme) => value('select public.deep_insight_theme_candidate_context($1,$2) as v', [user, theme]);
 const issue = async (user, lane, key, { day, guard, theme = '人間関係' } = {}) => value(
@@ -111,6 +114,85 @@ async function verifyPaidAccess(themeGrounding) {
   await changePlan('premium');
   assert.equal((await state(owner)).can_use_records, true);
   assert.equal((await issue(owner, 'records', 'record-on-premium')).status, 'issued');
+}
+
+async function verifyHistoryPages() {
+  const owner = '00000000-0000-0000-0000-000000000091';
+  const tiedId = '00000000-0000-0000-0000-000000000092';
+  const pendingId = '00000000-0000-0000-0000-000000000093';
+  const otherOwner = '00000000-0000-0000-0000-000000000094';
+  await db.exec('reset role');
+  await db.query('insert into auth.users values($1),($2)', [owner, otherOwner]);
+  await db.query("insert into public.profiles(id,subscription_tier) values($1,'plus'),($2,'plus')", [owner, otherOwner]);
+  await db.query(`insert into public.deep_insight_questions
+    (id,user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key,answer_text,answered_at)
+    select ('00000000-0000-0000-0000-'||lpad((1000+n)::text,12,'0'))::uuid,
+      $1,'theme','人間関係','履歴の問い '||n,
+      ((now()-make_interval(days=>n*7)) at time zone 'Asia/Tokyo')::date,now()-make_interval(days=>n*7),
+      'history-page-'||n,'history-page-'||n,case when n%5>0 then '本人の答え '||n end,
+      case when n%5>0 then now()-make_interval(days=>n*7)+interval '1 minute' end
+    from generate_series(0,85) n`, [owner]);
+  await db.query(`insert into public.deep_insight_questions
+    (id,user_id,lane,question_text,issued_on,issued_at,question_key,text_key,answer_text,answered_at)
+    select $2,user_id,'records','同じ時刻の問い',issued_on,issued_at,
+      'history-page-tie','history-page-tie','同じ時刻の答え',issued_at+interval '2 minutes'
+    from public.deep_insight_questions where user_id=$1 and question_key='history-page-40'`, [owner, tiedId]);
+  await db.query(`insert into public.deep_insight_questions
+    (id,user_id,lane,question_text,issued_on,issued_at,question_key,text_key)
+    values($2,$1,'records','未回答で表示中の問い',current_date-2,now()-interval '2 days','pending-history','pending-history')`,
+  [owner, pendingId]);
+  const otherId = await value(`insert into public.deep_insight_questions
+    (user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key)
+    values($1,'theme','学習','別の本人の問い',current_date-700,now()-interval '700 days','other-owner','other-owner')
+    returning id as v`, [otherOwner]);
+  const visible = await db.query(`select id,question_key,issued_at
+    from public.deep_insight_questions where user_id=$1 and id<>$2 and question_key<>'history-page-0'
+    order by issued_on desc,issued_at desc,id`, [owner, pendingId]);
+  await db.exec('set role service_role');
+  const initial = await state(owner);
+  assert.equal(initial.theme.answer_text, null);
+  assert.equal(initial.records.id, pendingId);
+  assert.deepEqual(initial.history.map(question => question.id), visible.rows.slice(0, 40).map(q => q.id));
+  assert.equal(initial.history_next_position.id, tiedId);
+  assert.deepEqual((await historyPage(owner, 40)).items, initial.history);
+  await fail('22023', () => historyPage(owner, 41));
+  await fail('22023', () => historyPage(owner, 30, { id: tiedId }));
+
+  await db.exec('reset role');
+  // A newer saved answer must not move an older page. The cursor also
+  // remains meaningful when its anchor has since been deleted.
+  await db.query(`insert into public.deep_insight_questions
+    (user_id,lane,question_text,issued_on,issued_at,question_key,text_key,answer_text,answered_at)
+    values($1,'records','新しい問い',current_date,now(),'new-history','new-history','新しい答え',now())`, [owner]);
+  await db.query('delete from public.deep_insight_questions where id=$1 and user_id=$2', [tiedId, owner]);
+  await db.exec('set role service_role');
+  let cursor = initial.history_next_position;
+  const remainder = [];
+  while (cursor) {
+    const page = await historyPage(owner, 13, cursor);
+    assert.equal(page.can_use_records, false);
+    remainder.push(...page.items);
+    assert.notDeepEqual(page.next_position, cursor);
+    cursor = page.next_position;
+  }
+  assert.deepEqual(remainder.map(question => question.id), visible.rows.slice(40).map(q => q.id));
+  assert.equal(remainder[0].issued_on, initial.history.at(-1).issued_on);
+  assert.ok(remainder.some(question => question.answer_text === null && question.lane === 'theme'));
+  assert.ok(remainder.some(question => question.answer_text !== null &&
+    Date.parse(question.issued_on) < Date.now() - 365 * 86400000));
+  assert.deepEqual((await historyPage(otherOwner, 40, initial.history_next_position)).items.map(question => question.id),
+    [otherId]);
+  await db.exec('reset role');
+  await db.query("update public.profiles set subscription_tier='free' where id=$1", [owner]);
+  await db.exec('set role service_role');
+  assert.deepEqual((await state(owner)).history, []);
+  await fail('42501', () => historyPage(owner, 30, initial.history_next_position));
+  await db.exec('reset role');
+  await db.query("update public.profiles set subscription_tier='premium' where id=$1", [owner]);
+  await db.exec('set role service_role');
+  const restored = await historyPage(owner, 30, initial.history_next_position);
+  assert.equal(restored.can_use_records, true);
+  assert.deepEqual(restored.items, remainder.slice(0, 30));
 }
 
 async function verifyThemeNotifications() {
@@ -898,10 +980,15 @@ async function run() {
   await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations',
     '20261130103000_deep_insight_paid_access.sql'), 'utf8'));
   await verifyPaidAccess(themeGrounding);
+  await db.exec('reset role');
+  await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations',
+    '20261201045100_deep_insight_history_pages.sql'), 'utf8'));
+  await verifyHistoryPages();
 
   for (const role of ['anon', 'authenticated']) {
     await db.exec('set role ' + role);
     await fail('42501', () => state(free));
+    await fail('42501', () => historyPage(plus));
     await fail('42501', () => value('select public.deep_insight_has_paid_plan($1) as v', [free]));
     await fail('42501', () => value('select public.deep_insight_lock_paid_plan($1) as v', [free]));
     await fail('42501', () => context(free));

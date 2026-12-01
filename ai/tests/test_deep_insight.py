@@ -119,12 +119,14 @@ def api_harness(monkeypatch):
         assert payload["p_user_id"] == OWNER
         calls.append((name, payload))
         if not state["can_use_theme"] and name in {
-            "deep_insight_question_by_id", "deep_insight_answer_and_refresh",
+            "deep_insight_question_by_id", "deep_insight_answer_and_refresh", "deep_insight_history_page",
             "deep_insight_theme_notification_write",
         }:
             return httpx.Response(403, json={"code": "42501", "message": api.PAID_PLAN_REQUIRED})
         if name == "deep_insight_state":
             return httpx.Response(200, json=state)
+        if name == "deep_insight_history_page":
+            return httpx.Response(200, json={"items": [Q], "can_use_records": False, "next_position": None})
         if name == "deep_insight_question_by_id":
             if payload["p_question_id"] == QUESTION:
                 return httpx.Response(200, json=Q)
@@ -176,6 +178,43 @@ def test_paid_state_and_existing_record_reread_never_generate(api_harness):
     assert client.post("/deep-insight/questions", headers=AUTH, json={"lane": "records"}).json() == {
         "status": "existing", "question": Q, "theme_next_available_at": None}
     assert [name for name, _ in calls] == ["deep_insight_state"] * 2
+
+
+def test_history_continues_the_initial_page_without_exposing_internal_positions(api_harness):
+    client, state, calls, _, _ = api_harness
+    assert client.get("/deep-insight/history").status_code == 401
+    position = {"issued_on": Q["issued_on"], "issued_at": "2026-11-21T12:00:00.123456Z", "id": QUESTION}
+    state.update(history=[Q], history_next_position=position)
+    initial = client.get("/deep-insight", headers=AUTH)
+    cursor = initial.json()["history_next_cursor"]
+    assert initial.json()["history"] == [Q]
+    assert "history_next_position" not in initial.json()
+    page = client.get("/deep-insight/history", params={"cursor": cursor, "limit": 17}, headers=AUTH)
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert page.json() == {"items": [Q], "next_cursor": None}
+    assert calls[-1] == ("deep_insight_history_page", {
+        "p_user_id": OWNER, "p_limit": 17, "p_after_issued_on": position["issued_on"],
+        "p_after_issued_at": position["issued_at"], "p_after_id": QUESTION,
+    })
+    assert client.get("/deep-insight/history", headers=AUTH).status_code == 200
+    assert calls[-1] == ("deep_insight_history_page", {"p_user_id": OWNER, "p_limit": 30})
+
+
+def test_history_rejects_bad_or_other_owner_cursor_and_rechecks_paid_plan(api_harness):
+    client, state, calls, _, _ = api_harness
+    position = api._HistoryPosition(issued_on="2026-11-21", issued_at="2026-11-21T12:00:00Z", id=QUESTION)
+    cursor = api._history_cursor(OWNER, position)
+    escaped = api._history_cursor("00000000-0000-0000-0000-000000000002", position)
+    for token in ("nonjson", "bad+alphabet", escaped):
+        response = client.get("/deep-insight/history", params={"cursor": token}, headers=AUTH)
+        assert response.status_code == 422
+    assert client.get("/deep-insight/history", params={"limit": 41}, headers=AUTH).status_code == 422
+    assert not calls
+    state["can_use_theme"] = False
+    response = client.get("/deep-insight/history", params={"cursor": cursor}, headers=AUTH)
+    assert response.status_code == 403
+    assert response.json() == {"detail": api.PAID_PLAN_REQUIRED}
+    assert calls[-1][0] == "deep_insight_history_page"
 
 
 def test_read_by_notification_id_uses_verified_owner_without_history_or_generation(api_harness):
