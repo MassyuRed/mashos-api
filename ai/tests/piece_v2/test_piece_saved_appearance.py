@@ -31,7 +31,7 @@ def migrate(db, name):
 def db(saved_piece_db):
     migrate(saved_piece_db, '20261104002458_piece_v2_export_receipt.sql')
     migrate(saved_piece_db, '20261121095000_piece_v2_public_feed.sql')
-    migrate(saved_piece_db, '20261201041534_piece_saved_appearance.sql')
+    migrate(saved_piece_db, '20261201042411_piece_saved_appearance.sql')
     assert 'code' not in saved_piece_db.query('''
         CREATE TABLE IF NOT EXISTS public.myprofile_links
         (viewer_user_id uuid, owner_user_id uuid)''')
