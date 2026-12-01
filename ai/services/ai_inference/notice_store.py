@@ -20,6 +20,7 @@ APP_NOTICE_USER_STATES_TABLE = (os.getenv("APP_NOTICE_USER_STATES_TABLE") or "ap
 APP_NOTICES_ENABLED = (os.getenv("APP_NOTICES_ENABLED") or "true").strip().lower() in ("1", "true", "yes", "on")
 APP_NOTICE_FETCH_LIMIT = int(os.getenv("APP_NOTICE_FETCH_LIMIT", "300") or "300")
 APP_NOTICE_HISTORY_MAX_LIMIT = int(os.getenv("APP_NOTICE_HISTORY_MAX_LIMIT", "100") or "100")
+NOTICE_HISTORY_BATCH_SIZE = 100
 
 logger = logging.getLogger("notice_store")
 
@@ -623,17 +624,27 @@ class NoticeStore:
     def _has_full_notice_payload(row: Mapping[str, Any]) -> bool:
         return any(key in row for key in ("body", "actions_json", "cta_kind", "cta_label", "cta_route", "cta_url", "body_format"))
 
-    async def _visible_notice_rows(self, user_id: str, client_meta: Mapping[str, Any], *, include_expired_history: bool) -> List[Dict[str, Any]]:
-        if not APP_NOTICES_ENABLED:
-            return []
-        tier = await self._client_tier(user_id)
-        rows = await self._fetch_notice_rows(include_draft=False)
-        return self._filter_visible_rows(
-            rows,
-            client_meta=client_meta,
-            tier=tier,
-            include_expired_history=include_expired_history,
-        )
+    async def _fetch_notice_history_catalog_rows(self) -> List[Dict[str, Any]]:
+        params = {
+            "select": NOTICE_CURRENT_ROW_SELECT,
+            "order": "published_at.desc,created_at.desc,id.desc",
+            "status": "neq.draft",
+            "limit": str(NOTICE_HISTORY_BATCH_SIZE),
+            "offset": "0",
+        }
+        try:
+            batch = await self._select_rows(APP_NOTICES_TABLE, params=params)
+        except HTTPException:
+            # Match the current catalog's compatibility with older schemas.
+            params["select"] = "*"
+            batch = await self._select_rows(APP_NOTICES_TABLE, params=params)
+        rows = []
+        while batch:
+            rows.extend(batch)
+            # A gateway may return fewer rows than requested before the end.
+            params["offset"] = str(len(rows))
+            batch = await self._select_rows(APP_NOTICES_TABLE, params=params)
+        return rows
 
     async def fetch_current_notice_bundle(self, user_id: str, client_meta: Mapping[str, Any]) -> Dict[str, Any]:
         if not APP_NOTICES_ENABLED:
@@ -720,14 +731,32 @@ class NoticeStore:
     ) -> Dict[str, Any]:
         safe_limit = max(1, min(_safe_int(limit, 30), APP_NOTICE_HISTORY_MAX_LIMIT))
         safe_offset = max(0, _safe_int(offset, 0))
-        visible_rows = await self._visible_notice_rows(user_id, client_meta, include_expired_history=True)
-        notice_ids = [str(row.get("id") or "") for row in visible_rows if str(row.get("id") or "").strip()]
-        state_rows = await self._fetch_state_rows_for_user(user_id, notice_ids, select=NOTICE_CURRENT_STATE_SELECT)
-
-        items = [_notice_public(row, state_rows.get(str(row.get("id") or "").strip())) for row in visible_rows]
-        unread_count = sum(1 for item in items if not item.get("is_read"))
-        page = items[safe_offset : safe_offset + safe_limit]
-        has_more = safe_offset + safe_limit < len(items)
+        tier, visible_rows = "free", []
+        if APP_NOTICES_ENABLED:
+            tier = await self._client_tier(user_id)
+            catalog_rows = await self._fetch_notice_history_catalog_rows()
+            visible_rows = self._filter_visible_rows(
+                catalog_rows, client_meta=client_meta, tier=tier, include_expired_history=True,
+            )
+        notice_ids = [notice_id for row in visible_rows if (notice_id := str(row.get("id") or "").strip())]
+        page_ids = notice_ids[safe_offset : safe_offset + safe_limit]
+        state_rows = {}
+        for start in range(0, len(notice_ids), NOTICE_HISTORY_BATCH_SIZE):
+            batch_ids = notice_ids[start : start + NOTICE_HISTORY_BATCH_SIZE]
+            state_rows.update(await self._fetch_state_rows_for_user(user_id, batch_ids, select=NOTICE_CURRENT_STATE_SELECT))
+        unread_count = sum(1 for notice_id in notice_ids
+                           if not str(state_rows.get(notice_id, {}).get("read_at") or "").strip())
+        page_rows = await self._fetch_notice_rows_by_ids(page_ids)
+        if page_rows:
+            # Reapply audience and status after hydration in case a notice changed.
+            page_rows = self._filter_visible_rows(
+                (row for row in page_rows if row.get("status") not in (None, "draft")),
+                client_meta=client_meta, tier=tier, include_expired_history=True,
+            )
+        by_id = {str(row.get("id") or "").strip(): row for row in page_rows}
+        page = [_notice_public(by_id[notice_id], state_rows.get(notice_id))
+                for notice_id in page_ids if notice_id in by_id]
+        has_more = safe_offset + safe_limit < len(notice_ids)
         next_offset = safe_offset + safe_limit if has_more else None
         return {
             "feature_enabled": bool(APP_NOTICES_ENABLED),
