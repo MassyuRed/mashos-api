@@ -363,6 +363,68 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize('case', ['captured', 'other_action', 'quoted', 'written_link', 'separate'])
+def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    before = '片づけは一人でする方が好きだ'
+    condition = '道具の置き場所を先に決めてある'
+    after = '家族と一緒に片づけるのも好きだ'
+    history = '前は道具の置き場所に関係なく一人で片づけたかったです。'
+    action = '昼に靴を拭きました。'
+    raw = ('Emlis は、あなたが「片づけは一人でする方が好きだ」と思っていた時期と、道具の置き場所が決まっているなら家族とでも片づけたいと感じるようになった今の気持ちの変化を確かに受け止めました。'
+           '特に、昼に靴を拭くという具体的な行動を通じて、一人でやることだけが正解ではないと気づけたことが、この記録で一番大切に感じられます。'
+           '\n'
+           '\n'
+           '以前は「道具の置き場所に関係なく一人で片づけたかった」と感じられていたようですが、今日はその条件が少し変わると、一緒にやれる喜びも感じられるようになったんですね。'
+           'その小さな変化が、あなたの片づけに対する見方をどう広げているのか、Emlis もとても興味深く感じています。')
+    if case == 'other_action':
+        before = '読書会の本は一人で選ぶ方が好きだ'
+        condition = '初めて読む作家の本'
+        after = '仲間と一緒に選ぶのも好きだ'
+        history = '前は作家に関係なく読書会の本は一人で選びたかったです。'
+        action = '朝に机を磨きました。'
+        raw = '朝に机を磨いたことがきっかけで、仲間と本を選ぶのも好きだと気づいたんですね。'
+    elif case == 'quoted':
+        raw = '「昼に靴を拭くという行動を通じて気づいた」と人が言った場面があったんですね。'
+    elif case == 'separate':
+        raw = '片づけ方の好みが、道具の置き場所によって違うと分かったんですね。昼に靴も拭いたのですね。'
+
+    memo = f'{before}と思っていました。{condition}なら、{after}と分かりました。'
+    if case == 'written_link':
+        memo += '昼に靴を拭いたことがきっかけでした。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+                                    [parent, ['自己理解'], details, action])
+    past = insert_past(qdb, user, history)
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                    [past, ['自己理解'], details])
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert history in requests[0]['messages'][-1]['content']
+    if case in {'captured', 'other_action'}:
+        assert result['current_observation']['text'] == (
+            f'{before}と思っていたけれど、{condition}なら、{after}と分かったんですね。'
+            '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+    else:
+        assert result['current_observation']['text'] == raw
+    assert run(owner.get(user, parent)) == result
+    assert run(owner.store.read(user, input_id=parent))['original']['memo_action'] == action
+    assert len(requests) == 1
+
+
 def test_home_self_understanding_preserves_a_legacy_final_reply_on_retry(natural_questions, qdb, monkeypatch):
     from cocolon_meaning_experience_engine import emlis_question
 

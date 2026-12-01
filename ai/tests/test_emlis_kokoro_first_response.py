@@ -86,6 +86,50 @@ def test_kokoro_comparison_queries_one_bounded_page_and_one_exact_owner_pair(mon
     assert all(p['user_id'] == f'eq.{owner}' and 'is_secret.eq.false' in p['and'] for p in calls)
 
 
+@pytest.mark.parametrize('previous_match', [True, False])
+def test_kokoro_first_reply_of_the_day_can_compare_a_repeated_yesterday_selection(
+        natural_case, qdb, monkeypatch, previous_match):
+    user, parent, service, model_calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    latest = record(user, before - timedelta(hours=10), {'不安': 'medium'})
+    earlier = record(user, before - timedelta(hours=13), {'平穏' if previous_match else '怒り': 'weak'})
+    rows = [earlier, latest, current]
+
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and end == before
+        return rows if record_id is None else [row for row in rows if row['id'] in {record_id, current_id}]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    saved = run(service.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    expected = (
+        '前日の記録にも平穏があり、今回はそのときより強く記録していましたね。'
+        if previous_match else '前日の記録では不安、今回は平穏を選んでいましたね。')
+    assert saved['current_observation']['text'] == f'{BODY}\n\n{expected}'
+    stored = run(service.store.read(user, input_id=parent))
+    observation = next(event['payload'] for event in stored['events'] if event['kind'] == 'OBSERVATION')
+    source = earlier if previous_match else latest
+    assert observation['kokoro_comparison']['source_id'] == source['id']
+    assert observation['text'] == BODY
+    assert run(service.get(user, parent)) == saved
+
+    legacy = run(kokoro.build_emlis_kokoro_comparison(
+        user, before, current_record=current, history_start_utc=None, source_id=latest['id']))
+    assert legacy['source_id'] == latest['id']
+    assert emlis_thread_service._kokoro_comparison_paragraph(legacy, 'emlis.kokoro.comparison.v1') == (
+        'emlis.kokoro.comparison.v1', '前日の記録では不安、今回は平穏を選んでいましたね。')
+    source['is_secret'] = True
+    assert run(service.get(user, parent))['current_observation']['text'] == BODY
+    assert len(model_calls) == 1
+
+
 @pytest.mark.parametrize('crowded', [False, True])
 @pytest.mark.parametrize('same_day_matches', [True, False])
 def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(

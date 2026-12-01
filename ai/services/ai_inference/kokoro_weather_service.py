@@ -714,11 +714,12 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
     earlier = next((row for row in rows if row["id"] == source_id), None) if source_id else rows[-1]
     if earlier is None:
         return None
-    if not source_id and _parse_iso_utc(earlier["created_at"]).astimezone(JST).date() == as_of.date():
+    if not source_id:
         # A repeated selection can be witnessed even when another emotion
-        # was selected in a more recent record that day.
+        # was selected in a more recent record on the comparison's JST date.
+        earlier_day = _parse_iso_utc(earlier["created_at"]).astimezone(JST).date()
         for row in reversed(rows):
-            if _parse_iso_utc(row["created_at"]).astimezone(JST).date() != as_of.date():
+            if _parse_iso_utc(row["created_at"]).astimezone(JST).date() != earlier_day:
                 break
             if set(current).intersection(_recorded_emotion_selection(row)):
                 earlier = row

@@ -1698,13 +1698,29 @@ def _recover_reply_before_question(text, fallback_anchor):
 
 _SELF_UNDERSTANDING_CLAUSE = r'[^。．.!！?？、，,\r\n]{2,96}'
 _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
-    rf'(?P<before>{_SELF_UNDERSTANDING_CLAUSE})と思って(?:いた(?:けれど|けど)|いましたが)[、，]'
-    rf'今は[、，]?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
+    rf'(?P<before>{_SELF_UNDERSTANDING_CLAUSE})と思って'
+    r'(?:(?:いた(?:けれど|けど)|いましたが)[、，]|いました。)(?P<now>今は[、，]?)?'
+    rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
     rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
+
+
+def _written_self_understanding_change(memo):
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    match = _SELF_UNDERSTANDING_CHANGED_VIEW.fullmatch(memo.strip())
+    if match is not None and source_context_allows_finite_hints(match['before'], match['condition'], match['after']):
+        return match
+    return None
+
+
+def _receive_written_self_understanding_change(match):
+    now = match['now'] or ''
+    return (f"{match['before']}と思っていたけれど、{now}{match['condition']}なら、{match['after']}と分かったんですね。"
+            '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
 
 
 def prepare_self_understanding_question_recovery(material, *, pending_question=None, prepared_answer=None):
@@ -1743,11 +1759,8 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
                 'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
     if source['current_answers'] or (source['current'].get('memo_action') or '').strip():
         return None
-    match = _SELF_UNDERSTANDING_CHANGED_VIEW.fullmatch((source['current'].get('memo') or '').strip())
-    if match is None or not source_context_allows_finite_hints(match['before'], match['condition'], match['after']):
-        return None
-    return (f"{match['before']}と思っていたけれど、今は{match['condition']}なら、{match['after']}と分かったんですね。"
-            '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+    match = _written_self_understanding_change(source['current'].get('memo') or '')
+    return _receive_written_self_understanding_change(match) if match is not None else None
 
 
 def _has_first_person_feeling_declaration(text):
@@ -2721,6 +2734,46 @@ def _independent_perception_action(original, source_text, *recognized_terms):
 
 _ACTION_DICTIONARY_ENDINGS = {'い': 'う', 'き': 'く', 'ぎ': 'ぐ', 'し': 'す',
                               'ち': 'つ', 'び': 'ぶ', 'み': 'む', 'り': 'る'}
+_SELF_UNDERSTANDING_ACTION_FORMS = {
+    '拭きました': ('拭く', '拭いた'), '磨きました': ('磨く', '磨いた'), '洗いました': ('洗う', '洗った'),
+    '開けました': ('開ける', '開けた'), '閉めました': ('閉める', '閉めた'),
+}
+_SELF_UNDERSTANDING_SEPARATE_ACTION = re.compile(
+    r'(?P<time>(?:今朝|昼|夕方|夜|朝|午前|午後|休憩中)に)?(?P<object>[一-鿿々ァ-ヺー]{1,20})を'
+    rf'(?P<verb>{"|".join(_SELF_UNDERSTANDING_ACTION_FORMS)})[。．.]?')
+
+
+def preserve_self_understanding_separate_action(reply, request):
+    """Restore a written conditional insight when narration invents a cause from the action field."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    material = json.loads(request.material_json)
+    original = material['current']
+    memo = original.get('memo') or ''
+    action = _SELF_UNDERSTANDING_SEPARATE_ACTION.fullmatch((original.get('memo_action') or '').strip())
+    if (action is None or original.get('emotions') != ['自己理解']
+            or any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback'))):
+        return reply
+    witness = _written_self_understanding_change(memo)
+    target = action['object']
+    if witness is None or target in memo or any(
+            target in (row['original'].get(field) or '')
+            for row in material['past_user_records'] for field in ('memo', 'memo_action')):
+        return reply
+    present, past = _SELF_UNDERSTANDING_ACTION_FORMS[action['verb']]
+    time = re.escape(action['time'] or '')
+    occurrence = rf'{time}{re.escape(target)}を'
+    causal = re.compile(
+        rf'{occurrence}(?:{present}という(?:具体的な)?(?:行動|こと)|{past}(?:こと)?)'
+        r'(?:を通じて|をきっかけに|がきっかけで|ことで)[、，]?[^。！？\r\n]{0,96}(?:気づ|気付|分か)')
+    visible = _top_level_text(reply.text)
+    if visible is None or causal.search(visible) is None:
+        return reply
+    return replace(reply, text=_receive_written_self_understanding_change(witness))
+
+
 _UNSTATED_CALM_DAY_ENDING = re.compile(
     r'[ \t\r\n]*そんな(?:穏やか|平穏)な一日を過ごされたことを[、，][ \t]*'
     r'Emlis[ \t]*[はも][ \t]*(?:心から)?嬉しく思います。')
