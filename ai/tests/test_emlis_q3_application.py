@@ -32,7 +32,7 @@ class Q3Database(Database):
         self.proc.stdin.flush()
         result = json.loads(self.proc.stdout.readline())
         assert 'code' not in result, result
-        sql = (Path(__file__).parents[2] / 'supabase/migrations/20261201045030_emlis_unlimited_saved_history.sql').read_text()
+        sql = (Path(__file__).parents[2] / 'supabase/migrations/20261201050638_emlis_unlimited_saved_history.sql').read_text()
         self.proc.stdin.write(json.dumps(dict(sql=sql, script=True)) + '\n')
         self.proc.stdin.flush()
         result = json.loads(self.proc.stdout.readline())

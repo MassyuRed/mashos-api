@@ -821,7 +821,7 @@ def test_monthly_history_pages_past_twelve_for_paid_owners_and_keeps_free_access
         '20261125205000_analysis_premium_structure_relations.sql',
         '20261127080000_analysis_withhold_unaccepted_map.sql',
         '20261128053557_analysis_cumulative_retained_read.sql',
-        '20261201045000_analysis_unlimited_map_history.sql',
+        '20261201050947_analysis_unlimited_map_history.sql',
     ):
         sql_script(db, migration)
 
