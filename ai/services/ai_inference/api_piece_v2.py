@@ -374,20 +374,15 @@ _OWNER_MUTATION_STATUS = {
     'PIECE_NOT_FOUND': 404,
     'PIECE_CONFLICT': 409,
     'PIECE_PUBLICATION_NOT_ALLOWED': 422,
+    'PIECE_VISUAL_SELECTION_NOT_ALLOWED': 422,
     'PIECE_FEATURE_DISABLED': 503,
     'PIECE_TEMPORARILY_UNAVAILABLE': 503,
 }
 
 
 async def _owner_mutation_rpc(name: str, args: dict) -> dict:
-    """Call only the existing B4 visibility/delete terminal, once.
-
-    Ownership, row-version conflict, same-key delete replay and purge remain
-    the SQL terminal's responsibilities. Do not pre-read the former input or
-    saved row: doing so would both race and reject a valid deletion replay.
-    A transport failure is an unknown outcome, not permission or absence.
-    """
-    if name not in ('piece_set_visibility_v2', 'piece_delete_v2'):
+    """Call an owner mutation once, behind its SQL version and ownership check."""
+    if name not in ('piece_set_visibility_v2', 'piece_delete_v2', 'piece_set_saved_appearance_v2'):
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
     try:
         from supabase_client import sb_post_rpc
@@ -596,6 +591,81 @@ def _owner_visual_options(request: Request) -> dict:
             'visual_alignment': version >= 5, 'visual_text_size': version >= 6,
             'visual_background_style': version >= 7, 'visual_decorations': version >= 8,
             'visual_custom_colors': version >= 9, 'visual_body_layout': version >= 10}
+
+
+@router.get('/{piece_id}/appearance')
+@router.patch('/{piece_id}/appearance')
+async def owner_saved_appearance(piece_id: str, request: Request) -> JSONResponse:
+    """Edit the saved artifact's image recipe while keeping its text and post."""
+    from piece_v2_contract import canonical_sha256_hex
+    from piece_v2_owner_service import PieceOwnerService, load_saved_records
+    from piece_v2_preview_service import _validate_visual_selection
+    from piece_v2_quota import project_piece_plan_capabilities, read_piece_quota
+    from piece_v2_store import _positive
+    from supabase_client import sb_post_rpc
+
+    features = _OperationFeatures(request, 'piece_v2_export_enabled')
+    editing = request.method == 'PATCH'
+    try:
+        owner = await _authenticated_owner(request)
+        features.require()
+        if request.query_params or request.headers.getlist('idempotency-key'):
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+        if editing:
+            try:
+                value = await request.json()
+                if type(value) is not dict or set(value) != {'expected_row_version', 'visual_selection'}:
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                raise PieceContractError('PIECE_REQUEST_INVALID') from None
+            expected_version = _positive(value['expected_row_version'])
+            selection = value['visual_selection']
+            _validate_visual_selection(selection)
+        elif await request.body():
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+
+        options = _owner_visual_options(request)
+        item = await PieceOwnerService(load_records=features.wrap(load_saved_records)).detail(
+            authenticated_user_id=owner, piece_id=piece_id, **options)
+        allowed_renderers = _renderer_preferences(request)[1]
+        if allowed_renderers is not None and item['renderer_version'] not in allowed_renderers:
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+        if editing and item['row_version'] != expected_version:
+            raise PieceContractError('PIECE_CONFLICT')
+
+        tier = (await read_piece_quota(authenticated_user_id=owner,
+            post_rpc=features.wrap(sb_post_rpc)))['subscription_tier']
+        renderer_capable = item['renderer_version'] in EXPANDED_PALETTE_RENDERERS
+        visual_options = {key: enabled and renderer_capable for key, enabled in options.items()
+                          if key not in {'theme_ids', 'subscriber_customization'}}
+        visual_options['expanded_palette'] = _expanded_palette(request) and renderer_capable
+        if not editing:
+            return _response({'piece_id': item['piece_id'], 'row_version': item['row_version'],
+                'plan_capabilities': project_piece_plan_capabilities(server_tier=tier,
+                    subscriber_customization=_subscriber_customization(request) and renderer_capable,
+                    format_type=item['format_type'], **visual_options)})
+
+        require_piece_visual_selection(selection, **visual_options)
+        try:
+            recipe = build_selected_visual_recipe(item['format_type'], tier=tier,
+                language=item['content_payload']['language'], selection=selection)
+        except PieceContractError:
+            raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
+        target_hash = canonical_sha256_hex(recipe)
+        result = await features.wrap(_owner_mutation_rpc)('piece_set_saved_appearance_v2', {
+            'p_owner_user_id': owner, 'p_piece_id': item['piece_id'],
+            'p_expected_row_version': expected_version,
+            'p_expected_visual_recipe_hash': item['visual_recipe_hash'],
+            'p_expected_subscription_tier': tier, 'p_visual_recipe': recipe,
+            'p_visual_recipe_hash': target_hash,
+        })
+        next_version = expected_version + int(recipe != item['visual_recipe'])
+        if (result != {'piece_id': item['piece_id'], 'row_version': next_version,
+                       'visual_recipe_hash': target_hash} or type(result.get('row_version')) is not int):
+            raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+        return _response(result)
+    except Exception as exc:
+        return features.failure(exc, _OWNER_MUTATION_STATUS)
 
 
 def _preview_public_response(result: object) -> dict:

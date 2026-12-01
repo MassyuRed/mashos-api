@@ -110,16 +110,17 @@ class PieceSaveService:
                 _fail()
             if row['preview_revision'] != value['expected_preview_revision']:
                 _fail('PIECE_PREVIEW_STALE')
-            if any(row.get(key) != value[key] for key in
-                   ('piece_text_hash', 'content_payload_hash', 'visual_recipe_hash')):
+            if any(row.get(key) != value[key] for key in ('piece_text_hash', 'content_payload_hash')):
                 _fail('PIECE_HASH_MISMATCH')
             if row.get('lifecycle_status') == 'saved':
-                # SQL verifies the persisted key/consumption; it cannot fall
-                # back to first save after this read, even with a stale row.
+                # SQL verifies the original save's visual hash and consumed
+                # key, even after a later appearance edit changes the recipe.
                 return await save_piece(authenticated_user_id=owner, request=value,
                     idempotency_key=idempotency_key, rpc=self._rpc, replay_only=True)
             if row.get('lifecycle_status') != 'preview_draft':
                 _fail('PIECE_CONFLICT')
+            if row.get('visual_recipe_hash') != value['visual_recipe_hash']:
+                _fail('PIECE_HASH_MISMATCH')
             if row.get('visibility_scope') != 'private':
                 _fail()
             expiry = datetime.fromisoformat(row['expires_at'].replace('Z', '+00:00'))

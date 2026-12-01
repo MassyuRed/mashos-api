@@ -119,6 +119,7 @@ def test_default_composition_has_only_the_closed_piece_and_bootstrap_handlers(co
         ('/emotion/piece/history', ('GET',)),
         ('/emotion/piece/{piece_id}/export', ('GET',)),
         ('/emotion/piece/{piece_id}/export-receipt', ('POST',)),
+        ('/emotion/piece/{piece_id}/appearance', ('GET', 'PATCH')),
         ('/emotion/piece/{piece_id}', ('GET',)),
         ('/emotion/piece/{piece_id}', ('DELETE',)),
         ('/emotion/piece/{piece_id}/visibility', ('PATCH',)),
@@ -273,7 +274,7 @@ def test_factory_does_not_import_or_modify_production_or_legacy_application(comp
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', guarded)
     app = enabled()
-    assert len(app.routes) == 14
+    assert len(app.routes) == 15
     assert app is not composition_env['app']
 
 
