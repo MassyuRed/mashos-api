@@ -504,6 +504,16 @@ def _live_period(period: str, anchor: Optional[str], now_utc: datetime):
     return start, end, previous.date(), following.date()
 
 
+def _live_export_period(selected_range: Tuple[date, date], now_utc: datetime,
+                        history_start_utc: Optional[datetime]):
+    first, last = selected_range
+    if not 0 <= (last - first).days < 31 or last > now_utc.astimezone(JST).date():
+        raise ValueError("invalid weather export date range")
+    if history_start_utc and first < history_start_utc.astimezone(JST).date():
+        raise PermissionError("outside history retention")
+    return datetime.combine(first, datetime.min.time(), JST), datetime.combine(last + DAY, datetime.min.time(), JST)
+
+
 def _live_aggregate(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     weights = {key: sum(_row_emotion_weights(row)[key] for row in rows) for key in EMOTION_KEYS}
     total = sum(weights.values())
@@ -559,10 +569,14 @@ def _live_weather_export_record(row: Dict[str, Any]) -> Dict[str, Any]:
 def build_live_kokoro_weather_from_rows(
     rows: List[Dict[str, Any]], *, period: str = "today", anchor: Optional[str] = None,
     now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
-    include_records: bool = False,
+    include_records: bool = False, selected_range: Optional[Tuple[date, date]] = None,
 ) -> Dict[str, Any]:
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    start, end, previous, following = _live_period(period, anchor, now)
+    if selected_range is None:
+        start, end, previous, following = _live_period(period, anchor, now)
+    else:
+        start, end = _live_export_period(selected_range, now, history_start_utc)
+        previous = following = None
     read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
     if read_start >= end or read_start > now:
         raise PermissionError("outside history retention")
@@ -606,9 +620,11 @@ def build_live_kokoro_weather_from_rows(
         "version": "kokoro.weather.live.v1", "period": period, "revision": _live_weather_revision(usable),
         "start_date": start.date().isoformat(), "end_date": (display_end - DAY).date().isoformat(),
         "observed_through": _iso_jst(min(now, end)), "read_at": _iso_jst(now), "history_start": _iso_jst(read_start),
+        "available_start_date": history_start_utc.astimezone(JST).date().isoformat() if history_start_utc else None,
+        "available_end_date": now.astimezone(JST).date().isoformat(),
         "partial_history": read_start > start,
-        "previous_anchor": previous.isoformat() if history_start_utc is None or start > history_start_utc else None,
-        "next_anchor": following.isoformat() if following <= now.astimezone(JST).date() else None,
+        "previous_anchor": previous.isoformat() if previous and (history_start_utc is None or start > history_start_utc) else None,
+        "next_anchor": following.isoformat() if following and following <= now.astimezone(JST).date() else None,
         "summary": summary, "items": days, "time_buckets": buckets,
     }
 
@@ -769,17 +785,20 @@ async def build_live_kokoro_weather_revisions(
 async def build_live_kokoro_weather(
     user_id: str, *, period: str = "today", anchor: Optional[str] = None,
     now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
-    include_records: bool = False,
+    include_records: bool = False, selected_range: Optional[Tuple[date, date]] = None,
 ) -> Dict[str, Any]:
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    start, end, _, _ = _live_period(period, anchor, now)
+    if selected_range is None:
+        start, end, _, _ = _live_period(period, anchor, now)
+    else:
+        start, end = _live_export_period(selected_range, now, history_start_utc)
     read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
     if read_start >= end or read_start > now:
         raise PermissionError("outside history retention")
     rows = await _fetch_live_weather_rows(user_id, read_start, end, now)
     return build_live_kokoro_weather_from_rows(
         rows, period=period, anchor=anchor, now_utc=now, history_start_utc=history_start_utc,
-        include_records=include_records,
+        include_records=include_records, selected_range=selected_range,
     )
 
 

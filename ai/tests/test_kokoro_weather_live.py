@@ -1,5 +1,5 @@
 """Input -> live read -> period projection; synthetic rows and authenticated API transport."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import httpx
@@ -83,6 +83,30 @@ def test_export_uses_same_observed_rows_and_preserves_unrecorded_strength():
     ]
     assert second["emotions"] == [{"key": "calm", "weight": 2, "strength": None}]
     assert "memo" not in str(exported)
+
+
+def test_selected_export_spans_months_and_keeps_both_jst_boundary_dates():
+    rows = [
+        row("2026-10-31T14:59:59Z", ("喜び", "strong"), id="before"),
+        row("2026-10-31T15:00:00Z", ("不安", "weak"), id="first"),
+        row("2026-11-02T14:59:59Z", ("平穏", "medium"), id="last"),
+        row("2026-11-02T15:00:00Z", ("怒り", "strong"), id="after"),
+    ]
+    result = build(rows, period="month", include_records=True,
+                   selected_range=(date(2026, 11, 1), date(2026, 11, 2)))
+    assert result["previous_anchor"] is result["next_anchor"] is None
+    assert result["start_date"] == "2026-11-01"
+    assert result["end_date"] == "2026-11-02"
+    assert [item["records"][0]["emotions"][0]["key"] for item in result["items"]] == ["anxiety", "calm"]
+
+    across = build(rows, period="month", include_records=True,
+                   selected_range=(date(2026, 10, 31), date(2026, 11, 2)),
+                   history_start_utc=datetime.fromisoformat("2026-10-31T23:59:59+09:00"))
+    assert [item["date"] for item in across["items"]] == ["2026-10-31", "2026-11-01", "2026-11-02"]
+    assert across["available_start_date"] == "2026-10-31"
+    assert across["available_end_date"] == "2026-11-08"
+    assert across["items"][0]["partial_history"]
+    assert across["summary"]["input_count"] == 3
 
 
 @pytest.mark.parametrize("details,legacy_tags,weight,strength", [
@@ -238,8 +262,19 @@ async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_de
         assert all(not removed[p]["has_records"] and removed[p]["revision"] != corrected[p]["revision"] for p in removed)
         assert (await get_weather()).json()["summary"]["input_count"] == 0
         assert (await get_weather("?period=month&anchor=2026-09-01")).status_code == 403
+        ranged = "?period=month&include_records=true"
+        report = await get_weather(ranged + "&start_date=2026-10-09&end_date=2026-11-08")
+        assert report.status_code == 200
+        assert len(report.json()["items"]) == 31
+        assert report.json()["available_start_date"] == "2026-10-01"
+        assert (await get_weather(ranged + "&start_date=2026-09-30&end_date=2026-10-02")).status_code == 403
         for query in ("?period=year", "?anchor=2026-11-09", "?anchor=2026-02-30", "?anchor=0001-01-01",
-                      "?revisions_only=true&anchor=2026-11-08", "?revisions_only=true&include_records=true"):
+                      "?revisions_only=true&anchor=2026-11-08", "?revisions_only=true&include_records=true",
+                      ranged + "&start_date=2026-11-01", ranged + "&start_date=2026-11-03&end_date=2026-11-02",
+                      ranged + "&start_date=2026-10-08&end_date=2026-11-08",
+                      ranged + "&start_date=2026-11-08&end_date=2026-11-09",
+                      ranged + "&start_date=2026-11-08&end_date=2026-11-08&anchor=2026-11-01",
+                      "?period=month&start_date=2026-11-01&end_date=2026-11-08"):
             assert (await get_weather(query)).status_code == 422
         monkeypatch.setattr(weather, "sb_get", AsyncMock(return_value=httpx.Response(200, text="bad-json")))
         assert (await get_weather()).status_code == 503

@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Response
@@ -503,6 +503,8 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         anchor: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         revisions_only: bool = False,
         include_records: bool = False,
+        start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+        end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Dict[str, Any]:
         me = await _require_user_id(authorization)
@@ -511,6 +513,12 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         bounds = history_retention_window_utc(tier, now_utc=now)
         response.headers["Cache-Control"] = "private, no-store"
         try:
+            selected_range = None
+            if start_date is not None or end_date is not None:
+                if not (start_date and end_date and include_records and period == "month"
+                        and anchor is None and not revisions_only):
+                    raise ValueError("a weather export needs two dates")
+                selected_range = date.fromisoformat(start_date), date.fromisoformat(end_date)
             if revisions_only:
                 if anchor is not None or include_records:
                     raise ValueError("revisions do not include dated records")
@@ -519,7 +527,7 @@ def register_analysis_read_routes(app: FastAPI) -> None:
                 )
             return await build_live_kokoro_weather(
                 me, period=period, anchor=anchor, now_utc=now, history_start_utc=bounds.get("start_utc"),
-                include_records=include_records,
+                include_records=include_records, selected_range=selected_range,
             )
         except PermissionError:
             raise HTTPException(status_code=403, detail="history_retention")

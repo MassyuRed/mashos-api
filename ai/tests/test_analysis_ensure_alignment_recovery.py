@@ -67,10 +67,11 @@ def test_free_can_read_all_live_graph_periods(client, monkeypatch, period):
         assert user_id == "test-owner"
         return "free"
 
-    async def live_graph(user_id, *, period, anchor, now_utc, history_start_utc, include_records):
+    async def live_graph(user_id, *, period, anchor, now_utc, history_start_utc, include_records, selected_range):
         assert user_id == "test-owner"
         assert history_start_utc is not None
         assert include_records is False
+        assert selected_range is None
         return {"period": period}
 
     monkeypatch.setattr(reads, "_require_user_id", require_user)
