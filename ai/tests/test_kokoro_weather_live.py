@@ -54,6 +54,37 @@ def test_actual_input_shape_counts_records_once_and_strength_weights_sum_to_100(
     assert "memo" not in str(result)
 
 
+def test_export_uses_same_observed_rows_and_preserves_unrecorded_strength():
+    rows = [
+        dict(row("2026-11-08T08:10:00+09:00", ("喜び", "weak"), ("不安", "strong")), memo="private"),
+        dict(row("2026-11-08T09:45:00+09:00", id="legacy"), emotions=["平穏"]),
+        row("2026-11-08T12:00:00+09:00", ("怒り", "strong"), secret=True),
+        row("2026-11-08T13:00:00+09:00", ("自己理解", "strong")),
+        row("2026-11-08T22:00:00+09:00", ("怒り", "medium")),
+        row("2026-11-07T17:30:00+09:00", ("怒り", "medium")),
+    ]
+    start = datetime.fromisoformat("2026-11-08T07:00:00+09:00")
+    exported = build(rows, period="month", history_start_utc=start, include_records=True)
+    ordinary = build(rows, period="month", history_start_utc=start)
+    assert exported["summary"] == ordinary["summary"]
+    assert exported["revision"] == ordinary["revision"]
+    assert all("records" not in item for item in ordinary["items"])
+    for item in exported["items"][:-1]:
+        assert item["status"] == "outside_history"
+        assert item["records"] == []
+    last_day = exported["items"][-1]
+    assert last_day["partial_history"]
+    assert last_day["input_count"] == len(last_day["records"]) == 2
+    first, second = last_day["records"]
+    assert first["created_at"][11:16] == "08:10"
+    assert first["emotions"] == [
+        {"key": "joy", "weight": 1, "strength": "weak"},
+        {"key": "anxiety", "weight": 3, "strength": "strong"},
+    ]
+    assert second["emotions"] == [{"key": "calm", "weight": 2, "strength": None}]
+    assert "memo" not in str(exported)
+
+
 @pytest.mark.parametrize("details,legacy_tags,weight,strength", [
     ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "strong"}], [], 3, "strong"),
     ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "unknown"}], [], 1, "weak"),
@@ -193,6 +224,10 @@ async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_de
                 "revision": result.json()["revision"],
                 "has_records": True,
             }
+        exported = await get_weather("?period=month&include_records=true&user_id=other")
+        assert exported.status_code == 200
+        assert exported.headers["cache-control"] == "private, no-store"
+        assert len(exported.json()["items"][-1]["records"]) == 6
         source.append(row("2026-11-08T21:20:00+09:00", ("SelfInsight", "strong")))
         assert (await get_weather("?revisions_only=true")).json()["periods"] == revisions["periods"]
         source[0]["emotion_details"][0]["strength"] = "weak"
@@ -204,7 +239,7 @@ async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_de
         assert (await get_weather()).json()["summary"]["input_count"] == 0
         assert (await get_weather("?period=month&anchor=2026-09-01")).status_code == 403
         for query in ("?period=year", "?anchor=2026-11-09", "?anchor=2026-02-30", "?anchor=0001-01-01",
-                      "?revisions_only=true&anchor=2026-11-08"):
+                      "?revisions_only=true&anchor=2026-11-08", "?revisions_only=true&include_records=true"):
             assert (await get_weather(query)).status_code == 422
         monkeypatch.setattr(weather, "sb_get", AsyncMock(return_value=httpx.Response(200, text="bad-json")))
         assert (await get_weather()).status_code == 503

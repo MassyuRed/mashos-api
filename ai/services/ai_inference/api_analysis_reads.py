@@ -502,6 +502,7 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         period: Literal["today", "week", "month"] = "today",
         anchor: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
         revisions_only: bool = False,
+        include_records: bool = False,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Dict[str, Any]:
         me = await _require_user_id(authorization)
@@ -511,12 +512,15 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         response.headers["Cache-Control"] = "private, no-store"
         try:
             if revisions_only:
-                if anchor is not None:
-                    raise ValueError("revisions are only available for current periods")
+                if anchor is not None or include_records:
+                    raise ValueError("revisions do not include dated records")
                 return await build_live_kokoro_weather_revisions(
                     me, now_utc=now, history_start_utc=bounds.get("start_utc")
                 )
-            return await build_live_kokoro_weather(me, period=period, anchor=anchor, now_utc=now, history_start_utc=bounds.get("start_utc"))
+            return await build_live_kokoro_weather(
+                me, period=period, anchor=anchor, now_utc=now, history_start_utc=bounds.get("start_utc"),
+                include_records=include_records,
+            )
         except PermissionError:
             raise HTTPException(status_code=403, detail="history_retention")
         except (ValueError, OverflowError):

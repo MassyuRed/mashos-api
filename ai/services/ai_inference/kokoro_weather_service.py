@@ -546,9 +546,20 @@ def _live_weather_revision(rows):
     return hashlib.sha256(json.dumps(observed, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 
+def _live_weather_export_record(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
+        "emotions": [
+            {"key": key, "weight": STRENGTH_SCORE[strength or "medium"], "strength": strength}
+            for key, strength in _row_emotion_selection(row).items()
+        ],
+    }
+
+
 def build_live_kokoro_weather_from_rows(
     rows: List[Dict[str, Any]], *, period: str = "today", anchor: Optional[str] = None,
     now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
+    include_records: bool = False,
 ) -> Dict[str, Any]:
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     start, end, previous, following = _live_period(period, anchor, now)
@@ -571,6 +582,8 @@ def build_live_kokoro_weather_from_rows(
         elif day > now:
             item["status"] = "future"
         item["partial_history"] = day < read_start < next_day
+        if include_records:
+            item["records"] = [_live_weather_export_record(row) for row in day_rows]
         days.append(item)
         day = next_day
     buckets = []
@@ -756,6 +769,7 @@ async def build_live_kokoro_weather_revisions(
 async def build_live_kokoro_weather(
     user_id: str, *, period: str = "today", anchor: Optional[str] = None,
     now_utc: Optional[datetime] = None, history_start_utc: Optional[datetime] = None,
+    include_records: bool = False,
 ) -> Dict[str, Any]:
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     start, end, _, _ = _live_period(period, anchor, now)
@@ -763,7 +777,10 @@ async def build_live_kokoro_weather(
     if read_start >= end or read_start > now:
         raise PermissionError("outside history retention")
     rows = await _fetch_live_weather_rows(user_id, read_start, end, now)
-    return build_live_kokoro_weather_from_rows(rows, period=period, anchor=anchor, now_utc=now, history_start_utc=history_start_utc)
+    return build_live_kokoro_weather_from_rows(
+        rows, period=period, anchor=anchor, now_utc=now, history_start_utc=history_start_utc,
+        include_records=include_records,
+    )
 
 
 # -----------------------------------------------------------------------------
