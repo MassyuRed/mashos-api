@@ -130,16 +130,23 @@ def _prepare_saved_request(db, monkeypatch, record, *, tier, receive_questions=T
 
 def load_legacy_piece_detail(db, owner, piece_id, params):
     from piece_v2_owner_service import _COLUMNS
-    from piece_v2_visual import BODY_LAYOUT_OPTIONS
+    from piece_v2_visual import BODY_LAYOUT_OPTIONS, EDITOR_THEME_IDS, EXPANDED_TEXT_SIZES
 
     unsupported_fields = (
         ('theme', 'background_color'),
         ('font_style', 'text_color'),
         *(('font_style', field) for field in BODY_LAYOUT_OPTIONS),
     )
+    background = 'visual_recipe->theme->>background_style'
+    size = 'visual_recipe->font_style->>text_size'
+    alignment = 'visual_recipe->font_style->>text_alignment'
     assert params == {
         'select': ','.join(_COLUMNS), 'owner_user_id': 'eq.' + owner,
         'lifecycle_status': 'eq.saved', 'id': 'eq.' + piece_id, 'limit': '2',
+        'visual_recipe->theme->>theme_id': 'in.(' + ','.join(EDITOR_THEME_IDS) + ')',
+        'and': (f'(or({background}.is.null,{background}.neq.floral_pattern),'
+                f'or({size}.is.null,{size}.not.in.({",".join(EXPANDED_TEXT_SIZES)})),'
+                f'or({alignment}.is.null,{alignment}.neq.right))'),
         **{f'visual_recipe->{section}->>{field}': 'is.null' for section, field in unsupported_fields},
     }
     columns = params['select'].split(',')
@@ -148,8 +155,11 @@ def load_legacy_piece_detail(db, owner, piece_id, params):
     return [
         {key: row[key] for key in columns}
         for row in (item['row'] for item in rows)
-        if all(row['visual_recipe'][section].get(field) is None
-               for section, field in unsupported_fields)
+        if row['visual_recipe']['theme']['theme_id'] in EDITOR_THEME_IDS
+        and row['visual_recipe']['theme'].get('background_style') != 'floral_pattern'
+        and row['visual_recipe']['font_style'].get('text_size') not in EXPANDED_TEXT_SIZES
+        and row['visual_recipe']['font_style'].get('text_alignment') != 'right'
+        and all(row['visual_recipe'][section].get(field) is None for section, field in unsupported_fields)
     ]
 
 
