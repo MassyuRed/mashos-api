@@ -47,8 +47,8 @@ _LINGERING_FEELING = re.compile(
     r"(?:気持ちの)?(?:モヤモヤ|もやもや|気がかり|不安)(?:が|は)(?:まだ)?(?:残っている|残っています|消えない)"
 )
 _RESOLVED_UNSPECIFIED_PROBLEM = re.compile(
-    r"(?P<topic>仕事|生活|学校|家庭|人間関係|学業)の(?:問題|懸念|悩み)が"
-    r"(?:解決した|落ち着いた)(?:から(?:だろう|だと思う|だ|です)|と思う|ようだ)?"
+    r"(?P<topic>仕事|生活|学校|家庭|人間関係|学業)の(?P<concern>問題|懸念|悩み)が"
+    r"(?P<state>解決した|落ち着いた)(?:から(?:だろう|だと思う|だ|です)|(?P<tentative>と思う|ようだ))?"
 )
 _GENERAL_RELIEF = re.compile(
     r"(?:(?:今日|今朝|今)(?:は|、)?\s*)?(?:(?:なんだか|少し|ちょっと)\s*)?"
@@ -390,7 +390,7 @@ _CONCERN_ANSWER_SELF = r'(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は
 _CONCERN_ANSWER_TERM = r'[^はがも、，,。．.!！?？\s「」『』]{1,48}?'
 _CONCERN_ANSWER_WITNESS = re.compile(
     rf'{_CONCERN_ANSWER_SELF}(?:(?P<place>{_CONCERN_ANSWER_TERM})で)?(?P<object>{_CONCERN_ANSWER_TERM})を'
-    r'(?:見かけ(?:た|ました)|目に(?:した|しました)|見(?:た|ました))')
+    r'(?P<verb>見かけ|目にし|見)(?:た|ました)')
 _CONCERN_ANSWER_CURRENT = re.compile(
     rf'{_CONCERN_ANSWER_SELF}(?:今は[、，,]?)?'
     r'(?P<when>明日|明後日|週末|来週|来月|来年)(?:に|の)?[、，,]?[ \t\u3000]*'
@@ -421,7 +421,7 @@ def witnessed_concern_answer_clauses(text):
     return first, second[:-1]
 
 
-def unspecified_concern_focus(original):
+def unspecified_concern_focus(original, *, legacy_problem_prompt=False):
     """Find one broad topic in authored text without treating labels as evidence."""
     memo = original.get('memo') or ''
     action = (original.get('memo_action') or '').strip().rstrip('。．.!！').strip()
@@ -436,7 +436,12 @@ def unspecified_concern_focus(original):
             return clause, 'future', f'「{future["topic"]}」について、どんなことが不安ですか？'
         problem = _RESOLVED_UNSPECIFIED_PROBLEM.fullmatch(clause)
         if problem and _GENERAL_RELIEF.fullmatch(other):
-            return clause, 'problem', f'「{problem["topic"]}」のことで、どんな問題が解決したんですか？'
+            if legacy_problem_prompt:
+                return clause, 'problem', f'「{problem["topic"]}」のことで、どんな問題が解決したんですか？'
+            closing = {'と思う': 'と思いましたか？', 'ようだ': 'ように感じましたか？'}.get(
+                problem['tentative'], 'んですか？')
+            return clause, 'problem', (
+                f'「{problem["topic"]}」のことで、どんな{problem["concern"]}が{problem["state"]}{closing}')
     return None
 
 
@@ -590,9 +595,18 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
     _, canonical = question_candidate(thread, plan, parent_request_id=question.parent_request_id,
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN)
-    if canonical is None or question != replace(canonical, decision=replace(
-            canonical.decision, asked_target_refs=question.decision.asked_target_refs)):
-        raise ValueError("emlis_question_noncanonical")
+    if canonical is not None:
+        canonical = replace(canonical, decision=replace(
+            canonical.decision, asked_target_refs=question.decision.asked_target_refs))
+        if question == canonical:
+            return
+        if canonical.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
+            # Only the historical display wording may differ. Its target,
+            # source proof, request binding and question ID still must match.
+            legacy = unspecified_concern_focus(thread.original.normalized_current_input, legacy_problem_prompt=True)
+            if legacy and legacy[1] == 'problem' and question == replace(canonical, prompt_private=legacy[2]):
+                return
+    raise ValueError("emlis_question_noncanonical")
 
 
 def _model_v3_question_candidate(prepared, native, meaning, *, parent_request_id, respect_control):

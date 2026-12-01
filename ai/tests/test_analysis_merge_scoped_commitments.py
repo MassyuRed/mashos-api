@@ -63,6 +63,93 @@ def choice_sql_source(sql_source):
     return db
 
 
+@pytest.mark.parametrize('variant', ['authored', 'fallback', 'wrong_object', 'other_actor', 'same_condition', 'split_reason'])
+def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
+    from analysis_plan_source_choices import restore_view
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    first = '交換部品があったので、私は手回し時計を買った。'
+    second = '交換部品がなかったので、私は手回し時計を買わなかった。'
+    thought = ''
+    if variant == 'other_actor':
+        second = second.replace('私は', '姉は')
+    elif variant == 'same_condition':
+        second = second.replace('交換部品がなかった', '交換部品があった')
+    elif variant == 'split_reason':
+        thought, second = '交換部品がなかった。', '私は手回し時計を買わなかった。'
+    for index, (memo, action) in enumerate((('', first), (thought, second)), 1):
+        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [str(UUID(int=900 + index)), OWNER, f'2026-11-{index + 10}T01:00:00',
+             memo, action, ['生活'], ['平穏'], '[]'])
+
+    phases = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, packet = bind_reply(messages)
+        assert kind == 'DIRECT'
+        phases.append(phase)
+        if phase == 'PLAN' and thought:
+            fields, _, _ = restore_view(json.loads(messages[1]['content']))
+            chosen = [node for node, field in zip(packet['nodes'], fields['fields'], strict=True)
+                      if field['field_path'] == 'memo_action']
+            packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(chosen, 1)]
+        elif phase == 'RELATIONS':
+            packet['primary_structures'] = [] if variant == 'fallback' else [dict(
+                scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
+                heading='時計を選ぶときの交換部品', decision_factor='交換部品',
+                criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
+                case_reading='交換部品があるときは手回し時計を買いました。'
+                             '交換部品がないときは手回し時計を買いませんでした。')]
+            if variant == 'wrong_object':
+                proposed, = packet['primary_structures']
+                proposed['case_reading'] = proposed['case_reading'].replace('手回し時計を買いました', '工具を買いました')
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(handle))
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+
+    async def generate_and_read():
+        def render(reply):
+            return service.map_response_for_renderer(reply, 'semantic.v3')
+
+        fresh = render(await service.ensure_map(OWNER, model_source=source))
+        assert phases == ['PLAN', 'NODES', 'RELATIONS']
+        if variant not in ('authored', 'fallback', 'wrong_object'):
+            assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+            assert fresh['report_id'] is None and notify.await_count == 0
+            assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
+            return
+        latest = render(await service.ensure_map(OWNER, ensure=False))
+        monthly = render(await service.ensure_map(OWNER, ensure=False, monthly=True))
+        rid = fresh['report_id']
+        assert rid
+        detail = render(await get_detail(user_id=OWNER, family='self_structure', report_id=rid))['item']
+        assert rid == latest['report_id'] == monthly['report_id'] == detail['id']
+        assert fresh['content_text'] == latest['content_text'] == monthly['content_text'] == detail['content_text']
+        assert fresh['meta'] == latest['meta'] == monthly['meta'] == detail['content_json']['watashiMap']
+        assert notify.await_count == 1 and phases == ['PLAN', 'NODES', 'RELATIONS']
+        (axis,) = fresh['meta']['overview']['primary_structures']
+        assert '交換部品' in axis['description'] and '手回し時計を買いませんでした' in axis['description']
+        assert '工具' not in axis['description']
+        (edge,) = fresh['meta']['edges']
+        assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+        assert '交換部品がなかった' in edge['label']
+
+    asyncio.run(generate_and_read())
+
+
 @pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
                                     'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth',
                                     'grouped_same_condition', 'authored_judgments', 'authored_judgments_other_actor'])

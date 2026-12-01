@@ -514,6 +514,36 @@ def test_quote_internal_stops_keep_complete_cpu_text_through_sql_save_and_restar
     _evidence(case_id + '-' + tier, result, seen)
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('separate_paragraph', [False, True])
+@pytest.mark.parametrize('quote', [
+    '友人が「ゆっくりでいいよ。待っているよ！」と言ってくれた。',
+    '試作用に『ひと息』『ひらく』と書いた。',
+])
+def test_ordinary_piece_keeps_quote_and_smooths_following_same_narrator(
+        saved_piece_db, monkeypatch, tier, separate_paragraph, quote):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    first = '私は静かな場所で本を読む時間を大切にしたいです。'
+    second = '私は、自分の考えをノートに書くことを選びたい。'
+    reservation = 'まだ、毎日続けるかは決めていません。'
+    memo = quote + first + ('\n' if separate_paragraph else '') + second + reservation
+    record = dict(id='quoted-paragraph-narrator',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['喜び'],
+        emotion_details=[dict(type='喜び', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], memo.splitlines(),
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+
+    expected = (memo.replace('\n', '\n\n') if separate_paragraph
+                else memo.replace(second, second.removeprefix('私は、')))
+    assert result['detail']['piece_text'] == expected
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+    _evidence(record['id'] + '-' + tier, result, seen)
+
+
 def test_qualified_normal_checkpoint_preserves_source_and_application_messages_before_save(tmp_path, monkeypatch):
     """CPU fixed prose; a new qualified source is frozen before acquisition.
 

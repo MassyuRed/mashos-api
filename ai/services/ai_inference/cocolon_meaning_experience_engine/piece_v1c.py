@@ -982,11 +982,28 @@ MODEL_MEMO_SELECTION_PROFILE = 'piece.cmee_realization.v3'
 MODEL_REALIZATION_PROFILES = (MODEL_REALIZATION_PROFILE, MODEL_MEMO_SELECTION_PROFILE)
 
 
-def _model_realization_clauses(text):
-    # Do not guess sentence boundaries inside retained discourse or quotes.
-    if any(c in text for c in '「」『』\"\'“”（）()【】\r\n'):
+_MODEL_JAPANESE_QUOTE = frozenset('「」『』')
+
+
+def _model_realization_clauses(text, *, allow_japanese_quote=False):
+    if any(c in text for c in '\"\'“”（）()【】\r\n'):
         return None
-    clauses = tuple(re.findall(r'[^。！？!?]+[。！？!?]', text))
+    if _MODEL_JAPANESE_QUOTE.intersection(text):
+        if not allow_japanese_quote:
+            return None
+        from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans, _body_sentence_spans
+        _, balanced = _body_primary_quote_spans(text)
+        if not balanced:
+            return None
+        cursor, clauses = 0, []
+        for _, end in _body_sentence_spans(text):
+            clauses.append(text[cursor:end])
+            cursor = end
+        if any(not clause.endswith(('。', '！', '？', '!', '?')) for clause in clauses):
+            return None
+        clauses = tuple(clauses)
+    else:
+        clauses = tuple(re.findall(r'[^。！？!?]+[。！？!?]', text))
     return clauses if clauses and ''.join(clauses) == text else None
 
 
@@ -1005,7 +1022,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     This is not recovery for a failed model candidate. The caller first runs
     the unchanged whole-body S7. Each edited occurrence then has a unique,
     ordered source/model correspondence; duplicates/unknown correspondence,
-    quote boundaries and already changed discourse keep their model text.
+    quoted sentences and already changed discourse keep their model text.
     """
     from .piece_refined import (
         PieceRefinedMeaning, feeling_circumstance_blocks, refined_meaning_parts,
@@ -1041,8 +1058,9 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         nodes = {node.node_id: node for node in piece_text_nodes(part)}
         for group, authored in zip(child.block_node_ids, reference.body_blocks, strict=True):
             raw = blocks[offset]
-            before = _model_realization_clauses(raw)
-            after = _model_realization_clauses(authored)
+            with_quote = bool(_MODEL_JAPANESE_QUOTE.intersection(raw))
+            before = _model_realization_clauses(raw, allow_japanese_quote=with_quote)
+            after = _model_realization_clauses(authored, allow_japanese_quote=with_quote)
             original = tuple(nodes[node_id].value for node_id in group)
             keys = tuple(_model_realization_key(_publicize_source_sentence(value, part))
                          for value in original)
@@ -1063,7 +1081,10 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
                 public_source = _publicize_source_sentence(source, part)
                 # A role already realized by the model must not make us undo
                 # its independently admitted register just to repeat that edit.
-                value = native if native != public_source else visible
+                # For a paragraph containing speech, only the independently
+                # bound adjacent first-person topic can be removed. Keep the
+                # reported sentence and every other visible word as admitted.
+                value = native if not with_quote and native != public_source else visible
                 if node_id in omissions and topics[node_id]['topic_end'] is not None:
                     speaker = topics[node_id]['narrator']
                     topic = re.match(re.escape(speaker) + r'は[、，,]?', value)

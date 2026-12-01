@@ -212,6 +212,81 @@ def test_plus_can_revisit_theme_during_cooldown_and_read_preexisting_records(api
     assert [name for name, _ in calls] == ["deep_insight_state"] * 4
 
 
+@pytest.mark.parametrize("alternate_repeats", [False, True])
+def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
+        api_harness, monkeypatch, alternate_repeats):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _THEME_COMPARE_SYSTEM_MESSAGE, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
+        _theme_position_key,
+    )
+
+    client, state, calls, _, context = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    theme = "日々の過ごし方"
+    original = "用事の間に少しだけ空き時間ができたとき、ひと休みするか小さな用事を済ませるか、何が決め手になりますか？"
+    alternate = "外出の予定が天気で変わりそうなとき、天気がどう変わると、出かける時刻をずらしますか？"
+    prior_questions = [original, alternate] if alternate_repeats else [original]
+    context["theme_value"]["questions"] = [
+        {"question_key": f"legacy-{index}", "question_text": text}
+        for index, text in enumerate(prior_questions)
+    ]
+    prepare = api.prepare_question_material
+    saved_rpc = api.sb_post_rpc
+    tried = []
+    drafts = []
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        plan = ("weather", "change") if excluded_theme_keys else ("between_tasks", "priority")
+        def choose(options):
+            return next(option for option in options if option[0] in plan)
+        prepared, sources = prepare(material, lane=lane, theme=theme, choose_theme=choose,
+                                    excluded_theme_keys=excluded_theme_keys)
+        tried.append(prepared["question_key"])
+        assert set(tried[:-1]) == set(excluded_theme_keys)
+        return prepared, sources
+
+    async def generate(system, payload):
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            question = (original, alternate)[len(drafts)]
+            drafts.append(question)
+            return json.dumps({"question": question.split("、", 1)[1]}, ensure_ascii=False)
+        if system.startswith(_THEME_READ_SYSTEM_MESSAGE):
+            assert payload["answer_kind"] == "change" and payload["body"] in alternate
+            return '{"verdict":"accept"}'
+        assert system == _THEME_COMPARE_SYSTEM_MESSAGE
+        assert payload["question"] == alternate and payload["history"] == [{"id": 1, "question": original}]
+        return '{"verdict":"distinct"}'
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            calls.append((name, payload))
+            question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+            state.update(theme=question, theme_available_today=False)
+            return httpx.Response(200, json={"status": "issued", "question": question})
+        if name == "deep_insight_question_by_id" and state["theme"]:
+            assert payload["p_question_id"] == state["theme"]["id"]
+            return httpx.Response(200, json=state["theme"])
+        return await saved_rpc(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert response.status_code == 200
+    assert drafts == [original, alternate]
+    assert tried == [_theme_position_key(theme, "between_tasks", "priority"),
+                     _theme_position_key(theme, "weather", "change")]
+    writes = [payload for name, payload in calls if name == "deep_insight_issue_grounded"]
+    if alternate_repeats:
+        assert response.json()["status"] == "no_question" and writes == []
+    else:
+        question = response.json()["question"]
+        assert response.json()["status"] == "issued" and question["question_text"] == alternate
+        assert client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH).json() == question
+        assert len(writes) == 1 and writes[0]["p_question_key"] == tried[1]
+        assert writes[0]["p_material_guard"] == context["theme_guard"]
+
+
 def test_theme_notification_is_explicit_private_opt_in(api_harness):
     client, _, calls, _, _ = api_harness
     path = "/deep-insight/theme-notification"

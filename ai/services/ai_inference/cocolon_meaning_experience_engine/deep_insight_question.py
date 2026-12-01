@@ -1170,7 +1170,9 @@ async def _generate_theme(prepared, material, generate):
             ):
                 return QuestionRun(None, "rejected")
             return QuestionRun(candidate, "selected")
-        if attempt or reason in ("repeat", "review_unavailable"):
+        if reason == "repeat":
+            return QuestionRun(None, "rejected", rejection_stage="duplicate")
+        if attempt or reason == "review_unavailable":
             return QuestionRun(None, "rejected")
         if (reason == "surface" and (angle_id != "cue" or premise is not None)
                 and writing["form"] != THEME_QUESTION_FORMS[angle_id]):

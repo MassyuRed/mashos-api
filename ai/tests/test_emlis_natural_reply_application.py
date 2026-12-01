@@ -1028,6 +1028,65 @@ def test_free_recognition_preserves_a_specific_reaction_without_extending_it_to_
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('variant', ['live-flowerpot', 'heard-bell', 'authored-link', 'quoted-source',
+                                     'other-object', 'listener-follow', 'named'])
+def test_free_reply_receives_the_later_realization_without_appraising_a_separate_action(
+        natural_case, qdb, monkeypatch, variant):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    obj, state, day, when_seen, condition = '路地の植木鉢', 'ほっとしていた', '今朝', '見て', '見る'
+    action = '昼休みに領収書を封筒に入れた'
+    follow = 'その植木鉢がまたふと目に留まるといいなと、Emlisは思いました。'
+    name = None
+    if variant == 'heard-bell':
+        obj, state, day, when_seen, condition = '境内の鐘の音', '安心していた', '昨日', '聞いて', '聞く'
+        action = '帰りに乾電池を四本買った'
+        follow = 'その鐘の音がまたふと耳に届くといいなと、Emlisは思いました。'
+    elif variant == 'listener-follow':
+        follow = 'その植木鉢を見たときのお話を聞かせていただけて、Emlisもうれしいです。'
+    elif variant == 'named':
+        name = '家奈'
+
+    memo = f'{obj}を{condition}と、前から{state}ことに{day}気づいた。'
+    call = f'{name}さん、' if name else ''
+    raw = (f'{call}{obj}を{when_seen}、前から{state}ことに{day}気づいたというその感覚、とても心地よいですね。\n'
+           f'また、{action}という行動も、静かに丁寧に物事を片付けていく姿が伝わってきます。\n'
+           'そんな穏やかな一日の始まりを、Emlis は一緒に感じています。')
+    expected = (f'{call}{obj}を{condition}と前から{state}ことに、{day}気づいたんですね。'
+                f'{follow}\n\n{action}んですね。')
+    if variant == 'authored-link':
+        linked = '植木鉢を見てほっとしたので、' + action
+        raw = raw.replace(action, linked)
+        action = linked
+        expected = raw
+    elif variant == 'quoted-source':
+        memo = '「' + memo + '」と妹が言いました。'
+        expected = raw
+    elif variant == 'other-object':
+        raw = raw.replace('植木鉢', '街灯')
+        expected = raw
+    elif variant == 'listener-follow':
+        raw += '\n' + follow
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,category=array['生活'],"
+              "emotions=array['平穏'],emotion_details=$4 where id=$1",
+              [parent, memo, action + '。', json.dumps([dict(type='平穏', strength='medium')])])
+
+    async def provider(material):
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', display_name=name)
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    stored = run(owner.store.read(user, input_id=parent))
+    receipt, = [row['payload'] for row in stored['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
+
+
 @pytest.mark.parametrize('memo,action,detail,raw,expected_initial', [
     ('練習で使う譜面の角に、青い付せんを貼りました。', '', 'strong',
      '譜面の角に青い付せんを貼る、そんな小さな練習の準備まで、強い喜びを感じていらっしゃるんですね。'
@@ -3166,6 +3225,50 @@ def test_plus_can_answer_previously_issued_problem_detail_question(natural_case,
     saved = run(service.store.read(user, input_id=parent))
     answered, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
     assert answered['question_id'] == question_id
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(('source_state', 'wording', 'legacy'), [
+    ('問題が落ち着いた', '問題が落ち着いたんですか？', False),
+    ('悩みが落ち着いたと思う', '悩みが落ち着いたと思いましたか？', False),
+    ('問題が解決したようだ', '問題が解決したように感じましたか？', False),
+    ('問題が解決したからだろう', '問題が解決したんですか？', False),
+    ('悩みが落ち着いたと思う', '問題が解決したんですか？', True),
+])
+def test_plus_home_problem_question_preserves_the_authored_state_and_accepts_old_wording(
+        natural_case, qdb, monkeypatch, source_state, wording, legacy):
+    from test_emlis_q2_application import answer
+    from cocolon_meaning_experience_engine import emlis_question
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [
+        parent, f'今日はほっとした。仕事の{source_state}。'])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        text = ('ほっとされたことがEmlisにも伝わりました。' if len(calls) == 1 else
+                '担当の方が決まったと教えてくださったのですね。')
+        return NaturalReply(text, 'synthetic', material.source_prefix_ref)
+
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    focus = emlis_question.unspecified_concern_focus
+    with monkeypatch.context() as previous:
+        if legacy:
+            previous.setattr(emlis_question, 'unspecified_concern_focus',
+                             lambda original: focus(original, legacy_problem_prompt=True))
+        opened = run(service.start(user, parent))
+    question = opened['pending_question']
+    assert question['text'] == '「仕事」のことで、どんな' + wording
+    assert run(service.get(user, parent)) == opened
+    result = run(answer(service, user, opened, '水曜の引き継ぎの担当が決まりました。'))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1 and result['answer_saved']
+    assert result['current_observation']['text'] == '担当の方が決まったと教えてくださったのですね。'
+    assert run(service.get(user, parent)) == result
+    saved = run(service.store.read(user, input_id=parent))
+    answered, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
+    assert answered['question_id'] == question['question_id']
     assert len(calls) == 2
 
 

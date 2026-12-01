@@ -3767,12 +3767,23 @@ def _primary_self_insight_records(material):
 
 def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allow_role_scope=True):
     node, unit, field, quote = origin
-    if (node['perspective'] == 'SELF' and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
-            and (field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
-                 or field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo')):
-        return _bound_choice(field, quote, sentences, allow_written_negative=allow_written_negative,
-                             allow_role_scope=allow_role_scope)
-    return None
+    if node['perspective'] != 'SELF' or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT'):
+        return None
+    source = field['source_role'], field['field_path']
+    action_field = source == ('ORIGINAL_INPUT', 'memo_action')
+    if (not action_field and source != ('ORIGINAL_INPUT', 'memo')
+            and field['source_role'] != 'USER_DEEP_INSIGHT_ANSWER'):
+        return None
+    # The action field can supply a reason only when it states its own causal
+    # sentence, with a completed first-person choice in that same field.
+    if action_field and (unit['source_mode'] != 'RECORDED' or unit['unknowns']
+            or quote != field['text'] or not _CHOICE_LINK.search(quote)):
+        return None
+    choice = _bound_choice(field, quote, sentences, allow_written_negative=allow_written_negative,
+                           allow_role_scope=allow_role_scope)
+    if action_field and choice and not _CHOICE_SELF_ACTOR.match(choice[1]):
+        return None
+    return choice
 
 
 def _choice_pairs(origins, sentences, *, allow_written_negative=False, allow_same_action=False):
@@ -3814,12 +3825,16 @@ def _primary_structure_merge_guidance(material):
     return guidance
 
 
-def _choice_matched_clauses(clauses, choice, other, *, literal_conditions=False):
+def _choice_matched_clauses(clauses, choice, other, *, literal_conditions=False, literal_actions=False):
     condition, action, forms, continuative = choice
     terms = {condition[i:i + 3] for i in range(len(condition) - 2)
              if _CHOICE_TERM.fullmatch(condition[i:i + 3]) and condition[i:i + 3] not in other[0]}
     self_condition = _CHOICE_SELF_ACTOR.sub('', condition, count=1)
     role = _ROLE_CHOICE_ACTION.fullmatch(action) if _ROLE_CHOICE_CONDITION.fullmatch(self_condition) else None
+    if literal_actions:
+        bare_action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+        arguments = tuple(bare_action.removesuffix(form) for form in forms if bare_action.endswith(form))
+        action_surfaces = tuple(argument + form for argument in arguments for form in forms)
     if role:
         choices = '|'.join(map(re.escape, forms))
         complete = re.compile(rf'(?:私は|本人は)?{re.escape(self_condition)}(?:ため|ので)[、，, ]*'
@@ -3830,6 +3845,8 @@ def _choice_matched_clauses(clauses, choice, other, *, literal_conditions=False)
         if (not literal and not any(term in clause for term in terms)
                 or _choice_added_action(clause, f'{condition}、{action}')):
             continue
+        if literal_actions and not any(surface in clause for surface in action_surfaces):
+            continue
         if role and not complete.fullmatch(clause.strip(' 、，,\t')):
             continue
         if (any(re.search(re.escape(form) + r'(?!かった|く|ら|り)', clause) for form in forms)
@@ -3838,12 +3855,13 @@ def _choice_matched_clauses(clauses, choice, other, *, literal_conditions=False)
             yield i
 
 
-def _choice_comparison_covers(text, left, right, *, literal_conditions=False):
+def _choice_comparison_covers(text, left, right, *, literal_conditions=False, literal_actions=False):
     """Keep both observed actions and their own distinguishing source terms."""
     clauses = _CHOICE_CASE_BOUNDARY.split(text)
     return (len(clauses) >= 2 and any(a != b for a in _choice_matched_clauses(
-        clauses, left, right, literal_conditions=literal_conditions)
-        for b in _choice_matched_clauses(clauses, right, left, literal_conditions=literal_conditions)))
+        clauses, left, right, literal_conditions=literal_conditions, literal_actions=literal_actions)
+        for b in _choice_matched_clauses(clauses, right, left,
+                                        literal_conditions=literal_conditions, literal_actions=literal_actions)))
 
 
 def _v3_decision_edges(edges, material, nodes):
@@ -3865,9 +3883,10 @@ def _v3_decision_edges(edges, material, nodes):
             retained.append(edge)
             continue
         for first, second in ((a, b) for a in endpoints[0] for b in endpoints[1]):
+            action_field = any(origin[2]['field_path'] == 'memo_action' for origin in (first, second))
             if (all(claim in first[3] or claim in second[3]
                     for claim in _PRIMARY_STRUCTURE_STRONG_CLAIM.findall(edge['label']))
-                    and any(_choice_comparison_covers(edge['label'], left, right)
+                    and any(_choice_comparison_covers(edge['label'], left, right, literal_actions=action_field)
                             for left, right in _choice_pairs((first, second), sentences, allow_same_action=True))):
                 retained.append(edge)
                 break
@@ -3941,7 +3960,8 @@ def _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges, *, lite
                 continue
             pair = next(_choice_pairs((first, second), sentences, allow_same_action=True), None)
             if pair is None or not _choice_comparison_covers(
-                    axis['case_reading'], *pair, literal_conditions=literal_conditions):
+                    axis['case_reading'], *pair, literal_conditions=literal_conditions,
+                    literal_actions=any(origin[2]['field_path'] == 'memo_action' for origin in (first, second))):
                 continue
             units = [anchor.rsplit('.', 1)[0] for anchor in (left, right)]
             if edge := _v3_choice_contrast_edge(refs, pair, edges, units=units):
@@ -4191,14 +4211,14 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
-        if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
+        if (field['source_role'] != 'ORIGINAL_INPUT'
                 or field['record'] in corrected_records
                 or node['perspective'] != 'SELF' or (unit['source_mode'] != 'RECORDED' and not complete_judgment)
                 or unit['unknowns'] or len(unit['evidence']) != 1 or quote != field['text']
                 or not _CHOICE_LINK.search(quote) or node['title'] != quote
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
             continue
-        choice = _bound_choice(field, quote, sentences)
+        choice = _choice_from_origin((node, unit, field, quote), sentences)
         if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
             continue
         _, action, forms, _ = choice
@@ -4309,7 +4329,8 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained):
         number = field['field']
         if (node['perspective'] == 'SELF' and len(quote) <= 80 and quote == field['text']
                 and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
-                and (field['source_role'], field['field_path']) == ('ORIGINAL_INPUT', 'memo')
+                and field['source_role'] == 'ORIGINAL_INPUT'
+                and (field['field_path'] == 'memo' or unit['source_mode'] == 'RECORDED' and not unit['unknowns'])
                 and field.get('fragment_is_complete_field') and record_fields[field['record']] == [number]):
             original_roots.setdefault(number, (quote, node['node_id']))
 
@@ -4962,8 +4983,8 @@ def _v3_grounded_choice_meanings(material, nodes):
             continue
         root = unit['evidence'][0]
         field, quote = fields[root['field']], root['quote']
-        if (field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo'
-                and _choice_added_action(node['meaning'], quote) and _bound_choice(field, quote, sentences)):
+        if (field['source_role'] == 'ORIGINAL_INPUT' and _choice_added_action(node['meaning'], quote)
+                and _choice_from_origin((node, unit, field, quote), sentences)):
             node['meaning'] = ''
 
 
@@ -5132,14 +5153,17 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                   if node['perspective'] == 'SELF' and (field['source_role'] == 'ORIGINAL_INPUT'
                       and field['field_path'] == 'memo' or field['source_role'] in {
                           'SUPPLEMENTAL_ANSWER', 'USER_INTERPRETATION_CORRECTION', 'USER_DEEP_INSIGHT_ANSWER'})]
-        if independently_compared and not mental:
+        if (independently_compared and not mental
+                and (axis['scope'] == 'self_report' or not any(_choice_from_origin(origin, sentences,
+                    allow_written_negative=allow_written_negative) for origin in selected))):
             continue
-        _semantic_map_require(bool(mental), reason)
+        _semantic_map_require(independently_compared or bool(mental), reason)
         if axis['scope'] == 'across_records' and independently_compared:
             decisions = tuple(_choice_pairs(selected, sentences, allow_written_negative=allow_written_negative,
                                             allow_same_action=True))
             if not decisions:
                 continue
+            action_field = any(field['field_path'] == 'memo_action' for _, _, field, _ in selected)
         elif axis['scope'] == 'across_records':
             # Distinct original records and distinct first-person materials, rather than
             # two fields of one record or one literal copied into multiple records.
@@ -5175,7 +5199,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                     or not _primary_structure_v3_has_conclusion(axis, factor, quotes)
                     or (axis['scope'] == 'across_records' and not any(
                         _choice_comparison_covers(axis['case_reading'], left, right,
-                            literal_conditions=literal_conditions) for left, right in decisions))
+                            literal_conditions=literal_conditions, literal_actions=action_field)
+                        for left, right in decisions))
                     or (axis['scope'] == 'in_this_record' and not _v3_single_choice_matches(
                         axis, factor, selected, sentences, allow_written_negative=allow_written_negative))
                     or (axis['scope'] == 'self_report' and not _v3_self_report_matches(axis, factor, selected,

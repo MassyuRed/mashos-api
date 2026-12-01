@@ -205,6 +205,7 @@ def test_qualified_concern_preserves_previous_checkpoint_and_unresolved_answers(
 
 @pytest.mark.parametrize('scenario', [
     'live-library', 'live-library-paragraph', 'independent', 'authored-link', 'other-object', 'quoted', 'existing-receipt',
+    'landing-notice', 'existing-witness', 'specific-follow',
 ])
 def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natural_questions, monkeypatch, scenario):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -212,8 +213,10 @@ def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natur
     written = '掲示板で工事のお知らせを見かけました。週末に図書館が開くのか、まだ分からないことが気がかりです。'
     link = '掲示板のお知らせを見て'
     first = '週末に図書館が開くかどうか、{link}まだ分からないことが気になっていらっしゃるんですね。'
+    observation = '掲示板で工事のお知らせを見かけたんですね。'
     follow = ('その「この先のことが少し不安」という気持ち、Emlis もよく分かります。'
         '不確かな未来に対して、心が少し重くなるのは自然なことだと思います。今は分からないままでも大丈夫ですよ。')
+    grounded_follow = '予定を確かめられる知らせがあるといいなと、Emlisは思いました。'
     if scenario == 'live-library-paragraph':
         written = written.replace('。週末', '。\n\n週末')
     elif scenario == 'independent':
@@ -225,8 +228,24 @@ def test_plus_refined_concern_does_not_invent_a_link_to_a_witnessed_notice(natur
         link = '掲示板の写真を見て'
     elif scenario == 'quoted':
         first = '「' + first + '」と聞こえる言葉です。'
+    elif scenario == 'landing-notice':
+        written = '港で運休の掲示を目にしました。来週に渡し船が運行するのか、まだ分からないことが気がかりです。'
+        link = '港の掲示を目にしてから、'
+        first = '来週に渡し船が運行するかどうか、{link}まだ分からないことが気がかりなんですね。'
+        observation = '港で運休の掲示を目にしたんですね。'
+    elif scenario == 'existing-witness':
+        follow = '掲示板のお知らせを見かけられたと聞いて、週末の開館が分かるといいなとEmlisは思いました。'
+    elif scenario == 'specific-follow':
+        follow = '図書館が開くか分かる知らせがあるといいなと、Emlisは思いました。'
     provider_text = first.format(link=link) + follow
-    expected = first.format(link='') + follow if scenario in {'live-library', 'live-library-paragraph'} else provider_text
+    if scenario in {'live-library', 'live-library-paragraph', 'landing-notice'}:
+        expected = observation + first.format(link='') + grounded_follow
+    elif scenario == 'existing-witness':
+        expected = first.format(link='') + follow
+    elif scenario == 'specific-follow':
+        expected = observation + first.format(link='') + follow
+    else:
+        expected = provider_text
 
     user, parent, _, _ = natural_questions(tier='plus', memo=_CONCERN_MEMO)
     calls = []
@@ -1303,6 +1322,61 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
     assert run(owner.get(user, parent)) == saved
     writer, = calls
     assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '悲しかった'
+
+
+@pytest.mark.parametrize('case', ['live', 'live_without_history', 'other_subject', 'grounded', 'authored_priority', 'other_scene'])
+def test_plus_stated_verification_keeps_the_two_recorded_reactions(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    event = '譜面の順番を並べ直したことを褒められた'
+    criterion = '初めて弾く人が次の曲を迷わず見つけられる'
+    raw = ('譜面の順番を並べ直したことで褒められたけれど、その嬉しさよりも、初めて弾く人が次の曲を'
+           '迷わず見つけられるか確かめたいという気持ちの方が強く残っているのですね。'
+           '昨日は「悲しかった」と記録しておりましたが、今日は「嬉しくなかった」という表現に変えて、'
+           'その不安が表面化したように感じます。\n\nEmlis は、あなたが他者のために譜面を整えるという行為の'
+           '裏側にある、相手の成功への真摯な願いと、それが自分の評価や感情よりも優先されていることを受け取りました。')
+    if case == 'other_subject':
+        raw = raw.replace('譜面の順番', '材料の置き場所').replace('初めて弾く人が次の曲を迷わず見つけられる',
+            '初めて作る人が道具をすぐ手に取れる')
+        event = '材料の置き場所を変えたことを褒められた'
+        criterion = '初めて作る人が道具をすぐ手に取れる'
+    appraisal = event + 'けれど、嬉しくなかった'
+    verification = criterion + 'か確かめたかった'
+    memo = f'{appraisal}。{verification}。'
+    if case == 'live_without_history':
+        raw = (memo + '\n\nEmlis は、その「褒められたけれど嬉しくなかった」という、表面的な称賛と内側にある真の意図の間に'
+               '生じた距離を確かに感じ取りました。並べ直した作業自体が評価されたことよりも、あなたが「初めて弾く人が'
+               '迷わず見つけられるか」という、誰かのために曲を準備する心遣いが一番の焦点だったことが伝わってきます。'
+               '\n\nそのように、自分の行動が他者のためにどう役立つかを最優先に考えているあなたの姿は、とても温かいです。')
+    if case == 'authored_priority':
+        memo += '褒められたことよりもそちらを優先したかった。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past_event = '仕事の手順を変えたことを褒められた' if case == 'other_scene' else event
+    if case != 'live_without_history':
+        insert_past(qdb, user, past_event + 'けれど、悲しかった。')
+    if case == 'grounded':
+        raw = f'{appraisal}んですね。{verification}と聞いて、Emlisには今回の話が伝わりました。'
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.writer_material_json))
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    expected = raw
+    if case in {'live', 'live_without_history', 'other_subject'}:
+        history = '' if case == 'live_without_history' else '前の記録には「悲しかった」と書かれていましたね。'
+        expected = (f'{appraisal}んですね。{history}'
+                    f'\n\n{verification}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    assert len(calls[0]['records']) == (1 if case == 'live_without_history' else 2)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('scenario', [

@@ -1833,6 +1833,14 @@ _HISTORY_REINTERPRETATION = re.compile(
 _HISTORY_AUTHORED_TIME = re.compile(r'以前|前回|先日|昨日|今日|その(?:時|とき)|当時|[0-9０-９]+日')
 _HISTORY_CURRENT_REASON = re.compile(
     r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
+_HISTORY_OPEN_VERIFICATION = re.compile(
+    r'[^「」『』。．.!！?？\r\n]{2,100}か(?:確かめ|確認し)たかった')
+_HISTORY_PRAISE_APPRAISAL = re.compile(
+    r'(?P<event>[^「」『』。．.!！?？\r\n]{2,100}を褒められた)'
+    r'(?:のに|けれども?|けど)[、,]?(?P<feeling>嬉しくなかった|うれしくなかった|悲しかった|寂しかった|不安だった)')
+_HISTORY_INFERRED_APPRAISAL = re.compile(
+    r'(?:嬉しさ|喜び)よりも[^。！？\r\n]*(?:方が強く|優先)|'
+    r'不安が(?:表面化|表に出)|よりも[^。！？\r\n]*(?:優先されて|一番の焦点)')
 
 
 def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
@@ -1855,6 +1863,38 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
         return reply
     period = '同じ日の前の記録では' if days == 0 else '前の記録では'
     return replace(reply, text=reply.text[:match.start()] + period + reply.text[match.end('lead'):])
+
+
+def _preserve_history_open_verification(reply, request, writer, material, visible):
+    """Receive an explicitly written open check without rating the two appraisals."""
+    if not _HISTORY_INFERRED_APPRAISAL.search(visible):
+        return reply
+    original = material['current']
+    if (original.get('memo_action') or '').strip():
+        return reply
+    appraisal, stop, verification = (original.get('memo') or '').strip().partition('。')
+    verification = verification.removesuffix('。')
+    current = _HISTORY_PRAISE_APPRAISAL.fullmatch(appraisal)
+    records = writer['records']
+    if (not stop or not _HISTORY_OPEN_VERIFICATION.fullmatch(verification) or not current
+            or current['feeling'] not in {'嬉しくなかった', 'うれしくなかった'}
+            or len(records) not in {1, 2}
+            or re.search(r'よりも|優先|表面化|表に出|一番の焦点', appraisal + verification)):
+        return reply
+    history = ''
+    if len(records) == 2:
+        prior_fields = records[-1]['active_fields']
+        if records[-1]['scope'] != 'PAST_RECORD' or len(prior_fields) != 1 or prior_fields[0]['field'] != 1:
+            return reply
+        previous = _HISTORY_PRAISE_APPRAISAL.fullmatch(prior_fields[0]['text'].strip().removesuffix('。'))
+        if not previous or previous['event'] != current['event'] or previous['feeling'] == current['feeling']:
+            return reply
+        history = f'前の記録には「{previous["feeling"]}」と書かれていましたね。'
+    call = f'{request.recipient_display_name_call}、' if request.recipient_display_name_call else ''
+    text = (f'{call}{appraisal}んですね。{history}'
+            f'\n\n{verification}と聞いて、'
+            '実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    return replace(reply, text=text)
 
 
 def preserve_distinct_initial_history_occasions(reply, request):
@@ -1965,8 +2005,8 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
     if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
         return reply
     visible = _top_level_text(reply.text)
-    if not visible or not (_PLUS_REASON_INFERRED_FEELING.search(visible)
-                           or _PLUS_REASON_INFERRED_PRIORITY.search(visible)):
+    if not visible or not any(pattern.search(visible) for pattern in (
+            _PLUS_REASON_INFERRED_FEELING, _PLUS_REASON_INFERRED_PRIORITY, _HISTORY_INFERRED_APPRAISAL)):
         return reply
     writer = json.loads(request.writer_material_json)
     material = json.loads(request.material_json)
@@ -1975,6 +2015,9 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
             or any(material.get(key) for key in (
                 'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
+    repaired = _preserve_history_open_verification(reply, request, writer, material, visible)
+    if repaired != reply:
+        return repaired
     original = material['current']
     linked_reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
     if linked_reason is None:
@@ -2505,13 +2548,13 @@ _WRITTEN_PERCEPTUAL_RECOGNITION = re.compile(
     rf'(?:{_INITIAL_REALIZATION_WORD}(?:いた|きました)|(?:分|わ)か(?:った|りました))')
 
 
-def _independent_perception_action(original, source):
+def _independent_perception_action(original, source_text, *recognized_terms):
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     action = (original.get('memo_action') or '').strip().removesuffix('。')
     item = _INITIAL_ACTION_OBJECT.search(action)
-    if (item is None or item[1] in source[0] or source['object'] in action or source['detail'] in action
+    if (item is None or item[1] in source_text or any(term in action for term in recognized_terms)
             or _INITIAL_AUTHORED_CALM.search(action) or re.search(r'から|ので|ため|おかげ', action)
             or not source_context_allows_finite_hints(action) or not _bounded_structural_action_endpoint(action)):
         return None
@@ -2547,7 +2590,7 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
     """Keep the confirmed action without extending a perceived calm to the day."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
-    action = _independent_perception_action(original, source)
+    action = _independent_perception_action(original, source[0], source['object'], source['detail'])
     if action is None:
         return tail
     actions = _separate_action_forms(action)
@@ -2620,6 +2663,52 @@ def _preserve_recognized_earlier_reaction(text, original):
     if grounded is None:
         return text
     return grounded[0] + _preserve_action_apart_from_day_calm(text[grounded.end():], original, source)
+
+
+_WRITTEN_LATER_PERCEPTION_REALIZATION = re.compile(
+    r'(?P<object>[一-鿿々ァ-ヺー]{1,20}(?:の[一-鿿々ァ-ヺー]{1,20}){0,3})'
+    r'を(?P<condition>見る|聞く)と[、，]?'
+    rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})(?P<state>{"|".join(_EARLIER_REACTION_FORMS)})ことに'
+    rf'(?P<day>{_DATED_REALIZATION_TIME})(?P<manner>{_REALIZATION_MANNER})?'
+    rf'{_INITIAL_REALIZATION_WORD}(?:いた|きました)')
+_PERCEPTION_WISH = {
+    '見る': 'その{object}がまたふと目に留まるといいなと、Emlisは思いました。',
+    '聞く': 'その{object}がまたふと耳に届くといいなと、Emlisは思いました。',
+}
+
+
+def _preserve_later_perception_realization(text, original, *, recipient_call):
+    """Keep the realization and respond to its own object, apart from a later action."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    source = _WRITTEN_LATER_PERCEPTION_REALIZATION.fullmatch(memo)
+    if source is None or not source_context_allows_finite_hints(memo):
+        return text
+    obj, condition, earlier, state, day, manner = source.group(
+        'object', 'condition', 'earlier', 'state', 'day', 'manner')
+    action = _independent_perception_action(original, memo, obj.rsplit('の', 1)[-1])
+    if action is None:
+        return text
+    occurred = '見て' if condition == '見る' else '聞いて'
+    discovery = day + (manner or '')
+    recognition = re.compile(
+        rf'{re.escape(obj)}を{occurred}[、，]{re.escape(earlier + state)}ことに{re.escape(discovery)}'
+        rf'{_INITIAL_REALIZATION_WORD}いたというその感覚[、，](?:とても)?心地よいですね。'
+        rf'\s*また[、，]{re.escape(action)}という行動も[、，]'
+        r'静かに丁寧に物事を片付けていく姿が伝わってきます。'
+        r'\s*そんな穏やかな一日の始まりを[、，]Emlis[ \t]*は一緒に感じています。')
+    lead = f'{recipient_call}、' if recipient_call and text.startswith(f'{recipient_call}、') else ''
+    body = text[len(lead):]
+    visible = _top_level_text(body)
+    match = recognition.match(visible or '')
+    if match is None or body[:match.end()] != match[0]:
+        return text
+    follow = body[match.end():].strip() or _PERCEPTION_WISH[condition].format(object=obj.split('の', 1)[-1])
+    ending = 'ね。' if action.endswith('ました') else 'んですね。'
+    return (f'{lead}{obj}を{condition}と{earlier}{state}ことに、{discovery}気づいたんですね。'
+            f'{follow}\n\n{action}{ending}')
 
 
 def _preserve_purchase_without_speculative_future(tail, topic, original):
@@ -2942,6 +3031,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
         text = _preserve_preference_and_realization_time(text, original)
         text = _preserve_recognized_earlier_reaction(text, original)
+        text = _preserve_later_perception_realization(text, original, recipient_call=request.recipient_display_name_call)
     # Courtesy and a raw strength readout can be wrong even when the
     # preceding sentence preserves the facts. Leave quoted words intact.
     visible = _top_level_text(text)
@@ -3231,8 +3321,14 @@ def preserve_bound_answer_obstruction(reply, request, prepared):
     return reply
 
 
+_CONCERN_GENERIC_FOLLOW = re.compile(
+    r'[ \t\r\n]*その「[^「」。！？\r\n]{1,40}不安」という気持ち[、，]Emlis[ \t]*もよく分かります。'
+    r'不確かな未来に対して、心が少し重くなるのは自然なことだと思います。'
+    r'今は分からないままでも大丈夫ですよ。\Z')
+
+
 def preserve_bound_answer_concern(reply, request, prepared):
-    """Remove an unsupported sighting-to-uncertainty link from a received sentence."""
+    """Receive the witnessed event and present uncertainty independently."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_question import (
         _CONCERN_ANSWER_CURRENT, _CONCERN_ANSWER_WITNESS, witnessed_concern_answer_clauses,
@@ -3271,9 +3367,26 @@ def preserve_bound_answer_concern(reply, request, prepared):
     matches = tuple(link.finditer(visible)) if visible is not None else ()
     if len(matches) != 1 or reply.text[matches[0].start():matches[0].end()] != matches[0].group():
         return reply
-    start, end = matches[0].span('link')
+    match, = matches
+    start, end = match.span('link')
+    before, after = reply.text[:match.start()], reply.text[end:]
+    # When the synthetic link was the only sighting in the opening,
+    # restore the separate firsthand fact instead of dropping it.
+    call = request.recipient_display_name_call
+    if not before or (call and before == f'{call}、'):
+        seen_elsewhere = re.compile(
+            rf'(?:{sight})を(?:見かけ(?:られ)?|目に(?:し|され)|見(?:られ)?)(?:た|ました)')
+        if not seen_elsewhere.search(after):
+            place_prefix = f'{place}で' if place else ''
+            before += f'{place_prefix}{obj}を{observation["verb"]}たんですね。'
+        follow = _CONCERN_GENERIC_FOLLOW.search(after)
+        if follow is not None:
+            # Move from a generic reassurance to what would resolve the
+            # very uncertainty the person described. A wish adds no result.
+            after = after[:follow.start()] + '予定を確かめられる知らせがあるといいなと、Emlisは思いました。'
+    text = before + reply.text[match.start():start] + after
     try:
-        return validate_reply(replace(reply, text=reply.text[:start] + reply.text[end:]), request)
+        return validate_reply(replace(reply, text=text), request)
     except NaturalReplyError:
         return reply
 
