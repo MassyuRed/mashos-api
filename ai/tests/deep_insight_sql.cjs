@@ -982,7 +982,7 @@ async function run() {
   await verifyPaidAccess(themeGrounding);
   await db.exec('reset role');
   await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations',
-    '20261201045100_deep_insight_history_pages.sql'), 'utf8'));
+    '20261201050401_deep_insight_history_pages.sql'), 'utf8'));
   await verifyHistoryPages();
 
   for (const role of ['anon', 'authenticated']) {
