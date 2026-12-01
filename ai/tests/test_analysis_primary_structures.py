@@ -1292,13 +1292,15 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     ('次は、休みの日に30分で試せることから始めたいです。', False),
     ('次回は、相手が最後まで聞けると分かるまで待ちたいです。', False),
     ('次は、一日で元に戻せない方法は選びたくないと思っています。', True),
+    ('私は、休みの日に30分で試せることから始めたいです。', False),
+    ('僕は、一日で元に戻せない方法は選びたくないと思っています。', True),
 ])
 def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified, wish, with_reservation):
     from test_analysis_cumulative import source_snapshot
 
     handoff = ('でも閉館までに終わらない日は、無理に途中でばらばらの場所へ置くより、'
                '未整理の本を返却箱にまとめて次の当番に場所を伝える形に見直しました。')
-    past = '前に配布チラシを見直したときは、持ち帰れる時間が少なくても、最初の一面だけと決めて引き受けました。'
+    past = '私は、前に配布チラシを見直したときは、持ち帰れる時間が少なくても、最初の一面だけと決めて引き受けました。'
     reservation = 'まだ毎回そうできているわけではありません。'
     wish_source = wish + reservation if with_reservation else wish
     unsupported = '担当する範囲と時間を毎回事前に確認してから引き受けています。'

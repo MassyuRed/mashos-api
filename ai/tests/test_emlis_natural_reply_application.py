@@ -687,6 +687,71 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('variant', [
+    'recorded-9b', 'other-scene', 'linked', 'separate', 'additional-follow', 'grade-alone', 'authored-grade',
+])
+def test_free_observation_keeps_authored_feeling_at_its_written_scene(
+        natural_case, qdb, monkeypatch, variant):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    memo = '古い写真の余白に祖母の字を見つけて、思っていたより寂しくなった。'
+    action = '帰宅してから靴のひもを替えた'
+    opening = '古い写真の余白に祖母の字を見つけ、思っていたより寂しくなったとのこと、Emlis もその重みを感じます。'
+    misplaced = 'という、そんな日常の小さな動きの中で、その寂しさが湧き上がってきたんですね。'
+    grade = '中程度の強さの悲しみを抱えながら、その瞬間を過ごされたのですね。'
+    emotion = '悲しみ'
+    if variant == 'other-scene':
+        memo = '古いノートに友人の書き込みを見つけて、予想より嬉しくなった。'
+        action = '休憩中に袋のひもを結んだ'
+        opening = '古いノートに友人の書き込みを見つけ、予想より嬉しくなったと聞いて、Emlisも嬉しいです。'
+        misplaced = 'という、そんな休憩のひとときの中で、その嬉しさがこみ上げてきたんですね。'
+        grade = '中程度の強度の喜びを抱えながら、その時を過ごされたのですね。'
+        emotion = '喜び'
+    elif variant == 'linked':
+        memo += 'その写真を思い出したので、靴のひもを替えた。'
+        grade = ''
+    elif variant == 'separate':
+        misplaced = 'んですね。'
+        grade = ''
+    elif variant == 'additional-follow':
+        grade = 'そのときの寂しさも、Emlisは大切に受け止めています。'
+    elif variant == 'grade-alone':
+        misplaced = 'んですね。'
+        grade = '中程度の強さの悲しみを抱えながら、書いてくださったことも、Emlisは受け止めています。'
+    elif variant == 'authored-grade':
+        memo += '中程度の強さの悲しみを抱えていました。'
+        misplaced = 'んですね。'
+    raw = opening + action + misplaced + grade
+    if variant in {'linked', 'separate', 'authored-grade'}:
+        expected = raw
+    elif variant == 'grade-alone':
+        expected = raw.replace('中程度の強さの', '')
+    elif variant == 'additional-follow':
+        expected = opening + grade
+    else:
+        expected = opening
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1", [
+        parent, memo, action + '。', [emotion], json.dumps([dict(type=emotion, strength='medium')])])
+    requests = []
+
+    def mock_transport(request):
+        requests.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(mock_transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    generated = run(owner.start(user, parent))
+    assert generated['state'] == 'COMPLETED' and generated['issued_count'] == 0
+    assert generated['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == generated['current_observation']
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize(('memo', 'action', 'emotion', 'raw', 'expected'), [
     (_PICTURE_BOOK_INSIGHT, _PICTURE_BOOK_ACTION, '喜び',
      _PICTURE_BOOK_OPENING + '、とても温かい気持ちですね。' + _PICTURE_BOOK_CAUSE + _PICTURE_BOOK_USE,

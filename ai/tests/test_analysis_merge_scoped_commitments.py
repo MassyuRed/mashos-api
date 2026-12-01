@@ -189,22 +189,30 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
 
 
 @pytest.mark.parametrize('last_as_judgment', [False, True], ids=['all-recorded', 'last-judgment'])
-@pytest.mark.parametrize(('counterexample', 'expected_titles'), [
+@pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles'), [
     ('手袋が使えたので、私は温室の苗の移動を引き受けなかった',
-     ['石膏の模型を買う条件']),
+     False, ['石膏の模型を買う条件']),
     ('私は、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     ['石膏の模型を買う条件']),
+     False, ['石膏の模型を買う条件']),
     ('手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
     ('私は、手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
     ('私は、手袋が共有だったので、温室の苗の移動を引き受けなかった。',
-     ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
     ('私は、練習のときは、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+    ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+     True, ['石膏の模型を買う条件']),
+    ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+    ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+    ('手袋が使えても、受付当番が重なった日は、私は温室の水やりを断った。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
 ])
 def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_month(
-        choice_sql_source, monkeypatch, counterexample, expected_titles, last_as_judgment):
+        choice_sql_source, monkeypatch, counterexample, answer, expected_titles, last_as_judgment):
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
@@ -265,7 +273,17 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
         sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
 
-        insert(4)
+        if answer:
+            question = str(UUID(int=906))
+            assert 'code' not in db.query('''insert into public.deep_insight_questions
+                (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+                values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,'question-key','text-key')''',
+                [question, OWNER, '引き受けるか決めるときは、何を確かめますか？'])
+            saved_answer = await service._rpc('deep_insight_answer',
+                dict(p_user_id=OWNER, p_question_id=question, p_answer_text=counterexample))
+            assert saved_answer['question']['answer_text'] == counterexample
+        else:
+            insert(4)
         got = view(await service.ensure_map(OWNER, model_source=source))
         assert got['report_id'] != initial['report_id'] and got['refreshed']
         axes = got['meta']['overview']['primary_structures']

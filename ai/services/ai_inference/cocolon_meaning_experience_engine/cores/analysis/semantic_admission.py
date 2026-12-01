@@ -4206,6 +4206,10 @@ _COMPARED_CHOICE_FORMS = (
     ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
+_CONCESSIVE_CHOICE = re.compile(
+    r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
+    r'ても[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)は)[、，,]\s*'
+    r'(?P<action>[^、，,。．.\r\n]+)[。．.]?')
 
 
 def _contrasting_choice_conditions(positive, negative, *, godan=False):
@@ -4295,6 +4299,33 @@ def _original_complete_choice(field, quote, sentences):
     return target, choice, plain, ending
 
 
+def _scoped_concession_to_choice(field):
+    """A recorded choice can limit a comparison without proving its conceding clause happened."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    source = field['source_role'], field['field_path']
+    if (source not in {('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action'),
+                       ('USER_DEEP_INSIGHT_ANSWER', 'memo')}
+            or field.get('fragment_is_complete_field') is False):
+        return None
+    quote = field['text']
+    match = _CONCESSIVE_CHOICE.fullmatch(quote)
+    if match is None or not source_context_allows_finite_hints(quote):
+        return None
+    actor = _CHOICE_SELF_ACTOR.match(match['action'])
+    if actor is None:
+        return None
+    action = match['action'][actor.end():]
+    for _, positive, polite, negative, negative_polite in _CHOICE_ACTION:
+        for plain, spoken in ((positive, polite), (negative, negative_polite)):
+            for form in (plain, spoken):
+                if action.endswith(form):
+                    argument = action[:-len(form)]
+                    if argument.endswith('を') and _CHOICE_ARGUMENT.fullmatch(argument):
+                        return argument[:-1], match['condition'] + 'た', plain
+    return None
+
+
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False):
     """Read independent opposite choices from complete original sentences."""
     if prepared.active_source_updates:
@@ -4320,6 +4351,9 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             choices[field['field']] = case
             target, _, plain, _ = case
             other_outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
+        elif (concession := _scoped_concession_to_choice(field)) is not None:
+            target, condition, plain = concession
+            other_outcomes.setdefault(target, []).append((condition, plain))
     # The grouped merge already reads complete original decisions in both source modes.
     supplementing_merge = bool(existing) and material.get('history_stage', {}).get('kind') == 'MERGE'
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
@@ -4996,7 +5030,8 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
 
 
 _FUTURE_ANSWER_WISH = re.compile(
-    r'(?:次に|次は|次回|今後|これから|次の機会に)[^。！？!?「」『』\r\n]{1,140}'
+    r'(?:次に|次は|次回|今後|これから|次の機会に|(?:私|わたし|僕|ぼく|自分)は)'
+    r'[^。！？!?「」『』\r\n]{1,140}'
     # A written continuative stem supports forms such as 始めたい and 待ちたい.
     # Bare たい would also match adjectives such as 冷たい and ありがたい.
     r'(?:[てで]み|し|[一-鿿々][いきぎしちにびみりえけげせてでねべめれ])'

@@ -118,7 +118,7 @@ def _contradicted_choice_slots(prepared, previous, current):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
         _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
-        _primary_structure_text_key, _semantic_display_sentences, _semantic_map_evidence,
+        _primary_structure_text_key, _scoped_concession_to_choice, _semantic_display_sentences, _semantic_map_evidence,
     )
 
     if prepared.active_source_updates or prepared.map_correction_sources_json:
@@ -133,12 +133,16 @@ def _contradicted_choice_slots(prepared, previous, current):
     for field in material['fields']:
         quote = field['text']
         case = _original_complete_choice(field, quote, sentences)
-        if case is None:
+        concession = _scoped_concession_to_choice(field) if case is None else None
+        if case is None and concession is None:
             continue
-        target, _, outcome, _ = case
         record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
-        condition = _original_choice_condition(quote)
-        choices_by_root[root['evidence_id']] = target, condition, outcome
+        if concession is not None:
+            target, condition, outcome = concession
+        else:
+            target, _, outcome, _ = case
+            condition = _original_choice_condition(quote)
+            choices_by_root[root['evidence_id']] = target, condition, outcome
         records_by_outcome.setdefault((target, condition, outcome), set()).add(record)
 
     retired = set()

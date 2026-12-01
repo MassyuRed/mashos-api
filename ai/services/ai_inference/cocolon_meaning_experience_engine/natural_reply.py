@@ -2272,6 +2272,9 @@ _INITIAL_SHARED_STRENGTH_READOUT = re.compile(
     rf"(?P<emotions>{_INITIAL_EMOTION_LABEL}(?:[とや・]{_INITIAL_EMOTION_LABEL})+)"
     r"(?P<readout>[、，][ \t\u3000]*(?:どちらも|両方とも|ともに|いずれも|それぞれ)中程度の(?:強さ|強度)で)"
     r"(?=交錯|重な|入り[交混]じ|混[じざ])")
+_INITIAL_SINGLE_STRENGTH_READOUT = re.compile(
+    rf'(?:\A|(?<=[。！？\r\n]))[ \t]*(?P<readout>中程度の(?:強さ|強度)の)'
+    rf'(?P<emotion>{_INITIAL_EMOTION_LABEL})(?=を抱えながら[、，])')
 _INITIAL_AUTHORED_WEAK_INTENSITY = re.compile(r'弱|少し|わずか|僅か|かすか|微か|ほんのり|ちょっと')
 _INITIAL_WEAK_STRENGTH_READOUT = re.compile(
     rf'(?<=[。！？\r\n])[ \t]*(?:その|今回の)(?P<emotion>{_INITIAL_EMOTION_LABEL})'
@@ -2552,6 +2555,47 @@ def _preserve_separate_action_cause(text, original):
         if proposed_use.fullmatch(_top_level_text(tail) or '') and proposed_use.fullmatch(tail):
             tail = ''
     return text[:start] + written_action + closing + tail
+
+
+_WRITTEN_SCENE_FEELING_CHANGE = re.compile(
+    r'(?P<scene>[^。！？、，\r\n]{3,90})(?P<connector>[てで])[、，]'
+    r'(?P<feeling>(?:思っていたより|思ったより|予想より|少し)?'
+    r'(?P<quality>寂し|悲し|嬉し|うれし)くなった)(?:。)?')
+_SEPARATE_TIMED_ACTION = re.compile(
+    r'(?:帰宅してから|帰りに|休憩中に|夕食の(?:後|あと))[、，]?'
+    r'(?P<object>[一-鿿々ぁ-ゖァ-ヺー]{2,28})を[一-鿿々ぁ-ゖァ-ヺー]{1,22}(?:た|だ|ました)')
+
+
+def _preserve_written_scene_feeling(text, original):
+    """Keep a grounded reception when the same feeling is then tied to another action."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if '自己理解' in original.get('emotions', ()):
+        return text
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    source = _WRITTEN_SCENE_FEELING_CHANGE.fullmatch(memo)
+    timed_action = _SEPARATE_TIMED_ACTION.fullmatch(action)
+    if (source is None or timed_action is None or timed_action['object'] in memo
+            or _top_level_text(memo) != memo or not source_context_allows_finite_hints(memo, action)):
+        return text
+    opening = (rf'{re.escape(source["scene"])}{source["connector"]}?[、，]'
+               rf'{re.escape(source["feeling"])}(?:とのこと|と聞いて)[、，]'
+               r'[ \t]*Emlis[ \t]*(?:も|は)[^。！？\r\n]{1,60}。')
+    misplaced = (rf'{re.escape(action)}という[、，]そんな[^。！？、，\r\n]{{1,35}}の中で[、，]'
+                 rf'その{source["quality"]}さが(?:湧き上がってきた|こみ上げてきた)んですね。')
+    matched = re.match(rf'(?P<opening>{opening})\s*{misplaced}', _top_level_text(text) or '')
+    if matched is None:
+        return text
+    tail = text[matched.end():]
+    emotion = '喜び' if source['quality'] in {'嬉し', 'うれし'} else '悲しみ'
+    if (original.get('emotion_details') == [{'type': emotion, 'strength': 'medium'}]
+            and '中程度' not in memo + action
+            and re.fullmatch(rf'\s*中程度の(?:強さ|強度)の{emotion}を抱えながら[、，]'
+                             r'その(?:瞬間|時|とき)を過ごされたのですね。', tail)):
+        tail = ''
+    return text[:matched.end('opening')] + tail
 
 
 _INITIAL_JOY_ACTION_VERBS = {'貼りました': ('貼る', '貼った'), '並べました': ('並べる', '並べた')}
@@ -3079,6 +3123,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if free_reception and not records:
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
+        text = _preserve_written_scene_feeling(text, original)
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
         text = _preserve_preference_and_realization_time(text, original)
         text = _preserve_recognized_earlier_reaction(text, original)
@@ -3108,6 +3153,11 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if len(emotions) > 1 and emotions <= selected:
                 start, end = match.span('readout')
                 text = text[:start] + 'が' + text[end:]
+        if free_reception and not records:
+            for match in reversed(tuple(_INITIAL_SINGLE_STRENGTH_READOUT.finditer(_top_level_text(text)))):
+                if match['emotion'] in selected:
+                    start, end = match.span('readout')
+                    text = text[:start] + text[end:]
     return replace(reply, text=text) if text != reply.text else reply
 
 
