@@ -20,7 +20,7 @@ from test_cmee_piece_request_saved_pipeline import (
 from test_piece_saved_appearance import RENDERER, migrate
 
 
-MIGRATION = '20261201044908_piece_image_quota.sql'
+MIGRATION = '20261201045833_piece_image_quota.sql'
 
 
 @pytest.fixture(scope='module')
