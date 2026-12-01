@@ -105,6 +105,26 @@ def test_paid_preferred_text_size_keeps_format_floor_and_old_recipe(fmt, ratio):
     assert all(''.join(line['text'] for line in p['lines']) == c['piece_text'] for p in plans)
 
 
+@pytest.mark.parametrize('fmt', ['short_essay', 'quote', 'declaration'])
+@pytest.mark.parametrize('ratio', ['4:5', '9:16'])
+def test_plus_size_steps_and_right_alignment_preserve_body_and_legacy_scale(fmt, ratio):
+    options = {'tier': 'plus', 'aspect_ratio': ratio}
+    old = build_visual_recipe(fmt, text_size='small', **options)
+    standard = build_visual_recipe(fmt, **options)
+    assert old == build_visual_recipe(fmt, text_size='small', visual_plus_editor=True, **options)
+    source = candidate(fmt, text='ゆっくり考える時間が大切です。')
+    small, large = [
+        build_visual_recipe(fmt, text_size=size, text_alignment='right', visual_plus_editor=True, **options)
+        for size in ('small_expanded', 'large_expanded')
+    ]
+    before = render(source, standard)
+    assert render(source, small)['font_px'] < render(source, old)['font_px'] < before['font_px']
+    rendered = render(source, large)
+    assert before['font_px'] < rendered['font_px'] <= 100
+    assert rendered['lines'][0]['ink_box'][0] > before['lines'][0]['ink_box'][0]
+    assert ''.join(line['text'] for line in rendered['lines']) == source['piece_text']
+
+
 def test_large_preference_downfits_without_losing_the_complete_body():
     class Constrained(Metrics):
         def measure(self, text, font_px):

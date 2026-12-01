@@ -327,6 +327,38 @@ def test_subscriber_visuals_use_fresh_plus_tier_not_previous_premium(harness, se
     assert s['posts'][0]['p_expected_subscription_tier'] == 'plus'
 
 
+@pytest.mark.parametrize(('harness', 'tier'), [
+    ('short_essay', 'free'), ('declaration', 'plus'), ('declaration', 'premium'),
+], indirect=['harness'])
+def test_plus_image_editor_patch_is_bound_to_plan_and_client(harness, tier):
+    state = harness
+    state['adapter'].handoff = replace(state['adapter'].handoff,
+        original=replace(state['adapter'].handoff.original, subscription_tier=tier))
+    state['quota_tier'] = tier
+    state['row']['renderer_version'] = 'piece.rn_bitmap_renderer.ios.v2'
+    headers = {'Authorization': AUTH, 'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8',
+               'X-Piece-Color-Palette': '9', 'X-Piece-Layout-Edit': '10'}
+    selection = dict(choice('deep_teal'), background_style='floral_pattern',
+                     font_style_id='serif_readable', text_alignment='right', text_size='small_expanded')
+    error(send(state, body=mutation(selection), headers=headers),
+          422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+    headers['X-Piece-Plus-Editor'] = '11'
+    response = send(state, body=mutation(selection), headers=headers)
+    if tier != 'plus':
+        error(response, 422, 'PIECE_VISUAL_SELECTION_NOT_ALLOWED')
+        assert state['posts'] == []
+        return
+    assert response.status_code == 200, response.json()
+    artifact = response.json()
+    assert artifact['preview_revision'] == 2 and len(state['posts']) == 1
+    assert artifact['piece_text'] == state['original']['piece_text']
+    assert artifact['visual_recipe_hash'] == canonical_sha256_hex(artifact['visual_recipe'])
+    assert artifact['plan_capabilities']['text_alignments'] == ['left', 'center', 'right']
+    assert artifact['plan_capabilities']['text_sizes'] == ['small_expanded', 'standard', 'large_expanded']
+    assert artifact['plan_capabilities']['background_styles'] == ['solid', 'dot_pattern', 'stripe_pattern', 'floral_pattern']
+    assert 'rose_berry' not in artifact['plan_capabilities']['theme_ids']
+
+
 @pytest.mark.parametrize('verdict', ['transformed', 'blocked', 'ineligible'])
 def test_visual_change_cannot_change_or_bypass_persisted_safety_state(harness, verdict):
     s = harness; s['review_verdict'] = verdict

@@ -62,10 +62,24 @@ THEMES.update({
                     'branding': '#4C5F7A', 'vector_end': '#E3E7EF'},
 })
 EDITOR_THEME_IDS = tuple(THEMES)
+PLUS_NEW_THEME_IDS = ('deep_teal', 'warm_coral')
+PLUS_THEME_IDS = tuple(theme for theme in EDITOR_THEME_IDS
+                       if theme not in ('rose_berry', 'sand_olive', 'mist_teal', 'lavender_plum')) + PLUS_NEW_THEME_IDS
+THEMES.update({
+    'deep_teal': {'canvas': '#105A5B', 'surface': '#206968', 'text': '#F8FFFC',
+                  'secondary': '#D5EEE8', 'accent': '#BFE9DB', 'border': '#45908B',
+                  'branding': '#BFE9DB', 'vector_end': '#287776'},
+    'warm_coral': {'canvas': '#F3A895', 'surface': '#F7C0AE', 'text': '#421F19',
+                   'secondary': '#61332B', 'accent': '#843D35', 'border': '#B96A5B',
+                   'branding': '#843D35', 'vector_end': '#FBD4C5'},
+})
 FONT_STYLE_IDS = ('system_readable', 'serif_readable')
 TEXT_COLOR_IDS = ('neutral_ink',)
 TEXT_ALIGNMENTS = ('left', 'center')
+PLUS_TEXT_ALIGNMENTS = (*TEXT_ALIGNMENTS, 'right')
 TEXT_SIZES = ('small', 'standard', 'large')
+PLUS_TEXT_SIZES = ('small_expanded', 'standard', 'large_expanded')
+EXPANDED_TEXT_SIZES = ('small_expanded', 'large_expanded')
 BODY_LAYOUT_OPTIONS = {
     'line_spacing': ('compact', 'default', 'relaxed'),
     'paragraph_spacing': ('compact', 'default', 'relaxed'),
@@ -74,10 +88,11 @@ BODY_LAYOUT_OPTIONS = {
 }
 BACKGROUND_STYLES = ('solid', 'gradient')
 DECORATED_BACKGROUND_STYLES = ('color_bands', 'color_wash', 'dot_pattern', 'stripe_pattern')
+PLUS_BACKGROUND_STYLES = ('solid', 'dot_pattern', 'stripe_pattern', 'floral_pattern')
 FRAME_STYLES = ('none', 'line', 'double_line')
 ACCENT_STYLES = ('none', 'top_rule', 'corner_marks')
 GRADIENT_ENDS = {'sage_paper': '#F5F8F0', 'peach_paper': '#FFF2EC', 'slate_paper': '#F3F5FA'}
-DARK_THEME_IDS = frozenset({'quiet_night', 'forest_mint', 'ocean_ice'})
+DARK_THEME_IDS = frozenset({'quiet_night', 'forest_mint', 'ocean_ice', 'deep_teal'})
 SCALES = {
     'short_essay': {'4:5': (48, 44, 40, 36), '9:16': (52, 48, 44, 40)},
     'quote': {'4:5': (72, 64, 56), '9:16': (80, 72, 64)},
@@ -98,19 +113,25 @@ def require_piece_visual_selection(selection: Mapping, *, expanded_palette: bool
                                    visual_editor: bool = False, visual_alignment: bool = False,
                                    visual_text_size: bool = False, visual_background_style: bool = False,
                                    visual_decorations: bool = False, visual_custom_colors: bool = False,
-                                   visual_body_layout: bool = False) -> None:
+                                   visual_body_layout: bool = False,
+                                   visual_plus_editor: bool = False) -> None:
     """Guard client compatibility separately from the current plan."""
     themes = EDITOR_THEME_IDS if visual_editor else THEME_IDS if expanded_palette else LEGACY_THEME_IDS
+    if visual_editor and visual_plus_editor:
+        themes = (*EDITOR_THEME_IDS, *PLUS_NEW_THEME_IDS)
     theme = selection['theme_id']
     if (theme is not None and theme not in themes
             or not visual_editor and ('font_style_id' in selection or 'text_color_id' in selection)
             or not visual_alignment and 'text_alignment' in selection
             or not visual_text_size and 'text_size' in selection
+            or not visual_plus_editor and (selection.get('text_alignment') == 'right'
+                                           or selection.get('text_size') in EXPANDED_TEXT_SIZES
+                                           or selection.get('background_style') == 'floral_pattern')
             or not visual_background_style and 'background_style' in selection
             or not visual_custom_colors and ('text_color' in selection or 'background_color' in selection)
             or not visual_body_layout and BODY_LAYOUT_OPTIONS.keys() & selection.keys()
             or not visual_decorations and (
-                selection.get('background_style') in DECORATED_BACKGROUND_STYLES
+                selection.get('background_style') in (*DECORATED_BACKGROUND_STYLES, 'floral_pattern')
                 or 'frame_style' in selection or 'accent_style' in selection)):
         raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED')
 
@@ -131,7 +152,8 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
                         frame_style: str | None = None, accent_style: str | None = None,
                         text_color: str | None = None, background_color: str | None = None,
                         line_spacing: str | None = None, paragraph_spacing: str | None = None,
-                        content_margin: str | None = None, text_position: str | None = None) -> dict:
+                        content_margin: str | None = None, text_position: str | None = None,
+                        visual_plus_editor: bool = False) -> dict:
     if tier not in ('free', 'plus', 'premium') or format_type not in TEMPLATES:
         raise invalid()
     if language not in ('ja', 'en', 'mixed'):
@@ -141,19 +163,29 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
     default_mark = 'required_small' if tier == 'free' else 'required_subtle'
     branding = default_mark if branding is None else branding
     font_style_id = FONT_STYLE_IDS[0] if font_style_id is None else font_style_id
+    paid_editor = visual_plus_editor and tier != 'free'
+    if tier == 'premium':
+        backgrounds = (*BACKGROUND_STYLES, *DECORATED_BACKGROUND_STYLES)
+        if paid_editor:
+            backgrounds += ('floral_pattern',)
+    else:
+        backgrounds = PLUS_BACKGROUND_STYLES if paid_editor else ()
+    sizes = (*TEXT_SIZES, *EXPANDED_TEXT_SIZES) if paid_editor else TEXT_SIZES
+    alignments = PLUS_TEXT_ALIGNMENTS if paid_editor else TEXT_ALIGNMENTS
     for color in (text_color, background_color):
         if color is not None and (tier != 'premium' or type(color) is not str or not _HEX_COLOR.fullmatch(color)):
             raise invalid()
     if (theme not in THEMES or aspect_ratio not in CANVASES
+            or theme in PLUS_NEW_THEME_IDS and not paid_editor
             or font_style_id not in FONT_STYLE_IDS
             or text_color_id is not None and text_color_id not in TEXT_COLOR_IDS
-            or text_alignment is not None and (tier == 'free' or text_alignment not in TEXT_ALIGNMENTS)
-            or text_size is not None and (tier == 'free' or text_size not in TEXT_SIZES)
-            or background_style is not None and (
-                tier != 'premium' or background_style not in (*BACKGROUND_STYLES, *DECORATED_BACKGROUND_STYLES))
+            or text_alignment is not None and (tier == 'free' or text_alignment not in alignments)
+            or text_size is not None and (tier == 'free' or text_size not in sizes)
+            or background_style is not None and background_style not in backgrounds
             or frame_style is not None and (tier != 'premium' or frame_style not in FRAME_STYLES)
             or accent_style is not None and (tier != 'premium' or accent_style not in ACCENT_STYLES)
-            or tier != 'premium' and (font_style_id != FONT_STYLE_IDS[0] or text_color_id is not None)
+            or tier != 'premium' and (not paid_editor and font_style_id != FONT_STYLE_IDS[0]
+                                      or text_color_id is not None)
             or tier == 'free' and theme not in LEGACY_THEME_IDS
             or tier == 'free' and aspect_ratio != '4:5'
             or branding not in ((default_mark,) if tier == 'free' else (default_mark, 'off'))):
@@ -225,7 +257,7 @@ def visual_selection_from_recipe(recipe: Mapping) -> dict:
 
 
 def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
-                                 selection: Mapping) -> dict:
+                                 selection: Mapping, visual_plus_editor: bool = False) -> dict:
     return build_visual_recipe(format_type, tier=tier, language=language,
         theme=selection['theme_id'], aspect_ratio=selection['aspect_ratio'],
         branding=selection['branding_mode'], font_style_id=selection.get('font_style_id'),
@@ -234,7 +266,8 @@ def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
         frame_style=selection.get('frame_style'), accent_style=selection.get('accent_style'),
         text_color=selection.get('text_color'), background_color=selection.get('background_color'),
         line_spacing=selection.get('line_spacing'), paragraph_spacing=selection.get('paragraph_spacing'),
-        content_margin=selection.get('content_margin'), text_position=selection.get('text_position'))
+        content_margin=selection.get('content_margin'), text_position=selection.get('text_position'),
+        visual_plus_editor=visual_plus_editor)
 
 
 def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
@@ -248,7 +281,7 @@ def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
         mark = recipe['branding']['branding_mode']
         implied_tier = 'free' if mark == 'required_small' else 'premium'
         expected = build_selected_visual_recipe(format_type, tier=implied_tier, language=language,
-            selection=visual_selection_from_recipe(recipe))
+            selection=visual_selection_from_recipe(recipe), visual_plus_editor=True)
         # bool is not an integer version. Canonical bytes/hash alone would not
         # compensate for Python's True == 1 when comparing nested mappings.
         for key, v in (('template', 'template_version'), ('theme', 'theme_version'),
@@ -301,6 +334,10 @@ def resolve_visual(recipe: Mapping) -> dict:
         sizes = sizes[1:]
     elif text_size == 'large':
         sizes = (sizes[0] + (sizes[0] - sizes[1]), *sizes)
+    elif text_size == 'small_expanded':
+        sizes = tuple((size * 80 + 50) // 100 for size in sizes)
+    elif text_size == 'large_expanded':
+        sizes = ((sizes[0] * 125 + 50) // 100, (sizes[0] * 112 + 50) // 100, *sizes)
     style = recipe['font_style']
     margin += CONTENT_MARGIN_ADJUSTMENTS[style.get('content_margin', 'default')]
     visual = {'width': w, 'height': h, 'margin': margin, 'branding_zone': brand_zone,

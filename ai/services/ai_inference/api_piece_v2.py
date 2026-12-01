@@ -209,7 +209,8 @@ async def save_preview(request: Request) -> JSONResponse:
             expanded_palette=_expanded_palette(request), visual_editor=_visual_editor(request),
             visual_alignment=_visual_alignment(request), visual_text_size=_visual_text_size(request),
             visual_background_style=_visual_background_style(request), visual_decorations=_visual_decorations(request),
-            visual_custom_colors=_visual_custom_colors(request), visual_body_layout=_visual_body_layout(request))
+            visual_custom_colors=_visual_custom_colors(request), visual_body_layout=_visual_body_layout(request),
+            visual_plus_editor=_visual_plus_editor(request))
         features.require()
         return _response(result)
     except Exception as exc:
@@ -570,12 +571,15 @@ def _palette_version(request: Request) -> int:
     decorations = request.headers.getlist('x-piece-decoration-palette')
     colors = request.headers.getlist('x-piece-color-palette')
     layout = request.headers.getlist('x-piece-layout-edit')
-    if len(values) > 1 or len(decorations) > 1 or len(colors) > 1 or len(layout) > 1:
+    plus = request.headers.getlist('x-piece-plus-editor')
+    if any(len(header) > 1 for header in (values, decorations, colors, layout, plus)):
         raise PieceContractError('PIECE_REQUEST_INVALID')
     # Older deployments can still recognize the complete base v7 contract.
     if values == ['7'] and decorations == ['8']:
         if colors == ['9']:
-            return 10 if layout == ['10'] else 9
+            if layout == ['10']:
+                return 11 if plus == ['11'] else 10
+            return 9
         return 8
     return int(values[0]) if values and values[0] in ('2', '3', '4', '5', '6', '7') else 1
 
@@ -617,13 +621,18 @@ def _visual_body_layout(request: Request) -> bool:
     return _palette_version(request) >= 10
 
 
+def _visual_plus_editor(request: Request) -> bool:
+    return _palette_version(request) >= 11
+
+
 def _owner_visual_options(request: Request) -> dict:
     version = _palette_version(request)
     return {'theme_ids': None if version >= 4 else THEME_IDS if version >= 2 else LEGACY_THEME_IDS,
             'subscriber_customization': version >= 3, 'visual_editor': version >= 4,
             'visual_alignment': version >= 5, 'visual_text_size': version >= 6,
             'visual_background_style': version >= 7, 'visual_decorations': version >= 8,
-            'visual_custom_colors': version >= 9, 'visual_body_layout': version >= 10}
+            'visual_custom_colors': version >= 9, 'visual_body_layout': version >= 10,
+            'visual_plus_editor': version >= 11}
 
 
 @router.get('/{piece_id}/appearance')
@@ -681,7 +690,8 @@ async def owner_saved_appearance(piece_id: str, request: Request) -> JSONRespons
         require_piece_visual_selection(selection, **visual_options)
         try:
             recipe = build_selected_visual_recipe(item['format_type'], tier=tier,
-                language=item['content_payload']['language'], selection=selection)
+                language=item['content_payload']['language'], selection=selection,
+                visual_plus_editor=visual_options['visual_plus_editor'] and tier == 'plus')
         except PieceContractError:
             raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
         target_hash = canonical_sha256_hex(recipe)
@@ -767,6 +777,7 @@ async def create_preview(request: Request) -> JSONResponse:
         decorations = _visual_decorations(request)
         colors = _visual_custom_colors(request)
         body_layout = _visual_body_layout(request)
+        plus_editor = _visual_plus_editor(request)
         def require_current_preview():
             features.require()
             if (_preview_runtime(request) != (ttl, runtime_renderer)
@@ -775,7 +786,7 @@ async def create_preview(request: Request) -> JSONResponse:
                     or _visual_editor(request) != editor or _visual_alignment(request) != alignment
                     or _visual_text_size(request) != text_size or _visual_background_style(request) != background
                     or _visual_decorations(request) != decorations or _visual_custom_colors(request) != colors
-                    or _visual_body_layout(request) != body_layout):
+                    or _visual_body_layout(request) != body_layout or _visual_plus_editor(request) != plus_editor):
                 raise PieceContractError('PIECE_CONFLICT')
         capable_renderer = renderer in EXPANDED_PALETTE_RENDERERS
         selection = value['visual_selection']
@@ -786,7 +797,8 @@ async def create_preview(request: Request) -> JSONResponse:
                                        visual_background_style=background and capable_renderer,
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
-                                       visual_body_layout=body_layout and capable_renderer)
+                                       visual_body_layout=body_layout and capable_renderer,
+                                       visual_plus_editor=plus_editor and capable_renderer)
         quota = None
 
         async def read_preview_tier():
@@ -797,7 +809,8 @@ async def create_preview(request: Request) -> JSONResponse:
             tier = quota['subscription_tier']
             if editor and capable_renderer:
                 try:
-                    build_selected_visual_recipe('short_essay', tier=tier, language='ja', selection=selection)
+                    build_selected_visual_recipe('short_essay', tier=tier, language='ja', selection=selection,
+                                                 visual_plus_editor=plus_editor and tier == 'plus')
                 except PieceContractError:
                     raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
             return tier
@@ -809,6 +822,7 @@ async def create_preview(request: Request) -> JSONResponse:
             read_subscription_tier=read_preview_tier,
             authenticated_owner_id=owner,
             require_current=require_current_preview,
+            visual_plus_editor=plus_editor and capable_renderer,
             rpc=features.wrap(_preview_rpc))
         features.require()
         public = _preview_public_response(result)
@@ -821,14 +835,16 @@ async def create_preview(request: Request) -> JSONResponse:
                                        visual_background_style=background and capable_renderer,
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
-                                       visual_body_layout=body_layout and capable_renderer)
+                                       visual_body_layout=body_layout and capable_renderer,
+                                       visual_plus_editor=plus_editor and capable_renderer)
         public.update(quota=_piece_quota_display(request, quota), plan_capabilities=project_piece_plan_capabilities(
             server_tier=quota['subscription_tier'], expanded_palette=expanded,
             subscriber_customization=expanded and _subscriber_customization(request),
             visual_editor=editor and capable_renderer, visual_alignment=alignment and capable_renderer,
             visual_text_size=text_size and capable_renderer, visual_background_style=background and capable_renderer,
             visual_decorations=decorations and capable_renderer, visual_custom_colors=colors and capable_renderer,
-            visual_body_layout=body_layout and capable_renderer, format_type=public['format_type']))
+            visual_body_layout=body_layout and capable_renderer, visual_plus_editor=plus_editor and capable_renderer,
+            format_type=public['format_type']))
         return _response(public)
     except Exception as exc:
         # Cancellation (BaseException) deliberately propagates unchanged.
@@ -871,11 +887,13 @@ async def mutate_preview_visual(preview_id: str, request: Request) -> JSONRespon
         decorations = _visual_decorations(request)
         colors = _visual_custom_colors(request)
         body_layout = _visual_body_layout(request)
+        plus_editor = _visual_plus_editor(request)
         result = await features.wrap(PiecePreviewService().mutate_original_visual)(
             request.headers['authorization'], authenticated_user_id=owner,
             preview_id=preview_id, request=value, expanded_palette=expanded_palette, visual_editor=editor,
             visual_alignment=alignment, visual_text_size=text_size, visual_background_style=background,
             visual_decorations=decorations, visual_custom_colors=colors, visual_body_layout=body_layout,
+            visual_plus_editor=plus_editor,
             allowed_renderers=_renderer_preferences(request)[1],
             expected_subscription_tier=quota['subscription_tier'],
             load_record=features.wrap(_load_owned_preview_for_replay),
@@ -891,14 +909,16 @@ async def mutate_preview_visual(preview_id: str, request: Request) -> JSONRespon
                                        visual_background_style=background and capable_renderer,
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
-                                       visual_body_layout=body_layout and capable_renderer)
+                                       visual_body_layout=body_layout and capable_renderer,
+                                       visual_plus_editor=plus_editor and capable_renderer)
         public.update(quota=_piece_quota_display(request, quota), plan_capabilities=project_piece_plan_capabilities(
             server_tier=quota['subscription_tier'], expanded_palette=expanded,
             subscriber_customization=expanded and _subscriber_customization(request),
             visual_editor=editor and capable_renderer, visual_alignment=alignment and capable_renderer,
             visual_text_size=text_size and capable_renderer, visual_background_style=background and capable_renderer,
             visual_decorations=decorations and capable_renderer, visual_custom_colors=colors and capable_renderer,
-            visual_body_layout=body_layout and capable_renderer, format_type=public['format_type']))
+            visual_body_layout=body_layout and capable_renderer, visual_plus_editor=plus_editor and capable_renderer,
+            format_type=public['format_type']))
         return _response(public)
     except Exception as exc:
         return features.failure(exc, _PREVIEW_STATUS)

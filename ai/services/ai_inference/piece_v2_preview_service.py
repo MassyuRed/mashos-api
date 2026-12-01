@@ -427,7 +427,7 @@ class PiecePreviewService:
 
 
     @staticmethod
-    def _assemble_original(handoff, value, model_input) -> PreparedPiecePreview:
+    def _assemble_original(handoff, value, model_input, *, visual_plus_editor: bool = False) -> PreparedPiecePreview:
         original = handoff.original
         source = _project_handoff_source(handoff)
         try:
@@ -449,7 +449,7 @@ class PiecePreviewService:
         try:
             recipe = build_selected_visual_recipe(candidate['format_type'],
                 tier=original.subscription_tier, language=payload['language'],
-                selection=selection)
+                selection=selection, visual_plus_editor=visual_plus_editor and original.subscription_tier == 'plus')
         except PieceContractError:
             raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
         artifact = {
@@ -504,7 +504,8 @@ class PiecePreviewService:
 
 
     @staticmethod
-    def _assemble_visual_change(previous: PreparedPiecePreview, selection: dict) -> PreparedPiecePreview:
+    def _assemble_visual_change(previous: PreparedPiecePreview, selection: dict, *,
+                                visual_plus_editor: bool = False) -> PreparedPiecePreview:
         handoff = previous.handoff
         # Reuse the established text/recipe contracts. This checks internal
         # corruption, not authorship of arbitrary client replacement prose.
@@ -527,7 +528,7 @@ class PiecePreviewService:
             selected = visual_selection_from_recipe(artifact['visual_recipe']) | selection
             recipe = build_selected_visual_recipe(artifact['format_type'],
                 tier=handoff.original.subscription_tier, language=payload['language'],
-                selection=selected)
+                selection=selected, visual_plus_editor=visual_plus_editor and handoff.original.subscription_tier == 'plus')
         except PieceContractError:
             raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
         artifact['visual_recipe'] = recipe
@@ -549,6 +550,7 @@ class PiecePreviewService:
         visual_decorations: bool = False,
         visual_custom_colors: bool = False,
         visual_body_layout: bool = False,
+        visual_plus_editor: bool = False,
     ) -> dict:
         """Revise only the visual recipe of an owned, persisted draft.
 
@@ -609,7 +611,8 @@ class PiecePreviewService:
                                                visual_background_style=visual_background_style and capable_renderer,
                                                visual_decorations=visual_decorations and capable_renderer,
                                                visual_custom_colors=visual_custom_colors and capable_renderer,
-                                               visual_body_layout=visual_body_layout and capable_renderer)
+                                               visual_body_layout=visual_body_layout and capable_renderer,
+                                               visual_plus_editor=visual_plus_editor and capable_renderer)
             handoff = await _resolve_handoff(self._source_adapter, authorization,
                 _source_ref_from_lineage(row['source_lineage']))
             if (type(handoff) not in _HANDOFF_TYPES
@@ -628,7 +631,8 @@ class PiecePreviewService:
             prepared = PreparedPiecePreview(handoff, canonical_json_bytes(artifact))
             # Synchronous assembly uses the owned handoff checked above.
             # The fresh source check follows the independent review.
-            changed = self._assemble_visual_change(prepared, value['visual_selection'])
+            changed = self._assemble_visual_change(prepared, value['visual_selection'],
+                visual_plus_editor=visual_plus_editor and capable_renderer)
             decision = await review_prepared_original(changed)
             expected_decision = 'transformed' if row['safety_state'] == 'adjusted' else 'ready'
             if decision != expected_decision:
@@ -657,6 +661,7 @@ class PiecePreviewService:
         rpc: Callable[[str, dict], Awaitable[dict]],
         safety_review: Callable[[PreparedPiecePreview], Awaitable[str]] | None = None,
         allowed_renderers: tuple[str, ...] | None = None,
+        visual_plus_editor: bool = False,
     ) -> dict:
         """Connect a server-held CMEE/B9 assembly to the existing B5 store.
 
@@ -737,7 +742,8 @@ class PiecePreviewService:
                 validate_visual_recipe(artifact['visual_recipe'], format_type=selected,
                     language=payload['language'], expected_hash=artifact['visual_recipe_hash'])
                 expected_recipe = build_selected_visual_recipe(selected, tier=handoff.original.subscription_tier,
-                    language=payload['language'], selection=selection)
+                    language=payload['language'], selection=selection,
+                    visual_plus_editor=visual_plus_editor and handoff.original.subscription_tier == 'plus')
                 if expected_recipe != artifact['visual_recipe']:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED')
             except PieceContractError:
@@ -784,6 +790,7 @@ class PiecePreviewService:
         expected_subscription_tier: str | None = None,
         load_record: Callable[[str, str], Awaitable[dict | None]] = _load_owned_preview_for_replay,
         allowed_renderers: tuple[str, ...] | None = None,
+        visual_plus_editor: bool = False,
     ) -> dict:
         """Read an issued preview after losing the in-memory prepared object.
 
@@ -876,7 +883,8 @@ class PiecePreviewService:
                          else visual_selection_from_recipe(row['visual_recipe']))
             try:
                 recipe = build_selected_visual_recipe(fmt, tier=tier,
-                    language=row['content_payload']['language'], selection=selection)
+                    language=row['content_payload']['language'], selection=selection,
+                    visual_plus_editor=visual_plus_editor and tier == 'plus')
                 if recipe != row['visual_recipe']:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED')
             except PieceContractError:
@@ -916,6 +924,7 @@ class PiecePreviewService:
         load_record: Callable[[str, str], Awaitable[dict | None]] = _load_owned_preview_for_replay,
         allowed_renderers: tuple[str, ...] | None = None,
         require_current: Callable[[], None] | None = None,
+        visual_plus_editor: bool = False,
     ) -> dict:
         """Creation/replay for the explicitly requested saved-source stage.
 
@@ -998,7 +1007,8 @@ class PiecePreviewService:
             if first_replay_read is not None:
                 return await self.read_original_preview(authorization, value,
                     idempotency_key=idempotency_key, load_record=load_record,
-                    expected_subscription_tier=expected_subscription_tier, allowed_renderers=allowed_renderers)
+                    expected_subscription_tier=expected_subscription_tier, allowed_renderers=allowed_renderers,
+                    visual_plus_editor=visual_plus_editor)
             if require_current is not None:
                 require_current()
             selected = self._selected_model()
@@ -1028,7 +1038,7 @@ class PiecePreviewService:
             # model call. The issuer checks it again before and after review.
             started = perf_counter()
             try:
-                prepared = self._assemble_original(handoff, value, model_input)
+                prepared = self._assemble_original(handoff, value, model_input, visual_plus_editor=visual_plus_editor)
             finally:
                 set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
             # Lazy import: the reviewer uses PreparedPiecePreview from this module.
@@ -1044,7 +1054,8 @@ class PiecePreviewService:
             return await self.issue_prepared_original(authorization, value, prepared,
                 idempotency_key=idempotency_key, ttl_seconds=ttl_seconds,
                 renderer_version=renderer_version, rpc=current_rpc,
-                safety_review=review_prepared_original, allowed_renderers=allowed_renderers)
+                safety_review=review_prepared_original, allowed_renderers=allowed_renderers,
+                visual_plus_editor=visual_plus_editor)
         except PieceContractError as exc:
             raise _error(exc.code if exc.code in errors else 'PIECE_TEMPORARILY_UNAVAILABLE') from None
         except Exception:

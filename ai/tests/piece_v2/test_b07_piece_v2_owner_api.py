@@ -84,9 +84,19 @@ def _memory_rows(rows, params):
         assert params['visual_recipe->theme->>background_style'] == 'is.null'
         rows = [r for r in rows if 'background_style' not in r['visual_recipe']['theme']]
     if 'and' in params:
-        assert params['and'] == ('(or(visual_recipe->theme->>background_style.is.null,'
-                                 'visual_recipe->theme->>background_style.eq.gradient))')
-        rows = [r for r in rows if r['visual_recipe']['theme'].get('background_style') in (None, 'gradient')]
+        filters = {
+            'or(visual_recipe->theme->>background_style.is.null,visual_recipe->theme->>background_style.eq.gradient)':
+                lambda r: r['visual_recipe']['theme'].get('background_style') in (None, 'gradient'),
+            'or(visual_recipe->theme->>background_style.is.null,visual_recipe->theme->>background_style.neq.floral_pattern)':
+                lambda r: r['visual_recipe']['theme'].get('background_style') != 'floral_pattern',
+            ('or(visual_recipe->font_style->>text_size.is.null,'
+             'visual_recipe->font_style->>text_size.not.in.(small_expanded,large_expanded))'):
+                lambda r: r['visual_recipe']['font_style'].get('text_size') not in ('small_expanded', 'large_expanded'),
+            'or(visual_recipe->font_style->>text_alignment.is.null,visual_recipe->font_style->>text_alignment.neq.right)':
+                lambda r: r['visual_recipe']['font_style'].get('text_alignment') != 'right',
+        }
+        for condition in re.split(r'(?<=\)),(?=or\()', params['and'][1:-1]):
+            rows = list(filter(filters[condition], rows))
     for field in ('frame_style', 'accent_style'):
         key = 'visual_recipe->theme->>' + field
         if key in params:

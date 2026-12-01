@@ -18,7 +18,10 @@ from piece_v2_contract import (
     PIECE_V2_CONTRACT_VERSIONS, PieceContractError, canonical_json_bytes,
     canonical_sha256_hex, validate_piece_text_binding,
 )
-from piece_v2_visual import BODY_LAYOUT_OPTIONS, THEME_IDS, validate_visual_recipe, visual_selection_from_recipe
+from piece_v2_visual import (
+    BODY_LAYOUT_OPTIONS, EDITOR_THEME_IDS, EXPANDED_TEXT_SIZES, PLUS_NEW_THEME_IDS, THEME_IDS,
+    validate_visual_recipe, visual_selection_from_recipe,
+)
 
 OWNER_READ_STATUS = {
     'PIECE_REQUEST_INVALID': 400, 'PIECE_AUTH_REQUIRED': 401,
@@ -148,12 +151,14 @@ _SUBSCRIBER_RECIPE_FILTER = (
     '(visual_recipe->theme->>theme_id.eq.quiet_night,'
     'visual_recipe->branding->>branding_mode.eq.required_small)')
 _BACKGROUND_STYLE_KEY = 'visual_recipe->theme->>background_style'
+_TEXT_ALIGNMENT_KEY = 'visual_recipe->font_style->>text_alignment'
+_TEXT_SIZE_KEY = 'visual_recipe->font_style->>text_size'
 
 
 def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customization: bool,
                    visual_editor: bool, visual_alignment: bool, visual_text_size: bool,
                    visual_background_style: bool, visual_decorations: bool, visual_custom_colors: bool,
-                   visual_body_layout: bool) -> dict:
+                   visual_body_layout: bool, visual_plus_editor: bool) -> dict:
     filters = {} if theme_ids is None else {
         'visual_recipe->theme->>theme_id': 'in.(' + ','.join(theme_ids) + ')'}
     if not subscriber_customization:
@@ -164,14 +169,15 @@ def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customizatio
         filters['visual_recipe->font_style->>font_style_id'] = 'eq.system_readable'
         filters['visual_recipe->font_style->>text_color_id'] = 'is.null'
     if not visual_alignment:
-        filters['visual_recipe->font_style->>text_alignment'] = 'is.null'
+        filters[_TEXT_ALIGNMENT_KEY] = 'is.null'
     if not visual_text_size:
-        filters['visual_recipe->font_style->>text_size'] = 'is.null'
+        filters[_TEXT_SIZE_KEY] = 'is.null'
+    conditions = []
     if not visual_background_style:
         filters[_BACKGROUND_STYLE_KEY] = 'is.null'
     elif not visual_decorations:
         # Keep the gradient filter independent of the history cursor's or.
-        filters['and'] = f'(or({_BACKGROUND_STYLE_KEY}.is.null,{_BACKGROUND_STYLE_KEY}.eq.gradient))'
+        conditions.append(f'or({_BACKGROUND_STYLE_KEY}.is.null,{_BACKGROUND_STYLE_KEY}.eq.gradient)')
     if not visual_decorations:
         filters['visual_recipe->theme->>frame_style'] = 'is.null'
         filters['visual_recipe->theme->>accent_style'] = 'is.null'
@@ -180,13 +186,25 @@ def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customizatio
         filters['visual_recipe->font_style->>text_color'] = 'is.null'
     if not visual_body_layout:
         filters.update({f'visual_recipe->font_style->>{key}': 'is.null' for key in BODY_LAYOUT_OPTIONS})
+    if not visual_plus_editor:
+        if theme_ids is None:
+            filters['visual_recipe->theme->>theme_id'] = 'in.(' + ','.join(EDITOR_THEME_IDS) + ')'
+        if visual_background_style and visual_decorations:
+            conditions.append(f'or({_BACKGROUND_STYLE_KEY}.is.null,{_BACKGROUND_STYLE_KEY}.neq.floral_pattern)')
+        if visual_text_size:
+            expanded_sizes = ','.join(EXPANDED_TEXT_SIZES)
+            conditions.append(f'or({_TEXT_SIZE_KEY}.is.null,{_TEXT_SIZE_KEY}.not.in.({expanded_sizes}))')
+        if visual_alignment:
+            conditions.append(f'or({_TEXT_ALIGNMENT_KEY}.is.null,{_TEXT_ALIGNMENT_KEY}.neq.right)')
+    if conditions:
+        filters['and'] = '(' + ','.join(conditions) + ')'
     return filters
 
 
 def _visual_compatible(recipe: dict, *, subscriber_customization: bool, visual_editor: bool,
                        visual_alignment: bool, visual_text_size: bool, visual_background_style: bool,
                        visual_decorations: bool, visual_custom_colors: bool,
-                       visual_body_layout: bool) -> bool:
+                       visual_body_layout: bool, visual_plus_editor: bool) -> bool:
     if not visual_editor:
         selection = visual_selection_from_recipe(recipe)
         if (selection['theme_id'] not in THEME_IDS or 'font_style_id' in selection
@@ -204,6 +222,11 @@ def _visual_compatible(recipe: dict, *, subscriber_customization: bool, visual_e
     if not visual_custom_colors and ('background_color' in recipe['theme'] or 'text_color' in recipe['font_style']):
         return False
     if not visual_body_layout and BODY_LAYOUT_OPTIONS.keys() & recipe['font_style'].keys():
+        return False
+    if not visual_plus_editor and (recipe['theme']['theme_id'] in PLUS_NEW_THEME_IDS
+            or recipe['theme'].get('background_style') == 'floral_pattern'
+            or recipe['font_style'].get('text_size') in EXPANDED_TEXT_SIZES
+            or recipe['font_style'].get('text_alignment') == 'right'):
         return False
     return subscriber_customization or not (
         recipe['theme']['theme_id'] == 'quiet_night' and
@@ -227,7 +250,8 @@ class PieceOwnerService:
                      subscriber_customization: bool = True, visual_editor: bool = True,
                      visual_alignment: bool = True, visual_text_size: bool = True,
                      visual_background_style: bool = True, visual_decorations: bool = True,
-                     visual_custom_colors: bool = False, visual_body_layout: bool = False) -> dict:
+                     visual_custom_colors: bool = False, visual_body_layout: bool = False,
+                     visual_plus_editor: bool = False) -> dict:
         try:
             owner = _uuid(authenticated_user_id, 'PIECE_AUTH_REQUIRED')
             raw = piece_id[6:] if isinstance(piece_id, str) and piece_id.startswith('piece:') else piece_id
@@ -239,7 +263,7 @@ class PieceOwnerService:
                                  visual_editor=visual_editor, visual_alignment=visual_alignment,
                                  visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                  visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                 visual_body_layout=visual_body_layout)})
+                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor)})
             if type(rows) is not list or len(rows) > 1:
                 _fail()
             if not rows or type(rows[0]) is not dict or rows[0].get('id') != pid:
@@ -251,7 +275,7 @@ class PieceOwnerService:
                                       visual_editor=visual_editor, visual_alignment=visual_alignment,
                                       visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                       visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                      visual_body_layout=visual_body_layout):
+                                      visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor):
                 _fail('PIECE_NOT_FOUND')
             return item
         except PieceContractError as exc:
@@ -265,7 +289,8 @@ class PieceOwnerService:
                       subscriber_customization: bool = True, visual_editor: bool = True,
                       visual_alignment: bool = True, visual_text_size: bool = True,
                       visual_background_style: bool = True, visual_decorations: bool = True,
-                      visual_custom_colors: bool = False, visual_body_layout: bool = False) -> dict:
+                      visual_custom_colors: bool = False, visual_body_layout: bool = False,
+                      visual_plus_editor: bool = False) -> dict:
         try:
             owner = _uuid(authenticated_user_id, 'PIECE_AUTH_REQUIRED')
             size, boundary = _history_request(owner, limit, cursor, posted_only=posted_only)
@@ -276,7 +301,7 @@ class PieceOwnerService:
                                  visual_editor=visual_editor, visual_alignment=visual_alignment,
                                  visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                  visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                 visual_body_layout=visual_body_layout)}
+                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor)}
             if posted_only:
                 params['visibility_scope'] = 'eq.public'
             if boundary is not None:
@@ -299,7 +324,8 @@ class PieceOwnerService:
                                               visual_background_style=visual_background_style,
                                               visual_decorations=visual_decorations,
                                               visual_custom_colors=visual_custom_colors,
-                                              visual_body_layout=visual_body_layout):
+                                              visual_body_layout=visual_body_layout,
+                                              visual_plus_editor=visual_plus_editor):
                         _fail()
                     current = _boundary(row)
                     if previous is not None and current >= previous:

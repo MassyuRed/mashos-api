@@ -697,6 +697,8 @@ def build_measured_layout(candidate: dict, recipe: dict, recipe_hash: str,
                 x = v['margin'] - min(0, m.left)
                 if v['alignment'] == 'center':
                     x += (width - _width(m)) / 2
+                elif v['alignment'] == 'right':
+                    x += width - _width(m)
                 baseline = top + (line_height - (m.bottom - m.top)) / 2 - m.top
                 if (x + m.left < v['margin'] - 0.01 or x + m.right > v['width'] - v['margin'] + 0.01
                         or baseline + m.top < v['margin'] - 0.01

@@ -76,7 +76,8 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
                                     visual_editor: bool = False, visual_alignment: bool = False,
                                     visual_text_size: bool = False, visual_background_style: bool = False,
                                     visual_decorations: bool = False, visual_custom_colors: bool = False,
-                                    visual_body_layout: bool = False, format_type: str | None = None) -> dict:
+                                    visual_body_layout: bool = False, visual_plus_editor: bool = False,
+                                    format_type: str | None = None) -> dict:
     """PCE-6 plan display only; eligible formats remain the artifact's list.
 
     The new client negotiates subscriber customization separately from the
@@ -89,13 +90,16 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
     from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, BODY_LAYOUT_OPTIONS, DECORATED_BACKGROUND_STYLES,
                                 EDITOR_THEME_IDS, FONT_STYLE_IDS, FRAME_STYLES, LEGACY_THEME_IDS,
+                                PLUS_BACKGROUND_STYLES, PLUS_TEXT_ALIGNMENTS, PLUS_TEXT_SIZES, PLUS_THEME_IDS,
                                 TEXT_ALIGNMENTS, TEXT_COLOR_IDS, TEXT_SIZES, THEME_IDS)
+    plus_editor = visual_editor and visual_plus_editor and server_tier == 'plus'
+    available_themes = (PLUS_THEME_IDS if plus_editor else EDITOR_THEME_IDS if visual_editor
+                        else THEME_IDS if expanded_palette else LEGACY_THEME_IDS)
     capabilities = {
         'format_selection': {'free': 'fixed', 'plus': 'automatic',
                              'premium': 'eligible_choice'}[server_tier],
         'theme_ids': ((list(LEGACY_THEME_IDS) if subscriber_customization else ['soft_paper'])
-                     if server_tier == 'free' else
-                      list(EDITOR_THEME_IDS if visual_editor else THEME_IDS if expanded_palette else LEGACY_THEME_IDS)),
+                     if server_tier == 'free' else list(available_themes)),
         'aspect_ratios': (['4:5', '9:16'] if server_tier == 'premium' or
                           subscriber_customization and server_tier == 'plus' else ['4:5']),
         'branding_modes': (['required_small'] if server_tier == 'free' else
@@ -103,15 +107,17 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
                            subscriber_customization else ['required_subtle']),
     }
     if visual_editor:
-        capabilities['font_style_ids'] = list(FONT_STYLE_IDS) if server_tier == 'premium' else []
+        capabilities['font_style_ids'] = list(FONT_STYLE_IDS) if plus_editor or server_tier == 'premium' else []
         capabilities['text_color_ids'] = list(TEXT_COLOR_IDS) if server_tier == 'premium' else []
     if visual_alignment:
-        capabilities['text_alignments'] = [] if server_tier == 'free' else list(TEXT_ALIGNMENTS)
+        capabilities['text_alignments'] = [] if server_tier == 'free' else list(
+            PLUS_TEXT_ALIGNMENTS if plus_editor else TEXT_ALIGNMENTS)
     if visual_text_size:
-        capabilities['text_sizes'] = [] if server_tier == 'free' else list(TEXT_SIZES)
+        capabilities['text_sizes'] = [] if server_tier == 'free' else list(PLUS_TEXT_SIZES if plus_editor else TEXT_SIZES)
     if visual_background_style or visual_decorations:
         backgrounds = (*BACKGROUND_STYLES, *DECORATED_BACKGROUND_STYLES) if visual_decorations else BACKGROUND_STYLES
-        capabilities['background_styles'] = list(backgrounds) if server_tier == 'premium' else []
+        capabilities['background_styles'] = (list(PLUS_BACKGROUND_STYLES) if plus_editor else
+                                             list(backgrounds) if server_tier == 'premium' else [])
     if visual_decorations:
         capabilities['frame_styles'] = list(FRAME_STYLES) if server_tier == 'premium' else []
         capabilities['accent_styles'] = list(ACCENT_STYLES) if server_tier == 'premium' else []

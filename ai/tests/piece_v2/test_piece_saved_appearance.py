@@ -32,6 +32,7 @@ def db(saved_piece_db):
     migrate(saved_piece_db, '20261104002458_piece_v2_export_receipt.sql')
     migrate(saved_piece_db, '20261121095000_piece_v2_public_feed.sql')
     migrate(saved_piece_db, '20261201042411_piece_saved_appearance.sql')
+    migrate(saved_piece_db, '20261201085812_piece_v2_plus_image_editor.sql')
     assert 'code' not in saved_piece_db.query('''
         CREATE TABLE IF NOT EXISTS public.myprofile_links
         (viewer_user_id uuid, owner_user_id uuid)''')
@@ -39,8 +40,8 @@ def db(saved_piece_db):
     return saved_piece_db
 
 
-@pytest.mark.parametrize('publish_first', [False, True])
-def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch, publish_first):
+@pytest.mark.parametrize(('publish_first', 'plus_editor'), [(False, False), (True, False), (False, True)])
+def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch, publish_first, plus_editor):
     stamp = db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     record = dict(id='saved-appearance', created_at=stamp, memo='余裕がある日は、ゆっくり本を読みたいです。',
                   memo_action='', category=['生活'], emotions=['平穏'],
@@ -52,6 +53,8 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
     headers = {'Authorization': 'Bearer owner', 'X-Piece-Renderer': RENDERER,
                'X-Piece-Palette': '7', 'X-Piece-Decoration-Palette': '8', 'X-Piece-Color-Palette': '9',
                'X-Piece-Layout-Edit': '10', 'X-Piece-Publication': '1'}
+    if plus_editor:
+        headers['X-Piece-Plus-Editor'] = '11'
     path = f'/emotion/piece/{piece_id}'
     app = create_piece_preview_application(preview_requested=True, preview_ready=True,
         preview_runtime={'ttl_seconds': 600, 'renderer_version': RENDERER},
@@ -132,13 +135,32 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
     assert 'quiet_night' in caps.json()['plan_capabilities']['theme_ids']
     assert read_feed() == feed_before
     selected = dict(theme_id='quiet_night', aspect_ratio='4:5', branding_mode='off')
+    if plus_editor:
+        plan = caps.json()['plan_capabilities']
+        assert plan['font_style_ids'] == ['system_readable', 'serif_readable']
+        assert plan['background_styles'] == ['solid', 'dot_pattern', 'stripe_pattern', 'floral_pattern']
+        assert plan['text_alignments'] == ['left', 'center', 'right']
+        assert plan['text_sizes'] == ['small_expanded', 'standard', 'large_expanded']
+        selected.update(theme_id='warm_coral', background_style='floral_pattern',
+                        font_style_id='serif_readable', text_alignment='right', text_size='large_expanded')
     edit = {'expected_row_version': version, 'visual_selection': selected}
     assert client.patch(path + '/appearance', json=edit, headers={'Authorization': 'Bearer other'}).status_code == 404
     assert client.patch(path + '/appearance', json={**edit, 'piece_text': 'tamper'}).status_code == 400
-    assert client.patch(path + '/appearance', json={**edit, 'visual_selection': {**selected, 'font_style_id': 'serif_readable'}}).status_code == 422
+    if plus_editor:
+        assert client.patch(path + '/appearance', json=edit, headers={'X-Piece-Plus-Editor': '10'}).status_code == 422
+        assert client.patch(path + '/appearance', json={**edit, 'visual_selection': {
+            **selected, 'text_color': '#FFFFFF'}}).status_code == 422
+    else:
+        assert client.patch(path + '/appearance', json={**edit, 'visual_selection': {
+            **selected, 'font_style_id': 'serif_readable'}}).status_code == 422
     response = client.patch(path + '/appearance', json=edit)
     assert response.status_code == 200, response.text
     after = row()
+    if plus_editor:
+        assert after['visual_recipe']['theme']['background_style'] == 'floral_pattern'
+        assert after['visual_recipe']['font_style']['text_alignment'] == 'right'
+        assert after['visual_recipe']['font_style']['text_size'] == 'large_expanded'
+        assert client.get(path, headers={'X-Piece-Plus-Editor': '10'}).status_code == 404
     assert {key for key in after if before[key] != after[key]} == {'save_visual_recipe_hash', 'visual_recipe', 'visual_recipe_hash', 'row_version'}
     assert after['save_visual_recipe_hash'] == original['visual_recipe_hash']
     assert after['row_version'] == version + 1
