@@ -251,19 +251,25 @@ async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], o
                                    limit: int, offset: int) -> dict:
     viewer_id = await _require_nexus_viewer(authorization)
     _, retention = await _resolve_history_retention_for_user(viewer_id)
-    # Two legacy sources each cap their scan at 2000. Use one internal read
-    # for the leading rows needed by this merge, keeping the first page small.
+    # The first offset+limit items of each stream suffice for a merged page.
+    # Any earlier native items beyond the legacy count are known to be skipped.
     legacy = await _call_registered_route_json(
         app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
-        limit=min(offset + limit, 4000), offset=0, order=order, authorization=authorization,
+        limit=offset + limit, offset=0, order=order, authorization=authorization,
     )
     legacy_total = legacy["total_items"]
     native_offset = max(0, offset - legacy_total)
     relative_offset = offset - native_offset
-    native_rows, native_total = await build_native_resonance_history(
-        viewer_user_id=viewer_id, order=order, limit=relative_offset + limit, offset=native_offset,
-        retention=retention,
-    )
+    native_rows = []
+    needed = relative_offset + limit
+    while len(native_rows) < needed:
+        page, native_total = await build_native_resonance_history(
+            viewer_user_id=viewer_id, order=order, limit=min(needed - len(native_rows), 200),
+            offset=native_offset + len(native_rows), retention=retention,
+        )
+        native_rows.extend(page)
+        if not page or native_offset + len(native_rows) >= native_total:
+            break
 
     # If the requested offset already lies past the count of native reactions,
     # retain the legacy rows that are still in range after merging the streams.

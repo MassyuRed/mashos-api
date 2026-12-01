@@ -2008,7 +2008,7 @@ def test_selected_source_change_during_natural_generation_rejects_save(natural_c
     assert BODY not in json.dumps(dto,ensure_ascii=False)
 
 
-def test_natural_configured_reader_preserves_legacy_paid_thread_and_context_rpc(natural_case,qdb,monkeypatch):
+def test_natural_configured_reader_preserves_legacy_paid_thread_in_the_history_rpc(natural_case,qdb,monkeypatch):
     from test_emlis_q2_application import answer
     user,parent,_,_=natural_case
     qdb.query("update public.profiles set subscription_tier='premium' where id=$1",[user])
@@ -2024,8 +2024,7 @@ def test_natural_configured_reader_preserves_legacy_paid_thread_and_context_rpc(
     async def no_provider(_): raise AssertionError('GET generated a reply')
     reader=EmlisThreadService(runtime_profile=Q3_PROFILE,natural_reply_source=no_provider)
     assert run(reader.get(user,parent))==saved
-    assert 'emlis_thread_context' in calls
-    assert 'emlis_thread_related_context' not in calls
+    assert calls == ['emlis_thread_history_read']
 
 
 def completed_answered_past(qdb,user):

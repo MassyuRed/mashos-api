@@ -3761,44 +3761,28 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
         order_key = str(order or "newest").strip().lower()
         if order_key not in ("newest", "oldest"):
             order_key = "newest"
-        sb_order = "created_at.desc" if order_key == "newest" else "created_at.asc"
+        direction = "desc" if order_key == "newest" else "asc"
+        sb_order = f"created_at.{direction},q_instance_id.{direction}"
         effective_limit = int(limit)
         effective_offset = int(offset)
-        scan_limit = int(min(max((effective_limit + effective_offset) * 5, 50), 2000))
-        _, retention = await _resolve_history_retention_for_user(
-            viewer_user_id,
-            now_utc=datetime.now(timezone.utc),
-        )
 
-        def _apply_created_at_retention(params: Dict[str, str]) -> Dict[str, str]:
-            clauses: List[str] = []
-            gte_iso = str(retention.get("gte_iso") or "").strip()
-            lt_iso = str(retention.get("lt_iso") or "").strip()
-            if gte_iso:
-                clauses.append(f"created_at.gte.{gte_iso}")
-            if lt_iso:
-                clauses.append(f"created_at.lt.{lt_iso}")
-            if clauses:
-                params["and"] = f"({','.join(clauses)})"
-            return params
+        async def references(table: str, columns: str) -> List[Dict[str, Any]]:
+            rows: List[Dict[str, Any]] = []
+            while True:
+                page = await _sb_get_json_local(f"/rest/v1/{table}", params={
+                    "select": columns,
+                    "viewer_user_id": f"eq.{viewer_user_id}",
+                    "order": sb_order,
+                    "limit": "200",
+                    "offset": str(len(rows)),
+                })
+                if not page:
+                    return rows
+                rows.extend(page)
 
-        resonance_rows = await _sb_get_json_local(
-            f"/rest/v1/{RESONANCES_TABLE}",
-            params=_apply_created_at_retention({
-                "select": "q_instance_id,q_key,created_at",
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "order": sb_order,
-                "limit": str(scan_limit),
-            }),
-        )
-        echo_rows = await _sb_get_json_local(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params=_apply_created_at_retention({
-                "select": "q_instance_id,q_key,question_id,target_user_id,created_at",
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "order": sb_order,
-                "limit": str(scan_limit),
-            }),
+        resonance_rows, echo_rows = await asyncio.gather(
+            references(RESONANCES_TABLE, "q_instance_id,q_key,created_at"),
+            references(ECHOES_TABLE, "q_instance_id,q_key,question_id,target_user_id,created_at"),
         )
 
         merged_by_iid: Dict[str, Dict[str, Any]] = {}
@@ -3842,9 +3826,9 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             require_active=True,
             require_ready=True,
         )
-        followed_set = await _fetch_visible_piece_owner_ids(viewer_user_id=str(viewer_user_id))
 
         generated_prepared: List[Tuple[str, str, str]] = []
+        generated_instances: Set[str] = set()
         create_prepared: List[Tuple[str, str, int, str, str]] = []
         for row in ordered_rows:
             iid = str((row or {}).get("q_instance_id") or "").strip()
@@ -3854,9 +3838,15 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             generated_row = generated_rows_map.get(iid)
             if generated_row:
                 owner_uid = str((generated_row or {}).get("owner_user_id") or (row or {}).get("target_user_id") or "").strip()
-                if not owner_uid or owner_uid not in followed_set:
+                aliases = generated_instance_aliases(generated_row)
+                try:
+                    owner_uid = str(UUID(owner_uid))
+                except ValueError:
                     continue
-                generated_prepared.append((iid, owner_uid, saved_at))
+                if not aliases or aliases[0] in generated_instances:
+                    continue
+                generated_instances.add(aliases[0])
+                generated_prepared.append((aliases[0], owner_uid, saved_at))
                 continue
 
             target_user_id = str((row or {}).get("target_user_id") or "").strip()
@@ -3868,20 +3858,27 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
                     question_id_raw = question_id_raw or int(parsed_qid)
                 except Exception:
                     continue
-            if not target_user_id or target_user_id not in followed_set:
-                continue
             try:
+                target_user_id = str(UUID(target_user_id))
                 question_id = int(question_id_raw)
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             qk = str((row or {}).get("q_key") or "").strip() or _q_key_for_question_id(question_id)
             create_prepared.append((iid, target_user_id, question_id, qk, saved_at))
 
+        viewer_id = str(viewer_user_id)
+        candidate_ids = sorted(({row[1] for row in generated_prepared} | {row[1] for row in create_prepared}) - {viewer_id})
+        followed_set: Set[str] = set()
+        for index in range(0, len(candidate_ids), 100):
+            followed_set.update(await filter_piece_visible_owner_ids(viewer_id, set(candidate_ids[index:index + 100])))
+
         items: List[QnaSavedReflectionItem] = []
-        if generated_prepared:
-            items.extend(await _build_saved_generated_items(prepared_rows=generated_prepared, viewer_user_id=str(viewer_user_id), followed_owner_ids=followed_set))
-        if create_prepared:
-            items.extend(await _build_saved_create_items(prepared_rows=create_prepared, viewer_user_id=str(viewer_user_id), followed_owner_ids=followed_set))
+        for builder, prepared in ((_build_saved_generated_items, generated_prepared),
+                                  (_build_saved_create_items, create_prepared)):
+            visible = [row for row in prepared if row[1] in followed_set]
+            for index in range(0, len(visible), 100):
+                items.extend(await builder(prepared_rows=visible[index:index + 100], viewer_user_id=viewer_id,
+                                           followed_owner_ids=followed_set))
         items.sort(key=lambda x: (x.saved_at, x.q_instance_id), reverse=(order_key == "newest"))
         visible_items = items[effective_offset : effective_offset + effective_limit]
         return QnaSavedReflectionsResponse(status="ok", order=order_key, total_items=len(items), limit=effective_limit, offset=effective_offset, items=visible_items)
@@ -4071,7 +4068,7 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
                 params["and"] = f"({','.join(clauses)})"
             return params
 
-        # Viewer must still have at least one Echoes save within the visible retention window.
+        # A viewer's saved resonance grants access to this anonymized history.
         my_resp = await _sb_get(
             f"/rest/v1/{ECHOES_TABLE}",
             params=_apply_created_at_retention({
@@ -4132,8 +4129,9 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
                 ca = str(r.get("created_at") or "").strip()
                 if st and ca:
                     items.append(QnaEchoesHistoryItem(strength=st, created_at=ca))
-        has_more = isinstance(rows, list) and len(rows) > eff_limit
-        next_offset = (eff_offset + eff_limit) if has_more else None
+        returned = min(len(rows), eff_limit) if isinstance(rows, list) else 0
+        has_more = returned > 0 and eff_offset + returned < int(total or 0)
+        next_offset = eff_offset + returned if has_more else None
         return QnaEchoesHistoryResponse(
             status="ok",
             q_key=qk,
@@ -4150,7 +4148,7 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             has_more=bool(has_more),
             next_offset=next_offset,
             retention_mode=str(retention.get("mode") or ""),
-            is_limited=bool(tier_str != SubscriptionTier.PREMIUM.value),
+            is_limited=bool(gte_iso or lt_iso),
             items=items,
         )
 

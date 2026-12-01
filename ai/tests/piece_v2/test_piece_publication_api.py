@@ -328,19 +328,172 @@ def test_native_resonance_rechecks_visibility_and_keeps_legacy_history_sorted(ap
         assert send('PUT', RESONANCE, token='follower', json={'resonated': False}).status_code == 404
 
 
-def test_native_resonance_history_reads_only_the_legacy_prefix_needed_by_the_mixed_page(application):
+def test_native_resonance_history_keeps_order_beyond_the_legacy_scan_cap(application):
     send, state, calls = application
     state.update(visibility_scope='public', resonated=True, legacy_history=[
         {'q_instance_id': f'reflection:{number:04d}', 'saved_at': '2026-11-22T07:00:00+09:00'}
-        for number in range(4000)
+        for number in range(4202)
     ])
     first_page = send('GET', HISTORY, token='follower').json()
     assert state['legacy_queries'] == [(20, 0)]
     assert first_page['items'][0]['q_instance_id'] == PIECE_ID
-    assert first_page['total_items'] == 4001
+    assert first_page['total_items'] == 4203
 
-    last_page = send('GET', HISTORY + '&order=oldest&offset=4000', token='follower').json()
-    assert state['legacy_queries'] == [(20, 0), (4000, 0)]
-    assert [item['q_instance_id'] for item in last_page['items']] == [PIECE_ID]
-    assert calls[-1][1]['p_limit'] == 4020
-    assert send('GET', HISTORY + '&offset=4001', token='follower').json()['items'] == []
+    last_page = send('GET', HISTORY + '&order=oldest&offset=4201', token='follower').json()
+    assert state['legacy_queries'] == [(20, 0), (4221, 0)]
+    assert [item['q_instance_id'] for item in last_page['items']] == ['reflection:4201', PIECE_ID]
+    assert calls[-1][1]['p_limit'] == 200
+    assert send('GET', HISTORY + '&offset=4203', token='follower').json()['items'] == []
+
+
+def test_legacy_resonance_history_loads_followed_items_after_two_thousand(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api_piece_runtime as runtime
+
+    records = [{'q_instance_id': f'reflection:{index:04d}', 'created_at': '2023-01-01T00:00:00Z'}
+               for index in range(2202)]
+    legacy_alias = '0000'
+    records.append({'q_instance_id': legacy_alias, 'created_at': '2024-01-01T00:00:00Z'})
+    calls = []
+
+    async def user(token):
+        assert token == 'follower'
+        return FOLLOWER
+
+    async def rows(path, *, params):
+        assert params['viewer_user_id'] == f'eq.{FOLLOWER}'
+        assert params['order'] == 'created_at.asc,q_instance_id.asc'
+        offset, limit = int(params['offset']), int(params['limit'])
+        assert limit <= 200
+        calls.append((path, offset))
+        return records[offset:offset + limit] if path.endswith(runtime.RESONANCES_TABLE) else []
+
+    async def generated(ids, **kwargs):
+        return {key: {'public_id': 'reflection:0000' if key == legacy_alias else key,
+                      'owner_user_id': STRANGER if key == 'reflection:2200' else OWNER}
+                for key in ids}
+
+    async def followed(viewer_id, candidate_ids):
+        assert viewer_id == FOLLOWER and candidate_ids == {OWNER, STRANGER}
+        return {OWNER}
+
+    async def build(*, prepared_rows, **kwargs):
+        assert len(prepared_rows) <= 200
+        return [runtime.QnaSavedReflectionItem(q_instance_id=iid, q_key=iid, title='Piece',
+                 owner_user_id=owner, saved_at=at) for iid, owner, at in prepared_rows]
+
+    monkeypatch.setattr(runtime, '_resolve_user_id_from_token', user)
+    monkeypatch.setattr(runtime, '_sb_get_json_local', rows)
+    monkeypatch.setattr(runtime, '_fetch_generated_reflections_by_public_ids', generated)
+    monkeypatch.setattr(runtime, 'filter_piece_visible_owner_ids', followed)
+    monkeypatch.setattr(runtime, '_build_saved_generated_items', build)
+    app = FastAPI()
+    runtime.register_piece_runtime_routes(app)
+    result = TestClient(app).get('/piece/resonances/pieces?order=oldest&offset=2199&limit=3',
+                                 headers={'Authorization': 'Bearer follower'})
+    assert result.status_code == 200
+    assert result.json()['total_items'] == 2201
+    assert [item['q_instance_id'] for item in result.json()['items']] == [
+        'reflection:2199', 'reflection:2201',
+    ]
+    assert any(offset == 2200 for _, offset in calls)
+
+
+def test_large_legacy_resonance_page_keeps_original_piece_read_state_and_metrics(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api_piece_runtime as runtime
+
+    question_ids = range(1001, 1501)
+    saved_at = '2022-05-06T07:08:09Z'
+    secret_question = 1210
+    records = [{'q_instance_id': f'{OWNER}:{qid}', 'created_at': saved_at} for qid in question_ids]
+    echo = {'q_instance_id': f'{OWNER}:1002', 'target_user_id': OWNER, 'question_id': 1002,
+            'created_at': '2020-05-06T07:08:09Z'}
+    metric_read_sizes = []
+
+    async def user(token):
+        assert token == 'follower'
+        return FOLLOWER
+
+    async def upstream(path, *, params):
+        table = path.rsplit('/', 1)[-1]
+        if table in {runtime.RESONANCES_TABLE, runtime.ECHOES_TABLE}:
+            assert params['viewer_user_id'] == f'eq.{FOLLOWER}'
+            rows = records if table == runtime.RESONANCES_TABLE else [echo]
+            offset = int(params.get('offset', 0))
+            # Mirror a PostgREST result ceiling even if the API asks for more.
+            limit = min(int(params['limit']), 200)
+            return httpx.Response(200, json=rows[offset:offset + limit])
+        assert table in {runtime.METRICS_READ_TABLE, runtime.READS_READ_TABLE}
+        ids = json.loads('[' + params['q_instance_id'].removeprefix('in.(').removesuffix(')') + ']')
+        metric_read_sizes.append(len(ids))
+        if len(ids) > 200:
+            return httpx.Response(414)
+        if table == runtime.METRICS_READ_TABLE:
+            return httpx.Response(200, json=[{'q_instance_id': iid, 'views': 7, 'resonances': 3}
+                                             for iid in ids])
+        assert params['viewer_user_id'] == f'eq.{FOLLOWER}'
+        return httpx.Response(200, json=[{'q_instance_id': iid} for iid in ids])
+
+    async def no_generated(*args, **kwargs):
+        return {}
+
+    async def following(*, viewer_user_id, **kwargs):
+        assert viewer_user_id == FOLLOWER
+        return {OWNER}
+
+    async def visible(viewer_user_id, owner_user_ids):
+        return (await following(viewer_user_id=viewer_user_id)) & owner_user_ids
+
+    async def owner_policy(owner_ids):
+        assert owner_ids <= {OWNER}
+        return {oid: {'build_tier': 'standard'} for oid in owner_ids}
+
+    async def questions(build_tiers):
+        assert build_tiers == {'standard'}
+        return {'standard': {qid: '最近うれしかったことは？' for qid in question_ids}}
+
+    async def answers(*, user_id, question_ids):
+        assert user_id == OWNER
+        return {qid: {'answer_text': PRIVATE if qid == secret_question else BODY,
+                      'created_at': PUBLISHED_AT, 'is_secret': qid == secret_question}
+                for qid in question_ids}
+
+    async def no_profiles(*args, **kwargs):
+        return {}
+
+    async def no_hidden_codes(*args, **kwargs):
+        return set()
+
+    monkeypatch.setattr(runtime, '_resolve_user_id_from_token', user)
+    monkeypatch.setattr(runtime, '_sb_get', upstream)
+    monkeypatch.setattr(runtime, '_fetch_generated_reflections_by_public_ids', no_generated)
+    monkeypatch.setattr(runtime, '_fetch_followed_owner_ids', following)
+    monkeypatch.setattr(runtime, 'filter_piece_visible_owner_ids', visible)
+    monkeypatch.setattr(runtime, '_resolve_owner_reflection_policies', owner_policy)
+    monkeypatch.setattr(runtime, '_fetch_question_maps_for_build_tiers', questions)
+    monkeypatch.setattr(runtime, '_fetch_profile_answers', answers)
+    monkeypatch.setattr(runtime, '_fetch_profiles_by_ids', no_profiles)
+    monkeypatch.setattr(runtime, 'hidden_share_code_owner_ids', no_hidden_codes)
+    app = FastAPI()
+    runtime.register_piece_runtime_routes(app)
+
+    headers = {'Authorization': 'Bearer follower'}
+    with TestClient(app) as client:
+        first_page = client.get('/piece/resonances/pieces?order=oldest&limit=2', headers=headers)
+        last_page = client.get('/piece/resonances/pieces?order=oldest&offset=497&limit=2', headers=headers)
+
+    for response, expected_ids in [(first_page, [1002, 1001]), (last_page, [1499, 1500])]:
+        assert response.status_code == 200
+        assert PRIVATE not in response.text
+        payload = response.json()
+        assert payload['total_items'] == 499
+        assert [item['q_instance_id'] for item in payload['items']] == [f'{OWNER}:{qid}' for qid in expected_ids]
+        for item in payload['items']:
+            assert item['body'] == BODY
+            assert item['metrics'] == {'views': 7, 'resonances': 3}
+            assert item['viewer_state'] == {'is_new': False, 'is_resonated': True, 'can_resonate': True}
+    assert first_page.json()['items'][0]['saved_at'] == echo['created_at']
+    assert metric_read_sizes and max(metric_read_sizes) <= 200
