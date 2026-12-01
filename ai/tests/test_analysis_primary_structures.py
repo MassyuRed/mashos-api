@@ -1289,6 +1289,9 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     ('次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。', True),
     ('次は、作業できる時間を確かめてから、返事をしてみたいと思っています。', False),
     ('次回は引き継ぐ人がいるか確かめてから返事をしたいです', False),
+    ('次は、休みの日に30分で試せることから始めたいです。', False),
+    ('次回は、相手が最後まで聞けると分かるまで待ちたいです。', False),
+    ('次は、一日で元に戻せない方法は選びたくないと思っています。', True),
 ])
 def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified, wish, with_reservation):
     from test_analysis_cumulative import source_snapshot

@@ -4308,7 +4308,18 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         corrected_records = {i for i, member in enumerate(prepared.frozen.members, 1)
                              if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
-    groups, other_outcomes = {}, {}
+    choices, groups, other_outcomes = {}, {}, {}
+    # A full original sentence can disprove a comparison even if the model
+    # did not select or classify it as a structural witness.
+    for field in material['fields']:
+        if field['record'] in corrected_records:
+            continue
+        quote = field['text']
+        case = _original_complete_choice(field, quote, sentences)
+        if case is not None:
+            choices[field['field']] = case
+            target, _, plain, _ = case
+            other_outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
     # The grouped merge already reads complete original decisions in both source modes.
     supplementing_merge = bool(existing) and material.get('history_stage', {}).get('kind') == 'MERGE'
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
@@ -4320,14 +4331,12 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 or unit['unknowns'] or len(unit['evidence']) != 1 or node['title'] != quote
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
             continue
-        case = _original_complete_choice(field, quote, sentences)
+        case = choices.get(field['field']) if quote == field['text'] else None
         if case is None:
             continue
         target, choice, plain, ending = case
         if not _CHOICE_SELF_ACTOR.match(choice[1]):
-            # A sentence-opening topic can contradict the same written
-            # condition without establishing a new comparison on its own.
-            other_outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
+            # Only an explicit actor in the action establishes a comparison.
             continue
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
@@ -4988,7 +4997,10 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
 
 _FUTURE_ANSWER_WISH = re.compile(
     r'(?:次に|次は|次回|今後|これから|次の機会に)[^。！？!?「」『』\r\n]{1,140}'
-    r'(?:[てで]みたい|したい|したくない)(?:です|と(?:思っています|思います|考えています|考えます))?。?')
+    # A written continuative stem supports forms such as 始めたい and 待ちたい.
+    # Bare たい would also match adjectives such as 冷たい and ありがたい.
+    r'(?:[てで]み|し|[一-鿿々][いきぎしちにびみりえけげせてでねべめれ])'
+    r'(?:たい|たくない)(?:です|と(?:思っています|思います|考えています|考えます))?。?')
 _ANSWER_WISH_RESERVATION = re.compile(
     r'まだ(?:毎回|いつも)(?:は)?そう(?:できて|して)いるわけではありません。')
 

@@ -63,6 +63,7 @@ def choice_sql_source(sql_source):
     return db
 
 
+@pytest.mark.parametrize('last_as_judgment', [False, True], ids=['all-recorded', 'last-judgment'])
 @pytest.mark.parametrize(('counterexample', 'expected_titles'), [
     ('手袋が使えたので、私は温室の苗の移動を引き受けなかった',
      ['石膏の模型を買う条件']),
@@ -78,7 +79,7 @@ def choice_sql_source(sql_source):
      ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
 ])
 def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_month(
-        choice_sql_source, monkeypatch, counterexample, expected_titles):
+        choice_sql_source, monkeypatch, counterexample, expected_titles, last_as_judgment):
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
@@ -102,7 +103,9 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         body = json.loads(request.content)
         kind, phase, packet = bind_reply(body['messages'])
         assert kind == 'DIRECT'
-        if phase == 'RELATIONS':
+        if phase == 'NODES' and last_as_judgment and len(packet['nodes']) == 5:
+            packet['nodes']['n5']['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
+        elif phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
