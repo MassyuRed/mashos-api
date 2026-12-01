@@ -518,7 +518,8 @@ def _action_states_received_reaction_reason(region, event, action):
     return reaction_stem == reason_stem and reaction['ending'] == reason['ending']
 
 
-def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control, allow_independent_action):
+def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control, allow_independent_action,
+                                  allow_earlier_quote):
     original = thread.original
     fields = original.normalized_current_input
     written_fields = tuple(field for field in ('memo', 'memo_action') if fields.get(field, '').strip())
@@ -526,7 +527,10 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
         return None
     field = written_fields[0]
     source = fields[field]
-    if _top_level_text(source) != source:
+    # Earlier quoted material can belong to a separate sentence. The open
+    # focus itself must still be wholly outside quotes at its source offsets.
+    visible = _top_level_text(source)
+    if visible is None or (not allow_earlier_quote and visible != source):
         return None
     resolver = thread.resolver()
     candidates = []
@@ -545,7 +549,7 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
         return None
     nucleus, span, match = candidates[0]
     before = source[:span.start_index]
-    if (source[span.start_index:span.end_index] != span.raw_text
+    if (visible[span.start_index:span.end_index] != span.raw_text
             or source[span.end_index:].strip('。．.！! \t　\r\n')
             or _source_prefix_opens_report(before)
             or re.search(r'によると|いわく|曰く|(?:友人|家族|相手)の話(?:です|でした)', before)
@@ -589,7 +593,8 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
-                       allow_independent_self_understanding_action: bool = False):
+                       allow_independent_self_understanding_action: bool = False,
+                       allow_earlier_self_understanding_quote: bool = False):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -599,7 +604,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
         candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,
-            respect_control=respect_control, allow_independent_action=allow_independent_self_understanding_action)
+            respect_control=respect_control, allow_independent_action=allow_independent_self_understanding_action,
+            allow_earlier_quote=allow_earlier_self_understanding_quote)
         if candidate is not None:
             return candidate
         return EmlisQuestionDecisionV1('END', decision_reason='no_open_self_understanding_focus'), None
@@ -707,7 +713,8 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
     _, canonical = question_candidate(thread, plan, parent_request_id=question.parent_request_id,
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
-        allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding)
+        allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
+        allow_earlier_self_understanding_quote=self_understanding)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

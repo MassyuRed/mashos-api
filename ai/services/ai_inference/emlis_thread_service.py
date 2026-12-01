@@ -1307,7 +1307,8 @@ class EmlisThreadService:
                 allow_unspecified_concern=t["data"].get("natural_response_stage") != "FINAL",
                 allow_self_understanding=t['data'].get('natural_self_understanding_questions') is True,
                 allow_independent_self_understanding_action=
-                    t['data'].get('natural_self_understanding_independent_action') is True)
+                    t['data'].get('natural_self_understanding_independent_action') is True,
+                allow_earlier_self_understanding_quote=t["data"].get("natural_response_stage") != "FINAL")
         except Exception:
             if prepared is not None:
                 raise

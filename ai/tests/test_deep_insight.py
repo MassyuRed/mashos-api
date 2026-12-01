@@ -1364,6 +1364,9 @@ def test_deep_insight_migration_in_isolated_postgres():
     ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
      "どちらの方法で伝えるかは決めていますか？",
      "どんなことを決め手に、伝え方を選びますか？", True),
+    ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "どちらの伝え方を選び、いつ伝えますか？",
+     "どんなことを決め手に、伝え方を選びますか？", True),
 ])
 def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(
         api_harness, monkeypatch, theme, scene_id, angle, scene, received, revised, needs_repair):

@@ -82,6 +82,13 @@ _THEME_LIMIT_AND_RESULT = re.compile(
     r"(?:どこまで|どの程度|どの範囲|いくつまで|何分(?:くらい)?まで)[^、,]{1,65}"
     r"(?:し|して)[、,][ \t]*(?:その)?結果(?:を|は)どう(?:評価|判断|確かめ)"
 )
+# A coordinated choice and follow-up can ask for two answers under one question mark.
+_THEME_COORDINATED_ANSWERS = re.compile(
+    r"(?:何を|何から|何件|どれを|どちら|どの|どんな|いくつ)"
+    r"(?:(?!か(?:どうか|[はがをでにと]))[^、,，。！？!?]){0,55}"
+    r"(?:選び|決め|優先し|手をつけ|入れ|始め|進め)[、,，]"
+    rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
+)
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _PREMISE_MARKERS = re.compile(r"はず|に違いない|ということですよね|させられた|診断|性格タイプ")
 _REASON_QUESTION = re.compile(r"なぜ|どうして|理由(?:は|から|で|を|が)|どういう理由")
@@ -151,6 +158,7 @@ _THEME_READ_SYSTEM_MESSAGE = f"""Emlisの「テーマから考える」の出題
 first_actionは最初にする行動、priorityは選択の基準、changeは切り替える条件、boundaryは数・量・時間や範囲の限度、cueは判断の前に確認する具体的な情報、outcomeは選択や行動のあとの手応えです。
 「いくつまで取りかかれますか」は項目数の上限を、「候補を出すにはまず何をしますか」は最初にする行動を聞いています。判断前に確かめる情報を聞く問いと、実際の判断や予定を聞く問いは区別します。
 sceneに対象や選択肢が書かれていればbodyにすべて書き直す必要はありません。対象の名称を使うことと、sceneの節をbodyでも繰り返すことは区別します。
+「どちらを選び、いつ伝えますか」のように、疑問符が一つでも別々に答える内容が二つあればreasonはsurfaceです。「どちらにするかを何で決めますか」は決め手だけを聞く一問です。
 自然な一問で本人が答えられ、対象・答えの種類・時点が合い、選択や経験を決めつけていなければ {{"verdict":"accept"}} です。
 対象や答えが違う、または必要な対象が読み取れなければ {{"verdict":"reject","reason":"angle"}}、時点や未確定の選択が変わっていればreasonはpremise、読みにくい文や場面の重複、質問が二つならreasonはsurfaceです。"""
 
@@ -1293,6 +1301,7 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
             or _THEME_EMBEDDED_POLAR_QUESTION.search(body) or _THEME_ADVICE_QUESTION.search(body)
             or _THEME_REPEATED_CRITERION.search(body)
             or _THEME_BROKEN_CRITERION.search(body) or _THEME_LIMIT_AND_RESULT.search(body)
+            or _THEME_COORDINATED_ANSWERS.search(body)
             or _normal(scene) in _normal(body)):
         return None, "surface"
     if angle_id == "cue" and _THEME_CUE_METHOD_OR_ESTIMATE.search(body):

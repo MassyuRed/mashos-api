@@ -106,6 +106,12 @@ _SELF_UNDERSTANDING_QUESTION = (
     ('plus', _SELF_UNDERSTANDING_OPEN, '', '自己理解', _SELF_UNDERSTANDING_QUESTION),
     ('plus', 'どんなときに手伝いたくなるのかはまだ分からない。', '', '自己理解',
      '「どんなときに手伝いたくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'),
+    ('plus', '机に「散歩」と題した本があります。どんなときに散歩に出たくなるのかはまだ分からない。', '', '自己理解',
+     '「どんなときに散歩に出たくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'),
+    ('plus', '「散歩」と題した本に、どんなときに散歩に出たくなるのかはまだ分からない、と書いてありました。', '', '自己理解', None),
+    ('plus', '机に「散歩」と題した本があります。「どんなときに散歩に出たくなるのかはまだ分からない。」', '', '自己理解', None),
+    ('plus', '机に「散歩と題した本があります。どんなときに散歩に出たくなるのかはまだ分からない。', '', '自己理解', None),
+    ('free', '机に「散歩」と題した本があります。どんなときに散歩に出たくなるのかはまだ分からない。', '', '自己理解', None),
     ('free', _SELF_UNDERSTANDING_OPEN, '', '自己理解', None),
     ('plus', ONE, '', '不安', '「褒められた」は、あなたにはどんな意味として届きましたか。'),
 ])
@@ -127,12 +133,16 @@ def test_home_self_understanding_only_asks_about_an_explicit_open_focus(
 
 
 @pytest.mark.parametrize('action', ['answer', 'skip'])
-@pytest.mark.parametrize('memo_action', ['', '水槽のふたを閉じた。'])
+@pytest.mark.parametrize(('memo', 'memo_action'), [
+    (_SELF_UNDERSTANDING_OPEN, ''),
+    (_SELF_UNDERSTANDING_OPEN, '水槽のふたを閉じた。'),
+    ('机に「散歩」と題した本があります。' + _SELF_UNDERSTANDING_OPEN, ''),
+])
 def test_home_self_understanding_question_preserves_its_answer_or_skip(
-        natural_questions, qdb, monkeypatch, action, memo_action):
+        natural_questions, qdb, monkeypatch, action, memo, memo_action):
     from cocolon_meaning_experience_engine.natural_reply import SELF_UNDERSTANDING_CONTEXT_VERSION
 
-    user, parent, _, _ = natural_questions(tier='plus', memo=_SELF_UNDERSTANDING_OPEN)
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
               [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')]), memo_action])
     past_id = insert_past(qdb, user, '以前は頼られることが好きだと思っていました。')
@@ -197,6 +207,46 @@ def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natu
     assert completed['state'] == 'COMPLETED' and completed['answer_saved']
     assert completed['current_observation']['text'] == 'その時は重かったのですね。'
     assert completed['issued_count'] == 1
+
+
+def test_home_self_understanding_preserves_a_legacy_final_reply_on_retry(natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine import emlis_question
+
+    memo = '机に「散歩」と題した本があります。' + _SELF_UNDERSTANDING_OPEN
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    calls = []
+    text = '引き受けたくなる相手について、今も考えているんですね。'
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
+
+    decide = emlis_question.question_candidate
+
+    def legacy_decide(*args, **kwargs):
+        kwargs['allow_earlier_self_understanding_quote'] = False
+        return decide(*args, **kwargs)
+
+    async def fail_observation(name, payload, **kwargs):
+        if any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', [])):
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    with monkeypatch.context() as legacy:
+        legacy.setattr(emlis_question, 'question_candidate', legacy_decide)
+        legacy.setattr(emlis_thread_store, 'sb_post_rpc', fail_observation)
+        failed = run(owner.start(user, parent))
+    assert failed['state'] == 'RESPONSE_FAILED' and failed['can_retry']
+    assert len(calls) == 1 and failed['issued_count'] == 0
+    resumed = run(owner.action(user, failed['thread_id'], action='retry_response',
+        expected_revision=failed['revision'], idempotency_key='retry-legacy-final',
+        operation_id=failed['operation_id']))
+    assert resumed['state'] == 'COMPLETED' and resumed['issued_count'] == 0
+    assert resumed['current_observation']['text'] == text and len(calls) == 1
+    assert run(owner.get(user, parent))['current_observation'] == resumed['current_observation']
 
 
 def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_questions):

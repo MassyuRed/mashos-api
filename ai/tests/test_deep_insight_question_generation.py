@@ -989,6 +989,32 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     assert selected.candidate.text.endswith(revised)
 
 
+@pytest.mark.parametrize(("theme", "scene", "angle", "draft", "revised"), [
+    ("人間関係", "contact_channel", "priority",
+     "どちらの伝え方を選び、いつ伝えますか？",
+     "どんなことを決め手に、伝え方を選びますか？"),
+    ("日々の過ごし方", "rest_day", "boundary",
+     "用事を何件入れ、その予定をいつ見直しますか？",
+     "休める時間を残すには、用事を何件くらいまで入れますか？"),
+])
+def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
+    selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
+    assert calls[1][0] == _THEME_FORM_REPAIR_SYSTEM_MESSAGE
+    assert calls[2][1]["body"] == revised
+    assert selected.candidate.text.endswith(revised)
+
+
+@pytest.mark.parametrize("body", [
+    "どちらの方法で伝えるか、何を目安に決めますか？",
+    "どちらの方法で伝えるかを考え、何を目安に決めますか？",
+])
+def test_theme_keeps_an_indirect_selection_when_only_the_basis_is_asked(body):
+    selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
+    assert len(calls) == 2
+    assert calls[1][1]["body"] == body
+    assert selected.candidate.text.endswith(body)
+
+
 @pytest.mark.parametrize(("scene_id", "angle_id", "scene", "body"), [
     ("money", "priority", "使いたいことがいくつかあり、予算が限られているとき",
      "どの使い道を優先するか、何を目安に決めますか？"),
