@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from cocolon_meaning_experience_engine.cores.analysis.source_adapter import AnalysisCircumstanceControl
     from cocolon_meaning_experience_engine.emlis_answer_update import BoundFeelingCircumstance
     from cocolon_meaning_experience_engine.emlis_thread_contracts import SupplementalAnswerSource, InterpretationCorrectionSource
-    from cocolon_meaning_experience_engine.piece_refined import PieceRelativeFeelingAnchor
+    from cocolon_meaning_experience_engine.piece_refined import PieceAnsweredSelfUnderstanding, PieceRelativeFeelingAnchor
 
 # Exact projection of the existing emlis_parent_source SQL function. Unknown
 # fields require an explicit adapter update, not silent source truncation.
@@ -115,6 +115,7 @@ class PieceSavedRefinedHandoff:
     feeling_question_id: str | None = None
     feeling_circumstance: BoundFeelingCircumstance | None = None
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
+    answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
 
     def lineage_payload(self) -> dict:
         return json.loads(self._lineage_json)
@@ -1694,7 +1695,50 @@ def _natural_refined_observation_handoff(saved: PieceSavedOriginal, snapshot: di
         canonical_json_bytes(cp) if operation != 'ADD' else None,
         feeling_question_id=feeling_question_id,
         feeling_circumstance=bound_feeling_circumstance(prepared),
-        relative_feeling_anchor=_saved_relative_feeling_anchor(saved, prepared, feeling_question_id))
+        relative_feeling_anchor=_saved_relative_feeling_anchor(saved, prepared, feeling_question_id),
+        answered_self_understanding=_saved_piece_self_understanding(saved, prepared, frozen) if operation == 'ADD' else None)
+
+
+def _saved_piece_self_understanding(saved, prepared, answer):
+    """Use the same saved Home focus and the author's literal conditional answer."""
+    from cocolon_meaning_experience_engine.emlis_question import (
+        _OPEN_SELF_UNDERSTANDING, PERSONAL_SELF_UNDERSTANDING_FOCUS,
+    )
+    from cocolon_meaning_experience_engine.natural_reply import _SELF_UNDERSTANDING_CONDITIONAL_WISH
+    from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
+    from cocolon_meaning_experience_engine.piece_refined import PieceAnsweredSelfUnderstanding
+
+    thread = prepared.thread
+    question = thread.control.question_control_context.pending_question
+    if (saved.subscription_tier != 'plus' or question is None or question.question_id != answer.source.question_id
+            or question.decision.target_kind != PERSONAL_SELF_UNDERSTANDING_FOCUS):
+        return None
+    original = json.loads(saved._original_json)
+    memo = (original['memo'] or '').strip()
+    if (original['emotions'] != ['自己理解'] or (original['memo_action'] or '').strip()
+            or not memo.endswith('。')):
+        return None
+    sentences = tuple(memo[:-1].split('。'))
+    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
+    wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
+    if (not 1 <= len(sentences) <= 2 or focus is None or wish is None
+            or wish['wish'].removesuffix('たくない').removesuffix('たい') != focus['activity']
+            or 'は' in wish['condition'] or not source_context_allows_finite_hints(wish['condition'], focus['activity'])):
+        return None
+    nuclei = [node for node in prepared.original_plan.nuclei if node.source_fields == ('memo',)]
+    if len(nuclei) != len(sentences) or any(
+            len(node.source_span_ids) != 1 or node.grounding_kind != 'explicit' or node.retention != 'required'
+            or node.semantic_frame.actor != 'current_user' for node in nuclei):
+        return None
+    resolver = thread.resolver()
+    spans = tuple(resolver.resolve(node.source_span_ids[0]).raw_text for node in nuclei)
+    evidence = resolver.qualified_ref(nuclei[-1].source_span_ids[0]).evidence.evidence_id
+    if (spans != sentences or question.decision.supporting_evidence_refs != (evidence,)
+            or (len(nuclei) == 2 and (nuclei[0].semantic_frame.predicate_kind != 'value'
+                or not spans[0].endswith('好きだと思っていました')
+                or not source_context_allows_finite_hints(spans[0].removesuffix('と思っていました'))))):
+        return None
+    return PieceAnsweredSelfUnderstanding(question.question_id, tuple(sentence + '。' for sentence in sentences))
 
 
 def _saved_personal_feeling_question(prepared, decision, frozen):
@@ -2509,6 +2553,7 @@ def project_saved_refined_source(handoff: PieceSavedRefinedHandoff, *, opted_in:
         feeling_question_id=handoff.feeling_question_id,
         feeling_circumstance=handoff.feeling_circumstance,
         relative_feeling_anchor=handoff.relative_feeling_anchor,
+        answered_self_understanding=handoff.answered_self_understanding,
         question_need_decision_identity=observation['question_need_decision_identity'],
         refined_result_identity=observation['emlis_observation_result_identity'],
         original_commitment=handoff.original.record_commitment,

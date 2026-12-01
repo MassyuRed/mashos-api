@@ -4864,9 +4864,8 @@ def compile_analysis_semantic_stage(stage, packet, *, response_sha256):
         final_roots.append(roots)
     corrections = (_semantic_history_corrections(parent, stage.record_refs)
         if stage.kind == 'LEAF' else json.loads(parent.map_correction_sources_json or '[]'))
-    view = replace(parent, map_correction_sources_json=semantic_map_canonical(corrections) if corrections else '')
-    if stage.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES:
-        view = replace(view, material_json=stage.material_json, request_ref=expansion_view.request_ref)
+    view = replace(expansion_view if stage.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES else parent,
+        map_correction_sources_json=semantic_map_canonical(corrections) if corrections else '')
     graph = _compile_analysis_semantic_map_v2(view, packet, response_sha256=response_sha256,
         author_packet=original_packet)
     graph = _semantic_event_plan_review(graph, view, original_packet, packet, source_parent=parent)

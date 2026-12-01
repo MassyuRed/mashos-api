@@ -83,7 +83,7 @@ def _bind(db, monkeypatch, owner, token):
 
 def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id='natural', with_history=False,
                      with_frame_target=False, rounds=1, action_text='', first_answer=ANSWER, memo_text=None,
-                     failed_refined_saves=0, prior_frame_feedback=None, paid_reply_bodies=None):
+                     failed_refined_saves=0, prior_frame_feedback=None, paid_reply_bodies=None, selection='不安'):
     owner, parent = str(uuid4()), str(uuid4())
     token = 'synthetic-natural-refined-owner'
     _update(db, 'insert into auth.users values ($1)', [owner])
@@ -91,8 +91,8 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
     memo = THREE if stopped or rounds == 3 else ONE+'誘われたのに、悲しかった。' if rounds == 2 else ONE
     if memo_text is not None:
         memo = memo_text
-    _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$5,array['仕事'],array['不安'],$4::jsonb)",
-        [parent,owner,memo,json.dumps([dict(type='不安',strength='medium')],ensure_ascii=False),action_text])
+    _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$5,array['仕事'],array[$6::text],$4::jsonb)",
+        [parent,owner,memo,json.dumps([dict(type=selection,strength='medium')],ensure_ascii=False),action_text,selection])
     past = str(uuid4()) if with_history else None
     if past:
         _update(db, "insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['仕事'],array['不安'],$4::jsonb)",
@@ -444,6 +444,62 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
+
+
+@pytest.mark.parametrize('focus,answer', [
+    ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'),
+    ('どんなときに散歩に出たくなるのかはまだ分からない。',
+     '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。'),
+])
+def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
+                                                                               focus, answer):
+    from dataclasses import replace
+    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
+    from piece_v2_preview_service import _model_source_request
+
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
+        case_id='plus-self-understanding-piece', memo_text=focus, first_answer=answer, selection='自己理解',
+        paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
+                           '条件について聞かせてくださって、Emlisは少し知れました。'))
+    assert handoff.supplemental.answer_text_private == answer
+    assert handoff.supplemental.question_id == state['initial_dto']['pending_question']['question_id']
+    control = handoff.answered_self_understanding
+    assert control.question_id == handoff.supplemental.question_id
+    invalid = replace(handoff, answered_self_understanding=replace(control, question_id=str(uuid4())))
+    with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
+        piece_model_source_plan(_model_source_request(invalid, {'requested_format': None}))
+    request = _model_source_request(handoff, {'requested_format': None})
+    meaning, plan = piece_model_source_plan(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    false_certainty = focus.replace('まだ分からない', 'もう分かった')
+    lost_condition = answer.split('、', 1)[-1]
+    for invalid_blocks in ((false_certainty, answer), (focus, lost_condition)):
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=invalid_blocks, tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    blocks = [focus, answer]
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+
+
+def test_plus_open_focus_does_not_allow_a_condition_for_a_different_activity(natural_refined_db, monkeypatch):
+    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from piece_v2_preview_service import _model_source_request
+
+    _, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
+        case_id='plus-self-understanding-other-activity',
+        memo_text='どんなときに散歩に出たくなるのかはまだ分からない。',
+        first_answer='余裕のある朝なら、手紙を書きたいと思いました。', selection='自己理解',
+        paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
+                           '朝のことを聞かせてくださって、Emlisは少し知れました。'))
+    assert handoff.answered_self_understanding is None
+    with pytest.raises(PieceContractError, match='piece_refined_answer_not_self_contained'):
+        piece_model_source_plan(_model_source_request(handoff, {'requested_format': None}))
 
 
 def test_cross_frame_target_refined_reaches_piece_save_and_same_saved_artifact(natural_refined_db, monkeypatch):

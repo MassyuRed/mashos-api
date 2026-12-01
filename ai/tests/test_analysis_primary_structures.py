@@ -1529,6 +1529,104 @@ def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
     assert all(bind['criterion'] + bind['case_reading'] == axis['description'] for axis, bind in retained)
 
 
+@pytest.mark.parametrize('counterevidence', [True, False])
+@pytest.mark.parametrize('authored_axis', [False, True])
+def test_v24_bounded_merge_compares_hidden_original_without_adding_an_evidence_root(
+        monkeypatch, counterevidence, authored_axis):
+    import analysis_merge_wire as merge
+    from test_analysis_cumulative import source_snapshot
+    from test_analysis_v24_direct_capacity_recovery import bind_reply
+
+    notes = (
+        '手袋が使えたので、私は温室の苗の移動を引き受けた。',
+        '手袋が破れていたので、私は温室の苗の移動を断った。',
+        '帰宅して窓を閉めた。',
+        '棚に空きがあったので、私は石膏の模型を買った。',
+        '棚に空きがなかったので、私は石膏の模型を買わなかった。',
+    )
+    hidden = '手袋が使えたので、' + ('私は' if counterevidence else '姉は') + '温室の苗の移動を断った。'
+    snapshot = source_snapshot(len(notes), 'plus')
+    for member, note in zip(snapshot['members'], notes, strict=True):
+        member['original'].update(memo=note, memo_action='')
+    snapshot['members'][2]['original']['memo_action'] = hidden
+    parent = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    refs = tuple(member.saved_record_ref for member in parent.frozen.members)
+
+    hidden_field, = [field['field'] for field in json.loads(parent.material_json)['fields'] if field['text'] == hidden]
+
+    def packet_for(stage, *, drop_hidden=False):
+        plan = nodes = None
+        receipts = []
+        for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
+            messages = core.semantic_node_local_v4_wire_messages(stage, phase, plan=plan, nodes=nodes)
+            kind, _, authored = bind_reply(messages)
+            codec = merge.response_codec(messages)
+            if phase == 'PLAN':
+                expanded = codec.decode(authored) if codec else authored
+                if drop_hidden:
+                    kept = [node for node in expanded['nodes']
+                            if node['units'][0]['evidence'][0]['field'] != hidden_field]
+                    assert len(kept) == len(expanded['nodes']) - 1
+                    expanded['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(kept, 1)]
+                    authored = codec.encode(expanded) if codec else expanded
+                plan = core.admit_semantic_node_local_v4_plan_response(stage, expanded, merge_anchors=bool(codec),
+                    merge_action_sources=bool(codec), context_sources=bool(codec), distinct_context_sources=bool(codec),
+                    speaker_context_sources=bool(codec), attributed_context_sources=bool(codec))
+            if phase == 'NODES':
+                nodes = core.admit_semantic_node_local_v4_nodes_response(
+                    stage, plan, codec.decode(authored) if codec else authored, bound_titles=bool(codec),
+                    ordered_titles=bool(codec))
+            if phase == 'RELATIONS' and kind == 'MERGE':
+                expanded = codec.decode(authored)
+                expanded['primary_structures'] = []
+                if authored_axis:
+                    expanded['primary_structures'].append(dict(
+                        anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records',
+                        heading='温室の苗の移動を引き受ける条件', decision_factor='手袋の状況',
+                        criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
+                        case_reading=notes[0].replace('引き受けた。', '引き受けました。')
+                        + notes[1].replace('断った。', '断りました。') + '両日で手袋の状況が違いました。'))
+                authored = codec.encode(expanded)
+            raw = merge.compact_json(authored)
+            receipt = dict(phase=phase, messages_sha256=core.semantic_map_hash(messages),
+                raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100)
+            if codec:
+                receipt['logical_messages_sha256'] = core.semantic_map_hash(merge.legacy_messages(messages))
+            receipts.append(receipt)
+        packet = dict(schema_version=core.semantic_node_local_v4_artifact_schema(stage), phases=receipts)
+        if kind == 'MERGE':
+            packet['merge_wire_version'] = merge.JUDGMENT_VERSION
+        return packet
+
+    leaves = (core.prepare_semantic_leaf(parent, refs[:3]), core.prepare_semantic_leaf(parent, refs[3:]))
+    bound_leaves = tuple((leaf, response(leaf, packet_for(leaf, drop_hidden=i == 0)))
+                         for i, leaf in enumerate(leaves))
+    full = core.prepare_semantic_merge(parent, bound_leaves)
+    assert hidden in full.material_json and json.loads(full.material_json)['omitted_ranges'] == []
+    full_size = len(core.semantic_map_canonical(full.messages()).encode('utf-8'))
+    monkeypatch.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', full_size - 1)
+    bounded = core.prepare_semantic_merge(parent, bound_leaves)
+    material = json.loads(bounded.material_json)
+    assert material['omitted_ranges'] == [dict(field=hidden_field, ranges=[[0, len(hidden)]], reason='NO_LEAF_EVIDENCE')]
+    assert hidden not in bounded.material_json and hidden not in core.semantic_map_canonical(bounded.messages())
+    packet = packet_for(bounded)
+    assert hidden not in core.semantic_map_canonical(packet)
+    result = core.build_semantic_stage(bounded, response(bounded, packet))
+    public = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    expected = ([] if counterevidence else ['温室の苗の移動を引き受ける条件'])
+    if counterevidence or not authored_axis:
+        expected.append('石膏の模型を買う条件')
+    assert [axis['title'] for axis in public['overview']['primary_structures']] == expected
+    private = result.artifact.private_evidence()['graph']
+    assert private['meaning_review']['node_local_plan']['phase_artifact'] == packet
+    if authored_axis and not counterevidence:
+        assert public['overview']['primary_structures'][0]['criterion'].endswith('手袋の状況で決めています。')
+    scoped, _ = service.map_projection_for_plan(public, 'plus')
+    assert len(scoped['edges']) == len(expected)
+    assert all(root['field_path'] != 'memo_action' for node in private['nodes'] for root in node['evidence_refs'])
+
+
 @pytest.mark.parametrize('source_variant', ['exact', 'different_object', 'different_reason', 'not_performed', 'different_actor'])
 def test_v3_reads_the_confirmed_contrast_when_model_scope_is_too_wide(source_variant):
     first = '机で見返せるので、私は作業手順をノートに書いた。'

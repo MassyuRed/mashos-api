@@ -1661,7 +1661,7 @@ def _has_unpunctuated_question(text):
     return bool(_QUESTION_ENDING.search(text if top_level is None else top_level))
 
 
-def _recover_reply_before_question(text, fallback_anchor):
+def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
@@ -1676,6 +1676,13 @@ def _recover_reply_before_question(text, fallback_anchor):
     def is_question(sentence):
         surface = sentence.group().strip()
         return surface.endswith(('?', '？')) or bool(_QUESTION_ENDING.search(surface))
+
+    # A source-bound replacement never publishes the model's own clauses.
+    # A question between complete statements is therefore recoverable too.
+    if (source_reply and any(is_question(sentence) for sentence in sentences)
+            and any(sentence.group().rstrip().endswith(('。', '．', '.', '!', '！')) and not is_question(sentence)
+                    for sentence in sentences)):
+        return source_reply
 
     last = sentences[-1]
     if not is_question(last):
@@ -1757,7 +1764,9 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
         ending = 'と思ったんですね' if match['ending'].startswith('と') else 'んですね'
         return (f"{match['condition']}なら、{match['wish']}{ending}。"
                 'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
-    if source['current_answers'] or (source['current'].get('memo_action') or '').strip():
+    if source['current_answers']:
+        return None
+    if (source['current'].get('memo_action') or '').strip() and _separate_self_understanding_action(source) is None:
         return None
     match = _written_self_understanding_change(source['current'].get('memo') or '')
     return _receive_written_self_understanding_change(match) if match is not None else None
@@ -2736,11 +2745,25 @@ _ACTION_DICTIONARY_ENDINGS = {'い': 'う', 'き': 'く', 'ぎ': 'ぐ', 'し': '
                               'ち': 'つ', 'び': 'ぶ', 'み': 'む', 'り': 'る'}
 _SELF_UNDERSTANDING_ACTION_FORMS = {
     '拭きました': ('拭く', '拭いた'), '磨きました': ('磨く', '磨いた'), '洗いました': ('洗う', '洗った'),
-    '開けました': ('開ける', '開けた'), '閉めました': ('閉める', '閉めた'),
+    '開けました': ('開ける', '開けた'), '閉めました': ('閉める', '閉めた'), '替えました': ('替える', '替えた'),
 }
 _SELF_UNDERSTANDING_SEPARATE_ACTION = re.compile(
-    r'(?P<time>(?:今朝|昼|夕方|夜|朝|午前|午後|休憩中)に)?(?P<object>[一-鿿々ァ-ヺー]{1,20})を'
+    r'(?P<time>(?:今朝|昼|夕方|夜|朝|午前|午後|休憩中)に|帰宅して)?'
+    r'(?P<object>[一-鿿々ァ-ヺー]{1,20}(?:の[一-鿿々ァ-ヺー]{1,20})?)を'
     rf'(?P<verb>{"|".join(_SELF_UNDERSTANDING_ACTION_FORMS)})[。．.]?')
+
+
+def _separate_self_understanding_action(material):
+    original = material['current']
+    action = _SELF_UNDERSTANDING_SEPARATE_ACTION.fullmatch((original.get('memo_action') or '').strip())
+    if action is None:
+        return None
+    related_text = [original.get('memo') or '']
+    related_text.extend(row['original'].get(field) or '' for row in material['past_user_records']
+                        for field in ('memo', 'memo_action'))
+    if any(term in passage for term in action['object'].split('の') for passage in related_text):
+        return None
+    return action
 
 
 def preserve_self_understanding_separate_action(reply, request):
@@ -2752,19 +2775,16 @@ def preserve_self_understanding_separate_action(reply, request):
     material = json.loads(request.material_json)
     original = material['current']
     memo = original.get('memo') or ''
-    action = _SELF_UNDERSTANDING_SEPARATE_ACTION.fullmatch((original.get('memo_action') or '').strip())
-    if (action is None or original.get('emotions') != ['自己理解']
+    if (original.get('emotions') != ['自己理解']
             or any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback'))):
         return reply
     witness = _written_self_understanding_change(memo)
-    target = action['object']
-    if witness is None or target in memo or any(
-            target in (row['original'].get(field) or '')
-            for row in material['past_user_records'] for field in ('memo', 'memo_action')):
+    action = _separate_self_understanding_action(material)
+    if witness is None or action is None:
         return reply
     present, past = _SELF_UNDERSTANDING_ACTION_FORMS[action['verb']]
     time = re.escape(action['time'] or '')
-    occurrence = rf'{time}{re.escape(target)}を'
+    occurrence = rf'{time}{re.escape(action["object"])}を'
     causal = re.compile(
         rf'{occurrence}(?:{present}という(?:具体的な)?(?:行動|こと)|{past}(?:こと)?)'
         r'(?:を通じて|をきっかけに|がきっかけで|ことで)[、，]?[^。！？\r\n]{0,96}(?:気づ|気付|分か)')
@@ -4039,11 +4059,10 @@ class SelfHostedNaturalReplySource:
                         or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling
                                 or request.recover_trailing_question or request.self_understanding_question_recovery)):
                     raise
-                opening = _recover_reply_before_question(text, request.pre_question_concern_anchor)
+                opening = _recover_reply_before_question(text, request.pre_question_concern_anchor,
+                    source_reply=request.self_understanding_question_recovery)
                 if opening is None:
                     raise
-                if request.self_understanding_question_recovery:
-                    opening = request.self_understanding_question_recovery
                 return validate_reply(replace(reply, text=opening), request)
         except _NaturalReplyValidationError as exc:
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',

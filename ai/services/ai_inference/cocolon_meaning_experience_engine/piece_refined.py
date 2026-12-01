@@ -40,6 +40,13 @@ class PieceRelativeFeelingAnchor:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class PieceAnsweredSelfUnderstanding:
+    """Private provenance of the exact original clauses behind an issued question."""
+    question_id: str
+    original_sentences: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class PieceRefinedSourceSnapshot:
     original: object
     supplemental: SupplementalAnswerSource
@@ -61,6 +68,7 @@ class PieceRefinedSourceSnapshot:
     feeling_question_id: str | None = None
     feeling_circumstance: BoundFeelingCircumstance | None = None
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
+    answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -183,6 +191,11 @@ def _source_payload(source):
         del result['relative_feeling_anchor']
     else:
         result['relative_feeling_anchor']['event_range'] = list(source.relative_feeling_anchor.event_range)
+    if source.answered_self_understanding is None:
+        del result['answered_self_understanding']
+    else:
+        result['answered_self_understanding']['original_sentences'] = list(
+            source.answered_self_understanding.original_sentences)
     if not source.original_active_ranges and source.supplemental_active_range is None:
         del result['original_active_ranges']
         del result['supplemental_active_range']
@@ -900,6 +913,12 @@ def build_refined_meaning(request):
     _require(type(source.effective_round_sources) is bool
         and type(source.prior_revisions) is tuple, 'piece_refined_active_range_binding')
     circumstance = source.feeling_circumstance
+    self_understanding = source.answered_self_understanding
+    if self_understanding is not None:
+        _require(type(self_understanding) is PieceAnsweredSelfUnderstanding
+            and self_understanding.question_id == answer.question_id and answer.round_index == 1
+            and source.supplemental_update_operation == 'ADD' and not source.effective_round_sources
+            and circumstance is None, 'piece_refined_question_binding')
     witnessed_concern = False
     if circumstance is not None:
         _validate_feeling_circumstance_source(source)
@@ -947,7 +966,8 @@ def build_refined_meaning(request):
             expected_source_version=request.expected_source_version,
             bound_complete_clause=circumstance is not None or witnessed_concern)
         supplemental = _supplemental_meaning(answer, original.owner_id,
-            feeling_question_id=source.feeling_question_id, bound_complete_clause=circumstance is not None,
+            feeling_question_id=source.feeling_question_id,
+            bound_complete_clause=circumstance is not None or self_understanding is not None,
             witnessed_concern=witnessed_concern)
     else:
         original_meaning = _active_original_meaning(original, source.original_active_ranges)
@@ -959,7 +979,7 @@ def build_refined_meaning(request):
         else:
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
-    if supplemental is not None and circumstance is None and not witnessed_concern:
+    if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern:
         _require(all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None
@@ -980,8 +1000,11 @@ def refined_source_roles(source):
 
 def _plans(meaning):
     from .piece_v1c import compile_piece_artifact_plan
+    self_understanding = (meaning.source.answered_self_understanding
+                          if type(meaning.source) is PieceRefinedSourceSnapshot else None)
     return PieceRefinedPlan(meaning.source_ref,
-        compile_piece_artifact_plan(meaning.original) if meaning.original is not None else None,
+        compile_piece_artifact_plan(meaning.original, answered_self_understanding=self_understanding)
+        if meaning.original is not None else None,
         compile_piece_artifact_plan(meaning.supplemental) if meaning.supplemental is not None else None,
         source_roles=refined_source_roles(meaning.source),
         prior_revision_plans=tuple(compile_piece_artifact_plan(part) for part in meaning.prior_revisions))

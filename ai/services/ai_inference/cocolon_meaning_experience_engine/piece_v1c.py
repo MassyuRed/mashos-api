@@ -254,7 +254,7 @@ def _has_declaration_uncertainty(meaning: PieceSourceMeaning) -> bool:
                for marker in _UNCERTAIN.finditer(node.value))
 
 
-def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPlan:
+def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_understanding=None) -> PieceArtifactPlan:
     """Keep every source proposition and its dependent qualification together.
 
     Shared roles may suggest an intent, but cannot supply its words, speaker,
@@ -297,6 +297,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
     focal = False
     has_calendar_time_context = False
     text_nodes = piece_text_nodes(meaning)
+    keep_answered_self_understanding = (answered_self_understanding is not None
+        and answered_self_understanding.original_sentences == tuple(node.value for node in text_nodes))
     # At the saved field boundary, the conjunction refers to the preceding
     # thought. Other demonstratives still need an independent source binding.
     linked_action_start, linked_marker_width = -1, 0
@@ -451,7 +453,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning) -> PieceArtifactPla
         # source words through the existing duty/author; this grants neither
         # a selected state, a wish nor declaration eligibility.
         from .piece_refined import supplemental_feeling_account, supplemental_complete_self_account
-        if not (meaning.bound_complete_clause or feeling_account or written_state_account
+        if not (meaning.bound_complete_clause or keep_answered_self_understanding or feeling_account or written_state_account
                 or self_insight_account or literal_account
                 or scoped_action_account or past_self_account
                 or supplemental_feeling_account(meaning) or supplemental_complete_self_account(meaning)

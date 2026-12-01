@@ -2783,7 +2783,8 @@ def _semantic_v4_view(prepared):
     # the parent evidence registry, without replaying a LEAF/MERGE as WHOLE.
     request_ref = (prepared.request_ref if prepared.prompt_version in {SEMANTIC_MAP_OCCURRENCE_V11_PROFILE, *SEMANTIC_MAP_FACT_REFERENCE_PROFILES}
                    else prepared.parent.request_ref)
-    return replace(prepared.parent, material_json=prepared.material_json, request_ref=request_ref)
+    return replace(prepared.parent, material_json=prepared.material_json, request_ref=request_ref,
+                   complete_choice_source_json=prepared.parent.material_json if prepared.kind == 'MERGE' else '')
 
 
 def _semantic_independent_correction_fields(material):
@@ -4326,7 +4327,61 @@ def _scoped_concession_to_choice(field):
     return None
 
 
-def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False):
+def _unshown_original_choice_outcomes(prepared, material):
+    """Read omitted qualified originals solely as contrary choice evidence."""
+    if (not prepared.complete_choice_source_json or not material.get('omitted_ranges')
+            or prepared.active_source_updates or prepared.map_correction_sources_json):
+        return {}
+    omitted = {entry['field'] for entry in material['omitted_ranges']}
+    complete = {'fields': [field for field in json.loads(prepared.complete_choice_source_json)['fields']
+                           if field['field'] in omitted]}
+    sentences = _semantic_display_sentences(complete)
+    outcomes = {}
+    for field in complete['fields']:
+        quote = field['text']
+        if (choice := _original_complete_choice(field, quote, sentences)) is not None:
+            target, _, plain, _ = choice
+            outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
+        elif (concession := _scoped_concession_to_choice(field)) is not None:
+            target, condition, plain = concession
+            outcomes.setdefault(target, []).append((condition, plain))
+    return outcomes
+
+
+def _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes):
+    """Reject only authored two-case criteria that the original choices disprove."""
+    origins = _primary_structure_origins(material, nodes)
+    sentences = _semantic_display_sentences(material)
+    rejected = set()
+    for index, (_, axis) in enumerate(bindings):
+        if axis['scope'] != 'across_records' or len(axis['anchors']) != 2:
+            continue
+        cases, targets = [], set()
+        for anchor in axis['anchors']:
+            _, _, field, quote = origins[anchor]
+            case = _original_complete_choice(field, quote, sentences)
+            if case is None:
+                break
+            target, choice, plain, ending = case
+            targets.add(target)
+            cases.append((field['record'], anchor, quote, choice, plain, ending))
+        if len(cases) != 2 or len(targets) != 1:
+            continue
+        target, = targets
+        if target not in unshown_outcomes or not (pairs := _matching_original_choice_pairs(cases, godan=True)):
+            continue
+        (positive, _, _, factor, label), = pairs
+        condition = positive[3][0]
+        single_condition = {_primary_structure_text_key(text) for text in
+                            (factor, label, condition + 'か', condition + 'かどうか')}
+        if (_primary_structure_text_key(axis['decision_factor']) in single_condition
+                and not _matching_original_choice_pairs(cases, godan=True, other_outcomes=unshown_outcomes[target])):
+            rejected.add(index)
+    return rejected
+
+
+def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False,
+                                    unshown_outcomes=None):
     """Read independent opposite choices from complete original sentences."""
     if prepared.active_source_updates:
         return []
@@ -4339,7 +4394,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         corrected_records = {i for i, member in enumerate(prepared.frozen.members, 1)
                              if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
-    choices, groups, other_outcomes = {}, {}, {}
+    choices, groups = {}, {}
+    other_outcomes = {target: list(outcomes) for target, outcomes in (unshown_outcomes or {}).items()}
     # A full original sentence can disprove a comparison even if the model
     # did not select or classify it as a structural witness.
     for field in material['fields']:
@@ -4459,7 +4515,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     return visible
 
 
-def _v3_read_grouped_merge_choices(prepared, material, nodes, retained):
+def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
     if prepared.map_correction_sources_json or prepared.active_source_updates:
         return []
@@ -4486,7 +4542,8 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained):
         witnesses.append(dict(node_id=ref, title=quote, perspective='SELF', meaning='',
             units=[dict(evidence=[dict(field=number, quote=quote)], source_mode='RECORDED', unknowns=[])]))
         source_nodes[ref] = source_node
-    exact = _v3_read_original_choice_groups(prepared, material, witnesses, edges, bindings, godan=True)
+    exact = _v3_read_original_choice_groups(prepared, material, witnesses, edges, bindings, godan=True,
+                                            unshown_outcomes=unshown_outcomes)
     if not exact:
         return []
     group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
@@ -5519,6 +5576,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     if 'primary_structures' in packet:
         stage = material.get('history_stage', {}).get('kind')
         merge_witnesses_enabled = not received_plan and merge_source_reading and stage == 'MERGE'
+        unshown_outcomes = (_unshown_original_choice_outcomes(_semantic_v4_view(prepared), material)
+                           if merge_witnesses_enabled and merge_choice_groups else {})
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
@@ -5539,6 +5598,18 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
                 if not axes:
                     raise
+        if unshown_outcomes and bindings:
+            rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes)
+            if rejected:
+                def comparison_units(raw):
+                    return frozenset(anchor.rsplit('.', 1)[0] for anchor in raw['anchors'])
+
+                blocked = {comparison_units(raw) for i, (_, raw) in enumerate(bindings) if i in rejected}
+                bindings = [binding for i, binding in enumerate(bindings) if i not in rejected]
+                blocked.difference_update(comparison_units(raw) for _, raw in bindings)
+                axes = [axis for axis, _ in bindings]
+                edges = [edge for edge in edges if edge['relation_kind'] not in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
+                    or frozenset((edge['from_unit'], edge['to_unit'])) not in blocked]
         if derive_contrast_edges and bindings:
             _v3_admitted_choice_contrast_edges(material, nodes, bindings, edges,
                 literal_conditions=merge_witnesses_enabled and merge_choice_groups)
@@ -5549,7 +5620,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if axes and bindings:
                 if merge_witnesses_enabled and merge_choice_groups:
                     _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes, edges,
-                                                    retained_axes, existing=axes, godan=True)
+                        retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes)
                 elif stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
                     _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
@@ -5577,9 +5648,10 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if not axes and merge_witnesses_enabled and merge_choice_groups:
                 view = _semantic_v4_view(prepared)
                 axes = _v3_read_original_choice_groups(view, material, nodes,
-                    edges, retained_axes, godan=True)
+                    edges, retained_axes, godan=True, unshown_outcomes=unshown_outcomes)
                 if not axes:
-                    axes = _v3_read_grouped_merge_choices(view, material, nodes, retained_axes)
+                    axes = _v3_read_grouped_merge_choices(view, material, nodes, retained_axes,
+                        unshown_outcomes=unshown_outcomes)
                     grouped_merge_choices = bool(axes)
             if binding_error is not None and not axes:
                 raise binding_error
@@ -6907,6 +6979,8 @@ class AnalysisSemanticMapInput:
     active_source_updates: bool = False
     map_correction_sources_json: str = ''
     recover_witnessed_structures: bool = False
+    # Private admission input. Transport always uses material_json.
+    complete_choice_source_json: str = ''
 
     def messages(self, *, _lesson_stage=None):
         if self.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES:

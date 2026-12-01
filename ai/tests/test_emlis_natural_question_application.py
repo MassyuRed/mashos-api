@@ -297,7 +297,7 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
     assert len(messages) == (1 if first else 2)
 
 
-@pytest.mark.parametrize('case', ['help', 'invite'])
+@pytest.mark.parametrize('case', ['help', 'invite', 'book_market'])
 def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
         natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
@@ -316,7 +316,7 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
                '\n'
                'この新しい気づきを通じて、本人の自分への見方が少し深まったように感じます。'
                'その具体的な変化について、もう少し詳しく教えていただけますか？')
-    else:
+    elif case == 'invite':
         memo = '人を誘って白鳥を見に行くのは好きだと思っていました。どんなときに人を誘いたくなるのかはまだ分からない。'
         focus = 'どんなときに人を誘いたくなるのか'
         written = '私は、途中で帰る時間を自分で決められる集まりなら、声をかけてみたいと思いました。'
@@ -330,17 +330,40 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
                '\n'
                '\n'
                'その「まだ分からない」部分について、もう少し話してみませんか？')
+    else:
+        memo = '古本市では一人で棚を見るのが好きだと思っていました。どんなときに友人を誘いたくなるのかはまだ分からない。'
+        focus = 'どんなときに友人を誘いたくなるのか'
+        written = '私は、回る棚を先に自分で決められる日なら、友人と一緒に見て歩きたいです。'
+        observed = '回る棚を先に自分で決められる日なら、友人と一緒に見て歩きたいんですね。'
+        raw = focus + 'はまだ分からないんですね。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     details = json.dumps([dict(type='自己理解', strength='medium')])
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
                                     [parent, ['自己理解'], details])
     if case == 'help':
         insert_past(qdb, user, '以前は人に頼られたらどんなときも嬉しいと思っていました。')
+    if case == 'book_market':
+        insert_past(qdb, user, '前は、古本市では棚を一人で見て回る方が好きだと思っていました。')
     requests = []
+    answer_raw = ('古本市での一人での楽しみと、友人を誘いたい瞬間の条件が、あなたの言葉から確かに伝わってきました。'
+                     '以前は「一人で棚を回る方が好きだ」と感じていたけれど、今回は「回る棚を先に自分で決められる日なら、一緒に見て歩きたい」という具体的な希望が見えてきましたね。'
+                     '\n'
+                     '\n'
+                     'この変化は、単に「一人が好き」から「二人が好き」へと気持ちが入れ替わったわけではなく、あなたが古本市という場の中で、自分自身のペースや選択の自由をどう大切にしたいかという視点が、より明確になったからではないでしょうか。'
+                     '自分のペースで進めることが、結果として友人との共有をより心地よいものにするという気づきがあるように感じます。'
+                     '\n'
+                     '\n'
+                     'Emlis には、あなたが古本市という空間で、自分自身と他者との距離感をどう調整したいかという繊細な感覚を持っていることがよく分かります。'
+                     'その「自分で決められる日」という条件が、あなたにとっての理想の共有の形なのですね。')
 
     def complete(request):
         requests.append(json.loads(request.content))
-        text = raw if len(requests) == 1 else observed + 'どんな場合か、もう少し聞かせていただけますか？'
+        if len(requests) == 1:
+            text = raw
+        elif case == 'book_market':
+            text = answer_raw
+        else:
+            text = observed + 'どんな場合か、もう少し聞かせていただけますか？'
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
 
@@ -363,7 +386,8 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
     assert len(requests) == 2
 
 
-@pytest.mark.parametrize('case', ['captured', 'other_action', 'quoted', 'written_link', 'separate'])
+@pytest.mark.parametrize('case',
+    ['captured', 'other_action', 'quoted', 'written_link', 'separate', 'pottery', 'pottery_linked'])
 def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
         natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
@@ -391,9 +415,30 @@ def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
     elif case == 'separate':
         raw = '片づけ方の好みが、道具の置き場所によって違うと分かったんですね。昼に靴も拭いたのですね。'
 
+    elif case.startswith('pottery'):
+        before = '陶芸の釉薬は一人で選ぶ方が好きだ'
+        condition = '初めて使う色'
+        after = '教室の友人と一緒に選ぶのも好きだ'
+        history = '前は色に関係なく釉薬は一人で選ぶ方が好きだと思っていました。'
+        action = '帰宅して鍵の電池を替えました。'
+        raw = ('帰宅して鍵の電池を替えましたという、日々の小さな行動の積み重ねの中で、陶芸の釉薬選びという趣味の場面でも新しい気づきがあったんですね。'
+                     '\n'
+                     '\n'
+                     '以前は「色に関係なく一人で選ぶ方が好きだ」と思っていたけれど、初めて使う色なら「教室の友人と一緒に選ぶのも好きだと分かりました」という変化を、Emlis はとても温かく受け取っています。'
+                     '一人での静かな選択も、他者との共有による新しい発見も、どちらもあなたにとって大切なことなのだと感じます。'
+                     '\n'
+                     '\n'
+                     'このように、自分の好みが状況や相手によって柔軟に広がっていくことに気づけたのは、とても素敵なことだと思います。'
+                     '釉薬の色選びだけでなく、生活のさまざまな場面で「一人でやることも、誰かとやることも、どちらも好き」という感覚が広がっていくのを楽しみにしています。'
+                     '\n'
+                     '\n'
+                     'その具体的な気づき、どうやって感じ取ったのでしょうか？')
+
     memo = f'{before}と思っていました。{condition}なら、{after}と分かりました。'
     if case == 'written_link':
         memo += '昼に靴を拭いたことがきっかけでした。'
+    elif case == 'pottery_linked':
+        memo += '鍵の電池を替えたことがきっかけでした。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     details = json.dumps([dict(type='自己理解', strength='medium')])
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
@@ -412,12 +457,15 @@ def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
     owner = _active_application_owner(monkeypatch, source, 'paid')
     result = run(owner.start(user, parent))
-    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['state'] == ('RESPONSE_FAILED' if case == 'pottery_linked' else 'COMPLETED')
+    assert result['issued_count'] == 0
     assert history in requests[0]['messages'][-1]['content']
-    if case in {'captured', 'other_action'}:
+    if case in {'captured', 'other_action', 'pottery'}:
         assert result['current_observation']['text'] == (
             f'{before}と思っていたけれど、{condition}なら、{after}と分かったんですね。'
             '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+    elif case == 'pottery_linked':
+        assert result['current_observation'] is None
     else:
         assert result['current_observation']['text'] == raw
     assert run(owner.get(user, parent)) == result
