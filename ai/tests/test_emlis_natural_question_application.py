@@ -1910,6 +1910,13 @@ def test_already_written_personal_explanation_is_not_asked_again(natural_questio
 @pytest.mark.parametrize(('action', 'issued'), [
     ('その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。', 0),
     ('そう感じたのは、一緒に回っていた友だちが引っ越したためです。', 0),
+    ('寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。', 0),
+    ('さびしかったのは、一緒に回っていた友だちが引っ越したためです。', 0),
+    ('寂しくなかったのは、いつも一緒に回った祖父が来るからです。', 1),
+    ('悲しかったのは、一緒に回っていた友だちが引っ越したためです。', 1),
+    ('妹が寂しかったのは、いつも一緒に回った祖父が来られないからです。', 1),
+    ('昨日寂しかったのは、祖父が来られなかったからです。', 1),
+    ('「寂しかったのは、祖父が来られないからです」と妹が答えました。', 1),
     ('一緒に回っていた友だちが引っ越しました。', 1),
     ('別の話ですが、私が合唱を休むことにしたのは、のどが痛かったためです。', 1),
 ])
@@ -1924,23 +1931,51 @@ def test_plus_question_respects_explicit_reason_in_action_field(
     assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
     assert started['issued_count'] == issued
     assert calls[0]['current']['memo'] == memo and calls[0]['current']['memo_action'] == action
-    assert run(owner.get(user, parent))['pending_question'] == started['pending_question']
+    assert calls[0].get('response_purpose') == ({'stage': 'PRE_QUESTION'} if issued else None)
+    reread = run(owner.get(user, parent))
+    assert reread['pending_question'] == started['pending_question']
+    assert reread['current_observation'] == started['current_observation']
     assert len(calls) == 1
 
 
+def test_paid_home_receives_the_written_reason_in_one_saved_reply(natural_questions, qdb, monkeypatch):
+    memo = '地区の清掃に誘われたのに、寂しかった。'
+    action = '寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。'
+    body = ('清掃に誘われたとき、いつも一緒に回っていたお祖父さまと今年は回れないことが寂しかったんですね。'
+            'お誘いの話から、お祖父さまと一緒に回った時間のこともEmlisに伝わってきました。')
+    user, parent, _, calls = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+
+    async def provider(request):
+        calls.append(json.loads(request.material_json))
+        return NaturalReply(body, 'synthetic-single-provider', request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    completed = run(owner.start(user, parent))
+
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 0
+    assert completed['pending_question'] is None
+    assert completed['current_observation']['text'] == body
+    assert run(owner.get(user, parent))['current_observation'] == completed['current_observation']
+    assert len(calls) == 1 and calls[0]['current_answers'] == []
+
+
+@pytest.mark.parametrize(('action', 'reason_pattern'), [
+    ('その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。', '_LINKED_PERSONAL_REASON'),
+    ('寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。', '_NAMED_PERSONAL_REASON'),
+])
 def test_plus_can_answer_previously_issued_question_with_explicit_reason_in_action_field(
-        natural_questions, qdb, monkeypatch):
+        natural_questions, qdb, monkeypatch, action, reason_pattern):
     import re
 
     from cocolon_meaning_experience_engine import emlis_question
 
     memo = '地区の清掃に誘われたのに、寂しかった。'
-    action = 'その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。'
     user, parent, service, calls = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
     with monkeypatch.context() as previous_version:
-        previous_version.setattr(emlis_question, '_LINKED_PERSONAL_REASON', re.compile(r'(?!)'))
+        previous_version.setattr(emlis_question, reason_pattern, re.compile(r'(?!)'))
         started = run(owner.start(user, parent))
 
     assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1

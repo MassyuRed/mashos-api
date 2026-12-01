@@ -708,7 +708,14 @@ def split_linked_original_action(meaning, plan, body_blocks):
     if len(starts) != 1:
         return None
     start = starts[0].start()
-    return paragraph[:start], paragraph[start:], *body_blocks[1:]
+    thought = paragraph[:start]
+    if not memo.rstrip().endswith(('。', '！', '!')):
+        # Remove only the display separator after the exact complete first
+        # field. The signed source and independent per-field review stay exact.
+        if thought != memo.strip() + '。':
+            return None
+        thought = thought[:-1]
+    return thought, paragraph[start:], *body_blocks[1:]
 
 
 def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_feeling_anchor=False):

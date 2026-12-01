@@ -1164,11 +1164,13 @@ async def _generate_theme(prepared, material, generate):
             if candidate.text_key in prepared["verified_text_keys"]:
                 distinct_ids = set(prepared["distinct_history_ids"])
                 history = [row for row in history if row["id"] not in distinct_ids]
-            if not await _theme_has_new_answer(
+            new_answer = await _theme_has_new_answer(
                 {**direction, "scene": scene, "question": candidate.text},
                 history, generate,
-            ):
-                return QuestionRun(None, "rejected")
+            )
+            if new_answer is not True:
+                stage = "duplicate" if new_answer is False else None
+                return QuestionRun(None, "rejected", rejection_stage=stage)
             return QuestionRun(candidate, "selected")
         if reason == "repeat":
             return QuestionRun(None, "rejected", rejection_stage="duplicate")
@@ -1187,7 +1189,8 @@ async def _generate_theme(prepared, material, generate):
             })
 
 
-async def _theme_has_new_answer(question, history, generate):
+async def _theme_has_new_answer(question, history, generate) -> bool | None:
+    """Return True for a new answer, False for a confirmed repeat, or None if unresolved."""
     # A stored question supersedes the catalog's intended wording. Keep the
     # catalog projection only for archived positions that have no stored text.
     rows = [{"id": row["id"], "question": row["question"]} if row.get("question") else row for row in history]
@@ -1201,33 +1204,35 @@ async def _theme_has_new_answer(question, history, generate):
         if check == {"verdict": "distinct"}:
             continue
         if not remaining_rechecks or not check or set(check) != {"verdict", "id"}:
-            return False
+            return None
         if check["verdict"] != "repeat" or type(check["id"]) is not int:
-            return False
+            return None
         repeated_id = check["id"]
         repeated = next((row for row in batch if row["id"] == repeated_id), None)
         if not repeated or not repeated.get("question"):
-            return False
+            return None
         # Keep the earlier question first in the serialized provider prompt.
         pair_input = {
             "previous": repeated["question"], "question": question["question"],
         }
         pair = _json_object(await generate(_THEME_COMPARE_PAIR_SYSTEM_MESSAGE, pair_input))
         if not pair or set(pair) != {"previous_answer", "question_answer", "verdict"}:
-            return False
+            return None
         answers = pair["previous_answer"], pair["question_answer"]
         if any(not isinstance(answer, str) for answer in answers):
-            return False
+            return None
         previous_answer, question_answer = map(_normal, answers)
         if not previous_answer or not question_answer or pair["verdict"] not in ("repeat", "distinct"):
-            return False
+            return None
         if pair["verdict"] == "repeat" or previous_answer == question_answer:
             if not evidence_review_available:
-                return False
+                return None
             evidence_review_available = False
-            evidence = await generate(_THEME_COMPARE_EVIDENCE_SYSTEM_MESSAGE, pair_input)
+            evidence = _json_object(await generate(_THEME_COMPARE_EVIDENCE_SYSTEM_MESSAGE, pair_input))
             if not _theme_difference_has_text_evidence(evidence, pair_input):
-                return False
+                if pair["verdict"] == "repeat" and evidence == {"verdict": "repeat"}:
+                    return False
+                return None
         remaining_rechecks -= 1
         # Repeated false nominations from a broad batch warrant smaller
         # comparisons. Only independently cleared rows can be removed.
@@ -1241,8 +1246,7 @@ async def _theme_has_new_answer(question, history, generate):
     return True
 
 
-def _theme_difference_has_text_evidence(raw, pair):
-    value = _json_object(raw)
+def _theme_difference_has_text_evidence(value, pair):
     if not value or set(value) != {"verdict", "previous_excerpt", "question_excerpt", "difference"}:
         return False
     difference = value["difference"]

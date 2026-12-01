@@ -989,6 +989,106 @@ def test_v3_only_keeps_independent_decisions_supported_by_original_conditions(sh
     assert packet['primary_structures'] == [axis]
 
 
+@pytest.mark.parametrize('case', ['written_reason', 'verified_action_field', 'temporal_scope', 'same_field',
+                                  'separate_fields', 'other_action', 'other_actor', 'wanted_action',
+                                  'missing_negation', 'comparison'])
+def test_v3_directional_choice_requires_the_written_reason_for_that_action(case):
+    from test_analysis_cumulative import source_snapshot
+
+    condition = '木の板を固定できた'
+    action = '私は小さい棚を買った'
+    memo, memo_action = f'{condition}ので、{action}。', ''
+    if case == 'verified_action_field':
+        memo_action = f'{action}。'
+    elif case == 'temporal_scope':
+        memo = f'{condition}日には、{action}。'
+    elif case in ('same_field', 'comparison'):
+        memo = f'{condition}。{action}。'
+    elif case == 'separate_fields':
+        memo, memo_action = f'{condition}。', f'{action}。'
+    elif case == 'other_action':
+        memo = f'{condition}ので、私は作業を引き受けた。{action}。'
+    elif case == 'other_actor':
+        action = '弟が小さい棚を買った'
+        memo = f'{condition}ので、{action}。'
+    elif case == 'wanted_action':
+        action = '私は小さい棚を買いたかった'
+        memo = f'{condition}ので、{action}。'
+    elif case == 'missing_negation':
+        condition = '木の板を固定でき'
+        memo = f'{condition}なかったので、{action}。'
+
+    snapshot = source_snapshot(1, tier='plus')
+    snapshot['members'][0]['original'].update(memo=memo, memo_action=memo_action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot, prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+                                         primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    fields = {field['field_path']: field['field'] for field in material['fields']}
+    native_case = case in ('verified_action_field', 'separate_fields', 'comparison')
+    reason_quote, action_quote = condition, action
+    if native_case:
+        reason_quote = memo if memo_action else condition + '。'
+        action_quote += '。'
+    plan_nodes = []
+    body_nodes = {}
+    for index, (quote, field, kind) in enumerate((
+        (reason_quote, fields['memo'], 'STATE_CONTEXT'),
+        (action_quote, fields['memo_action'] if memo_action else fields['memo'], 'CHOICE_OUTPUT'),
+    ), 1):
+        ref = f'n{index}'
+        roots = [dict(field=field, quote=quote)]
+        plan_nodes.append(dict(node_id=ref, units=[dict(evidence=roots)]))
+        body_nodes[ref] = dict(units={
+            'u1': dict(evidence_ref=ref + '.u1', source_mode='RECORDED',
+                       fact_parts={core._semantic_fact_part_key(roots, 0): quote}, unknowns=[]),
+        }, node_kind=kind, perspective='SELF', title=quote, meaning='')
+    plan = dict(schema_version=core._semantic_v4_schema('PLAN'), nodes=plan_nodes)
+    bodies = dict(schema_version=core._semantic_v4_schema('NODES'),
+                  plan_sha256=core.semantic_map_hash(plan), nodes=body_nodes)
+    core.semantic_node_local_v4_nodes(prepared, plan, bodies)
+    joined = core._semantic_v4_join(plan, bodies)
+    comparison_label = '棚を買った場面と板を固定したこと'
+    label = comparison_label if case == 'comparison' else '板を固定できたことだけで選びました。'
+    edge = dict({'from': 'n1', 'to': 'n2'}, from_unit='n1.u1', to_unit='n2.u1',
+                from_source=reason_quote[:16], to_source=action_quote[:16], label=label,
+                relation_kind='CONTEXT_CONTRAST' if case == 'comparison' else 'CRITERION_EXPRESSION')
+    axes = []
+    if case == 'verified_action_field':
+        axes.append(dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='in_this_record', decision_factor='固定',
+            criterion='この場面では、木の板を固定できたことが小さい棚を買った理由として書かれています。',
+            case_reading='木の板を固定できたので、小さい棚を買いました。', heading='小さい棚を買った理由'))
+    relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(joined),
+                     qualification_review={}, edges=[edge],
+                     overview=dict(node_refs=['n1', 'n2'], title='棚を買った場面'), primary_structures=axes)
+
+    projected = core.semantic_node_local_v4_relations(prepared, plan, bodies, relations)
+    assert relations['edges'][0]['label'] == label
+    assert len(projected['nodes']) == 2
+    if case in ('written_reason', 'verified_action_field', 'comparison'):
+        accepted, = projected['edges']
+        assert (accepted['from'], accepted['to']) == ('n1', 'n2')
+        assert accepted['label'] == (comparison_label if case == 'comparison' else f'{condition}ので')
+    else:
+        assert projected['edges'] == []
+    if native_case:
+        choices = [[[(root['field'], root['quote']) for root in unit['evidence']] for unit in node['units']]
+                   for node in plan_nodes]
+        receipts = []
+        for phase, value in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,
+                (packet(prepared, choices), wire(prepared, plan, bodies), relations), strict=True):
+            messages = core.semantic_node_local_v4_messages(prepared, phase, plan=plan if phase != 'PLAN' else None,
+                nodes=bodies if phase == 'RELATIONS' else None)
+            assert accepts(value, messages), phase
+            raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+            receipts.append(dict(phase=phase, messages_sha256=core.semantic_map_hash(messages), raw=raw,
+                raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop', completion_tokens=100))
+        received = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
+        artifact, _ = maps.build_semantic_map(prepared, response(prepared, received))
+        graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+        assert [edge['label'] for edge in graph['edges']] == [edge['label'] for edge in projected['edges']]
+        assert len(graph['overview']['primary_structures']) == len(axes)
+
+
 def test_v3_keeps_a_written_choice_when_its_optional_meaning_adds_an_action():
     first = '通路に置ける幅だったので、私は小さい棚を買った。'
     second = '通路をふさぐ幅だと確かめたので、私は大きい棚を買わなかった。'

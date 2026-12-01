@@ -1291,7 +1291,7 @@ def test_theme_does_not_recheck_a_malformed_pair_verdict(pair):
     async def generate(system, payload):
         return json.dumps(next(responses))
 
-    assert not asyncio.run(_theme_has_new_answer(question, history, generate))
+    assert asyncio.run(_theme_has_new_answer(question, history, generate)) is None
 
 
 @pytest.mark.parametrize("confirm_difference", [True, False])
@@ -1316,7 +1316,8 @@ def test_theme_rechecks_distinct_verdict_with_identical_answer_labels(confirm_di
         calls.append((system, payload))
         return json.dumps(next(responses))
 
-    assert asyncio.run(_theme_has_new_answer({"question": current}, history, generate)) is confirm_difference
+    result = asyncio.run(_theme_has_new_answer({"question": current}, history, generate))
+    assert result is (True if confirm_difference else None)
     assert calls[2] == (_THEME_COMPARE_EVIDENCE_SYSTEM_MESSAGE, {"previous": previous, "question": current})
     if confirm_difference:
         assert calls[3] == (_THEME_COMPARE_SYSTEM_MESSAGE, {"question": current, "history": [other]})
@@ -1399,7 +1400,8 @@ def test_theme_keeps_paraphrases_blocked_without_text_evidence(evidence):
     async def generate(system, payload):
         return json.dumps(next(responses))
 
-    assert not asyncio.run(_theme_has_new_answer(question, history, generate))
+    result = asyncio.run(_theme_has_new_answer(question, history, generate))
+    assert result is (False if evidence == {"verdict": "repeat"} else None)
 
 
 @pytest.mark.parametrize("final_verdict", [{"verdict": "distinct"}, {"verdict": "repeat", "id": 3}])
@@ -1421,7 +1423,8 @@ def test_theme_checks_two_cited_questions_before_the_remaining_history(final_ver
         calls.append((system, payload))
         return json.dumps(next(responses))
 
-    assert asyncio.run(_theme_has_new_answer(question, history, generate)) is (final_verdict["verdict"] == "distinct")
+    result = asyncio.run(_theme_has_new_answer(question, history, generate))
+    assert result is (True if final_verdict["verdict"] == "distinct" else None)
     assert [payload["history"] for system, payload in calls if system == _THEME_COMPARE_SYSTEM_MESSAGE] == [
         history, history[1:], history[2:],
     ]

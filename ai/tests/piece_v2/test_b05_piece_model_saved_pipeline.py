@@ -389,6 +389,63 @@ def test_ordinary_piece_keeps_all_of_a_complete_linked_action_paragraph(
     _evidence(record['id'] + '-' + tier, result, seen)
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('action, model_action, linked', [
+    ('そのため、一覧を共有しました。', None, True),
+    ('その結果、一覧を共有しました', None, True),
+    ('窓口の掲示を確認しました。', None, False),
+    ('そのため、一覧を共有しました。', 'そのため、一覧を共有しませんでした。', True),
+])
+def test_ordinary_piece_writes_a_linked_complete_field_without_a_final_stop(
+        saved_piece_db, monkeypatch, tier, action, model_action, linked):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    memo = '問い合わせをすぐ探せるように、種類別の一覧を作成しました'
+    record = dict(id='linked-complete-memo-without-stop',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], {'memo_0': memo, 'memo_action_1': model_action or action},
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if model_action is not None:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    else:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        expected = memo + '。' + action if linked else memo
+        assert result['detail']['content_payload']['body_blocks'] == [expected]
+        assert result['detail']['piece_text'] == expected
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+        _evidence(record['id'] + '-' + tier, result, seen)
+    assert list(seen[0]['prepared']['control']['field_slots']) == (
+        ['memo_0', 'memo_action_1'] if linked else ['memo_0'])
+
+
+def test_completing_the_display_stop_does_not_displace_a_linked_field_at_the_essay_limit(
+        saved_piece_db, monkeypatch):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_content_policy import ENVELOPES
+
+    action = 'そのため、案内表を共有しました。'
+    prefix = '受付で聞かれたことを確かめながら、'
+    ending = 'の案内表を作成しました'
+    # A synthetic display-size boundary. The source supplies the same words
+    # for both model and independent review; adding a stop alone would overflow.
+    limit = ENVELOPES['short_essay'][1]
+    memo = prefix + '町' * (limit - len(prefix + ending + action)) + ending
+    record = dict(id='linked-complete-memo-at-display-limit',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], [memo, action],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier='free')
+    assert result['detail']['content_payload']['body_blocks'] == [memo, action]
+    assert result['detail']['piece_text'] == memo + '\n\n' + action
+    _evidence(record['id'], result, seen)
+
+
 @pytest.mark.parametrize('variant', [
     'recorded', 'another_request', 'different_work', 'declined', 'invented_reason',
 ])

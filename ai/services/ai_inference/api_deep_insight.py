@@ -298,7 +298,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
             if (command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
                     and prepared["question_key"] is not None):
-                # A stored question can match a different catalog position.
+                # Another position can still ask for a different answer.
                 # Keep the same slot, deadline and history for one other position.
                 alternate, alternate_sources = prepare_question_material(material, lane="theme", theme=command.theme,
                     excluded_theme_keys=(prepared["question_key"],))

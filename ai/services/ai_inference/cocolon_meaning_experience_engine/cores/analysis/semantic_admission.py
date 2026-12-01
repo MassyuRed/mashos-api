@@ -3864,6 +3864,41 @@ def _choice_comparison_covers(text, left, right, *, literal_conditions=False, li
                                         literal_conditions=literal_conditions, literal_actions=literal_actions)))
 
 
+def _v3_written_choice_reason(reason_origin, choice_origin, sentences):
+    """Check that both selected passages meet in the same written causal clause."""
+    _, reason_unit, reason_field, reason_quote = reason_origin
+    node, choice_unit, choice_field, choice_quote = choice_origin
+    if (reason_field['record'] != choice_field['record']
+            or reason_unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT')
+            or choice_unit['source_mode'] != 'RECORDED'
+            or reason_unit['unknowns'] or choice_unit['unknowns']):
+        return None
+
+    stops = ' 、，,。．.\t'
+    same_field = reason_field['field'] == choice_field['field']
+    if not same_field and (
+            (reason_field['source_role'], reason_field['field_path']) != ('ORIGINAL_INPUT', 'memo')
+            or (choice_field['source_role'], choice_field['field_path']) != ('ORIGINAL_INPUT', 'memo_action')
+            or choice_quote not in sentences.get(choice_field['field'], ())):
+        return None
+
+    reason_quote = reason_quote.rstrip(stops)
+    choice_quote = choice_quote.rstrip(stops)
+    for sentence in sorted(sentences.get(reason_field['field'], ())):
+        link = _CHOICE_LINK.search(sentence)
+        if link is None:
+            continue
+        label = sentence[:link.end()]
+        complete_reason = reason_quote == sentence.rstrip(stops)
+        if not complete_reason and (not same_field or reason_quote not in (sentence[:link.start()], label)):
+            continue
+        choice = _choice_from_origin((node, choice_unit, reason_field, sentence), sentences)
+        if (choice and choice_quote == choice[1] and _CHOICE_SELF_ACTOR.match(choice[1])
+                and _semantic_map_text(label, 80)):
+            return label
+    return None
+
+
 def _v3_decision_edges(edges, material, nodes):
     fields = {field['field']: field for field in material['fields']}
     sentences = _semantic_display_sentences(material)
@@ -3879,6 +3914,20 @@ def _v3_decision_edges(edges, material, nodes):
             node, unit = units[edge[side + '_unit']]
             endpoints.append([(node, unit, fields[root['field']], root['quote']) for root in unit['evidence']
                               if edge[side + '_source'] in _semantic_source_cues(root['quote'])])
+        from_node, _ = units[edge['from_unit']]
+        to_node, _ = units[edge['to_unit']]
+        if (edge['relation_kind'] == 'CRITERION_EXPRESSION'
+                and from_node['perspective'] == to_node['perspective'] == 'SELF'
+                and from_node['node_kind'] in ('SELF_POSITION', 'STATE_CONTEXT')
+                and to_node['node_kind'] == 'CHOICE_OUTPUT'):
+            # The application draws this shape as a reason pointing at a choice.
+            # A shared record or separately cited facts do not establish causality.
+            labels = {label for first in endpoints[0] for second in endpoints[1]
+                      if (label := _v3_written_choice_reason(first, second, sentences)) is not None}
+            if len(labels) == 1:
+                label, = labels
+                retained.append(dict(edge, label=label))
+            continue
         if len({field['record'] for group in endpoints for _, _, field, _ in group}) == 1:
             retained.append(edge)
             continue

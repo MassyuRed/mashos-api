@@ -145,8 +145,9 @@ SAVED_PIECE_PARAGRAPH_BREAK = re.compile(f'[{SAVED_PIECE_PARAGRAPH_SEPARATORS}]'
 
 def saved_action_link_marker(memo: str, action: str) -> str | None:
     """Read an explicit link between two single-paragraph authored fields."""
-    if SAVED_PIECE_PARAGRAPH_BREAK.search(memo + action) or not memo.rstrip().endswith(('。', '！', '!')):
+    if SAVED_PIECE_PARAGRAPH_BREAK.search(memo + action):
         return None
+    memo = memo.rstrip()
     action = action.rstrip()
     link = re.fullmatch(
         r'(?P<marker>(?:だから|そのため|このため|その結果|結果として)[、，,])'
@@ -154,10 +155,15 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
         action)
     if link is None:
         return None
+    from piece_v2_generation import _is_unpunctuated_account
+    if not memo.endswith(('。', '！', '!')):
+        # A known complete clause may omit its written stop. The next field's
+        # connective cannot complete a fragment or extend a multi-clause memo.
+        if re.search(r'[。！？!?]', memo) or not _is_unpunctuated_account(memo):
+            return None
     marker = link['marker']
     first, *continuations = re.split(r'[。！!]', link['body'])
     if continuations or not action.endswith(('。', '！', '!')):
-        from piece_v2_generation import _is_unpunctuated_account
         if not _is_unpunctuated_account(first):
             return None
     if continuations:
@@ -1535,13 +1541,15 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         if len(spans) != 2 or bound_complete_clause:
             raise unavailable('piece_memo_selection_invalid')
         spans = spans[:1]
+    marker = saved_action_link_marker(*parts) if len(spans) == 2 else None
     for index, (key, start, end) in enumerate(spans):
-        # The selected final field may omit stops under the existing account
-        # grammar. An earlier field cannot borrow the next field's ending.
-        marker = saved_action_link_marker(*parts) if key == 'memo_action' and len(parts) == 2 else None
-        _sentences(source.original_text[start:end], allow_unpunctuated_account=index == len(spans) - 1,
+        # An explicitly linked earlier field must independently prove its
+        # own complete account, exactly like the selected final field.
+        _sentences(source.original_text[start:end],
+                   allow_unpunctuated_account=index == len(spans) - 1 or marker is not None,
                    bound_complete_clause=bound_complete_clause and key == 'memo',
-                   linked_action_marker=marker or '', saved_paragraphs=True, allow_written_labels=True)
+                   linked_action_marker=(marker or '') if key == 'memo_action' else '',
+                   saved_paragraphs=True, allow_written_labels=True)
     return tuple(spans)
 
 

@@ -1135,7 +1135,7 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
     and require the source reader to validate every published proposition.
     """
     from piece_v2_content_policy import (
-        _piece_model_source_blocks, _piece_model_without_final_period,
+        _piece_model_source_blocks, _piece_model_without_final_period, _validate_text_envelope,
         split_linked_original_action, validate_piece_model_preservation,
     )
     if type(body_blocks) is not tuple or not body_blocks or any(type(b) is not str for b in body_blocks):
@@ -1179,9 +1179,17 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
                 and type(meaning.source) in (PieceCorrectedSourceSnapshot, PieceDeepInsightSourceSnapshot)):
             source_formats = tuple(fmt for fmt in source_formats if fmt in plan.eligible_formats)
         if realization_profile == MODEL_MEMO_SELECTION_PROFILE and len(blocks) >= 2:
-            joined = (''.join(blocks[:2]), *blocks[2:])
+            separator = '' if blocks[0].endswith(('。', '！', '!')) else '。'
+            joined = (separator.join(blocks[:2]), *blocks[2:])
             if split_linked_original_action(meaning, plan, joined) == blocks:
-                blocks = joined
+                try:
+                    _validate_text_envelope('\n\n'.join(joined), joined, 'short_essay')
+                except PieceContractError:
+                    # Keep the two admitted paragraphs if the added stop
+                    # would make the visible essay exceed its existing limit.
+                    pass
+                else:
+                    blocks = joined
         text = '\n\n'.join(blocks)
         review = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                               'short_essay', ('short_essay',))

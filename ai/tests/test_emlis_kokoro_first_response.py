@@ -321,7 +321,7 @@ def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph
     ({'平穏': 'strong'}, {'平穏': 'medium'}, 24, False, 'v2',
      '前日の記録にも平穏があり、今回はそのときより弱く記録していましたね。'),
     ({'平穏': None}, {'平穏': 'medium'}, 1, False, 'v1',
-     '同じ日の前の記録にも平穏を残していましたね。'),
+     '同じ日の前の記録では強い悲しみ、今回は平穏を選んでいましたね。'),
     ({'平穏': 'weak'}, {'平穏': 'medium'}, 1, True, 'v1',
      '同じ日の前の記録にも平穏を残していましたね。'),
     ({'喜び': 'strong', '平穏': 'weak'}, {'喜び': 'weak', '平穏': 'medium'}, 1, False, 'v3',
@@ -336,8 +336,8 @@ def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph
      '前日の記録では喜び、今回は悲しみを選んでいましたね。'),
     ({'不安': 'strong'}, {'喜び': 'strong', '平穏': 'weak'}, 1, False, 'v6',
      '同じ日の前の記録では強い不安、今回は強い喜びと平穏を選んでいましたね。'),
-    ({'平穏': None, '喜び': 'medium'}, {'喜び': 'medium', '平穏': 'strong'}, 1, False, 'v1',
-     '同じ日の前の記録にも喜びと平穏を残していましたね。'),
+    ({'平穏': None, '喜び': 'medium'}, {'喜び': 'medium', '平穏': 'strong'}, 1, False, 'v6',
+     '同じ日の前の記録では喜び、今回は喜びと強い平穏を選んでいましたね。'),
     ({'喜び': 'strong', '平穏': 'weak'}, {'喜び': 'weak', '平穏': 'medium'}, 1, True, 'v1',
      '同じ日の前の記録にも喜びと平穏を残していましたね。'),
 ])
@@ -357,6 +357,9 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
         rows.append(record(user, before - timedelta(minutes=2), {'悲しみ': 'strong'}))
     if earlier == {'平穏': None}:
         previous.update(emotion_details=None, emotions=['平穏'])
+        reference = rows[-1]
+    else:
+        reference = previous
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
         assert user_id == user and current_id == parent and end == before
@@ -381,12 +384,12 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
     observation = next(event['payload'] for event in saved['events'] if event['kind'] == 'OBSERVATION')
     assert observation['text'] == BODY
     assert observation['kokoro_comparison']['version'] == f'emlis.kokoro.comparison.{version}'
-    assert observation['kokoro_comparison']['source_id'] == previous['id']
+    assert observation['kokoro_comparison']['source_id'] == reference['id']
     assert run(service.get(user, parent)) == created
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
     assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
-    previous['is_secret'] = True
+    reference['is_secret'] = True
     assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
     assert len(model_calls) == 1 and 'kokoro' not in model_calls[0].material_json
 

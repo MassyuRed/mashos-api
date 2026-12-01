@@ -251,12 +251,15 @@ def test_plus_can_revisit_theme_during_cooldown_and_read_preexisting_records(api
     assert [name for name, _ in calls] == ["deep_insight_state"] * 4
 
 
-@pytest.mark.parametrize("alternate_repeats", [False, True])
+@pytest.mark.parametrize(("match", "alternate_repeats"), [
+    ("literal", False), ("literal", True),
+    ("semantic", False), ("semantic", True), ("unconfirmed", False),
+])
 def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
-        api_harness, monkeypatch, alternate_repeats):
+        api_harness, monkeypatch, match, alternate_repeats):
     from cocolon_meaning_experience_engine.deep_insight_question import (
-        _THEME_COMPARE_SYSTEM_MESSAGE, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
-        _theme_position_key,
+        _THEME_COMPARE_EVIDENCE_SYSTEM_MESSAGE, _THEME_COMPARE_PAIR_SYSTEM_MESSAGE, _THEME_COMPARE_SYSTEM_MESSAGE,
+        _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
     )
 
     client, state, calls, _, context = api_harness
@@ -264,7 +267,10 @@ def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
     theme = "日々の過ごし方"
     original = "用事の間に少しだけ空き時間ができたとき、ひと休みするか小さな用事を済ませるか、何が決め手になりますか？"
     alternate = "外出の予定が天気で変わりそうなとき、天気がどう変わると、出かける時刻をずらしますか？"
-    prior_questions = [original, alternate] if alternate_repeats else [original]
+    prior = original if match == "literal" else (
+        "予定と予定の間に少し時間が空いたら、休息と短い用事のどちらにするかを何で決めますか？"
+    )
+    prior_questions = [prior, alternate] if alternate_repeats else [prior]
     context["theme_value"]["questions"] = [
         {"question_key": f"legacy-{index}", "question_text": text}
         for index, text in enumerate(prior_questions)
@@ -290,10 +296,21 @@ def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
             drafts.append(question)
             return json.dumps({"question": question.split("、", 1)[1]}, ensure_ascii=False)
         if system.startswith(_THEME_READ_SYSTEM_MESSAGE):
-            assert payload["answer_kind"] == "change" and payload["body"] in alternate
+            assert payload["answer_kind"] == ("priority" if len(drafts) == 1 else "change")
+            assert payload["body"] in drafts[-1]
             return '{"verdict":"accept"}'
+        if system in (_THEME_COMPARE_PAIR_SYSTEM_MESSAGE, _THEME_COMPARE_EVIDENCE_SYSTEM_MESSAGE):
+            assert payload == {"previous": prior, "question": original}
+            if system == _THEME_COMPARE_PAIR_SYSTEM_MESSAGE:
+                target = "短い空き時間を休息か用事のどちらに使うかの決め手"
+                return json.dumps({"verdict": "repeat", "previous_answer": target, "question_answer": target},
+                                  ensure_ascii=False)
+            return '{"verdict":"repeat"}' if match == "semantic" else '{"verdict":"unknown"}'
         assert system == _THEME_COMPARE_SYSTEM_MESSAGE
-        assert payload["question"] == alternate and payload["history"] == [{"id": 1, "question": original}]
+        assert payload["question"] == drafts[-1]
+        assert payload["history"] == [{"id": i, "question": text} for i, text in enumerate(prior_questions, 1)]
+        if len(drafts) == 1:
+            return '{"verdict":"repeat","id":1}'
         return '{"verdict":"distinct"}'
 
     async def rpc(name, payload, *, timeout):
@@ -312,11 +329,12 @@ def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
     monkeypatch.setattr(api, "sb_post_rpc", rpc)
     response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
     assert response.status_code == 200
-    assert drafts == [original, alternate]
-    assert tried == [_theme_position_key(theme, "between_tasks", "priority"),
+    assert drafts == ([original] if match == "unconfirmed" else [original, alternate])
+    expected_keys = [_theme_position_key(theme, "between_tasks", "priority"),
                      _theme_position_key(theme, "weather", "change")]
+    assert tried == expected_keys[:len(drafts)]
     writes = [payload for name, payload in calls if name == "deep_insight_issue_grounded"]
-    if alternate_repeats:
+    if alternate_repeats or match == "unconfirmed":
         assert response.json()["status"] == "no_question" and writes == []
     else:
         question = response.json()["question"]

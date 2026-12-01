@@ -54,12 +54,14 @@ def test_actual_input_shape_counts_records_once_and_strength_weights_sum_to_100(
     assert "memo" not in str(result)
 
 
-def test_export_uses_same_observed_rows_and_preserves_unrecorded_strength():
+def test_export_uses_same_observed_emotions_and_their_recorded_strengths():
     rows = [
         dict(row("2026-11-08T08:10:00+09:00", ("喜び", "weak"), ("不安", "strong")), memo="private"),
-        dict(row("2026-11-08T09:45:00+09:00", id="legacy"), emotions=["平穏"]),
+        row("2026-11-08T09:45:00+09:00", ("平穏", "medium"), id="medium"),
+        dict(row("2026-11-08T10:00:00+09:00", id="tags-only"), emotions=["喜び"]),
+        row("2026-11-08T11:00:00+09:00", ("悲しみ", None)),
         row("2026-11-08T12:00:00+09:00", ("怒り", "strong"), secret=True),
-        row("2026-11-08T13:00:00+09:00", ("自己理解", "strong")),
+        row("2026-11-08T13:00:00+09:00", ("自己理解", "medium")),
         row("2026-11-08T22:00:00+09:00", ("怒り", "medium")),
         row("2026-11-07T17:30:00+09:00", ("怒り", "medium")),
     ]
@@ -81,10 +83,7 @@ def test_export_uses_same_observed_rows_and_preserves_unrecorded_strength():
         {"key": "joy", "weight": 1, "strength": "weak"},
         {"key": "anxiety", "weight": 3, "strength": "strong"},
     ]
-    assert second["emotions"] == [{"key": "calm", "weight": 2, "strength": None}]
-    today = build(rows, history_start_utc=start)
-    assert today["time_buckets"][1]["records"] == last_day["records"]
-    assert today["summary"] == exported["summary"]
+    assert second["emotions"] == [{"key": "calm", "weight": 2, "strength": "medium"}]
     assert "memo" not in str(exported)
 
 
@@ -112,14 +111,13 @@ def test_selected_export_spans_months_and_keeps_both_jst_boundary_dates():
     assert across["summary"]["input_count"] == 3
 
 
-@pytest.mark.parametrize("details,legacy_tags,weight,strength", [
-    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "strong"}], [], 3, "strong"),
-    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "unknown"}], [], 1, "weak"),
-    ([], ["joy", "喜び"], 2, None),
+@pytest.mark.parametrize("details,weight,strength", [
+    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "strong"}], 3, "strong"),
+    ([{"type": "喜び", "strength": "weak"}, {"type": "joy", "strength": "unknown"}], 1, "weak"),
 ])
-def test_chart_counts_one_strength_per_emotion_per_record(details, legacy_tags, weight, strength):
+def test_chart_counts_one_strength_per_emotion_per_record(details, weight, strength):
     duplicate = dict(row("2026-11-08T09:10:00+09:00", id="duplicate"),
-                     emotion_details=details, emotions=legacy_tags)
+                     emotion_details=details)
     another = row("2026-11-08T10:10:00+09:00", ("喜び", "weak"), ("不安", "medium"), id="another")
 
     for period in ("today", "week", "month"):
@@ -128,7 +126,7 @@ def test_chart_counts_one_strength_per_emotion_per_record(details, legacy_tags, 
         assert result["summary"]["emotion_weights"]["joy"] == weight + 1
         assert result["summary"]["emotion_weights"]["anxiety"] == 2
     records = build([duplicate, another])["time_buckets"][1]["records"]
-    assert records[0]["emotions"] == [{"key": "joy", "weight": weight, "strength": strength}]
+    assert records[0]["emotions"] == [{"key": "joy", "weight": weight}]
     assert weather._recorded_emotion_selection(duplicate) == {"喜び": strength}
 
 
@@ -257,13 +255,6 @@ async def test_authenticated_route_allows_historical_free_reads_and_rereads_new_
         assert len(exported.json()["items"][-1]["records"]) == 6
         source.append(row("2026-11-08T21:20:00+09:00", ("SelfInsight", "strong")))
         assert (await get_weather("?revisions_only=true")).json()["periods"] == revisions["periods"]
-        source[0]["emotion_details"][0].pop("strength")
-        detail = (await get_weather("?period=today&anchor=2026-11-08")).json()
-        assert detail["time_buckets"][1]["records"][0]["emotions"][0] == {"key": "joy", "weight": 2, "strength": None}
-        assert detail["summary"]["emotion_weights"]["joy"] == 4
-        unspecified = (await get_weather("?revisions_only=true")).json()["periods"]
-        assert detail["revision"] == unspecified["today"]["revision"]
-        assert all(unspecified[p]["revision"] != revisions["periods"][p]["revision"] for p in unspecified)
         source[0]["emotion_details"][0]["strength"] = "weak"
         corrected = (await get_weather("?revisions_only=true")).json()["periods"]
         assert all(corrected[p]["revision"] != revisions["periods"][p]["revision"] for p in corrected)

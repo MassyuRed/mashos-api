@@ -175,32 +175,26 @@ def _map_emotion_key(value: Any) -> Optional[str]:
     return None
 
 
-def _normalize_details(row: Dict[str, Any]) -> List[Dict[str, Any]]:
-    details = row.get("emotion_details") if isinstance(row.get("emotion_details"), list) else None
-    if isinstance(details, list) and details:
-        return [item for item in details if isinstance(item, dict)]
-    emotions = row.get("emotions") if isinstance(row.get("emotions"), list) else []
-    return [{"type": token} for token in emotions if str(token or "").strip()]
-
-
-def _row_emotion_selection(row: Dict[str, Any]) -> Dict[str, Optional[str]]:
-    selected: Dict[str, Optional[str]] = {}
-    for item in _normalize_details(row):
+def _row_emotion_selection(row: Dict[str, Any]) -> Dict[str, str]:
+    selected: Dict[str, str] = {}
+    details = row.get("emotion_details")
+    if not isinstance(details, list):
+        return selected
+    for item in details:
+        if not isinstance(item, dict):
+            continue
         key = _map_emotion_key(item.get("type") or item.get("emotion") or item.get("key"))
         if not key:
             continue
-        selected.setdefault(key, None)
         strength = str(item.get("strength") or item.get("level") or "").strip().lower()
-        # Legacy aliases can repeat a selection. Keep the strongest explicit
-        # choice, independent of the chart's fallback for an unstated strength.
-        if STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected[key] or "", 0):
+        if STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected.get(key, ""), 0):
             selected[key] = strength
     return selected
 
 
 def _row_emotion_weights(row: Dict[str, Any]) -> Dict[str, int]:
     selected = _row_emotion_selection(row)
-    return {key: STRENGTH_SCORE[selected[key] or "medium"] if key in selected else 0 for key in EMOTION_KEYS}
+    return {key: STRENGTH_SCORE.get(selected.get(key, ""), 0) for key in EMOTION_KEYS}
 
 
 def _dominant_key_from_weights(weights: Dict[str, int]) -> Optional[str]:
@@ -361,8 +355,9 @@ def build_current_kokoro_weather_from_rows(
     for row in usable_rows:
         weights = _row_emotion_weights(row)
         dominant = _dominant_key_from_weights(weights)
-        if dominant:
-            row_dominants.append(dominant)
+        if dominant is None:
+            continue
+        row_dominants.append(dominant)
         temp = _row_temperature(weights)
         if temp is not None:
             row_temperatures.append(temp)
@@ -547,23 +542,21 @@ def _live_weather_rows(rows, read_start, end, now):
 
 
 def _live_weather_revision(rows):
-    observed = []
-    for row in rows:
-        entry = (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
-        unrecorded = [key for key, strength in _row_emotion_selection(row).items() if strength is None]
-        # An unrecorded strength and an explicit medium have the same weight
-        # but different detail text. Keep existing revisions for explicit rows.
-        observed.append((*entry, sorted(unrecorded)) if unrecorded else entry)
+    # Use the displayed timestamp and normalized strengths. Notes, statuses
+    # that change as time elapses, and self-understanding rows do not enter.
+    observed = [
+        (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
+        for row in rows
+    ]
     return hashlib.sha256(json.dumps(observed, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 
-def _live_weather_record(row: Dict[str, Any]) -> Dict[str, Any]:
-    selected = _row_emotion_selection(row)
+def _live_weather_export_record(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
         "emotions": [
-            {"key": key, "weight": STRENGTH_SCORE[selected[key] or "medium"], "strength": selected[key]}
-            for key in EMOTION_KEYS if key in selected
+            {"key": key, "weight": STRENGTH_SCORE[strength], "strength": strength}
+            for key, strength in _row_emotion_selection(row).items()
         ],
     }
 
@@ -599,7 +592,7 @@ def build_live_kokoro_weather_from_rows(
             item["status"] = "future"
         item["partial_history"] = day < read_start < next_day
         if include_records:
-            item["records"] = [_live_weather_record(row) for row in day_rows]
+            item["records"] = [_live_weather_export_record(row) for row in day_rows]
         days.append(item)
         day = next_day
     buckets = []
@@ -613,7 +606,10 @@ def build_live_kokoro_weather_from_rows(
                 item["status"] = "future"
             elif bucket_end <= read_start:
                 item["status"] = "outside_history"
-            item["records"] = [_live_weather_record(row) for row in bucket_rows]
+            item["records"] = [{
+                "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
+                "emotions": [{"key": emotion, "weight": weight} for emotion, weight in _row_emotion_weights(row).items() if weight],
+            } for row in bucket_rows]
             buckets.append(item)
     return {
         "version": "kokoro.weather.live.v1", "period": period, "revision": _live_weather_revision(usable),

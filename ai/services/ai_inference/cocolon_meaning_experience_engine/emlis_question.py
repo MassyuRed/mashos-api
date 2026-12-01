@@ -28,8 +28,20 @@ _PERSONAL_MEANING = re.compile(
     r"(?:ようで|と思って)[、,].{0,12}(?:重|寂|悲|怖|嬉|うれ|つら)|"
     r"と思った$"
 )
-_LINKED_PERSONAL_REASON = re.compile(
-    r"(?:その理由は|そう感じたのは)[、,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)です[。．.]?"
+_COMPLETE_PERSONAL_REASON = r"[、，,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)です[。．.]?"
+_LINKED_PERSONAL_REASON = re.compile(rf"(?:その理由は|そう感じたのは){_COMPLETE_PERSONAL_REASON}")
+_NAMED_FEELING = (
+    r"(?P<stem>嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|楽し|重|しんど)"
+    r"(?P<ending>くなかった|くない|かった|い)"
+)
+_FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '寂し', '辛': 'つら', 'こわ': '怖'}
+_RECEIVED_REACTION = re.compile(
+    r"(?:(?:のに|けれども?|けど|が)[、，,]?|[、，,])[ \t\u3000]*"
+    r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
+    rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
+)
+_NAMED_PERSONAL_REASON = re.compile(
+    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_FEELING}のは{_COMPLETE_PERSONAL_REASON}"
 )
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
@@ -484,6 +496,17 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision, prompt)
 
 
+def _action_states_received_reaction_reason(region, event, action):
+    """A reason in the other field can explicitly name this event's feeling."""
+    reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
+    reason = _NAMED_PERSONAL_REASON.fullmatch(action)
+    if not reaction or not reason:
+        return False
+    reaction_stem = _FEELING_ALIASES.get(reaction['stem'], reaction['stem'])
+    reason_stem = _FEELING_ALIASES.get(reason['stem'], reason['stem'])
+    return reaction_stem == reason_stem and reaction['ending'] == reason['ending']
+
+
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False):
@@ -543,7 +566,9 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         # Keep already issued questions canonical when validating an answer.
         if (q3 and respect_control and not thread.answers and nucleus.source_fields == ("memo",)
                 and region.strip().rstrip("。．.") == texts[0].strip().rstrip("。．.")
-                and _LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())):
+                and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
+                     or _action_states_received_reaction_reason(
+                         region.strip().rstrip("。．."), event, texts[1].strip()))):
             continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
