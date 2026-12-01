@@ -94,6 +94,7 @@ async function run() {
     '20261107071033_analysis_semantic_map_wire.sql',
     '20261114032520_analysis_interpretation_correction_sources.sql',
     '20261114120000_analysis_if_route_artifacts.sql',
+    '20261201051231_analysis_if_history_offsets.sql',
   ]) {
     await db.exec(fs.readFileSync(path.join(root, 'supabase/migrations', file), 'utf8'));
   }
@@ -214,6 +215,15 @@ async function run() {
   assert.deepEqual(storedSet.items[0].storage, fx.set_storage);
   assert.deepEqual(storedIntent.items[0].storage, fx.saved_storage);
   assert.equal(storedIntent.items[0].storage.bundle.primary_artifact.selected_scenario_ref, chosen);
+  for (const kind of ['scenario_set', 'saved_intent']) {
+    assert.equal((await read(kind, null, { limit: 1 })).items.length, 1);
+    assert.deepEqual(await read(kind, null, { limit: 1, offset: 10001 }),
+      { items: [], subscription_tier: 'premium' });
+    assert.deepEqual((await read(kind, null, { limit: 1, offset: 10001, user: other })).items, []);
+    for (const page of [{ offset: -1 }, { limit: 101 }]) {
+      await assert.rejects(() => read(kind, null, page), error => error.code === '22023');
+    }
+  }
   for (const [table, id] of [['analysis_if_scenario_sets', setId], ['analysis_saved_route_intents', savedId]]) {
     await db.query(`update public.${table} set storage=storage where id=$1`, [id]);
     await conflict(() => db.query(`update public.${table} set storage=storage || '{"content_text":"changed"}'::jsonb where id=$1`, [id]));

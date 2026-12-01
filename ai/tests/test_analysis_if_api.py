@@ -157,9 +157,17 @@ class AnalysisIfApiTests(unittest.IsolatedAsyncioTestCase):
         self.service.create_scenario_set.assert_not_awaited()
         self.service.save_intent.assert_not_awaited()
 
+    async def test_history_offsets_beyond_original_total_cap_reach_both_owners(self):
+        for root, kind in ((IF_PATH, "scenario_set"), (SAVED_PATH, "saved_intent")):
+            for offset in (10_001, 2_147_483_647):
+                listed = await self.request("GET", root, params={"limit": 12, "offset": offset})
+                self.assertEqual(listed.status_code, 200, listed.text)
+                self.service.list_artifacts.assert_awaited_with(OWNER, kind=kind, limit=12, offset=offset)
+                self.assertEqual(listed.headers["cache-control"], "private, no-store")
+
     async def test_invalid_page_or_artifact_identity_never_reaches_storage(self):
         for root in (IF_PATH, SAVED_PATH):
-            for suffix in ("?limit=0", "?limit=101", "?offset=-1", "?offset=10001",
+            for suffix in ("?limit=0", "?limit=101", "?offset=-1", "?offset=2147483648",
                            "/not-an-artifact-uuid"):
                 response = await self.request("GET", root + suffix)
                 self.assertEqual(response.status_code, 422, response.text)

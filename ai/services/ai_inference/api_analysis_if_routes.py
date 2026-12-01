@@ -15,6 +15,10 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from api_account_visibility import _require_user_id
 
 
+# The existing PostgreSQL RPC takes a signed integer offset.
+_MAX_RPC_OFFSET = 2_147_483_647
+
+
 def _nonblank(value: str) -> str:
     if not value.strip():
         raise ValueError("nonblank_value_required")
@@ -85,7 +89,7 @@ def register_analysis_if_routes(app: FastAPI, *, service=None) -> None:
     async def list_if_scenario_sets(
         response: Response,
         limit: int = Query(default=60, ge=1, le=100),
-        offset: int = Query(default=0, ge=0, le=10000),
+        offset: int = Query(default=0, ge=0, le=_MAX_RPC_OFFSET),
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> dict:
         return await call(response, authorization, service.list_artifacts,
@@ -122,7 +126,7 @@ def register_analysis_if_routes(app: FastAPI, *, service=None) -> None:
     async def list_saved_route_intents(
         response: Response,
         limit: int = Query(default=60, ge=1, le=100),
-        offset: int = Query(default=0, ge=0, le=10000),
+        offset: int = Query(default=0, ge=0, le=_MAX_RPC_OFFSET),
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> dict:
         return await call(response, authorization, service.list_artifacts,
