@@ -195,7 +195,8 @@ def create_piece_preview_application(*, preview_requested: bool = False,
     app.add_api_route('/emotion/piece/history', owner_history, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/export', owner_export, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/export-receipt', owner_export_receipt, methods=['POST'])
-    app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['GET', 'PATCH'])
+    app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['GET'])
+    app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['PATCH'])
     # Keep static paths before the owner-ID path. Shared composition also
     # preserves its additional static legacy paths before this same route.
     app.add_api_route('/emotion/piece/{piece_id}', owner_detail, methods=['GET'])
