@@ -32,6 +32,7 @@ from piece_v2_store import save_piece, set_piece_visibility, delete_piece
 _B2 = runpy.run_path(str(Path(__file__).with_name('test_b02_piece_v2_foundation.py')))
 _M3 = _ROOT / 'supabase/migrations/20260808_003_piece_v2_rls_and_staging.sql'
 _M4 = _ROOT / 'supabase/migrations/20260808_004_piece_v2_atomic_functions.sql'
+_IMAGE_QUOTA = _ROOT / 'supabase/migrations/20261201044908_piece_image_quota.sql'
 _ACCOUNT_WITHDRAWAL = _ROOT / 'supabase/migrations/20261128054210_piece_account_withdrawal.sql'
 _OWNER, _VIEWER = _B2['_OWNER'], _B2['_VIEWER']
 _SAVE_FIELDS = ('p_owner_user_id','p_preview_id','p_expected_preview_revision',
@@ -242,6 +243,43 @@ def test_b04_native_concurrent_remaining_one(database,tier,limit):
     assert results.count('PIECE_QUOTA_EXHAUSTED')==1
     assert _used(conn)==limit
     assert conn.execute("SELECT count(*) FROM public.piece_records WHERE lifecycle_status='saved'").fetchone()==(1,)
+
+
+@pytest.mark.parametrize('second_operation', ['same-image', 'different-image', 'legacy-save'])
+def test_b04_native_concurrent_image_uses_share_the_last_legacy_slot(database, second_operation):
+    conn, pg, url = database
+    conn.execute(_IMAGE_QUOTA.read_text())
+    _seed_usage(conn, 4)
+    first = _preview(conn)
+    second = first if second_operation == 'same-image' else _preview(conn)
+
+    def image_call(row, key):
+        saved = _rpc(conn, 'piece_save_with_image_quota_v2', _args(row, key=key) | {
+            'p_defer_image_quota': True,
+        })
+        assert saved['consumption_id'] is None
+        return 'piece_record_image_use_v2', {
+            'p_owner_user_id': _OWNER, 'p_piece_id': row['id'],
+            'p_expected_row_version': saved['row_version'],
+            'p_piece_text_hash': row['piece_text_hash'], 'p_visual_recipe_hash': row['visual_recipe_hash'],
+        }
+
+    first_call = image_call(first, 'image-a')
+    if second_operation == 'legacy-save':
+        second_call = 'piece_save_v2', _args(second, key='legacy-b')
+    elif second_operation == 'different-image':
+        second_call = image_call(second, 'image-b')
+    else:
+        second_call = first_call
+    results = _parallel(pg, url, [first_call, second_call])
+    assert _used(conn) == 5
+    if second_operation == 'same-image':
+        assert all(isinstance(result, dict) for result in results)
+        assert results[0]['consumption_id'] == results[1]['consumption_id']
+        assert sorted(result['idempotency_replayed'] for result in results) == [False, True]
+    else:
+        assert sum(isinstance(result, dict) for result in results) == 1
+        assert results.count('PIECE_QUOTA_EXHAUSTED') == 1
 
 
 @pytest.mark.parametrize('same_preview,same_key', [(True,True),(True,False),(False,True),(False,False)])

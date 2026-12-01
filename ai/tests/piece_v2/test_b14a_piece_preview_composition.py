@@ -119,6 +119,7 @@ def test_default_composition_has_only_the_closed_piece_and_bootstrap_handlers(co
         ('/emotion/piece/history', ('GET',)),
         ('/emotion/piece/{piece_id}/export', ('GET',)),
         ('/emotion/piece/{piece_id}/export-receipt', ('POST',)),
+        ('/emotion/piece/{piece_id}/image-use', ('POST',)),
         ('/emotion/piece/{piece_id}/appearance', ('GET',)),
         ('/emotion/piece/{piece_id}/appearance', ('PATCH',)),
         ('/emotion/piece/{piece_id}', ('GET',)),
@@ -131,6 +132,7 @@ def test_default_composition_has_only_the_closed_piece_and_bootstrap_handlers(co
     assert next(r.endpoint for r in app.routes if 'source-ref/' in r.path) is source_api.read_original_source_ref
     assert next(r.endpoint for r in app.routes if r.path == '/emotion/piece/history') is api.owner_history
     assert next(r.endpoint for r in app.routes if r.path.endswith('/export-receipt')) is api.owner_export_receipt
+    assert next(r.endpoint for r in app.routes if r.path.endswith('/image-use')) is api.owner_image_use
     assert app.state.piece_export_receipt_ready is False
     assert next(r.endpoint for r in app.routes if r.path == '/emotion/piece/{piece_id}') is api.owner_detail
     assert next(r.endpoint for r in app.routes if r.path == '/emotion/piece/{piece_id}' and 'DELETE' in r.methods) is api.owner_delete
@@ -145,6 +147,7 @@ def test_default_composition_has_only_the_closed_piece_and_bootstrap_handlers(co
 
 @pytest.mark.parametrize('path,method', [(SOURCE_PATH, 'GET'), (PREVIEW_PATH, 'POST'), (VISUAL_PATH, 'PATCH'), ('/emotion/piece/save', 'POST'),
     ('/emotion/piece/' + INPUT + '/export-receipt', 'POST'),
+    ('/emotion/piece/' + INPUT + '/image-use', 'POST'),
     ('/emotion/piece/' + INPUT + '/visibility', 'PATCH')])
 def test_composed_default_off_is_closed_without_parsing_private_body(composition_env, path, method):
     app = make()
@@ -157,6 +160,7 @@ def test_composed_default_off_is_closed_without_parsing_private_body(composition
 
 @pytest.mark.parametrize('path,method', [(SOURCE_PATH, 'GET'), (PREVIEW_PATH, 'POST'), (VISUAL_PATH, 'PATCH'), ('/emotion/piece/save', 'POST'),
     ('/emotion/piece/' + INPUT + '/export-receipt', 'POST'),
+    ('/emotion/piece/' + INPUT + '/image-use', 'POST'),
     ('/emotion/piece/' + INPUT + '/visibility', 'PATCH')])
 def test_composed_auth_precedes_flags(composition_env, path, method):
     response = send(make(), method, path, headers={})
@@ -275,7 +279,7 @@ def test_factory_does_not_import_or_modify_production_or_legacy_application(comp
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', guarded)
     app = enabled()
-    assert len(app.routes) == 16
+    assert len(app.routes) == 17
     assert app is not composition_env['app']
 
 
@@ -363,3 +367,44 @@ def test_bitmap_brand_negotiation_passes_only_deployed_versions(composition_env,
     assert seen[0]['renderer_version'] == expected
     assert seen[0]['allowed_renderers'] == (('piece.rn_bitmap_renderer.ios.v1', 'piece.rn_bitmap_renderer.ios.v2')
         if header == 'piece.rn_bitmap_renderer.ios.v2' else ('piece.rn_bitmap_renderer.ios.v1',))
+
+
+@pytest.mark.parametrize('renderer', [None, 'piece.rn_bitmap_renderer.ios.v2', 'piece.rn_bitmap_renderer.android.v1'])
+@pytest.mark.parametrize('method', ['POST', 'PATCH'])
+def test_plus_preview_displays_negotiated_image_quota_for_each_renderer(composition_env, monkeypatch, renderer, method):
+    import supabase_client
+
+    class Preview:
+        async def issue_original(self, _authorization, _value, **options):
+            assert await options['read_subscription_tier']() == 'plus'
+            return dict(composition_env['preview'], renderer_version=options['renderer_version'])
+
+        async def mutate_original_visual(self, _authorization, **options):
+            assert options['expected_subscription_tier'] == 'plus'
+            selected = renderer or 'piece.rn_bitmap_renderer.ios.v1'
+            assert selected in options['allowed_renderers']
+            return dict(composition_env['preview'], renderer_version=selected)
+
+    async def quota_rpc(name, args, *, timeout):
+        assert name == 'piece_read_quota_v2'
+        return httpx.Response(200, json={'subscription_tier': 'plus', 'saved_count': 31,
+                                        'server_now': '2026-11-30T15:00:00+00:00'})
+
+    monkeypatch.setattr(sys.modules['piece_v2_preview_service'], 'PiecePreviewService', Preview)
+    monkeypatch.setattr(supabase_client, 'sb_post_rpc', quota_rpc)
+    app = enabled(preview_runtime={'ttl_seconds': 600, 'renderer_version': 'piece.rn_bitmap_renderer.ios.v1'})
+    headers = {'Authorization': AUTH, **({'X-Piece-Renderer': renderer} if renderer else {})}
+    if method == 'POST':
+        headers['Idempotency-Key'] = 'same-synthetic-key'
+        path, body = PREVIEW_PATH, preview_request()
+    else:
+        path = VISUAL_PATH
+        body = {'expected_preview_revision': 1, 'visual_selection': preview_request()['visual_selection']}
+    legacy = send(app, method, path, headers=headers, json=body)
+    assert legacy.status_code == 200 and legacy.json()['quota']['save_limit'] == 30
+    current = send(app, method, path, headers=headers | {'X-Piece-Image-Quota': '1'}, json=body)
+    assert current.status_code == 200
+    assert current.json()['quota'] == legacy.json()['quota'] | {
+        'save_limit': None, 'remaining_count': None, 'can_save': True,
+    }
+    assert current.json()['quota']['month_key'] == '2026-12'

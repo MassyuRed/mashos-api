@@ -103,6 +103,14 @@ def _response(value: dict, status: int = 200) -> JSONResponse:
     return JSONResponse(value, status_code=status, headers=headers)
 
 
+def _piece_quota_display(request: Request, quota: dict) -> dict:
+    # Legacy clients require the finite Plus response shape.
+    if (request.headers.getlist('x-piece-image-quota') == ['1']
+            and quota['subscription_tier'] == 'plus'):
+        return dict(quota, save_limit=None, remaining_count=None, can_save=True)
+    return quota
+
+
 class _OperationFeatures:
     """Request-local stop latch over the existing authoritative resolver.
 
@@ -225,7 +233,7 @@ async def read_quota(request: Request) -> JSONResponse:
         result = await read_piece_quota(authenticated_user_id=owner,
             post_rpc=features.wrap(sb_post_rpc))
         features.require()
-        return _response(result)
+        return _response(_piece_quota_display(request, result))
     except Exception as exc:
         return features.failure(exc, _CANCEL_STATUS)
 
@@ -286,6 +294,29 @@ async def owner_export(piece_id: str, request: Request) -> JSONResponse:
     receipt, regeneration or quota consumption is introduced by this read.
     """
     return await _read_owner_artifact(piece_id, request, exporting=True)
+
+
+@router.post('/{piece_id}/image-use')
+async def owner_image_use(piece_id: str, request: Request) -> JSONResponse:
+    """Record the first image use of the authenticated owner's saved version."""
+    from piece_v2_save_service import SAVE_STATUS, save_rpc
+    from piece_v2_store import record_piece_image_use
+    features = _OperationFeatures(request, 'piece_v2_export_enabled')
+    try:
+        owner = await _authenticated_owner(request)
+        features.require()
+        if request.query_params:
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+        try:
+            value = await request.json()
+        except (ValueError, UnicodeError):
+            raise PieceContractError('PIECE_REQUEST_INVALID') from None
+        result = await record_piece_image_use(authenticated_user_id=owner, piece_id=piece_id,
+            request=value, rpc=features.wrap(save_rpc))
+        features.require()
+        return _response(result)
+    except Exception as exc:
+        return features.failure(exc, SAVE_STATUS)
 
 
 async def _export_receipt_rpc(name: str, args: dict) -> dict:
@@ -791,7 +822,7 @@ async def create_preview(request: Request) -> JSONResponse:
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
                                        visual_body_layout=body_layout and capable_renderer)
-        public.update(quota=quota, plan_capabilities=project_piece_plan_capabilities(
+        public.update(quota=_piece_quota_display(request, quota), plan_capabilities=project_piece_plan_capabilities(
             server_tier=quota['subscription_tier'], expanded_palette=expanded,
             subscriber_customization=expanded and _subscriber_customization(request),
             visual_editor=editor and capable_renderer, visual_alignment=alignment and capable_renderer,
@@ -861,7 +892,7 @@ async def mutate_preview_visual(preview_id: str, request: Request) -> JSONRespon
                                        visual_decorations=decorations and capable_renderer,
                                        visual_custom_colors=colors and capable_renderer,
                                        visual_body_layout=body_layout and capable_renderer)
-        public.update(quota=quota, plan_capabilities=project_piece_plan_capabilities(
+        public.update(quota=_piece_quota_display(request, quota), plan_capabilities=project_piece_plan_capabilities(
             server_tier=quota['subscription_tier'], expanded_palette=expanded,
             subscriber_customization=expanded and _subscriber_customization(request),
             visual_editor=editor and capable_renderer, visual_alignment=alignment and capable_renderer,

@@ -153,7 +153,8 @@ def load_legacy_piece_detail(db, owner, piece_id, params):
     ]
 
 
-def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
+def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
+                          defer_image_quota=False, preview_key='ar04-preview'):
     """Resume the same qualified source through preview/save/owner reread.
 
     All source and lineage checks happen before candidate acquisition. The
@@ -170,6 +171,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
     original, reference, request = (state[key] for key in ('original', 'source_ref', 'request'))
     dto, emlis_before, events_before = (state[key] for key in ('initial_dto', 'emlis_before', 'events_before'))
     counts = state['counts']
+    quota_query = 'SELECT count(*)::int AS n FROM public.piece_quota_consumptions WHERE owner_user_id=$1'
+    quota_before = db.query(quota_query, [owner])['rows'][0]['n']
     _bind_saved_request_io(db, monkeypatch, owner, token)
     current = db.query('SELECT public.emlis_parent_source(e) AS original FROM public.emotions e WHERE id=$1',
                        [source_id])['rows'][0]['original']
@@ -193,7 +196,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
         return {key: row[key] for key in _REPLAY_COLUMNS} if row else None
 
     async def rpc(name, args):
-        rpc_counts = {'piece_issue_preview_v2': 'preview_rpc', 'piece_save_v2': 'save_rpc'}
+        rpc_counts = {'piece_issue_preview_v2': 'preview_rpc', 'piece_save_v2': 'save_rpc',
+                      'piece_save_with_image_quota_v2': 'save_rpc'}
         if visual_selection is not None:
             rpc_counts['piece_mutate_preview_visual_v2'] = 'visual_rpc'
         key = rpc_counts[name]
@@ -223,7 +227,7 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
     monkeypatch.setattr(preview_module, 'generate_piece_candidate', observed_author)
     monkeypatch.setattr(review_module, 'review_prepared_original', observed_review)
     preview = PiecePreviewService(source_adapter=adapter)
-    issue = dict(idempotency_key='ar04-preview', ttl_seconds=600,
+    issue = dict(idempotency_key=preview_key, ttl_seconds=600,
                  renderer_version='piece.rn_bitmap_renderer.ios.v2',
                  allowed_renderers=('piece.rn_bitmap_renderer.ios.v2',),
                  expected_subscription_tier=tier, load_record=load_preview, rpc=rpc)
@@ -242,6 +246,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
         first = edited
     saved_request = dict(preview_id=first['preview_id'], expected_preview_revision=first['preview_revision'],
                          **{k: first[k] for k in ('piece_text_hash', 'content_payload_hash', 'visual_recipe_hash')})
+    if defer_image_quota:
+        saved_request['defer_image_quota'] = True
 
     def forbidden(*args, **kwargs):
         raise AssertionError('Saved Piece replay must not author, compile or review text')
@@ -279,14 +285,15 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None):
     if visual_selection is not None:
         expected_counts.update(piece_review=2, visual_rpc=1)
     assert counts == expected_counts
-    assert db.query('SELECT count(*)::int AS n FROM public.piece_quota_consumptions WHERE owner_user_id=$1', [owner])['rows'][0]['n'] == 1
+    quota_consumptions = db.query(quota_query, [owner])['rows'][0]['n'] - quota_before
+    assert quota_consumptions == (0 if defer_image_quota else 1)
     assert db.query('SELECT public.emlis_parent_source(e) AS original FROM public.emotions e WHERE id=$1', [source_id])['rows'][0]['original'] == original
     assert emlis_before == db.query('SELECT to_jsonb(t) AS row FROM public.emlis_input_threads t WHERE user_id=$1', [owner])
     assert events_before == db.query('SELECT to_jsonb(e) AS row FROM public.emlis_thread_events e WHERE thread_id=$1 ORDER BY seq', [dto['thread_id']])
     return dict(case_id=state['case_id'], tier=tier, original=original, source_ref=reference,
                 preview=first, replay=replay, save=committed, save_replay=committed_again,
                 detail=detail, persisted_row=row, counts=counts,
-                source_unchanged=True, emlis_unchanged=True, quota_consumptions=1)
+                source_unchanged=True, emlis_unchanged=True, quota_consumptions=quota_consumptions)
 
 
 def _run_saved_request(db, monkeypatch, record, *, tier):

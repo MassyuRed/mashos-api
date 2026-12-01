@@ -54,8 +54,8 @@ async def load_owned_preview(owner: str, preview_id: str) -> dict | None:
 
 
 async def save_rpc(name: str, args: dict) -> dict:
-    """One POST; transport uncertainty never starts another save automatically."""
-    if name != 'piece_save_v2':
+    """One terminal POST; transport uncertainty never starts another write."""
+    if name not in ('piece_save_v2', 'piece_save_with_image_quota_v2', 'piece_record_image_use_v2'):
         _fail()
     from supabase_client import sb_post_rpc
     response = await sb_post_rpc(name, args, timeout=8.0)
@@ -113,7 +113,7 @@ class PieceSaveService:
             if any(row.get(key) != value[key] for key in ('piece_text_hash', 'content_payload_hash')):
                 _fail('PIECE_HASH_MISMATCH')
             if row.get('lifecycle_status') == 'saved':
-                # SQL verifies the original save's visual hash and consumed
+                # SQL verifies the original save's visual hash and operation
                 # key, even after a later appearance edit changes the recipe.
                 return await save_piece(authenticated_user_id=owner, request=value,
                     idempotency_key=idempotency_key, rpc=self._rpc, replay_only=True)

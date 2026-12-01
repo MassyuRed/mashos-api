@@ -49,11 +49,11 @@ def _hash(value: Any) -> str:
     return value
 
 
-def _key_hash(value: Any) -> str:
+def _key_hash(value: Any, *, namespace: str = '') -> str:
     if not isinstance(value, str) or not value.strip():
         raise PieceContractError('PIECE_REQUEST_INVALID')
     try:
-        return hashlib.sha256(value.encode('utf-8')).hexdigest()
+        return hashlib.sha256((namespace + value).encode('utf-8')).hexdigest()
     except UnicodeError:
         raise PieceContractError('PIECE_REQUEST_INVALID') from None
 
@@ -118,7 +118,11 @@ async def _execute(rpc: RpcCall, name: str, args: dict, fields: set[str]) -> dic
             raise ValueError
         for field in ('consumption_id', 'receipt_id'):
             if field in result:
-                _uuid(result[field])
+                if field == 'consumption_id' and args.get('p_defer_image_quota') is True:
+                    if result[field] is not None:
+                        raise ValueError
+                else:
+                    _uuid(result[field])
         if 'row_version' in result:
             _positive(result['row_version'])
         if 'visibility_scope' in result and result['visibility_scope'] not in ('private', 'public'):
@@ -144,17 +148,24 @@ def save_request_arguments(authenticated_user_id: str, request: Mapping[str, Any
     if UUID(owner).int == 0:
         raise PieceContractError('PIECE_AUTH_REQUIRED')
     r = _request(request, {'preview_id', 'expected_preview_revision', 'piece_text_hash',
-                          'content_payload_hash', 'visual_recipe_hash'}, {'visibility_scope'})
-    return {
+                          'content_payload_hash', 'visual_recipe_hash'}, {'visibility_scope', 'defer_image_quota'})
+    deferred = 'defer_image_quota' in r
+    if deferred and r['defer_image_quota'] is not True:
+        raise PieceContractError('PIECE_REQUEST_INVALID')
+    args = {
         'p_owner_user_id': owner,
         'p_preview_id': _uuid(r['preview_id']),
         'p_expected_preview_revision': _positive(r['expected_preview_revision']),
         'p_piece_text_hash': _hash(r['piece_text_hash']),
         'p_content_payload_hash': _hash(r['content_payload_hash']),
         'p_visual_recipe_hash': _hash(r['visual_recipe_hash']),
-        'p_idempotency_key_hash': _key_hash(idempotency_key),
+        'p_idempotency_key_hash': _key_hash(idempotency_key,
+            namespace='piece-deferred-image-save-v2\0' if deferred else ''),
         'p_visibility_scope': normalize_visibility_scope(r.get('visibility_scope')),
     }
+    if deferred:
+        args['p_defer_image_quota'] = True
+    return args
 
 
 async def save_piece(*, authenticated_user_id: str, request: Mapping[str, Any],
@@ -188,10 +199,23 @@ async def save_piece(*, authenticated_user_id: str, request: Mapping[str, Any],
         except (PieceContractError, KeyError, ValueError, TypeError, UnicodeError, RecursionError):
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
         args['p_expected_source_state'] = value
-    return await _execute(rpc, 'piece_save_v2', args, {
+    name = 'piece_save_with_image_quota_v2' if args.get('p_defer_image_quota') else 'piece_save_v2'
+    return await _execute(rpc, name, args, {
         'piece_id', 'consumption_id', 'lifecycle_status', 'visibility_scope',
         'row_version', 'saved_at', 'idempotency_replayed',
     })
+
+
+async def record_piece_image_use(*, authenticated_user_id: str, piece_id: str,
+                                 request: Mapping[str, Any], rpc: RpcCall) -> dict:
+    owner = _uuid(authenticated_user_id, owner=True)
+    r = _request(request, {'expected_row_version', 'piece_text_hash', 'visual_recipe_hash'})
+    args = {'p_owner_user_id': owner, 'p_piece_id': _uuid(piece_id),
+            'p_expected_row_version': _positive(r['expected_row_version']),
+            'p_piece_text_hash': _hash(r['piece_text_hash']),
+            'p_visual_recipe_hash': _hash(r['visual_recipe_hash'])}
+    return await _execute(rpc, 'piece_record_image_use_v2', args,
+                          {'piece_id', 'consumption_id', 'idempotency_replayed'})
 
 
 async def set_piece_visibility(*, authenticated_user_id: str, piece_id: str,

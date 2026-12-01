@@ -167,7 +167,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
     from api_app_bootstrap import register_app_bootstrap_routes
     from api_piece_v2 import (read_quota, create_preview, mutate_preview_visual, cancel_preview, save_preview,
                              owner_history, owner_detail, owner_export, owner_export_receipt, owner_delete,
-                             owner_visibility, owner_saved_appearance)
+                             owner_visibility, owner_saved_appearance, owner_image_use)
     from piece_v2_source_ref_http import read_original_source_ref
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
@@ -195,6 +195,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
     app.add_api_route('/emotion/piece/history', owner_history, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/export', owner_export, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/export-receipt', owner_export_receipt, methods=['POST'])
+    app.add_api_route('/emotion/piece/{piece_id}/image-use', owner_image_use, methods=['POST'])
     app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['PATCH'])
     # Keep static paths before the owner-ID path. Shared composition also
