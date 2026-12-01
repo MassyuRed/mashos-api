@@ -63,6 +63,9 @@ def _boundary(params):
 def _memory_rows(rows, params):
     rows = [r for r in rows if r['owner_user_id'] == params['owner_user_id'][3:]
         and r['lifecycle_status'] == 'saved']
+    if 'visibility_scope' in params:
+        assert params['visibility_scope'] == 'eq.public'
+        rows = [r for r in rows if r['visibility_scope'] == 'public']
     if 'visual_recipe->theme->>theme_id' in params:
         themes = params['visual_recipe->theme->>theme_id'].removeprefix('in.(').removesuffix(')').split(',')
         rows = [r for r in rows if r['visual_recipe']['theme']['theme_id'] in themes]
@@ -231,7 +234,8 @@ def test_read_auth_is_required_before_backend_access(harness, headers):
 
 @pytest.mark.parametrize('query', [{'limit':'0'}, {'limit':'101'}, {'limit':'1.5'},
     {'limit':'not-a-number'}, [('limit','1'),('limit','2')], {'user_id':VIEWER},
-    {'cursor':PRIVATE}, [('cursor','a'),('cursor','b')]])
+    {'cursor':PRIVATE}, [('cursor','a'),('cursor','b')], {'posted_only':'yes'},
+    [('posted_only','1'),('posted_only','true')]])
 def test_history_rejects_untrusted_query_before_backend_read(harness, query):
     call, state = harness
     _error(call(query=query), 400, 'PIECE_REQUEST_INVALID')
@@ -319,6 +323,45 @@ def test_cursor_is_owner_bound_and_continuation_reauthenticates(harness):
     next_page = call(query={'limit':'1','cursor':cursor})
     assert next_page.status_code == 200 and next_page.json()['next_cursor'] is None
     assert len(state['auth']) == 3
+
+
+def test_posted_history_filters_before_keyset_limit_and_binds_cursor_to_mode(harness):
+    call, state = harness
+    private = [_row(stamp='2026-10-10T00:00:00+00:00') for _ in range(25)]
+    posts = [dict(_row(), visibility_scope='public') for _ in range(3)]
+    foreign_post = dict(_row(owner=VIEWER), visibility_scope='public')
+    state['rows'] = [*private, *posts, foreign_post]
+    expected = sorted(posts, key=lambda row: row['id'], reverse=True)
+    query = {'limit': '2', 'posted_only': '1'}
+
+    first = call(query=query)
+    assert first.status_code == 200
+    assert [item['piece_id'] for item in first.json()['items']] == [row['id'] for row in expected[:2]]
+    assert state['reads'][-1]['visibility_scope'] == 'eq.public' and state['reads'][-1]['limit'] == '3'
+    cursor = first.json()['next_cursor']
+    assert cursor
+    all_saved = call(query={'limit': '2'}).json()
+    assert all(item['visibility_scope'] == 'private' for item in all_saved['items'])
+    assert 'visibility_scope' not in state['reads'][-1]
+    read_count = len(state['reads'])
+
+    _error(call(query={'limit': '2', 'cursor': cursor}), 400, 'PIECE_REQUEST_INVALID')
+    _error(call(query={**query, 'cursor': all_saved['next_cursor']}), 400, 'PIECE_REQUEST_INVALID')
+    _error(call(query={**query, 'cursor': cursor}, headers={'Authorization':'Bearer synthetic-viewer'}),
+           400, 'PIECE_REQUEST_INVALID')
+    assert len(state['reads']) == read_count
+
+    second = call(query={**query, 'posted_only': 'true', 'cursor': cursor})
+    assert second.status_code == 200 and second.json()['next_cursor'] is None
+    assert [item['piece_id'] for item in second.json()['items']] == [expected[2]['id']]
+    assert _boundary(state['reads'][-1])[1] == expected[1]['id']
+
+
+def test_posted_history_fails_closed_if_backend_returns_a_private_artifact(harness):
+    call, state = harness
+    state['handler'] = lambda params: httpx.Response(200, json=_memory_rows(
+        state['rows'], {key: value for key, value in params.items() if key != 'visibility_scope'}))
+    _error(call(query={'posted_only': '1'}), 503, 'PIECE_TEMPORARILY_UNAVAILABLE')
 
 
 def _native_connect(state, database):

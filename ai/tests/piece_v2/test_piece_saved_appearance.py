@@ -75,9 +75,18 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
         return owner if auth == 'Bearer owner' else other
 
     async def load(params):
-        assert params['id'] == 'eq.' + piece_id
-        selected = db.query('SELECT to_jsonb(r) AS row FROM public.piece_records r WHERE owner_user_id=$1 AND id=$2',
-                           [params['owner_user_id'][3:], piece_id], 'service_role')['rows']
+        user = params['owner_user_id'][3:]
+        if 'id' in params:
+            assert params['id'] == 'eq.' + piece_id
+            selected = db.query('SELECT to_jsonb(r) AS row FROM public.piece_records r WHERE owner_user_id=$1 AND id=$2',
+                               [user, piece_id], 'service_role')['rows']
+        else:
+            assert params['lifecycle_status'] == 'eq.saved' and params['order'] == 'saved_at.desc,id.desc'
+            posted_only = params.get('visibility_scope') == 'eq.public'
+            selected = db.query('''SELECT to_jsonb(r) AS row FROM public.piece_records r
+                    WHERE owner_user_id=$1 AND lifecycle_status='saved' AND (NOT $2 OR visibility_scope='public')
+                    ORDER BY saved_at DESC,id DESC LIMIT $3''',
+                    [user, posted_only, int(params['limit'])], 'service_role')['rows']
         return [{key: item['row'][key] for key in params['select'].split(',')} for item in selected]
 
     def sql_rpc(name, args, role='service_role'):
@@ -108,6 +117,12 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
         assert result.status_code == 200, result.text
         return result.json()['row_version']
 
+    def history_ids(query=''):
+        response = client.get('/emotion/piece/history' + query)
+        assert response.status_code == 200, response.text
+        return [item['piece_id'] for item in response.json()['items']]
+
+    assert history_ids() == [piece_id] and history_ids('?posted_only=1') == []
     version = publish(original['row_version']) if publish_first else original['row_version']
     before = row()
     feed_before = read_feed()
@@ -141,6 +156,7 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
     assert identical.json() == response.json() and row() == after
 
     final_version = version + 1 if publish_first else publish(version + 1)
+    assert history_ids('?posted_only=1') == [piece_id]
     exported = client.get(path + '/export').json()
     assert exported['row_version'] == final_version and exported['visibility_scope'] == 'public'
     for key in ('piece_text', 'piece_text_hash', 'content_payload_hash', 'saved_at', 'renderer_version'):
@@ -165,3 +181,9 @@ def test_appearance_edit_and_post_commute_on_same_saved_artifact(db, monkeypatch
     assert changed_save.json() == {'code': 'PIECE_HASH_MISMATCH'}
     assert db.query('SELECT count(*)::int AS n FROM public.piece_quota_consumptions WHERE owner_user_id=$1',
                     [owner])['rows'][0]['n'] == 1
+
+    withdrawn = client.patch(path + '/visibility', json={'expected_row_version': final_version,
+                                                         'visibility_scope': 'private'})
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert history_ids('?posted_only=1') == [] and history_ids() == [piece_id]
+    assert client.get(path + '/export').json()['visual_recipe_hash'] == exported['visual_recipe_hash']
