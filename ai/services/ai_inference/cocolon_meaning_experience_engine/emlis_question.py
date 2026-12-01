@@ -8,8 +8,10 @@ import re
 from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
 from emlis_ai_grounded_observation_plan import (
     build_final_stage1_grounded_observation_plan,
+    _source_prefix_opens_report,
     _source_self_appraisal, _source_self_appraisal_parts,
     _source_initial_personal_meaning_from_resolver,
+    _top_level_text,
 )
 from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 
@@ -47,6 +49,14 @@ _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
 PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
+PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
+_OPEN_SELF_UNDERSTANDING = re.compile(
+    r'(?:今は[、，,]?[ \t　]*)?(?:自分は[、，,][ \t　]*)?'
+    r'(?P<focus>どんな(?:相手だと|人だと|(?:時|とき|場面|状況)(?:に|なら|だと))'
+    r'(?P<activity>[^はが、，,。．.!！?？\s]{1,36}?)(?:たくなる|たいと思う)(?:の)?か)'
+    r'(?:は|が)?[、，,]?[ \t　]*(?:自分でも)?まだ(?:よく|はっきり)?'
+    r'(?:分からない|わからない|分かりません|わかりません)(?:です)?'
+)
 _FUTURE_TOPIC = r"(?:先の未来|未来|将来|今後|これから|この先|(?:(?:来[年週月]|次の[週月年])の)?先行き)"
 _UNSPECIFIED_FUTURE = re.compile(
     rf"(?P<topic>{_FUTURE_TOPIC})(?:のこと)?(?:が|は|については?)"
@@ -507,9 +517,60 @@ def _action_states_received_reaction_reason(region, event, action):
     return reaction_stem == reason_stem and reaction['ending'] == reason['ending']
 
 
+def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control):
+    original = thread.original
+    fields = original.normalized_current_input
+    written_fields = tuple(field for field in ('memo', 'memo_action') if fields.get(field, '').strip())
+    # With another written field we cannot assume that it leaves the same gap.
+    if len(written_fields) != 1:
+        return None
+    field, = written_fields
+    source = fields[field]
+    if _top_level_text(source) != source:
+        return None
+    resolver = thread.resolver()
+    candidates = []
+    for nucleus in plan.nuclei:
+        frame = nucleus.semantic_frame
+        if (nucleus.source_fields != (field,) or len(nucleus.source_span_ids) != 1
+                or nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
+                or frame.actor != 'current_user' or frame.modality != 'uncertain'
+                or frame.polarity != 'negative'):
+            continue
+        span = resolver.resolve(nucleus.source_span_ids[0])
+        match = _OPEN_SELF_UNDERSTANDING.fullmatch(span.raw_text)
+        if match is not None:
+            candidates.append((nucleus, span, match))
+    if len(candidates) != 1:
+        return None
+    nucleus, span, match = candidates[0]
+    before = source[:span.start_index]
+    if (source[span.start_index:span.end_index] != span.raw_text
+            or source[span.end_index:].strip('。．.！! \t　\r\n')
+            or _source_prefix_opens_report(before)
+            or re.search(r'によると|いわく|曰く|(?:友人|家族|相手)の話(?:です|でした)', before)
+            or match['activity'] + 'たい' in before):
+        return None
+
+    control = thread.control.question_control_context
+    target = identity('emlis-target', original.envelope.envelope_id, nucleus.nucleus_id,
+                      'personal_self_understanding_focus')
+    if target in control.asked_target_refs:
+        return None
+    evidence = resolver.qualified_ref(span.span_id).evidence.evidence_id
+    affected = (nucleus.nucleus_id,)
+    decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_SELF_UNDERSTANDING_FOCUS, (evidence,),
+        'personal_self_understanding_focus', affected, affected,
+        control.asked_target_refs if respect_control else (), 'explicit_self_understanding_focus_open')
+    question = EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
+        f'「{match["focus"]}」について、思い当たる場面があれば聞かせてもらえますか？')
+    return decision, question
+
+
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
-                       allow_unspecified_concern: bool = False):
+                       allow_unspecified_concern: bool = False, allow_self_understanding: bool = False):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -517,6 +578,12 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("END", decision_reason="free_round_complete"), None
     if plan.input_profile.safety_kind != TRIAGE_SAFE_OBSERVATION:
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
+    if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
+        candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,
+                                                  respect_control=respect_control)
+        if candidate is not None:
+            return candidate
+        return EmlisQuestionDecisionV1('END', decision_reason='no_open_self_understanding_focus'), None
     if q3 and allow_unspecified_concern:
         concern = _unspecified_concern_candidate(thread, plan,
             parent_request_id=parent_request_id, respect_control=respect_control)
@@ -619,7 +686,8 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         thread = replace(thread, control=replace(thread.control, question_control_context=prior))
     _, canonical = question_candidate(thread, plan, parent_request_id=question.parent_request_id,
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
-        allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN)
+        allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
+        allow_self_understanding=question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

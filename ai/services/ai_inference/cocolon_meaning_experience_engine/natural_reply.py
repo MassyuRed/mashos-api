@@ -502,6 +502,11 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
         raise NaturalReplyError('natural_reply_answer_meaning_binding_invalid')
     resolver = admitted.resolver()
     from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
+    from emlis_ai_grounded_observation_plan import _is_pure_relation_marker
+    from .emlis_question import PERSONAL_SELF_UNDERSTANDING_FOCUS
+    bound_question = prepared.thread.control.question_control_context.pending_question
+    self_understanding = (bound_question is not None
+                          and bound_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS)
     envelopes = {admitted.original.envelope.envelope_id: (admitted.original.envelope, None)}
     envelopes.update({a.envelope.envelope_id: (a.envelope, a.source.answer_id) for a in admitted.answers})
 
@@ -531,6 +536,11 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
         frame = nucleus.semantic_frame
         anchor = final_reception_source_anchor_text(nucleus.nucleus_id, nuclei, resolver)
         if not anchor:
+            if (self_understanding and nucleus.kind == 'other_explicit' and nucleus.retention == 'optional'
+                    and all(_is_pure_relation_marker(resolver.resolve(span_id)) for span_id in nucleus.source_span_ids)):
+                # A connective such as でも belongs to the adjoining original
+                # text. It cannot become a separate claim after the answer.
+                continue
             raise NaturalReplyError('natural_reply_answer_meaning_anchor_missing')
         row = {"kind": nucleus.kind, "claim_anchor": anchor,
             "source_fragments": fragments(nucleus.source_span_ids),

@@ -79,6 +79,121 @@ def test_independent_consulting_action_does_not_block_first_natural_reply(natura
     assert len(calls) == 1
 
 
+_SELF_UNDERSTANDING_OPEN = (
+    '頼られることが好きだと思っていました。'
+    'でも、どんな相手だと引き受けたくなるかはまだ分からない。'
+)
+_SELF_UNDERSTANDING_QUESTION = (
+    '「どんな相手だと引き受けたくなるか」について、'
+    '思い当たる場面があれば聞かせてもらえますか？'
+)
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'selection', 'expected'), [
+    ('plus', '頼られることが好きだと思ってたけど、相手によるんだってわかった', '', '自己理解', None),
+    ('plus', '褒められたのに、嬉しくなかった。私は結果より工夫を見てほしいのだと気づきました。', '', '自己理解', None),
+    ('plus', 'まだよく分からない。', '', '自己理解', None),
+    ('plus', f'友人は「{_SELF_UNDERSTANDING_OPEN}」と言いました。', '', '自己理解', None),
+    ('plus', '友人の話です。どんな相手だと引き受けたくなるかはまだ分からない。', '', '自己理解', None),
+    ('plus', 'どんな相手だと妹が引き受けたくなるのかはまだ分からない。', '', '自己理解', None),
+    ('plus', _SELF_UNDERSTANDING_OPEN, '自分でできる範囲を選べる相手だと引き受けたいです。', '自己理解', None),
+    ('plus', 'どんなときに片付けたくなるかはまだ分からない。どんな相手だと引き受けたくなるかはまだ分からない。',
+     '', '自己理解', None),
+    ('plus', _SELF_UNDERSTANDING_OPEN, '', '自己理解', _SELF_UNDERSTANDING_QUESTION),
+    ('plus', 'どんなときに手伝いたくなるのかはまだ分からない。', '', '自己理解',
+     '「どんなときに手伝いたくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'),
+    ('free', _SELF_UNDERSTANDING_OPEN, '', '自己理解', None),
+    ('plus', ONE, '', '不安', '「褒められた」は、あなたにはどんな意味として届きましたか。'),
+])
+def test_home_self_understanding_only_asks_about_an_explicit_open_focus(
+        natural_questions, qdb, monkeypatch, tier, memo, action, selection, expected):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    qdb.query('update public.emotions set memo_action=$2,emotions=$3,emotion_details=$4 where id=$1',
+              [parent, action, [selection], json.dumps([dict(type=selection, strength='medium')])])
+
+    async def provider(material):
+        return NaturalReply('そのことを伝えてくださったのですね。', 'synthetic-9b', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['issued_count'] == int(expected is not None)
+    pending = result['pending_question']
+    assert (pending and pending['text']) == expected
+    assert run(owner.get(user, parent)) == result
+
+
+@pytest.mark.parametrize('action', ['answer', 'skip'])
+def test_home_self_understanding_question_preserves_its_answer_or_skip(
+        natural_questions, qdb, monkeypatch, action):
+    from cocolon_meaning_experience_engine.natural_reply import SELF_UNDERSTANDING_CONTEXT_VERSION
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=_SELF_UNDERSTANDING_OPEN)
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    past_id = insert_past(qdb, user, '以前は頼られることが好きだと思っていました。')
+    calls = []
+    writer_calls = []
+    answer_text = '相手がこちらの都合を先に聞いてくれたときは、引き受けたいと思いました。'
+    response = '都合を先に聞いてくれた相手なら、引き受けたいと思えたんですね。その違いを聞けて、Emlisはあなたのことを少し知れました。'
+
+    async def provider(material):
+        content = json.loads(material.material_json)
+        calls.append(content)
+        writer_calls.append(json.loads(material.writer_material_json))
+        text = response if content['current_answers'] else '引き受けたいと思う相手について、今も考えているんですね。'
+        return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER'
+    assert [past['input_id'] for past in calls[0]['past_user_records']] == [past_id]
+    question_id = opened['pending_question']['question_id']
+    if action == 'skip':
+        completed = run(owner.action(user, opened['thread_id'], action='skip',
+            expected_revision=opened['revision'], idempotency_key='skip-self-understanding', question_id=question_id))
+        assert not completed['answer_saved']
+        assert calls[1]['current_answers'] == [] and calls[1]['past_user_records'] == []
+        assert len(writer_calls[1]['records']) == 1
+    else:
+        completed = run(answer(owner, user, opened, answer_text))
+        assert completed['answer_saved']
+        assert completed['current_observation']['text'] == response
+        assert calls[1]['current_answers'][0]['ai_question_context'] == _SELF_UNDERSTANDING_QUESTION
+        assert calls[1]['current_answers'][0]['text'] == answer_text
+        record = writer_calls[1]['records'][0]
+        supplements = [*record['active_fields'], *record.get('unresolved_sources', [])]
+        assert any(row['source_role'] == 'SUPPLEMENTAL_ANSWER'
+                   and row.get('text', row.get('fields', {}).get('memo')) == answer_text
+                   and row.get('ai_question_context') == _SELF_UNDERSTANDING_QUESTION
+                   for row in supplements)
+        assert [row['question_id'] for row in completed['timeline'] if row['kind'] == 'ANSWER'] == [question_id]
+        replay = run(answer(owner, user, opened, answer_text))
+        assert replay['current_observation'] == completed['current_observation']
+        assert replay['timeline'] == completed['timeline']
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1 and not completed['can_continue']
+    reopened = run(owner.get(user, parent))
+    assert reopened['current_observation'] == completed['current_observation']
+    assert reopened['timeline'] == completed['timeline']
+    assert len(calls) == 2
+    assert all(call['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+               and 'emotion_details' not in call['records'][0]['metadata'] for call in writer_calls)
+
+
+def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natural_questions, qdb, monkeypatch):
+    memo = '褒められたのに、嬉しくなかった。私は結果より工夫を見てほしいのだと気づきました。'
+    user, parent, old_owner, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    opened = run(old_owner.start(user, parent))
+    assert opened['pending_question']['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
+
+    active = _active_application_owner(monkeypatch, old_owner.natural_reply_source, 'paid')
+    completed = run(answer(active, user, opened, 'その時は重かった。'))
+    assert completed['state'] == 'COMPLETED' and completed['answer_saved']
+    assert completed['current_observation']['text'] == 'その時は重かったのですね。'
+    assert completed['issued_count'] == 1
+
+
 def test_one_real_bound_question_answer_update_and_saved_natural_reread(natural_questions):
     user, parent, service, calls = natural_questions()
     initial = run(service.start(user, parent))
