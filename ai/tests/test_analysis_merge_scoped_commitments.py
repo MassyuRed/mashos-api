@@ -3,11 +3,13 @@ import asyncio
 from dataclasses import replace
 import hashlib
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 import analysis_cumulative_service as service
 import analysis_merge_wire as wire
@@ -61,6 +63,129 @@ def choice_sql_source(sql_source):
     ):
         sql_script(db, migration)
     return db
+
+
+@pytest.mark.parametrize('append_on_retry', [False, True], ids=['same-input', 'appended-input'])
+def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, monkeypatch, append_on_retry):
+    import astor_job_queue as queue
+    import astor_worker as worker
+    from astor_self_structure_report import refresh_myprofile_latest_report
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    notes = (
+        '保存場所に空きがあったので、私は録音機を買った。',
+        '保存場所に空きがなかったので、私は録音機を買わなかった。',
+        '子どもの案内を分担できたので、私は読書会の受付を引き受けた。',
+        '子どもの案内を分担できなかったので、私は読書会の受付を断った。',
+        '私は、保存場所に空きがあったので、録音機を買わなかった。',
+    )
+
+    def insert(index):
+        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [str(UUID(int=935 + index)), OWNER, f'2026-11-{index + 10:02d}T01:00:00',
+             notes[index], '', ['生活'], ['平穏'], '[]'])
+
+    phases = []
+    fail_relations = False
+
+    def handle(request):
+        nonlocal fail_relations
+        body = json.loads(request.content)
+        kind, phase, packet = bind_reply(body['messages'])
+        assert kind == 'DIRECT'
+        phases.append(phase)
+        finish = 'stop'
+        if phase == 'RELATIONS':
+            if fail_relations:
+                fail_relations = False
+                if append_on_retry:
+                    return httpx.Response(503)
+                finish = 'length'
+            packet['primary_structures'] = []
+        raw = wire.compact_json(packet)
+        if finish == 'length':
+            raw = raw[:len(raw) // 2]
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason=finish, message=dict(role='assistant', content=raw))]))
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    for name, value in (('COCOLON_ANALYSIS_OBSERVED_MODE', 'development'),
+                        ('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1'),
+                        ('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1'),
+                        ('COCOLON_ANALYSIS_MODEL_SOURCE', model_source.SEMANTIC_SELECTOR),
+                        ('COCOLON_ANALYSIS_MODEL', model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL),
+                        ('COCOLON_ANALYSIS_MODEL_ENDPOINT', 'https://test.invalid/chat/completions'),
+                        ('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-only')):
+        monkeypatch.setenv(name, value)
+
+    def client(**kwargs):
+        assert kwargs.pop('transport') is None
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(model_source, 'httpx', SimpleNamespace(**dict(vars(httpx), AsyncClient=client)))
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
+    monkeypatch.setattr(worker, '_map_history_retries', {})
+    claim = AsyncMock()
+    monkeypatch.setattr(worker, 'check_map_job_owner', claim)
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+    checkpoint = AsyncMock(return_value=None)
+    monkeypatch.setattr(worker, 'map_history_checkpoint', checkpoint)
+
+    first = queue._row_to_job(dict(job_key='myprofile_latest_refresh:' + OWNER,
+        job_type='myprofile_latest_refresh_v1', user_id=OWNER, attempts=1, max_attempts=8))
+
+    def view(report):
+        return service.map_response_for_renderer(report, 'semantic.v3')
+
+    async def check():
+        nonlocal fail_relations
+        insert(0)
+        insert(1)
+        assert (await worker._run_map_job(first, refresh_myprofile_latest_report))['status'] == 'ok'
+        month = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
+        assert month['meta']['overview']['primary_structures'][0]['title'] == '録音機を買う条件'
+        sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+        insert(2)
+        insert(3)
+        phases.clear()
+        fail_relations = True
+
+        with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
+            await worker._run_map_job(first, refresh_myprofile_latest_report)
+        assert notify.await_count == 1
+        assert phases == ['PLAN', 'NODES', 'RELATIONS']
+        assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+
+        if append_on_retry:
+            insert(4)
+        second = replace(first, attempts=2)
+        assert (await worker._run_map_job(second, refresh_myprofile_latest_report))['status'] == 'ok'
+        assert phases[3:] == (['PLAN', 'NODES', 'RELATIONS'] if append_on_retry else ['RELATIONS'])
+        assert claim.await_count == (0 if append_on_retry else 1)
+        assert checkpoint.await_count == int(append_on_retry)
+        assert notify.await_count == 2 and not worker._map_history_retries
+        current = view(await service.ensure_map(OWNER, ensure=False))
+        saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=current['report_id']))['item']
+        assert current['report_id'] == saved['id'] != month['report_id']
+        assert current['content_text'] == saved['content_text']
+        assert current['meta'] == saved['content_json']['watashiMap']
+        assert [axis['title'] for axis in current['meta']['overview']['primary_structures']] == (
+            ['読書会の受付を引き受ける条件'] if append_on_retry
+            else ['録音機を買う条件', '読書会の受付を引き受ける条件'])
+        assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize('last_as_judgment', [False, True], ids=['all-recorded', 'last-judgment'])

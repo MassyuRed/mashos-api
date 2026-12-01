@@ -1242,7 +1242,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     Saved reads do not acquire responses. During a rebuild, a v24 whole-history
     prompt overflow can switch once to source-bound leaves and their merge.
     """
-    from analysis_job_progress import (check_map_job_owner, map_history_can_resume,
+    from analysis_job_progress import (check_map_job_owner, map_history_can_resume, map_history_has_split_progress,
         reject_map_history_window, resume_map_history_snapshot)
 
     owner = _owner(user_id)
@@ -1315,7 +1315,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:
                         per_phase = await _v24_history_uses_per_phase(model_source, prepared)
-                        if not per_phase and map_history_can_resume(model_source, prepared):
+                        if not per_phase and map_history_has_split_progress(model_source, prepared):
                             # This fitting parent overflowed in a later direct phase
                             # on a previous attempt. Start with its verified split,
                             # even if the first leaf was rate limited before admission.

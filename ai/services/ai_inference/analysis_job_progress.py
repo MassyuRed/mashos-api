@@ -27,6 +27,7 @@ class MapHistoryProgress:
     snapshot_scope: tuple[str, str, str] | None = None
     period_end: str | None = None
     split_required: bool = False
+    direct_phases: dict = field(default_factory=dict, repr=False)
     responses: dict = field(default_factory=dict, repr=False)
     restored: set = field(default_factory=set, repr=False)
     leaf_request_ref: str | None = None
@@ -36,6 +37,10 @@ class MapHistoryProgress:
 
     @property
     def can_resume(self):
+        return self.has_split_progress or bool(self.direct_phases)
+
+    @property
+    def has_split_progress(self):
         return self.split_required or bool(self.responses or self.leaf_phases)
 
     def clear_leaf(self):
@@ -69,6 +74,7 @@ async def resume_map_history_snapshot(source, snapshot):
         return dict(snapshot, period_end=history.period_end)
     history.responses.clear()
     history.restored.clear()
+    history.direct_phases.clear()
     history.clear_leaf()
     history.clear_merge()
     history.split_required = False
@@ -134,6 +140,7 @@ def _bound_map_history(source, parent):
     if history.source is not source or history.source_identity != identity:
         history.responses.clear()
         history.restored.clear()
+        history.direct_phases.clear()
         history.clear_leaf()
         history.clear_merge()
         history.source, history.source_identity = source, identity
@@ -151,11 +158,23 @@ def map_history_can_resume(source, parent):
     return history is not None and history.can_resume
 
 
+def map_history_has_split_progress(source, parent):
+    history = _bound_map_history(source, parent)
+    return history is not None and history.has_split_progress
+
+
 def remember_map_history_split(source, parent):
     """Do not run the same overflowing direct prompt before a failed leaf retry."""
     history = _bound_map_history(source, parent)
     if history is not None:
+        history.direct_phases.clear()
         history.split_required = True
+
+
+def map_direct_phase_responses(source, prepared):
+    """Keep admitted whole-history phases for a retry of the same worker request."""
+    history = _bound_map_history(source, prepared)
+    return history.direct_phases if history is not None else None
 
 
 def map_leaf_phase_responses(source, prepared):

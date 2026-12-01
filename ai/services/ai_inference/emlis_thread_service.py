@@ -1338,6 +1338,7 @@ class EmlisThreadService:
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
+            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
@@ -1392,7 +1393,11 @@ class EmlisThreadService:
         elif (not correcting and self.paid_question_policy and snapshot['tier'] in {'free', 'plus'}
               and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE
               and snapshot['original'].get('emotions') == ['自己理解']):
-            context_version = SELF_UNDERSTANDING_CONTEXT_VERSION
+            free_initial = (t['data'].get('started_tier') == snapshot['tier'] == 'free'
+                            and response_stage == 'FINAL' and not t['issued_count']
+                            and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
+            context_version = (FREE_SELF_UNDERSTANDING_CONTEXT_VERSION if free_initial
+                               else SELF_UNDERSTANDING_CONTEXT_VERSION)
         elif not correcting and unspecified_concern_focus(snapshot["original"]):
             context_version = UNSPECIFIED_CONCERN_CONTEXT_VERSION
         elif t["data"].get("natural_context_update_enabled") is True:
@@ -1522,7 +1527,7 @@ class EmlisThreadService:
                 concern_anchor = concern[0]
         plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
             and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
-        if (writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
+        if (writer_context in SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS
                 or writer_context in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS):
             # The writer can exclude a retrieved record whose only overlap is
             # a common ending or appraisal. Use the records it actually saw.

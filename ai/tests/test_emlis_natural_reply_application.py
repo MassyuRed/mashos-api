@@ -1889,7 +1889,7 @@ def test_self_insight_keeps_its_distinct_selection_and_fixed_storage_strength(na
 def test_application_self_understanding_uses_its_own_author_and_keeps_saved_reply(
         natural_case, qdb, monkeypatch, tier, memo, history, expected_history):
     from cocolon_meaning_experience_engine.natural_reply import (
-        QWEN_9B_NATURAL_ALIAS, SELF_UNDERSTANDING_CONTEXT_VERSION,
+        FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SELF_UNDERSTANDING_CONTEXT_VERSION,
     )
 
     user, parent, _, _ = natural_case
@@ -1918,10 +1918,15 @@ def test_application_self_understanding_uses_its_own_author_and_keeps_saved_repl
     assert result['current_observation']['text'] == text
     messages, = calls
     prompt, request = (item['content'] for item in messages)
-    assert '本人のことをもう少し知れたこと' in prompt
-    assert '本人が今伝えた見方を優先' in prompt
+    if tier == 'free':
+        writer_context = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
+        assert '本人が今回つかんだ気づきから返事を始めます' in prompt
+    else:
+        writer_context = SELF_UNDERSTANDING_CONTEXT_VERSION
+        assert '本人のことをもう少し知れたこと' in prompt
+        assert '本人が今伝えた見方を優先' in prompt
     material = json.loads(request)
-    assert material['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    assert material['source_context_version'] == writer_context
     current, *past = material['records']
     assert current['metadata']['emotions'] == ['自己理解']
     assert 'emotion_details' not in current['metadata']
@@ -1935,17 +1940,22 @@ def test_application_self_understanding_uses_its_own_author_and_keeps_saved_repl
         json.loads(details), sort_keys=True)
     received, = [event['payload'] for event in snapshot['events']
                  if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert received['writer_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    assert received['writer_context_version'] == writer_context
     restarted = _active_application_owner(monkeypatch, source, 'paid')
     assert run(restarted.get(user, parent))['current_observation'] == result['current_observation']
     assert len(calls) == 1
 
 
-def test_self_understanding_retry_can_save_a_received_v1_reply(natural_case, qdb, monkeypatch):
+@pytest.mark.parametrize(('tier', 'version', 'has_past'), [
+    ('plus', 'LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION', True),
+    ('free', 'SELF_UNDERSTANDING_CONTEXT_VERSION', False),
+])
+def test_self_understanding_retry_can_save_a_received_prior_reply(natural_case, qdb, monkeypatch,
+                                                           tier, version, has_past):
     from cocolon_meaning_experience_engine import natural_reply
 
     user, parent, _, _ = natural_case
-    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     current = '写真は人に見せなくても、自分で残しておけばいいと思いました。'
     past = '朝は空の色を調べてみようと思いました。'
     details = json.dumps([dict(type='自己理解', strength='medium')])
@@ -1962,10 +1972,11 @@ def test_self_understanding_retry_can_save_a_received_v1_reply(natural_case, qdb
         return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
 
     prepare = natural_reply.prepare_natural_reply
+    prior_version = getattr(natural_reply, version)
 
-    def prepare_v1(*args, **kwargs):
-        if kwargs.get('self_understanding_context_version') == natural_reply.SELF_UNDERSTANDING_CONTEXT_VERSION:
-            kwargs['self_understanding_context_version'] = natural_reply.LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION
+    def prepare_prior(*args, **kwargs):
+        if kwargs.get('self_understanding_context_version') is not None:
+            kwargs['self_understanding_context_version'] = prior_version
         return prepare(*args, **kwargs)
 
     async def fail_observation(name, payload, **kwargs):
@@ -1975,12 +1986,12 @@ def test_self_understanding_retry_can_save_a_received_v1_reply(natural_case, qdb
 
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     with monkeypatch.context() as old_deploy:
-        old_deploy.setattr(natural_reply, 'prepare_natural_reply', prepare_v1)
+        old_deploy.setattr(natural_reply, 'prepare_natural_reply', prepare_prior)
         old_deploy.setattr(emlis_thread_store, 'sb_post_rpc', fail_observation)
         failed = run(owner.start(user, parent))
     assert failed['state'] == 'RESPONSE_FAILED' and failed['can_retry']
-    assert calls[0]['source_context_version'] == natural_reply.LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION
-    assert past in json.dumps(calls[0], ensure_ascii=False)
+    assert calls[0]['source_context_version'] == prior_version
+    assert (past in json.dumps(calls[0], ensure_ascii=False)) == has_past
 
     restarted = _active_application_owner(monkeypatch, provider, 'paid')
     completed = run(restarted.action(user, failed['thread_id'], action='retry_response',

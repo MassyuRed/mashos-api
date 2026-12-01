@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -91,9 +92,13 @@ def bind_reply(messages):
     ('NODES', 'merge-relations-invalid-cache'), ('NODES', 'merge-relations-rate-limited'),
     ('NODES', 'leaf-plan-rate-limited'),
     ('NODES', 'leaf-relations-rate-limited'),
+    ('NODES', 'configured-leaf-relations-rate-limited'),
 ])
 def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_source, rejected_phase, retry_merge):
     db, db_rpc = sql_source
+    configured = retry_merge == 'configured-leaf-relations-rate-limited'
+    if configured:
+        retry_merge = 'leaf-relations-rate-limited'
     sql_script(db, '20261107071033_analysis_semantic_map_wire.sql')
     snapshot = source_snapshot(2, tier='premium')
     for index, note in enumerate(['私は朝に庭の土を見た。', '私は夕方に植木鉢へ水を足した。']):
@@ -161,7 +166,7 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         raw = json.dumps(packet, ensure_ascii=False, separators=(',', ':'))
         if kind == 'MERGE':
             merge_hashes[phase] = sha256(raw.encode()).hexdigest()
-        return httpx.Response(200, json=dict(model='synthetic-v24', usage=dict(completion_tokens=completion),
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=completion),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=raw))]))
 
     def new_source():
@@ -169,7 +174,17 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
             model='synthetic-v24', api_key='synthetic-only', transport=httpx.MockTransport(handler),
             semantic_prompt_version=initial.prompt_version)
 
-    source = new_source()
+    if configured:
+        def client(**kwargs):
+            assert kwargs.pop('transport') is None
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+        monkeypatch.setattr(sources, 'httpx', SimpleNamespace(**dict(vars(httpx), AsyncClient=client)))
+        monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_SOURCE', sources.SEMANTIC_SELECTOR)
+        monkeypatch.setenv('COCOLON_ANALYSIS_MODEL', sources.SEMANTIC_OCCURRENCE_V24_9B_MODEL)
+        monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_ENDPOINT', 'https://synthetic.invalid/chat/completions')
+        monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-only')
+    source = sources.application_analysis_model_source() if configured else new_source()
     monkeypatch.setattr(cumulative, '_rpc', tracked_rpc)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     if rejected_phase in {'PROVIDER', 'TOKEN_BUDGET', 'PROMPT_BUILD'}:

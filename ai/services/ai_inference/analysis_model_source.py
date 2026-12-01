@@ -205,7 +205,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
     parser. An invalid or interrupted synthesis never becomes a finite map.
     """
     def __init__(self, *, endpoint, model, api_key, transport=None,
-            semantic_prompt_version='semantic_map.v1'):
+            semantic_prompt_version='semantic_map.v1', _progress_source=None):
         from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
             SEMANTIC_MAP_PROFILE, SEMANTIC_MAP_SOURCE_DUTIES_PROFILE, SEMANTIC_MAP_EVENT_PLAN_PROFILE,
             SEMANTIC_MAP_EVENT_PLAN_V2_PROFILE, SEMANTIC_MAP_NODE_LOCAL_V3_PROFILE,
@@ -219,13 +219,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             raise ValueError('analysis_model_configuration_invalid')
         super().__init__(endpoint=endpoint, model=model, api_key=api_key, transport=transport)
         self._prompt_version = semantic_prompt_version
+        self._progress_source = _progress_source
 
     async def _node_local_v4(self, prepared, *, pipeline_deadline=None, per_phase=False):
         """Admit the three phases in order, with a bounded deadline for each HTTP call.
 
         All unmodified raw/finish/message hashes survive in the final private
-        artifact. A worker can reuse admitted LEAF and MERGE phases on a later
-        queue attempt. Failure or cancellation ends the current attempt.
+        artifact. A worker can reuse admitted v24 phases on a later queue attempt.
+        Failure or cancellation ends the current attempt.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
         core.require(semantic_analysis_input_fits(prepared), 'analysis_semantic_history_capacity_exceeded')
@@ -248,12 +249,22 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 end = min(pipeline_deadline, loop.time() +
                     len(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES) * SEMANTIC_HTTP_TIMEOUT_SECONDS)
         phase_responses = None
+        # The configured application source stays stable across queue attempts
+        # and stages, unlike its short-lived HTTP transport.
+        progress_source = self._progress_source or self
         if per_phase:
             from analysis_job_progress import map_leaf_phase_responses, map_merge_phase_responses
             if compact_merge:
-                phase_responses = await map_merge_phase_responses(self, prepared)
+                phase_responses = await map_merge_phase_responses(progress_source, prepared)
             elif prepared.kind == 'LEAF':
-                phase_responses = map_leaf_phase_responses(self, prepared)
+                phase_responses = map_leaf_phase_responses(progress_source, prepared)
+        elif (type(prepared) is core.AnalysisSemanticMapInput
+                and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE):
+            from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
+
+            phase_responses = map_direct_phase_responses(progress_source, prepared)
+            if phase_responses:
+                await check_map_job_owner()
         remaining_tokens = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
@@ -402,6 +413,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             # build, with the same byte bound as a retained leaf.
                             if retained is not None:
                                 phase_responses[phase] = retained
+                    elif phase_responses is not None and not reused and len(raw.encode()) <= 65536:
+                        phase_responses[phase] = (tokens, receipt)
             phase, stage, status = 'ASSEMBLE', 'artifact', None
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:
@@ -668,7 +681,7 @@ class _ApplicationSemanticAnalysisSource(_ApplicationAnalysisSource):
             raise RuntimeError('analysis_model_configuration_invalid')
         try:
             source = SelfHostedSemanticAnalysisModelSource(endpoint=endpoint, model=model, api_key=api_key,
-                semantic_prompt_version=self.prompt_version)
+                semantic_prompt_version=self.prompt_version, _progress_source=self)
         except ValueError:
             raise RuntimeError('analysis_model_configuration_invalid') from None
         response = await source(prepared, pipeline_deadline=pipeline_deadline, per_phase=per_phase)
