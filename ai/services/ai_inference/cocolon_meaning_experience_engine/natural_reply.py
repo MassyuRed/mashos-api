@@ -1702,18 +1702,28 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     rf'今は[、，]?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
-    rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
+    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
 
 
-def prepare_self_understanding_question_recovery(material, *, prepared_answer):
-    """Read two explicit forms for recovery when the writer appends an unissued question."""
-    from .emlis_question import PERSONAL_SELF_UNDERSTANDING_FOCUS
+def prepare_self_understanding_question_recovery(material, *, pending_question=None, prepared_answer=None):
+    """Read explicit source evidence when the writer appends an unissued question."""
+    from .emlis_question import _OPEN_SELF_UNDERSTANDING, PERSONAL_SELF_UNDERSTANDING_FOCUS
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     source = json.loads(material.material_json)
     if source['current']['emotions'] != ['自己理解'] or source['user_frame_feedback']:
+        return None
+    if pending_question is not None:
+        if pending_question.decision.target_kind != PERSONAL_SELF_UNDERSTANDING_FOCUS:
+            return None
+        for field in ('memo', 'memo_action'):
+            original = (source['current'].get(field) or '').strip().rstrip('。．.')
+            last = re.split(r'[。．.\r\n]', original)[-1].strip()
+            match = _OPEN_SELF_UNDERSTANDING.fullmatch(last)
+            if match and pending_question.prompt_private.startswith(f'「{match["focus"]}」について、'):
+                return f'{match["focus"]}はまだ分からないんですね。'
         return None
     if prepared_answer is not None:
         question = prepared_answer.thread.control.question_control_context.pending_question

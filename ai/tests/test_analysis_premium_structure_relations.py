@@ -19,6 +19,7 @@ from report_artifact_read_service import get_detail
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source
 from test_analysis_interpretation_correction_sources import sql_script
+from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
 from test_analysis_node_local_v4_phases import response
 from test_analysis_occurrence_v17_record_owners import packet
 from test_analysis_v13_separate_record_titles import wire
@@ -981,3 +982,178 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
     assert asyncio.run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER,
         p_guard=snapshot['guard'], p_existing_id=rid))) == rid
     assert len(db.query('select job_key from public.astor_jobs')['rows']) == 1
+
+
+def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import analysis_merge_wire as wire
+    import analysis_model_source as model_source
+    import api_self_structure as routes
+    from astor_self_structure_report import AnalysisMapContentUnavailable, refresh_myprofile_latest_report
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+    from test_analysis_v24_direct_capacity_recovery import bind_reply, stage_resume_storage
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    notes = (
+        '手袋が使えたので、私は温室の苗の移動を引き受けた。',
+        '手袋が破れていたので、私は温室の苗の移動を断った。',
+        '手袋が使えたので、私は温室の苗の移動を断った。',
+    )
+
+    def insert(index, text):
+        ref = str(UUID(int=991 + index))
+        assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [ref, OWNER, f'2026-11-{index + 11:02d}T01:00:00', text, '', ['生活'], ['平穏'], '[]'])
+        return ref
+
+    original_refs = [insert(0, notes[0]), insert(1, notes[1])]
+
+    offline = False
+    def handle(request):
+        if offline:
+            return httpx.Response(503)
+        body = json.loads(request.content)
+        kind, phase, packet = bind_reply(body['messages'])
+        assert kind == 'DIRECT'
+        if phase == 'RELATIONS':
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    queue_result = {'status': 'failed', 'job_type': 'myprofile_latest_refresh_v1', 'last_error': None}
+
+    async def sb_get(path, *, params, timeout):
+        if path == '/rest/v1/astor_jobs':
+            return httpx.Response(200, json=[queue_result])
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
+    monkeypatch.setattr('supabase_client.sb_get', sb_get)
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
+
+    initial = asyncio.run(service.ensure_map(OWNER, model_source=source))
+    assert [axis['title'] for axis in initial['meta']['overview']['primary_structures']] == ['温室の苗の移動を引き受ける条件']
+    month = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False))
+    assert month['report_id'] == initial['report_id']
+    sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+    sql_script(db, '20261201050947_analysis_unlimited_map_history.sql')
+    sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+    stage_resume_storage(db)
+    sql_script(db, '20261201233408_analysis_disproven_retained_map.sql')
+
+    app = FastAPI()
+    monkeypatch.setattr(routes, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    routes.register_self_structure_routes(app)
+    client = TestClient(app, headers={'Authorization': 'Bearer fake', 'X-Watashi-Map-Renderer': 'semantic.v3',
+                                      'X-Watashi-Map-Retained-Read': 'v1'})
+    def assert_current(visible):
+        for url in ('/self-structure/latest?ensure=false', '/self-structure/latest?ensure=false&background=true',
+                    '/self-structure/latest/status'):
+            response = client.get(url)
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            assert payload['has_visible_content'] is visible
+            if not visible:
+                assert payload['skip_reason'] == service.INSUFFICIENT_MAP_INPUT
+                if not url.endswith('/status'):
+                    assert payload['reason'] == 'insufficient_input'
+                    assert payload['report_id'] is payload['content_text'] is payload['meta'] is None
+            elif not url.endswith('/status'):
+                assert payload['reason'] == service.PREVIOUS_MAP_RETAINED
+                assert payload['report_id'] == initial['report_id']
+                assert payload['content_text'] == initial['content_text']
+
+    unrelated = insert(2, '帰宅して窓を閉めた。')
+    offline = True
+    with pytest.raises(HTTPException, match='analysis_model_source_unavailable'):
+        asyncio.run(refresh_myprofile_latest_report(user_id=OWNER, trigger='emotion_submit'))
+    offline = False
+    queue_result['last_error'] = 'analysis_model_source_unavailable'
+    assert_current(True)
+
+    contrary = insert(3, notes[2])
+    assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
+    with pytest.raises(AnalysisMapContentUnavailable, match=service.NO_ACCEPTED_MAP_STRUCTURE):
+        asyncio.run(refresh_myprofile_latest_report(user_id=OWNER, trigger='emotion_submit'))
+    marker, = db.query('select source_refs,prior_id from analysis_history_internal.disproven_retained_map')['rows']
+    assert marker['prior_id'] == initial['report_id']
+    assert marker['source_refs'] == original_refs + [contrary]
+    assert notify.await_count == 1
+    assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
+    assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+    for status, error in [('failed', service.NO_ACCEPTED_MAP_STRUCTURE),
+                          ('failed', 'analysis_model_source_unavailable'), ('queued', None)]:
+        queue_result.update(status=status, last_error=error)
+        assert_current(False)
+
+    enqueue = AsyncMock(return_value='queued')
+    monkeypatch.setattr(service, 'request_map_refresh', enqueue)
+    response = client.get('/self-structure/latest?ensure=true&background=true')
+    assert response.status_code == 200
+    assert response.json()['skip_reason'] == service.INSUFFICIENT_MAP_INPUT
+    enqueue.assert_not_awaited()
+    response = client.get('/self-structure/latest?ensure=true&background=true&force=true')
+    assert response.status_code == 200
+    enqueue.assert_awaited_once_with(OWNER, force=True, trigger='manual')
+
+    original_guard = asyncio.run(service._rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))['guard']
+    insert(4, '帰宅して買った本を読んだ。')
+    assert_current(False)
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2',
+                                 ['帰宅して窓を開けた。', unrelated])
+    assert_current(False)
+    stale = [OWNER, original_guard, marker['prior_id'], json.dumps(marker['source_refs'])]
+    sql = 'select public.analysis_cumulative_mark_prior_disproven($1,$2,$3,$4) as recorded'
+    assert db.query(sql, stale, 'service_role')['rows'] == [{'recorded': False}]
+    assert db.query(sql, stale, 'authenticated')['code'] == '42501'
+
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2',
+                                 ['次は温室の苗の移動を断りたい。', contrary])
+    assert_current(True)
+    assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [notes[2], contrary])
+    assert_current(False)
+    insert(5, '棚に空きがあったので、私は石膏の模型を買った。')
+    insert(6, '棚に空きがなかったので、私は石膏の模型を買わなかった。')
+    latest = asyncio.run(service.ensure_map(OWNER, model_source=source))
+    assert latest['report_id'] != initial['report_id']
+    assert [axis['title'] for axis in latest['meta']['overview']['primary_structures']] == ['石膏の模型を買う条件']
+    assert asyncio.run(service.ensure_map(OWNER, ensure=False))['report_id'] == latest['report_id']
+    assert asyncio.run(service.map_status(OWNER))['version_key'] == latest['meta']['projection_of']
+    assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+    assert notify.await_count == 2
+
+
+def test_last_counterexample_rejects_a_fresh_author_repeating_the_old_proof(monkeypatch):
+    from types import SimpleNamespace
+
+    from cocolon_meaning_experience_engine.cores.analysis import structure_continuity as continuity
+
+    axis = {'scope': 'across_records'}
+    proof = {'factor': '同じ条件', 'roots': ['before-a', 'before-b'], 'records': ['a', 'b'],
+             'choice_group': '同じ対象', 'contrasts': [
+                 {'records': ['a', 'b'], 'roots': ['before-a', 'before-b'], 'different_choices': True}]}
+    artifact = SimpleNamespace(graph=SimpleNamespace(overview_json=json.dumps({'primary_structures': [axis]}),
+        meaning_review_json=json.dumps({continuity.REVIEW_KEY: [proof]}), grouped_choice_candidates_json='[]'))
+    monkeypatch.setattr(continuity, '_choice_counterevidence', lambda prepared, previous: {0: {'new-opposite'}})
+    assert continuity.reconcile_admitted_structure_order(artifact, [axis], [proof], prepared=object()
+        ) == continuity.DisprovenPriorStructures(('a', 'b', 'new-opposite'))

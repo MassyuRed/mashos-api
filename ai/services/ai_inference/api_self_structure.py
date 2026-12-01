@@ -1500,12 +1500,15 @@ def register_self_structure_routes(app: FastAPI) -> None:
         from analysis_observed_service import observed_enabled
         if observed_enabled():
             from analysis_cumulative_service import (
-                NO_ACCEPTED_MAP_STRUCTURE, ensure_map, map_refresh_status, map_response_for_renderer, request_map_refresh)
+                INSUFFICIENT_MAP_INPUT, NO_ACCEPTED_MAP_STRUCTURE, ensure_map, map_refresh_status,
+                map_response_for_renderer, request_map_refresh)
             if background:
                 result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1', paid_only=True)
                 require_watashi_map_plan(result['map_subscription_tier'])
+                disproven = (result['skip_reason'] == INSUFFICIENT_MAP_INPUT
+                             and result.get('refresh_status') == 'failed')
                 try:
-                    if ensure:
+                    if ensure and (force or not disproven):
                         refresh_status = await request_map_refresh(uid, force=force, trigger='manual' if force else 'map_view')
                         if refresh_status == 'failed' and result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE:
                             refresh_status = await map_refresh_status(uid, include_analysis_outcome=True) or refresh_status
@@ -1514,11 +1517,13 @@ def register_self_structure_routes(app: FastAPI) -> None:
                     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
                         if result['has_visible_content']:
                             refresh_status = None
-                        else:
+                        elif not disproven:
                             result['skip_reason'] = NO_ACCEPTED_MAP_STRUCTURE
                             result['reason'] = NO_ACCEPTED_MAP_STRUCTURE
                             refresh_status = 'failed'
-                    if refresh_status is not None or result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE:
+                        else:
+                            refresh_status = 'failed'
+                    if refresh_status is not None or (not disproven and result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE):
                         result['refresh_status'] = refresh_status
                 except Exception:
                     # Saved-content authorization and guard checks above remain

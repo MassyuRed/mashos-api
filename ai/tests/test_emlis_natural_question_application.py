@@ -297,6 +297,72 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
     assert len(messages) == (1 if first else 2)
 
 
+@pytest.mark.parametrize('case', ['help', 'invite'])
+def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    if case == 'help':
+        memo = '手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。'
+        focus = 'どんなときに手伝いたくなるのか'
+        written = 'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'
+        observed = 'できるところを自分で選べる頼み方なら、手伝いたいと思ったんですね。'
+        raw = ('以前は、誰かが頼ってきたらどんな状況でも「嬉しい」と思っていたけれど、今日は「手伝うこと自体が好きだ」という気持ちと、「どんな時に手伝いたくなるのかはまだ分からない」という部分の両方を大切にしていることに気づきました。'
+               '\n'
+               '\n'
+               '「頼られることへの喜び」と「手伝うことへの好き」を分けて捉えるようになったのは、とても新鮮な視点ですね。'
+               'Emlis も、その変化を本人の言葉から確かに感じ取ることができました。'
+               '\n'
+               '\n'
+               'この新しい気づきを通じて、本人の自分への見方が少し深まったように感じます。'
+               'その具体的な変化について、もう少し詳しく教えていただけますか？')
+    else:
+        memo = '人を誘って白鳥を見に行くのは好きだと思っていました。どんなときに人を誘いたくなるのかはまだ分からない。'
+        focus = 'どんなときに人を誘いたくなるのか'
+        written = '私は、途中で帰る時間を自分で決められる集まりなら、声をかけてみたいと思いました。'
+        observed = '途中で帰る時間を自分で決められる集まりなら、声をかけてみたいと思ったんですね。'
+        raw = ('白鳥を見に行くことを楽しみに誘う気持ちがあるのは、とても素敵なことですね。'
+               'その「好きだ」という確かな気持ちと、「どんなときに人を誘いたくなるのかはまだ分からない」という、まだ解き明かされていない部分の両方を大切にしている姿が伝わってきます。'
+               '\n'
+               '\n'
+               '「好きだ」という確信があるからこそ、その理由がまだ見えないことにも不安にならず、そのまま受け止めているのかもしれません。'
+               'Emlis には、その「分からない」部分こそが、これから誰と、どんなタイミングで白鳥を見に行きたいかという新しい発見へとつながる扉のように感じられます。'
+               '\n'
+               '\n'
+               'その「まだ分からない」部分について、もう少し話してみませんか？')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                    [parent, ['自己理解'], details])
+    if case == 'help':
+        insert_past(qdb, user, '以前は人に頼られたらどんなときも嬉しいと思っていました。')
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        text = raw if len(requests) == 1 else observed + 'どんな場合か、もう少し聞かせていただけますか？'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['current_observation']['text'] == f'{focus}はまだ分からないんですね。'
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert run(owner.get(user, parent)) == opened
+    finished = run(answer(owner, user, opened, written))
+    assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
+    assert finished['pending_question'] is None and not finished['can_continue']
+    assert finished['current_observation']['text'] == (
+        observed + 'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+    assert [row['question_id'] for row in finished['timeline'] if row['kind'] == 'ANSWER'] == [
+        opened['pending_question']['question_id']]
+    assert run(owner.get(user, parent)) == finished
+    assert len(requests) == 2
+
+
 def test_home_self_understanding_preserves_a_legacy_final_reply_on_retry(natural_questions, qdb, monkeypatch):
     from cocolon_meaning_experience_engine import emlis_question
 

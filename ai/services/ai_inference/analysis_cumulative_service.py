@@ -225,6 +225,7 @@ _RAW_MAP_DETAIL = re.compile(r'(?m)^[ \t]*(?:(?:考えたこと・感じたこ�
     r'(?: [0-9]{2}:[0-9]{2})?(?:の)?(?:記録|入力)[：:]|記録[0-9]+（[^）]+）[：:])')
 _NO_SUPPORTED_STRUCTURE = '現時点の記録からは、選び方を支える条件をまだ確かめられていません。'
 NO_ACCEPTED_MAP_STRUCTURE = 'analysis_primary_structure_unavailable'
+INSUFFICIENT_MAP_INPUT = 'analysis_insufficient_input'
 PREVIOUS_MAP_RETAINED = 'analysis_previous_map_retained'
 
 
@@ -358,6 +359,10 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
         keys = {'items', 'subscription_tier', 'matched', 'history_limit'}
         if 'withheld' in result:
             keys.add('withheld')
+        if 'prior_disproven' in result:
+            if not retained or result['prior_disproven'] is not True or len(result['items']) != 1:
+                raise ValueError
+            keys.add('prior_disproven')
         if (set(result) != keys or ('withheld' in result and (result['withheld'] is not True or result['items']))
                 or result['subscription_tier'] not in {'free', 'plus', 'premium'}
                 or type(result['items']) is not list or type(result['matched']) is not bool
@@ -951,6 +956,8 @@ async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_
             if previous:
                 if paid_only and not watashi_map_plan_allowed(previous['subscription_tier']):
                     return _response(None, tier=previous['subscription_tier'])
+                if previous.get('prior_disproven'):
+                    return _disproven_map_response(tier=previous['subscription_tier'])
                 return dict(_response(previous['items'][0], tier=previous['subscription_tier']),
                             reason=PREVIOUS_MAP_RETAINED)
         return current
@@ -1373,9 +1380,10 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             prefer_existing = False
             if semantic_source and tier == 'plus' and version == 'karen.v3':
                 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import (
-                    reconcile_admitted_structure_order,
+                    DisprovenPriorStructures, reconcile_admitted_structure_order,
                 )
                 previous = current_row
+                previous_disproven = False
                 prefer_existing = current_row is None
                 axes, proof = None, None
                 if previous is None:
@@ -1383,6 +1391,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     if prior['subscription_tier'] != tier:
                         raise HTTPException(409, 'analysis_source_changed')
                     previous = prior['items'][0] if prior['items'] else None
+                    previous_disproven = prior.get('prior_disproven', False)
                 if previous is not None:
                     try:
                         axes, proof = await _previous_plus_axes(owner, previous)
@@ -1392,9 +1401,21 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         raise
                 artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof,
                                                    prepared=prepared)
+                if isinstance(artifact, DisprovenPriorStructures):
+                    if monthly or current_row is not None:
+                        return _unaccepted_plus_refresh(current_row, monthly=monthly, coverage=coverage, tier=tier)
+                    await check_map_job_owner()
+                    recorded = await _rpc('analysis_cumulative_mark_prior_disproven',
+                        dict(p_user_id=owner, p_guard=snapshot['guard'], p_prior_id=previous['id'],
+                             p_source_refs=list(artifact.record_refs)))
+                    if recorded is not True:
+                        raise HTTPException(409, 'analysis_source_changed')
+                    return _disproven_map_response(tier=tier, coverage=coverage)
                 if artifact is None:
                     if paid_only and not await has_watashi_map_plan(owner):
                         return _response(None, monthly=monthly, tier='free')
+                    if previous_disproven and not monthly:
+                        return _disproven_map_response(tier=tier, coverage=coverage)
                     return _unaccepted_plus_refresh(previous, monthly=monthly, coverage=coverage, tier=tier)
                 coverage = _checked_coverage(json.loads(artifact.graph.coverage_json))
                 if proof is not None and current_row is not None:
@@ -1485,7 +1506,7 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
         map_context=row['content_json']['map_context'] if row else coverage,
         report_id=row['id'] if row else None, snapshot_month=row['snapshot_month'] if row else None,
         captured_at=row['captured_at'] if row else None, source_profile=PROFILE,
-        has_visible_content=bool(row), skip_reason=None if row else ('analysis_insufficient_input' if insufficient else 'analysis_saved_map_unavailable'),
+        has_visible_content=bool(row), skip_reason=None if row else (INSUFFICIENT_MAP_INPUT if insufficient else 'analysis_saved_map_unavailable'),
         history_saved=bool(row) if monthly else False, map_subscription_tier=tier,
         **({'_map_plan_projected': True} if scoped else {}))
     if row and row.get('_map_structure_relations'):
@@ -1495,6 +1516,11 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
         if not row:
             payload['skip_reason'] = NO_ACCEPTED_MAP_STRUCTURE
     return payload
+
+
+def _disproven_map_response(*, tier, coverage=None):
+    return dict(_response(None, coverage=coverage, tier=tier),
+                reason='insufficient_input', skip_reason=INSUFFICIENT_MAP_INPUT, refresh_status='failed')
 
 
 async def map_status(user_id, *, retained_read=False):
@@ -1511,6 +1537,7 @@ async def map_status(user_id, *, retained_read=False):
         logging.getLogger(__name__).warning('Analysis refresh status read failed')
         refresh_status = 'failed'
     retained = False
+    disproven = False
     confirmed_no_structure = refresh_status == NO_ACCEPTED_MAP_STRUCTURE or result.get('withheld', False)
     if row is None:
         previous = await _retained_map(user_id, result['subscription_tier'],
@@ -1519,12 +1546,16 @@ async def map_status(user_id, *, retained_read=False):
             if not watashi_map_plan_allowed(previous['subscription_tier']):
                 return dict(has_visible_content=False, map_subscription_tier=previous['subscription_tier'])
             result = previous
-            row = previous['items'][0]
-            retained = True
-    analysis_unavailable = row is None and confirmed_no_structure
+            disproven = previous.get('prior_disproven', False)
+            if not disproven:
+                row = previous['items'][0]
+                retained = True
+    analysis_unavailable = row is None and (confirmed_no_structure or disproven)
     skip_reason = PREVIOUS_MAP_RETAINED if retained else None
     if row is None:
         skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'
+        if disproven:
+            skip_reason = INSUFFICIENT_MAP_INPUT
     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
         refresh_status = 'failed' if row is None else None
     elif analysis_unavailable and refresh_status is None:

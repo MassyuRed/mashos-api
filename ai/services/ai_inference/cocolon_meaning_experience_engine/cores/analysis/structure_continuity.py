@@ -1,12 +1,23 @@
 """Private evidence used to compare two admitted readings of one map."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import combinations
 import json
 
 
 REVIEW_KEY = 'primary_structure_continuity_v1'
 POOL_KEY = 'admitted_structure_candidates'
+
+
+@dataclass(frozen=True)
+class DisprovenPriorStructures:
+    record_refs: tuple[str, ...]
+
+
+def _disproven_prior(previous, counterevidence):
+    supporting = {ref for proof in previous for ref in proof['records']}
+    contrary = {ref for records in counterevidence.values() for ref in records}
+    return DisprovenPriorStructures(tuple(sorted(supporting | contrary)))
 
 
 def witnessed_axes(prepared, nodes, bindings, axes):
@@ -114,7 +125,7 @@ def _reproves(new, old):
     return set(new['roots']) <= accounted
 
 
-def _contradicted_choice_slots(prepared, previous, current):
+def _choice_counterevidence(prepared, previous):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
         _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
@@ -122,11 +133,10 @@ def _contradicted_choice_slots(prepared, previous, current):
     )
 
     if prepared.active_source_updates or prepared.map_correction_sources_json:
-        return set()
-    candidates = [(index, proof) for index, proof in enumerate(previous)
-                  if proof.get('choice_group') and not any(_reproves(new, proof) for new in current)]
+        return {}
+    candidates = [(index, proof) for index, proof in enumerate(previous) if proof.get('choice_group')]
     if not candidates:
-        return set()
+        return {}
     material = json.loads(prepared.material_json)
     sentences = _semantic_display_sentences(material)
     choices_by_root, records_by_outcome = {}, {}
@@ -145,7 +155,7 @@ def _contradicted_choice_slots(prepared, previous, current):
             choices_by_root[root['evidence_id']] = target, condition, outcome
         records_by_outcome.setdefault((target, condition, outcome), set()).add(record)
 
-    retired = set()
+    contradicted = {}
     for index, old in candidates:
         for contrast in old['contrasts']:
             if not contrast['different_choices'] or not all(root in choices_by_root for root in contrast['roots']):
@@ -163,9 +173,10 @@ def _contradicted_choice_slots(prepared, previous, current):
                 opposites = ((target, accepted[1], negative) for negative in negatives)
                 reversed_records = records_by_outcome.get((target, refused[1], positive), set()).union(
                     *(records_by_outcome.get(outcome, set()) for outcome in opposites))
-                if reversed_records.difference(old['records']):
-                    retired.add(index)
-    return retired
+                new_records = reversed_records.difference(old['records'])
+                if new_records:
+                    contradicted.setdefault(index, set()).update(new_records)
+    return contradicted
 
 
 def _selection(current, previous):
@@ -242,20 +253,32 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
     pool = review.pop(POOL_KEY, []) + grouped
     if not previous_proof and not pool:
         return artifact
+    counterevidence = _choice_counterevidence(prepared, previous_proof) if prepared is not None and previous_proof else {}
     if not current_proof or len(current_proof) != len(axes):
+        if counterevidence and len(counterevidence) == len(previous_proof):
+            return _disproven_prior(previous_proof, counterevidence)
         return None
     axes = axes + [candidate['axis'] for candidate in pool]
     current_proof = current_proof + [candidate['proof'] for candidate in pool]
-    if prepared is not None and previous_proof:
-        retired = _contradicted_choice_slots(prepared, previous_proof, current_proof)
-        if retired:
-            # The same saved axes still belong to the old month. Skip only
-            # the contradicted slots when deciding what can be current now.
-            previous_axes = [axis for index, axis in enumerate(previous_axes) if index not in retired]
-            previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
-    selected = _selection(current_proof, previous_proof or [])
+    eligible, retired = set(range(len(current_proof))), set()
+    for index, contrary_records in counterevidence.items():
+        matches = [i for i, fresh in enumerate(current_proof) if _reproves(fresh, previous_proof[index])]
+        stale = {i for i in matches if not contrary_records <= set(current_proof[i]['records'])}
+        eligible.difference_update(stale)
+        if all(i in stale for i in matches):
+            retired.add(index)
+    if retired:
+        if len(retired) == len(previous_proof) and not eligible:
+            return _disproven_prior(previous_proof, counterevidence)
+        # The saved month keeps its axes. Current continuity discards only
+        # the comparisons whose new author omitted the contrary records.
+        previous_axes = [axis for index, axis in enumerate(previous_axes) if index not in retired]
+        previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
+    indices = sorted(eligible)
+    selected = _selection([current_proof[i] for i in indices], previous_proof or [])
     if selected is None:
         return None
+    selected = [(indices[fresh], tied) for fresh, tied in selected]
     shown = []
     for index, (fresh, tied) in enumerate(selected):
         axis = axes[fresh]

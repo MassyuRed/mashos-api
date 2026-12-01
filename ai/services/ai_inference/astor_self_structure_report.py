@@ -3540,9 +3540,11 @@ async def refresh_myprofile_latest_report(
 
     from analysis_observed_service import observed_enabled
     if observed_enabled():
-        from analysis_cumulative_service import NO_ACCEPTED_MAP_STRUCTURE, ensure_map
+        from analysis_cumulative_service import INSUFFICIENT_MAP_INPUT, NO_ACCEPTED_MAP_STRUCTURE, ensure_map
         result = await ensure_map(uid, force=force, paid_only=True)
-        if result.get('reason') == NO_ACCEPTED_MAP_STRUCTURE:
+        if (result.get('reason') == NO_ACCEPTED_MAP_STRUCTURE
+                or (result.get('skip_reason') == INSUFFICIENT_MAP_INPUT
+                    and result.get('refresh_status') == 'failed')):
             raise AnalysisMapContentUnavailable(NO_ACCEPTED_MAP_STRUCTURE)
         # Worker callers log this result. Do not return private map contents.
         return {'status': 'ok' if result['has_visible_content'] else 'empty',
