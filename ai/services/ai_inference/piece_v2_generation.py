@@ -98,7 +98,7 @@ _NESTED = re.compile(r'[「」『』"“”]|(?:[がは]私)|(?:と(?:彼|彼女
 # with the same affirmative or negative ending. No generic kana stem rule.
 _OMITTED_ACCOUNT_OBJECT = re.compile(r'[一-龥々ァ-ヴ][一-龥々ァ-ヴーぁ-ん]{0,24}\Z')
 _OMITTED_ACCOUNT_PREDICATE = re.compile(r'[一-龥々]{2,}し(?:ませんでした|ました)')
-_ACCOUNT_LEXICAL_STEMS = r'(?:送り|読み|開け|終え|(?P<guarded_stem>始め|受け取り|閉め|書き))'
+_ACCOUNT_LEXICAL_STEMS = r'(?:送り|読み|開け|終え|(?P<guarded_stem>始め|受け取り|閉め|書き|置き))'
 _OMITTED_LEXICAL_PREDICATE = re.compile(_ACCOUNT_LEXICAL_STEMS + r'(?:ませんでした|ました)')
 # An explicit declarative stop can also delimit the already-written polite
 # nonpast forms of these same stems. Omitted stops retain the past-only

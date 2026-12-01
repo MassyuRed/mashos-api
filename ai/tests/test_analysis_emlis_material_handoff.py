@@ -297,7 +297,15 @@ def test_current_map_and_monthly_capture_keep_id_as_paid_emlis_context_changes(h
     tier('premium')
     assert snapshot()['guard'] == legacy_snapshot['guard']
 
-    sql_script(db, '20261125191500_analysis_plan_independent_map_identity.sql')
+    # The case starts with a legacy current map and an already captured month.
+    # After the current SQL is installed, reopening both must keep their IDs.
+    for name in (
+        '20261125191500_analysis_plan_independent_map_identity.sql',
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261129123200_analysis_withhold_copied_self_report.sql',
+        '20261201061302_analysis_capture_saved_map_month.sql',
+    ):
+        sql_script(db, name)
     saved_guard = snapshot()['guard']
     assert saved_guard != legacy_snapshot['guard']
     for upgraded_to in ('free','plus','premium','free'):

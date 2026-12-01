@@ -467,6 +467,7 @@ class NaturalReplyInput:
     recipient_display_name_call: str = ""
     pre_question_concern_anchor: str | None = None
     pre_question_standalone_feeling: bool = False
+    recover_trailing_question: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1651,7 +1652,7 @@ def _has_unpunctuated_question(text):
     return bool(_QUESTION_ENDING.search(text if top_level is None else top_level))
 
 
-def _recover_pre_question_opening(text, fallback_anchor):
+def _recover_reply_before_question(text, fallback_anchor):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
@@ -3854,9 +3855,10 @@ class SelfHostedNaturalReplySource:
                 return validate_reply(reply, request)
             except _NaturalReplyValidationError as exc:
                 if (exc.reason not in {'question_marker', 'question_ending'}
-                        or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling)):
+                        or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling
+                                or request.recover_trailing_question)):
                     raise
-                opening = _recover_pre_question_opening(text, request.pre_question_concern_anchor)
+                opening = _recover_reply_before_question(text, request.pre_question_concern_anchor)
                 if opening is None:
                     raise
                 return validate_reply(replace(reply, text=opening), request)

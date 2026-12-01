@@ -160,20 +160,21 @@ def v3_renamed_previous_response():
                 criterion=previous['criterion'], case_reading=previous['case_reading'], heading='自分の返事')
 
 
-@pytest.mark.parametrize('version, authored, publish, current_prompt, unbound_sibling', [
-    ('karen.v1', reading, True, True, False), ('karen.v2', v2_reading, True, True, False),
-    ('karen.v2', observed_v2_repeated_conclusion, False, True, False),
-    ('karen.v3', v3_reading, True, True, False), ('karen.v3', v3_renamed_previous_response, False, True, False),
-    ('karen.v3', v3_reading, True, False, False),
-    ('karen.v3', v3_reading, True, True, True),
+@pytest.mark.parametrize('version, authored, publish, current_prompt, unbound_sibling, punctuation', [
+    ('karen.v1', reading, True, True, False, True), ('karen.v2', v2_reading, True, True, False, True),
+    ('karen.v2', observed_v2_repeated_conclusion, False, True, False, True),
+    ('karen.v3', v3_reading, True, True, False, True), ('karen.v3', v3_renamed_previous_response, False, True, False, True),
+    ('karen.v3', v3_reading, True, False, False, True),
+    ('karen.v3', v3_reading, True, True, True, True),
+    ('karen.v3', v3_reading, True, True, False, False),
 ])
 def test_final_native_receipt_and_saved_graph_show_conditional_conclusion_and_hide_private_anchors(
-        version, authored, publish, current_prompt, unbound_sibling, monkeypatch):
-    p, plan, bodies = scenario(FIRST, SECOND, version=version)
+        version, authored, publish, current_prompt, unbound_sibling, punctuation, monkeypatch):
+    notes = [FIRST, SECOND] if punctuation else [note.removesuffix('。') for note in (FIRST, SECOND)]
+    p, plan, bodies = scenario(*notes, version=version)
     axis = authored()
     description = axis.get('reading') or axis['criterion'] + axis['case_reading']
     nodes = core._semantic_v4_join(plan, bodies)
-    notes = [FIRST, SECOND]
     plan_wire = packet(p, [[[(i, note)]] for i, note in enumerate(notes, 1)])
     material = json.loads(p.material_json)
     from analysis_plan_source_choices import WholeMapTitle
@@ -947,7 +948,8 @@ def test_v3_rejects_unwritten_priority_and_does_not_repeat_the_same_roots():
     assert [axis['title'] for axis in admitted] == [grounded['heading']]
 
 
-@pytest.mark.parametrize('shape', ['supported', 'recorded', 'reversed', 'thin', 'thin_recorded', 'planned'])
+@pytest.mark.parametrize('shape', ['supported', 'recorded', 'unpunctuated', 'reversed', 'thin', 'thin_recorded',
+                                   'planned', 'unpunctuated_planned'])
 def test_v3_only_keeps_independent_decisions_supported_by_original_conditions(shape):
     from analysis_plan_source_choices import WholeMapTitle
 
@@ -967,8 +969,10 @@ def test_v3_only_keeps_independent_decisions_supported_by_original_conditions(sh
         axis.update(decision_factor='対象物', criterion='この二つの場面では、対象物で行為を選んでいます。',
                     case_reading='川という対象物は見ました。紅茶という対象物は飲みました。')
         label = '川という対象では見ましたが、紅茶という対象では飲みました。'
-    elif shape == 'planned':
+    elif shape in ('planned', 'unpunctuated_planned'):
         notes[1] = '通路をふさぐ幅だと確かめたので、私は大きい棚を買わないつもりだった。'
+    if shape.startswith('unpunctuated'):
+        notes = [note.removesuffix('。') for note in notes]
     prepared, plan, bodies = scenario(*notes, version='karen.v3')
     if shape in ('recorded', 'thin_recorded'):
         for node in bodies['nodes'].values():
@@ -983,8 +987,8 @@ def test_v3_only_keeps_independent_decisions_supported_by_original_conditions(sh
                   overview=dict(node_refs=['n1', 'n2'], title_proposal='', title=WholeMapTitle(material, nodes).neutral))
     joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, packet)
     assert [node['node_id'] for node in joined['nodes']] == ['n1', 'n2']
-    assert bool(joined['edges']) == (shape in ('supported', 'recorded'))
-    assert bool(joined['overview']['primary_structures']) == (shape in ('supported', 'recorded'))
+    assert bool(joined['edges']) == (shape in ('supported', 'recorded', 'unpunctuated'))
+    assert bool(joined['overview']['primary_structures']) == (shape in ('supported', 'recorded', 'unpunctuated'))
     assert packet['edges'] == [edge]
     assert packet['primary_structures'] == [axis]
 
@@ -1468,7 +1472,8 @@ def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind
 
 
 @pytest.mark.parametrize('variant', ['independent', 'different_target', 'another_person', 'future',
-                                     'multiple_same_target', 'two_independent_conditions'])
+                                     'multiple_same_target', 'two_independent_conditions',
+                                     'same_condition_other_outcome', 'unpunctuated_counterexample'])
 def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
     from analysis_plan_source_choices import WholeMapTitle
 
@@ -1486,6 +1491,9 @@ def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
         originals[1] = originals[1].replace('断った', '断るつもりだった')
     elif variant == 'multiple_same_target':
         originals.append('手袋を受け取れたので、私は温室の苗の移動を引き受けた。')
+    elif variant in ('same_condition_other_outcome', 'unpunctuated_counterexample'):
+        counterexample = '手袋が使えたので、私は温室の苗の移動を断った。'
+        originals.append(counterexample.removesuffix('。') if variant == 'unpunctuated_counterexample' else counterexample)
     elif variant == 'two_independent_conditions':
         originals.extend(('台車を使えたので、私は温室の苗の移動を引き受けた。',
                           '台車が故障していたので、私は温室の苗の移動を断った。'))

@@ -1522,10 +1522,18 @@ class EmlisThreadService:
                 concern_anchor = concern[0]
         plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
             and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
+        plus_initial_without_history = (
+            self.paid_question_policy and not correcting
+            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+            and response_stage == 'FINAL' and not t['issued_count']
+            and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
+            and not json.loads(material.material_json)['past_user_records']
+        )
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
-                and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION))
+                and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
+            recover_trailing_question=plus_initial_without_history)
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:

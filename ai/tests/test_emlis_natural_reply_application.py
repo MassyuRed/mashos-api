@@ -2418,6 +2418,43 @@ def test_http_provider_keeps_reported_questions_and_declarative_replies(text):
     assert reply.text == text and len(calls) == 1
 
 
+@pytest.mark.parametrize("ending, has_reply", [
+    ("実際に見つけてもらえましたか。", True),
+    ("初めての人は迷わずに弾けましたか？", True),
+    ("次の曲に進めましたか。", False),
+])
+def test_plus_initial_without_history_saves_the_reply_before_a_model_question(
+        natural_case, qdb, monkeypatch, ending, has_reply):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = "初めて弾く人が次の曲を迷わず見つけられるか確かめたかった。譜面の順番を並べ直した。"
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2, memo_action='' where id=$1", [parent, memo])
+    reply_text = ("初めて弾く人が次の曲に迷わず進めるかを確かめたかったのですね。"
+                  "楽譜の順を使う人の目線で見直したことが、Emlisには伝わりました。")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": (reply_text if has_reply else "") + ending}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint="https://model.invalid/v1/chat/completions",
+        model=QWEN_9B_NATURAL_ALIAS, api_key="synthetic-only", transport=httpx.MockTransport(respond))
+    service = _active_application_owner(monkeypatch, source, None)
+    saved = run(service.start(user, parent))
+    assert saved["issued_count"] == 0
+    if has_reply:
+        assert saved["state"] == "COMPLETED"
+        assert saved["current_observation"]["text"] == reply_text
+    else:
+        assert saved["state"] == "RESPONSE_FAILED"
+        assert saved["current_observation"] is None
+    assert run(service.get(user, parent))["current_observation"] == saved["current_observation"]
+    assert len(requests) == 1
+
+
 def test_http_provider_sends_only_admitted_material_and_preserves_reply():
     def transport(request):
         payload = json.loads(request.content)

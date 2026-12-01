@@ -3701,7 +3701,11 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allo
     from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES, _proposition
 
     if quote not in sentences.get(field['field'], ()):
-        return None
+        # A complete form entry can omit its final punctuation. An excerpt
+        # without punctuation still cannot establish a standalone choice.
+        if quote != field['text'] or quote not in _semantic_display_sentences(
+                {'fields': [field]}, include_unpunctuated=True).get(field['field'], ()):
+            return None
     if allow_role_scope and (role_choice := _bound_role_choice(field, quote)):
         return role_choice[0]
     context = (field['text'],)
@@ -4221,14 +4225,26 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
 
 
 def _matching_original_choice_pairs(cases, *, godan=False):
+    outcomes_by_condition = {}
+    for _, _, _, choice, action, _ in cases:
+        outcomes_by_condition.setdefault(choice[0], set()).add(action)
     pairs = []
     for first, second in combinations(cases, 2):
         first, second = sorted((first, second), key=lambda case: not any(
             case[4] == positive for positive, _, _ in _COMPARED_CHOICE_FORMS))
-        verb = next((outcome for positive, negative, outcome in _COMPARED_CHOICE_FORMS
-                     if first[4] == positive and second[4] in negative), None)
-        compared = _contrasting_choice_conditions(first[3][0], second[3][0], godan=godan)
-        if verb and compared and first[0] != second[0]:
+        contrast = next(((negative, outcome) for positive, negative, outcome in _COMPARED_CHOICE_FORMS
+                         if first[4] == positive and second[4] in negative), None)
+        if contrast is None or first[0] == second[0]:
+            continue
+        negative_actions, verb = contrast
+        first_condition, second_condition = first[3][0], second[3][0]
+        # A separate account of the same condition with the opposite choice
+        # leaves this comparison unable to explain what changed the decision.
+        if (outcomes_by_condition[first_condition].intersection(negative_actions)
+                or first[4] in outcomes_by_condition[second_condition]):
+            continue
+        compared = _contrasting_choice_conditions(first_condition, second_condition, godan=godan)
+        if compared:
             pairs.append((first, second, verb, *compared))
     if len(pairs) == 1:
         return tuple(pairs)

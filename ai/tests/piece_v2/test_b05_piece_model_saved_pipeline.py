@@ -390,6 +390,33 @@ def test_ordinary_piece_keeps_all_of_a_complete_linked_action_paragraph(
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('action, linked', [
+    ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きました。', True),
+    ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きませんでした。', True),
+    ('そのため、受け取り箱を用意しました。別の箱の横にペンを置きました。', False),
+    ('そのため、受け取り箱を用意しました。受け取り箱の横に何を置きましたか？', False),
+])
+def test_ordinary_piece_preserves_speech_and_linked_literal_placement(
+        saved_piece_db, monkeypatch, tier, action, linked):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    memo = '友人が「扉は閉めなくていいよ。人が来るからね」と言ってくれた。入口に受け取り箱を置くことにした。'
+    record = dict(id='ordinary-piece-literal-placement',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    _provider(monkeypatch, record['id'], {'memo_0': memo, 'memo_action_1': action},
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+
+    paragraph = memo + action if linked else memo
+    assert result['detail']['piece_text'] == paragraph
+    assert result['detail']['content_payload']['body_blocks'] == [paragraph]
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
 @pytest.mark.parametrize('action, model_action, linked', [
     ('そのため、一覧を共有しました。', None, True),
     ('その結果、一覧を共有しました', None, True),
