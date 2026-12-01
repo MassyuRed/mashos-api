@@ -1330,7 +1330,7 @@ class EmlisThreadService:
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
-            SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
+            SELF_UNDERSTANDING_CONTEXT_VERSION, SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
         from cocolon_meaning_experience_engine.emlis_question import (
             PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
@@ -1380,6 +1380,10 @@ class EmlisThreadService:
         prior = received or started
         if prior is not None:
             context_version = prior["payload"].get("writer_context_version")
+        elif (not correcting and self.paid_question_policy and snapshot['tier'] in {'free', 'plus'}
+              and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE
+              and snapshot['original'].get('emotions') == ['自己理解']):
+            context_version = SELF_UNDERSTANDING_CONTEXT_VERSION
         elif not correcting and unspecified_concern_focus(snapshot["original"]):
             context_version = UNSPECIFIED_CONCERN_CONTEXT_VERSION
         elif t["data"].get("natural_context_update_enabled") is True:
@@ -1388,6 +1392,7 @@ class EmlisThreadService:
         else:
             context_version = None
         if context_version not in {None, SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
+                                   SELF_UNDERSTANDING_CONTEXT_VERSION,
                                    RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
                                    ISSUED_ANSWER_RECEPTION_VERSION, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
                                    UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
@@ -1429,6 +1434,7 @@ class EmlisThreadService:
         thread_request = _request(snapshot)
         material, safety = prepare_natural_reply(thread_request, response_stage=response_stage,
             bind_writer_context=context_version is not None,
+            self_understanding_context=context_version == SELF_UNDERSTANDING_CONTEXT_VERSION,
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,
             include_received_answer=context_version in {RECEIVED_ANSWER_CONTEXT_VERSION,
                                                         PAID_RECEIVED_ANSWER_CONTEXT_VERSION},

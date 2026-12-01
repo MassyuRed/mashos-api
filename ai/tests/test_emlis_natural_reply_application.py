@@ -1872,6 +1872,71 @@ def test_self_insight_keeps_its_distinct_selection_and_fixed_storage_strength(na
     assert current["category"] == ["仕事"]
 
 
+@pytest.mark.parametrize('tier,memo,history,expected_history', [
+    ('free', '頼られることが好きだと思ってたけど、相手によるんだってわかった。',
+     '友達から頼られてうれしかった。', False),
+    ('plus', '頼られることが好きだと思ってたけど、相手によるんだってわかった。',
+     '友達から頼られてうれしかった。', True),
+    ('plus', '人と関わるのは好き。でも、一人の時間も大事にしたい。',
+     '水槽の台を拭いた。', False),
+    ('plus', 'どんな相手から頼られてもうれしいと思っていた。でも今は相手によると感じる。',
+     'どんな相手に頼られてもうれしいです。', True),
+])
+def test_application_self_understanding_uses_its_own_author_and_keeps_saved_reply(
+        natural_case, qdb, monkeypatch, tier, memo, history, expected_history):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SELF_UNDERSTANDING_CONTEXT_VERSION,
+    )
+
+    user, parent, _, _ = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query("update public.emotions set memo=$2,memo_action='',emotions=array['自己理解'],"
+              'emotion_details=$3 where id=$1', [parent, memo, details])
+    qdb.query("insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',"
+              "$3,'',array['仕事'],array['喜び'],$4)",
+              [str(uuid4()), user, history, json.dumps([dict(type='喜び', strength='strong')])])
+    calls = []
+    # Keep the authored sample response independent of the prompt-wire assertions.
+    text = '気づいたことを話してくださって、Emlisにはあなたの見方が少し近くなりました。'
+
+    def transport(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == text
+    messages, = calls
+    prompt, request = (item['content'] for item in messages)
+    assert '本人のことをもう少し知れたこと' in prompt
+    assert '本人が今伝えた見方を優先' in prompt
+    material = json.loads(request)
+    assert material['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    current, *past = material['records']
+    assert current['metadata']['emotions'] == ['自己理解']
+    assert 'emotion_details' not in current['metadata']
+    assert '"medium"' not in request and memo in request
+    assert bool(past) == expected_history
+    if past:
+        assert past[0]['scope'] == 'PAST_RECORD' and history in request
+        assert past[0]['metadata']['emotion_details'] == [dict(type='喜び', strength='strong')]
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert json.dumps(snapshot['original']['emotion_details'], sort_keys=True) == json.dumps(
+        json.loads(details), sort_keys=True)
+    received, = [event['payload'] for event in snapshot['events']
+                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert received['writer_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    restarted = _active_application_owner(monkeypatch, source, 'paid')
+    assert run(restarted.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(calls) == 1
+
+
 def test_another_owner_cannot_read_reply(natural_case):
     user, parent, service, _ = natural_case
     run(service.start(user, parent))
