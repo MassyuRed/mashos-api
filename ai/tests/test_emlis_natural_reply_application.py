@@ -1954,7 +1954,7 @@ def test_self_insight_keeps_its_distinct_selection_and_fixed_storage_strength(na
 def test_application_self_understanding_uses_its_own_author_and_keeps_saved_reply(
         natural_case, qdb, monkeypatch, tier, memo, history, expected_history):
     from cocolon_meaning_experience_engine.natural_reply import (
-        FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS, SELF_UNDERSTANDING_CONTEXT_VERSION,
+        FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS,
     )
 
     user, parent, _, _ = natural_case
@@ -1987,9 +1987,9 @@ def test_application_self_understanding_uses_its_own_author_and_keeps_saved_repl
         writer_context = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
         assert '本人が今回つかんだ気づきから返事を始めます' in prompt
     else:
-        writer_context = SELF_UNDERSTANDING_CONTEXT_VERSION
+        writer_context = PLUS_SELF_UNDERSTANDING_CONTEXT_VERSION
         assert '本人のことをもう少し知れたこと' in prompt
-        assert '本人が今伝えた見方を優先' in prompt
+        assert '当時と今の違いを本人の原文から確かめられる場合' in prompt
     material = json.loads(request)
     assert material['source_context_version'] == writer_context
     current, *past = material['records']

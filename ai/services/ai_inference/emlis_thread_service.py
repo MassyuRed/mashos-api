@@ -1339,7 +1339,8 @@ class EmlisThreadService:
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
-            SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
+            PLUS_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION,
+            SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages)
         from cocolon_meaning_experience_engine.emlis_question import (
@@ -1388,6 +1389,11 @@ class EmlisThreadService:
         received = self._natural_receipt(snapshot, "NATURAL_REPLY_RECEIVED")
         started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
         prior = received or started
+        plus_self_understanding_reply = (not correcting and self.paid_question_policy
+            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+            and snapshot['original'].get('emotions') == ['自己理解']
+            and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
+            and (response_stage in {'PRE_QUESTION', 'REFINED'} or not t['issued_count']))
         if prior is not None:
             context_version = prior["payload"].get("writer_context_version")
         elif (not correcting and self.paid_question_policy and snapshot['tier'] in {'free', 'plus'}
@@ -1396,8 +1402,12 @@ class EmlisThreadService:
             free_initial = (t['data'].get('started_tier') == snapshot['tier'] == 'free'
                             and response_stage == 'FINAL' and not t['issued_count']
                             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
-            context_version = (FREE_SELF_UNDERSTANDING_CONTEXT_VERSION if free_initial
-                               else SELF_UNDERSTANDING_CONTEXT_VERSION)
+            if free_initial:
+                context_version = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
+            elif plus_self_understanding_reply:
+                context_version = PLUS_SELF_UNDERSTANDING_CONTEXT_VERSION
+            else:
+                context_version = SELF_UNDERSTANDING_CONTEXT_VERSION
         elif not correcting and unspecified_concern_focus(snapshot["original"]):
             context_version = UNSPECIFIED_CONCERN_CONTEXT_VERSION
         elif t["data"].get("natural_context_update_enabled") is True:
@@ -1545,7 +1555,9 @@ class EmlisThreadService:
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
-            recover_trailing_question=plus_initial_without_history)
+            recover_trailing_question=(plus_initial_without_history
+                or (plus_self_understanding_reply and writer_context == PLUS_SELF_UNDERSTANDING_CONTEXT_VERSION
+                    and response_stage != 'PRE_QUESTION')))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:

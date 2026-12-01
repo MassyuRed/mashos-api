@@ -209,6 +209,59 @@ def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natu
     assert completed['issued_count'] == 1
 
 
+@pytest.mark.parametrize(('stage', 'suffix', 'has_reply'), [
+    ('initial', 'どんな相手からの頼まれ方が印象に残りましたか？', True),
+    ('answered', 'その条件で頼まれたのはいつでしたか。', True),
+    ('answered', 'その条件で頼まれたのはいつでしたか？', False),
+])
+def test_plus_self_understanding_keeps_complete_reply_before_an_unissued_question(
+        natural_questions, qdb, monkeypatch, stage, suffix, has_reply):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = (_SELF_UNDERSTANDING_OPEN if stage == 'answered' else
+            '頼られることが好きだと思っていました。今は、相手によって引き受けたいと感じることに気づきました。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    history = '以前は頼られることが好きだと思っていました。'
+    insert_past(qdb, user, history)
+    opening = '引き受けたいと思う相手について、今も考えているんですね。'
+    answer_text = '自分でできる範囲を選べる頼まれ方なら、手伝いたいです。'
+    reply = ('自分でできる範囲を選べる頼まれ方なら、手伝いたいと感じるんですね。'
+             'どう頼まれるかが大事だと聞けて、Emlisはあなたのことを少し知れました。'
+             if stage == 'answered' else
+             '以前は頼られることが好きだと思っていて、今回は相手によると気づいたんですね。')
+    writer_materials = []
+
+    def complete(request):
+        writer_materials.append(json.loads(request.content)['messages'][-1]['content'])
+        text = opening if stage == 'answered' and len(writer_materials) == 1 else (
+            (reply if has_reply else '') + suffix)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert history in writer_materials[0]
+    if stage == 'answered':
+        assert result['state'] == 'AWAITING_ANSWER'
+        question = result['pending_question']
+        result = run(answer(owner, user, result, answer_text))
+        assert result['answer_saved'] and answer_text in writer_materials[-1]
+        assert [row['question_id'] for row in result['timeline'] if row['kind'] == 'ANSWER'] == [question['question_id']]
+    assert result['issued_count'] == (1 if stage == 'answered' else 0)
+    assert not result['pending_question'] and not result['can_continue']
+    assert result['state'] == ('COMPLETED' if has_reply else 'RESPONSE_FAILED')
+    if has_reply:
+        assert result['current_observation']['text'] == reply
+    else:
+        assert result['current_observation'] is None
+    assert run(owner.get(user, parent)) == result
+    assert len(writer_materials) == (2 if stage == 'answered' else 1)
+
+
 def test_home_self_understanding_preserves_a_legacy_final_reply_on_retry(natural_questions, qdb, monkeypatch):
     from cocolon_meaning_experience_engine import emlis_question
 
