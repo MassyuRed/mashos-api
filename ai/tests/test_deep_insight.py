@@ -1354,18 +1354,22 @@ def test_deep_insight_migration_in_isolated_postgres():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised"), [
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised", "needs_repair"), [
     ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
      "役割を引き受ける前に、どんな事実を確認しておきますか？",
-     "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？"),
+     "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？", False),
     ("自分の価値観", "public_private", "change", "誰にも見られない場で自分のルールを守るか迷ったとき",
      "今後のために、決めていたルールそのものを見直すのは、どんなときですか？",
-     "どんな事情があれば、そのルール自体を見直しますか？"),
+     "どんな事情があれば、そのルール自体を見直しますか？", False),
+    ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "どちらの方法で伝えるかは決めていますか？",
+     "どんなことを決め手に、伝え方を選びますか？", True),
 ])
 def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(
-        api_harness, monkeypatch, theme, scene_id, angle, scene, received, revised):
+        api_harness, monkeypatch, theme, scene_id, angle, scene, received, revised, needs_repair):
     from cocolon_meaning_experience_engine.deep_insight_question import (
-        _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
+        _THEME_FORM_REPAIR_SYSTEM_MESSAGE, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
+        _theme_position_key,
     )
 
     client, state, _, _, _ = api_harness
@@ -1383,6 +1387,8 @@ def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(
         model_calls.append((system, payload))
         if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
             return json.dumps({"question": f"{scene}、{received}"}, ensure_ascii=False)
+        if needs_repair and system == _THEME_FORM_REPAIR_SYSTEM_MESSAGE:
+            return json.dumps({"question": revised}, ensure_ascii=False)
         assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
         return '{"verdict":"accept"}'
 
@@ -1408,6 +1414,9 @@ def test_theme_wording_read_by_id_matches_the_correction_saved_at_issue(
     assert reread.status_code == 200
     assert reread.json() == question == stored[QUESTION]
     assert question["question_text"] == f"{scene}、{revised}"
-    (_, writer), (_, reader) = model_calls
-    assert writer["form"] == reader["body"] == revised
+    reader = model_calls[-1][1]
+    assert len(model_calls) == (3 if needs_repair else 2)
+    assert reader["body"] == revised
+    if not needs_repair:
+        assert model_calls[0][1]["form"] == revised
     assert reader["answer_kind"] == angle

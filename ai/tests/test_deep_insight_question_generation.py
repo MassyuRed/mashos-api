@@ -1733,17 +1733,29 @@ def test_theme_repairs_a_closed_question_containing_its_usual_wording():
     ("これからのこと", "leave_space", "boundary",
      "空き時間を保ちながら、用事をどれくらいまで入れるか、その目安はありますか？",
      "空き時間を残すには、用事をどれくらいまで入れますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "どちらの方法で伝えるかは決めていますか？",
+     "どちらの方法で伝えるか、何を目安に決めますか？"),
+    ("日々の過ごし方", "rest_day", "boundary",
+     "休める時間を残すために、用事を何件まで入れるかを決めておきますか？",
+     "休める時間を残すには、用事を何件くらいまで入れますか？"),
+    ("仕事・学び", "feedback", "cue",
+     "具体的に何を直すかを決めておきますか？",
+     "直す部分を決める前に、指摘された内容のうち何を確かめますか？"),
+    ("これからのこと", "trial", "cue",
+     "具体的にどんな環境を試すかを選んでいますか？",
+     "試せる時間帯について、決める前に何を確かめますか？"),
 ])
 def test_theme_repairs_a_yes_no_main_clause_with_an_embedded_question(theme, scene, angle, draft, revised):
     result, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
     assert len(calls) == 3
     assert calls[0][0].startswith(_THEME_WRITE_SYSTEM_MESSAGE)
-    if angle == "cue":
+    if angle == "cue" and "premise" not in calls[0][1]:
         assert calls[1][0].startswith(_THEME_REPAIR_SYSTEM_MESSAGE)
         assert "情報そのもの" in calls[1][0] and calls[1][1]["reason"] == "surface"
     else:
         assert calls[1][0] == _THEME_FORM_REPAIR_SYSTEM_MESSAGE
-        assert set(calls[1][1]) == {"form", "scene"}
+        assert calls[1][1] == {name: calls[0][1][name] for name in ("form", "scene", "premise") if name in calls[0][1]}
     assert calls[2][0].startswith(_THEME_READ_SYSTEM_MESSAGE)
     assert result.candidate.text.endswith(revised)
 
@@ -1818,6 +1830,8 @@ def test_theme_questions_about_trying_an_environment_keep_the_choice_unmade():
     "どれくらいの間隔なら相手も心地よく会えるか、決める前に何を確かめますか？",
     "今のやり方が合っているか考える前に、どんな手がかりがありますか？",
     "相手が心地よく会える間隔を判断するには、どんな手がかりを確かめますか？",
+    "どれくらいの間隔で会うかを決められるように、相手の都合について何を確かめますか？",
+    "相手の都合について何が分かれば、会う間隔をどれくらいにするかを決められますか？",
 ])
 def test_theme_keeps_open_main_questions_about_facts(draft):
     result, calls = theme_run("人間関係", draft, choose_theme=select_theme_angle("distance", "cue"))

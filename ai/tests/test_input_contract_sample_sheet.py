@@ -7,14 +7,18 @@ import asyncio
 import copy
 import json
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
 import api_emotion_submit as submit
 import analysis_cumulative_service as cumulative
+import emotion_submit_service as submit_service
+import kokoro_weather_service as weather
 from cocolon_meaning_experience_engine.cores.analysis.source_adapter import (
     AnalysisObservedMapRequest, AnalysisSavedRecord, canonical_bytes,
     commitment, freeze_analysis_sources,
@@ -23,6 +27,60 @@ from cocolon_meaning_experience_engine.cores.analysis.source_adapter import (
 SHEET_PATH = Path(__file__).parent / 'fixtures/cocolon-input-contract-samples-20261107.json'
 SHEET = json.loads(SHEET_PATH.read_text())
 OWNER = str(UUID(int=77001))
+
+
+@pytest.mark.parametrize('emotions,expected', [
+    ([{'type': '自己理解', 'strength': 'medium'}], 200),
+    ([{'type': '自己理解', 'strength': 'strong'}], 200),
+    (['自己理解'], 200),
+    (['自己理解', '喜び'], 400),
+    (['喜び', '自己理解'], 400),
+    (['自己理解', '自己理解'], 400),
+])
+def test_submit_keeps_self_insight_exclusive_at_the_saved_input_boundary(monkeypatch, emotions, expected):
+    thought = '私は話すことも、一人で考える時間も大切にしていると気づいた。'
+    action = '私は家に帰ってからノートを開いた。'
+    created = '2026-11-07T01:12:00+00:00'
+    entry_id = str(UUID(int=77123))
+    insert = AsyncMock(return_value={'id': entry_id, 'created_at': created})
+    reply = AsyncMock(return_value=SimpleNamespace(comment_text='', meta={}))
+    background = Mock()
+    monkeypatch.setattr(submit, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(submit_service, '_insert_emotion_row', insert)
+    monkeypatch.setattr(submit_service, 'invalidate_prefix', AsyncMock())
+    monkeypatch.setattr(submit_service, 'get_subscription_tier_for_user', AsyncMock(return_value='free'))
+    monkeypatch.setattr(submit_service, 'render_emlis_ai_reply', reply)
+    monkeypatch.setattr(submit_service, '_start_post_submit_background_tasks', background)
+    app = FastAPI()
+    submit.register_emotion_submit_routes(app)
+
+    async def send():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            return await client.post('/emotion/submit', headers={'Authorization': 'Bearer synthetic'}, json={
+                'emotions': emotions, 'memo': thought, 'memoAction': action,
+                'category': ['価値観'], 'created_at': created})
+
+    response = asyncio.run(send())
+    assert response.status_code == expected, response.text
+    if expected == 400:
+        assert response.json()['detail'] == 'Self-insight must be selected alone'
+        insert.assert_not_awaited()
+        reply.assert_not_awaited()
+        background.assert_not_called()
+        return
+
+    assert response.json()['id'] == entry_id
+    insert.assert_awaited_once()
+    saved = insert.await_args.kwargs
+    assert saved['emotions'] == ['自己理解']
+    assert saved['emotion_details'] == [{'type': '自己理解', 'strength': 'medium'}]
+    assert saved['memo'] == thought and saved['memo_action'] == action
+    assert saved['category'] == ['価値観']
+    assert weather._row_emotion_weights(saved) == dict.fromkeys(weather.EMOTION_KEYS, 0)
+    reply.assert_awaited_once()
+    current = reply.await_args.kwargs['current_input']
+    for field in ('memo', 'memo_action', 'category', 'emotions', 'emotion_details'):
+        assert current[field] == saved[field]
 
 
 def normalized_row(sample, index):

@@ -97,6 +97,10 @@ _SELF_UNDERSTANDING_QUESTION = (
     ('plus', '友人の話です。どんな相手だと引き受けたくなるかはまだ分からない。', '', '自己理解', None),
     ('plus', 'どんな相手だと妹が引き受けたくなるのかはまだ分からない。', '', '自己理解', None),
     ('plus', _SELF_UNDERSTANDING_OPEN, '自分でできる範囲を選べる相手だと引き受けたいです。', '自己理解', None),
+    ('plus', _SELF_UNDERSTANDING_OPEN, '自治会の依頼を引き受けた。', '自己理解', None),
+    ('plus', _SELF_UNDERSTANDING_OPEN, '水槽のふたを閉じた。', '自己理解', _SELF_UNDERSTANDING_QUESTION),
+    ('plus', 'どんなときにふたを閉じたくなるかはまだ分からない。', '水槽のふたを閉じた。', '自己理解', None),
+    ('plus', _SELF_UNDERSTANDING_OPEN, 'どんなときに片付けたくなるかはまだ分からない。', '自己理解', None),
     ('plus', 'どんなときに片付けたくなるかはまだ分からない。どんな相手だと引き受けたくなるかはまだ分からない。',
      '', '自己理解', None),
     ('plus', _SELF_UNDERSTANDING_OPEN, '', '自己理解', _SELF_UNDERSTANDING_QUESTION),
@@ -123,13 +127,14 @@ def test_home_self_understanding_only_asks_about_an_explicit_open_focus(
 
 
 @pytest.mark.parametrize('action', ['answer', 'skip'])
+@pytest.mark.parametrize('memo_action', ['', '水槽のふたを閉じた。'])
 def test_home_self_understanding_question_preserves_its_answer_or_skip(
-        natural_questions, qdb, monkeypatch, action):
+        natural_questions, qdb, monkeypatch, action, memo_action):
     from cocolon_meaning_experience_engine.natural_reply import SELF_UNDERSTANDING_CONTEXT_VERSION
 
     user, parent, _, _ = natural_questions(tier='plus', memo=_SELF_UNDERSTANDING_OPEN)
-    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
-              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+              [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')]), memo_action])
     past_id = insert_past(qdb, user, '以前は頼られることが好きだと思っていました。')
     calls = []
     writer_calls = []

@@ -8,6 +8,7 @@ import re
 from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
 from emlis_ai_grounded_observation_plan import (
     build_final_stage1_grounded_observation_plan,
+    _source_independent_performed_action,
     _source_prefix_opens_report,
     _source_self_appraisal, _source_self_appraisal_parts,
     _source_initial_personal_meaning_from_resolver,
@@ -517,14 +518,13 @@ def _action_states_received_reaction_reason(region, event, action):
     return reaction_stem == reason_stem and reaction['ending'] == reason['ending']
 
 
-def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control):
+def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control, allow_independent_action):
     original = thread.original
     fields = original.normalized_current_input
     written_fields = tuple(field for field in ('memo', 'memo_action') if fields.get(field, '').strip())
-    # With another written field we cannot assume that it leaves the same gap.
-    if len(written_fields) != 1:
+    if not written_fields or (len(written_fields) > 1 and not allow_independent_action):
         return None
-    field, = written_fields
+    field = written_fields[0]
     source = fields[field]
     if _top_level_text(source) != source:
         return None
@@ -551,6 +551,24 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
             or re.search(r'によると|いわく|曰く|(?:友人|家族|相手)の話(?:です|でした)', before)
             or match['activity'] + 'たい' in before):
         return None
+    if len(written_fields) > 1:
+        from .natural_reply import initial_plain_action
+
+        action = fields['memo_action']
+        plain_action = initial_plain_action({'memo_action': action})
+        if plain_action is None:
+            return None
+        action_text, parsed = plain_action
+        target_parts = parsed['target'].split('を', 1)[0].split('の')
+        if match['activity'] in action_text or any(part in source for part in target_parts):
+            return None
+        action_nuclei = [n for n in plan.nuclei if 'memo_action' in n.source_fields]
+        if len(action_nuclei) != 1:
+            return None
+        action_nucleus, = action_nuclei
+        if (not _source_independent_performed_action(action_nucleus, plan.relations)
+                or resolver.resolve(action_nucleus.source_span_ids[0]).raw_text != action_text):
+            return None
 
     control = thread.control.question_control_context
     target = identity('emlis-target', original.envelope.envelope_id, nucleus.nucleus_id,
@@ -570,7 +588,8 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
 
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
-                       allow_unspecified_concern: bool = False, allow_self_understanding: bool = False):
+                       allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
+                       allow_independent_self_understanding_action: bool = False):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -580,7 +599,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
         candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,
-                                                  respect_control=respect_control)
+            respect_control=respect_control, allow_independent_action=allow_independent_self_understanding_action)
         if candidate is not None:
             return candidate
         return EmlisQuestionDecisionV1('END', decision_reason='no_open_self_understanding_focus'), None
@@ -684,10 +703,11 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         prior = replace(control, pending_question=None, issued_count=len(control.asked_target_refs) - 1,
                         asked_target_refs=control.asked_target_refs[:-1], issued_questions=control.issued_questions[:-1])
         thread = replace(thread, control=replace(thread.control, question_control_context=prior))
+    self_understanding = question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
     _, canonical = question_candidate(thread, plan, parent_request_id=question.parent_request_id,
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
-        allow_self_understanding=question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS)
+        allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

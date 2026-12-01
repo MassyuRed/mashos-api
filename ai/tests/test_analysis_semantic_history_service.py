@@ -383,6 +383,7 @@ def test_history_unplannable_complete_input_refuses_before_provider_call(history
 def test_history_merge_over_budget_never_posts_or_saves_a_partial_map(history_db, monkeypatch):
     db, _, calls = history_db
     insert_history(db)
+    force_synthetic_partition(monkeypatch)
     def fits(prepared):
         if getattr(prepared, 'kind', None) == 'MERGE':
             return False

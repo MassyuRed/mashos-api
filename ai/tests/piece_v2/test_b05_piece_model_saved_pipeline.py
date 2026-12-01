@@ -601,6 +601,43 @@ def test_ordinary_piece_keeps_quote_and_smooths_following_same_narrator(
     _evidence(record['id'] + '-' + tier, result, seen)
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('outside_count,changed_quote', [(4, False), (7, False), (4, True)])
+def test_ordinary_piece_counts_author_sentences_separately_from_literal_dialogue(
+        saved_piece_db, monkeypatch, tier, outside_count, changed_quote):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
+
+    quote = '友人が「ゆっくりでいいよ。座ろうか？一緒に待っているよ！」と言ってくれた。'
+    authored = [
+        '私は静かな場所で本を読む時間を大切にしたいです。',
+        '私は、自分の考えをノートに書くことを選びたい。',
+        'まだ、毎日続けるかは決めていません。',
+        '話を聞いてから予定を決めたいと思った。',
+        '夜になって家に戻った。',
+        '本を棚に戻した。',
+    ]
+    memo = quote + ''.join(authored[:outside_count - 1])
+    record = dict(id='long-literal-dialogue',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['喜び'],
+        emotion_details=[dict(type='喜び', strength='medium')])
+    candidate = memo.replace('座ろうか？', '座ろうか！') if changed_quote else memo
+    seen = _provider(monkeypatch, record['id'], [candidate],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    if outside_count > 6 or changed_quote:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _finish_saved_request(saved_piece_db, monkeypatch, state)
+        assert len(seen) == 1
+        return
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state)
+    expected = memo.replace(authored[1], authored[1].removeprefix('私は、'))
+    assert result['detail']['piece_text'] == expected
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    _evidence(record['id'] + '-' + tier, result, seen)
+
+
 def test_qualified_normal_checkpoint_preserves_source_and_application_messages_before_save(tmp_path, monkeypatch):
     """CPU fixed prose; a new qualified source is frozen before acquisition.
 

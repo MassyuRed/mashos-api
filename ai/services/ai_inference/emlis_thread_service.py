@@ -786,6 +786,7 @@ class EmlisThreadService:
                 if (self.paid_question_policy and self.response_profile == NATURAL_REPLY_PROFILE
                         and snapshot['tier'] == 'plus' and snapshot['original'].get('emotions') == ['自己理解']):
                     t['data']['natural_self_understanding_questions'] = True
+                    t['data']['natural_self_understanding_independent_action'] = True
                 if self.natural_context_update_enabled and (
                         not self.natural_context_update_paid_only or snapshot["tier"] in {"plus", "premium"}):
                     # Pin context at thread start so changing the deployment setting
@@ -1304,7 +1305,9 @@ class EmlisThreadService:
                 allow_affect_question=t["data"].get("allow_current_feeling_question",
                     t["data"].get("natural_context_update_enabled") is True),
                 allow_unspecified_concern=t["data"].get("natural_response_stage") != "FINAL",
-                allow_self_understanding=t['data'].get('natural_self_understanding_questions') is True)
+                allow_self_understanding=t['data'].get('natural_self_understanding_questions') is True,
+                allow_independent_self_understanding_action=
+                    t['data'].get('natural_self_understanding_independent_action') is True)
         except Exception:
             if prepared is not None:
                 raise

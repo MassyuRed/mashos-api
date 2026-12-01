@@ -7336,21 +7336,36 @@ def _semantic_history_stage(parent, kind, refs, leaves, material):
 
 def prepare_semantic_leaf(parent, record_refs):
     """Derive a complete-record view, retaining global parent field numbers."""
+    return semantic_history_leaf_builder(parent)(record_refs)
+
+
+def semantic_history_leaf_builder(parent):
+    """Reuse a read-only parent template across the candidate leaves of one batch plan."""
     # Budget planning may probe many complete-record groups. The parent was
     # already qualified by prepare_analysis_semantic_map; rederive it when an
     # external leaf response is admitted, rather than for every pure probe.
     _semantic_history_parent(parent, rederive=False)
     ordered = tuple(member.saved_record_ref for member in parent.frozen.members)
+    template = json.loads(parent.material_json)
+
+    def build(record_refs):
+        return _semantic_history_leaf(parent, ordered, template, record_refs)
+
+    return build
+
+
+def _semantic_history_leaf(parent, ordered, template, record_refs):
     _semantic_map_require(type(record_refs) is tuple and bool(record_refs)
-        and all(type(ref) is str for ref in record_refs)
-        and len(record_refs) == len(set(record_refs))
-        and record_refs == tuple(ref for ref in ordered if ref in record_refs),
+        and all(type(ref) is str for ref in record_refs),
         'analysis_semantic_history_partition_invalid')
-    corrections = _semantic_history_corrections(parent, record_refs)
-    correction_ids = {c['source']['correction_id'] for c in corrections}
-    ordinals = {i for i, member in enumerate(parent.frozen.members, 1)
-                if member.saved_record_ref in record_refs}
-    material = json.loads(parent.material_json)
+    selected = set(record_refs)
+    _semantic_map_require(len(record_refs) == len(selected)
+        and record_refs == tuple(ref for ref in ordered if ref in selected),
+        'analysis_semantic_history_partition_invalid')
+    correction_ids = {c['source']['correction_id']
+                      for c in _semantic_history_corrections(parent, record_refs)}
+    ordinals = {index for index, ref in enumerate(ordered, 1) if ref in selected}
+    material = dict(template)
     material['records'] = [row for row in material['records'] if row['record'] in ordinals]
     material['fields'] = [f for f in material['fields']
         if f['record'] in ordinals or (f['record'] is None
@@ -7371,7 +7386,7 @@ def prepare_semantic_leaf(parent, record_refs):
     if 'source_duties' in material:
         # Relations remain control metadata; only claims/ranges of this leaf
         # are displayed. The final merge receives the complete parent duties.
-        duties = material['source_duties']
+        duties = material['source_duties'] = dict(material['source_duties'])
         duties['claims'] = [c for c in duties['claims'] if c['field'] in numbers]
         duties['written_relations'] = [r for r in duties['written_relations'] if r['record'] in ordinals]
         duties['unassessed_source_ranges'] = [r for r in duties['unassessed_source_ranges']

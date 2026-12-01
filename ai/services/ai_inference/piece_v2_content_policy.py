@@ -42,11 +42,29 @@ def validate_candidate_text(payload: Mapping) -> str:
     return _validate_text_envelope(text, payload['body_blocks'], payload['format_type'])
 
 
+def _count_essay_stops(text):
+    stops = re.finditer(r'[。！？!?]', text)
+    if '「' not in text:
+        return sum(1 for _ in stops)
+    from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
+
+    quotes, balanced = _body_primary_quote_spans(text)
+    if not balanced:
+        return sum(1 for _ in stops)
+    # The existing quote-aware source reader treats the literal spans as
+    # part of the enclosing authored sentence. All text still counts for
+    # the character limit, and the quote remains subject to the source review.
+    return sum(not any(start <= stop.start() < end for start, end in quotes) for stop in stops)
+
+
 def _validate_text_envelope(text, blocks, format_type):
     """Shared shape limits only; this does not confer any meaning/Safety version."""
     lo, hi, sentences = ENVELOPES[format_type]
     n = len(re.sub(r'\s', '', text))
-    if not lo <= n <= hi or len(re.findall(r'[。！？!?]', text)) > sentences:
+    if not lo <= n <= hi:
+        raise unavailable('content_envelope')
+    stops = _count_essay_stops(text) if format_type == 'short_essay' else len(re.findall(r'[。！？!?]', text))
+    if stops > sentences:
         raise unavailable('content_envelope')
     if any('\n' in b for b in blocks):
         raise unavailable('embedded_block_break')
@@ -573,7 +591,7 @@ def _piece_model_without_final_period(meaning, source_blocks):
             or not source_blocks[-1].endswith('。')):
         return None
     original = piece_source_text(meaning)
-    if (len(re.findall(r'[。！？!?]', ''.join(source_blocks))) != ENVELOPES['short_essay'][2] + 1
+    if (_count_essay_stops('\n\n'.join(source_blocks)) != ENVELOPES['short_essay'][2] + 1
             or not any(character in original for character in '「『')
             or not _contains_only_written_label_quotes(original, SAVED_PIECE_PARAGRAPH_BREAK)):
         return None

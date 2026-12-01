@@ -412,7 +412,8 @@ def _normalize_emotions(
             # 空文字はスキップ
             continue
 
-        if s not in STRENGTH_SCORE:
+        # SelfInsight has no selected strength. Its saved alias uses medium.
+        if t == SELF_INSIGHT_EMOTION_TYPE or s not in STRENGTH_SCORE:
             s = "medium"
 
         normalized.append(NormalizedEmotion(type=t, strength=s))
@@ -421,6 +422,8 @@ def _normalize_emotions(
         return [], [], None
 
     tags = [n.type for n in normalized]
+    if SELF_INSIGHT_EMOTION_TYPE in tags and len(tags) != 1:
+        raise HTTPException(status_code=400, detail="Self-insight must be selected alone")
     details = [asdict(n) for n in normalized]
     scores = [STRENGTH_SCORE.get(n.strength, 2.0) for n in normalized]
     avg_strength = sum(scores) / len(scores) if scores else None

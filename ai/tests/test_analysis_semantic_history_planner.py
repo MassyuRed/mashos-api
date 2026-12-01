@@ -130,7 +130,7 @@ def test_fitting_whole_parent_keeps_existing_messages_and_never_creates_a_leaf(m
     before, original, messages = deepcopy(parent), deepcopy(snapshot), deepcopy(parent.messages())
     no_acquisition_or_sql(monkeypatch)
     calls = synthetic_record_budget(monkeypatch, 2)
-    monkeypatch.setattr(admission, 'prepare_semantic_leaf',
+    monkeypatch.setattr(admission, 'semantic_history_leaf_builder',
         lambda *_: pytest.fail('a fitting whole parent must not be repartitioned'))
     assert service.prepare_semantic_history_batches(parent) == ()
     assert calls == [records(parent)]
@@ -154,6 +154,40 @@ def test_all_history_including_oldest_and_beyond_one_hundred_is_an_exact_partiti
     assert stages[0].record_refs[0] == snapshot['members'][0]['original']['id']
     assert stages[-1].record_refs[-1] == snapshot['members'][-1]['original']['id']
     assert parent == before and parent.messages() == messages and snapshot == original
+
+
+def test_long_v24_batch_plan_reuses_parent_material_and_single_budget_check(monkeypatch):
+    snapshot = history(101)
+    for index, member in enumerate(snapshot['members'], 1):
+        member['original'].update(
+            memo=f'私は第{index}回の地域講座で相手が先に相談してくれたので、参加する範囲を自分で決めました。',
+            memo_action='')
+    parent = semantic.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    loads, wire_size = json.loads, sources._semantic_message_bytes
+    parent_parses = budget_checks = 0
+
+    def count_loads(value, *args, **kwargs):
+        nonlocal parent_parses
+        if value is parent.material_json:
+            parent_parses += 1
+        return loads(value, *args, **kwargs)
+
+    def count_budget(stage):
+        nonlocal budget_checks
+        budget_checks += 1
+        return wire_size(stage)
+
+    with monkeypatch.context() as observed:
+        observed.setattr(json, 'loads', count_loads)
+        observed.setattr(sources, '_semantic_message_bytes', count_budget)
+        stages = service.prepare_semantic_history_batches(parent)
+
+    assert_complete_partition(parent, stages)
+    # A direct fit check may also parse the parent. Candidate leaves must not.
+    assert parent_parses <= 3
+    assert budget_checks == len(snapshot['members']) + len(stages)
+    assert all(stage == admission.prepare_semantic_leaf(parent, stage.record_refs) for stage in stages)
 
 
 def test_both_original_fields_and_three_qualified_answers_are_one_atomic_record(monkeypatch):

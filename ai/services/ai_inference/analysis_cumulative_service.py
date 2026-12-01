@@ -1030,7 +1030,7 @@ def prepare_semantic_history_batches(parent, *, split_fitting_parent=False):
     from analysis_model_source import (semantic_analysis_input_fits, semantic_history_leaf_target_fits,
         SEMANTIC_HISTORY_MAX_LEAVES)
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-        AnalysisSemanticMapInput, prepare_semantic_leaf, _semantic_map_require)
+        AnalysisSemanticMapInput, semantic_history_leaf_builder, _semantic_map_require)
     _semantic_map_require(type(parent) is AnalysisSemanticMapInput,
         'analysis_semantic_input_invalid')
     if not split_fitting_parent and semantic_analysis_input_fits(parent):
@@ -1055,23 +1055,24 @@ def prepare_semantic_history_batches(parent, *, split_fitting_parent=False):
     cohorts = {}
     for ref in refs:
         cohorts.setdefault(root(ref), []).append(ref)
-    stages, pending = [], ()
+    prepare_leaf = semantic_history_leaf_builder(parent)
+    stages, pending = [], None
 
     def ordered(selected):
         values = set(selected)
         return tuple(ref for ref in refs if ref in values)
 
     for cohort in cohorts.values():
-        candidate = ordered((*pending, *cohort))
-        stage = prepare_semantic_leaf(parent, candidate)
-        if (semantic_analysis_input_fits(stage)
-                and (semantic_history_leaf_target_fits(stage) or not pending)):
-            pending = candidate
+        candidate = ordered((*pending.record_refs, *cohort)) if pending else tuple(cohort)
+        stage = prepare_leaf(candidate)
+        fits = semantic_history_leaf_target_fits if pending else semantic_analysis_input_fits
+        if fits(stage):
+            pending = stage
             continue
         _semantic_map_require(bool(pending), 'analysis_semantic_history_capacity_exceeded')
-        stages.append(prepare_semantic_leaf(parent, pending))
-        pending = tuple(cohort)
-        _semantic_map_require(semantic_analysis_input_fits(prepare_semantic_leaf(parent, pending)),
+        stages.append(pending)
+        pending = prepare_leaf(tuple(cohort))
+        _semantic_map_require(semantic_analysis_input_fits(pending),
             'analysis_semantic_history_capacity_exceeded')
         _semantic_map_require(len(stages) < SEMANTIC_HISTORY_MAX_LEAVES,
             'analysis_semantic_history_capacity_exceeded')
@@ -1082,12 +1083,12 @@ def prepare_semantic_history_batches(parent, *, split_fitting_parent=False):
             middle = len(cohorts) // 2
             grouped = tuple(cohorts.values())
             for subset in (grouped[:middle], grouped[middle:]):
-                stage = prepare_semantic_leaf(parent, ordered(ref for group in subset for ref in group))
+                stage = prepare_leaf(ordered(ref for group in subset for ref in group))
                 _semantic_map_require(semantic_analysis_input_fits(stage),
                     'analysis_semantic_history_capacity_exceeded')
                 stages.append(stage)
         else:
-            stages.append(prepare_semantic_leaf(parent, pending))
+            stages.append(pending)
     if split_fitting_parent and len(stages) < 2:
         # An inseparable correction cohort must not be clipped or rerun whole.
         raise HTTPException(503, 'analysis_model_source_unavailable')

@@ -123,7 +123,8 @@ def semantic_analysis_input_fits(prepared):
 
 def semantic_history_leaf_target_fits(prepared):
     """Packing target only; an indivisible cohort keeps the transport limit."""
-    return _semantic_message_bytes(prepared) <= SEMANTIC_LEAF_MAX_PROMPT_BYTES
+    return _semantic_message_bytes(prepared) <= min(
+        SEMANTIC_LEAF_MAX_PROMPT_BYTES, SEMANTIC_MAX_PROMPT_BYTES)
 
 
 class SelfHostedAnalysisModelSource:
