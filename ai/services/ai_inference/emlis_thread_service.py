@@ -48,6 +48,7 @@ _KOKORO_READ_TIMEOUT = 0.75
 _KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
 _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
 _KOKORO_NEW_SELECTION_STRENGTH_VERSION = 'emlis.kokoro.comparison.v6'
+_KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v7'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -322,7 +323,7 @@ def _kokoro_strength_paragraph(comparison):
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
 
-def _kokoro_mixed_strength_paragraph(comparison):
+def _kokoro_mixed_strength_paragraph(comparison, *, selection_paragraph=None):
     previous, current = comparison['previous'], comparison['current']
     if max(len(previous), len(current)) <= 1:
         return None
@@ -340,7 +341,41 @@ def _kokoro_mixed_strength_paragraph(comparison):
         period = _kokoro_period(comparison)
         labels = 'と'.join(current)
         return f'{period}にも{labels}があり、今回はそのときより{directions}記録していましたね。'
-    return f'{_kokoro_paragraph(comparison)}そのときより{directions}記録しています。'
+    selection_paragraph = selection_paragraph or _kokoro_paragraph(comparison)
+    return f'{selection_paragraph}そのときより{directions}記録しています。'
+
+
+def _kokoro_comparison_paragraph(comparison, saved_version):
+    # The evidence digest comes from the same exact records for this and earlier wording.
+    version = comparison['version']
+    has_previous_day = bool(comparison.get('previous_day_id'))
+    plain_selection = _kokoro_paragraph(comparison)
+    use_combined_strength = saved_version in {None, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION}
+    strong_selection = None
+    if use_combined_strength or saved_version == _KOKORO_NEW_SELECTION_STRENGTH_VERSION:
+        selection = _kokoro_paragraph(comparison, show_new_strength=True)
+        if selection != plain_selection:
+            strong_selection = selection
+
+    if has_previous_day or saved_version in {None, _KOKORO_STRENGTH_COMPARISON_VERSION}:
+        strength = _kokoro_strength_paragraph(comparison)
+        if strength:
+            return (version if has_previous_day else _KOKORO_STRENGTH_COMPARISON_VERSION), strength
+
+    if has_previous_day or saved_version in {None, _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION,
+                                            _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION}:
+        mixed_strength = _kokoro_mixed_strength_paragraph(comparison, selection_paragraph=strong_selection)
+        if mixed_strength:
+            if strong_selection:
+                return _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION, mixed_strength
+            return (version if has_previous_day else _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION), mixed_strength
+
+    if strong_selection:
+        if has_previous_day and use_combined_strength:
+            return _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION, strong_selection
+        if not has_previous_day and saved_version in {None, _KOKORO_NEW_SELECTION_STRENGTH_VERSION}:
+            return _KOKORO_NEW_SELECTION_STRENGTH_VERSION, strong_selection
+    return version, plain_selection
 
 
 def _observation_text(snapshot, payload, *, include_kokoro=False):
@@ -687,27 +722,12 @@ class EmlisThreadService:
         except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
             return None
         if comparison:
-            version, text = comparison['version'], _kokoro_paragraph(comparison)
+            version, text = _kokoro_comparison_paragraph(comparison, saved_version)
             if comparison.get('previous_day_id'):
-                pair = _kokoro_mixed_strength_paragraph(comparison) or _kokoro_strength_paragraph(comparison) or text
                 labels = 'と'.join(comparison['repeated_labels'])
                 return {'version': version, 'revision': comparison['revision'], 'source_id': comparison['source_id'],
                         'previous_day_id': comparison['previous_day_id'],
-                        'text': f'前日の記録にも{labels}を残していましたね。{pair}'}
-            # A saved paragraph retains its own wording; the evidence digest
-            # still validates exactly the same two records and strengths.
-            if saved_version in {None, _KOKORO_STRENGTH_COMPARISON_VERSION}:
-                strength_text = _kokoro_strength_paragraph(comparison)
-                if strength_text:
-                    version, text = _KOKORO_STRENGTH_COMPARISON_VERSION, strength_text
-            if saved_version in {None, _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION}:
-                mixed_strength_text = _kokoro_mixed_strength_paragraph(comparison)
-                if mixed_strength_text:
-                    version, text = _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, mixed_strength_text
-            if version == comparison['version'] and saved_version in {None, _KOKORO_NEW_SELECTION_STRENGTH_VERSION}:
-                selection_text = _kokoro_paragraph(comparison, show_new_strength=True)
-                if selection_text != text:
-                    version, text = _KOKORO_NEW_SELECTION_STRENGTH_VERSION, selection_text
+                        'text': f'前日の記録にも{labels}を残していましたね。{text}'}
             return {'version': version, 'revision': comparison['revision'],
                     'source_id': comparison['source_id'], 'text': text}
         return None

@@ -1851,8 +1851,8 @@ def register_self_structure_routes(app: FastAPI) -> None:
         if observed_enabled():
             if not include_secret or body.now_iso is not None:
                 raise HTTPException(400, 'analysis_period_override_unavailable')
-            from analysis_cumulative_service import ensure_map, map_response_for_renderer
-            result = await ensure_map(uid, monthly=True, paid_only=True)
+            from analysis_cumulative_service import capture_saved_monthly_map, map_response_for_renderer
+            result = await capture_saved_monthly_map(uid)
             require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureMonthlyEnsureResponse(**map_response_for_renderer(

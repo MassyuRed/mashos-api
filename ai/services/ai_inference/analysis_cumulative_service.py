@@ -1201,8 +1201,13 @@ def _require_model_write_active():
         raise HTTPException(503, 'analysis_model_source_unavailable')
 
 
+async def capture_saved_monthly_map(user_id, *, ensure=True):
+    """Capture a verified saved current map without requesting a new analysis."""
+    return await _ensure_map(user_id, ensure=ensure, monthly=True, paid_only=True, reuse_only=True)
+
+
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
-                      paid_only=False):
+                      paid_only=False, reuse_only=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
 
     The asynchronous source returns AnalysisModelQuotedParentUnitsResponse.
@@ -1235,6 +1240,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             # Opening history must not retry a declined read of the same sources.
             return _response(None, monthly=True, tier=tier, analysis_unavailable=True)
         current_row = current['items'][0] if current['items'] else None
+        if reuse_only and current_row is None:
+            return _response(None, monthly=True, tier=tier)
         snapshot = await _rpc('analysis_cumulative_source_snapshot', {'p_user_id': owner})
         if paid_only and not watashi_map_plan_allowed(snapshot['tier']):
             return _response(None, monthly=monthly, tier=snapshot['tier'])
@@ -1243,15 +1250,17 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
         # The commit is also the idempotent monthly capture for a reused map.
         # Refresh an old current once under the category policy. Historical
         # month references are immutable and returned above without rebuilding.
-        from cocolon_meaning_experience_engine.cores.analysis.observed_route_realizer import CATEGORY_LABEL_PREFIX
         from analysis_model_source import is_semantic_analysis_model_source
         semantic_source = is_semantic_analysis_model_source(model_source)
-        semantic_current = bool(current_row and current_row['content_json']['watashiMap']['wire_kind'] == 'watashi.map.v3')
-        category_current = bool(semantic_current or (current_row and all(
-            n['visible_label'].startswith(CATEGORY_LABEL_PREFIX) and '\n' in n['visible_label']
-            for n in current_row['content_json']['watashiMap']['nodes'])))
-        refresh_category_policy = bool(current_row and (
-            (semantic_source and not semantic_current) or not category_current))
+        refresh_category_policy = False
+        if current_row and not reuse_only:
+            from cocolon_meaning_experience_engine.cores.analysis.observed_route_realizer import CATEGORY_LABEL_PREFIX
+            current_map = current_row['content_json']['watashiMap']
+            semantic_current = current_map['wire_kind'] == 'watashi.map.v3'
+            category_current = semantic_current or all(
+                n['visible_label'].startswith(CATEGORY_LABEL_PREFIX) and '\n' in n['visible_label']
+                for n in current_map['nodes'])
+            refresh_category_policy = (semantic_source and not semantic_current) or not category_current
         if current_row and not force and not refresh_category_policy:
             rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_existing_id=current_row['id']))

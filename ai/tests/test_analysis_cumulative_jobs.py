@@ -44,21 +44,21 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
             await submit._auto_refresh_myprofile_latest_report(OWNER)
         engine.assert_awaited_once_with(OWNER, paid_only=True)
 
-    async def test_monthly_cron_generates_for_paid_and_skips_old_table_notification_candidates(self):
-        engine = AsyncMock(return_value=response())
-        with patch.object(cumulative, 'ensure_map', engine), \
+    async def test_monthly_cron_captures_for_paid_without_old_table_notifications(self):
+        engine = AsyncMock(return_value=dict(response(), refreshed=False))
+        with patch.object(cumulative, 'capture_saved_monthly_map', engine), \
                 patch.object(cron, '_select_monthly_report_mode', side_effect=AssertionError('old paid gate')), \
                 patch.object(cron, '_enqueue_report_distribution_candidate', side_effect=AssertionError('wrong table notification')):
             results, errors = await cron._run_myprofile_monthly_for_users(user_ids=[OWNER],
                 now_utc=datetime.now(timezone.utc), force=True, dry_run=False, period='28d', include_secret=True)
         self.assertEqual(errors, [])
-        self.assertEqual(results[0]['status'], 'generated')
+        self.assertEqual(results[0]['status'], 'exists')
         self.assertNotIn('PRIVATE_SYNTHETIC_MAP', str(results))
-        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=True, paid_only=True)
+        engine.assert_awaited_once_with(OWNER, ensure=True)
 
     async def test_monthly_cron_skips_free_even_in_dry_run(self):
         engine = AsyncMock(return_value=response(False, tier='free'))
-        with patch.object(cumulative, 'ensure_map', engine):
+        with patch.object(cumulative, 'capture_saved_monthly_map', engine):
             results, errors = await cron._run_myprofile_monthly_for_users(user_ids=[OWNER],
                 now_utc=datetime.now(timezone.utc), force=True, dry_run=True, period='28d', include_secret=True)
         self.assertEqual(errors, [])
@@ -66,11 +66,43 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_monthly_dry_run_never_generates_or_captures(self):
         engine = AsyncMock(return_value=response(False))
-        with patch.object(cumulative, 'ensure_map', engine):
+        with patch.object(cumulative, 'capture_saved_monthly_map', engine):
             results, errors = await cron._run_myprofile_monthly_for_users(user_ids=[OWNER],
                 now_utc=datetime.now(timezone.utc), force=True, dry_run=True, period='28d', include_secret=True)
-        engine.assert_awaited_once_with(OWNER, monthly=True, ensure=False, paid_only=True)
+        engine.assert_awaited_once_with(OWNER, ensure=False)
         self.assertTrue(results[0]['dry_run'])
+
+    async def test_monthly_without_a_current_map_never_builds_or_writes(self):
+        latest = {'items': [], 'subscription_tier': 'plus'}
+        with patch.object(cumulative, 'read_maps', AsyncMock(return_value=latest)) as read, \
+                patch.object(cumulative, '_rpc', AsyncMock(side_effect=AssertionError('unexpected write or source fetch'))), \
+                patch.object(cumulative, 'build_cumulative_map', side_effect=AssertionError('unexpected generation')):
+            result = await cumulative.capture_saved_monthly_map(OWNER)
+        self.assertFalse(result['history_saved'])
+        self.assertFalse(result['has_visible_content'])
+        self.assertEqual(read.await_count, 2)
+
+    async def test_monthly_captures_the_same_saved_map_even_if_legacy_category(self):
+        existing = dict(id=response()['report_id'], title='わたしマップ', generated_at='2026-11-01T00:00:00+00:00',
+            period_start='2026-10-01T00:00:00+00:00', period_end='2026-11-01T00:00:00+00:00',
+            content_text='保存済みの本文', content_json={
+                'map_context': {},
+                'watashiMap': {'wire_kind': 'watashi.map.v2', 'nodes': [{'visible_label': '以前の形式'}]},
+            })
+        month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
+        captured = dict(existing, snapshot_month=month, captured_at='2026-11-01T00:00:00+00:00')
+        empty = {'items': [], 'subscription_tier': 'plus'}
+        guard = 'analysis-db-cumulative-v1:' + 'a' * 64
+        read = AsyncMock(side_effect=[empty, dict(empty, items=[existing]), dict(empty, items=[captured])])
+        rpc = AsyncMock(side_effect=[{'tier': 'plus', 'guard': guard}, existing['id']])
+        with patch.object(cumulative, 'read_maps', read), patch.object(cumulative, '_rpc', rpc), \
+                patch.object(cumulative, 'build_cumulative_map', side_effect=AssertionError('unexpected generation')):
+            result = await cumulative.capture_saved_monthly_map(OWNER)
+        self.assertTrue(result['history_saved'])
+        self.assertFalse(result['refreshed'])
+        self.assertEqual(result['report_id'], existing['id'])
+        self.assertEqual(result['content_text'], existing['content_text'])
+        rpc.assert_awaited_with('analysis_cumulative_commit', {'p_user_id': OWNER, 'p_guard': guard, 'p_existing_id': existing['id']})
 
     async def test_queued_old_standard_and_deep_do_not_restart_old_chain(self):
         for handler in (worker._handle_analyze_self_structure_standard_v1, worker._handle_analyze_self_structure_deep_v1):
@@ -82,12 +114,12 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
                 refresh.assert_awaited_once()
 
     async def test_shared_monthly_refresher_exposes_saved_identity_not_a_backfill(self):
-        with patch.object(cumulative, 'ensure_map', AsyncMock(return_value=response())) as engine, \
+        with patch.object(cumulative, 'capture_saved_monthly_map', AsyncMock(return_value=response())) as engine, \
                 patch.object(refresher, 'build_myprofile_monthly_report', side_effect=AssertionError('legacy builder')):
             result = await refresher.refresh_myprofile_monthly_report(user_id=OWNER, period_override='28d')
         self.assertEqual(result['source_profile'], 'cumulative.v1')
         self.assertTrue(result['history_saved'])
-        engine.assert_awaited_once_with(OWNER, monthly=True, paid_only=True)
+        engine.assert_awaited_once_with(OWNER)
 
 
 class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):

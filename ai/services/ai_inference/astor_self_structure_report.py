@@ -3479,8 +3479,8 @@ async def refresh_myprofile_monthly_report(
     if observed_enabled():
         if not include_secret:
             raise ValueError('analysis_source_scope_override_unavailable')
-        from analysis_cumulative_service import ensure_map
-        result = await ensure_map(uid, monthly=True, paid_only=True)
+        from analysis_cumulative_service import capture_saved_monthly_map
+        result = await capture_saved_monthly_map(uid)
         return {'status': 'ok', 'user_id': uid, 'period': 'all', 'report_mode': 'standard',
             'generated_at': result['generated_at'], 'report_id': result['report_id'],
             'source_profile': 'cumulative.v1', 'report_text': result['content_text'] or '',

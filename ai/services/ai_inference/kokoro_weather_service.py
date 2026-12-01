@@ -547,21 +547,23 @@ def _live_weather_rows(rows, read_start, end, now):
 
 
 def _live_weather_revision(rows):
-    # Use the displayed timestamp and normalized strengths. Notes, statuses
-    # that change as time elapses, and self-understanding rows do not enter.
-    observed = [
-        (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
-        for row in rows
-    ]
+    observed = []
+    for row in rows:
+        entry = (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
+        unrecorded = [key for key, strength in _row_emotion_selection(row).items() if strength is None]
+        # An unrecorded strength and an explicit medium have the same weight
+        # but different detail text. Keep existing revisions for explicit rows.
+        observed.append((*entry, sorted(unrecorded)) if unrecorded else entry)
     return hashlib.sha256(json.dumps(observed, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 
-def _live_weather_export_record(row: Dict[str, Any]) -> Dict[str, Any]:
+def _live_weather_record(row: Dict[str, Any]) -> Dict[str, Any]:
+    selected = _row_emotion_selection(row)
     return {
         "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
         "emotions": [
-            {"key": key, "weight": STRENGTH_SCORE[strength or "medium"], "strength": strength}
-            for key, strength in _row_emotion_selection(row).items()
+            {"key": key, "weight": STRENGTH_SCORE[selected[key] or "medium"], "strength": selected[key]}
+            for key in EMOTION_KEYS if key in selected
         ],
     }
 
@@ -597,7 +599,7 @@ def build_live_kokoro_weather_from_rows(
             item["status"] = "future"
         item["partial_history"] = day < read_start < next_day
         if include_records:
-            item["records"] = [_live_weather_export_record(row) for row in day_rows]
+            item["records"] = [_live_weather_record(row) for row in day_rows]
         days.append(item)
         day = next_day
     buckets = []
@@ -611,10 +613,7 @@ def build_live_kokoro_weather_from_rows(
                 item["status"] = "future"
             elif bucket_end <= read_start:
                 item["status"] = "outside_history"
-            item["records"] = [{
-                "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
-                "emotions": [{"key": emotion, "weight": weight} for emotion, weight in _row_emotion_weights(row).items() if weight],
-            } for row in bucket_rows]
+            item["records"] = [_live_weather_record(row) for row in bucket_rows]
             buckets.append(item)
     return {
         "version": "kokoro.weather.live.v1", "period": period, "revision": _live_weather_revision(usable),

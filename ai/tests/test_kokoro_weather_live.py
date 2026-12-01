@@ -82,6 +82,9 @@ def test_export_uses_same_observed_rows_and_preserves_unrecorded_strength():
         {"key": "anxiety", "weight": 3, "strength": "strong"},
     ]
     assert second["emotions"] == [{"key": "calm", "weight": 2, "strength": None}]
+    today = build(rows, history_start_utc=start)
+    assert today["time_buckets"][1]["records"] == last_day["records"]
+    assert today["summary"] == exported["summary"]
     assert "memo" not in str(exported)
 
 
@@ -125,7 +128,7 @@ def test_chart_counts_one_strength_per_emotion_per_record(details, legacy_tags, 
         assert result["summary"]["emotion_weights"]["joy"] == weight + 1
         assert result["summary"]["emotion_weights"]["anxiety"] == 2
     records = build([duplicate, another])["time_buckets"][1]["records"]
-    assert records[0]["emotions"] == [{"key": "joy", "weight": weight}]
+    assert records[0]["emotions"] == [{"key": "joy", "weight": weight, "strength": strength}]
     assert weather._recorded_emotion_selection(duplicate) == {"喜び": strength}
 
 
@@ -254,6 +257,13 @@ async def test_authenticated_route_allows_historical_free_reads_and_rereads_new_
         assert len(exported.json()["items"][-1]["records"]) == 6
         source.append(row("2026-11-08T21:20:00+09:00", ("SelfInsight", "strong")))
         assert (await get_weather("?revisions_only=true")).json()["periods"] == revisions["periods"]
+        source[0]["emotion_details"][0].pop("strength")
+        detail = (await get_weather("?period=today&anchor=2026-11-08")).json()
+        assert detail["time_buckets"][1]["records"][0]["emotions"][0] == {"key": "joy", "weight": 2, "strength": None}
+        assert detail["summary"]["emotion_weights"]["joy"] == 4
+        unspecified = (await get_weather("?revisions_only=true")).json()["periods"]
+        assert detail["revision"] == unspecified["today"]["revision"]
+        assert all(unspecified[p]["revision"] != revisions["periods"][p]["revision"] for p in unspecified)
         source[0]["emotion_details"][0]["strength"] = "weak"
         corrected = (await get_weather("?revisions_only=true")).json()["periods"]
         assert all(corrected[p]["revision"] != revisions["periods"][p]["revision"] for p in corrected)
