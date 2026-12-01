@@ -1244,11 +1244,11 @@ def test_quote_internal_runs_do_not_expand_outer_sentence_punctuation(outside):
     assert evaluate(original, original, **QUOTE_FEELING).artifact is None
 
 
-def test_quote_internal_stops_do_not_increase_the_existing_raw_stop_budget():
+def test_quote_internal_stops_do_not_count_as_outer_sentences():
     original = QUOTED_CONTEXT.replace('ゆっくりでいいよ', '大丈夫！！！！待つよ！')
     out = evaluate(original, original, **QUOTE_FEELING)
-    assert out.artifact is None
-    assert out.reason_codes == ('content_envelope',)
+    assert out.artifact, out.reason_codes
+    assert out.artifact.body_blocks == (original,)
 
 
 @pytest.mark.parametrize('quoted', [

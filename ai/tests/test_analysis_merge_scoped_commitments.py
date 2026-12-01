@@ -565,6 +565,10 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             calls = len(seen)
             saved = await get('/self-structure/latest?ensure=false')
             if commit_fault == 'lost_ack':
+                # The archived report predates month-start capture. Reopening
+                # the current report must work once the current RPC is installed.
+                sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+                sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
                 reused = await get('/self-structure/latest?ensure=true')
                 assert reused['report_id'] == saved['report_id'] and not reused['refreshed']
             detail = (await get('/self-structure/reports/' + updated['report_id']))['item']
