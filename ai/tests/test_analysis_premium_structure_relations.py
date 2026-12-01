@@ -841,6 +841,89 @@ def test_monthly_history_pages_past_twelve_for_paid_owners_and_keeps_free_access
     assert db.query('select public.analysis_cumulative_read($1)', [OWNER], 'authenticated')['code'] == '42501'
 
 
+@pytest.mark.parametrize('route', ['monthly_read', 'first_new_commit', 'no_pre_boundary_map'])
+def test_month_boundary_keeps_the_accepted_pre_boundary_map(saved_map_source, monkeypatch, route):
+    db, rpc, other, originals, snapshot = saved_map_source
+    for migration in (
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261129123200_analysis_withhold_copied_self_report.sql',
+        '20261201060300_analysis_capture_saved_map_month.sql',
+    ):
+        sql_script(db, migration)
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+    assert db.query('select public.analysis_cumulative_capture_saved_month($1)', [OWNER], 'authenticated')['code'] == '42501'
+    artifact, coverage, _ = _artifact(COEXISTENCE, snapshot)
+    private = artifact.private_evidence()
+    private.update(coverage=coverage, source_record_refs=[row['id'] for row in originals])
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    original_id = str(UUID(artifact.artifact_id[9:]))
+    text = service._projection_text(graph)
+    boundary = "date_trunc('month',statement_timestamp() at time zone 'Asia/Tokyo') at time zone 'Asia/Tokyo'"
+
+    def saved(owner, identifier, seconds_before, *, declined=False):
+        version = 'artifact:' + UUID(identifier).hex
+        projection = deepcopy(graph)
+        projection['projection_of'] = version + '@1'
+        if declined:
+            projection['overview']['primary_structures'] = []
+        evidence = dict(private, projection_of=version + '@1')
+        assert 'code' not in db.query(f'''insert into public.analysis_observed_artifacts
+            (id,artifact_id,artifact_version,user_id,report_type,report_mode,access_tier,period_start,period_end,
+             generated_at,source_guard,private_evidence,safe_projection,content_text,source_profile)
+            values($1,$2,1,$3,'latest','standard','plus',({boundary})-interval '1 month',
+              ({boundary})-interval '5 seconds',({boundary})-$4*interval '1 second',$5,$6,$7,$8,'cumulative.v1')''',
+            [identifier, version, owner, seconds_before, 'analysis-db-cumulative-v1:' + UUID(identifier).hex * 2,
+             json.dumps(evidence), json.dumps(projection), text])
+
+    if route != 'no_pre_boundary_map':
+        saved(OWNER, original_id, 3)
+    saved(OWNER, str(UUID(int=115)), 2, declined=True)
+    saved(other, str(UUID(int=116)), 3)
+    assert asyncio.run(service.capture_saved_monthly_map(other))['has_visible_content'] is False
+    if route == 'monthly_read':
+        # A new source changes the current cohort but cannot affect the month-boundary artifact.
+        assert 'code' not in db.query('update public.emotions set memo=memo || $2 where id=$1',
+            [originals[0]['id'], '今は別の選択をしました。'])
+        saved(OWNER, str(UUID(int=117)), -1)
+        async def saved_rpc(name, payload):
+            assert name in {'analysis_cumulative_read', 'analysis_cumulative_capture_saved_month'}
+            if name == 'analysis_cumulative_read':
+                assert payload['p_history'] and payload['p_month']
+            return await rpc(name, payload)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(service, '_rpc', saved_rpc)
+            scoped.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+            result = asyncio.run(service.capture_saved_monthly_map(OWNER))
+        assert result['report_id'] == original_id and result['history_saved']
+    else:
+        # An ordinary generation that wins the race with the scheduled job
+        # keeps the prior artifact before its normal pruning step.
+        current_id = str(UUID(int=118))
+        version = 'artifact:' + UUID(current_id).hex
+        current = asyncio.run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
+            p_artifact_id=version, p_private_evidence=dict(private, projection_of=version + '@1'),
+            p_projection=dict(graph, projection_of=version + '@1'), p_text=text,
+            p_start=snapshot['period_start'], p_end=snapshot['period_end'])))
+        assert current == current_id
+        current_rows = asyncio.run(service.read_maps(OWNER, report_id=current_id))['items']
+        assert [item['id'] for item in current_rows] == [current_id]
+        assert current_rows[0]['snapshot_month'] is None
+
+    history = asyncio.run(service.map_history(OWNER))['items']
+    if route == 'no_pre_boundary_map':
+        assert history == []
+        assert asyncio.run(rpc('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER})) == 0
+        assert db.query('select artifact_id from public.analysis_cumulative_months')['rows'] == []
+        return
+    assert [item['id'] for item in history] == [original_id]
+    month, = db.query('select artifact_id,captured_at from public.analysis_cumulative_months')['rows']
+    assert month['artifact_id'] == original_id
+    assert asyncio.run(rpc('analysis_cumulative_capture_saved_month', {})) == 0
+    assert db.query('select artifact_id,captured_at from public.analysis_cumulative_months')['rows'] == [month]
+    assert 'code' not in db.query('delete from public.emotions where id=$1', [originals[0]['id']])
+    assert db.query('select artifact_id from public.analysis_cumulative_months')['rows'] == []
+
+
 def test_saved_map_and_completion_notification_commit_together(saved_map_source, monkeypatch):
     from unittest.mock import AsyncMock
     import fcm_push_queue as push_queue

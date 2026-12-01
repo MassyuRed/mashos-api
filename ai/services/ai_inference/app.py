@@ -235,13 +235,11 @@ def _configured_internal_rollover_tokens() -> List[str]:
 
 
 INTERNAL_ROLLOVER_TOKENS = _configured_internal_rollover_tokens()
-INTERNAL_ROLLOVER_TOKEN = INTERNAL_ROLLOVER_TOKENS[0] if INTERNAL_ROLLOVER_TOKENS else ""
 ACTIVE_USERS_TABLE = (os.getenv("ACTIVE_USERS_TABLE") or "active_users").strip() or "active_users"
 try:
     ROLLOVER_ACTIVE_USERS_LIMIT = int(os.getenv("ROLLOVER_ACTIVE_USERS_LIMIT", "10000") or "10000")
 except Exception:
     ROLLOVER_ACTIVE_USERS_LIMIT = 10000
-ROLLOVER_SELF_STRUCTURE_MONTHLY_URL = os.getenv("ROLLOVER_SELF_STRUCTURE_MONTHLY_URL", "").strip()
 JST = timezone(timedelta(hours=9))
 
 # ---------- App composition ----------
@@ -708,42 +706,13 @@ async def _enqueue_rollover_snapshot_job(*, user_id: str, scope: str, requested_
     )
 
 
-async def _trigger_self_structure_monthly_rollover(*, requested_at: str, distribution_key: Optional[str] = None) -> Dict[str, Any]:
-    url = str(ROLLOVER_SELF_STRUCTURE_MONTHLY_URL or "").strip()
-    if not url:
-        return {
-            "due": True,
-            "status": "skipped",
-            "reason": "ROLLOVER_SELF_STRUCTURE_MONTHLY_URL is not configured",
-        }
-
-    headers = {"Content-Type": "application/json"}
-    if INTERNAL_ROLLOVER_TOKEN:
-        headers["Authorization"] = f"Bearer {INTERNAL_ROLLOVER_TOKEN}"
-
-    body = {
-        "trigger": "internal_rollover",
-        "requested_at": requested_at,
-        "distribution_origin": True,
-        "distribution_key": str(distribution_key or "").strip() or None,
-    }
-
+async def _trigger_self_structure_monthly_rollover() -> Dict[str, Any]:
+    from analysis_cumulative_service import capture_due_monthly_maps
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(url, headers=headers, json=body)
-    except Exception as exc:
-        return {
-            "due": True,
-            "status": "failed",
-            "reason": str(exc),
-        }
-
-    return {
-        "due": True,
-        "status": "ok" if 200 <= resp.status_code < 300 else "failed",
-        "http_status": int(resp.status_code),
-        "body": (resp.text or "")[:500],
-    }
+        captured = await capture_due_monthly_maps()
+    except HTTPException:
+        return {"due": True, "status": "failed", "reason": "analysis_monthly_unavailable"}
+    return {"due": True, "status": "ok", "captured": captured}
 
 
 def load_default_features() -> Dict[str, Any]:
@@ -1291,6 +1260,10 @@ async def _run_rollover_once() -> Dict[str, Any]:
     now_utc = datetime.now(timezone.utc)
     requested_at = _iso_z(now_utc)
     plan = _build_rollover_plan(now_utc)
+    if plan["run_self_structure_monthly"]:
+        self_structure_monthly = await _trigger_self_structure_monthly_rollover()
+    else:
+        self_structure_monthly = {"due": False, "status": "not_due"}
     user_ids = await _fetch_active_user_ids()
 
     enqueued = {
@@ -1338,15 +1311,6 @@ async def _run_rollover_once() -> Dict[str, Any]:
             except Exception as exc:
                 errors.append({"user_id": uid, "scope": monthly_scope, "error": str(exc)})
 
-    self_structure_monthly: Dict[str, Any]
-    if bool(plan.get("run_self_structure_monthly")):
-        self_structure_monthly = await _trigger_self_structure_monthly_rollover(
-            requested_at=requested_at,
-            distribution_key=str(plan.get("distribution_key") or "").strip() or None,
-        )
-    else:
-        self_structure_monthly = {"due": False, "status": "not_due"}
-
     return {
         "status": "ok",
         "requested_at": requested_at,
@@ -1372,8 +1336,7 @@ async def internal_rollover(request: Request) -> Dict[str, Any]:
     - Every day: enqueue emotion_daily snapshot for the previous JST day.
     - Sunday JST 00:00: additionally enqueue weekly emotion snapshot.
     - 1st JST 00:00: additionally enqueue monthly emotion snapshot.
-    - Self-structure monthly is exposed as a month-start hook via URL env, because
-      its existing persistence path is outside this file.
+    - 1st JST 00:00: capture each eligible owner's saved map for the new month.
     """
     _require_internal_rollover_auth(request)
     return await _run_rollover_once()
@@ -1385,7 +1348,7 @@ def _run_rollover_cli() -> int:
     try:
         result = asyncio.run(_run_rollover_once())
         print(json.dumps(result, ensure_ascii=False))
-        return 0
+        return int(result["self_structure_monthly"]["status"] == "failed")
     except Exception:
         logger.exception("rollover CLI failed")
         return 1

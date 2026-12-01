@@ -72,15 +72,17 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
         engine.assert_awaited_once_with(OWNER, ensure=False)
         self.assertTrue(results[0]['dry_run'])
 
-    async def test_monthly_without_a_current_map_never_builds_or_writes(self):
+    async def test_monthly_without_a_saved_map_never_builds_or_reads_sources(self):
         latest = {'items': [], 'subscription_tier': 'plus'}
         with patch.object(cumulative, 'read_maps', AsyncMock(return_value=latest)) as read, \
-                patch.object(cumulative, '_rpc', AsyncMock(side_effect=AssertionError('unexpected write or source fetch'))), \
+                patch.object(cumulative, '_rpc', AsyncMock(return_value=0)) as capture, \
                 patch.object(cumulative, 'build_cumulative_map', side_effect=AssertionError('unexpected generation')):
             result = await cumulative.capture_saved_monthly_map(OWNER)
         self.assertFalse(result['history_saved'])
         self.assertFalse(result['has_visible_content'])
         self.assertEqual(read.await_count, 2)
+        self.assertTrue(all(call.kwargs['history'] and call.kwargs['month'] for call in read.await_args_list))
+        capture.assert_awaited_once_with('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER})
 
     async def test_monthly_captures_the_same_saved_map_even_if_legacy_category(self):
         existing = dict(id=response()['report_id'], title='わたしマップ', generated_at='2026-11-01T00:00:00+00:00',
@@ -92,9 +94,8 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
         month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
         captured = dict(existing, snapshot_month=month, captured_at='2026-11-01T00:00:00+00:00')
         empty = {'items': [], 'subscription_tier': 'plus'}
-        guard = 'analysis-db-cumulative-v1:' + 'a' * 64
-        read = AsyncMock(side_effect=[empty, dict(empty, items=[existing]), dict(empty, items=[captured])])
-        rpc = AsyncMock(side_effect=[{'tier': 'plus', 'guard': guard}, existing['id']])
+        read = AsyncMock(side_effect=[empty, dict(empty, items=[captured])])
+        rpc = AsyncMock(return_value=1)
         with patch.object(cumulative, 'read_maps', read), patch.object(cumulative, '_rpc', rpc), \
                 patch.object(cumulative, 'build_cumulative_map', side_effect=AssertionError('unexpected generation')):
             result = await cumulative.capture_saved_monthly_map(OWNER)
@@ -102,7 +103,28 @@ class CumulativeJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result['refreshed'])
         self.assertEqual(result['report_id'], existing['id'])
         self.assertEqual(result['content_text'], existing['content_text'])
-        rpc.assert_awaited_with('analysis_cumulative_commit', {'p_user_id': OWNER, 'p_guard': guard, 'p_existing_id': existing['id']})
+        rpc.assert_awaited_once_with('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER})
+
+    async def test_daily_rollover_captures_month_before_active_user_fanout(self):
+        import app as application
+
+        class MonthBoundary(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 11, 30, 15, tzinfo=timezone.utc)
+
+        capture = AsyncMock(return_value=201)
+
+        async def active_users():
+            capture.assert_awaited_once_with('analysis_cumulative_capture_saved_month', {})
+            return []
+
+        with patch.object(application, 'datetime', MonthBoundary), \
+                patch.object(application, '_fetch_active_user_ids', active_users), \
+                patch.object(cumulative, '_rpc', capture):
+            result = await application._run_rollover_once()
+        self.assertEqual(result['self_structure_monthly'], {'due': True, 'status': 'ok', 'captured': 201})
+        self.assertEqual(result['active_users'], 0)
 
     async def test_queued_old_standard_and_deep_do_not_restart_old_chain(self):
         for handler in (worker._handle_analyze_self_structure_standard_v1, worker._handle_analyze_self_structure_deep_v1):
