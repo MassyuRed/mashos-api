@@ -330,6 +330,12 @@ def test_kokoro_initial_stores_base_and_read_filters_only_the_optional_paragraph
      '前日の記録では不安と強い平穏、今回は平穏を選んでいましたね。そのときより平穏を弱く記録しています。'),
     ({'平穏': 'weak'}, {'喜び': 'medium', '平穏': 'medium'}, 1, False, 'v3',
      '同じ日の前の記録では平穏、今回は喜びと平穏を選んでいましたね。そのときより平穏を強く記録しています。'),
+    ({'喜び': 'medium'}, {'悲しみ': 'strong'}, 24, False, 'v6',
+     '前日の記録では喜び、今回は強い悲しみを選んでいましたね。'),
+    ({'喜び': 'medium'}, {'悲しみ': 'strong'}, 24, True, 'v1',
+     '前日の記録では喜び、今回は悲しみを選んでいましたね。'),
+    ({'不安': 'strong'}, {'喜び': 'strong', '平穏': 'weak'}, 1, False, 'v6',
+     '同じ日の前の記録では強い不安、今回は強い喜びと平穏を選んでいましたね。'),
     ({'平穏': None, '喜び': 'medium'}, {'喜び': 'medium', '平穏': 'strong'}, 1, False, 'v1',
      '同じ日の前の記録にも喜びと平穏を残していましたね。'),
     ({'喜び': 'strong', '平穏': 'weak'}, {'喜び': 'weak', '平穏': 'medium'}, 1, True, 'v1',
@@ -347,7 +353,7 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
               [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
                list(selected), json.dumps(current['emotion_details'], ensure_ascii=False)])
     rows = [previous, current]
-    if hours == 1:
+    if hours == 1 and earlier.keys() & selected.keys():
         rows.append(record(user, before - timedelta(minutes=2), {'悲しみ': 'strong'}))
     if earlier == {'平穏': None}:
         previous.update(emotion_details=None, emotions=['平穏'])
@@ -365,6 +371,9 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
                                 raising=False)
             before_deploy.setattr(emlis_thread_service, '_kokoro_mixed_strength_paragraph', lambda comparison: None,
                                 raising=False)
+            previous_paragraph = emlis_thread_service._kokoro_paragraph
+            before_deploy.setattr(emlis_thread_service, '_kokoro_paragraph',
+                                  lambda comparison, **_: previous_paragraph(comparison))
         created = run(service.start(user, parent))
 
     assert created['current_observation']['text'] == f'{BODY}\n\n{paragraph}'

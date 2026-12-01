@@ -47,6 +47,7 @@ _KOKORO_REPLY_TIERS = {'plus', 'premium'}
 _KOKORO_READ_TIMEOUT = 0.75
 _KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
 _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
+_KOKORO_NEW_SELECTION_STRENGTH_VERSION = 'emlis.kokoro.comparison.v6'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -288,7 +289,7 @@ def _kokoro_period(comparison):
     return '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
 
 
-def _kokoro_paragraph(comparison):
+def _kokoro_paragraph(comparison, *, show_new_strength=False):
     period = _kokoro_period(comparison)
     previous, current = comparison['previous'], comparison['current']
     if set(previous) == set(current):
@@ -296,7 +297,10 @@ def _kokoro_paragraph(comparison):
         return f'{period}にも{shared}を残していましたね。'
     previous_labels = 'と'.join(f'強い{label}' if strength == 'strong' else label
                                for label, strength in previous.items())
-    current_labels = 'と'.join(current)
+    current_labels = 'と'.join(
+        f'強い{label}' if show_new_strength and label not in previous and strength == 'strong' else label
+        for label, strength in current.items()
+    )
     return f'{period}では{previous_labels}、今回は{current_labels}を選んでいましたね。'
 
 
@@ -682,6 +686,10 @@ class EmlisThreadService:
                 mixed_strength_text = _kokoro_mixed_strength_paragraph(comparison)
                 if mixed_strength_text:
                     version, text = _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, mixed_strength_text
+            if version == comparison['version'] and saved_version in {None, _KOKORO_NEW_SELECTION_STRENGTH_VERSION}:
+                selection_text = _kokoro_paragraph(comparison, show_new_strength=True)
+                if selection_text != text:
+                    version, text = _KOKORO_NEW_SELECTION_STRENGTH_VERSION, selection_text
             return {'version': version, 'revision': comparison['revision'],
                     'source_id': comparison['source_id'], 'text': text}
         return None
