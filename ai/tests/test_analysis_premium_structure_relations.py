@@ -847,7 +847,7 @@ def test_month_boundary_keeps_the_accepted_pre_boundary_map(saved_map_source, mo
     for migration in (
         '20261127080000_analysis_withhold_unaccepted_map.sql',
         '20261129123200_analysis_withhold_copied_self_report.sql',
-        '20261201060300_analysis_capture_saved_map_month.sql',
+        '20261201061302_analysis_capture_saved_map_month.sql',
     ):
         sql_script(db, migration)
     assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
