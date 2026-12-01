@@ -7,7 +7,7 @@ from kokoro_weather_service import (
     build_current_kokoro_weather_from_rows,
     build_report_kokoro_weather,
 )
-from publish_governance import history_retention_window_utc
+from publish_governance import history_material_window_utc, history_retention_window_utc
 
 
 FORBIDDEN_JUDGMENT_OR_FUTURE_WARNING_WORDS = (
@@ -88,12 +88,17 @@ def test_phase6_report_kokoro_weather_keeps_internal_type_and_old_data_fail_clos
     _assert_no_warning_or_judgment_words(with_old_snapshot_days)
 
 
-def test_phase6_access_retention_policy_is_unchanged_for_free_plus_premium():
+def test_history_has_no_viewer_window_and_generation_material_keeps_its_existing_limits():
     now = datetime(2026, 5, 12, 12, 0, tzinfo=timezone.utc)
 
-    free_window = history_retention_window_utc("free", now_utc=now)
-    plus_window = history_retention_window_utc("plus", now_utc=now)
-    premium_window = history_retention_window_utc("premium", now_utc=now)
+    for tier in ("free", "plus", "premium"):
+        assert history_retention_window_utc(tier, now_utc=now) == {
+            "tier": tier, "mode": "unlimited", "start_utc": None, "end_utc_exclusive": None,
+        }
+
+    free_window = history_material_window_utc("free", now_utc=now)
+    plus_window = history_material_window_utc("plus", now_utc=now)
+    premium_window = history_material_window_utc("premium", now_utc=now)
 
     assert free_window["mode"] == "current_and_previous_month_jst"
     assert free_window["start_utc"] is not None

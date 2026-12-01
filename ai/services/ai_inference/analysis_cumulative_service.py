@@ -361,7 +361,8 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
         if (set(result) != keys or ('withheld' in result and (result['withheld'] is not True or result['items']))
                 or result['subscription_tier'] not in {'free', 'plus', 'premium'}
                 or type(result['items']) is not list or type(result['matched']) is not bool
-                or result['history_limit'] != {'free': 2, 'plus': 12, 'premium': None}[result['subscription_tier']]):
+                or result['history_limit'] not in {'free': (None, 2), 'plus': (None, 12),
+                                                   'premium': (None,)}[result['subscription_tier']]):
             raise ValueError
         visible = []
         for row in result['items']:

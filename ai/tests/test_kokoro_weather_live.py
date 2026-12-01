@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 
 import api_analysis_reads as reads
 import kokoro_weather_service as weather
-from publish_governance import history_retention_window_utc
+from publish_governance import history_material_window_utc
 
 NOW = datetime.fromisoformat("2026-11-08T21:40:00+09:00")
 
@@ -174,7 +174,7 @@ def test_existing_history_retention_clamps_partial_period_and_navigation():
     assert result["items"][0]["status"] == "outside_history"
     assert result["items"][7]["partial_history"] is True
     assert result["previous_anchor"] is None
-    free = history_retention_window_utc("free", now_utc=NOW)
+    free = history_material_window_utc("free", now_utc=NOW)
     with pytest.raises(PermissionError):
         build([], period="month", anchor="2026-09-01", history_start_utc=free["start_utc"])
 
@@ -215,7 +215,7 @@ async def test_bad_or_failed_later_page_never_returns_partial_success(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_deletion(monkeypatch):
+async def test_authenticated_route_allows_historical_free_reads_and_rereads_new_save_or_deletion(monkeypatch):
     source, calls = [], []
     async def require(authorization):
         if authorization != "Bearer valid":
@@ -261,13 +261,20 @@ async def test_authenticated_route_reuses_tier_bounds_and_rereads_new_save_or_de
         removed = (await get_weather("?revisions_only=true")).json()["periods"]
         assert all(not removed[p]["has_records"] and removed[p]["revision"] != corrected[p]["revision"] for p in removed)
         assert (await get_weather()).json()["summary"]["input_count"] == 0
-        assert (await get_weather("?period=month&anchor=2026-09-01")).status_code == 403
+        source.append(row("2024-09-30T22:10:00+09:00", ("喜び", "strong")))
+        older = await get_weather("?period=month&anchor=2024-09-01")
+        assert older.status_code == 200
+        assert older.json()["summary"]["input_count"] == 1
         ranged = "?period=month&include_records=true"
         report = await get_weather(ranged + "&start_date=2026-10-09&end_date=2026-11-08")
         assert report.status_code == 200
         assert len(report.json()["items"]) == 31
-        assert report.json()["available_start_date"] == "2026-10-01"
-        assert (await get_weather(ranged + "&start_date=2026-09-30&end_date=2026-10-02")).status_code == 403
+        assert report.json()["available_start_date"] is None
+        old_export = await get_weather(ranged + "&start_date=2024-09-30&end_date=2024-10-02")
+        assert old_export.status_code == 200
+        assert old_export.json()["items"][0]["records"][0]["emotions"] == [
+            {"key": "joy", "weight": 3, "strength": "strong"},
+        ]
         for query in ("?period=year", "?anchor=2026-11-09", "?anchor=2026-02-30", "?anchor=0001-01-01",
                       "?revisions_only=true&anchor=2026-11-08", "?revisions_only=true&include_records=true",
                       ranged + "&start_date=2026-11-01", ranged + "&start_date=2026-11-03&end_date=2026-11-02",

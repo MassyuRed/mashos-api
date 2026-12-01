@@ -37,7 +37,7 @@ from piece_v2_contract import (
     SAVED_ORIGINAL_PIECE_SOURCE_KIND, PieceContractError, canonical_json_bytes, canonical_sha256_hex,
     saved_original_piece_ref,
 )
-from publish_governance import parse_iso_utc, timestamp_in_history_retention
+from publish_governance import parse_iso_utc, timestamp_in_history_material_window
 
 if TYPE_CHECKING:
     from cocolon_meaning_experience_engine.cores.analysis.source_adapter import AnalysisCircumstanceControl
@@ -223,7 +223,7 @@ def _original(snapshot: object, input_id: str) -> tuple[dict, str]:
             type(original['created_at']) is not str or
             parse_iso_utc(original['created_at']) is None):
         raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
-    if not timestamp_in_history_retention(original['created_at'], tier, parse_iso_utc(now)):
+    if not timestamp_in_history_material_window(original['created_at'], tier, parse_iso_utc(now)):
         raise _error('PIECE_SOURCE_NOT_FOUND')
     return original, tier
 

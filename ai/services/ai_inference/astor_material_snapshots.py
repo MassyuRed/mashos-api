@@ -229,7 +229,7 @@ async def load_analysis_saved_period(authorization: Optional[str], *,
     from subscription_store import get_subscription_tier_for_user
     from emlis_thread_store import EmlisThreadStore, ThreadStoreError
     from cocolon_meaning_experience_engine.cores.analysis.source_adapter import AnalysisObservedMapRequest, _time
-    from publish_governance import timestamp_in_history_retention
+    from publish_governance import timestamp_in_history_material_window
     try:
         owner = str(UUID(await _require_user_id(authorization)))
     except (HTTPException, httpx.HTTPError, ValueError, TypeError, AttributeError):
@@ -246,7 +246,7 @@ async def load_analysis_saved_period(authorization: Optional[str], *,
             raise AnalysisSavedSourceError('analysis_report_mode_unavailable')
         # Never call a partially retained interval a complete period.
         now = datetime.now(timezone.utc)
-        if not timestamp_in_history_retention(start.isoformat(), tier.value, now):
+        if not timestamp_in_history_material_window(start.isoformat(), tier.value, now):
             raise AnalysisSavedSourceError('analysis_period_not_retained')
         ids = await _analysis_period_ids(owner, start.isoformat(), end.isoformat())
         store, semaphore = EmlisThreadStore(), asyncio.Semaphore(4)

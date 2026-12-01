@@ -187,16 +187,21 @@ def _month_boundaries(now_utc: datetime) -> Dict[str, datetime]:
 
 
 def history_retention_window_utc(tier_str: Any, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    return {
+        "tier": normalize_tier_str(tier_str),
+        "mode": "unlimited",
+        "start_utc": None,
+        "end_utc_exclusive": None,
+    }
+
+
+def history_material_window_utc(tier_str: Any, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """Keep the existing plan-specific window for generation material."""
     tier = normalize_tier_str(tier_str)
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
     if tier == "premium":
-        return {
-            "tier": tier,
-            "mode": "unlimited",
-            "start_utc": None,
-            "end_utc_exclusive": None,
-        }
+        return history_retention_window_utc(tier)
 
     if tier == "plus":
         return {
@@ -217,10 +222,14 @@ def history_retention_window_utc(tier_str: Any, now_utc: Optional[datetime] = No
 
 
 def timestamp_in_history_retention(value: Any, tier_str: Any, now_utc: Optional[datetime] = None) -> bool:
+    return parse_iso_utc(value) is not None
+
+
+def timestamp_in_history_material_window(value: Any, tier_str: Any, now_utc: Optional[datetime] = None) -> bool:
     ts = parse_iso_utc(value)
     if ts is None:
         return False
-    window = history_retention_window_utc(tier_str, now_utc=now_utc)
+    window = history_material_window_utc(tier_str, now_utc=now_utc)
     start = window.get("start_utc")
     end = window.get("end_utc_exclusive")
     if isinstance(start, datetime) and ts < start:

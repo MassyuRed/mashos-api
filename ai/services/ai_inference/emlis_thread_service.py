@@ -21,7 +21,7 @@ import httpx
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
 from kokoro_weather_service import STRENGTH_SCORE
-from publish_governance import history_retention_window_utc, parse_iso_utc, timestamp_in_history_retention
+from publish_governance import history_material_window_utc, parse_iso_utc, timestamp_in_history_material_window
 from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
@@ -201,13 +201,17 @@ def _saved_frame_target(snapshot, feedback):
     return json.dumps(matches[0], ensure_ascii=False, sort_keys=True) if len(matches) == 1 else None
 
 
-def _check(snapshot):
+def _check(snapshot, *, viewing_history=False):
     t = snapshot.get("thread")
-    if not timestamp_in_history_retention(snapshot["original"]["created_at"], snapshot["tier"], _now(snapshot)):
+    if not viewing_history and not _in_material_window(snapshot, snapshot['original']):
         raise ThreadStoreError("thread_unavailable", 404)
     if t and (t["source_snapshot"] != snapshot["original"] or t["data"]["runtime_profile"] not in {RUNTIME_PROFILE, Q3_PROFILE}):
         raise ThreadStoreError("thread_source_or_contract_changed", 409)
     return t
+
+
+def _in_material_window(snapshot, original):
+    return timestamp_in_history_material_window(original['created_at'], snapshot['tier'], _now(snapshot))
 
 
 def _context_current(snapshot, guards=None):
@@ -429,8 +433,13 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
-def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, application=False):
-    t = _check(snapshot)
+def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, application=False,
+               viewing_history=False):
+    t = _check(snapshot, viewing_history=viewing_history)
+    if viewing_history:
+        can_write = can_write and _in_material_window(snapshot, snapshot['original']) and all(
+            _in_material_window(snapshot, item['original'])
+            for item in snapshot.get('context', {}).get('history', []))
     original = {k: snapshot["original"].get(k) for k in ("id", "created_at", "memo", "memo_action")}
     if not t:
         return {"schema_version": DTO_SCHEMA, "state": "NOT_CREATED", "original": original,
@@ -606,7 +615,8 @@ class EmlisThreadService:
         return dto
 
     async def get(self, user_id, input_id):
-        snapshot = await self.store.read(user_id, input_id=input_id)
+        read_history = getattr(self.store, 'read_history', self.store.read)
+        snapshot = await read_history(user_id, input_id=input_id)
         thread = snapshot.get('thread') or {}
         data = thread.get('data', {})
         if (snapshot['tier'] == data.get('started_tier') == data.get('evaluated_tier') == 'free'
@@ -618,30 +628,37 @@ class EmlisThreadService:
             # related-context SQL returns these empty lists for Free readers.
             snapshot['context'] = {'history': [], 'feedback': [], 'frame_target_dependencies': []}
         else:
-            snapshot = await self._hydrate(user_id, snapshot)
-        return self._dto(snapshot)
+            snapshot = await self._hydrate(user_id, snapshot, viewing_history=True)
+        return self._dto(snapshot, viewing_history=True)
 
-    async def _hydrate(self, user_id, snapshot, *, fresh=False):
+    async def _hydrate(self, user_id, snapshot, *, fresh=False, viewing_history=False):
         snapshot = copy.deepcopy(snapshot)
         snapshot.pop('kokoro_comparison', None)
         t = snapshot.get("thread")
-        if (t["data"].get("runtime_profile") if t else self.runtime_profile) != Q3_PROFILE:
+        if viewing_history and t is None or (t["data"].get("runtime_profile") if t else self.runtime_profile) != Q3_PROFILE:
             return snapshot
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
         if profile == NATURAL_REPLY_PROFILE:
             guards = None if fresh or t is None else t['data'].get('context_guards', [])
-            related = self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            context = snapshot.get('context') if viewing_history else None
             comparison = next((e['payload']['kokoro_comparison'] for e in snapshot['events']
                                if e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_comparison')), None)
             if snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison and comparison.get('source_id'):
-                context, comparison = await asyncio.gather(related, self._read_kokoro_comparison(
+                comparison_read = self._read_kokoro_comparison(
                     user_id, snapshot, source_id=comparison['source_id'], saved_version=comparison.get('version'),
-                    previous_day_id=comparison.get('previous_day_id')))
+                    previous_day_id=comparison.get('previous_day_id'), viewing_history=viewing_history)
+                if context is None:
+                    context, comparison = await asyncio.gather(self.store.related_context(
+                        user_id, snapshot['original']['id'], context_guards=guards), comparison_read)
+                else:
+                    comparison = await comparison_read
                 snapshot['kokoro_comparison'] = comparison
-            else:
-                context = await related
+            elif context is None:
+                context = await self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
         else:
-            context = await self.store.context(user_id, snapshot['original']['id'])
+            context = snapshot.get('context') if viewing_history else None
+            if context is None:
+                context = await self.store.context(user_id, snapshot['original']['id'])
         snapshot["context"] = context
         if t and fresh:
             t["data"]["context_guards"] = [h["guard"] for h in context["history"]]
@@ -651,7 +668,7 @@ class EmlisThreadService:
         return snapshot
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
-                                      previous_day_id=None):
+                                      previous_day_id=None, viewing_history=False):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -659,7 +676,8 @@ class EmlisThreadService:
         now = _now(snapshot)
         if before is None or before > now:
             return None
-        history_start = history_retention_window_utc(snapshot['tier'], now)['start_utc']
+        history_start = None if viewing_history and source_id else history_material_window_utc(
+            snapshot['tier'], now)['start_utc']
         exact_day = {'previous_day_id': previous_day_id, 'saved_version': saved_version} if previous_day_id else {}
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(

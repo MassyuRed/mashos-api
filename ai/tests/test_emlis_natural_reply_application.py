@@ -1308,6 +1308,8 @@ def test_free_saved_reply_does_not_depend_on_a_related_context_lookup(natural_ca
 
     async def context_unavailable(name, payload, **kwargs):
         lookups.append(name)
+        if name == 'emlis_thread_history_read':
+            return httpx.Response(404, json={'code': 'PGRST202'})
         if name == 'emlis_thread_related_context':
             return httpx.Response(503, json={'code': '57P03'})
         return await qdb.rpc(name, payload, **kwargs)
@@ -1315,16 +1317,16 @@ def test_free_saved_reply_does_not_depend_on_a_related_context_lookup(natural_ca
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', context_unavailable)
     if mode == 'free':
         assert run(service.get(user, parent)) == saved
-        assert lookups == ['emlis_thread_read']
+        assert lookups == ['emlis_thread_history_read', 'emlis_thread_read']
         with pytest.raises(ThreadStoreError) as unauthorized:
             run(service.get(str(uuid4()), parent))
         assert unauthorized.value.status == 404
-        assert lookups[-1] == 'emlis_thread_read' and len(lookups) == 2
+        assert lookups == ['emlis_thread_history_read', 'emlis_thread_read'] * 2
     else:
         with pytest.raises(ThreadStoreError) as unavailable:
             run(service.get(user, parent))
         assert unavailable.value.status == 503
-        assert lookups == ['emlis_thread_read', 'emlis_thread_related_context']
+        assert lookups == ['emlis_thread_history_read', 'emlis_thread_read', 'emlis_thread_related_context']
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', qdb.rpc)
     reread = run(service.get(user, parent))
     if mode == 'downgraded':

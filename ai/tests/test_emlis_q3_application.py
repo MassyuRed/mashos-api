@@ -32,9 +32,14 @@ class Q3Database(Database):
         self.proc.stdin.flush()
         result = json.loads(self.proc.stdout.readline())
         assert 'code' not in result, result
+        sql = (Path(__file__).parents[2] / 'supabase/migrations/20261201045030_emlis_unlimited_saved_history.sql').read_text()
+        self.proc.stdin.write(json.dumps(dict(sql=sql, script=True)) + '\n')
+        self.proc.stdin.flush()
+        result = json.loads(self.proc.stdout.readline())
+        assert 'code' not in result, result
     async def rpc(self,name,payload,**kwargs):
         assert name in {'emlis_thread_read','emlis_thread_commit','emlis_thread_context','emlis_thread_related_context',
-                        'piece_emlis_source_read_v2'}
+                        'piece_emlis_source_read_v2','emlis_thread_history_read'}
         if name == 'piece_emlis_source_read_v2':
             available = await asyncio.to_thread(self.query, "select to_regprocedure("
                 "'public.piece_emlis_source_read_v2(uuid,uuid)') is not null as available")
@@ -81,6 +86,26 @@ def test_three_saved_rounds_require_personal_continue(qcase,qdb):
         else: assert dto['state']=='COMPLETED' and not dto['can_continue']
     assert [x['round_index'] for x in dto['timeline'] if x['kind']=='QUESTION']==[1,2,3]
     assert len([x for x in dto['timeline'] if x['kind']=='OBSERVATION'])==4
+
+
+def test_old_free_input_reopens_the_same_saved_thread_without_starting_generation(qcase, qdb):
+    user, parent, _ = qcase
+    assert 'code' not in qdb.query("update public.emotions set created_at=(now()-interval '3 years') at time zone 'UTC' where id=$1", [parent])
+    saved = run(EmlisThreadService().start(user, parent))
+    assert saved['current_observation'] and saved['timeline']
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    service = EmlisThreadService()
+    with pytest.raises(emlis_thread_store.ThreadStoreError, match='thread_unavailable'):
+        run(service.store.read(user, input_id=parent))
+    result = run(service.get(user, parent))
+    assert result['thread_id'] == saved['thread_id']
+    assert result['current_observation'] == saved['current_observation']
+    assert result['timeline'] == saved['timeline']
+    assert result['can_write'] is False
+    assert qdb.query('select public.emlis_thread_history_read($1,$2)', [user, parent], 'authenticated')['code'] == '42501'
+    stranger = str(uuid4())
+    with pytest.raises(emlis_thread_store.ThreadStoreError, match='thread_unavailable'):
+        run(service.get(stranger, parent))
 
 def past_record(qdb,user,monkeypatch,*,text='その時は重かった。'):
     past=str(uuid4())

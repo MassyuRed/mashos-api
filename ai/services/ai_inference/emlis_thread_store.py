@@ -52,6 +52,15 @@ class EmlisThreadStore:
             raise ThreadStoreError("thread_unavailable", 404)
         return result
 
+    async def read_history(self, user_id, *, input_id):
+        result = await self._rpc('emlis_thread_history_read', {
+            'p_user_id': user_id, 'p_input_id': input_id}, allow_missing=True)
+        if result is _MISSING_RPC:
+            return await self.read(user_id, input_id=input_id)
+        if not isinstance(result, dict):
+            raise ThreadStoreError('thread_unavailable', 404)
+        return result
+
     async def read_piece_source(self, user_id, *, input_id):
         result = await self._rpc('piece_emlis_source_read_v2', {
             'p_user_id': user_id, 'p_input_id': input_id}, allow_missing=True, timeout=16.0)

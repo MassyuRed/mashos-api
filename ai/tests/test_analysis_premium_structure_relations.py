@@ -804,6 +804,43 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
     assert not latest()['has_visible_content']
 
 
+def test_monthly_history_pages_past_twelve_for_paid_owners_and_keeps_free_access_closed(saved_map_source):
+    db, rpc, other, originals, snapshot = saved_map_source
+    artifact, coverage, _ = _artifact(COEXISTENCE, snapshot)
+    private = artifact.private_evidence()
+    private.update(coverage=coverage, source_record_refs=[row['id'] for row in originals])
+    report_id = asyncio.run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
+        p_artifact_id=artifact.artifact_id, p_private_evidence=private,
+        p_projection=artifact.safe_projection(authenticated_owner_scope=OWNER),
+        p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
+        p_start=snapshot['period_start'], p_end=snapshot['period_end'])))
+    assert 'code' not in db.query("""insert into public.analysis_cumulative_months(user_id,snapshot_month,artifact_id)
+        select $1, (date '2025-01-01' + month_number * interval '1 month')::date, $2
+        from generate_series(0,14) as months(month_number)""", [OWNER, report_id])
+    for migration in (
+        '20261125205000_analysis_premium_structure_relations.sql',
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261128053557_analysis_cumulative_retained_read.sql',
+        '20261201045000_analysis_unlimited_map_history.sql',
+    ):
+        sql_script(db, migration)
+
+    for tier in ('plus', 'premium'):
+        assert 'code' not in db.query('update public.profiles set subscription_tier=$1 where id=$2', [tier, OWNER])
+        first = asyncio.run(service.map_history(OWNER, limit=12))
+        assert first['has_more'] and first['next_offset'] == 12
+        second = asyncio.run(service.map_history(OWNER, limit=12, offset=12))
+        assert [row['snapshot_month'] for row in second['items']][-1] == '2025-01-01'
+        assert not second['has_more'] and second['next_offset'] is None
+        oldest = asyncio.run(service.read_maps(OWNER, report_id=report_id, month='2025-01-01', limit=1))
+        assert oldest['history_limit'] is None and oldest['items'][0]['id'] == report_id
+        assert asyncio.run(service.read_maps(OWNER, retained=True))['history_limit'] is None
+    assert 'code' not in db.query("update public.profiles set subscription_tier='free' where id=$1", [OWNER])
+    assert asyncio.run(service.map_history(OWNER))['items'] == []
+    assert asyncio.run(service.map_history(other))['items'] == []
+    assert db.query('select public.analysis_cumulative_read($1)', [OWNER], 'authenticated')['code'] == '42501'
+
+
 def test_saved_map_and_completion_notification_commit_together(saved_map_source, monkeypatch):
     from unittest.mock import AsyncMock
     import fcm_push_queue as push_queue

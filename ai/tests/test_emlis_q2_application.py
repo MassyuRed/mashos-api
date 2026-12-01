@@ -53,7 +53,7 @@ class Database:
             return json.loads(self.proc.stdout.readline())
 
     async def rpc(self, name, payload, **kwargs):
-        if name == 'piece_emlis_source_read_v2':
+        if name in {'piece_emlis_source_read_v2', 'emlis_thread_history_read'}:
             return httpx.Response(404, json={'code': 'PGRST202'})
         assert name in {'emlis_thread_read', 'emlis_thread_commit'}
         args = ','.join(f'{k} => ${i}' for i, k in enumerate(payload, 1))
