@@ -1523,7 +1523,7 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         marker = saved_action_link_marker(*parts) if key == 'memo_action' and len(parts) == 2 else None
         _sentences(source.original_text[start:end], allow_unpunctuated_account=index == len(spans) - 1,
                    bound_complete_clause=bound_complete_clause and key == 'memo',
-                   linked_action_marker=marker or '', saved_paragraphs=True)
+                   linked_action_marker=marker or '', saved_paragraphs=True, allow_written_labels=True)
     return tuple(spans)
 
 
@@ -1741,7 +1741,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     saved_source = source.saved_original_json is not None
     sentences = _sentences(text, allow_unpunctuated_account=saved_source,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
-                           saved_paragraphs=saved_source or supplemental_paragraphs)
+                           saved_paragraphs=saved_source or supplemental_paragraphs,
+                           allow_written_labels=saved_source)
     if bound_complete_clause and len(sentences) != 1:
         if not saved_source or tuple(sentences) != tuple(
                 bound_future_concern_source_topics(json.loads(source.saved_original_json))):

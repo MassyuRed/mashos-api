@@ -204,3 +204,36 @@ def test_spacing_does_not_relax_source_identity(field, value, reason):
 def test_spacing_retains_the_written_terminal_and_interior_spacing(terminal):
     assert _sentences('確認した' + terminal + '  予定は  未定です。') == [
         '確認した' + terminal, '予定は  未定です。']
+
+
+def test_preserves_each_literal_code_point_and_written_clause():
+    lines = [
+        '校正用に『稿①』『稿②』と書いた。',
+        '藍色の「𠮷」は旧字の形で残した。',
+        '試作の一覧に「案Å／案Å」「が／が」「🧑\u200d🎨」を並べた。',
+    ]
+    assert _sentences('\n'.join(lines), saved_paragraphs=True, allow_written_labels=True) == lines
+
+
+@pytest.mark.parametrize('text', [
+    '先輩は「落ち着いた」「安心した」と書いた。',
+    '先輩は『落ち着いた』と書いた。',
+    '校正用に『相談の「返事」』と書いた。',
+    '校正用に「稿①』と書いた。',
+    '校正用に「意味が\n変わる」と書いた。',
+    '校正用に『稿①』『稿②』と書いた。友人は「静かにしたい」と言った。',
+])
+def test_surface_does_not_admit_reported_or_malformed_discourse(text):
+    with pytest.raises(ValueError, match='quoted_discourse_not_yet_supported'):
+        _sentences(text, saved_paragraphs=True, allow_written_labels=True)
+
+
+def test_saved_paragraphs_alone_do_not_authorize_quote_admission():
+    text = '校正用に『稿①』『稿②』と書いた。'
+    with pytest.raises(ValueError, match='quoted_discourse_not_yet_supported'):
+        _sentences(text, saved_paragraphs=True)
+
+
+def test_plain_seven_sentence_limit_remains_in_force():
+    with pytest.raises(ValueError, match='complete_sentence_required'):
+        _sentences('予定は未定です。' * 7, saved_paragraphs=True, allow_written_labels=True)

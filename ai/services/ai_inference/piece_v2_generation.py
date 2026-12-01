@@ -205,16 +205,41 @@ def _is_unpunctuated_account(text: str, *, allow_nonpast: bool = False) -> bool:
     return not (_DEPENDENT_START.search(clause) or _OMITTED_LEXICAL_SCOPE.search(clause))
 
 
+# A quoted written label is an object in the author's sentence. Keep its
+# literal bytes. It provides no reported speaker, feeling, or permission to
+# extend the existing discourse grammar.
+_WRITTEN_LABEL = r'(?:「[^「」『』\r\n。！？!?]{1,32}」|『[^「」『』\r\n。！？!?]{1,32}』)'
+_WRITTEN_LABEL_CONTEXT = re.compile(
+    r'(?:(?:(?:校正|印刷|印字|練習|試作)用に|(?:校正|試作|表記|案|見本)の(?:一覧|欄)に)'
+    + f'(?:{_WRITTEN_LABEL}){{1,3}}'
+    + r'(?:と書(?:いた|きました)|を(?:並べ(?:た|ました)|写(?:した|しました)))'
+    + f'|(?:[ぁ-んァ-ン一-龯]{{1,8}}の)?{_WRITTEN_LABEL}'
+    + r'は(?:旧字|異体字|元の文字)の形で残(?:した|しました))[。！？!?]')
+
+
+def _contains_only_written_label_quotes(text: str, paragraph_break: re.Pattern) -> bool:
+    from emlis_ai_grounded_sentence_surface import _body_sentence_spans
+    for line in paragraph_break.split(text):
+        for start, end in _body_sentence_spans(line):
+            sentence = line[start:end]
+            if (any(character in sentence for character in '「」『』"“”')
+                    and not _WRITTEN_LABEL_CONTEXT.fullmatch(sentence)):
+                return False
+    return True
+
+
 def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
                bound_complete_clause: bool = False, linked_action_marker: str = '',
-               saved_paragraphs: bool = False) -> list[str]:
-    # Reuse the existing strict delimiter reader for one literal quotation.
-    # Its quote-aware sentence spans keep internal stops inside the same
-    # source proposition. This supplies no reported speaker or meaning;
-    # quoted newlines, multiple quotes and nesting retain their refusal.
+               saved_paragraphs: bool = False, allow_written_labels: bool = False) -> list[str]:
+    # Written labels in saved originals retain their exact spelling. Other
+    # quotations continue through the strict delimiter reader. Neither path
+    # infers a speaker or turns a quotation into an authored assertion.
     paragraph_break = SAVED_PIECE_PARAGRAPH_BREAK if saved_paragraphs else re.compile(r'[\r\n]')
     quote_spans = ()
-    if any(c in text for c in '「」『』"“”'):
+    has_quotes = any(c in text for c in '「」『』"“”')
+    written_labels = (allow_written_labels and has_quotes
+                      and _contains_only_written_label_quotes(text, paragraph_break))
+    if has_quotes and not written_labels:
         from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
         spans, balanced = _body_primary_quote_spans(text)
         if (not balanced or len(spans) != 1
@@ -258,7 +283,8 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
         if ''.join(complete) != line:
             raise unavailable('complete_sentence_required')
         pieces.extend(complete)
-    if not pieces or len(pieces) > 6:
+    # This is the source limit. The generated Piece still has its own cap.
+    if not pieces or len(pieces) > (8 if written_labels else 6):
         raise unavailable('complete_sentence_required')
     # Horizontal separators belong to the gap between sentences, not to the
     # next sentence's speaker or reference. Keep sentence-internal whitespace
