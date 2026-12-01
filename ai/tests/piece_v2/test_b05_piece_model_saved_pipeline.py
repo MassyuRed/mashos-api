@@ -112,6 +112,23 @@ def _evidence(case_id, result, seen):
             json.dumps(result, ensure_ascii=False, indent=2) + '\n')
 
 
+def test_ordinary_free_piece_recovers_exact_model_copy_of_two_authored_actions(saved_piece_db, monkeypatch):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    memo = '友人が「扉は閉めなくていいよ。人が来るからね」と言ってくれた。入口に受け取り箱を置くことにした。'
+    action = 'そのため、受け取り箱を用意しました。受け取り箱を閉めませんでした。'
+    record = dict(id='ordinary-copy-between-fields',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], [memo + action, action],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier='free')
+    assert result['detail']['piece_text'] == memo + action
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 def test_model_body_differs_from_old_author_and_remains_fixed_after_sql_save(saved_piece_db, monkeypatch, tier):
     body = '私は同僚に資料の確認を頼んだ。'
@@ -393,6 +410,7 @@ def test_ordinary_piece_keeps_all_of_a_complete_linked_action_paragraph(
 @pytest.mark.parametrize('action, linked', [
     ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きました。', True),
     ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きませんでした。', True),
+    ('そのため、受け取り箱を用意しました。受け取り箱の横に番号を書きました。', True),
     ('そのため、受け取り箱を用意しました。受け取り箱に目印を書きました。', True),
     ('そのため、受け取り箱を用意しました。受け取り箱を閉めませんでした。', True),
     ('そのため、受け取り箱を用意しました。別の箱の横にペンを置きました。', False),

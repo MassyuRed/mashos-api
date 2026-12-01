@@ -1875,7 +1875,8 @@ _HISTORY_PRAISE_APPRAISAL = re.compile(
     r'(?:のに|けれども?|けど)[、,]?(?P<feeling>嬉しくなかった|うれしくなかった|悲しかった|寂しかった|不安だった)')
 _HISTORY_INFERRED_APPRAISAL = re.compile(
     r'(?:嬉しさ|喜び)よりも[^。！？\r\n]*(?:方が強く|優先)|'
-    r'不安が(?:表面化|表に出)|よりも[^。！？\r\n]*(?:優先されて|一番の焦点)')
+    r'不安が(?:表面化|表に出)|よりも[^。！？\r\n]*(?:優先されて|一番の焦点)|'
+    r'褒められたこと自体は[、，]?[ \t]*(?:嬉|うれ)しい気持ち(?:も湧いた|にもなる)')
 
 
 def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
@@ -2049,14 +2050,17 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
         return reply
     writer = json.loads(request.writer_material_json)
     material = json.loads(request.material_json)
-    if (writer.get('source_context_version') not in {SOURCE_CONTEXT_VERSION,
-            SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}
+    context = writer.get('source_context_version')
+    if (context not in (SOURCE_CONTEXT_VERSION, *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS)
             or any(material.get(key) for key in (
                 'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
     repaired = _preserve_history_open_verification(reply, request, writer, material, visible)
     if repaired != reply:
         return repaired
+    if context not in {SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
+                       SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}:
+        return reply
     original = material['current']
     linked_reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
     if linked_reason is None:

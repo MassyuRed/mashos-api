@@ -3626,6 +3626,7 @@ _CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,
 _CHOICE_TIME_CONDITION = re.compile(
     r'(?<=[ぁ-ゖ])(?:日|とき|時)には')
 _CHOICE_SELF_ACTOR = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*')
+_CHOICE_SELF_TOPIC = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)は[、，,]\s*')
 _CHOICE_ACTION = (
     ('引き受け', '引き受けた', '引き受けました', '引き受けなかった', '引き受けませんでした'),
     ('断り', '断った', '断りました', '断らなかった', '断りませんでした'),
@@ -4224,10 +4225,13 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
     return None
 
 
-def _matching_original_choice_pairs(cases, *, godan=False):
+def _matching_original_choice_pairs(cases, *, godan=False, other_outcomes=()):
     outcomes_by_condition = {}
     for _, _, _, choice, action, _ in cases:
         outcomes_by_condition.setdefault(choice[0], set()).add(action)
+    additional_outcomes = {}
+    for condition, action in other_outcomes:
+        additional_outcomes.setdefault(condition, set()).add(action)
     pairs = []
     for first, second in combinations(cases, 2):
         first, second = sorted((first, second), key=lambda case: not any(
@@ -4241,7 +4245,9 @@ def _matching_original_choice_pairs(cases, *, godan=False):
         # A separate account of the same condition with the opposite choice
         # leaves this comparison unable to explain what changed the decision.
         if (outcomes_by_condition[first_condition].intersection(negative_actions)
-                or first[4] in outcomes_by_condition[second_condition]):
+                or first[4] in outcomes_by_condition[second_condition]
+                or additional_outcomes.get(_original_choice_condition(first[2]), set()).intersection(negative_actions)
+                or first[4] in additional_outcomes.get(_original_choice_condition(second[2]), set())):
             continue
         compared = _contrasting_choice_conditions(first_condition, second_condition, godan=godan)
         if compared:
@@ -4257,6 +4263,11 @@ def _matching_original_choice_pairs(cases, *, godan=False):
     return matching[0] if len(matching) == 1 else ()
 
 
+def _original_choice_condition(quote):
+    condition = quote[:_CHOICE_LINK.search(quote).start()]
+    return _CHOICE_SELF_TOPIC.sub('', condition, count=1).strip()
+
+
 def _original_complete_choice(field, quote, sentences):
     """Identify an explicit completed first-person choice about one object."""
     if (field['source_role'] != 'ORIGINAL_INPUT'
@@ -4264,9 +4275,14 @@ def _original_complete_choice(field, quote, sentences):
             or quote != field['text'] or not _CHOICE_LINK.search(quote)):
         return None
     choice = _bound_choice(field, quote, sentences)
-    if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
+    if choice is None:
         return None
     _, action, forms, _ = choice
+    if not _CHOICE_SELF_ACTOR.match(action):
+        # An explicitly separated opening topic can own the final action.
+        # A separate subject in that action leaves the owner ambiguous.
+        if not _CHOICE_SELF_TOPIC.match(quote) or re.search(r'[はが]', action):
+            return None
     form = next((value for value in forms if action.endswith(value)), '')
     ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
     plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
@@ -4292,7 +4308,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         corrected_records = {i for i, member in enumerate(prepared.frozen.members, 1)
                              if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
-    groups = {}
+    groups, other_outcomes = {}, {}
     # The grouped merge already reads complete original decisions in both source modes.
     supplementing_merge = bool(existing) and material.get('history_stage', {}).get('kind') == 'MERGE'
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
@@ -4308,6 +4324,11 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         if case is None:
             continue
         target, choice, plain, ending = case
+        if not _CHOICE_SELF_ACTOR.match(choice[1]):
+            # A sentence-opening topic can contradict the same written
+            # condition without establishing a new comparison on its own.
+            other_outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
+            continue
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
     axes, graph_edges, exact_meanings = [], [], {}
@@ -4324,7 +4345,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             chosen = distinct_cases.setdefault(key, case)
             if case[0] in existing_refs and chosen[0] not in existing_refs:
                 distinct_cases[key] = case
-        pairs = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan)
+        pairs = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
+                                                other_outcomes=other_outcomes.get(target, ()))
         if not pairs:
             continue
         witnesses = [case for pair in pairs for case in pair[:2]]

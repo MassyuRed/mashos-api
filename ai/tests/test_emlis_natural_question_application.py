@@ -1504,7 +1504,10 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
     assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '悲しかった'
 
 
-@pytest.mark.parametrize('case', ['live', 'live_without_history', 'other_subject', 'grounded', 'authored_priority', 'other_scene'])
+@pytest.mark.parametrize('case', [
+    'live', 'live_without_history', 'other_subject', 'grounded', 'authored_priority', 'other_scene',
+    'live_station_related', 'live_station_unrelated',
+])
 def test_plus_stated_verification_keeps_the_two_recorded_reactions(
         natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -1521,6 +1524,20 @@ def test_plus_stated_verification_keeps_the_two_recorded_reactions(
             '初めて作る人が道具をすぐ手に取れる')
         event = '材料の置き場所を変えたことを褒められた'
         criterion = '初めて作る人が道具をすぐ手に取れる'
+    if case in {'live_station_related', 'live_station_unrelated'}:
+        event = '駅の案内図の方角の表記を褒められた'
+        criterion = '初めて来た人が階段の場所を見つけられる'
+        raw = {
+            'live_station_related': (
+                "褒められたこと自体は嬉しい気持ちも湧いたけれど、本当に大切だったのは「初めて来た人が階段の場所を見つけられるか」という"
+                "あなたの思いでしたよね。その「誰かのために」という想いが、結果として褒められたことよりも大きく重かったのを感じます。E"
+                "mlis は、あなたが他人の役に立つことを心から願っているその優しさを、この記録から確かに受け取りました。"
+            ),
+            'live_station_unrelated': (
+                "褒められたこと自体は嬉しい気持ちにもなるけれど、あなたが本当に大切にしていたのは、初めて来た人が階段の場所を見つけられ"
+                "るか確かめることだったんだね。その「誰かのために」という想いが、褒め言葉よりも先に心に残っているのを感じた。"
+            ),
+        }[case]
     appraisal = event + 'けれど、嬉しくなかった'
     verification = criterion + 'か確かめたかった'
     memo = f'{appraisal}。{verification}。'
@@ -1533,7 +1550,9 @@ def test_plus_stated_verification_keeps_the_two_recorded_reactions(
         memo += '褒められたことよりもそちらを優先したかった。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     past_event = '仕事の手順を変えたことを褒められた' if case == 'other_scene' else event
-    if case != 'live_without_history':
+    if case == 'live_station_unrelated':
+        insert_past(qdb, user, '友人から桜餅を受け取れた時が一番嬉しかった。')
+    elif case != 'live_without_history':
         insert_past(qdb, user, past_event + 'けれど、悲しかった。')
     if case == 'grounded':
         raw = f'{appraisal}んですね。{verification}と聞いて、Emlisには今回の話が伝わりました。'
@@ -1549,13 +1568,14 @@ def test_plus_stated_verification_keeps_the_two_recorded_reactions(
     saved = run(owner.start(user, parent))
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     expected = raw
-    if case in {'live', 'live_without_history', 'other_subject'}:
-        history = '' if case == 'live_without_history' else '前の記録には「悲しかった」と書かれていましたね。'
+    has_past = case not in {'live_without_history', 'live_station_unrelated'}
+    if case in {'live', 'live_without_history', 'other_subject', 'live_station_related', 'live_station_unrelated'}:
+        history = '前の記録には「悲しかった」と書かれていましたね。' if has_past else ''
         expected = (f'{appraisal}んですね。{history}'
                     f'\n\n{verification}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
-    assert saved['current_observation']['text'] == expected
+    assert len(calls[0]['records']) == (2 if has_past else 1)
+    assert saved['current_observation']['text'] == expected, calls[0].get('source_context_version')
     assert run(owner.get(user, parent)) == saved
-    assert len(calls[0]['records']) == (1 if case == 'live_without_history' else 2)
     assert len(calls) == 1
 
 
@@ -1690,11 +1710,13 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
     if prior_context == 'related-reason':
         qdb.query('update public.emotions set memo_action=$2 where id=$1', [past_id, prior_reason])
     calls = []
+    model_text = (expected + '実際に初めて来た人にも伝わりましたか。'
+                  if prior_context == 'appraisal-only' else expected)
 
     def provider(request):
         calls.append(json.loads(request.content)['messages'])
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
-            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': expected}},
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': model_text}},
         ]})
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',

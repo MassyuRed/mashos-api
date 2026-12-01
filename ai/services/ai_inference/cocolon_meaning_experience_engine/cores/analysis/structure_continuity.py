@@ -117,7 +117,7 @@ def _reproves(new, old):
 def _contradicted_choice_slots(prepared, previous, current):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
-        _CHOICE_LINK, _COMPARED_CHOICE_FORMS, _original_complete_choice,
+        _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_map_evidence,
     )
 
@@ -137,7 +137,7 @@ def _contradicted_choice_slots(prepared, previous, current):
             continue
         target, _, outcome, _ = case
         record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
-        condition = quote[:_CHOICE_LINK.search(quote).start()].strip()
+        condition = _original_choice_condition(quote)
         choices_by_root[root['evidence_id']] = target, condition, outcome
         records_by_outcome.setdefault((target, condition, outcome), set()).add(record)
 

@@ -97,17 +97,24 @@ def test_selected_owner_answer_can_be_edited_with_its_written_condition_intact(s
             model_candidate=model_receipt(source, '私は、本を読みたい。'))
 
 
-def test_selected_answer_keeps_the_model_receipt_and_removes_a_copied_action_from_the_thought(source):
+@pytest.mark.parametrize('action', [ACTION, ACTION + '宿を予約しませんでした。'])
+def test_selected_answer_keeps_the_model_receipt_and_removes_a_copied_action_from_the_thought(source, action):
+    if action != ACTION:
+        original = json.loads(source.original.saved_original_json)
+        original['memo_action'] = action
+        snapshot = replace(source.original, original_text='\n\n'.join((MEMO, action)),
+                           saved_original_json=canonical_json_bytes(original))
+        source = replace(source, original=snapshot)
     source = replace(source, answer_text='言い方を大切にしたい。')
-    model = model_receipt(source, source.answer_text, memo=MEMO + ACTION)
+    model = model_receipt(source, source.answer_text, memo=MEMO + action, action=action)
     outcome = generate_piece_model(request_for(source), model)
 
-    assert json.loads(model.receipt.raw_output)['field_blocks']['memo_0'] == MEMO + ACTION
-    assert outcome.artifact.model_body_blocks == (MEMO + ACTION, ACTION, source.answer_text)
-    assert outcome.artifact.body_blocks == (MEMO, ACTION, source.answer_text)
-    assert len(outcome.artifact.realization_edits) == 1
+    assert json.loads(model.receipt.raw_output)['field_blocks']['memo_0'] == MEMO + action
+    assert outcome.artifact.model_body_blocks == (MEMO + action, action, source.answer_text)
+    assert outcome.artifact.body_blocks == (MEMO, action, source.answer_text)
+    assert len(outcome.artifact.realization_edits) == action.count('。')
     assert generate_piece_candidate(source, authenticated_owner_id=OWNER, model_candidate=model)[
-        'content_payload']['body_blocks'] == [MEMO, ACTION, source.answer_text]
+        'content_payload']['body_blocks'] == [MEMO, action, source.answer_text]
 
 
 @pytest.mark.parametrize('memo,action,answer', [

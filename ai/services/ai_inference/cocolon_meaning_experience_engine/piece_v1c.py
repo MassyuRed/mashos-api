@@ -1106,25 +1106,42 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     return tuple(result), tuple(edits), eligible or ('short_essay',)
 
 
-def _remove_duplicated_deep_insight_action(meaning, blocks):
+def _remove_duplicated_original_action(meaning, plan, blocks):
     from .piece_deep_insight import PieceDeepInsightSourceSnapshot
-    from .piece_refined import PieceRefinedMeaning
+    from .piece_refined import PieceRefinedMeaning, PieceRefinedSourceSnapshot
 
-    if (type(meaning) is not PieceRefinedMeaning or type(meaning.source) is not PieceDeepInsightSourceSnapshot
-            or len(blocks) != 3):
+    if type(meaning) is PieceRefinedMeaning:
+        source = meaning.source
+        simple_answer = (type(source) is PieceRefinedSourceSnapshot
+                         and source.supplemental_update_operation == 'ADD'
+                         and not source.effective_round_sources)
+        if (not simple_answer and type(source) is not PieceDeepInsightSourceSnapshot) or len(blocks) != 3:
+            return None
+        original, plan = meaning.original, plan.original_plan
+    elif type(meaning) is PieceSourceMeaning and len(blocks) == 2:
+        original = meaning
+    else:
         return None
-    original = meaning.original
-    record = json.loads(meaning.source.original.saved_original_json)
+    if original is None or original.saved_snapshot is None or plan is None or len(plan.block_node_ids) != 2:
+        return None
+    record = json.loads(original.saved_snapshot.saved_original_json)
     memo, action = record['memo'], record['memo_action']
     if (type(memo) is not str or type(action) is not str or not memo.endswith(('。', '！', '!'))
             or not action.endswith(('。', '！', '!')) or blocks[0] != memo + action or blocks[1] != action):
         return None
     action_nodes = [node for node, evidence in zip(piece_text_nodes(original), original.evidence, strict=True)
                     if evidence.field_path == 'memo_action']
-    if len(action_nodes) != 1 or action_nodes[0].value != action:
+    if (tuple(node.node_id for node in action_nodes) != plan.block_node_ids[1]
+            or ''.join(node.value for node in action_nodes) != action):
         return None
-    edit = (original.envelope.source_record_id, action_nodes[0].node_id, 0, blocks[0], memo)
-    return (memo, blocks[1], blocks[2]), edit
+    # Remove only the exact appended copy in the thought; the authorized
+    # action block and any explicitly selected answer still go through S7.
+    edits, thought = [], blocks[0]
+    for node in reversed(action_nodes):
+        shorter = thought.removesuffix(node.value)
+        edits.append((original.envelope.source_record_id, node.node_id, 0, thought, shorter))
+        thought = shorter
+    return (memo, *blocks[1:]), tuple(edits)
 
 
 def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_format,
@@ -1156,13 +1173,13 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
                 raise
             last = piece_text_nodes(meaning)[-1]
             admitted_blocks = shortened
-            edit = (meaning.envelope.source_record_id, last.node_id, len(body_blocks) - 1,
-                    last.value, last.value[:-1])
+            source_edits = ((meaning.envelope.source_record_id, last.node_id, len(body_blocks) - 1,
+                             last.value, last.value[:-1]),)
         elif error.detail == 'piece_model_meaning_unassessed_or_changed':
-            duplicate = _remove_duplicated_deep_insight_action(meaning, body_blocks)
+            duplicate = _remove_duplicated_original_action(meaning, plan, body_blocks)
             if duplicate is None:
                 raise
-            admitted_blocks, edit = duplicate
+            admitted_blocks, source_edits = duplicate
         else:
             raise
         check_existing_detectors(artifact.piece_text)
@@ -1170,7 +1187,6 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         reduced = PieceArtifact(admitted_blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))
         validate_piece_model_preservation(meaning, plan, reduced)
-        source_edits = (edit,)
     if realization_profile in MODEL_REALIZATION_PROFILES:
         blocks, edits, source_formats = _realize_admitted_model_blocks(meaning, plan, admitted_blocks)
         from .piece_refined import PieceRefinedMeaning, PieceCorrectedSourceSnapshot

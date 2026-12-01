@@ -425,6 +425,27 @@ def test_confirmed_feeling_circumstance_reaches_model_and_same_saved_piece(natur
     assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
 
 
+@pytest.mark.parametrize('action', [
+    '昼休みに窓を開けました。',
+    '昼休みに窓を開けました。窓の横にかばんを置きませんでした。',
+])
+def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fields(
+        natural_refined_db, monkeypatch, action):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
+        tier='plus', case_id='selected-plus-copy-between-fields', action_text=action,
+        first_answer=ANSWER)
+    assert handoff.supplemental.answer_text_private == ANSWER
+    seen = _provider(monkeypatch, state['case_id'], [ONE + action, action, ANSWER],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    blocks = [ONE, action, ANSWER]
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['quota_consumptions'] == 1 and result['source_unchanged'] and result['emlis_unchanged']
+    assert len(calls) == 2 and len(seen) == 1
+
+
 def test_cross_frame_target_refined_reaches_piece_save_and_same_saved_artifact(natural_refined_db, monkeypatch):
     state, handoff, calls = _prepare_natural(natural_refined_db,monkeypatch,
         case_id='cross-frame-refined-piece',with_frame_target=True)

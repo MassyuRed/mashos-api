@@ -1522,9 +1522,10 @@ class EmlisThreadService:
                 concern_anchor = concern[0]
         plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
             and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
-        if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION:
+        if (writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
+                or writer_context in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS):
             # The writer can exclude a retrieved record whose only overlap is
-            # a common ending. Its absence from the prompt defines this path.
+            # a common ending or appraisal. Use the records it actually saw.
             has_reply_history = any(record['scope'] == 'PAST_RECORD' for record in writer_material['records'])
         else:
             has_reply_history = bool(json.loads(material.material_json)['past_user_records'])
