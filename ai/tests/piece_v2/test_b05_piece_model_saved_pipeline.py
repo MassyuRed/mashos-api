@@ -393,7 +393,12 @@ def test_ordinary_piece_keeps_all_of_a_complete_linked_action_paragraph(
 @pytest.mark.parametrize('action, linked', [
     ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きました。', True),
     ('そのため、受け取り箱を用意しました。受け取り箱の横にペンを置きませんでした。', True),
+    ('そのため、受け取り箱を用意しました。受け取り箱に目印を書きました。', True),
+    ('そのため、受け取り箱を用意しました。受け取り箱を閉めませんでした。', True),
     ('そのため、受け取り箱を用意しました。別の箱の横にペンを置きました。', False),
+    ('そのため、受け取り箱を用意しました。別の箱に目印を書きました。', False),
+    ('そのため、受け取り箱を用意しました。受け取り箱に似た箱を購入しました。', False),
+    ('そのため、受け取り箱を用意しました。受け取り箱を作るための木材を購入しました。', False),
     ('そのため、受け取り箱を用意しました。受け取り箱の横に何を置きましたか？', False),
 ])
 def test_ordinary_piece_preserves_speech_and_linked_literal_placement(

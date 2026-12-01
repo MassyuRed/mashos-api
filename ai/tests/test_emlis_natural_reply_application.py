@@ -2455,6 +2455,42 @@ def test_plus_initial_without_history_saves_the_reply_before_a_model_question(
     assert len(requests) == 1
 
 
+def test_plus_self_understanding_recovers_reply_when_unrelated_history_was_omitted(
+        natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = "写真は人に見せなくても、自分で残しておけばいいと思いました。"
+    history = "朝は空の色を調べてみようと思いました。"
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set memo=$2, memo_action='', emotions=array['自己理解'],"
+              " emotion_details=$3 where id=$1", [parent, memo,
+              json.dumps([dict(type='自己理解', strength='medium')])])
+    qdb.query("insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',"
+              "$3,'',array['仕事'],array['喜び'],$4)", [str(uuid4()), user, history,
+              json.dumps([dict(type='喜び', strength='strong')])])
+    reply = ("人に見せるかどうかとは別に、自分のために写真を残しておけると思えたんですね。"
+             "写真が誰かに見せるためだけのものではないと聞けて、Emlisにはその写真の意味が少し伝わりました。")
+    requests = []
+
+    def transport(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant",
+                "content": reply + "どんな写真を残したいと感じましたか。"}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint="https://model.invalid/v1/chat/completions",
+        model=QWEN_9B_NATURAL_ALIAS, api_key="synthetic-only", transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    saved = run(owner.start(user, parent))
+    request, = requests
+    writer = json.loads(request['messages'][-1]['content'])
+    assert [record['scope'] for record in writer['records']] == ['CURRENT_INPUT']
+    assert saved['issued_count'] == 0 and saved['state'] == 'COMPLETED'
+    assert saved['current_observation']['text'] == reply
+    assert run(owner.get(user, parent)) == saved
+
+
 def test_http_provider_sends_only_admitted_material_and_preserves_reply():
     def transport(request):
         payload = json.loads(request.content)

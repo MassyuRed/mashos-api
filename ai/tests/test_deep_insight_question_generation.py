@@ -996,6 +996,15 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     ("日々の過ごし方", "rest_day", "boundary",
      "用事を何件入れ、その予定をいつ見直しますか？",
      "休める時間を残すには、用事を何件くらいまで入れますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "どちらの伝え方を選んで、いつ相手に伝えますか？",
+     "どんなことを決め手に、伝え方を選びますか？"),
+    ("日々の過ごし方", "rest_day", "boundary",
+     "用事を何件入れて、休む時間はいつ確保しますか？",
+     "休める時間を残すには、用事を何件くらいまで入れますか？"),
+    ("自分の価値観", "money", "priority",
+     "どの使い道を優先して、いくらまで使いますか？",
+     "どの使い道を優先するか、何を目安に決めますか？"),
 ])
 def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
     selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -1007,9 +1016,19 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
 @pytest.mark.parametrize("body", [
     "どちらの方法で伝えるか、何を目安に決めますか？",
     "どちらの方法で伝えるかを考え、何を目安に決めますか？",
+    "どちらの方法で伝えるかを考えて、何を目安に決めますか？",
 ])
 def test_theme_keeps_an_indirect_selection_when_only_the_basis_is_asked(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
+    assert len(calls) == 2
+    assert calls[1][1]["body"] == body
+    assert selected.candidate.text.endswith(body)
+
+
+@pytest.mark.parametrize("quantity", ["何件か", "いくつか"])
+def test_theme_keeps_a_single_question_after_an_unspecified_quantity(quantity):
+    body = f"用事を{quantity}入れて、いつ休む時間を取りますか？"
+    selected, calls = theme_run("日々の過ごし方", body, choose_theme=select_theme_angle("rest_day", "boundary"))
     assert len(calls) == 2
     assert calls[1][1]["body"] == body
     assert selected.candidate.text.endswith(body)

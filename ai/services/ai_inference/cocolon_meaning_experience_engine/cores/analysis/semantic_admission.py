@@ -4257,6 +4257,28 @@ def _matching_original_choice_pairs(cases, *, godan=False):
     return matching[0] if len(matching) == 1 else ()
 
 
+def _original_complete_choice(field, quote, sentences):
+    """Identify an explicit completed first-person choice about one object."""
+    if (field['source_role'] != 'ORIGINAL_INPUT'
+            or field['field_path'] not in ('memo', 'memo_action')
+            or quote != field['text'] or not _CHOICE_LINK.search(quote)):
+        return None
+    choice = _bound_choice(field, quote, sentences)
+    if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
+        return None
+    _, action, forms, _ = choice
+    form = next((value for value in forms if action.endswith(value)), '')
+    ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
+    plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
+    bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+    if not plain or not form or not ending or not bare[:-len(form)].endswith('を'):
+        return None
+    target = bare[:-len(form) - 1]
+    if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
+        return None
+    return target, choice, plain, ending
+
+
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False):
     """Read independent opposite choices from complete original sentences."""
     if prepared.active_source_updates:
@@ -4276,26 +4298,16 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
-        if (field['source_role'] != 'ORIGINAL_INPUT'
-                or field['record'] in corrected_records
+        if (field['record'] in corrected_records
                 or node['perspective'] != 'SELF' or (unit['source_mode'] != 'RECORDED' and not complete_judgment)
-                or unit['unknowns'] or len(unit['evidence']) != 1 or quote != field['text']
-                or not _CHOICE_LINK.search(quote) or node['title'] != quote
+                or (field['field_path'] == 'memo_action' and unit['source_mode'] != 'RECORDED')
+                or unit['unknowns'] or len(unit['evidence']) != 1 or node['title'] != quote
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
             continue
-        choice = _choice_from_origin((node, unit, field, quote), sentences)
-        if choice is None or not _CHOICE_SELF_ACTOR.match(choice[1]):
+        case = _original_complete_choice(field, quote, sentences)
+        if case is None:
             continue
-        _, action, forms, _ = choice
-        form = next((value for value in forms if action.endswith(value)), '')
-        ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
-        plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
-        bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
-        if not plain or not form or not ending or not bare[:-len(form)].endswith('を'):
-            continue
-        target = bare[:-len(form) - 1]
-        if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
-            continue
+        target, choice, plain, ending = case
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
     axes, graph_edges, exact_meanings = [], [], {}

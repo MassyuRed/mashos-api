@@ -114,6 +114,56 @@ def _reproves(new, old):
     return set(new['roots']) <= accounted
 
 
+def _contradicted_choice_slots(prepared, previous, current):
+    """Find old exact-choice comparisons undermined by an explicit new outcome."""
+    from .semantic_admission import (
+        _CHOICE_LINK, _COMPARED_CHOICE_FORMS, _original_complete_choice,
+        _primary_structure_text_key, _semantic_display_sentences, _semantic_map_evidence,
+    )
+
+    if prepared.active_source_updates or prepared.map_correction_sources_json:
+        return set()
+    candidates = [(index, proof) for index, proof in enumerate(previous)
+                  if proof.get('choice_group') and not any(_reproves(new, proof) for new in current)]
+    if not candidates:
+        return set()
+    material = json.loads(prepared.material_json)
+    sentences = _semantic_display_sentences(material)
+    choices_by_root, records_by_outcome = {}, {}
+    for field in material['fields']:
+        quote = field['text']
+        case = _original_complete_choice(field, quote, sentences)
+        if case is None:
+            continue
+        target, _, outcome, _ = case
+        record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
+        condition = quote[:_CHOICE_LINK.search(quote).start()].strip()
+        choices_by_root[root['evidence_id']] = target, condition, outcome
+        records_by_outcome.setdefault((target, condition, outcome), set()).add(record)
+
+    retired = set()
+    for index, old in candidates:
+        for contrast in old['contrasts']:
+            if not contrast['different_choices'] or not all(root in choices_by_root for root in contrast['roots']):
+                continue
+            left, right = (choices_by_root[root] for root in contrast['roots'])
+            target = left[0]
+            if target != right[0]:
+                continue
+            for positive, negatives, verb in _COMPARED_CHOICE_FORMS:
+                if _primary_structure_text_key(f'{target}を{verb}') != old['choice_group']:
+                    continue
+                accepted, refused = (left, right) if left[2] == positive else (right, left)
+                if accepted[2] != positive or refused[2] not in negatives:
+                    continue
+                opposites = ((target, accepted[1], negative) for negative in negatives)
+                reversed_records = records_by_outcome.get((target, refused[1], positive), set()).union(
+                    *(records_by_outcome.get(outcome, set()) for outcome in opposites))
+                if reversed_records.difference(old['records']):
+                    retired.add(index)
+    return retired
+
+
 def _selection(current, previous):
     """Prior slots are retained on ties. A slot requires fresh proof to write."""
     slots, used = {}, set()
@@ -175,7 +225,7 @@ def project_grouped_choice_graph(graph, axes, nodes, edges):
                    coverage_json=semantic_map_canonical(coverage)), shown_axes
 
 
-def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof):
+def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, *, prepared=None):
     """Return an admitted new artifact, or keep the still-valid predecessor."""
     from .semantic_admission import _check_public_primary_structures, semantic_map_canonical
 
@@ -192,6 +242,13 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof):
         return None
     axes = axes + [candidate['axis'] for candidate in pool]
     current_proof = current_proof + [candidate['proof'] for candidate in pool]
+    if prepared is not None and previous_proof:
+        retired = _contradicted_choice_slots(prepared, previous_proof, current_proof)
+        if retired:
+            # The same saved axes still belong to the old month. Skip only
+            # the contradicted slots when deciding what can be current now.
+            previous_axes = [axis for index, axis in enumerate(previous_axes) if index not in retired]
+            previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
     selected = _selection(current_proof, previous_proof or [])
     if selected is None:
         return None

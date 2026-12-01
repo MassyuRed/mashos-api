@@ -83,11 +83,11 @@ _THEME_LIMIT_AND_RESULT = re.compile(
     r"(?:どこまで|どの程度|どの範囲|いくつまで|何分(?:くらい)?まで)[^、,]{1,65}"
     r"(?:し|して)[、,][ \t]*(?:その)?結果(?:を|は)どう(?:評価|判断|確かめ)"
 )
-# A coordinated choice and follow-up can ask for two answers under one question mark.
+# Both the continuative stem and the て form can coordinate two answers.
 _THEME_COORDINATED_ANSWERS = re.compile(
-    r"(?:何を|何から|何件|どれを|どちら|どの|どんな|いくつ)"
+    r"(?:何を|何から|(?:何件|いくつ)(?!か|も)|どれを|どちら|どの|どんな)"
     r"(?:(?!か(?:どうか|[はがをでにと]))[^、,，。！？!?]){0,55}"
-    r"(?:選び|決め|優先し|手をつけ|入れ|始め|進め)[、,，]"
+    r"(?:選び|選んで|(?:決め|優先し|手をつけ|入れ|始め|進め)て?)[、,，]"
     rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")

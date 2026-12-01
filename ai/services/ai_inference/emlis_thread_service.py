@@ -1522,12 +1522,18 @@ class EmlisThreadService:
                 concern_anchor = concern[0]
         plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
             and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
+        if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION:
+            # The writer can exclude a retrieved record whose only overlap is
+            # a common ending. Its absence from the prompt defines this path.
+            has_reply_history = any(record['scope'] == 'PAST_RECORD' for record in writer_material['records'])
+        else:
+            has_reply_history = bool(json.loads(material.material_json)['past_user_records'])
         plus_initial_without_history = (
             self.paid_question_policy and not correcting
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
             and response_stage == 'FINAL' and not t['issued_count']
             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
-            and not json.loads(material.material_json)['past_user_records']
+            and not has_reply_history
         )
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,

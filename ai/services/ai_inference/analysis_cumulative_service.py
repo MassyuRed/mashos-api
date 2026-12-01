@@ -1390,7 +1390,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if error.status_code >= 500 and paid_only and not await has_watashi_map_plan(owner):
                             return _response(None, monthly=monthly, tier='free')
                         raise
-                artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof)
+                artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof,
+                                                   prepared=prepared)
                 if artifact is None:
                     if paid_only and not await has_watashi_map_plan(owner):
                         return _response(None, monthly=monthly, tier='free')

@@ -171,10 +171,16 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
         # sentences qualify only when the writer names the same object
         # themselves and each sentence is a complete written account.
         referent = first.rpartition('を')[0]
-        if not all(sentence.lstrip().startswith(referent + 'の')
-                   and _is_unpunctuated_account(sentence.lstrip())
-                   for sentence in continuations):
-            return None
+        destination = referent + 'に'
+        for written in continuations:
+            sentence = written.lstrip()
+            obj = sentence.rpartition('を')[0]
+            same_target = obj == referent or sentence.startswith(referent + 'の')
+            # Keep a named destination only before a simple direct object.
+            # E.g. 箱に番号を qualifies, while 箱に似た棚を does not.
+            same_destination = obj.startswith(destination) and _SIMPLE_NOUN.fullmatch(obj[len(destination):])
+            if not (same_target or same_destination) or not _is_unpunctuated_account(sentence):
+                return None
         try:
             _validate_text_envelope(memo + action, (memo, action), 'short_essay')
         except PieceContractError:
