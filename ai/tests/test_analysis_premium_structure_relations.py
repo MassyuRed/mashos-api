@@ -908,6 +908,19 @@ def test_month_boundary_keeps_the_accepted_pre_boundary_map(saved_map_source, mo
         current_rows = asyncio.run(service.read_maps(OWNER, report_id=current_id))['items']
         assert [item['id'] for item in current_rows] == [current_id]
         assert current_rows[0]['snapshot_month'] is None
+        calls = []
+
+        async def traced_rpc(name, payload):
+            calls.append(name)
+            return await rpc(name, payload)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(service, '_rpc', traced_rpc)
+            scoped.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+            reused = asyncio.run(service.ensure_map(OWNER, paid_only=True))
+        assert reused['report_id'] == current_id and not reused['refreshed']
+        assert calls == ['analysis_cumulative_read', 'analysis_cumulative_capture_saved_month',
+                         'analysis_cumulative_read']
 
     history = asyncio.run(service.map_history(OWNER))['items']
     if route == 'no_pre_boundary_map':

@@ -1202,6 +1202,12 @@ def _require_model_write_active():
         raise HTTPException(503, 'analysis_model_source_unavailable')
 
 
+async def _capture_owned_month(owner):
+    captured = await _rpc('analysis_cumulative_capture_saved_month', {'p_user_id': owner})
+    if type(captured) is not int or captured not in (0, 1):
+        raise HTTPException(503, 'analysis_storage_unavailable')
+
+
 async def capture_saved_monthly_map(user_id, *, ensure=True):
     """Read or capture the owner's saved month-boundary map."""
     from datetime import datetime, timedelta, timezone
@@ -1211,9 +1217,7 @@ async def capture_saved_monthly_map(user_id, *, ensure=True):
     result = await read_maps(owner, history=True, month=month, limit=1)
     if (ensure and observed_mode() == 'development' and not result['items']
             and not result.get('withheld') and watashi_map_plan_allowed(result['subscription_tier'])):
-        captured = await _rpc('analysis_cumulative_capture_saved_month', {'p_user_id': owner})
-        if type(captured) is not int or captured not in (0, 1):
-            raise HTTPException(503, 'analysis_storage_unavailable')
+        await _capture_owned_month(owner)
         # Re-read even on zero: the scheduled or ordinary owner write could
         # have created the same month's reference while this request waited.
         result = await read_maps(owner, history=True, month=month, limit=1)
@@ -1264,12 +1268,6 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             # Opening history must not retry a declined read of the same sources.
             return _response(None, monthly=True, tier=tier, analysis_unavailable=True)
         current_row = current['items'][0] if current['items'] else None
-        snapshot = await _rpc('analysis_cumulative_source_snapshot', {'p_user_id': owner})
-        if paid_only and not watashi_map_plan_allowed(snapshot['tier']):
-            return _response(None, monthly=monthly, tier=snapshot['tier'])
-        if not re.fullmatch(r'analysis-db-cumulative-v1:[0-9a-f]{64}', snapshot['guard']):
-            raise HTTPException(503, 'analysis_saved_source_unavailable')
-        # The commit is also the idempotent monthly capture for a reused map.
         # Refresh an old current once under the category policy. Historical
         # month references are immutable and returned above without rebuilding.
         from analysis_model_source import is_semantic_analysis_model_source
@@ -1284,9 +1282,18 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 for n in current_map['nodes'])
             refresh_category_policy = (semantic_source and not semantic_current) or not category_current
         if current_row and not force and not refresh_category_policy:
-            rid = await _rpc('analysis_cumulative_commit', dict(p_user_id=owner, p_guard=snapshot['guard'],
-                p_existing_id=current_row['id']))
+            # The current read verified the source guard. Month capture only
+            # needs a saved artifact; the second guarded read below still
+            # rejects a current map that changed during this request.
+            if watashi_map_plan_allowed(tier):
+                await _capture_owned_month(owner)
+            rid = current_row['id']
         else:
+            snapshot = await _rpc('analysis_cumulative_source_snapshot', {'p_user_id': owner})
+            if paid_only and not watashi_map_plan_allowed(snapshot['tier']):
+                return _response(None, monthly=monthly, tier=snapshot['tier'])
+            if not re.fullmatch(r'analysis-db-cumulative-v1:[0-9a-f]{64}', snapshot['guard']):
+                raise HTTPException(503, 'analysis_saved_source_unavailable')
             per_phase = False
             try:
                 if semantic_source:

@@ -107,21 +107,26 @@ class CumulativeReadTests(unittest.IsolatedAsyncioTestCase):
             title='わたしマップ', period_start=fx['snapshot']['period_start'], period_end=fx['snapshot']['period_end'],
             generated_at=fx['snapshot']['period_end'], snapshot_month=None, captured_at=None,
             content_text=fx['text'], content_json=dict(report_mode='standard', watashiMap=fx['projection'], map_context=fx['private']['coverage']))
-        captured = dict(row, report_type='monthly', snapshot_month='2026-11-01', captured_at=row['generated_at'])
 
-        async def read_current(_owner, *, report_id=None, **_kwargs):
-            return {'items': [captured if report_id else row]}
-
-        rpc = AsyncMock(side_effect=[fx['snapshot'], fx['id']])
-        with patch.object(service, 'read_maps', side_effect=read_current), \
+        # Reuse needs the month-boundary reference but need not fetch the
+        # historical source again or commit an artifact the reader already found.
+        current = {'items': [row], 'subscription_tier': 'plus'}
+        read = AsyncMock(side_effect=(current, current, current, {'items': [], 'subscription_tier': 'free'}))
+        rpc = AsyncMock(side_effect=(1, 0))
+        with patch.object(service, 'read_maps', read), \
                 patch.object(service, '_rpc', rpc), patch.object(service, 'observed_mode', return_value='development'), \
                 patch.object(service, 'build_cumulative_map', side_effect=AssertionError('must not regenerate')):
-            result = await service.ensure_map(OWNER)
+            result = await service.ensure_map(OWNER, paid_only=True)
+            downgraded = await service.ensure_map(OWNER, paid_only=True)
         self.assertTrue(result['has_visible_content'])
         self.assertIsNone(result['snapshot_month'])
         self.assertIsNone(result['captured_at'])
-        self.assertEqual(rpc.await_args.args[0], 'analysis_cumulative_commit')
-        self.assertEqual(rpc.await_args.args[1]['p_existing_id'], fx['id'])
+        self.assertFalse(downgraded['has_visible_content'])
+        self.assertEqual(downgraded['map_subscription_tier'], 'free')
+        self.assertEqual([(call.args, call.kwargs) for call in read.await_args_list],
+                         [((OWNER,), {'history': False, 'month': None, 'limit': 1})] * 4)
+        self.assertEqual([call.args for call in rpc.await_args_list],
+                         [('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER})] * 2)
 
     async def test_reused_current_rejects_a_refresh_after_the_current_source_changes(self):
         from fastapi import HTTPException
@@ -131,19 +136,21 @@ class CumulativeReadTests(unittest.IsolatedAsyncioTestCase):
         row = dict(id=str(UUID(artifact.artifact_id[9:])), source_profile='cumulative.v1', report_mode='standard',
                    content_json=dict(watashiMap=artifact.safe_projection(authenticated_owner_scope=OWNER)))
         for current in ([], [dict(row, id=str(UUID(int=303)))]):
+            reads = ({'items': [row], 'subscription_tier': 'plus'},
+                     {'items': current, 'subscription_tier': 'plus'})
             with self.subTest(current_is_missing=not current), \
-                    patch.object(service, 'read_maps', AsyncMock(side_effect=({'items': [row]}, {'items': current}))), \
-                    patch.object(service, '_rpc', AsyncMock(side_effect=[snapshot, row['id']])), \
+                    patch.object(service, 'read_maps', AsyncMock(side_effect=reads)), \
+                    patch.object(service, '_rpc', AsyncMock(return_value=0)), \
                     patch.object(service, 'observed_mode', return_value='development'):
                 with self.assertRaises(HTTPException) as conflict:
-                    await service.ensure_map(OWNER)
+                    await service.ensure_map(OWNER, paid_only=True)
                 self.assertEqual(conflict.exception.status_code, 409)
                 self.assertEqual(conflict.exception.detail, 'analysis_source_changed')
 
     async def test_legacy_current_refreshes_once_but_monthly_snapshot_remains_unchanged(self):
         from datetime import datetime, timedelta, timezone
         from cocolon_meaning_experience_engine.cores.analysis.observed_route_realizer import ObservedSelfStructureMap
-        snapshot = source_snapshot(1)
+        snapshot = source_snapshot(1, tier='plus')
         artifact, coverage = service.build_cumulative_map(OWNER, snapshot)
         projection = artifact.safe_projection(authenticated_owner_scope=OWNER)
         rid = str(UUID(artifact.artifact_id[9:]))
@@ -159,8 +166,9 @@ class CumulativeReadTests(unittest.IsolatedAsyncioTestCase):
             node['visible_label'] = node['visible_label'].split('\n', 1)[1]
         old['content_text'] = ObservedSelfStructureMap._text_from_visual(old['content_json']['watashiMap'])['text']
         untouched = copy.deepcopy(old)
-        reads = AsyncMock(side_effect=[{'items':[old]}, {'items':[row]}, {'items':[row]}, {'items':[row]}])
-        rpc = AsyncMock(side_effect=[snapshot, rid, snapshot, rid])
+        current = {'items': [row], 'subscription_tier': 'plus'}
+        reads = AsyncMock(side_effect=[{'items': [old], 'subscription_tier': 'plus'}, current, current, current])
+        rpc = AsyncMock(side_effect=[snapshot, rid, 0])
         with patch.object(service, 'read_maps', reads), patch.object(service, '_rpc', rpc), \
                 patch.object(service, 'observed_mode', return_value='development'), \
                 patch.object(service, '_queue_map_update_notification', AsyncMock()), \
@@ -171,7 +179,8 @@ class CumulativeReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(second['refreshed'])
         self.assertEqual(build.call_count, 1)
         self.assertTrue(rpc.await_args_list[1].args[1]['p_force'])
-        self.assertEqual(rpc.await_args_list[3].args[1]['p_existing_id'], rid)
+        self.assertEqual(rpc.await_args_list[2].args,
+                         ('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER}))
         self.assertEqual(old, untouched)
         old['snapshot_month'] = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
         with patch.object(service, 'read_maps', AsyncMock(return_value={'items':[old]})), \
