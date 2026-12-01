@@ -5,9 +5,14 @@ import base64
 import json
 import logging
 import os
+from secrets import compare_digest
 from typing import Any, Dict, NoReturn, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from google.auth import exceptions as google_auth_exceptions
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2 import id_token
 
 from subscription_projection import (
     PurchaseOwnershipConflictError,
@@ -25,12 +30,16 @@ from subscription_verifier_android import (
 )
 from subscription_verifier_ios import (
     IOSVerificationInactive,
-    decode_apple_jws_payload,
     is_ios_verification_configured,
     verify_ios_subscription,
 )
+from subscription_webhooks_apple import decode_verified_apple_notification
 
 logger = logging.getLogger("subscription_webhooks")
+
+GOOGLE_PUBSUB_AUDIENCE_ENV = "COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE"
+GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV = "COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL"
+GOOGLE_RELAY_BEARER_ENV = "COCOLON_IAP_GOOGLE_WEBHOOK_BEARER"
 
 
 async def _read_json_body(request: Request) -> Dict[str, Any]:
@@ -47,14 +56,30 @@ async def _retry_notification(notification_id: Any, reason: str) -> NoReturn:
     raise HTTPException(status_code=503, detail="Store notification processing is temporarily unavailable.")
 
 
-def _require_optional_bearer(header_value: Optional[str], expected_token_env: str) -> None:
-    expected = str(os.getenv(expected_token_env, "")).strip()
-    if not expected:
+async def _authenticate_google_webhook(header_value: Optional[str]) -> None:
+    relay_token = clean_optional_str(os.getenv(GOOGLE_RELAY_BEARER_ENV))
+    audience = clean_optional_str(os.getenv(GOOGLE_PUBSUB_AUDIENCE_ENV))
+    email = clean_optional_str(os.getenv(GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV))
+    if not relay_token and not (audience and email):
+        raise HTTPException(status_code=503, detail="Google webhook authentication is not configured.")
+
+    scheme, _, token = (header_value or "").partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Unauthorized webhook")
+    if relay_token and compare_digest(token.encode("utf-8"), relay_token.encode("utf-8")):
         return
-    auth = str(header_value or "").strip()
-    if auth != f"Bearer {expected}":
+    if not (audience and email):
         raise HTTPException(status_code=401, detail="Unauthorized webhook")
 
+    try:
+        claims = await run_in_threadpool(id_token.verify_oauth2_token, token, GoogleAuthRequest(), audience)
+    except google_auth_exceptions.TransportError as exc:
+        raise HTTPException(status_code=503, detail="Google webhook authentication is temporarily unavailable.") from exc
+    except (google_auth_exceptions.GoogleAuthError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="Unauthorized webhook") from exc
+    if claims.get("email") != email or claims.get("email_verified") is not True:
+        raise HTTPException(status_code=401, detail="Unauthorized webhook")
 
 
 def _decode_google_pubsub_message(payload: Dict[str, Any]) -> tuple[str, str, Dict[str, Any]]:
@@ -78,27 +103,13 @@ def _decode_google_pubsub_message(payload: Dict[str, Any]) -> tuple[str, str, Di
 
 
 
-def _decode_apple_notification(payload: Dict[str, Any]) -> tuple[str, str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    signed_payload = clean_optional_str(payload.get("signedPayload"))
-    outer = decode_apple_jws_payload(signed_payload or "")
-    data = outer.get("data") if isinstance(outer.get("data"), dict) else {}
-    tx_payload = decode_apple_jws_payload(data.get("signedTransactionInfo") or "")
-    renewal_payload = decode_apple_jws_payload(data.get("signedRenewalInfo") or "")
-    event_id = clean_optional_str(outer.get("notificationUUID")) or clean_optional_str(tx_payload.get("transactionId")) or "apple-webhook"
-    notification_type = clean_optional_str(outer.get("notificationType")) or "notification"
-    subtype = clean_optional_str(outer.get("subtype"))
-    event_type = f"{notification_type}.{subtype}" if subtype else notification_type
-    return event_id, event_type, outer, tx_payload, renewal_payload
-
-
-
 def register_subscription_webhook_routes(app: FastAPI) -> None:
     @app.post("/subscription/webhooks/google")
     async def google_subscription_webhook(
         request: Request,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Dict[str, Any]:
-        _require_optional_bearer(authorization, "COCOLON_IAP_GOOGLE_WEBHOOK_BEARER")
+        await _authenticate_google_webhook(authorization)
         payload = await _read_json_body(request)
         event_id, event_type, decoded = _decode_google_pubsub_message(payload)
         notification = await log_store_notification(
@@ -158,7 +169,9 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
     @app.post("/subscription/webhooks/apple")
     async def apple_subscription_webhook(request: Request) -> Dict[str, Any]:
         payload = await _read_json_body(request)
-        event_id, event_type, outer, tx_payload, renewal_payload = _decode_apple_notification(payload)
+        event_id, event_type, outer, tx_payload, renewal_payload = await run_in_threadpool(
+            decode_verified_apple_notification, payload,
+        )
         notification = await log_store_notification(
             store="ios",
             event_id=event_id,

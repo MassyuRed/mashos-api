@@ -233,6 +233,7 @@ def test_release_config_requires_verification_and_identifiers_for_on_sale_plans(
     config = {
         "COCOLON_IAP_PUBLIC_API_BASE_URL": "https://synthetic.invalid",
         "COCOLON_IAP_APPLE_BUNDLE_ID": "synthetic.app",
+        "COCOLON_IAP_APPLE_APP_ID": "1234567890",
         "COCOLON_IAP_APPLE_ISSUER_ID": "fixture-only",
         "COCOLON_IAP_APPLE_KEY_ID": "fixture-only",
         "COCOLON_IAP_APPLE_PRIVATE_KEY_FILE": "fixture-only",
@@ -241,6 +242,8 @@ def test_release_config_requires_verification_and_identifiers_for_on_sale_plans(
         "COCOLON_IAP_GOOGLE_SERVICE_ACCOUNT_JSON_FILE": "fixture-only",
         "COCOLON_IAP_ANDROID_PLUS_PRODUCT_IDS": "synthetic.shared",
         "COCOLON_IAP_ANDROID_PLUS_BASE_PLAN_IDS": "plus",
+        "COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE": "https://synthetic.invalid/subscription/webhooks/google",
+        "COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL": "fixture@synthetic.iam.gserviceaccount.com",
         "COCOLON_IAP_ALLOW_UNVERIFIED": "false",
     }
     for env_key, value in config.items():
@@ -262,6 +265,8 @@ def test_release_config_requires_verification_and_identifiers_for_on_sale_plans(
     assert report["ready"] is (ios_ready and android_ready and not premium_live)
     assert report["backend"]["resolved"]["apple_verification_ready"] is ios_ready
     assert report["backend"]["resolved"]["google_verification_ready"] is android_ready
+    assert report["backend"]["resolved"]["google_pubsub_oidc_configured"] is True
+    assert report["backend"]["resolved"]["apple_notifications"]["app_id_configured"] is True
     assert bool(report["backend"]["missing_required"]) is premium_live
     assert bool(report["comparison"]["mismatches"]) is premium_live
     required_public = report["public_env_reference"]["required"]

@@ -9,6 +9,12 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from subscription_bootstrap_store import audit_subscription_bootstrap_runtime
+from subscription_webhooks import (
+    GOOGLE_PUBSUB_AUDIENCE_ENV,
+    GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV,
+    GOOGLE_RELAY_BEARER_ENV,
+)
+from subscription_webhooks_apple import APPLE_NOTIFICATION_APP_ID_ENV, apple_notification_app_id
 
 
 def _clean(value: Any) -> str:
@@ -248,12 +254,19 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
     google_sa_source = _google_service_account_source()
     allow_unverified = _bool_env("COCOLON_IAP_ALLOW_UNVERIFIED", default=False)
     try_sandbox = _bool_env("COCOLON_IAP_APPLE_TRY_SANDBOX", default=True)
+    apple_notification_app_id_ready = apple_notification_app_id() is not None
+    google_relay_ready = bool(_first_env(GOOGLE_RELAY_BEARER_ENV))
+    google_pubsub_oidc_ready = bool(
+        _first_env(GOOGLE_PUBSUB_AUDIENCE_ENV) and _first_env(GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV)
+    )
 
     backend_missing: list[str] = []
     if not public_api_base_url:
         backend_missing.append("COCOLON_IAP_PUBLIC_API_BASE_URL")
     if not ios_bundle_id:
         backend_missing.append("COCOLON_IAP_APPLE_BUNDLE_ID")
+    if not apple_notification_app_id_ready:
+        backend_missing.append(APPLE_NOTIFICATION_APP_ID_ENV)
     if not _clean(os.getenv("COCOLON_IAP_APPLE_ISSUER_ID", "")):
         backend_missing.append("COCOLON_IAP_APPLE_ISSUER_ID")
     if not _clean(os.getenv("COCOLON_IAP_APPLE_KEY_ID", "")):
@@ -270,6 +283,11 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         backend_missing.append("COCOLON_IAP_ANDROID_PLUS_PRODUCT_IDS")
     if not _csv_env("COCOLON_IAP_ANDROID_PLUS_BASE_PLAN_IDS"):
         backend_missing.append("COCOLON_IAP_ANDROID_PLUS_BASE_PLAN_IDS")
+    if not (google_pubsub_oidc_ready or google_relay_ready):
+        backend_missing.append(
+            f"{GOOGLE_PUBSUB_AUDIENCE_ENV} and {GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV}, "
+            f"or {GOOGLE_RELAY_BEARER_ENV} for an authenticated relay"
+        )
     if premium_purchasable:
         if not ios_premium_ids:
             backend_missing.append("COCOLON_IAP_IOS_PREMIUM_PRODUCT_IDS")
@@ -281,8 +299,6 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
     warnings: list[str] = []
     if allow_unverified:
         warnings.append("COCOLON_IAP_ALLOW_UNVERIFIED is ON. Turn it OFF before production release.")
-    if not _clean(os.getenv("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER", "")):
-        warnings.append("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER is not set. Add a bearer token if the Google webhook endpoint is internet-reachable.")
     if not _internal_admin_tokens():
         warnings.append("No internal admin bearer token is configured. /subscription/config/release-check will be publicly readable until an admin token is set.")
     if android_plus_ids and android_premium_ids and set(android_plus_ids) == set(android_premium_ids):
@@ -307,7 +323,8 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         "android_premium_base_plan_ids": android_premium_base_plan_ids,
         "apple_private_key_source": apple_key_source or None,
         "google_service_account_source": google_sa_source or None,
-        "google_webhook_bearer_configured": bool(_clean(os.getenv("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER", ""))),
+        "google_webhook_bearer_configured": google_relay_ready,
+        "google_pubsub_oidc_configured": google_pubsub_oidc_ready,
         "allow_unverified": allow_unverified,
         "allow_unverified_user_ids_count": len(_csv_env("COCOLON_IAP_ALLOW_UNVERIFIED_USER_IDS")),
         "apple_try_sandbox": try_sandbox,
@@ -316,10 +333,13 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         "apple_notifications": {
             "production_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
             "sandbox_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
+            "app_id_configured": apple_notification_app_id_ready,
         },
         "google_notifications": {
             "push_url": _join_url(public_api_base_url, "/subscription/webhooks/google"),
-            "bearer_header_env": "COCOLON_IAP_GOOGLE_WEBHOOK_BEARER",
+            "bearer_header_env": GOOGLE_RELAY_BEARER_ENV,
+            "oidc_audience_env": GOOGLE_PUBSUB_AUDIENCE_ENV,
+            "oidc_service_account_email_env": GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV,
         },
     }
 

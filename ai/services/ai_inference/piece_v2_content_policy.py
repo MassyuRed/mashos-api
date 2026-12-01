@@ -561,6 +561,25 @@ def _piece_model_source_blocks(meaning, plan):
     return tuple(blocks)
 
 
+def _piece_model_without_final_period(meaning, source_blocks):
+    """Allow a source-proved display punctuation change at the essay limit."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        PieceSourceMeaning, SAVED_PIECE_PARAGRAPH_BREAK, piece_source_text,
+    )
+    from piece_v2_generation import _contains_only_written_label_quotes
+
+    if (type(meaning) is not PieceSourceMeaning or not meaning.original_memo_only
+            or meaning.saved_snapshot is None or not source_blocks
+            or not source_blocks[-1].endswith('。')):
+        return None
+    original = piece_source_text(meaning)
+    if (len(re.findall(r'[。！？!?]', ''.join(source_blocks))) != ENVELOPES['short_essay'][2] + 1
+            or not any(character in original for character in '「『')
+            or not _contains_only_written_label_quotes(original, SAVED_PIECE_PARAGRAPH_BREAK)):
+        return None
+    return (*source_blocks[:-1], source_blocks[-1][:-1])
+
+
 def _piece_model_topic_continuations(meaning, plan):
     """Source-only, bounded narrator continuity for the model editorial arm.
 
@@ -771,6 +790,11 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_fe
                 complete = False
                 break
         if not complete:
+            # The display envelope was checked on the actual output above.
+            # Restore only the exact authored final stop for the existing
+            # independent source, scope and role comparison.
+            if part is meaning and blocks == _piece_model_without_final_period(part, source_blocks):
+                blocks = source_blocks
             text = '\n\n'.join(blocks)
             import hashlib
             child = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),

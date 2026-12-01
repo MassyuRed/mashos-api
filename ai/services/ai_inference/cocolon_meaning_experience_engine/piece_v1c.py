@@ -1113,7 +1113,10 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
     The model supplies only prose. Preserve its original blocks in the receipt
     and require the source reader to validate every published proposition.
     """
-    from piece_v2_content_policy import split_linked_original_action, validate_piece_model_preservation
+    from piece_v2_content_policy import (
+        _piece_model_source_blocks, _piece_model_without_final_period,
+        split_linked_original_action, validate_piece_model_preservation,
+    )
     if type(body_blocks) is not tuple or not body_blocks or any(type(b) is not str for b in body_blocks):
         raise unavailable('piece_model_body_shape')
     text = '\n\n'.join(body_blocks)
@@ -1123,14 +1126,25 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
     try:
         validate_piece_model_preservation(meaning, plan, artifact)
     except PieceContractError as error:
-        if (realization_profile != MODEL_MEMO_SELECTION_PROFILE
-                or error.detail != 'piece_model_meaning_unassessed_or_changed'):
+        if realization_profile != MODEL_MEMO_SELECTION_PROFILE:
             raise
-        duplicate = _remove_duplicated_deep_insight_action(meaning, body_blocks)
-        if duplicate is None:
+        if error.detail == 'content_envelope' and type(meaning) is PieceSourceMeaning:
+            source_blocks = _piece_model_source_blocks(meaning, plan)
+            shortened = _piece_model_without_final_period(meaning, source_blocks)
+            if shortened is None or body_blocks != source_blocks:
+                raise
+            last = piece_text_nodes(meaning)[-1]
+            admitted_blocks = shortened
+            edit = (meaning.envelope.source_record_id, last.node_id, len(body_blocks) - 1,
+                    last.value, last.value[:-1])
+        elif error.detail == 'piece_model_meaning_unassessed_or_changed':
+            duplicate = _remove_duplicated_deep_insight_action(meaning, body_blocks)
+            if duplicate is None:
+                raise
+            admitted_blocks, edit = duplicate
+        else:
             raise
         check_existing_detectors(artifact.piece_text)
-        admitted_blocks, edit = duplicate
         text = '\n\n'.join(admitted_blocks)
         reduced = PieceArtifact(admitted_blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))

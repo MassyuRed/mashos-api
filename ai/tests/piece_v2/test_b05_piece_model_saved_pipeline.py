@@ -586,3 +586,41 @@ def test_qualified_normal_checkpoint_preserves_source_and_application_messages_b
     finally:
         restored.proc.stdin.close()
         restored.proc.wait(timeout=10)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('candidate,accepted', [
+    ('authored', True), ('without-final-stop', True),
+    ('changed-label', False), ('without-inner-stop', False),
+])
+def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, monkeypatch, tier, candidate, accepted):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
+
+    original = [
+        '校正用に『稿①』『稿②』と書いた。最後の記号はうれしさの印：🌙。藍色の「𠮷」は旧字の形で残した。',
+        '手元のメモには café と café の異なる表記もある。記号を別の気持ちとして補わないでほしい。',
+        '初日に持ち寄った案を最初から順番に読んだ。すぐに決めたいという気持ちはあったが、前に説明を読み違えたことがあり、今回は納得してから進めることにした。',
+    ]
+    expected = [*original[:-1], original[-1][:-1]]
+    body = original.copy()
+    if candidate in ('without-final-stop', 'changed-label'):
+        body[-1] = expected[-1]
+    if candidate == 'changed-label':
+        body[1] = body[1].replace('café', 'café')
+    if candidate == 'without-inner-stop':
+        body[1] = body[1].replace('表記もある。記号', '表記もある記号')
+    record = dict(id='typographic-labels-seven-stops',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n'.join(original[:2]) + '\n\n' + original[-1], memo_action='ラベルを元の順に台紙に置いた。',
+        category=['趣味'], emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], body, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    if not accepted:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _finish_saved_request(saved_piece_db, monkeypatch, state)
+    else:
+        result = _finish_saved_request(saved_piece_db, monkeypatch, state)
+        assert result['detail']['piece_text'] == '\n\n'.join(expected)
+        assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    assert len(seen) == 1

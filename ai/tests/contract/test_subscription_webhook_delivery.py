@@ -1,10 +1,221 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
+import json
+from types import SimpleNamespace
 
 import httpx
+import jwt
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
+
+
+@pytest.fixture
+def google_relay_auth(monkeypatch):
+    import subscription_webhooks as webhooks
+
+    monkeypatch.setenv(webhooks.GOOGLE_RELAY_BEARER_ENV, "synthetic-relay-token")
+    monkeypatch.delenv(webhooks.GOOGLE_PUBSUB_AUDIENCE_ENV, raising=False)
+    monkeypatch.delenv(webhooks.GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV, raising=False)
+    return {"Authorization": "Bearer synthetic-relay-token"}
+
+
+def test_google_webhook_fails_closed_and_preserves_explicit_relay(client, monkeypatch, google_relay_auth):
+    import subscription_webhooks as webhooks
+
+    events = []
+
+    async def log_event(**payload):
+        events.append(payload)
+        return {"processed": True}
+
+    monkeypatch.setattr(webhooks, "log_store_notification", log_event)
+    endpoint = "/subscription/webhooks/google"
+    assert client.post(endpoint, json={}).status_code == 401
+    assert client.post(endpoint, headers={"Authorization": "Bearer wrong"}, json={}).status_code == 401
+    assert client.post(endpoint, headers=google_relay_auth, json={}).json() == {"ok": True, "duplicate": True}
+    assert len(events) == 1
+
+    monkeypatch.delenv(webhooks.GOOGLE_RELAY_BEARER_ENV)
+    monkeypatch.setenv(webhooks.GOOGLE_PUBSUB_AUDIENCE_ENV, "https://synthetic.invalid/push")
+    assert client.post(endpoint, headers=google_relay_auth, json={}).status_code == 503
+    assert len(events) == 1
+
+
+def test_google_webhook_verifies_oidc_identity_before_recording_event(client, monkeypatch, google_relay_auth):
+    import subscription_webhooks as webhooks
+
+    audience = "https://synthetic.invalid/subscription/webhooks/google"
+    email = "emlis-push@synthetic.iam.gserviceaccount.com"
+    monkeypatch.setenv(webhooks.GOOGLE_PUBSUB_AUDIENCE_ENV, audience)
+    monkeypatch.setenv(webhooks.GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL_ENV, email)
+    issued = datetime.now(timezone.utc)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Isolated Google certification fixture")])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(issued - timedelta(minutes=1))
+        .not_valid_after(issued + timedelta(minutes=10))
+        .sign(private_key, hashes.SHA256())
+    )
+    pem = certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+    def send_cert_request(url, method="GET", **_kwargs):
+        assert url == "https://www.googleapis.com/oauth2/v1/certs"
+        assert method == "GET"
+        return SimpleNamespace(status=200, data=json.dumps({"fixture-google-key": pem}).encode())
+
+    events = []
+
+    async def log_event(**payload):
+        events.append(payload)
+        return {"processed": True}
+
+    monkeypatch.setattr(webhooks, "GoogleAuthRequest", lambda: send_cert_request)
+    monkeypatch.setattr(webhooks, "log_store_notification", log_event)
+    claims = {
+        "iss": "https://accounts.google.com", "aud": audience, "sub": "12345",
+        "iat": int(issued.timestamp()), "exp": int((issued + timedelta(minutes=1)).timestamp()),
+        "email": email, "email_verified": True,
+    }
+    endpoint = "/subscription/webhooks/google"
+
+    def deliver(changes=None, *, signer=private_key):
+        token = jwt.encode({**claims, **(changes or {})}, signer, algorithm="RS256", headers={"kid": "fixture-google-key"})
+        return client.post(endpoint, headers={"Authorization": f"Bearer {token}"}, json={"message": {"messageId": "synthetic"}})
+
+    wrong_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    assert deliver(signer=wrong_key).status_code == 401
+    assert deliver({"iss": "https://synthetic.invalid"}).status_code == 401
+    assert deliver({"aud": "https://synthetic.invalid/another-subscription"}).status_code == 401
+    assert deliver({"email": "unrelated@synthetic.iam.gserviceaccount.com"}).status_code == 401
+    assert deliver({"email_verified": False}).status_code == 401
+    assert deliver({"iat": claims["iat"] - 240, "exp": claims["iat"] - 120}).status_code == 401
+    assert events == []
+
+    assert deliver().json() == {"ok": True, "duplicate": True}
+    assert client.post(endpoint, headers=google_relay_auth, json={}).status_code == 200
+    assert len(events) == 2
+
+
+def test_apple_webhook_verifies_chain_and_app_before_recording_event(client, monkeypatch):
+    from appstoreserverlibrary.signed_data_verifier import SignedDataVerifier
+    import subscription_webhooks as webhooks
+    import subscription_webhooks_apple as apple
+
+    issued = datetime.now(timezone.utc)
+    app_id = 1234567890
+    bundle_id = "synthetic.app"
+    monkeypatch.setenv(apple.APPLE_NOTIFICATION_APP_ID_ENV, str(app_id))
+    monkeypatch.setenv("COCOLON_IAP_APPLE_BUNDLE_ID", bundle_id)
+    monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "true")
+
+    def create_cert(label, *, issuer=None, cert_authority=False, policy_oid=None):
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, label)])
+        ca_cert, ca_key = issuer if issuer else (None, key)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(ca_cert.subject if ca_cert else subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(issued - timedelta(minutes=1))
+            .not_valid_after(issued + timedelta(hours=1))
+            .add_extension(x509.BasicConstraints(ca=cert_authority, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=not cert_authority, content_commitment=False, key_encipherment=False,
+                    data_encipherment=False, key_agreement=False, key_cert_sign=cert_authority,
+                    crl_sign=cert_authority, encipher_only=False, decipher_only=False,
+                ),
+                critical=True,
+            )
+        )
+        if policy_oid:
+            builder = builder.add_extension(
+                x509.UnrecognizedExtension(x509.ObjectIdentifier(policy_oid), b"\x05\x00"),
+                critical=False,
+            )
+        return builder.sign(ca_key, hashes.SHA256()), key
+
+    root = create_cert("Isolated root", cert_authority=True)
+    intermediate = create_cert(
+        "Isolated intermediate", issuer=root, cert_authority=True, policy_oid="1.2.840.113635.100.6.2.1",
+    )
+    leaf = create_cert("Isolated App Store signing", issuer=intermediate, policy_oid="1.2.840.113635.100.6.11.1")
+    chain = [
+        b64encode(cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
+        for cert, _ in (leaf, intermediate, root)
+    ]
+    authorized_root = root[0].public_bytes(serialization.Encoding.DER)
+
+    def sign(fields):
+        properties = {"signedDate": int(issued.timestamp() * 1000), **fields}
+        return jwt.encode(properties, leaf[1], algorithm="ES256", headers={"x5c": chain})
+
+    default_verifier = apple._get_signed_data_verifier
+    assert len(apple._apple_trust_roots()) == 3
+    tested_product = "cocolon_plus_monthly"
+    events = []
+
+    async def log_event(**payload):
+        events.append(payload)
+        return {"processed": True}
+
+    def deliver(environment="Production", **override_data):
+        tx = sign({
+            "transactionId": "test-transaction-id", "bundleId": bundle_id,
+            "environment": environment, "productId": tested_product,
+        })
+        renewal = sign({"environment": environment, "originalTransactionId": "test-transaction-id"})
+        notice = sign({
+            "notificationType": "DID_RENEW", "notificationUUID": f"isolated-event-{environment}",
+            "data": {
+                "environment": environment, "appAppleId": app_id if environment == "Production" else None,
+                "bundleId": bundle_id, "signedTransactionInfo": tx, "signedRenewalInfo": renewal,
+                **override_data,
+            },
+        })
+        return client.post("/subscription/webhooks/apple", json={"signedPayload": notice})
+
+    monkeypatch.setattr(webhooks, "log_store_notification", log_event)
+    assert client.post("/subscription/webhooks/apple", json={}).status_code == 401
+    assert deliver().status_code == 401  # The shipped Apple anchors reject the isolated root.
+    assert events == []
+
+    monkeypatch.setattr(
+        apple, "_get_signed_data_verifier",
+        lambda environment, bundle_id, app_id: SignedDataVerifier([authorized_root], False, environment, bundle_id, app_id),
+    )
+    assert deliver(appAppleId=1234567891).status_code == 401
+    assert deliver(bundleId="another.synthetic.app").status_code == 401
+    assert deliver(signedTransactionInfo="invalid-signature").status_code == 401
+    assert deliver(signedRenewalInfo=sign({"environment": "Sandbox"})).status_code == 401
+    assert events == []
+
+    assert deliver().json() == {"ok": True, "duplicate": True}
+    assert deliver("Sandbox").json() == {"ok": True, "duplicate": True}
+    assert [event["event_id"] for event in events] == ["isolated-event-Production", "isolated-event-Sandbox"]
+    assert all(event["payload"]["transaction_info"]["productId"] == tested_product for event in events)
+
+    monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "false")
+    assert deliver("Sandbox").status_code == 401
+    monkeypatch.setenv(apple.APPLE_NOTIFICATION_APP_ID_ENV, "invalid")
+    assert deliver().status_code == 503
+    assert len(events) == 2
+    default_verifier.cache_clear()
 
 
 
@@ -26,7 +237,7 @@ def verification_clock(monkeypatch):
 @pytest.mark.parametrize("store", ["ios", "android"])
 @pytest.mark.parametrize("failure_stage", ["configuration", "verification", "projection", "stale_observation"])
 def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
-    client, monkeypatch, store, failure_stage,
+    client, monkeypatch, store, failure_stage, google_relay_auth,
 ):
     import subscription_webhooks as webhooks
     from subscription_projection import PurchaseReconciliationRetry, VerifiedPurchase
@@ -80,18 +291,18 @@ def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
     )
 
     if store == "ios":
-        monkeypatch.setattr(webhooks, "_decode_apple_notification", lambda _: (
+        monkeypatch.setattr(webhooks, "decode_verified_apple_notification", lambda _: (
             "synthetic-notification", "did_renew", {}, {"transactionId": purchase.transaction_id}, {},
         ))
     else:
-        monkeypatch.delenv("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER", raising=False)
         monkeypatch.setattr(webhooks, "_decode_google_pubsub_message", lambda _: (
             "synthetic-notification", "subscriptionNotification",
             {"subscriptionNotification": {"purchaseToken": purchase.purchase_token}},
         ))
 
     endpoint = f"/subscription/webhooks/{provider}"
-    failed = client.post(endpoint, json={})
+    headers = google_relay_auth if store == "android" else {}
+    failed = client.post(endpoint, headers=headers, json={})
     assert failed.status_code == 503
     assert event["processed"] is False
     assert event["error_message"] == (
@@ -100,14 +311,14 @@ def test_store_retry_finishes_same_notification_and_skips_processed_duplicate(
     )
 
     failed_delivery = False
-    replay = client.post(endpoint, json={})
+    replay = client.post(endpoint, headers=headers, json={})
     assert replay.status_code == 200
     assert replay.json() == {"ok": True, "processed": True}
     assert event == {"id": 19, "processed": True, "error_message": None}
     assert attempts["verification"] == (1 if failure_stage == "configuration" else 2)
     assert attempts["projection"] == (2 if failure_stage in {"projection", "stale_observation"} else 1)
 
-    duplicate = client.post(endpoint, json={})
+    duplicate = client.post(endpoint, headers=headers, json={})
     assert duplicate.status_code == 200
     assert duplicate.json() == {"ok": True, "duplicate": True}
     assert attempts["verification"] == (1 if failure_stage == "configuration" else 2)
@@ -372,7 +583,7 @@ def test_google_deferred_replacement_uses_the_entitlement_in_force(requested, re
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
-def test_history_observes_a_purchase_change_written_by_another_process(client, monkeypatch, method):
+def test_history_observes_a_purchase_change_written_by_another_process(client, monkeypatch, method, google_relay_auth):
     import api_emotion_history_search as history
     import subscription_projection as projection
     import subscription_store as store
@@ -446,7 +657,6 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     monkeypatch.setattr(history, "_resolve_user_id_from_token", resolve_owner)
     monkeypatch.setattr(history, "_sb_get_emotions", read_history)
     monkeypatch.setattr(webhooks, "is_android_verification_configured", lambda: True)
-    monkeypatch.delenv("COCOLON_IAP_GOOGLE_WEBHOOK_BEARER", raising=False)
     monkeypatch.setattr(webhooks, "_decode_google_pubsub_message", lambda _: (
         str(event_number), "subscriptionNotification", {"subscriptionNotification": {"purchaseToken": "synthetic"}},
     ))
@@ -476,7 +686,7 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
         event_number += 1
         event_stage = stage
         monkeypatch.setattr(store, "_tier_cache", webhook_cache)
-        response = client.post("/subscription/webhooks/google", json={})
+        response = client.post("/subscription/webhooks/google", headers=google_relay_auth, json={})
         assert response.status_code == 200 and response.json()["processed"]
 
     read("plus", [recent_record["id"], old_record["id"]])
