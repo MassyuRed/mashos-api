@@ -910,7 +910,8 @@ def test_free_recognition_keeps_the_earlier_reaction_in_its_own_time(variant, na
 
 
 @pytest.mark.parametrize('variant', ['separate-action', 'authored-connection', 'wrong-action', 'quoted-finish',
-                                     'authored-feeling-missing', 'listener-follow', 'different-holder'])
+                                     'authored-feeling-missing', 'listener-follow', 'different-holder',
+                                     'separate-action-with-listener-follow'])
 def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeling(
         variant, natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -921,6 +922,8 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     leading = '昨日、工房の窓の柔らかな光について、前々からその明かりを見るとほっとしていたことに気づいたんですね。'
     report = '玄関の棚を拭かれたことも記録されています。'
     joint = 'その行動と、窓の明かりから得た安心感が、一日を穏やかにしたようにEmlisは感じます。'
+    follow = '窓の明かりを見たときの気持ちを聞けて、Emlisもほっとしました。'
+    tail = ''
     if variant == 'authored-connection':
         action += '明かりを見たあとに棚を拭くと、その日は穏やかに過ごせました。'
     elif variant == 'wrong-action':
@@ -930,11 +933,14 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     elif variant == 'authored-feeling-missing':
         leading = '昨日は工房の窓の柔らかな光を見たのですね。'
     elif variant == 'listener-follow':
-        joint = '窓の明かりを見たときの気持ちを聞けて、Emlisもほっとしました。'
+        joint = follow
+    elif variant == 'separate-action-with-listener-follow':
+        tail = '\n\n' + follow
     elif variant == 'different-holder':
         leading = leading.replace('昨日、', '昨日、妹が見た')
-    raw = leading + '\n\n' + report + joint
-    expected = leading + '\n\n玄関の棚を拭いたんですね。' if variant == 'separate-action' else raw
+    raw = leading + '\n\n' + report + joint + tail
+    expected = (leading + '\n\n玄関の棚を拭いたんですね。' + tail
+                if variant.startswith('separate-action') else raw)
     qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=array['平穏'],emotion_details=$4 where id=$1",
               [parent, memo, action, json.dumps([dict(type='平穏', strength='medium')])])
     calls = []
@@ -3097,6 +3103,70 @@ def test_unspecified_concern_does_not_ask_about_already_supported_or_other_perso
     from cocolon_meaning_experience_engine.emlis_question import unspecified_concern_focus
 
     assert unspecified_concern_focus({'memo': memo, 'memo_action': action}) is None
+
+
+@pytest.mark.parametrize(('action', 'issued'), [
+    ('解決したのは、水曜の引き継ぎの担当が決まっていなかったことです。', 0),
+    ('その問題は、文化祭の準備で使う教室が足りなかったことでした。', 0),
+    ('水曜の引き継ぎの担当が決まりました。', 1),
+    ('解決したのは、その問題です。', 1),
+    ('解決したのは、引き継ぎのことかもしれないです。', 1),
+    ('同僚は「解決したのは、担当のことです」と言いました。', 1),
+])
+def test_plus_home_checks_both_fields_before_asking_what_was_resolved(
+        natural_case, qdb, monkeypatch, action, issued):
+    user, parent, _, _ = natural_case
+    memo = ('今日はほっとした。学校の問題が解決したからです。'
+            if '文化祭' in action else '今日はほっとした。仕事の問題が解決したからです。')
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json)['current'])
+        return NaturalReply('ほっとされたことがEmlisにも伝わりました。', 'synthetic', material.source_prefix_ref)
+
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(service.start(user, parent))
+
+    assert result['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
+    assert result['issued_count'] == issued
+    assert bool(result['pending_question']) == bool(issued)
+    assert run(service.get(user, parent)) == result
+    assert len(calls) == 1 and calls[0]['memo'] == memo and calls[0]['memo_action'] == action
+
+
+def test_plus_can_answer_previously_issued_problem_detail_question(natural_case, qdb, monkeypatch):
+    from test_emlis_q2_application import answer
+    from cocolon_meaning_experience_engine import emlis_question
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [
+        parent, '今日はほっとした。仕事の問題が解決したからです。',
+        '解決したのは、水曜の引き継ぎの担当が決まっていなかったことです。'])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        text = ('ほっとされたことがEmlisにも伝わりました。' if len(calls) == 1 else
+                '担当の方が決まって、ほっとされたのですね。')
+        return NaturalReply(text, 'synthetic', material.source_prefix_ref)
+
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    with monkeypatch.context() as previous_version:
+        previous_version.setattr(emlis_question, '_RESOLVED_PROBLEM_DETAIL', re.compile(r'(?!)'))
+        opened = run(service.start(user, parent))
+    question_id = opened['pending_question']['question_id']
+    result = run(answer(service, user, opened, '水曜の引き継ぎの担当が決まりました。'))
+
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1 and result['answer_saved']
+    assert result['current_observation']['text'] == '担当の方が決まって、ほっとされたのですね。'
+    assert run(service.get(user, parent)) == result
+    saved = run(service.store.read(user, input_id=parent))
+    answered, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
+    assert answered['question_id'] == question_id
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize('ability,follow,action,accepted', [

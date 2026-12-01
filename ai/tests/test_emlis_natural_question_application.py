@@ -1263,6 +1263,48 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(('past_offset', 'quoted', 'period'), [
+    ('3 minutes', False, '同じ日の前の記録では'),
+    ('10 minutes', False, '昨日は'),
+    ('2 days', False, '前の記録では'),
+    ('3 minutes', True, '昨日は'),
+])
+def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
+        natural_questions, qdb, monkeypatch, past_offset, quoted, period):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReply, QWEN_9B_NATURAL_ALIAS,
+    )
+
+    event = '自分で作った見取り図を主任に褒められた'
+    user, parent, _, _ = natural_questions(tier='plus', memo=event + 'のに、嬉しくなかった。')
+    prior = insert_past(qdb, user, event + 'のに、悲しかった。')
+    qdb.query("update public.emotions set created_at=(now() at time zone 'UTC')::date"
+              " - interval '2 days' + interval '15 hours 5 minutes', memo_action=$2 where id=$1",
+              [parent, 'その理由は、説明の仕方まで見てほしかったからです。'])
+    qdb.query('update public.emotions set created_at=(select created_at from public.emotions where id=$2)'
+              ' - $3::interval where id=$1', [prior, parent, past_offset])
+    observed = '昨日は「悲しかった」と書いていましたね。'
+    if quoted:
+        observed = f'『{observed}』という言葉がありましたね。'
+    follow = '今回は説明の仕方まで見てほしかったと聞いて、Emlisには今回の気持ちが伝わりました。'
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.writer_material_json))
+        return NaturalReply(observed + follow, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == observed.replace('昨日は', period, 1) + follow
+    assert run(owner.get(user, parent)) == saved
+    writer, = calls
+    assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '悲しかった'
+
+
 @pytest.mark.parametrize('scenario', [
     'related', 'joined-inference', 'past-authored', 'appraisal', 'none', 'unselected', 'selected',
     'authored-priority', 'quoted', 'other-directions', 'negative-check', 'third-party-author', 'grounded-follow', 'named',

@@ -1075,7 +1075,10 @@ def test_theme_repairs_the_observed_awkward_exercise_outcome_after_independent_r
      "相手のどんな反応なら、打ち明けてよかったと思えますか？"),
     ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
      "役割を引き受ける前に、どんな事実を確認しておきますか？",
-     "実際に担うか決める前に、どんな事実を確認しておきますか？"),
+     "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？"),
+    ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
+     "実際に担うか決める前に、どんな事実を確認しておきますか？",
+     "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？"),
 ])
 def test_theme_replays_redundant_production_question_through_the_independent_reader(
         theme, scene_id, angle_id, scene, received, revised):

@@ -360,6 +360,35 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
     _evidence(case_id + '-' + tier, result, seen)
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('action, linked', [
+    ('そのため、案内札を用意しました。案内札の裏に番号を書きました。', True),
+    ('そのため、案内札を用意しました。案内札の裏に番号を書きました', True),
+    ('案内札を用意しました。案内札の裏に番号を書きました。', False),
+    ('そのため、案内札を用意しました。案内札の裏に番号を', False),
+    ('そのため、案内札を用意しました。窓を閉めました。', False),
+])
+def test_ordinary_piece_keeps_all_of_a_complete_linked_action_paragraph(
+        saved_piece_db, monkeypatch, tier, action, linked):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    memo = '雨で受付が移動したので、入口で迷わないように案内札を置くことにしました。'
+    record = dict(id='ordinary-linked-action-paragraph',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], {'memo_0': memo, 'memo_action_1': action},
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+
+    expected_paragraph = memo + action if linked else memo
+    assert result['detail']['content_payload']['body_blocks'] == [expected_paragraph]
+    assert result['detail']['piece_text'] == expected_paragraph
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+    _evidence(record['id'] + '-' + tier, result, seen)
+
+
 @pytest.mark.parametrize('variant', [
     'recorded', 'another_request', 'different_work', 'declined', 'invented_reason',
 ])

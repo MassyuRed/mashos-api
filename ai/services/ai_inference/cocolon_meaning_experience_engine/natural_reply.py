@@ -1835,6 +1835,28 @@ _HISTORY_CURRENT_REASON = re.compile(
     r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
 
 
+def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
+    """Keep the listener's follow while correcting only the dated record reference."""
+    from publish_governance import JST, parse_iso_utc
+
+    current_record, past_record = records
+    current_at = parse_iso_utc(current_record['metadata'].get('created_at'))
+    past_at = parse_iso_utc(past_record['metadata'].get('created_at'))
+    if current_at is None or past_at is None or past_at >= current_at:
+        return reply
+    days = (current_at.astimezone(JST).date() - past_at.astimezone(JST).date()).days
+    if days == 1:
+        return reply
+    phrasing = re.compile(
+        r'(?P<lead>(?P<day>昨日|前日)(?:の記録では|は))'
+        rf'「{re.escape(past_feeling)}」(?:と(?:記録|書)|という記録)')
+    match = phrasing.search(reply.text)
+    if not match or not visible.startswith(match['day'], match.start()):
+        return reply
+    period = '同じ日の前の記録では' if days == 0 else '前の記録では'
+    return replace(reply, text=reply.text[:match.start()] + period + reply.text[match.end('lead'):])
+
+
 def preserve_distinct_initial_history_occasions(reply, request):
     """Repair a cross-record reinterpretation unsupported by either original."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -1857,7 +1879,7 @@ def preserve_distinct_initial_history_occasions(reply, request):
     # Match the two quotes against the independently bound appraisals, but
     # only if the claim joining their occasions is generated top-level prose.
     if not reinterpreted and not (merged and visible.startswith(merged['occasion'], merged.start())):
-        return reply
+        return _preserve_initial_history_record_day(reply, writer['records'], previous, visible)
     written = [field['text'] for record in writer['records'] for field in record['active_fields']]
     if any(_HISTORY_SAME_OCCASION.search(text) or _HISTORY_REINTERPRETATION.search(text) for text in written):
         return reply
@@ -1979,7 +2001,9 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
 
     focus = writer.get('history_followup')
     if (focus and not re.search(r'変化|背景', written)
-            and f'昨日は「{focus["以前に別の記録に書かれた気持ち"]}」' in reply.text
+            and any(f'{period}「{focus["以前に別の記録に書かれた気持ち"]}」' in reply.text
+                    for period in ('昨日は', '昨日の記録では', '前日は', '前日の記録では',
+                                   '同じ日の前の記録では', '前の記録では'))
             and f'今日は「{feeling}」' in reply.text):
         removed.update(sentence.span() for sentence in sentences
                        if _PLUS_HISTORY_CHANGE_SUMMARY.search(sentence.group()))
@@ -2533,7 +2557,7 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
         r'(?:ことも記録されています|(?:ん|の)?ですね|ね)。[ \t\r\n]*'
         r'その(?:行動|出来事|買い物)と[、，][^。！？、，\r\n]{2,45}から得た(?:安心感|安堵|穏やかさ)が[、，]'
         r'(?:今日|その日|一日)を穏やかに(?:彩った|した|過ごせるようにした)ように[ \t]*'
-        r'Emlis[ \t]*は[ \t]*感じます。)\Z')
+        r'Emlis[ \t]*は[ \t]*感じます。)')
     visible = _top_level_text(tail) or ''
     match = joined.search(visible)
     if match is None:
@@ -2542,7 +2566,7 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
         return tail
     retained = actions[match['action']]
     ending = 'ね。' if retained.endswith('ました') else 'んですね。'
-    return tail[:match.start('claim')] + retained + ending
+    return tail[:match.start('claim')] + retained + ending + tail[match.end('claim'):]
 
 
 def _perception_opening_with_inferred_warmth(text, original, source, same_object, reference, knowing):

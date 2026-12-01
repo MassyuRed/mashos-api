@@ -4611,7 +4611,7 @@ def _semantic_node_local_review(graph, prepared, original, expanded):
 
 
 def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, criterion=None,
-        source_roots=False, contrast_label='提出と作業の順番の違い'):
+        source_roots=False, contrast_label='提出と作業の順番の違い', self_report=None):
     """Publish only proven scenes to the map, the question, and the IF route."""
     from .semantic_admission import (_primary_structure_origins, _semantic_map_evidence,
         semantic_map_canonical)
@@ -4619,6 +4619,8 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
     material = json.loads(prepared.material_json)
     origins = _primary_structure_origins(material, joined['nodes'])
     nodes, mapped = [], set()
+    if self_report:
+        scenes = [*scenes, self_report]
     for index, (selected, summary, description) in enumerate(scenes, 1):
         evidence = selected if criterion or source_roots else [
             dict(field=origins[key][2]['field'], quote=origins[key][3]) for key in selected]
@@ -4626,7 +4628,7 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
         refs = list(dict.fromkeys(ref for ref, _ in roots))
         mapped.update(refs)
         title = summary if contrast or criterion or source_roots else origins[selected[0]][3]
-        kind = 'SELF_POSITION' if criterion and index == 1 else 'CHOICE_OUTPUT'
+        kind = 'SELF_POSITION' if (criterion and index == 1) or (self_report and index == len(scenes)) else 'CHOICE_OUTPUT'
         nodes.append(dict(node_ref=f'n{index}', node_kind=kind, perspective='SELF', title=title,
             summary=summary, explanation=description, context=[], unknowns=[], evidence_badge_count=len(refs),
             record_refs=refs, evidence_refs=[root for _, root in roots]))
@@ -4637,6 +4639,9 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
                       relation_kind='CRITERION_EXPRESSION', label='担える範囲が選び方に表れる',
                       explanation=node['explanation'])
                  for i, node in enumerate(nodes[1:], 1)]
+    if self_report:
+        edges.append(dict(edge_ref='e2', from_ref='n2', to_ref='n3', relation_kind='SHARED_MEANING',
+                          label='自分で引き受ける範囲を選ぶ', explanation=contrast))
     coverage = json.loads(graph.coverage_json)
     coverage.update(mapped_count=len(mapped), unparsed_count=coverage['processed_count'] - len(mapped))
     return replace(graph, nodes_json=semantic_map_canonical(nodes), edges_json=semantic_map_canonical(edges),
@@ -4700,7 +4705,7 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                       if raw.get('witnessed_portion_order') and visible in axes]
             scoped = [(visible, raw['witnessed_scoped_commitment']) for visible, raw in retained_axes
                       if raw.get('witnessed_scoped_commitment') and visible in axes]
-            assignments = [(visible, raw['witnessed_original_assignment']) for visible, raw in retained_axes
+            assignments = [(visible, raw) for visible, raw in retained_axes
                            if raw.get('witnessed_original_assignment') and visible in axes]
             grouped = next((raw['witnessed_grouped_merge_choices'] for visible, raw in retained_axes
                 if raw.get('witnessed_grouped_merge_choices') and visible in axes), None)
@@ -4708,14 +4713,21 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                 graph, axes, grouped_proof = _witnessed_grouped_choice_graph(graph, prepared, joined, grouped)
                 overview.update(title='記録に表れた選び方', summary=''.join(axis['criterion'] for axis in axes))
             elif assignments:
-                (visible, scenes), = assignments
+                (visible, raw), = assignments
+                scenes = raw['witnessed_original_assignment']
+                insight = raw.get('assignment_self_report')
+                contrast_label = '返事の前に範囲を選べたか' if insight else '時間の余裕と引き受け方の違い'
+                self_report = ([insight], '自己理解にある返事の余地', insight['quote']) if insight else None
                 graph = _witnessed_scene_graph(graph, prepared, joined, scenes, contrast=visible['criterion'],
-                    source_roots=True, contrast_label='時間の余裕と引き受け方の違い')
-                axes = [dict(visible, node_refs=['n1', 'n2'])]
+                    source_roots=True, contrast_label=contrast_label, self_report=self_report)
+                refs = ['n1', 'n2', 'n3'] if insight else ['n1', 'n2']
+                axes = [dict(visible, node_refs=refs)]
                 overview.update(title=visible['title'], summary=visible['criterion'])
                 review['original_assignment_contrast_roots'] = [
                     [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
                     for roots, _, _ in scenes]
+                if insight:
+                    review['original_assignment_self_report_root'] = _semantic_map_evidence(prepared, insight)[1]['evidence_id']
             elif orders:
                 (visible, scenes), = orders
                 graph = _witnessed_scene_graph(graph, prepared, joined, scenes, contrast=visible['criterion'])

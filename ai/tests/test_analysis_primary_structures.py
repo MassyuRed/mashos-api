@@ -776,7 +776,7 @@ def test_omission_preserves_neighbors_and_checks_every_origin_before_publication
 
 
 @pytest.mark.parametrize('mode', ['karen.v3', 'free_plus.v1'])
-def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_text(monkeypatch, mode):
+def test_viewer_needs_a_paid_plan_to_read_one_saved_version(monkeypatch, mode):
     from copy import deepcopy
     from datetime import datetime, timedelta, timezone
     from fastapi import HTTPException
@@ -824,6 +824,9 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
         item = deepcopy(source)
         if payload['p_month'] or payload['p_history']:
             item.update(report_type='monthly', snapshot_month=month, captured_at='2026-11-02')
+        if payload['p_metadata_only']:
+            item.pop('content_text')
+            item.pop('content_json')
         return dict(items=[item], matched=True, subscription_tier=tier,
                     history_limit={'free': 2, 'plus': 12, 'premium': None}[tier])
 
@@ -835,11 +838,11 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     monkeypatch.setenv(switch, mode)
 
     def current(renderer='semantic.v3'):
-        result = asyncio.run(service.ensure_map(OWNER, ensure=False))
+        result = asyncio.run(service.ensure_map(OWNER, ensure=False, paid_only=True))
         return service.map_response_for_renderer(result, renderer)
 
     def monthly(renderer='semantic.v3'):
-        result = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False))
+        result = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False, paid_only=True))
         return service.map_response_for_renderer(result, renderer)
 
     def detail(renderer='semantic.v3'):
@@ -847,44 +850,26 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
         return service.map_response_for_renderer(result, renderer)
 
     free = current()
-    assert free['map_plan_scoped'] and free['map_subscription_tier'] == 'free'
-    assert free['report_id'] == rid == detail()['item']['id']
-    assert all(axis['criterion'] in free['content_text'] for axis in axes)
-    assert free['meta']['overview']['summary'] == free['content_text']
-    assert '有料' not in json.dumps(free, ensure_ascii=False)
-    assert [axis['node_refs'] for axis in free['meta']['overview']['primary_structures']] == [['n2', 'n3', 'n5'], [], []]
-    assert [edge['edge_ref'] for edge in free['meta']['edges']] == ['e1', 'e2']
-    assert detail()['item']['content_text'] == free['content_text']
-    assert detail()['item']['content_json']['watashiMap'] == free['meta']
-    assert monthly()['snapshot_month'] == month
-    assert monthly()['meta'] == free['meta']
-    assert monthly()['report_id'] == rid
-    for renderer in ('semantic.v2', 'semantic.v1', None):
-        latest = current(renderer)
-        assert latest['content_text'] == free['content_text']
-        if mode == 'karen.v3':
-            assert latest['meta'] is None
-            assert 'watashiMap' not in detail(renderer)['item']['content_json']
-        else:
-            projected = latest['meta']
-            assert projected == monthly(renderer)['meta'] == detail(renderer)['item']['content_json']['watashiMap']
-            assert projected['projection_of'] == graph['projection_of']
-            assert projected['accessibility_linear_order'] == ['n2', 'n3', 'n5']
-            if renderer:
-                assert projected['overview'] == dict(title=graph['overview']['title'], summary=free['content_text'])
-                assert [edge['edge_ref'] for edge in projected['edges']] == ['e1', 'e2']
-            else:
-                assert projected['wire_kind'] == 'watashi.map.v2' and projected['edges'] == []
-            assert '有料' not in json.dumps(latest, ensure_ascii=False)
+    for renderer in ('semantic.v3', 'semantic.v2', 'semantic.v1', None):
+        for unavailable in (current(renderer), monthly(renderer)):
+            assert unavailable['map_subscription_tier'] == 'free'
+            assert unavailable['report_id'] is unavailable['content_text'] is unavailable['meta'] is None
+            assert unavailable['has_visible_content'] is False
+        with pytest.raises(HTTPException) as no_detail:
+            detail(renderer)
+        assert no_detail.value.status_code == 403
+        assert no_detail.value.detail == service.WATASHI_MAP_PAID_PLAN_REQUIRED
+    assert asyncio.run(service.map_history(OWNER))['items'] == []
     with pytest.raises(HTTPException) as unauthorized:
         asyncio.run(service.map_evidence(OWNER, rid, 'n2', month=month))
-    assert unauthorized.value.status_code == 404
+    assert unauthorized.value.status_code == 403
+    assert unauthorized.value.detail == service.WATASHI_MAP_PAID_PLAN_REQUIRED
     assert 'analysis_cumulative_evidence' not in calls
 
     tier = 'plus'
     plus = current()
     assert plus['map_subscription_tier'] == 'plus'
-    assert plus['report_id'] == rid and plus['meta']['projection_of'] == free['meta']['projection_of']
+    assert plus['report_id'] == rid and plus['meta']['projection_of'] == graph['projection_of']
     assert [axis['description'] for axis in plus['meta']['overview']['primary_structures']] == [axis['description'] for axis in axes]
     assert plus['meta']['overview']['summary'] == plus['content_text']
     assert [edge['edge_ref'] for edge in plus['meta']['edges']] == ['e1', 'e2', 'e3']
@@ -894,8 +879,13 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     assert next(node for node in plus['meta']['nodes'] if node['node_ref'] == 'n3')['explanation'] == 'n3の選択'
     assert asyncio.run(service.map_evidence(OWNER, rid, 'n1', month=month)) == {'items': []}
     assert 'analysis_cumulative_evidence' not in calls
-    assert detail()['item']['content_json']['watashiMap'] == plus['meta']
-    assert monthly()['meta'] == plus['meta']
+    saved_detail = detail()['item']
+    saved_monthly = monthly()
+    assert saved_detail['id'] == saved_monthly['report_id'] == rid
+    assert saved_detail['content_text'] == saved_monthly['content_text'] == plus['content_text']
+    assert saved_detail['content_json']['watashiMap'] == saved_monthly['meta'] == plus['meta']
+    assert saved_monthly['snapshot_month'] == month
+    assert [item['id'] for item in asyncio.run(service.map_history(OWNER))['items']] == [rid]
     if mode == 'free_plus.v1':
         assert current('semantic.v1')['meta']['overview']['summary'] == plus['content_text']
         assert '有料の比較説明' in current('semantic.v1')['meta']['overview']['summary']
@@ -905,6 +895,8 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     assert detail()['map_subscription_tier'] == 'premium'
     tier = 'free'
     assert current() == free
+    tier = 'plus'
+    assert current() == plus
     assert row == source
     assert all(call.startswith('analysis_cumulative_') for call in calls)
 
@@ -912,9 +904,6 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     # remains readable. A saved result with no accepted conclusion reveals no details.
     unsupported = deepcopy(graph)
     unsupported['edges'] = []
-    figureless, text = service.map_projection_for_plan(unsupported, 'free')
-    assert figureless['nodes'] == [] and figureless['edges'] == []
-    assert text == free['content_text']
     figureless, text = service.map_projection_for_plan(unsupported, 'premium')
     assert figureless['nodes'] == [] and figureless['edges'] == []
     assert text == plus['content_text']
@@ -926,10 +915,8 @@ def test_viewer_plan_projects_one_saved_version_without_leaking_paid_graph_or_te
     monkeypatch.delenv(switch)
     archived = current('semantic.v1')
     assert archived['map_plan_scoped']
-    assert archived['meta']['overview']['summary'] == archived['content_text'] == free['content_text']
-    assert archived['meta']['nodes'] == free['meta']['nodes']
-    assert archived['meta']['edges'] == free['meta']['edges']
-    assert '有料' not in json.dumps(archived, ensure_ascii=False)
+    assert archived['report_id'] == rid
+    assert archived['content_text'] == plus['content_text']
 
     source['content_json']['watashiMap'] = unsupported
     source['content_text'] = service._projection_text(unsupported)
@@ -1054,7 +1041,9 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
 
 @pytest.mark.parametrize('fault', [None, 'planned', 'other_actor', 'revoked', 'unsupported_root', 'same_time',
                                    'no_action_roots', 'grouped_action_roots',
-                                   'unbound_no_action_roots', 'unbound_planned'])
+                                   'unbound_no_action_roots', 'unbound_planned', 'explicit_self_report',
+                                   'explicit_self_report_no_action_roots', 'explicit_self_report_alt',
+                                   'explicit_self_report_other_actor', 'explicit_self_report_unrelated_request'])
 def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     from analysis_plan_source_choices import WholeMapTitle
     from test_analysis_cumulative import source_snapshot
@@ -1070,18 +1059,41 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         remainder = '結局は引き受けなかった。'
     elif fault == 'same_time':
         accepted = accepted.replace('持ち帰れる時間は少なかった', '時間はあった')
-    snapshot = source_snapshot(2, 'plus')
-    for member, action in zip(snapshot['members'], [declined, accepted + remainder], strict=True):
+    has_insight = bool(fault and fault.startswith('explicit_self_report'))
+    learned = '自分でできる範囲を決めてから返事ができると、手伝いたいと思うことがある。'
+    left_thought = '連絡係の名前に私が先に載っていて、返事をしていないのに決まったようで腹が立った。名前を外せたので、そのあと少し落ち着いた。'
+    right_thought = '配布チラシの見直しを頼まれた。自分で範囲を選べるよう最初に聞いてくれたのが嬉しかった。'
+    if fault == 'explicit_self_report_alt':
+        declined = declined.replace('連絡係', '受付係')
+        accepted = accepted.replace('初めの一面だけを見直す', '最初の二箱だけを整理する')
+        left_thought = '返事をする前に、受付係として私の名前が載っていた。'
+        right_thought = '展示札の整理を頼まれました。自分で担当する範囲を決められるように先に聞かれた。'
+        learned = '私は自分で担当できる範囲を選んでから返事をすると、協力したいと感じることがあります。'
+    elif fault == 'explicit_self_report_other_actor':
+        learned = '姉は' + learned
+    elif fault == 'explicit_self_report_unrelated_request':
+        right_thought = right_thought.replace('見直し', '配布')
+    snapshot = source_snapshot(3 if has_insight else 2, 'plus')
+    for member, action in zip(snapshot['members'][:2], [declined, accepted + remainder], strict=True):
         member['original'].update(memo='', memo_action=action)
     if fault in ('no_action_roots', 'unbound_no_action_roots'):
         for member, note in zip(snapshot['members'], ('机を片づけた。', '窓を閉めた。'), strict=True):
             member['original']['memo'] = note
+    if has_insight:
+        for member, thought in zip(snapshot['members'],
+                (left_thought, right_thought, '私は手伝いそのものが嫌なのではない。' + learned), strict=True):
+            member['original']['memo'] = thought
+        snapshot['members'][-1]['original']['emotions'] = ['自己理解']
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
         recover_witnessed_structures=True)
     material = json.loads(prepared.material_json)
-    if fault in ('no_action_roots', 'unbound_no_action_roots'):
+    if fault in ('no_action_roots', 'unbound_no_action_roots', 'explicit_self_report_no_action_roots'):
         selected = [(field['field'], field['text']) for field in material['fields'] if field['field_path'] == 'memo']
+    elif has_insight:
+        actions = [field for field in material['fields'] if field['field_path'] == 'memo_action']
+        thought = next(field for field in material['fields'] if field['record'] == 3)
+        selected = [(actions[0]['field'], declined), (actions[1]['field'], accepted), (thought['field'], thought['text'])]
     else:
         selected = [(1, declined), (2, accepted)]
         if fault == 'unsupported_root':
@@ -1120,51 +1132,76 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
             maps.build_semantic_map(prepared, response(prepared, received))
         return
     artifact, coverage = maps.build_semantic_map(prepared, response(prepared, received))
-    assert coverage['source_count'] == coverage['mapped_count'] == 2
+    assert coverage['source_count'] == coverage['mapped_count'] == len(snapshot['members'])
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     axes = graph['overview']['primary_structures']
     original_fallback = fault in ('unsupported_root', 'no_action_roots', 'grouped_action_roots',
                                   'unbound_no_action_roots')
-    if fault and not original_fallback:
+    if fault and not original_fallback and not has_insight:
         assert not axes and not graph['edges']
         return
     axis, = axes
-    assert axis['description'] == axis['criterion'] + (
-        '今日は時間はあったけれど、連絡係は引き受けていないと伝え、担当表の名前を外してもらいました。'
-        '持ち帰れる時間は少なかったが、初めの一面だけを見直すと伝えて引き受けました。')
+    expected_context = fault in ('explicit_self_report', 'explicit_self_report_no_action_roots', 'explicit_self_report_alt')
+    if expected_context:
+        assert axis['title'] == '引き受ける範囲と返事の余地'
+        assert learned.removesuffix('。') in axis['description']
+        assert '返事をする前に' in axis['description']
+        assert '自分で範囲を選べるように聞かれました。' in axis['description']
+        assert 'と書いた自己理解' in axis['description']
+        assert '理由' not in axis['description']
+    else:
+        assert axis['description'] == axis['criterion'] + (
+            '今日は時間はあったけれど、連絡係は引き受けていないと伝え、担当表の名前を外してもらいました。'
+            '持ち帰れる時間は少なかったが、初めの一面だけを見直すと伝えて引き受けました。')
     plus, plus_text = service.map_projection_for_plan(graph, 'plus')
     assert axis['description'] in plus_text
-    edge, = plus['edges']
+    edge, *other_edges = plus['edges']
     assert (edge['from_ref'], edge['to_ref'], edge['relation_kind']) == ('n1', 'n2', 'CONTEXT_CONTRAST')
     assert '理由' not in edge['label'] and '→' not in edge['label']
     private = artifact.private_evidence()['graph']['meaning_review']
-    if original_fallback:
+    if expected_context:
+        assert edge['label'] == '返事の前に範囲を選べたか'
+        assert [node['title'] for node in plus['nodes']] == [
+            '返事の前に名前が載った場面', '範囲を選んで一部を引き受けた場面', '自己理解にある返事の余地']
+        assert plus['nodes'][2]['node_kind'] == 'SELF_POSITION'
+        assert plus['nodes'][2]['explanation'] == learned
+        assert [line['relation_kind'] for line in other_edges] == ['SHARED_MEANING']
+        assert [len(roots) for roots in private['original_assignment_contrast_roots']] == [2, 2]
+        assert 'original_assignment_self_report_root' in private
+    elif original_fallback:
+        assert not other_edges
         assert len(private['original_assignment_contrast_roots']) == 2
         assert 'original_choice_contrast_roots' not in private
         assert all(len(refs) == 1 for refs in private['original_assignment_contrast_roots'])
     else:
+        assert not other_edges
         assert private['original_choice_contrast_roots'] == [['n1.u1.e1', 'n2.u1.e1']]
     assert private['node_local_plan']['phase_artifact']['phases'][-1]['raw'] == receipts[-1]['raw']
 
 
 @pytest.mark.parametrize('misclassified', [False, True])
-@pytest.mark.parametrize('with_reservation', [False, True])
-def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified, with_reservation):
+@pytest.mark.parametrize(('wish', 'with_reservation'), [
+    ('次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。', False),
+    ('次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。', True),
+    ('次は、作業できる時間を確かめてから、返事をしてみたいと思っています。', False),
+    ('次回は引き継ぐ人がいるか確かめてから返事をしたいです', False),
+])
+def test_v3_keeps_answered_handoff_and_future_wish_as_separate_source_readings(misclassified, wish, with_reservation):
     from test_analysis_cumulative import source_snapshot
 
     handoff = ('でも閉館までに終わらない日は、無理に途中でばらばらの場所へ置くより、'
                '未整理の本を返却箱にまとめて次の当番に場所を伝える形に見直しました。')
     past = '前に配布チラシを見直したときは、持ち帰れる時間が少なくても、最初の一面だけと決めて引き受けました。'
-    wish = '次に頼まれたときも、何時までとどこまでなら引き受けられるかを確認してから、具体的に返事をしてみたいです。'
     reservation = 'まだ毎回そうできているわけではありません。'
     wish_source = wish + reservation if with_reservation else wish
     unsupported = '担当する範囲と時間を毎回事前に確認してから引き受けています。'
-    written_wish = '次に頼まれたら、引き受ける時間と範囲を確かめてから返事をしたいと考えています。'
+    written_wish = ('次に頼まれたら、引き受ける時間と範囲を確かめてから返事をしたいと考えています。'
+                    if wish.startswith('次に頼まれたときも') else '今後の返事の前に確かめたいことを書いています。')
     original_answers = [
         '閉館前に一人で整理するときは、返ってきた本を全部棚に戻すと決めていました。' + handoff
         + '次の人が探し回りそうだと分かったときは、誰も見ていなくても自分で決めたルールを変えます。',
         'その日に終われる時刻と、どこまでが私の担当か、残りを引き継ぐ人がいるかを先に確かめます。'
-        + past + wish + reservation,
+        + past + wish + (reservation if wish.endswith('。') else ''),
     ]
     snapshot = source_snapshot(2, 'plus')
     for member, answer, theme in zip(snapshot['members'], original_answers, ['自分の価値観', 'これからのこと'], strict=True):

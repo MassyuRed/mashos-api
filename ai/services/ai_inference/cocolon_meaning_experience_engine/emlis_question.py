@@ -54,6 +54,14 @@ _GENERAL_RELIEF = re.compile(
     r"(?:(?:今日|今朝|今)(?:は|、)?\s*)?(?:(?:なんだか|少し|ちょっと)\s*)?"
     r"(?:気分が[良よ]い|気分が[良よ]くなった|ほっとした|安心した|気が楽になった)"
 )
+_RESOLVED_PROBLEM_DETAIL = re.compile(
+    r"(?:解決した(?:問題|の)|その(?:問題|懸念|悩み))は[、，,]\s*"
+    r"(?P<detail>[^。．.!！?？\r\n]+?)(?:です|でした)"
+)
+_UNRESOLVED_PROBLEM_DETAIL = re.compile(
+    r"^(?:この|その|あの|例の|前の|同じ)?(?:仕事の)?(?:問題|懸念|悩み|こと)(?:のこと)?$|"
+    r"わから|分から|不明|言えな|書けな|伏せ"
+)
 _UNEXPLAINED_FEELING = re.compile(
     r"(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?"
     r"(?:(?P<first_person>私|わたし|僕|ぼく|俺|おれ|自分)(?:は|も)[、,\s]*)?"
@@ -440,6 +448,14 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
     if focus is None:
         return None
     anchor, kind, prompt = focus
+    if respect_control and kind == 'problem':
+        detail = _RESOLVED_PROBLEM_DETAIL.fullmatch(
+            (original.normalized_current_input.get('memo_action') or '').strip().rstrip('。．.'))
+        # Keep the legacy target for answers to questions already issued.
+        # For new questions the explicit cross-field reference supplies it.
+        if (detail and not _UNRESOLVED_PROBLEM_DETAIL.search(detail['detail'])
+                and not _CONCERN_ANSWER_FOREIGN_OR_NONFACT.search(detail['detail'])):
+            return EmlisQuestionDecisionV1('END', decision_reason='source_bound_problem_detail_already_stated'), None
     resolver = thread.resolver()
     matches = [row for row in plan.nuclei
         if row.source_fields == ('memo',) and row.retention == 'required'

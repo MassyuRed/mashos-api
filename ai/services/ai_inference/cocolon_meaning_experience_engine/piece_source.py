@@ -14,7 +14,8 @@ import re
 
 from emlis_ai_input_meaning_block_service import build_input_meaning_blocks
 from emlis_ai_types import EvidenceRef as InputEvidenceRef
-from piece_v2_content_policy import check_existing_detectors, unavailable
+from piece_v2_content_policy import _validate_text_envelope, check_existing_detectors, unavailable
+from piece_v2_contract import PieceContractError
 from .contracts import (
     AttachmentAdmission, EpistemicState, EvidenceRef, GroundedMeaningGraph,
     MeaningEdge, MeaningNode, OwnerClass, ResolverResolution, SourceEnvelope,
@@ -148,14 +149,31 @@ def saved_action_link_marker(memo: str, action: str) -> str | None:
         return None
     action = action.rstrip()
     link = re.fullmatch(
-        r'(?P<marker>(?:だから|そのため|このため|その結果|結果として)[、，,])[^。！？!?「」『』]+[。！!]?',
+        r'(?P<marker>(?:だから|そのため|このため|その結果|結果として)[、，,])'
+        r'(?P<body>[^。！？!?「」『』]+(?:[。！!][^。！？!?「」『』]+)*)[。！!]?',
         action)
     if link is None:
         return None
     marker = link['marker']
-    if not action.endswith(('。', '！', '!')):
+    first, *continuations = re.split(r'[。！!]', link['body'])
+    if continuations or not action.endswith(('。', '！', '!')):
         from piece_v2_generation import _is_unpunctuated_account
-        if not _is_unpunctuated_account(action[len(marker):]):
+        if not _is_unpunctuated_account(first):
+            return None
+    if continuations:
+        # The conjunction binds the first action to the thought. Later
+        # sentences qualify only when the writer names the same object
+        # themselves and each sentence is a complete written account.
+        referent = first.rpartition('を')[0]
+        if not all(sentence.lstrip().startswith(referent + 'の')
+                   and _is_unpunctuated_account(sentence.lstrip())
+                   for sentence in continuations):
+            return None
+        try:
+            _validate_text_envelope(memo + action, (memo, action), 'short_essay')
+        except PieceContractError:
+            # Keep a usable thought if adopting the extra action sentences
+            # would make the ordinary essay too long to publish.
             return None
     return marker if marker not in memo and action.count(marker) == 1 else None
 

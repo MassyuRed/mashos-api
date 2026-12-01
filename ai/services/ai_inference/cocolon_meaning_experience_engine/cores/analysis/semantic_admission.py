@@ -3163,8 +3163,8 @@ def _semantic_recorded_actions(material):
     return actions
 
 
-def _semantic_display_sentences(material):
-    """Only standalone, unique, complete sentences are eligible for literal display."""
+def _semantic_display_sentences(material, *, include_unpunctuated=False):
+    """Find unique standalone source sentences for literal reading."""
     choices = {}
     for field in material['fields']:
         if field.get('fragment_is_complete_field') is False:
@@ -3175,7 +3175,8 @@ def _semantic_display_sentences(material):
         if any(char in source for char in '（）()［］[]【】〈〉《》｛｝{}“”‘’"\'`'):
             continue
         choices[field['field']] = {value for value in _semantic_qualification_spans(source)
-            if value.endswith(('。', '！', '？', '!', '?')) and '\n' not in value and '\r' not in value}
+            if (include_unpunctuated or value.endswith(('。', '！', '？', '!', '?')))
+            and '\n' not in value and '\r' not in value}
     return choices
 
 
@@ -4626,13 +4627,20 @@ _ASSIGNMENT_NOUN = r'[一-鿿々ァ-ヺー0-9０-９]{1,20}'
 _ASSIGNMENT_PHRASE = rf'(?:初めの|最初の)?{_ASSIGNMENT_NOUN}(?:の{_ASSIGNMENT_NOUN}){{0,2}}'
 _DID_NOT_ACCEPT_ASSIGNMENT = re.compile(
     rf'(?:今日は|その日は)?時間は(?:十分)?あった(?:が|けれど)[、，]'
-    rf'(?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}(?:は|を)引き受けていないと伝え[、，]'
+    rf'(?:私(?:は|が)[、，]?)?(?P<role>{_ASSIGNMENT_PHRASE})(?:は|を)引き受けていないと伝え[、，]'
     rf'(?:{_ASSIGNMENT_PHRASE}から)?{_ASSIGNMENT_PHRASE}を外してもら(?:った|いました)。')
 _ACCEPTED_PART_OF_ASSIGNMENT = re.compile(
     r'(?:使える|持ち帰れる|準備に使える|作業に使える)?時間は(?:少なかった|短かった|限られていた)'
     rf'(?:が|けれど)[、，](?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}だけを'
-    r'(?:見直す|直す|確認する|担当する|対応する|整理する)と伝えて引き受け(?:た|ました)。')
+    r'(?P<activity>見直す|直す|確認する|担当する|対応する|整理する)と伝えて引き受け(?:た|ました)。')
 _OTHER_PART_OF_ASSIGNMENT = re.compile(rf'残りは(?:別の)?{_ASSIGNMENT_NOUN}に任せ(?:た|ました)。')
+_ASSIGNMENT_SCOPE_OFFER = re.compile(
+    r'(?:私が|こちらが)?自分で(?:できる|担当する)?範囲を(?:選べる|決められる)よう(?:に)?'
+    r'(?:最初に|先に)?(?:聞いてくれたのが嬉しかった|聞いてくれました|聞いてくれた|聞かれた)。')
+_ASSIGNMENT_SCOPE_SELF_REPORT = re.compile(
+    r'(?:私は[、，]?)?自分で(?:できる|担当できる)?範囲を(?:決めて|選んで)から'
+    r'返事(?:ができる|をする)と[、，](?:手伝いたい|協力したい)と(?:思う|感じる)ことがあ(?:る|ります)。')
+_ASSIGNMENT_SELF_REPORT_PREFIX = re.compile(r'私は[、，]?(?:手伝い|協力)(?:そのもの)?が嫌な(?:の|わけ)では(?:ない|ありません)。')
 
 
 def _v3_scoped_commitment_cases(prepared, material, nodes):
@@ -4755,6 +4763,67 @@ def _assignment_contrast_structure(prepared, nodes, refs, quotes, sentences):
     return visible
 
 
+def _assignment_contrast_with_self_report(prepared, material, nodes, refs, cases, originals, qualified, retained):
+    """Read the condition only when two scenes and independent self-understanding support it."""
+    (declined_record, declined, declined_sentence), (accepted_record, accepted, accepted_sentence) = cases
+    refused_role = _DID_NOT_ACCEPT_ASSIGNMENT.fullmatch(originals[declined['field']])['role']
+    activity = _ACCEPTED_PART_OF_ASSIGNMENT.match(originals[accepted['field']])['activity']
+    stem = re.escape(activity.removesuffix('する').removesuffix('す'))
+    request = re.compile(rf'(?:{_ASSIGNMENT_PHRASE}[のを])?{stem}(?:しを|を|すように?|するように?)頼まれ(?:た|ました)。')
+    preassigned = re.compile(rf'(?:{re.escape(refused_role)}の名前に私が(?:先に|既に)載っていて[、，]'
+        r'返事を(?:まだ)?していないのに決まったようで[^。]+|'
+        rf'返事をする前に[、，]?{re.escape(refused_role)}として私の名前が載っていた)。')
+    case_records = {declined_record, accepted_record}
+    insight_records = _primary_self_insight_records(material) - case_records
+    related_records = case_records | insight_records
+    thoughts = [field for field in material['fields'] if field['source_role'] == 'ORIGINAL_INPUT'
+                and field['field_path'] == 'memo' and field['record'] not in qualified
+                and field['record'] in related_records
+                and field['text'] == originals[field['field']]]
+    complete = _semantic_display_sentences({'fields': thoughts})
+    decline_context, accept_context, self_reports = [], [], []
+    for field in thoughts:
+        record, number, original = field['record'], field['field'], field['text']
+        for sentence in complete.get(number, ()):
+            if original.count(sentence) != 1:
+                continue
+            root = dict(field=number, quote=sentence)
+            if record == declined_record and preassigned.fullmatch(sentence):
+                decline_context.append(root)
+            elif record == accepted_record and _ASSIGNMENT_SCOPE_OFFER.fullmatch(sentence):
+                for requested in complete[number]:
+                    if request.fullmatch(requested) and original.count(requested + sentence) == 1:
+                        accept_context.append(dict(root, quote=requested + sentence))
+            elif record in insight_records and _ASSIGNMENT_SCOPE_SELF_REPORT.fullmatch(sentence):
+                prefix = original.removesuffix(sentence)
+                if original.endswith(sentence) and (not prefix or _ASSIGNMENT_SELF_REPORT_PREFIX.fullmatch(prefix)):
+                    self_reports.append(root)
+    if not len(decline_context) == len(accept_context) == len(self_reports) == 1:
+        return None
+
+    decline_thought, = decline_context
+    accept_thought, = accept_context
+    insight, = self_reports
+    insight_sentence = insight['quote'].removesuffix('。')
+    title = '引き受ける範囲と返事の余地'
+    criterion = 'この二つの場面では、引き受ける範囲を自分で選んで返事ができるかが、選び方の違いを読む手がかりになります。'
+    left = f'返事をする前に{refused_role}として名前が載っていました。{declined_sentence}'
+    right = f'自分で範囲を選べるように聞かれました。{accepted_sentence}'
+    reading = f'「{insight_sentence}」と書いた自己理解と照らして、二つの選び方を見比べられます。'
+    visible = dict(scope='across_records', title=title, criterion=criterion,
+                   description=criterion + left + right + reading, node_refs=refs)
+    if not _semantic_map_text(visible['description'], 360):
+        return None
+    scenes = [([decline_thought, declined], '返事の前に名前が載った場面', left),
+              ([accept_thought, accepted], '範囲を選んで一部を引き受けた場面', right)]
+    _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
+    _semantic_v14_visible_text(prepared, (title, visible['description']),
+                               (root['quote'] for root in (declined, accepted, decline_thought, accept_thought, insight)))
+    if retained is not None:
+        retained.append((visible, dict(witnessed_original_assignment=scenes, assignment_self_report=insight)))
+    return visible
+
+
 def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, retained):
     """Compare admitted original actions without turning a concession into a cause."""
     originals, qualified = _assignment_contrast_originals(prepared, material)
@@ -4780,6 +4849,13 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
     if left_record == right_record or left_ref == right_ref:
         return []
     refs = [left_ref, right_ref]
+    origins = _primary_structure_origins(material, nodes)
+    scenes = [(record, dict(field=origins[anchor][2]['field'], quote=quote), sentence)
+              for record, anchor, quote, sentence in ((left_record, left_anchor, left_quote, left_sentence),
+                                                       (right_record, right_anchor, right_quote, right_sentence))]
+    enriched = _assignment_contrast_with_self_report(prepared, material, nodes, refs, scenes, originals, qualified, retained)
+    if enriched is not None:
+        return [enriched]
     visible = _assignment_contrast_structure(prepared, nodes, refs, (left_quote, right_quote), (left_sentence, right_sentence))
     if not any(edge['relation_kind'] == 'CONTEXT_CONTRAST' and {edge['from'], edge['to']} == set(refs) for edge in edges):
         edges.append({'from': left_ref, 'to': right_ref,
@@ -4791,7 +4867,8 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
 
 
 _FUTURE_ANSWER_WISH = re.compile(
-    r'(?:次に|次回|今後|これから|次の機会に)[^。！？「」『』\r\n]{1,140}(?:て|で)みたい(?:です)?。')
+    r'(?:次に|次は|次回|今後|これから|次の機会に)[^。！？!?「」『』\r\n]{1,140}'
+    r'(?:[てで]みたい|したい|したくない)(?:です|と(?:思っています|思います|考えています|考えます))?。?')
 _ANSWER_WISH_RESERVATION = re.compile(
     r'まだ(?:毎回|いつも)(?:は)?そう(?:できて|して)いるわけではありません。')
 
@@ -4815,8 +4892,9 @@ def _v3_grounded_answer_wishes(material, nodes):
     answer_fields = [field for field in material['fields'] if field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER']
     if not answer_fields:
         return
-    wishes = {number: {sentence for sentence in sentences if _FUTURE_ANSWER_WISH.fullmatch(sentence)}
-              for number, sentences in _semantic_display_sentences({'fields': answer_fields}).items()}
+    sentences = _semantic_display_sentences({'fields': answer_fields}, include_unpunctuated=True)
+    wishes = {number: {sentence for sentence in readings if _FUTURE_ANSWER_WISH.fullmatch(sentence)}
+              for number, readings in sentences.items()}
     for node in nodes:
         if node['perspective'] != 'SELF':
             continue
@@ -4859,6 +4937,10 @@ def _v3_read_original_assignment_contrast(prepared, material, nodes, retained):
     refs = list(dict.fromkeys((covered[left_record], covered[right_record])))
     left_root, left_sentence = left
     right_root, right_sentence = right
+    scenes = [(left_record, left_root, left_sentence), (right_record, right_root, right_sentence)]
+    enriched = _assignment_contrast_with_self_report(prepared, material, nodes, refs, scenes, originals, qualified, retained)
+    if enriched is not None:
+        return [enriched]
     visible = _assignment_contrast_structure(prepared, nodes, refs,
         (left_root['quote'], right_root['quote']), (left_sentence, right_sentence))
     if retained is not None:
