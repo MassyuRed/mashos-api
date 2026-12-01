@@ -72,6 +72,53 @@ def test_global_fields_complete_record_leaf_and_final_parent_map_share_one_reali
     assert prepared == original
 
 
+def test_history_admits_each_exact_leaf_once_and_rechecks_other_inputs(monkeypatch):
+    from cocolon_meaning_experience_engine.cores.analysis import intent_compiler
+
+    prepared = parent()
+    leaves = standard_leaves(prepared)
+    compile_stage = intent_compiler.compile_analysis_semantic_stage
+    compiled = []
+
+    def count(stage, packet, *, response_sha256):
+        if stage.kind == 'LEAF':
+            compiled.append(stage.request_ref)
+        return compile_stage(stage, packet, response_sha256=response_sha256)
+
+    monkeypatch.setattr(intent_compiler, 'compile_analysis_semantic_stage', count)
+    expected_merge = core.prepare_semantic_merge(prepared, leaves)
+    expected = core.build_semantic_stage(expected_merge, response(expected_merge))
+    compiled.clear()
+
+    with core.semantic_history_parent_scope():
+        for stage, receipt in leaves:
+            core.build_semantic_stage(stage, receipt)
+        stage, receipt = leaves[0]
+        with pytest.raises(core.AnalysisSemanticMapError, match='response_unbound'):
+            core.build_semantic_stage(stage, replace(receipt, raw=receipt.raw + ' '))
+        with pytest.raises(core.AnalysisSemanticMapError, match='stage_unbound'):
+            core.build_semantic_stage(replace(stage, material_json=stage.material_json + ' '), receipt)
+        prepared.frozen.sources[0].normalized['extra'] = 'changed'
+        with pytest.raises(core.AnalysisSemanticMapError, match='input_unbound'):
+            core.build_semantic_stage(stage, receipt)
+        del prepared.frozen.sources[0].normalized['extra']
+        merged = core.prepare_semantic_merge(prepared, leaves)
+        result = core.build_semantic_stage(merged, response(merged))
+        assert compiled == [stage.request_ref for stage, _ in leaves]
+
+    assert merged == expected_merge
+    assert result.coverage == expected.coverage
+    # Realization allocates a new save ID each time.
+    expected_artifact = replace(expected.artifact, artifact_id=result.artifact.artifact_id)
+    assert result.artifact.private_evidence() == expected_artifact.private_evidence()
+    assert result.artifact.safe_projection(authenticated_owner_scope=OWNER) == (
+        expected_artifact.safe_projection(authenticated_owner_scope=OWNER))
+    compiled.clear()
+    with core.semantic_history_parent_scope():
+        core.build_semantic_stage(*leaves[0])
+    assert compiled == [leaves[0][0].request_ref]
+
+
 @pytest.mark.parametrize('refs', [(), [], ('unknown',), (True,), ('same', 'same')])
 def test_invalid_leaf_partition_never_becomes_material(refs):
     with pytest.raises(core.AnalysisSemanticMapError, match='partition_invalid'):

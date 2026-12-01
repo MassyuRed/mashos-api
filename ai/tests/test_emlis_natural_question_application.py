@@ -1452,14 +1452,22 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize(('past_offset', 'quoted', 'period'), [
-    ('3 minutes', False, '同じ日の前の記録では'),
-    ('10 minutes', False, '昨日は'),
-    ('2 days', False, '前の記録では'),
-    ('3 minutes', True, '昨日は'),
+@pytest.mark.parametrize(('past_offset', 'lead', 'quote', 'period'), [
+    ('3 minutes', '昨日は', 'none', '同じ日の前の記録では'),
+    ('10 minutes', '昨日は', 'none', '昨日は'),
+    ('2 days', '昨日は', 'none', '一昨日の記録では'),
+    ('5 days', '昨日は', 'none', '前の記録では'),
+    ('3 minutes', '昨日は', 'only', '昨日は'),
+    ('3 minutes', '昨日の記録に', 'none', '同じ日の前の記録に'),
+    ('2 days', '前日の記録には', 'none', '一昨日の記録には'),
+    ('10 minutes', '昨日の記録で', 'none', '昨日の記録で'),
+    ('3 minutes', '昨日の記録に', 'first', '同じ日の前の記録に'),
+    ('2 days', '一昨日は', 'none', '一昨日は'),
+    ('3 minutes', '一昨日の記録に', 'none', '同じ日の前の記録に'),
+    ('10 minutes', '一昨日の記録で', 'none', '前日の記録で'),
 ])
 def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
-        natural_questions, qdb, monkeypatch, past_offset, quoted, period):
+        natural_questions, qdb, monkeypatch, past_offset, lead, quote, period):
     from cocolon_meaning_experience_engine.natural_reply import (
         NaturalReply, QWEN_9B_NATURAL_ALIAS,
     )
@@ -1472,9 +1480,11 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
               [parent, 'その理由は、説明の仕方まで見てほしかったからです。'])
     qdb.query('update public.emotions set created_at=(select created_at from public.emotions where id=$2)'
               ' - $3::interval where id=$1', [prior, parent, past_offset])
-    observed = '昨日は「悲しかった」と書いていましたね。'
-    if quoted:
-        observed = f'『{observed}』という言葉がありましたね。'
+    reference = f'{lead}「悲しかった」と書いていましたね。'
+    quoted_reference = f'『{reference}』という言葉がありましたね。'
+    prefix = quoted_reference if quote != 'none' else ''
+    observed = prefix if quote == 'only' else prefix + reference
+    expected = prefix if quote == 'only' else prefix + reference.replace(lead, period, 1)
     follow = '今回は説明の仕方まで見てほしかったと聞いて、Emlisには今回の気持ちが伝わりました。'
     calls = []
 
@@ -1488,7 +1498,7 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
     saved = run(owner.start(user, parent))
 
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
-    assert saved['current_observation']['text'] == observed.replace('昨日は', period, 1) + follow
+    assert saved['current_observation']['text'] == expected + follow
     assert run(owner.get(user, parent)) == saved
     writer, = calls
     assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '悲しかった'

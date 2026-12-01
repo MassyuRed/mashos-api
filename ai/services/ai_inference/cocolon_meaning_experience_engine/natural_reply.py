@@ -53,7 +53,10 @@ INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION = "bound_field_and_answer_context.v29
 INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS = frozenset({
     LEGACY_INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, PRIOR_INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION,
     GROUNDED_INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION})
-SELF_UNDERSTANDING_CONTEXT_VERSION = "self_understanding_reply.v1"
+LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION = "self_understanding_reply.v1"
+SELF_UNDERSTANDING_CONTEXT_VERSION = "self_understanding_reply.v2"
+SELF_UNDERSTANDING_CONTEXT_VERSIONS = frozenset({
+    LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION})
 QWEN_9B_NATURAL_ALIAS = "cocolon-qwen3.5-9b-natural"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS = frozenset({
     LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -724,7 +727,7 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           scope_feeling_answer_history=False, scope_feeling_answer_circumstance=False,
                           scope_feeling_answer_topic=False, scope_feeling_answer_observation=False,
                           scope_initial_history=None,
-                          self_understanding_context=False,
+                          self_understanding_context_version=None,
                           direct_feeling_correction_context_version=DIRECT_FEELING_CORRECTION_CONTEXT_VERSION):
     """Return admitted user material and the existing independent Safety result."""
     if response_stage not in _RESPONSE_STAGES:
@@ -856,6 +859,10 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
             inflection_context_version = SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
+    if self_understanding_context_version == SELF_UNDERSTANDING_CONTEXT_VERSION:
+        omitted_history |= _inflection_only_history(material,
+            ending=_HISTORY_COMMON_CLAUSE_ENDING, inflections=_HISTORY_COMMON_CLAUSE_FRAGMENTS,
+            additional_focus=tuple(answer['text'] for answer in material['current_answers']))
     history_answers = {row['input_id']: row['answers'] for row in history} if bind_writer_context else {}
     for source in histories:
         if source.source_guard[0] not in included_ids or source.source_guard[0] in omitted_history:
@@ -873,12 +880,12 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     writer_feedback = (item for item in material['user_frame_feedback'] if item['input_id'] not in omitted_history)
     writer = {'schema_version': ACTIVE_MEANING_PROFILE, 'records': records,
         'user_frame_feedback': _active_writer_feedback(writer_feedback, record_numbers)}
-    if self_understanding_context:
+    if self_understanding_context_version in SELF_UNDERSTANDING_CONTEXT_VERSIONS:
         for record in records:
             metadata = record['metadata']
             if metadata.get('emotions') == ['自己理解']:
                 metadata.pop('emotion_details', None)
-        writer['source_context_version'] = SELF_UNDERSTANDING_CONTEXT_VERSION
+        writer['source_context_version'] = self_understanding_context_version
         if 'response_purpose' in material:
             writer['response_purpose'] = material['response_purpose']
         return NaturalReplyInput(admitted.source_prefix_ref, _compact_json(material), meaning_profile,
@@ -1880,16 +1887,20 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
     if current_at is None or past_at is None or past_at >= current_at:
         return reply
     days = (current_at.astimezone(JST).date() - past_at.astimezone(JST).date()).days
-    if days == 1:
-        return reply
     phrasing = re.compile(
-        r'(?P<lead>(?P<day>昨日|前日)(?:の記録では|は))'
-        rf'「{re.escape(past_feeling)}」(?:と(?:記録|書)|という記録)')
-    match = phrasing.search(reply.text)
-    if not match or not visible.startswith(match['day'], match.start()):
-        return reply
-    period = '同じ日の前の記録では' if days == 0 else '前の記録では'
-    return replace(reply, text=reply.text[:match.start()] + period + reply.text[match.end('lead'):])
+        r'(?<![一-鿿々])(?P<lead>(?P<day>一昨日|おととい|前々日|昨日|きのう|前日)'
+        r'(?:の記録(?P<particle>では|には|で|に)|は))'
+        rf'「{re.escape(past_feeling)}」(?:と(?:記録|書|残)|という記録)')
+    period = {0: '同じ日の前の記録', 1: '前日の記録', 2: '一昨日の記録'}.get(days, '前の記録')
+    text = reply.text
+    for match in reversed(tuple(phrasing.finditer(reply.text))):
+        start, end = match.span('lead')
+        claimed_days = 2 if match['day'] in {'一昨日', 'おととい', '前々日'} else 1
+        if days == claimed_days or visible[start:end] != match['lead']:
+            continue
+        particle = match['particle'] or 'では'
+        text = text[:start] + period + particle + text[end:]
+    return replace(reply, text=text) if text != reply.text else reply
 
 
 def _preserve_history_open_verification(reply, request, writer, material, visible):
@@ -3704,7 +3715,7 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             return [{'role': 'system', 'content': _BOUND_ANSWER_FOLLOW_MESSAGE},
                     {'role': 'user', 'content': _compact_json(material)}]
         has_source_context = context_version in (SOURCE_CONTEXT_VERSION, CORRECTED_SOURCE_CONTEXT_VERSION,
-            SELF_UNDERSTANDING_CONTEXT_VERSION,
+            *SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             UNSPECIFIED_CONCERN_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
@@ -3733,7 +3744,7 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             message += '\n本人が訂正した気持ちと、別に答えた出来事をそれぞれの有効な原文から受け取ってください。訂正前のつながりを引き継いだり、新たな理由や順番を決めたりしないでください。'
         if context_version == SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION and 'history_followup' in writer:
             message += _INITIAL_RELATED_HISTORY_FOLLOW_MESSAGE
-        if context_version == SELF_UNDERSTANDING_CONTEXT_VERSION:
+        if context_version in SELF_UNDERSTANDING_CONTEXT_VERSIONS:
             message += _SELF_UNDERSTANDING_REPLY_MESSAGE
         message += """
 recordsのCURRENT_INPUTが今回、PAST_RECORDは別の過去記録です。active_fieldsの原文は現在有効で、source_dutiesは同じfield内の範囲に対応する主体・否定・時点・関係の読みです。本文へ自然に実現し、内部番号や分類の説明をしないでください。

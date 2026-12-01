@@ -1879,6 +1879,10 @@ def test_self_insight_keeps_its_distinct_selection_and_fixed_storage_strength(na
      '友達から頼られてうれしかった。', True),
     ('plus', '人と関わるのは好き。でも、一人の時間も大事にしたい。',
      '水槽の台を拭いた。', False),
+    ('plus', '写真は人に見せなくても、自分で残しておけばいいと思いました。',
+     '朝は空の色を調べてみようと思いました。', False),
+    ('plus', '写真は人に見せなくても、自分で残しておけばいいと思いました。',
+     '帰省の写真を一人で見返すのが楽しいと思いました。', True),
     ('plus', 'どんな相手から頼られてもうれしいと思っていた。でも今は相手によると感じる。',
      'どんな相手に頼られてもうれしいです。', True),
 ])
@@ -1934,6 +1938,56 @@ def test_application_self_understanding_uses_its_own_author_and_keeps_saved_repl
     assert received['writer_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
     restarted = _active_application_owner(monkeypatch, source, 'paid')
     assert run(restarted.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(calls) == 1
+
+
+def test_self_understanding_retry_can_save_a_received_v1_reply(natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine import natural_reply
+
+    user, parent, _, _ = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    current = '写真は人に見せなくても、自分で残しておけばいいと思いました。'
+    past = '朝は空の色を調べてみようと思いました。'
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query("update public.emotions set memo=$2,memo_action='',emotions=array['自己理解'],"
+              'emotion_details=$3 where id=$1', [parent, current, details])
+    qdb.query("insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',"
+              "$3,'',array['仕事'],array['喜び'],$4)",
+              [str(uuid4()), user, past, json.dumps([dict(type='喜び', strength='strong')])])
+    calls = []
+    text = '自分で見返せるように残したいと思ったんですね。その気づきをEmlisにも聞かせてくださったんですね。'
+
+    async def provider(material):
+        calls.append(json.loads(material.writer_material_json))
+        return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
+
+    prepare = natural_reply.prepare_natural_reply
+
+    def prepare_v1(*args, **kwargs):
+        if kwargs.get('self_understanding_context_version') == natural_reply.SELF_UNDERSTANDING_CONTEXT_VERSION:
+            kwargs['self_understanding_context_version'] = natural_reply.LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION
+        return prepare(*args, **kwargs)
+
+    async def fail_observation(name, payload, **kwargs):
+        if any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', [])):
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    with monkeypatch.context() as old_deploy:
+        old_deploy.setattr(natural_reply, 'prepare_natural_reply', prepare_v1)
+        old_deploy.setattr(emlis_thread_store, 'sb_post_rpc', fail_observation)
+        failed = run(owner.start(user, parent))
+    assert failed['state'] == 'RESPONSE_FAILED' and failed['can_retry']
+    assert calls[0]['source_context_version'] == natural_reply.LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION
+    assert past in json.dumps(calls[0], ensure_ascii=False)
+
+    restarted = _active_application_owner(monkeypatch, provider, 'paid')
+    completed = run(restarted.action(user, failed['thread_id'], action='retry_response',
+        expected_revision=failed['revision'], idempotency_key='save-received-self-understanding',
+        operation_id=failed['operation_id']))
+    assert completed['state'] == 'COMPLETED' and completed['current_observation']['text'] == text
+    assert run(restarted.get(user, parent))['current_observation'] == completed['current_observation']
     assert len(calls) == 1
 
 

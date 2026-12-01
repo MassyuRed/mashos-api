@@ -7275,26 +7275,26 @@ class AnalysisSemanticMapStageInput:
         return [dict(role='system', content=instruction), dict(role='user', content=self.material_json)]
 
 
-_qualified_history_parent = ContextVar('analysis_qualified_history_parent', default=None)
+_semantic_history_scope = ContextVar('analysis_semantic_history_scope', default=None)
 
 
 @contextmanager
 def semantic_history_parent_scope():
-    # to_thread copies the context. A single shared slot lasts for one history map.
-    token = _qualified_history_parent.set([None])
+    # to_thread copies the context. This work is shared within one map only.
+    token = _semantic_history_scope.set(dict(parent=None, leaves={}))
     try:
         yield
     finally:
-        _qualified_history_parent.reset(token)
+        _semantic_history_scope.reset(token)
 
 
 def _semantic_history_parent(parent, *, rederive=True):
     _semantic_map_require(type(parent) is AnalysisSemanticMapInput and parent.response is None,
         'analysis_semantic_history_parent_invalid')
     if rederive:
-        slot = _qualified_history_parent.get()
-        if slot is not None and slot[0] is not None:
-            qualified, request_bytes = slot[0]
+        scope = _semantic_history_scope.get()
+        if scope is not None and scope['parent'] is not None:
+            qualified, request_bytes = scope['parent']
             # Dataclass equality alone equates bools with integers.
             if qualified == parent and canonical_bytes(asdict(parent.source_request)) == request_bytes:
                 return parent
@@ -7303,9 +7303,9 @@ def _semantic_history_parent(parent, *, rederive=True):
             primary_structures=json.loads(parent.material_json).get('primary_structure_reading', False),
             recover_witnessed_structures=parent.recover_witnessed_structures)
         _semantic_map_require(expected == parent, 'analysis_semantic_input_unbound')
-        if slot is not None and slot[0] is None:
+        if scope is not None and scope['parent'] is None:
             # Nested source maps can be mutable. Never compare the live input to itself.
-            slot[0] = deepcopy(expected), canonical_bytes(asdict(expected.source_request))
+            scope['parent'] = deepcopy(expected), canonical_bytes(asdict(expected.source_request))
     return parent
 
 
@@ -7399,6 +7399,11 @@ def _semantic_history_leaf_packet(stage, response):
     _semantic_map_require(type(stage) is AnalysisSemanticMapStageInput and stage.kind == 'LEAF'
         and stage.response is None, 'analysis_semantic_history_leaf_invalid')
     _semantic_history_parent(stage.parent)
+    scope = _semantic_history_scope.get()
+    key = (id(stage), id(response))
+    if scope is not None and key in scope['leaves']:
+        _, _, packet, graph = scope['leaves'][key]
+        return deepcopy(packet), graph
     expected = prepare_semantic_leaf(stage.parent, stage.record_refs)
     _semantic_map_require(stage == expected, 'analysis_semantic_history_stage_unbound')
     packet = _admit_analysis_semantic_map_response(stage, response)
@@ -7407,7 +7412,12 @@ def _semantic_history_leaf_packet(stage, response):
     expansion_view = (_semantic_v4_view(stage)
         if stage.prompt_version in {SEMANTIC_MAP_NODE_LOCAL_V3_PROFILE,
             *SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES} else stage.parent)
-    return expand_analysis_semantic_event_plan(expansion_view, packet), graph
+    packet = expand_analysis_semantic_event_plan(expansion_view, packet)
+    if scope is not None and len(scope['leaves']) < SEMANTIC_HISTORY_MAX_LEAVES:
+        # Keep the exact frozen inputs alive so identities cannot be reused.
+        # Keep mutable packets detached from callers and recheck the parent above.
+        scope['leaves'][key] = stage, response, deepcopy(packet), graph
+    return packet, graph
 
 
 def prepare_semantic_merge(parent, leaves):
