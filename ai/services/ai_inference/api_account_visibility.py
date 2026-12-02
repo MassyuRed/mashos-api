@@ -42,6 +42,7 @@ from api_emotion_submit import (
 )
 from astor_ranking_enqueue import enqueue_ranking_board_refresh_many
 from follow_content_visibility import NO_STORE, follower_sharing_enabled
+from moderation_store import require_contact_available
 
 logger = logging.getLogger("account_visibility_api")
 
@@ -251,7 +252,7 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         code: str = Query(..., min_length=1, max_length=64),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> AccountIdSearchResponse:
-        await _require_user_id(authorization)
+        viewer = await _require_user_id(authorization)
         share_code = unicodedata.normalize("NFKC", code).strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{10}", share_code):
             raise HTTPException(status_code=404, detail="User not found", headers=NO_STORE)
@@ -274,6 +275,7 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         if not isinstance(rows, list) or not isinstance(rows[0], dict) or not rows[0].get("id"):
             raise HTTPException(status_code=502, detail="Invalid account search response", headers=NO_STORE)
 
+        await require_contact_available(viewer, rows[0]["id"])
         response.headers.update(NO_STORE)
         return AccountIdSearchResponse(user_id=rows[0]["id"], display_name=rows[0].get("display_name"))
 
@@ -396,6 +398,7 @@ def register_account_visibility_routes(app: FastAPI) -> None:
                 content={"detail": "target_user_id が不正です", "code": "invalid_target_user_id"},
             )
 
+        await require_contact_available(viewer, tgt)
         prof = await _get_profile_row(tgt)
         if not prof:
             raise HTTPException(status_code=404, detail="User not found")

@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from follow_content_visibility import hidden_share_code_owner_ids
+from moderation_store import blocked_user_ids
 from piece_public_read_store import set_native_piece_resonance
 from piece_v2_runtime_control import piece_feature_flags_for_app
 from publish_governance import parse_iso_utc
@@ -323,7 +324,9 @@ async def _build_nexus_recommend_users_payload(
     candidate_ids = [uid for uid in sorted(active_ids) if uid and uid != viewer]
 
     followed_ids = await _fetch_followed_owner_ids(viewer_user_id=viewer, limit=5000)
-    candidate_ids = [uid for uid in candidate_ids if uid not in followed_ids]
+    if candidate_ids:
+        excluded_ids = followed_ids | await blocked_user_ids(viewer)
+        candidate_ids = [uid for uid in candidate_ids if uid not in excluded_ids]
     candidate_ids = await _filter_recommendation_enabled(candidate_ids)
     candidate_ids = candidate_ids[:safe_limit]
 

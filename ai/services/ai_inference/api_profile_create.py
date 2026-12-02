@@ -53,6 +53,7 @@ from supabase_client import (
     sb_service_role_headers_json as _sb_headers_json_shared,
 )
 from active_users_store import touch_active_user
+from moderation_store import require_contact_available
 from subscription import SubscriptionTier
 from subscription_store import get_subscription_tier_for_user
 from astor_snapshot_enqueue import enqueue_global_snapshot_refresh  # backward-compat for tests / legacy monkeypatches
@@ -468,6 +469,8 @@ def register_profile_create_routes(app: FastAPI) -> None:
         viewer_user_id = await _resolve_user_id_from_token(access_token)
         resolved_target_user_id = str(target_user_id or viewer_user_id or "").strip() or str(viewer_user_id)
         is_self = resolved_target_user_id == str(viewer_user_id)
+        if not is_self:
+            await require_contact_available(viewer_user_id, resolved_target_user_id)
 
         try:
             await touch_active_user(viewer_user_id, activity="account_profile_create")

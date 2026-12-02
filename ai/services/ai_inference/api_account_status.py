@@ -14,8 +14,7 @@ Endpoint
 
 Auth
   - Requires Authorization: Bearer <supabase_access_token>
-  - Any authenticated user may read others' status (Phase A).
-    (Future: allow per-user privacy toggle.)
+  - Authenticated users may read another account's status unless their contact is blocked.
 
 Data source
   - READY account_status_summaries artifact (preferred)
@@ -46,6 +45,7 @@ from astor_account_status_store import (
     fetch_latest_ready_account_status_summary,
 )
 from piece_generated_metrics import count_piece_generated_total_for_owner
+from moderation_store import require_contact_available
 
 # Shared Supabase HTTP client (connection pooled)
 from supabase_client import (
@@ -255,6 +255,8 @@ def register_account_status_routes(app: FastAPI) -> None:
             or str(viewer_user_id)
         )
         is_self_request = str(tgt) == str(viewer_user_id)
+        if not is_self_request:
+            await require_contact_available(viewer_user_id, tgt)
 
         visibility = await _fetch_visibility_flags(tgt)
 

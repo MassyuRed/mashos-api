@@ -22,6 +22,7 @@ def follow(monkeypatch, visibility):
     async def request(*args): writes.append(('request', args)); return True
     async def no_request(*args): return None
     async def cleanup(*args): return None
+    monkeypatch.setattr(graph, "require_contact_available", cleanup)
     monkeypatch.setattr(graph, '_resolve_user_id_from_token', user)
     monkeypatch.setattr(graph, '_is_already_registered', existing)
     monkeypatch.setattr(owner, '_sb_get', read)
@@ -69,6 +70,11 @@ def test_account_choice_reaches_normal_follow_and_pending_approval_routes(monkey
 
     async def resolve(token):
         return token
+
+    async def contact_available(*_):
+        return None
+
+    monkeypatch.setattr(graph, "require_contact_available", contact_available)
 
     async def get_settings(uid):
         return settings if uid == 'owner' else {}

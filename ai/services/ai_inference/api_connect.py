@@ -12,6 +12,8 @@ from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query
 
+from moderation_store import blocked_user_ids
+
 from api_self_structure import (
     MyProfileLookupResponse,
     _extract_bearer_token,
@@ -47,7 +49,7 @@ def register_connect_routes(app: FastAPI) -> None:
             return MyProfileLookupResponse(status="ok", found=False)
 
         owner_user_id = str(target_profile.get("id") or "").strip()
-        if not owner_user_id:
+        if not owner_user_id or await blocked_user_ids(viewer_user_id, owner_user_id):
             return MyProfileLookupResponse(status="ok", found=False)
 
         is_private_account = False

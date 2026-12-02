@@ -932,6 +932,15 @@ async def _get_request_by_id(req_id: int) -> Dict[str, Any]:
     return rows[0]
 
 
+def _is_blocked_relationship_error(response: httpx.Response) -> bool:
+    try:
+        error = response.json()
+    except ValueError:
+        return False
+    return (isinstance(error, dict) and error.get("code") == "42501"
+            and error.get("message") == "relationship_unavailable")
+
+
 async def _insert_myprofile_link(viewer_user_id: str, owner_user_id: str) -> None:
     payload = {"viewer_user_id": viewer_user_id, "owner_user_id": owner_user_id}
     resp = await _sb_post(
@@ -946,6 +955,8 @@ async def _insert_myprofile_link(viewer_user_id: str, owner_user_id: str) -> Non
     if resp.status_code == 409:
         logger.info("myprofile_links already exist for viewer=%s owner=%s", viewer_user_id, owner_user_id)
         return
+    if resp.status_code == 403 and _is_blocked_relationship_error(resp):
+        raise HTTPException(status_code=404, detail="User not found")
     logger.error("Supabase insert myprofile_links failed: %s %s", resp.status_code, resp.text[:1500])
     raise HTTPException(status_code=502, detail="Failed to create myprofile link")
 
@@ -1053,6 +1064,8 @@ async def _insert_follow_request(requester_user_id: str, target_user_id: str) ->
     if resp.status_code == 409:
         return None
 
+    if resp.status_code == 403 and _is_blocked_relationship_error(resp):
+        raise HTTPException(status_code=404, detail="User not found")
     logger.error("Supabase insert follow_requests failed: %s %s", resp.status_code, resp.text[:1500])
     raise HTTPException(status_code=502, detail="Failed to create follow request")
 

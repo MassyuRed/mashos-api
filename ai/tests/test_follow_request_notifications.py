@@ -63,6 +63,7 @@ def service(monkeypatch):
     async def invalidate(*ids):
         invalidations.append(ids)
 
+    monkeypatch.setattr(graph, "require_contact_available", AsyncMock(return_value=None))
     monkeypatch.setattr(graph, "_resolve_user_id_from_token", AsyncMock(side_effect=lambda token: token))
     monkeypatch.setattr(graph, "_fetch_profiles_basic_map", AsyncMock(return_value={}))
     monkeypatch.setattr(graph, "_invalidate_friend_api_caches", invalidate)

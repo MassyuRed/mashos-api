@@ -83,6 +83,15 @@ def account_id_search(monkeypatch):
             return httpx.Response(503, json={"internal": "do not copy"})
         return httpx.Response(200, json=[])
 
+    async def read_moderation(name, arguments, *, timeout):
+        assert name == "moderation_blocked_user_ids_v1"
+        assert arguments == {
+            "p_user_id": "00000000-0000-4000-8000-000000000001",
+            "p_target_user_id": "00000000-0000-4000-8000-000000000002",
+        }
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr("moderation_store.sb_post_rpc", read_moderation)
     monkeypatch.setattr(account, "_resolve_user_id_from_token", resolve)
     monkeypatch.setattr(account, "_sb_get", read)
     app = FastAPI()

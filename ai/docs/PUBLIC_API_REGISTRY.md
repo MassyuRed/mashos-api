@@ -28,6 +28,10 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/account/delete` | `account.delete.v1` | `false` |  | Delete lifecycle is server-owned |
 | GET | `/account/profile` | `account.profile.read.v1` | `false` |  |  |
 | GET | `/account/id-search` | `account.id_search.read.v1` | `false` |  | Signed-in exact Share ID lookup returning account ID and display name |
+| POST | `/moderation/reports` | `moderation.reports.create.v1` | `false` |  |  |
+| GET | `/moderation/blocks` | `moderation.blocks.list.v1` | `false` |  |  |
+| PUT | `/moderation/blocks/{user_id}` | `moderation.blocks.put.v1` | `false` |  |  |
+| DELETE | `/moderation/blocks/{user_id}` | `moderation.blocks.delete.v1` | `false` |  |  |
 | GET | `/account/visibility/me` | `account.visibility.me.read.v1` | `false` |  |  |
 | PATCH | `/account/visibility/me` | `account.visibility.me.patch.v1` | `false` |  |  |
 | GET | `/account/status` | `account.status.read.v1` | `false` |  |  |

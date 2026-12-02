@@ -161,6 +161,7 @@ except Exception:
 from api_activity_login import register_activity_login_routes
 from api_account_status import register_account_status_routes
 from api_account_visibility import register_account_visibility_routes
+from api_moderation import register_moderation_routes
 from api_account_lifecycle import register_account_lifecycle_routes
 from api_app_bootstrap import register_app_bootstrap_routes
 from api_home_state import register_home_state_routes
@@ -312,6 +313,7 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_activity_login_routes(app)
     register_account_status_routes(app)
     register_account_visibility_routes(app)
+    register_moderation_routes(app)
     register_account_lifecycle_routes(app)
     if not preview_candidate:
         register_app_bootstrap_routes(app)

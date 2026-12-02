@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from api_follow import _invalidate_friend_api_caches
+from moderation_store import blocked_user_ids, require_contact_available
 from api_self_structure import (
     FOLLOW_REQUESTS_TABLE,
     MYPROFILE_FOLLOW_LIST_RPC,
@@ -152,6 +153,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
 
         if owner_user_id == viewer_user_id:
             raise HTTPException(status_code=400, detail="You cannot follow yourself")
+        await require_contact_available(viewer_user_id, owner_user_id)
 
         # If already following, treat as ok (idempotent).
         try:
@@ -301,6 +303,9 @@ def register_follow_graph_routes(app: FastAPI) -> None:
                 viewer_user_id = await _resolve_user_id_from_token(access_token)
             except Exception:
                 viewer_user_id = None
+
+        if viewer_user_id:
+            await require_contact_available(viewer_user_id, uid)
 
         # Count following / followers via service_role (avoid client-side RLS)
         following_count = await _sb_count(
@@ -576,8 +581,13 @@ def register_follow_graph_routes(app: FastAPI) -> None:
         if t not in ("following", "followers"):
             t = "following"
 
-        # authorization is accepted for future-proofing, but currently optional
-        _ = authorization  # noqa: F841
+        token = _extract_bearer_token(authorization)
+        blocked_ids: set[str] = set()
+        if token:
+            viewer_user_id = await _resolve_user_id_from_token(token)
+            blocked_ids = await blocked_user_ids(viewer_user_id)
+            if uid in blocked_ids:
+                raise HTTPException(status_code=404, detail="User not found", headers=NO_STORE)
 
         # Phase2: Fetch follow list via Supabase RPC (single roundtrip)
         fn = (MYPROFILE_FOLLOW_LIST_RPC or "myprofile_follow_list_v1").strip() or "myprofile_follow_list_v1"
@@ -608,7 +618,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             if not isinstance(r, dict):
                 continue
             pid = str(r.get("id") or "").strip()
-            if not pid:
+            if not pid or pid in blocked_ids:
                 continue
             friend_code = r.get("friend_code") if pid not in hidden_code_owners else None
             ordered.append(
