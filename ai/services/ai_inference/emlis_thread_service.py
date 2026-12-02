@@ -1681,12 +1681,11 @@ class EmlisThreadService:
             has_reply_history = any(record['scope'] == 'PAST_RECORD' for record in writer_material['records'])
         else:
             has_reply_history = bool(json.loads(material.material_json)['past_user_records'])
-        plus_initial_without_history = (
+        plus_initial_reply = (
             self.paid_question_policy and not correcting
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
             and response_stage == 'FINAL' and not t['issued_count']
             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
-            and not has_reply_history
         )
         self_understanding_recovery = None
         if (prior is None and self.paid_question_policy and not correcting
@@ -1703,10 +1702,11 @@ class EmlisThreadService:
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
-            recover_trailing_question=(plus_initial_without_history
+            recover_trailing_question=((plus_initial_reply and not has_reply_history)
                 or (prior is None and plus_question_opening and next_question is not None)),
             self_understanding_question_recovery=self_understanding_recovery,
-            recover_first_skip_question=(prior is None and response_stage == 'FINAL' and current_only
+            recover_question_in_final_reply=(prior is None and response_stage == 'FINAL'
+                and (plus_initial_reply or current_only)
                 and self.paid_question_policy and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
                 and snapshot['original'].get('emotions') != ['自己理解']
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))

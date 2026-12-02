@@ -27,6 +27,7 @@ FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし�
 WRITTEN_CHOICE = ('私が今日の記録に残したいのは、仕事の後に返してもらえる日を先に確かめてから本を貸したことです。'
                   '前から知っている相手だから貸したわけではありません。')
 OTHER_THOUGHTS = ('私は散歩の時間を大切にしたい。', '私は手書きの地図が好きです。')
+SECOND_WRITTEN_CHOICE = 'わたしが記録に残しておきたいのは、渡す前にページ数を確かめたことです。'
 BACKGROUND = '展示の写真を机に置きました。\n' * 45
 ACTION = '会で頼まれた資料を机に置きました。\n' * 39
 PROFILE = MODEL_MEMO_SELECTION_PROFILE
@@ -47,6 +48,8 @@ def saved_request(*, focus=FOCUS, tier='free'):
 @pytest.mark.parametrize(('written', 'selected', 'tampered', 'sentence_count'), [
     (FOCUS, FOCUS, FOCUS.replace('実際に返ってきました', '実際には返ってきませんでした'), 3),
     ('\n'.join((OTHER_THOUGHTS[0], WRITTEN_CHOICE, OTHER_THOUGHTS[1])), WRITTEN_CHOICE,
+     WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
+    (FOCUS + '\n' + WRITTEN_CHOICE, WRITTEN_CHOICE,
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
 ])
 def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
@@ -73,6 +76,8 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
     assert control['field_slots']['memo_0']['literal'] == selected
     assert '展示の写真' not in wire_json and '会で頼まれた資料' not in wire_json
     assert all(thought not in wire_json for thought in OTHER_THOUGHTS)
+    if selected == WRITTEN_CHOICE:
+        assert '自分の次の約束' not in wire_json
     assert len(control['content_selection']['field_slots']['memo_0']['selected']) == sentence_count
 
     def candidate_input(body):
@@ -99,6 +104,7 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
 
 @pytest.mark.parametrize('focus', [
     FOCUS + '\n私は散歩の時間を大切にしたい。',
+    '\n'.join((FOCUS, WRITTEN_CHOICE, SECOND_WRITTEN_CHOICE)),
     '相手が話しました。「\n' + FOCUS + '\n」',
     FOCUS + '確認しました。' * 4,
 ])
@@ -108,7 +114,7 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
 
 
 @pytest.mark.parametrize('unclear', [
-    WRITTEN_CHOICE + '\nわたしが記録に残しておきたいのは、渡す前にページ数を確かめたことです。',
+    WRITTEN_CHOICE + '\n' + SECOND_WRITTEN_CHOICE,
     '友人の日記にこうありました。「\n' + WRITTEN_CHOICE + '\n」',
     '私が今日の記録に残したいのは、　それだったことです。',
     WRITTEN_CHOICE + '日付を確認しました。' * 5,

@@ -174,9 +174,9 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
                for sentence in sentences):
             focal_paragraphs.append(paragraph)
         written_choices.extend(paragraph for sentence in sentences if _WRITTEN_MEMO_CHOICE.fullmatch(sentence))
-    # Preserve the previously established selection. If that cannot choose,
-    # one explicit author-stated focus can distinguish it from other thoughts.
-    choices = focal_paragraphs if len(focal_paragraphs) == 1 else written_choices
+    # The author's explicit choice takes priority over other focused sentences.
+    # Competing explicit choices cannot fall back to a different paragraph.
+    choices = written_choices or focal_paragraphs
     if len(choices) != 1:
         return None
     focus = choices[0]

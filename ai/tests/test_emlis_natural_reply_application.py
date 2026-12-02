@@ -2850,40 +2850,54 @@ def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monke
     assert run(owner.get(user, parent)) == result and len(calls) == 1
 
 
+@pytest.mark.parametrize(('history', 'history_in_prompt'), [
+    (None, False),
+    ('以前は、譜面の順番を自分が弾きやすい形にしていました。', True),
+    ('昨日は花壇の水やりをしました。', False),
+], ids=['none', 'related', 'unrelated'])
 @pytest.mark.parametrize("ending, has_reply", [
     ("実際に見つけてもらえましたか。", True),
     ("初めての人は迷わずに弾けましたか？", True),
+    ("よければ、初めての人がどう使ったか聞かせてください。", True),
     ("次の曲に進めましたか。", False),
+    ("よければ、次の曲に進めたか教えてください。", False),
 ])
-def test_plus_initial_without_history_saves_the_reply_before_a_model_question(
-        natural_case, qdb, monkeypatch, ending, has_reply):
+def test_plus_initial_saves_the_complete_reply_before_a_model_question(
+        natural_case, qdb, monkeypatch, history, history_in_prompt, ending, has_reply):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_case
-    memo = "初めて弾く人が次の曲を迷わず見つけられるか確かめたかった。譜面の順番を並べ直した。"
+    memo = "初めて弾く人が次の曲を迷わず見つけられるか確かめたかった。譜面の順番を並べ直しました。"
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     qdb.query("update public.emotions set memo=$2, memo_action='' where id=$1", [parent, memo])
+    if history:
+        insert_past(qdb, user, history)
     reply_text = ("初めて弾く人が次の曲に迷わず進めるかを確かめたかったのですね。"
                   "楽譜の順を使う人の目線で見直したことが、Emlisには伝わりました。")
     requests = []
 
     def respond(request):
-        requests.append(request)
+        requests.append(json.loads(request.content)['messages'])
         return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
             "finish_reason": "stop", "message": {"role": "assistant", "content": (reply_text if has_reply else "") + ending}}]})
 
     source = SelfHostedNaturalReplySource(endpoint="https://model.invalid/v1/chat/completions",
         model=QWEN_9B_NATURAL_ALIAS, api_key="synthetic-only", transport=httpx.MockTransport(respond))
-    service = _active_application_owner(monkeypatch, source, None)
+    service = _active_application_owner(monkeypatch, source, 'paid')
+    service.kokoro_comparison_source = None
     saved = run(service.start(user, parent))
     assert saved["issued_count"] == 0
+    assert saved["pending_question"] is None
+    messages, = requests
+    if history:
+        assert (history in messages[-1]['content']) == history_in_prompt
     if has_reply:
         assert saved["state"] == "COMPLETED"
         assert saved["current_observation"]["text"] == reply_text
     else:
         assert saved["state"] == "RESPONSE_FAILED"
         assert saved["current_observation"] is None
-    assert run(service.get(user, parent))["current_observation"] == saved["current_observation"]
+    assert run(service.get(user, parent)) == saved
     assert len(requests) == 1
 
 
