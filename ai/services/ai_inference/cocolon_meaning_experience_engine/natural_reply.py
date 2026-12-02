@@ -1696,9 +1696,10 @@ def _material(original):
 
 _QUESTION_ENDING = re.compile(r"(?:でしょうか|でしたか|ましたか|ですか|ますか)[ \t\u3000]*(?=[。．.!！\r\n]|$)")
 _INDIRECT_SELF_UNDERSTANDING_QUESTION = re.compile(
-    r'(?:\A|(?<=[。！？\r\n]))[^。！？\r\n]{0,100}'
-    r'(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
-    r'[、，][ \t]*もう少し(?:詳しく)?(?:知りたい|教えてほしい)です。')
+    r'(?:\A|(?<=[。！？\r\n]))[ \t\u3000]*[^。！？\r\n]{0,100}'
+    r'(?:(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
+    r'[、，][ \t]*もう少し(?:詳しく)?(?:知りたい|教えてほしい)です。'
+    r'|(?:聞かせて|教えて)(?:ください|もらえたら(?:うれしい|嬉しい)です)(?:[。．.]|(?=[\r\n]|$)))')
 _OPENING_SENTENCE = re.compile(r'[^。．.!！?？\r\n]+(?:[。．.!！?？]|\r?\n|$)')
 _DIRECT_FEELING_INSTRUCTION_ECHO = re.compile(
     r"気持ちの強さや時点を変え(?:ず|ない|ません)"
@@ -1900,6 +1901,11 @@ def preserve_self_understanding_opening_time(reply, material):
             and not re.search(r'愛情|愛着|整理', copied)
             and (action is None or action[1]['target'] not in added)
             and _SELF_UNDERSTANDING_COPIED_APPRAISAL.fullmatch(added)):
+        writer = json.loads(material.writer_material_json or '{}')
+        if writer.get('source_context_version') == FREE_SELF_UNDERSTANDING_CONTEXT_VERSION:
+            return replace(reply, text=(
+                f'{prior}と思っていたんですね。'
+                f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。'))
         return replace(reply, text=f'{prior}と思っていたんですね。{focus}は、まだ分からないんですね。')
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
@@ -1967,7 +1973,7 @@ def preserve_self_understanding_opening_time(reply, material):
 
 
 def preserve_self_understanding_answer_condition(reply, material, grounded_answer):
-    """Restore a conditional wish that the writer treated as a change caused by the condition."""
+    """Keep the person's condition and distinguish it from an inferred cause."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(reply.text)
@@ -1975,8 +1981,6 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
         return reply
     inferred_cause = _SELF_UNDERSTANDING_CAUSAL_WISH.search(visible)
     stated_condition = 'という条件が' in visible
-    if not inferred_cause and not stated_condition:
-        return reply
     source = json.loads(material.material_json)
     answers = source['current_answers']
     if len(answers) != 1:
@@ -1985,6 +1989,15 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
         return reply
+    if not source['past_user_records']:
+        condition = written['condition']
+        shorter = re.sub(r'先に|事前に|あらかじめ', '', condition, count=1)
+        if shorter != condition and condition not in visible and not inferred_cause:
+            shortened_wish = re.escape(shorter + written['connector']) + r'[、，]?' + re.escape(written['wish'])
+            shortened = list(re.finditer(r'(?:^|(?<=[。！？\r\n]))' + shortened_wish, visible))
+            if len(shortened) == 1:
+                start = shortened[0].start()
+                return replace(reply, text=reply.text[:start] + condition + reply.text[start + len(shorter):])
     memo = source['current'].get('memo') or ''
     action = source['current'].get('memo_action') or ''
     # Repeating the conditional wish does not establish that the circumstance

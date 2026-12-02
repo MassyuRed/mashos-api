@@ -639,7 +639,8 @@ def test_home_receives_a_past_view_without_making_it_current(
         assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
         if followup == 'answer':
             completed = run(answer(owner, user, opened, written))
-            assert completed['answer_saved'] and completed['current_observation']['text'] == answered
+            expected_answer = answered.replace('色を一つ', '色を先に一つ')
+            assert completed['answer_saved'] and completed['current_observation']['text'] == expected_answer
         else:
             skip = dict(action='skip', expected_revision=opened['revision'], idempotency_key='skip-past-view',
                         question_id=question['question_id'])
@@ -659,8 +660,8 @@ def test_home_receives_a_past_view_without_making_it_current(
         assert receipts[1]['reply']['text'] == expected
         assert receipts[1]['provider_reply_text'] == false_present
     if followup == 'answer':
-        assert receipts[1]['reply']['text'] == answered
-        assert 'provider_reply_text' not in receipts[1]
+        assert receipts[1]['reply']['text'] == expected_answer
+        assert receipts[1]['provider_reply_text'] == answered
 
 
 @pytest.mark.parametrize('case', [
@@ -678,13 +679,15 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
         action = '台所の窓を閉じた。'
         raw = (memo + '\n\nEmlis は、あなたが版画制作への愛情と、'
                '友人への依頼のタイミングについてまだ整理していないことを受け取りました。')
-        expected = f'版画を作るのは好きだと思っていたんですね。{focus}は、まだ分からないんですね。'
+        expected = (f'版画を作るのは好きだと思っていたんですね。'
+                    f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。')
         if case == 'free-reworded':
             focus = 'どんなときに妹へ仕上げを頼みたくなるか'
             memo = f'小物を作るのは得意だと思っていました。\n\n{focus}はまだ分からない。'
             raw = (memo + '\n\nEmlisはあなたが小物づくりへの愛着と、'
                    '妹に頼むときについてまだ整理できていないことを受け取っています。')
-            expected = f'小物を作るのは得意だと思っていたんですね。{focus}は、まだ分からないんですね。'
+            expected = (f'小物を作るのは得意だと思っていたんですね。'
+                        f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。')
         elif case == 'free-quote':
             raw = expected = f'「{memo}」' + raw[len(memo):]
         elif case == 'free-written-reason':
@@ -827,7 +830,8 @@ def test_plus_followup_recovery_receives_the_answer_to_its_issued_question(natur
     assert len(calls) == 2 and written in calls[1]
 
 
-@pytest.mark.parametrize('case', ['actual-9b', 'skip', 'already-grounded', 'quoted-request', 'different-topic'])
+@pytest.mark.parametrize('case', ['actual-9b', 'skip', 'already-grounded', 'quoted-request', 'different-topic',
+                                 'implicit-extra-question'])
 def test_plus_shelf_keeps_past_preferences_and_the_answered_condition(natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
@@ -852,6 +856,8 @@ def test_plus_shelf_keeps_past_preferences_and_the_answered_condition(natural_qu
                                        'どんなときに頼んでみたいか、置く場所のことまで聞けてうれしいです。')
     elif case == 'quoted-request':
         raw_answer = expected_answer = (expected_answer + '「どんな状況なら置く場所が決まるか、もう少し知りたいです。」')
+    elif case == 'implicit-extra-question':
+        raw_answer = expected_answer + 'よければ、どこに置きたいのかもう少し聞かせてください。'
     elif case == 'different-topic':
         expected_opening = opening = opening.replace('道具を一人で片付ける', 'プリントを一人で束ねる').strip()
 
