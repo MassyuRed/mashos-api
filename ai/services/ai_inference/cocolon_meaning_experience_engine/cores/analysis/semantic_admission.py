@@ -5061,12 +5061,13 @@ _SCOPED_DIVISION = re.compile(
 _ASSIGNMENT_NOUN = r'[一-鿿々ァ-ヺー0-9０-９]{1,20}'
 _ASSIGNMENT_PHRASE = rf'(?:初めの|最初の)?{_ASSIGNMENT_NOUN}(?:の{_ASSIGNMENT_NOUN}){{0,2}}'
 _DID_NOT_ACCEPT_ASSIGNMENT = re.compile(
-    rf'(?:今日は|その日は)?時間は(?:十分)?あった(?:が|けれど)[、，]'
+    rf'(?P<timing>(?:今日は|その日は)?時間は(?:十分)?あった(?:が|けれど)[、，])?'
     rf'(?:私(?:は|が)[、，]?)?(?P<role>{_ASSIGNMENT_PHRASE})(?:は|を)引き受けていないと伝え[、，]'
     rf'(?:{_ASSIGNMENT_PHRASE}から)?{_ASSIGNMENT_PHRASE}を外してもら(?:った|いました)。')
 _ACCEPTED_PART_OF_ASSIGNMENT = re.compile(
-    r'(?:使える|持ち帰れる|準備に使える|作業に使える)?時間は(?:少なかった|短かった|限られていた)'
-    rf'(?:が|けれど)[、，](?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}だけを'
+    r'(?P<timing>(?:使える|持ち帰れる|準備に使える|作業に使える)?時間は'
+    r'(?:少なかった|短かった|限られていた)(?:が|けれど)[、，])?'
+    rf'(?:私(?:は|が)[、，]?)?{_ASSIGNMENT_PHRASE}だけを'
     r'(?P<activity>見直す|直す|確認する|担当する|対応する|整理する)と伝えて引き受け(?:た|ました)。')
 _OTHER_PART_OF_ASSIGNMENT = re.compile(rf'残りは(?:別の)?{_ASSIGNMENT_NOUN}に任せ(?:た|ました)。')
 _ASSIGNMENT_SCOPE_OFFER = re.compile(
@@ -5168,13 +5169,15 @@ def _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained):
 
 
 def _assignment_contrast_case(original):
-    if _DID_NOT_ACCEPT_ASSIGNMENT.fullmatch(original):
-        return 'did_not_accept', original, re.sub(r'もらった。$', 'もらいました。', original)
+    if declined := _DID_NOT_ACCEPT_ASSIGNMENT.fullmatch(original):
+        sentence = re.sub(r'もらった。$', 'もらいました。', original)
+        return 'did_not_accept', original, sentence, bool(declined['timing'])
     accepted = _ACCEPTED_PART_OF_ASSIGNMENT.match(original)
     if accepted is not None:
         rest = original[accepted.end():]
         if not rest or _OTHER_PART_OF_ASSIGNMENT.fullmatch(rest):
-            return 'accepted_part', accepted[0], re.sub(r'引き受けた。$', '引き受けました。', accepted[0])
+            sentence = re.sub(r'引き受けた。$', '引き受けました。', accepted[0])
+            return 'accepted_part', accepted[0], sentence, bool(accepted['timing'])
     return None
 
 
@@ -5279,8 +5282,10 @@ def _v3_read_witnessed_assignment_contrast(prepared, material, nodes, edges, ret
             continue
         original = originals[field['field']]
         case = _assignment_contrast_case(original)
-        if case is not None and quote in (case[1], original):
-            kind, _, sentence = case
+        if case is None:
+            continue
+        kind, action_quote, sentence, has_timing = case
+        if has_timing and quote in (action_quote, original):
             cases[kind].setdefault(field['record'], (anchor, node['node_id'], quote, sentence))
     if any(len(choices) != 1 for choices in cases.values()):
         return []
@@ -5362,6 +5367,7 @@ def _v3_read_original_assignment_contrast(prepared, material, nodes, retained):
         if field['source_role'] == 'ORIGINAL_INPUT':
             covered.setdefault(field['record'], node['node_id'])
     cases = {'did_not_accept': {}, 'accepted_part': {}}
+    timed_cases = {kind: {} for kind in cases}
     for field in material['fields']:
         record, number = field['record'], field['field']
         if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo_action')
@@ -5370,10 +5376,16 @@ def _v3_read_original_assignment_contrast(prepared, material, nodes, retained):
             continue
         case = _assignment_contrast_case(originals[number])
         if case is not None:
-            kind, quote, sentence = case
+            kind, quote, sentence, has_timing = case
             root = dict(field=number, quote=quote)
             _semantic_map_evidence(prepared, root)
             cases[kind][record] = (root, sentence)
+            if has_timing:
+                timed_cases[kind][record] = (root, sentence)
+    # Keep the existing comparison when the two timing records remain unique.
+    compared_timing = all(len(choices) == 1 for choices in timed_cases.values())
+    if compared_timing:
+        cases = timed_cases
     if any(len(choices) != 1 for choices in cases.values()):
         return []
     (left_record, left), = cases['did_not_accept'].items()
@@ -5387,6 +5399,8 @@ def _v3_read_original_assignment_contrast(prepared, material, nodes, retained):
     enriched = _assignment_contrast_with_self_report(prepared, material, nodes, refs, scenes, originals, qualified, retained)
     if enriched is not None:
         return [enriched]
+    if not compared_timing:
+        return []
     visible = _assignment_contrast_structure(prepared, nodes, refs,
         (left_root['quote'], right_root['quote']), (left_sentence, right_sentence))
     if retained is not None:

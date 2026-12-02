@@ -1896,7 +1896,7 @@ def _receive_individual_preferences(reply, visible, priors, focus):
         r'まだ分からないと(?:おっしゃっていました|おっしゃっているようですね|のことですね)。', visible)
     if unsupported_current is None or visible != reply.text:
         return reply
-    authored = '、'.join(prior.removesuffix('好きだ') for prior in priors[:-1])
+    authored = '、'.join(prior.removesuffix('だ') + 'で' for prior in priors[:-1])
     return replace(reply, text=(f'{authored}、{priors[-1]}と思っていたんですね。'
                                 f'{focus["focus"]}は、まだ分からないんですね。'))
 

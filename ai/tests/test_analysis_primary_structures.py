@@ -1147,7 +1147,9 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
                                    'no_action_roots', 'grouped_action_roots',
                                    'unbound_no_action_roots', 'unbound_planned', 'explicit_self_report',
                                    'explicit_self_report_no_action_roots', 'explicit_self_report_alt',
-                                   'explicit_self_report_library',
+                                   'explicit_self_report_library', 'explicit_self_report_garden',
+                                   'explicit_self_report_garden_no_action_roots', 'explicit_self_report_garden_unrelated_request',
+                                   'garden_no_self_report', 'extra_untimed_decline',
                                    'explicit_self_report_without_prefix', 'explicit_self_report_long_scenes',
                                    'explicit_self_report_unrelated_prefix',
                                    'explicit_self_report_other_actor', 'explicit_self_report_unrelated_request'])
@@ -1185,6 +1187,15 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         right_thought = '返却箱の絵本の整理を頼まれた。自分で担当する範囲を選べるように聞いてくれました。'
         learned = '私は、自分でできる範囲を選んでから返事をすると、手伝いたいと思うことがあります。'
         prefix = ''
+    elif fault in ('explicit_self_report_garden', 'explicit_self_report_garden_no_action_roots',
+                   'explicit_self_report_garden_unrelated_request', 'garden_no_self_report'):
+        declined = '園芸係は引き受けていないと伝え、当番表の名前を外してもらいました。'
+        accepted = '最初の二鉢だけを確認すると伝えて引き受けました。'
+        left_thought = '返事をする前に、園芸係として私の名前が載っていた。'
+        right_thought = '苗の確認を頼まれました。自分で担当する範囲を決められるように先に聞かれた。'
+        if fault == 'explicit_self_report_garden_unrelated_request':
+            right_thought = right_thought.replace('確認', '運搬')
+        prefix = ''
     elif fault == 'explicit_self_report_without_prefix':
         prefix = ''
     elif fault == 'explicit_self_report_long_scenes':
@@ -1202,7 +1213,11 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         learned = '姉は' + learned
     elif fault == 'explicit_self_report_unrelated_request':
         right_thought = right_thought.replace('見直し', '配布')
-    snapshot = source_snapshot(3 if has_insight else 2, 'plus')
+    extra = fault == 'extra_untimed_decline'
+    extra_decline = '園芸係は引き受けていないと伝え、当番表の名前を外してもらいました。'
+    snapshot = source_snapshot(3 if has_insight or extra else 2, 'plus')
+    if extra:
+        snapshot['members'][2]['original'].update(memo='', memo_action=extra_decline)
     for member, action in zip(snapshot['members'][:2], [declined, accepted + remainder], strict=True):
         member['original'].update(memo='', memo_action=action)
     if fault in ('no_action_roots', 'unbound_no_action_roots'):
@@ -1218,7 +1233,7 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         recover_witnessed_structures=True)
     material = json.loads(prepared.material_json)
     if fault in ('no_action_roots', 'unbound_no_action_roots', 'explicit_self_report_no_action_roots',
-                 'explicit_self_report_long_scenes'):
+                 'explicit_self_report_long_scenes', 'explicit_self_report_garden_no_action_roots'):
         selected = [(field['field'], field['text']) for field in material['fields'] if field['field_path'] == 'memo']
     elif has_insight:
         actions = [field for field in material['fields'] if field['field_path'] == 'memo_action']
@@ -1228,6 +1243,8 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         selected = [(1, declined), (2, accepted)]
         if fault == 'unsupported_root':
             selected[1] = (2, remainder)
+        if extra:
+            selected.append((3, extra_decline))
     allocation = [[[root]] for root in selected]
     if fault == 'grouped_action_roots':
         allocation[1][0].append((2, remainder))
@@ -1267,12 +1284,14 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     axes = graph['overview']['primary_structures']
     original_fallback = fault in ('unsupported_root', 'no_action_roots', 'grouped_action_roots',
                                   'unbound_no_action_roots')
-    if fault and not original_fallback and not has_insight:
+    if ((fault and not original_fallback and not has_insight and not extra)
+            or fault == 'explicit_self_report_garden_unrelated_request'):
         assert not axes and not graph['edges']
         return
     axis, = axes
     expected_context = fault in ('explicit_self_report', 'explicit_self_report_no_action_roots',
                                  'explicit_self_report_alt', 'explicit_self_report_library',
+                                 'explicit_self_report_garden', 'explicit_self_report_garden_no_action_roots',
                                  'explicit_self_report_without_prefix',
                                  'explicit_self_report_long_scenes')
     if expected_context:
@@ -1290,6 +1309,9 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         assert '手がかり' not in axis['description']
         assert '見比べられます' not in axis['description']
         assert '理由' not in axis['description']
+        if fault in ('explicit_self_report_garden', 'explicit_self_report_garden_no_action_roots'):
+            assert '時間' not in axis['description']
+            assert declined in axis['description'] and accepted in axis['description']
     else:
         assert axis['description'] == axis['criterion'] + (
             '今日は時間はあったけれど、連絡係は引き受けていないと伝え、担当表の名前を外してもらいました。'

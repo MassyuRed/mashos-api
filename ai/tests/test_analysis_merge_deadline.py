@@ -81,3 +81,53 @@ def test_late_phase_response_is_rejected_even_when_whole_history_has_time(monkey
 
     asyncio.run(scenario())
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('body, content_type, declared_length, stall, expected_reason, should_read', [
+    (b'{"error": "busy"}', 'application/json', None, False, 'provider_busy', True),
+    (b'{"error": "probe_limit"}', 'application/json', None, False, 'provider_probe_limit', True),
+    (b'{"error": "busy", "value": "private-value"}', 'application/json', None, False, None, True),
+    (b'{"error": "other", "error": "busy"}', 'application/json', None, False, None, True),
+    (b'{"error": "busy"}', 'application/json', '1000', False, None, False),
+    (b'{"error": "busy"}', 'text/html', None, False, None, False),
+    (b'{"error": "busy"}private-value', 'application/json', '17', False, None, True),
+    (b'{"error": "busy"}', 'application/json', None, True, None, True),
+])
+def test_merge_429_logs_only_bounded_provider_reason_and_keeps_retry(
+        monkeypatch, caplog, body, content_type, declared_length, stall, expected_reason, should_read):
+    stage, _ = planned()
+    calls = []
+    read = False
+    closed = False
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+
+    class ErrorStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal read
+            read = True
+            if stall:
+                await asyncio.Future()
+            yield body[:5]
+            yield body[5:]
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    async def scenario():
+        async def handler(request):
+            calls.append(request)
+            return httpx.Response(429, stream=ErrorStream(), headers={'Retry-After': '180',
+                'Content-Type': content_type, 'Content-Length': declared_length or str(len(body))})
+
+        source = sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+            api_key='synthetic', model='test-model', semantic_prompt_version=stage.prompt_version,
+            transport=httpx.MockTransport(handler))
+        with pytest.raises(sources.AnalysisModelRateLimited, match='analysis_model_rate_limited') as error:
+            await asyncio.wait_for(source(stage), timeout=1)
+        assert error.value.retry_after == 180
+
+    asyncio.run(scenario())
+    assert len(calls) == 1 and read is should_read and closed
+    assert f'phase=PLAN stage=http_status http_status=429 reason={expected_reason} ' in caplog.text
+    assert 'private-value' not in caplog.text

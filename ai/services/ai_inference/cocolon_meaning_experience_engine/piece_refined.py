@@ -859,20 +859,23 @@ def answered_self_understanding_paragraphs(meaning):
     memo_paragraphs = _saved_open_focus_paragraphs(memo)
     before, focus = memo_paragraphs[:-1], memo_paragraphs[-1]
     original_blocks = (*memo_paragraphs, *action_blocks, answer)
-    # The source adapter has already proved that this is the author's answer
-    # about the same activity. An unwillingness is not an example of wanting
-    # to do it. Keep its condition, tense and wording intact in either case.
+    # The source adapter has proved that the answer concerns the same activity.
+    # Join the plain uncertainty to the conditional wish without making it a rule.
     negative = conditional['wish'].endswith('たくない')
-    lead_in = 'ただ、' if negative else 'たとえば、'
+    plain_focus = focus.removesuffix('。')
+    completed_focus = complete_open_focus_paragraph(focus)
+    join_plain_focus = not negative and plain_focus.endswith(('分からない', 'わからない'))
+    if join_plain_focus:
+        visible_focus, lead_in = plain_focus, 'けれど、'
+    else:
+        visible_focus, lead_in = completed_focus, 'ただ、' if negative else 'たとえば、'
     linked_answer = lead_in + answer
-    # A separate action remains separate and contributes no reason or timing.
-    focus = complete_open_focus_paragraph(focus)
-    paragraphs = (*before, focus + linked_answer, *action_blocks)
-    # Previously issued drafts may still need a visual-only review. Accept
-    # their exact existing wording without selecting it for a new Piece.
+    # A separate action keeps its paragraph and contributes no reason or timing.
+    paragraphs = (*before, visible_focus + linked_answer, *action_blocks)
+    # A visual-only review can also recognize the exact older draft text.
     stored_paragraphs = (paragraphs,)
-    if negative and not before and memo.endswith('。'):
-        stored_paragraphs += ((memo + 'たとえば、' + answer, *action_blocks),)
+    if join_plain_focus or (negative and not before and memo.endswith('。')):
+        stored_paragraphs += ((*before, completed_focus + 'たとえば、' + answer, *action_blocks),)
     return original_blocks, stored_paragraphs, len(before), linked_answer
 
 

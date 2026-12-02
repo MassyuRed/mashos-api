@@ -78,6 +78,8 @@ SEMANTIC_REQUEST_TIMEOUT_SECONDS = 225.0
 # The shared deadline for all profiles except multi-stage v24 history.
 # Long v24 histories bound source operations and each of at most 51 native phases.
 SEMANTIC_PIPELINE_TIMEOUT_SECONDS = 840.0
+_RATE_LIMIT_REASON_MAX_BYTES = 64
+_RATE_LIMIT_REASON_TIMEOUT_SECONDS = 0.05
 
 
 class AnalysisDirectHistoryPromptTooLarge(RuntimeError):
@@ -102,6 +104,42 @@ class AnalysisModelRateLimited(RuntimeError):
                         self.retry_after = max(0, ceil(seconds))
             except (ValueError, OverflowError):
                 pass
+
+
+async def _provider_rate_limit_reason(response, phase_end):
+    """Read only the small, fixed native error shape for diagnostics."""
+    headers = response.headers
+    length = headers.get('Content-Length', '')
+    content_type = headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+    if (not length.isascii() or not length.isdecimal() or len(length) > 2
+            or not 0 < int(length) <= _RATE_LIMIT_REASON_MAX_BYTES
+            or content_type != 'application/json'
+            or headers.get('Content-Encoding', 'identity').lower() != 'identity'):
+        return None
+    size = int(length)
+    try:
+        if response.is_stream_consumed:
+            body = response.content
+        else:
+            # Do not spend the end of the phase deadline reading an error body.
+            if asyncio.get_running_loop().time() + _RATE_LIMIT_REASON_TIMEOUT_SECONDS >= phase_end:
+                return None
+            body = bytearray()
+            async with asyncio.timeout(_RATE_LIMIT_REASON_TIMEOUT_SECONDS):
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > size:
+                        return None
+                    body.extend(chunk)
+        if len(body) != size:
+            return None
+        fields = json.loads(body, object_pairs_hook=tuple)
+    except (TimeoutError, httpx.HTTPError, httpx.StreamError, UnicodeError, ValueError):
+        return None
+    if fields == (('error', 'busy'),):
+        return 'provider_busy'
+    if fields == (('error', 'probe_limit'),):
+        return 'provider_probe_limit'
+    return None
 
 
 def _semantic_message_bytes(prepared):
@@ -268,6 +306,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         remaining_tokens = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
         maximum = SEMANTIC_MERGE_MAX_PROMPT_BYTES if getattr(prepared, 'kind', None) == 'MERGE' else SEMANTIC_MAX_PROMPT_BYTES
         phase, stage, status = 'PLAN', 'prepare', None
+        rate_limited, provider_limit_reason = None, None
         prompt_bytes = request_bytes = None
         proposed_axes = None
         try:
@@ -325,7 +364,9 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 timeout=httpx.Timeout(remaining, connect=min(15.0, remaining))) as response:
                             stage, status = 'http_status', response.status_code
                             if status == 429:
-                                raise AnalysisModelRateLimited(response.headers.get('Retry-After'))
+                                rate_limited = AnalysisModelRateLimited(response.headers.get('Retry-After'))
+                                provider_limit_reason = await _provider_rate_limit_reason(response, phase_end)
+                                raise rate_limited
                             if status != 200:
                                 raise RuntimeError('analysis_model_source_unavailable')
                             stage = 'response_read'
@@ -438,13 +479,15 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 logger.info('analysis_primary_structure_assembly mode=%s proposed=%s assembled=%s',
                     'merge' if compact_merge else 'direct', proposed_axes, assembled_axes)
             return result
-        except (httpx.TimeoutException, TimeoutError):
-            logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s timeout=true',
-                phase, stage, status)
-            raise TimeoutError('analysis_model_source_timeout') from None
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError, RuntimeError) as exc:
-            # Only the semantic validator's fixed codes are safe to include.
-            reason = str(exc) if isinstance(exc, core.AnalysisSemanticMapError) else None
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, UnicodeError, RuntimeError) as exc:
+            if rate_limited is None and isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+                logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s timeout=true',
+                    phase, stage, status)
+                raise TimeoutError('analysis_model_source_timeout') from None
+            # Never log the provider body or an exception from reading it.
+            reason = provider_limit_reason
+            if isinstance(exc, core.AnalysisSemanticMapError):
+                reason = str(exc)
             logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s reason=%s '
                 'remaining_tokens=%s prompt_bytes=%s prompt_limit=%s request_bytes=%s request_limit=%s '
                 'primary_structure_proposals=%s',
@@ -452,6 +495,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 request_bytes, SEMANTIC_MAX_REQUEST_BYTES, proposed_axes)
             if isinstance(exc, (AnalysisDirectHistoryPromptTooLarge, AnalysisModelRateLimited)):
                 raise
+            if rate_limited is not None:
+                # A timeout while reading or closing an observed 429 does not
+                # change the retry outcome or its original Retry-After value.
+                raise rate_limited from None
             raise RuntimeError('analysis_model_source_unavailable') from None
 
     async def __call__(self, prepared, *, pipeline_deadline=None, per_phase=False):

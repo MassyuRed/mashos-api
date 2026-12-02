@@ -449,28 +449,28 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
 @pytest.mark.parametrize('focus,action,answer,lead_in', [
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '',
-     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'たとえば、'),
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'けれど、'),
     pytest.param(
         '紙を折って飾りを作るのは好きだと思っていました。 どんなときに友人へ飾り付けを頼みたくなるのかはまだ分からない。',
-        '', '材料を用意できたら、友人へ飾り付けを頼みたいと思いました。', 'たとえば、',
+        '', '材料を用意できたら、友人へ飾り付けを頼みたいと思いました。', 'けれど、',
         id='space-after-stop'),
     pytest.param(
         '音を録るのは好きだと思っていました。　どんなときに友人に録音を頼みたくなるのかはまだ分からない。',
         '物置の扉を閉じた。',
-        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'たとえば、',
+        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'けれど、',
         id='ideographic-space-after-stop'),
     ('どんなときに散歩に出たくなるのかはまだ分からない。',
      '',
-     '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。', 'たとえば、'),
+     '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。', 'けれど、'),
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '水槽のふたを閉じた。',
-     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'たとえば、'),
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'けれど、'),
     ('店の手書きの案内を作るのは好きだと思っていました。どんなときに案内を書きたくなるのかはまだ分からない。',
      '玄関の窓を閉じた。',
-     '書くところを先に自分で選べる日なら、案内を書きたいと思いました。', 'たとえば、'),
+     '書くところを先に自分で選べる日なら、案内を書きたいと思いました。', 'けれど、'),
     ('台所の片づけを人と進めるのは苦手だと思っていました。どんなときに家族へ声をかけたくなるのかはまだ分からない。',
      '物置の扉を閉じた。',
-     '分け方を先に相談できる朝なら、家族へ声をかけたいと思いました。', 'たとえば、'),
+     '分け方を先に相談できる朝なら、家族へ声をかけたいと思いました。', 'けれど、'),
     pytest.param(
         '花壇の手入れは一人でする方が好きだと思っていました。どんなときに花壇の手入れに加わりたくなるのかはまだ分からない。',
         '封筒を箱に入れた。',
@@ -479,32 +479,32 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     pytest.param(
         '手紙を書くのは好きだと思っていました。どんなときに手紙を書きたくなるのかはまだ分からない',
         '',
-        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'たとえば、',
+        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'けれど、',
         id='unpunctuated-focus'),
     pytest.param(
         '手紙を書くのは好きだと思っていました。どんなときに手紙を書きたくなるのかはまだ分からない',
         '物置の扉を閉じた。',
-        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'たとえば、',
+        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'けれど、',
         id='unpunctuated-focus-separate-action'),
     pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
         '',
-        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'けれど、',
         id='focus-on-a-separate-paragraph'),
     pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
         '棚の扉を閉じた。',
-        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'けれど、',
         id='grouped-thought-with-action'),
     pytest.param(
         '押し花は一人で続ける方が好きだと思っていました。\n\n台紙を選ぶ作業も好きだと思っていました。どんなときに友人へ相談したくなるのかはまだ分からない。',
         '棚の扉を閉じた。',
-        '先に用途を決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        '先に用途を決められる日なら、友人へ相談したいと思いました。', 'けれど、',
         id='three-thought-sentences-two-paragraphs-with-action'),
     pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
         '',
-        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'けれど、',
         id='three-thought-paragraphs'),
     pytest.param(
         '展示台は一人で組む方が好きだと思っていました。\n\nどんなときに隣の班へ声をかけたくなるのかはまだ分からない',
@@ -524,17 +524,17 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     pytest.param(
         '音を録るのは好きだと思っていました。どんなときに友人に録音を頼みたくなるのかはまだ分からない。',
         '物置の扉を閉じた。',
-        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'たとえば、',
+        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'けれど、',
         id='conditional-naraba'),
     pytest.param(
         'ミシンで小物を作るのは好きだと思っていました。どんなときに友人へ手伝いを頼みたくなるのかはまだ分からない。',
         '物置の扉を閉じた。',
-        '縫う順番を先に決められる日なら、私は、友人へ手伝いを頼みたいと思いました。', 'たとえば、',
+        '縫う順番を先に決められる日なら、私は、友人へ手伝いを頼みたいと思いました。', 'けれど、',
         id='self-subject-after-condition'),
     pytest.param(
         '紙を折って飾りを作るのは好きだと思っていました。どんなときに友人へ飾り付けを頼みたくなるのかはまだ分からない。',
         '物置の窓を閉じた。',
-        '材料を用意できたら、友人へ飾り付けを頼みたいと思いました。', 'たとえば、',
+        '材料を用意できたら、友人へ飾り付けを頼みたいと思いました。', 'けれど、',
         id='conditional-tara'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
@@ -604,7 +604,8 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     blocks = [*writer_memo, *action_blocks, answer]
     essay_focus = focus_block if focus_block.endswith(('。', '！', '!')) else focus_block + '。'
-    composed = [*before, f'{essay_focus}{lead_in}{answer}', *action_blocks]
+    composed_focus = focus_block.removesuffix('。') if lead_in == 'けれど、' else essay_focus
+    composed = [*before, f'{composed_focus}{lead_in}{answer}', *action_blocks]
     if not grouped and essay_focus != focus_block:
         punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
@@ -622,8 +623,8 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                                 'short_essay', ('short_essay',))
         with pytest.raises(PieceContractError):
             validate_piece_model_preservation(meaning, plan, altered, allow_bound_editorial=allowed)
-    if lead_in == 'ただ、' and not before:
-        previous = (f'{focus}たとえば、{answer}', *action_blocks)
+    if lead_in == 'けれど、' or (lead_in == 'ただ、' and not before and focus.endswith('。')):
+        previous = (*before, f'{essay_focus}たとえば、{answer}', *action_blocks)
         text = '\n\n'.join(previous)
         stored = PieceArtifact(previous, text, sha256(text.encode()).hexdigest(),
                                'short_essay', ('short_essay',))
@@ -712,6 +713,37 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             validate_piece_model_preservation(meaning, plan, packed_artifact, allow_bound_editorial=True)
 
 
+def test_recorded_plus_self_understanding_piece_keeps_the_open_condition_and_saved_body(
+        natural_refined_db, monkeypatch, tmp_path):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_model_source import NINE_B_MODEL
+
+    # Exact text of the recorded 9B field slots for the synthetic Dec 2 case.
+    raw = ('{"field_blocks":{'
+           '"answer_text_private_2":"描く花を先に決められたら、友人へ絵の下書きを頼みたいと思いました。",'
+           '"memo_0":"庭の花を描くのは好きだと思っていました。どんなときに友人へ絵の下書きを頼みたくなるのかはまだ分からない。",'
+           '"memo_action_1":"書斎の窓を閉じた。"}}')
+    fields = json.loads(raw)['field_blocks']
+    memo, action, answer = (fields[key] for key in ('memo_0', 'memo_action_1', 'answer_text_private_2'))
+    case_id = 'plus-self-understanding-home-answer-piece'
+    (tmp_path / (case_id + '.private.json')).write_text(json.dumps({'response': {
+        'model': NINE_B_MODEL, 'candidate_format': 'piece.field_slots.v1', 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}],
+    }}, ensure_ascii=False), encoding='utf-8')
+    monkeypatch.setenv('PIECE_MODEL_RECORDED_DIR', str(tmp_path))
+    state, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier='plus', case_id=case_id,
+        memo_text=memo, action_text=action, first_answer=answer, selection='自己理解',
+        paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
+                           '条件について聞かせてくださって、Emlisは少し知れました。'))
+    assert handoff.supplemental.answer_text_private == answer
+    seen = _provider(monkeypatch, case_id, fields, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    blocks = [memo.removesuffix('。') + 'けれど、' + answer, action]
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert len(seen) == 1
+    assert seen[0]['response']['choices'][0]['message']['content'] == raw
+
+
 @pytest.mark.parametrize('focus_stop', ['。', ''], ids=['punctuated', 'unpunctuated'])
 def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(
         natural_refined_db, monkeypatch, focus_stop):
@@ -741,7 +773,7 @@ def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     writer = [earlier + focus + action, action, answer]
     seen = _provider(monkeypatch, state['case_id'], writer, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    blocks = [earlier, focus.removesuffix('。') + '。たとえば、' + answer, action]
+    blocks = [earlier, focus.removesuffix('。') + 'けれど、' + answer, action]
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1
