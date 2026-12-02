@@ -112,10 +112,11 @@ def _check_formats(meaning, plan, payload: dict, artifact: PieceArtifact) -> Non
         _reject()
 
 
-def _review_original_artifact(source, owner, payload, artifact, *, original_memo_only=False):
+def _review_original_artifact(source, owner, payload, artifact, *, original_memo_only=False,
+                              select_long_memo=False):
     meaning = build_piece_source_meaning(source, expected_owner_id=owner,
         expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version,
-        original_memo_only=original_memo_only)
+        original_memo_only=original_memo_only, select_long_memo=select_long_memo)
     plan = compile_piece_artifact_plan(meaning)
     if artifact.format_type == 'short_essay' and artifact.eligible_formats == ('short_essay',):
         validate_piece_model_preservation(meaning, plan, artifact)
@@ -194,7 +195,12 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
             # A persisted draft may have been built with the full source or
             # with the thought-only policy. Reprove the complete selected
             # field under the same immutable original on visual-only updates.
-            return _review_original_artifact(source, owner, payload, artifact, original_memo_only=True)
+            try:
+                return _review_original_artifact(source, owner, payload, artifact, original_memo_only=True)
+            except PieceContractError:
+                # The long-thought scope is derived entirely from the same
+                # saved source and may not be chosen by a preview or its body.
+                return _review_original_artifact(source, owner, payload, artifact, select_long_memo=True)
     except PieceContractError:
         return 'ineligible'
     except (KeyError, TypeError, ValueError, UnicodeError, RecursionError):

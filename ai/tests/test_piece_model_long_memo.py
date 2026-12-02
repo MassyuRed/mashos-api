@@ -1,4 +1,5 @@
 """Keep one authored thought from a long saved record through normal admission."""
+import asyncio
 from dataclasses import replace
 import json
 
@@ -15,6 +16,9 @@ from cocolon_meaning_experience_engine.piece_v1c import (
 from piece_model_source import build_piece_model_messages
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
+from piece_v2_preview_service import PiecePreviewService
+from piece_v2_safety_review import review_prepared_original
+from piece_v2_source_adapter import PieceSavedHandoff, _saved_original
 
 
 FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし、予定より少し前に実際に返ってきました。'
@@ -60,17 +64,26 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(tie
     assert '展示の写真' not in wire_json and '会で頼まれた資料' not in wire_json
     assert len(control['content_selection']['field_slots']['memo_0']['selected']) == 3
 
-    def generate(body):
+    def candidate_input(body):
         receipt = receive_piece_model_candidate(prepared,
             raw_output=json.dumps({'field_blocks': {'memo_0': body}}, ensure_ascii=False),
             finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
             realization_profile=PROFILE)
+        return PieceModelInputV1(prepared, receipt)
+
+    def generate(body):
         return generate_piece_candidate(request.source, authenticated_owner_id='owner', tier=tier,
-            model_candidate=PieceModelInputV1(prepared, receipt))
+            model_candidate=candidate_input(body))
 
     assert generate(FOCUS)['piece_text'] == FOCUS
     with pytest.raises(PieceContractError, match='PIECE_CONTENT_UNAVAILABLE'):
         generate(FOCUS.replace('実際に返ってきました', '実際には返ってきませんでした'))
+
+    saved = _saved_original('owner', 'record', full_record, tier)
+    handoff = PieceSavedHandoff(saved, 'synthetic-thread', 1, b'{}')
+    preview = PiecePreviewService._assemble_original(handoff, dict(requested_format=None,
+        visual_selection=dict(theme_id=None, aspect_ratio=None, branding_mode=None)), candidate_input(FOCUS))
+    assert asyncio.run(review_prepared_original(preview)) == 'ready'
 
 
 @pytest.mark.parametrize('focus', [
