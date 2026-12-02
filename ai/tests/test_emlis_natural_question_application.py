@@ -482,6 +482,46 @@ def test_plus_self_understanding_opening_does_not_invent_how_an_independent_acti
     assert run(owner.get(user, parent)) == opened
 
 
+@pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
+def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    preference = '公演のチラシを配るのは好きだ'
+    focus = 'どんなときにチラシを配りたくなるのか'
+    memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past_id = insert_past(qdb, user, '前は公演のチラシなら、場所にかかわらず配るのが好きだと思っていました。')
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    for input_id in (parent, past_id):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [input_id, ['自己理解'], details])
+    raw = ('チラシを配るのが好きだということ、Emlis は受け取りました。'
+           'ただ、どんなときに配りたくなるのかはまだ分からないとのことですね。')
+    expected = f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
+    if case == 'past_tense':
+        expected = raw = f'{preference}と思っていたんですね。{focus}はまだ考えているところなんですね。'
+    elif case == 'different_topic':
+        expected = raw = raw.replace('チラシを配る', '会場を案内する')
+
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert opened['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == opened
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize('archived_9b', [False, True])
 def test_plus_self_understanding_first_skip_preserves_the_open_view(
         natural_questions, qdb, monkeypatch, archived_9b):

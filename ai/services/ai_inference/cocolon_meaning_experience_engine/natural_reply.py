@@ -1755,6 +1755,10 @@ _SELF_UNDERSTANDING_PAST_PREFERENCE = re.compile(
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
     rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)'
     r'(?:と思っていらっしゃる|とおっしゃる)(?P<ending>のですね。|中、)')
+_SELF_UNDERSTANDING_RECEIVED_OPENING = re.compile(
+    rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)ということ[、，]'
+    r'\s*Emlis\s*は受け取りました。\s*ただ[、，]'
+    rf'(?P<focus>{_SELF_UNDERSTANDING_CLAUSE})はまだ分からないとのことですね。')
 _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
 
 
@@ -1785,6 +1789,19 @@ def preserve_self_understanding_opening_time(reply, material):
     prior, focus = written
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
     if opening is None:
+        received = _SELF_UNDERSTANDING_RECEIVED_OPENING.fullmatch(reply.text)
+        if received is None:
+            return reply
+        # The writer can shorten the object in both clauses, but both still
+        # need to refer to the person's authored preference and uncertainty.
+        preference = prior.replace('のは好きだ', 'のが好きだ')
+        shorter = received['preference'].replace('のは好きだ', 'のが好きだ')
+        if preference != shorter and not preference.endswith(f'の{shorter}'):
+            return reply
+        object_text, particle, _ = shorter.partition('を')
+        concise_focus = focus.replace(f'に{object_text}を', 'に', 1) if particle else focus
+        if received['focus'] in {focus, concise_focus}:
+            return replace(reply, text=f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。')
         return reply
 
     action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
@@ -2808,6 +2825,34 @@ def _preserve_separate_action_cause(text, original):
     return text[:start] + written_action + closing + tail
 
 
+_WRITTEN_UNCONCERNED_REACTION = re.compile(
+    r'(?P<place>[^。！？、，\r\n]{3,60})に(?P<finding>[^。！？、，\r\n]{2,28})があった。'
+    r'(?:でも|けれど)[、，](?P<when>その場では|そのときは|その時は)気にならなかった。')
+
+
+def _preserve_separate_action_time(text, original):
+    """Keep the written reaction time when a reply puts it after a separate action."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    reaction = _WRITTEN_UNCONCERNED_REACTION.fullmatch(memo)
+    target = _INITIAL_ACTION_OBJECT.search(action)
+    if (reaction is None or target is None or target[1] in memo
+            or not source_context_allows_finite_hints(reaction['place'], reaction['finding'], action)
+            or not _bounded_structural_action_endpoint(action)):
+        return text
+    place, finding, when = reaction.group('place', 'finding', 'when')
+    action_forms = '|'.join(re.escape(form) for form in _separate_action_forms(action))
+    prefix = re.match(rf'(?:{action_forms})(?:後|あと)(?:で)?[、，][ \t\u3000]*'
+                      rf'{re.escape(place)}にある{re.escape(finding)}(?:は|が|も|にも)'
+                      r'気にならなかった(?:ん|の)ですね。', _top_level_text(text) or '')
+    if prefix is None or text[:prefix.end()] != prefix.group():
+        return text
+    return f'{place}に{finding}があったけれど、{when}気にならなかったんですね。{text[prefix.end():]}'
+
+
 _WRITTEN_SCENE_FEELING_CHANGE = re.compile(
     r'(?P<scene>[^。！？、，\r\n]{3,90})(?P<connector>[てで])[、，]'
     r'(?P<feeling>(?:思っていたより|思ったより|予想より|少し)?'
@@ -3378,6 +3423,13 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     written = _top_level_text(current)
     if written is None:
         return reply
+    if (not records and original.get('emotions') == ['喜び']
+            and not re.search(r'(?:心|気持ち|気分)(?:が|も)軽|ほっと|安心', written)):
+        visible = _top_level_text(reply.text) or ''
+        unwritten_relief = re.search(r'(?:心|気持ち|気分)が軽くなるような(?=喜びを感じ)', visible)
+        if unwritten_relief:
+            start, end = unwritten_relief.span()
+            reply = replace(reply, text=reply.text[:start] + reply.text[end:])
     history = '\n'.join(row['original'].get(key) or '' for row in records
                         for key in ('memo', 'memo_action'))
     separated = _preserve_separate_action_and_selection(reply, original, history)
@@ -3430,6 +3482,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if free_reception and not records:
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
+        text = _preserve_separate_action_time(text, original)
         text = _preserve_written_scene_feeling(text, original)
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
         text = _preserve_preference_and_realization_time(text, original)

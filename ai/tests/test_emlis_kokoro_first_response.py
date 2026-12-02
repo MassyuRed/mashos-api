@@ -38,6 +38,9 @@ def record(user, when, emotions, *, secret=False):
      '「すごく悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'),
     ('喜び', {}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'平穏': 'medium'}, 'plus', '今日はうれしいです。', None),
+    ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
     ('喜び', {'悲しみ': 'strong'}, 'plus', '姉から写真が届いた。', None),
     ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
 ])
@@ -51,12 +54,17 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     previous = record(user, before - timedelta(days=1), earlier)
     fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
     replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
+    replay_model_final = paid_opening and tier == 'plus' and memo == 'うれしいです。待っていた返事が届いたからです。'
     candidate = fallback
     if replay_model_opening:
         candidate = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
                      'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
                      'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
         fallback = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+    if replay_model_final:
+        candidate = ('待ちに待った返事が届いて、心が軽くなるような喜びを感じていらっしゃいますね。'
+                     'その「うれしい」という気持ち、Emlis も同じように受け取らせていただきました。')
+        fallback = candidate.replace('心が軽くなるような', '')
 
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query('update public.emotions set created_at=$2,memo=$3,memo_action=\'\',emotions=$4,emotion_details=$5 where id=$1',
@@ -67,7 +75,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         calls.append(material)
         return NaturalReply(candidate, provider.model, material.source_prefix_ref)
 
-    provider.model = QWEN_9B_NATURAL_ALIAS if replay_model_opening else 'self-hosted-test-9b'
+    provider.model = QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final else 'self-hosted-test-9b'
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
         assert user_id == user and current_id == parent and now == before
@@ -79,7 +87,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     service.paid_question_policy = paid_opening
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
-    has_question = paid_opening and tier == 'plus' and memo != '姉から写真が届いた。'
+    has_question = paid_opening and tier == 'plus' and memo.count('。') == 1 and memo != '姉から写真が届いた。'
     assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
     assert created['issued_count'] == int(has_question)
     observation = created['current_observation']

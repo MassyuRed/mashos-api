@@ -1070,6 +1070,45 @@ def test_free_calm_duration_repair_does_not_change_a_reported_quote():
     assert preserve_initial_request_and_time(reply, request, free_reception=True) == reply
 
 
+@pytest.mark.parametrize('variant', ['real-9b-replay', 'another-finding', 'authored-order', 'already-grounded'])
+def test_free_keeps_a_negated_reaction_separate_from_another_action(variant, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '洗ったカップの縁に小さな欠けがあった。でも、その場では気にならなかった。'
+    action = '玄関で靴をそろえた。'
+    follow = 'その平穏な気持ち、Emlis にも伝わってきます。'
+    grounded = '洗ったカップの縁に小さな欠けがあったけれど、その場では気にならなかったんですね。' + follow
+    raw = '玄関で靴をそろえた後、洗ったカップの縁にある小さな欠けにも気にならなかったんですね。' + follow
+    if variant == 'another-finding':
+        memo = '植木鉢の縁に小さな傷があった。でも、そのときは気にならなかった。'
+        action = '机の下で紙袋を折った。'
+        grounded = '植木鉢の縁に小さな傷があったけれど、そのときは気にならなかったんですね。' + follow
+        raw = '机の下で紙袋を折ったあとで、植木鉢の縁にある小さな傷は気にならなかったんですね。' + follow
+    elif variant == 'authored-order':
+        memo = '玄関で靴をそろえた後、' + memo
+    elif variant == 'already-grounded':
+        raw = grounded
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    expected = grounded if variant in ('real-9b-replay', 'another-finding') else raw
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+    assert len(calls) == 1
+
+
 _WIND_CHIME_MEMO = '今朝、作業室のそばの風鈴の音を聞いて、以前からあの短い音を聞くとほっとしていたんだと分かりました。'
 _WIND_CHIME_ACTION = '昼休みに小さな工具箱を拭きました。'
 _WIND_CHIME_OPENING = (
