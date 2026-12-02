@@ -55,7 +55,8 @@ def successful_response(content, *, completion_tokens=20):
 
 
 @pytest.mark.parametrize('outcome', ['compact', 'local_capacity', 'provider_unavailable'])
-def test_v24_leaf_compacts_only_the_over_limit_relations_example(monkeypatch, outcome):
+@pytest.mark.parametrize('large_phase', ['NODES', 'RELATIONS'])
+def test_v24_leaf_compacts_only_the_over_limit_example(monkeypatch, outcome, large_phase):
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     parent = prepared(['私は庭の土を確かめた。', '私は別の日に鉢を洗った。'], core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
     stage = core.prepare_semantic_leaf(parent, (parent.frozen.members[0].saved_record_ref,))
@@ -66,10 +67,10 @@ def test_v24_leaf_compacts_only_the_over_limit_relations_example(monkeypatch, ou
 
     def large_example(phase, **kwargs):
         lesson = example(phase, **kwargs)
-        return lesson + extra if phase == 'RELATIONS' and kwargs.get('leaf') else lesson
+        return lesson + extra if phase == large_phase and kwargs.get('leaf') else lesson
 
     def compare_messages(prepared, phase='PLAN', **kwargs):
-        if phase != 'RELATIONS':
+        if phase != large_phase:
             return build(prepared, phase, **kwargs)
         with monkeypatch.context() as normal:
             normal.setattr(core, '_semantic_occurrence_v6_example', example)
@@ -86,13 +87,16 @@ def test_v24_leaf_compacts_only_the_over_limit_relations_example(monkeypatch, ou
         messages = json.loads(request.content)['messages']
         phase = json.loads(messages[1]['content'])['author_phase']
         received.append(phase)
-        if phase == 'RELATIONS':
+        if phase == large_phase:
             assert len(core.semantic_map_canonical(original).encode()) + len(extra.encode()) > sources.SEMANTIC_MAX_PROMPT_BYTES
             assert len(core.semantic_map_canonical(messages).encode()) <= sources.SEMANTIC_MAX_PROMPT_BYTES
-            before, compact = (json.loads(view[1]['content']) for view in (original, messages))
-            assert probe._semantic_relation_fact_parts(compact) == before.pop('evidence_parts_by_unit')
-            assert {key: value for key, value in compact.items()
-                    if key not in {'fact_part_overrides', 'evidence_parts_sha256'}} == before
+            if phase == 'NODES':
+                assert messages[1] == original[1]
+            else:
+                before, compact = (json.loads(view[1]['content']) for view in (original, messages))
+                assert probe._semantic_relation_fact_parts(compact) == before.pop('evidence_parts_by_unit')
+                assert {key: value for key, value in compact.items()
+                        if key not in {'fact_part_overrides', 'evidence_parts_sha256'}} == before
             assert probe.semantic_output_schema(messages) == probe.semantic_output_schema(original)
             assert extra not in messages[0]['content']
             if outcome == 'provider_unavailable':
@@ -114,7 +118,12 @@ def test_v24_leaf_compacts_only_the_over_limit_relations_example(monkeypatch, ou
             assert (failure.value.status_code, failure.value.detail) == (503, 'analysis_model_source_unavailable')
 
     asyncio.run(scenario())
-    assert received == (['PLAN', 'NODES'] if outcome == 'local_capacity' else ['PLAN', 'NODES', 'RELATIONS'])
+    phases = ['PLAN', 'NODES', 'RELATIONS']
+    if outcome == 'local_capacity':
+        phases = phases[:phases.index(large_phase)]
+    elif outcome == 'provider_unavailable':
+        phases = phases[:phases.index(large_phase) + 1]
+    assert received == phases
 
 
 def test_progressing_phases_receive_fresh_clocks_and_keep_shared_tokens(monkeypatch, merge_exchange):

@@ -6855,11 +6855,15 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
         if direct_structure:
             guidance += _direct_structure_relation_guidance(material)
     messages = [dict(role='system', content=guidance), dict(role='user', content=_semantic_occurrence_message(material))]
+    extra_leaf_example = prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE and stage == 'LEAF' and bool(lesson)
+    if (extra_leaf_example and phase == 'NODES'
+            and len(semantic_map_canonical(messages).encode()) > SEMANTIC_MAP_MAX_PROMPT_BYTES):
+        # Keep the literal source and admitted PLAN; only the fictional example is optional.
+        messages[0]['content'] = source_instruction(instruction, material) + scoped_guidance
     if prepared.prompt_version in SEMANTIC_MAP_FACT_REFERENCE_PROFILES and phase == 'RELATIONS':
         maximum = SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES if stage == 'MERGE' else SEMANTIC_MAP_MAX_PROMPT_BYTES
         compact = _semantic_compact_relation_message(material, messages, maximum)
-        if (prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE and stage == 'LEAF' and lesson
-                and len(semantic_map_canonical(compact).encode()) > maximum):
+        if extra_leaf_example and len(semantic_map_canonical(compact).encode()) > maximum:
             # The fictional example is optional. Keep the real sources, admitted
             # nodes, and shared instructions available to the relation author.
             messages[0]['content'] = source_instruction(instruction, material) + scoped_guidance
