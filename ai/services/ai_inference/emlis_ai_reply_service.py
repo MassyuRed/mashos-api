@@ -164,7 +164,10 @@ async def render_emlis_ai_reply(
         from emlis_thread_factory import application_thread_service, schedule_initial_reply
         owner = application_thread_service()
         if owner.response_profile:
-            pending = writes_enabled() and callable(owner.natural_reply_source)
+            # The natural thread admits text from either memo field.
+            # Selection-only records are already saved and will not create a thread.
+            has_text = any(str(current_input.get(field) or "").strip() for field in ("memo", "memo_action"))
+            pending = has_text and writes_enabled() and callable(owner.natural_reply_source)
             if pending:
                 schedule_initial_reply(owner, user_id, str(current_input["id"]))
             return ReplyEnvelope(comment_text="", meta={
