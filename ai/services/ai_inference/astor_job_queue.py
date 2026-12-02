@@ -177,10 +177,11 @@ def _map_material_queue_rows(response):
     return rows
 
 
-async def _enqueue_map_material_change(row, now_dt):
-    """Refresh changed owner material without replacing any pending manual request."""
+async def _enqueue_map_refresh(row, now_dt):
+    """Update the owner's refresh reservation without overrunning a provider wait."""
     path = f"/rest/v1/{JOBS_TABLE}"
     key = {field: f"eq.{row[field]}" for field in ("job_key", "user_id", "job_type")}
+    manual = row["payload"].get("force") is True
     for _ in range(3):
         found = _map_material_queue_rows(await sb_get(
             path, params={**key, "select": "status,updated_at,payload,last_error", "limit": "1"}, timeout=6.0))
@@ -191,10 +192,11 @@ async def _enqueue_map_material_change(row, now_dt):
             pending = found[0]
             status = pending.get("status")
             if status == "queued":
+                if pending.get("last_error") == MAP_MODEL_RATE_LIMITED:
+                    return  # Keep the existing deadline and same-source checkpoints.
                 payload = pending.get("payload")
                 forced = isinstance(payload, dict) and payload.get("force") is True
-                if (row["payload"]["trigger"] != "emotion_submit" or forced
-                        or pending.get("last_error") == MAP_MODEL_RATE_LIMITED):
+                if not manual and (row["payload"]["trigger"] != "emotion_submit" or forced):
                     # The worker will load the new material at the reserved time.
                     return
             previous_updated_at = pending.get("updated_at")
@@ -203,8 +205,9 @@ async def _enqueue_map_material_change(row, now_dt):
                 raise RuntimeError("map_material_queue_invalid")
             updated_at = max(now_dt, previous + timedelta(microseconds=1)).isoformat().replace("+00:00", "Z")
             if status == "running":
-                # Invalidate the worker's completion fence without changing its request.
                 values = {"updated_at": updated_at, "last_error": "map_updated_while_running"}
+                if manual:
+                    values.update({field: row[field] for field in ("payload", "priority", "max_attempts")})
             elif status == "queued":
                 # Ordinary input keeps the trailing debounce and current retry budget.
                 values = {**row, "updated_at": updated_at, "last_error": None}
@@ -268,10 +271,12 @@ async def enqueue_job(
         "max_attempts": int(max_attempts or 8),
         "updated_at": now_iso,
     }
-    if (jt == "myprofile_latest_refresh_v1" and not row["payload"].get("force")
-            and row["payload"].get("trigger") in MAP_MATERIAL_CHANGE_TRIGGERS):
-        await _enqueue_map_material_change(row, now_dt)
-        return
+    if jt == "myprofile_latest_refresh_v1":
+        trigger = row["payload"].get("trigger")
+        force = row["payload"].get("force")
+        if (trigger == "manual" and force is True) or (trigger in MAP_MATERIAL_CHANGE_TRIGGERS and not force):
+            await _enqueue_map_refresh(row, now_dt)
+            return
 
     # 1) If running: update payload only
     patch_running = {

@@ -2139,6 +2139,9 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     if (inferred_cause and not source['past_user_records']
             and written['condition'] in visible and written['wish'] in visible
             and not any(_SELF_UNDERSTANDING_WRITTEN_REASON.search(text) for text in (memo, action, answer['text']))):
+        wish = f"{condition}{written['connector']}、{written['wish']}と思った"
+        if written['wish'].endswith('たい') and grounded_answer == f'{wish}んですね。':
+            grounded_answer = f'{wish}と聞けて、Emlisはうれしいです。'
         return replace(reply, text=grounded_answer)
     if not stated_condition or _written_self_understanding_open_record(source) is None or action.strip():
         return reply

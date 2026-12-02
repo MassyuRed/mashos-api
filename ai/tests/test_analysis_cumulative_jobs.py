@@ -256,6 +256,40 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await self._enqueue_material_change('emotion_submit')
         self.assertEqual(self.row, before)
 
+    async def test_manual_retry_joins_pending_provider_cooldown(self):
+        self.row.update(payload={'trigger': 'map_view', 'force': False, 'requested_at': 'existing-request'},
+            attempts=2, run_after='2026-11-08T00:03:00Z', last_error='analysis_model_rate_limited')
+        before = deepcopy(self.row)
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await queue.enqueue_job(job_key=self.row['job_key'], job_type=self.row['job_type'], user_id=OWNER,
+                payload={'trigger': 'manual', 'force': True}, debounce_seconds=20, priority=50)
+        self.assertEqual(self.row, before)
+
+    async def test_manual_retry_cannot_preempt_cooldown_concurrently_scheduled_by_the_worker(self):
+        self.row.update(status='running', attempts=2)
+        deferred = dict(self.row, status='queued', last_error='analysis_model_rate_limited',
+                        updated_at='2026-11-08T00:00:01Z', run_after='2026-11-08T00:03:01Z')
+
+        async def settle_before_patch(path, *, json, params, **kwargs):
+            self.row = deepcopy(deferred)
+            return await self._patch(path, json=json, params=params, **kwargs)
+
+        with (patch.object(queue, 'sb_get', self._read_material_job),
+              patch.object(queue, 'sb_patch', settle_before_patch)):
+            await queue.enqueue_job(job_key=self.row['job_key'], job_type=self.row['job_type'], user_id=OWNER,
+                payload={'trigger': 'manual', 'force': True}, debounce_seconds=20, priority=50)
+        self.assertEqual(self.row, deferred)
+
+    async def test_manual_retry_still_forces_an_ordinary_queued_job(self):
+        self.row.update(payload={'trigger': 'map_view', 'force': False}, run_after='2026-11-08T00:00:05Z')
+        force = {'trigger': 'manual', 'force': True}
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await queue.enqueue_job(job_key=self.row['job_key'], job_type=self.row['job_type'], user_id=OWNER,
+                payload=force, debounce_seconds=20, priority=50)
+        self.assertEqual(self.row['payload'], force)
+        self.assertEqual(self.row['status'], 'queued')
+        self.assertEqual(self.row['attempts'], 0)
+
     async def test_saved_input_extends_an_ordinary_queued_job_debounce(self):
         self.row.update(payload={'trigger': 'emotion_submit', 'force': False, 'requested_at': 'first-input'},
             attempts=1, run_after='2026-11-08T00:00:05Z')

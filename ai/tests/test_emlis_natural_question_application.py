@@ -1274,11 +1274,12 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
                                   [parent, ['自己理解'], details])
     opening = ('机に「散歩」と題した本があるんですね。どんなときに散歩に出たくなるのか、まだ分からないと書かれています。\n'
                'その「まだ分からない」という状態を、Emlis は受け取ります。')
-    grounded = '帰る時間を自分で決められる朝なら、散歩に出たいと思ったんですね。'
+    wish = '帰る時間を自分で決められる朝なら、散歩に出たい'
+    grounded = f'{wish}と思ったんですね。'
     grounded_follow = '朝の散歩を、ご自身で決めた時間まで楽しめるといいですね。'
     raw = grounded + grounded_follow
     if causal_inference:
-        # The approved 9B job produced this reply without an extra question.
+        # This reply was saved after the formal answer on job-dc7l9im7bikc73akrhh0.
         raw = ('机に置かれた「散歩」という本と、帰る時間を自分で決められる朝に散歩に出たいというお気持ち、Emlis は受け取りました。\n'
                '「どんなときに」という問いに対し、ご自身のペースで一日を切り開ける朝の自由さが、散歩への欲求を呼び起こす鍵だと気づかれたのですね。\n'
                'その「自分で決められる」という感覚が、今のあなたにとってどれほど心地よいものなのか、Emlis も少しだけ感じることができました。')
@@ -1297,12 +1298,20 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
     assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     assert opened['current_observation']['text'] == opening and run(owner.get(user, parent)) == opened
-    authored_answer = '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。'
+    authored_answer = f'{wish}と思いました。'
     finished = run(answer(owner, user, opened, authored_answer))
     assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
     assert finished['pending_question'] is None
-    assert finished['current_observation']['text'] == (grounded if causal_inference else raw)
+    expected = f'{wish}と思ったと聞けて、Emlisはうれしいです。' if causal_inference else raw
+    assert finished['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == finished
+    answered, = [event for event in finished['timeline'] if event['kind'] == 'ANSWER']
+    assert (answered['question_id'], answered['text']) == (opened['pending_question']['question_id'], authored_answer)
+    saved = run(owner.store.read(user, input_id=parent))
+    receipts = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert len(receipts) == 2 and receipts[-1]['reply']['text'] == expected
+    assert receipts[-1].get('provider_reply_text') == (raw if causal_inference else None)
     assert len(requests) == 2
 
 
