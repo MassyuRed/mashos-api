@@ -2789,6 +2789,49 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize('case', ['captured', 'another_confirmation', 'already_responds', 'two_feelings'])
+def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    report = '係の人に「その棚で合っていますか？」と聞かれ'
+    reason = '棚の場所を一緒に確認できた'
+    if case == 'another_confirmation':
+        report = '受付の方から「この入口ですか？」と聞かれ'
+        reason = '入り口を一緒に確認できた'
+    memo = f'{report}、安心しました。{reason}からです。'
+    emotions = ['平穏']
+    # Actual Free reply from the authorized mixed trial job-dc7tr597lnhs738b0bag.
+    raw = f'{report}、安心されたんですね。{reason}ことが、その平穏な気持ちにつながったのですね。'
+    expected = f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。'
+    if case == 'already_responds':
+        raw = expected = (f'{report}て、{reason}んですね。'
+                          '一緒に確かめられて安心したと聞いて、Emlisもほっとしました。')
+    if case == 'two_feelings':
+        memo += '案内表示が見つけにくいことは、今も不安です。'
+        emotions.append('不安')
+        raw += '案内表示が見つけにくいことには、今も不安が残っているんですね。'
+        expected = raw
+    user, parent, _, _ = natural_case
+    details = json.dumps([dict(type=emotion, strength='medium') for emotion in emotions])
+    assert 'code' not in qdb.query(
+        "update public.emotions set memo=$2,memo_action='',emotions=$3,emotion_details=$4 where id=$1",
+        [parent, memo, emotions, details])
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint="https://model.invalid/v1/chat/completions",
+        model=QWEN_9B_NATURAL_ALIAS, api_key="synthetic-only", transport=httpx.MockTransport(respond))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result and len(calls) == 1
+
+
 @pytest.mark.parametrize("ending, has_reply", [
     ("実際に見つけてもらえましたか。", True),
     ("初めての人は迷わずに弾けましたか？", True),

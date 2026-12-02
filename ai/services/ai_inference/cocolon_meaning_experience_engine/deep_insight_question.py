@@ -96,15 +96,26 @@ _THEME_CRITERION_ENDINGS = (
     "何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか",
     "何を目安に決めますか", "決め手は何ですか", "何を基準にしますか", "何を目安にしますか",
 )
-_THEME_START_ORDER_CHOICES = ("どれから取りかかるか", "どちらを先にするか")
+_THEME_START_ORDER_CHOICE_GROUPS = (
+    ("どれから取りかかるか", "どれから始めるか"),
+    ("どちらを先にするか", "どちらから取りかかるか"),
+)
 _THEME_START_ORDER_ENDINGS = (*_THEME_CRITERION_ENDINGS, "を決める基準は何ですか")
-_THEME_AFTER_START_ORDER = "(?:" + "|".join(f"(?<={choice})" for choice in _THEME_START_ORDER_CHOICES) + ")"
-_THEME_WITHOUT_START_ORDER = "".join(f"(?<!{choice})" for choice in _THEME_START_ORDER_CHOICES)
+_THEME_WITHOUT_START_ORDER = "".join(
+    f"(?<!{choice})" for group in _THEME_START_ORDER_CHOICE_GROUPS for choice in group
+)
+
+
+def _theme_start_order_aliases(choices):
+    endings = _THEME_START_ORDER_ENDINGS
+    pattern = re.compile("(?:" + "|".join(choices) + ")(?:" + "|".join(endings) + r")\Z")
+    return pattern, tuple(choice + ending for choice in choices for ending in endings)
+
+
 _THEME_WORDING_ALIASES = (
     (re.compile("|".join(_THEME_DEGREE_ALIASES)), _THEME_DEGREE_ALIASES),
-    # A nominalized criterion is equivalent only after the same explicit choice.
-    (re.compile(_THEME_AFTER_START_ORDER + "(?:" + "|".join(_THEME_START_ORDER_ENDINGS) + r")\Z"),
-     _THEME_START_ORDER_ENDINGS),
+    # Keep the choice scope when both the choice wording and criterion are changed.
+    *(_theme_start_order_aliases(group) for group in _THEME_START_ORDER_CHOICE_GROUPS),
     (re.compile(_THEME_WITHOUT_START_ORDER + "(?:" + "|".join(_THEME_CRITERION_ENDINGS) + r")\Z"),
      _THEME_CRITERION_ENDINGS),
 )

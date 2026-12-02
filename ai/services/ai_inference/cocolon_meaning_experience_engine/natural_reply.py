@@ -2976,6 +2976,27 @@ _INITIAL_SELF_UNDERSTANDING = re.compile(
     r'(?P<wish>[^。！？、，「」『』\r\n]{1,24}たい)と思うことがある。')
 _INITIAL_WRITTEN_REFLECTION = re.compile(
     r'(?P<setting>家で|帰宅して)、そのことを(?P<note>ノート|手帳)に一行書いた。')
+_INITIAL_REPORTED_RELIEF = re.compile(
+    r'(?P<report>[^。！？「」『』、，\r\n]{1,32}(?:に|から)(?:「[^「」『』\r\n]+」|『[^「」『』\r\n]+』)と聞かれ)'
+    r'[、，]安心しました。(?P<reason>[^。！？「」『』、，\r\n]{2,80}できた)からです。?')
+
+
+def _receive_initial_reported_relief(reply, original):
+    """Have Emlis respond to the stated reason for relief."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if original.get('emotions') != ['平穏'] or (original.get('memo_action') or '').strip():
+        return reply
+    written = _INITIAL_REPORTED_RELIEF.fullmatch((original.get('memo') or '').strip())
+    if written is None:
+        return reply
+    report, reason = written.group('report', 'reason')
+    if not source_context_allows_finite_hints(reason) or _WRITER_RELATIVE_REASON.search(reason):
+        return reply
+    if reply.text != (f'{report}、安心されたんですね。'
+                      f'{reason}ことが、その平穏な気持ちにつながったのですね。'):
+        return reply
+    return replace(reply, text=f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。')
 
 
 def _receive_initial_self_understanding(reply, original):
@@ -3894,7 +3915,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     original = material['current']
     records = material.get('past_user_records', ())
     if free_reception and not records:
-        received = _receive_initial_self_understanding(reply, original)
+        received = _receive_initial_reported_relief(reply, original)
+        if received == reply:
+            received = _receive_initial_self_understanding(reply, original)
         if received == reply:
             received = _receive_initial_praise_contrast(reply, original)
         if received == reply:

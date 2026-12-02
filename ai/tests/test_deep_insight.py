@@ -773,17 +773,20 @@ def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
     assert same_question.json()["question_text"] == shown["question_text"]
 
 
-@pytest.mark.parametrize("history", ["same-choice", "different-condition", "quoted"])
-@pytest.mark.parametrize("theme,scene,scene_text,choice,prior_ending,other_scene,other_angle,alternate_body", [
+@pytest.mark.parametrize("history", ["same-choice", "rephrased-choice", "different-condition", "different-choice-count", "quoted"])
+@pytest.mark.parametrize("theme,scene,scene_text,choice,other_wording,other_count,prior_ending,other_scene,other_angle,alternate_body", [
     ("これからのこと", "several_goals", "始めてみたいことがいくつかあるとき",
-     "どれから取りかかるか", "何を基準に決めますか", "change_habits", "change",
+     "どれから取りかかるか", "どれから始めるか", "どちらを先にするか", "何を基準に決めますか", "change_habits", "change",
      "残したい習慣について、暮らしにどんな変化があれば、やり方を見直しますか？"),
     ("仕事・学び", "scope", "進めている課題に新しい依頼や情報が加わったとき",
-     "進めていた作業と追加で必要になった対応のどちらを先にするか", "何を目安に決めますか", "feedback", "cue",
+     "進めていた作業と追加で必要になった対応のどちらを先にするか",
+     "進めていた作業と追加で必要になった対応のどちらから取りかかるか",
+     "進めていた作業と追加で必要になった対応のどれから取りかかるか",
+     "何を目安に決めますか", "feedback", "cue",
      "どこを直すか決める前に、相手の指摘のどんな点を確かめますか？"),
 ], ids=["several-goals", "work-scope"])
 def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase(
-        api_harness, monkeypatch, history, theme, scene, scene_text, choice, prior_ending,
+        api_harness, monkeypatch, history, theme, scene, scene_text, choice, other_wording, other_count, prior_ending,
         other_scene, other_angle, alternate_body):
     from cocolon_meaning_experience_engine.deep_insight_question import (
         _normal, _text_key, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
@@ -792,7 +795,8 @@ def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase
     client, state, _, _, _ = api_harness
     next_at = "2026-11-22T07:00:00Z"
     state.update(can_use_records=False, theme_available_today=False, theme_next_available_at=next_at)
-    earlier = f"{scene_text}、{choice}、{prior_ending}？"
+    earlier_choice = {"rephrased-choice": other_wording, "different-choice-count": other_count}.get(history, choice)
+    earlier = f"{scene_text}、{earlier_choice}、{prior_ending}？"
     actual_body = f"{choice}を決める基準は何ですか？"
     answer = "あとで戻せるものから先に確認します。"
     prepare, storage = api.prepare_question_material, api.sb_post_rpc
@@ -858,7 +862,8 @@ def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase
     reply = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
     assert reply.status_code == 200 and reply.json()["status"] == "issued"
     question = reply.json()["question"]
-    assert question["question_text"].endswith(alternate_body if history == "same-choice" else actual_body)
+    repeated = history in ("same-choice", "rephrased-choice")
+    assert question["question_text"].endswith(alternate_body if repeated else actual_body)
     assert len(writes) == 1
     saved = client.post("/deep-insight/answers", headers=AUTH, json={"question_id": question["id"], "answer_text": answer})
     assert saved.status_code == 200
