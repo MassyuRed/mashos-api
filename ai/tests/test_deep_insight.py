@@ -673,9 +673,12 @@ def test_plus_theme_reuses_another_position_after_an_answered_degree_alias_in_an
     ("何を基準に決めますか？", False, True),
     ("何を基準にしますか？", False, True),
     ("何を目安に決めますか？", False, True),
+    ("何を目安にしますか？", False, True),
     ("決め手は何ですか？", False, True),
     ("何を決め手にしますか？", True, False),
     ("何を基準にしますか？", True, False),
+    ("何を目安にしますか？", True, False),
+    ("「何を目安にしますか？」", False, False),
     ("「何を決め手にしますか？」", False, False),
 ])
 def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
