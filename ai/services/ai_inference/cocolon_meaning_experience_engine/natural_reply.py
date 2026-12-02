@@ -1737,13 +1737,20 @@ def _has_unbound_question_marker(text, writer):
     visible = _top_level_text(text)
     if visible is None or _QUESTION_MARKER.search(visible):
         return True
-    authored = [
-        field['text']
-        for record in writer.get('records', ())
-        if record.get('scope') == 'CURRENT_INPUT' and record.get('active_state') != 'PENDING'
-        for field in record.get('active_fields', ())
-        if field.get('source_role') in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'}
-    ]
+    current = next((record for record in writer.get('records', ())
+                    if record.get('scope') == 'CURRENT_INPUT'), {})
+    if current.get('active_state') != 'PENDING':
+        authored = [field['text'] for field in current.get('active_fields', ())
+                    if field.get('source_role') in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'}]
+    else:
+        # A literal quote in the one saved answer is available before its
+        # meaning is resolved. Never read the adjoining AI question as evidence.
+        answers = [source for source in current.get('unresolved_sources', ())
+                   if source.get('source_role') == 'SUPPLEMENTAL_ANSWER']
+        if (writer.get('response_purpose', {}).get('stage') != 'REFINED' or len(answers) != 1
+                or current.get('correction_targets') or writer.get('user_frame_feedback')):
+            return True
+        authored = list(answers[0]['fields'].values())
     for match in _REPORTED_QUESTION_QUOTE.finditer(text):
         start, end = match.span('attribution')
         if visible[start:end] == match['attribution'] and any(match['quote'] in field for field in authored):

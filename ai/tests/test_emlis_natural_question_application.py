@@ -664,6 +664,43 @@ def test_home_receives_a_past_view_without_making_it_current(
         assert receipts[1]['provider_reply_text'] == answered
 
 
+@pytest.mark.parametrize('exact', [True, False])
+def test_plus_refined_preserves_only_the_quote_written_in_the_saved_answer(
+        natural_questions, qdb, monkeypatch, exact):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = '庭の花を描くのは好きだと思っていました。どんなときに友人へ絵の下書きを頼みたくなるのかはまだ分からない。'
+    written_quote = '「その棚で合っていますか？」'
+    written = f'職員から{written_quote}と聞かれたあとで、描く花を先に決められたら、友人へ絵の下書きを頼みたいと思いました。'
+    quote = written_quote if exact else '「その棚で本当に合っていますか？」'
+    opening = '庭の花を描くのは好きだと思っていたんですね。下書きを頼みたくなる場面は、まだ分からないんですね。'
+    refined = (f'職員から{quote}と聞かれたあと、描く花を先に決められたら、下書きを頼みたいと思ったんですね。'
+               '花を決めてから頼みたいことが、Emlisには伝わりました。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(json.loads(request.content)['messages'][-1]['content']))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': opening if len(calls) == 1 else refined}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    result = run(answer(owner, user, opened, written))
+    assert len(calls) == 2 and calls[1]['records'][0]['active_state'] == 'PENDING'
+    assert result['answer_saved'] and result['issued_count'] == 1
+    assert result['state'] == ('COMPLETED' if exact else 'RESPONSE_FAILED')
+    if exact:
+        assert result['current_observation']['text'] == refined
+    assert run(owner.get(user, parent)) == result
+
+
 @pytest.mark.parametrize('case', [
     'free', 'free-reworded', 'free-quote', 'free-written-reason',
     'plus-answer', 'plus-skip', 'plus-reworded', 'plus-already-past', 'plus-other-focus',
