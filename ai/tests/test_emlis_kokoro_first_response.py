@@ -23,6 +23,9 @@ _TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持�
                  'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
                  'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
 _TODAY_JOY_CURRENT_ONLY = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+_WRITTEN_MILD_SADNESS = '少し悲しかったです。'
+_PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
+                                 '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
 
 
 def record(user, when, emotions, *, secret=False):
@@ -42,6 +45,11 @@ def record(user, when, emotions, *, secret=False):
     ('悲しみ', {'悲しみ': 'weak'}, 'plus', 'すごく悲しかったです。',
      '前日の記録にも悲しみがあり、今回はそのときより強く記録していましたね。\n'
      '「すごく悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'),
+    ('悲しみ', {'悲しみ': 'strong'}, 'plus', _WRITTEN_MILD_SADNESS, _PREVIOUS_STRONG_SADNESS_REPLY),
+    ('悲しみ', [{'悲しみ': 'strong'}, {'怒り': 'strong'}], 'plus', _WRITTEN_MILD_SADNESS, _PREVIOUS_STRONG_SADNESS_REPLY),
+    ('悲しみ', {'悲しみ': 'weak'}, 'plus', _WRITTEN_MILD_SADNESS, None),
+    ('悲しみ', {'怒り': 'strong'}, 'plus', _WRITTEN_MILD_SADNESS, None),
+    ('悲しみ', {}, 'plus', _WRITTEN_MILD_SADNESS, None),
     ('喜び', {}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'平穏': 'medium'}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'喜び': 'strong'}, 'plus', '少しうれしかったです。',
@@ -64,7 +72,10 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
     user, parent, service, calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
-    selection = {**record(user, before, {label: 'strong' if label == '悲しみ' else 'medium'}), 'id': parent}
+    strength = 'medium'
+    if label == '悲しみ':
+        strength = 'weak' if memo == _WRITTEN_MILD_SADNESS else 'strong'
+    selection = {**record(user, before, {label: strength}), 'id': parent}
     earlier_selections = earlier if isinstance(earlier, list) else [earlier]
     previous = [record(user, before - timedelta(days=1) + timedelta(minutes=index), selected)
                 for index, selected in enumerate(earlier_selections) if selected]
@@ -118,10 +129,14 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
             assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
-    assert run(restarted.get(user, parent))['current_observation'] == observation
+    reopened = run(restarted.get(user, parent))
+    assert reopened['current_observation'] == observation
+    assert reopened['pending_question'] == created['pending_question'] and reopened['revision'] == created['revision']
     if previous:
         previous[0]['is_secret'] = True
-    assert run(restarted.get(user, parent))['current_observation']['text'] == fallback
+    reopened = run(restarted.get(user, parent))
+    assert reopened['current_observation']['text'] == fallback
+    assert reopened['pending_question'] == created['pending_question'] and reopened['revision'] == created['revision']
     assert len(calls) == 1
     assert all(row['id'] not in calls[0].material_json for row in previous)
 

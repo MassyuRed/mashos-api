@@ -502,6 +502,11 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '封筒を箱に入れた。',
         '使う糸を先に選べる日なら、家族へ声をかけたいと思いました。', 'たとえば、',
         id='authored-emphatic-focus-grouped'),
+    pytest.param(
+        '音を録るのは好きだと思っていました。どんなときに友人に録音を頼みたくなるのかはまだ分からない。',
+        '物置の扉を閉じた。',
+        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'たとえば、',
+        id='conditional-naraba'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -546,6 +551,11 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     if action:
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, action, f'そのおかげで、{answer}'), tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    if 'ならば、' in answer:
+        changed = answer.replace('ならば、', 'なら、', 1)
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, *action_blocks, changed), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     if focus_block.endswith(('！', '!')):
         softened = focus_block[:-1] + '。'
@@ -612,7 +622,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                  '余裕のある朝なら、手紙を書きたいと思いました。', id='different-activity'),
     pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
-        '棚の扉を閉じた。', '余裕のある朝なら、手紙を書きたいと思いました。',
+        '棚の扉を閉じた。', '余裕のある朝ならば、手紙を書きたいと思いました。',
         id='different-activity-with-two-thought-paragraphs'),
 ])
 def test_plus_open_focus_does_not_extend_answer_admission(natural_refined_db, monkeypatch, memo, action, answer):

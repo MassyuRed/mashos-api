@@ -1748,7 +1748,7 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
-    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
+    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?)[、，]?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
 _SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
@@ -1762,6 +1762,9 @@ _SELF_UNDERSTANDING_RECEIVED_OPENING = re.compile(
 _SELF_UNDERSTANDING_JOINED_OPENING = re.compile(
     rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})[、，]?という(?:お?気持ち|こと)と[、，]?'
     r'(?P<joined>[^。．.!！?？\r\n]+)[。．.]')
+_SELF_UNDERSTANDING_EMERGENT_WISH = re.compile(
+    r'「(?P<wish>[^「」『』。！？\r\n]{2,48})かもしれない」'
+    r'(?P<claim>という(?:新しい|新たな)?可能性が(?:芽生え|生まれ)(?:ている|た))')
 _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
 _SELF_UNDERSTANDING_CAUSAL_WISH = re.compile(
     r'(?:気持ち|意欲|欲求)を(?:呼び起こす|引き出す)(?:鍵|理由|きっかけ)だ')
@@ -1788,8 +1791,9 @@ def _written_self_understanding_open_record(source):
 
 
 def preserve_self_understanding_opening_time(reply, material):
-    """Keep a plainly authored prior view in the opening the 9B phrased as current."""
+    """Keep the prior view and the open focus on the terms the person wrote."""
     from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _OPEN_SELF_UNDERSTANDING
 
     source = json.loads(material.material_json)
     written = _written_self_understanding_open_record(source)
@@ -1813,6 +1817,16 @@ def preserve_self_understanding_opening_time(reply, material):
 
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
     if opening is None:
+        projected = _SELF_UNDERSTANDING_EMERGENT_WISH.search(reply.text)
+        if projected is not None and not (source['current'].get('memo_action') or '').strip():
+            target = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{focus}はまだ分からない')
+            wish = projected['wish']
+            start, end = projected.span('claim')
+            # The projected wish must refer to the exact activity in the
+            # unanswered focus, and the accompanying claim must be outside a quote.
+            if (target is not None and wish in {target['activity'] + 'たくなる', target['activity'] + 'たいと思う'}
+                    and visible[start:end] == projected['claim']):
+                return replace(reply, text=grounded_opening)
         joined = _SELF_UNDERSTANDING_JOINED_OPENING.match(visible)
         if (joined is not None and action_object
                 and comparison_text(prior) == comparison_text(joined['view'])
@@ -1967,7 +1981,7 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
         wish_stem = match['wish'].removesuffix('たくない').removesuffix('たい')
         if 'は' in match['condition'] or not source_context_allows_finite_hints(match['condition'], wish_stem):
             return None
-        wish = f"{match['condition']}なら、{match['wish']}"
+        wish = f"{match['condition']}{match['connector']}、{match['wish']}"
         ending = 'と思った' if match['ending'].startswith('と') else ''
         written = _written_self_understanding_open_record(source)
         if written is None or not question.prompt_private.startswith(f'「{written[1]}」について、'):

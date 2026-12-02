@@ -440,7 +440,7 @@ def test_plus_theme_reuses_another_position_after_an_answered_degree_alias_in_an
     state.update(can_use_records=False, theme_available_today=True)
     theme = "これからのこと"
     first_body = "ほかの予定と両立するには、どのくらいの時間まで使えそうですか？"
-    second_body = "どれから取りかかるかを決める基準は何ですか？"
+    second_body = "取りかかる順番を決める基準は何ですか？"
     prepare = api.prepare_question_material
     saved_rpc = api.sb_post_rpc
     drafts, writes, lookups = [], [], []
@@ -601,6 +601,84 @@ def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
     same_question = client.get(f"/deep-insight/questions/{shown['id']}", headers=AUTH)
     assert same_question.json() == answered.json()["question"]
     assert same_question.json()["question_text"] == shown["question_text"]
+
+
+@pytest.mark.parametrize("history", ["same-choice", "different-condition", "quoted"])
+def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase(api_harness, monkeypatch, history):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _normal, _text_key, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
+    )
+
+    client, state, _, _, _ = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    theme = "これからのこと"
+    earlier = "始めてみたいことがいくつかあるとき、どれから取りかかるか、何を基準に決めますか？"
+    actual_body = "どれから取りかかるかを決める基準は何ですか？"
+    alternate_body = "残したい習慣について、暮らしにどんな変化があれば、やり方を見直しますか？"
+    answer = ("早起きが難しい勤務になったら、散歩を昼休みに移します。" if history == "same-choice"
+              else "一週間で試せるものから始めます。")
+    prepare, storage = api.prepare_question_material, api.sb_post_rpc
+    first_key = _theme_position_key(theme, "several_goals", "priority")
+    drafts, writes = [], []
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        assert material == {"questions": []}
+        if excluded_theme_keys:
+            assert excluded_theme_keys == (first_key,)
+        position = ("change_habits", "change") if excluded_theme_keys else ("several_goals", "priority")
+        return prepare(material, lane=lane, theme=theme, excluded_theme_keys=excluded_theme_keys,
+            choose_theme=lambda options: next(option for option in options if option[0] in position))
+
+    async def generate(system, payload):
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            body = (actual_body, alternate_body)[len(drafts)]
+            drafts.append(body)
+            return json.dumps({"question": body}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        return '{"verdict":"accept"}'
+
+    async def get(path, *, params, timeout, read_retry_count):
+        assert path == "/rest/v1/deep_insight_questions" and read_retry_count == 0
+        assert params["user_id"] == f"eq.{OWNER}" and params["answered_at"] == "not.is.null" and params["theme"] == f"neq.{theme}"
+        assert _text_key(_normal(earlier)) in params["text_key"] and not writes
+        older = earlier
+        if history == "different-condition":
+            older = "期限が迫っていて、" + older
+        elif history == "quoted":
+            older = older.replace("何を基準に決めますか", "「何を基準に決めますか」")
+        return httpx.Response(200, json=[{"question_text": older}])
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            writes.append(payload)
+            question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+            state.update(theme=question, theme_available_today=False)
+            return httpx.Response(200, json={"status": "issued", "question": question})
+        if name == "deep_insight_answer_and_refresh":
+            assert payload["p_answer_text"] == answer and payload["p_enqueue_map"] is True
+            question = {**state["theme"], "answer_text": answer, "answered_at": "2026-11-21T10:00:00Z"}
+            state.update(theme=question)
+            return httpx.Response(200, json={"inserted": True, "question": question})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_question_id"] == QUESTION
+            return httpx.Response(200, json=state["theme"])
+        return await storage(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "sb_get", get)
+
+    reply = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert reply.status_code == 200 and reply.json()["status"] == "issued"
+    question = reply.json()["question"]
+    assert question["question_text"].endswith(alternate_body if history == "same-choice" else actual_body)
+    assert len(writes) == 1
+    saved = client.post("/deep-insight/answers", headers=AUTH, json={"question_id": question["id"], "answer_text": answer})
+    assert saved.status_code == 200
+    read = client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH)
+    assert read.json() == saved.json()["question"]
+    assert read.json()["question_text"] == question["question_text"]
 
 
 def test_theme_notification_is_explicit_private_opt_in(api_harness):

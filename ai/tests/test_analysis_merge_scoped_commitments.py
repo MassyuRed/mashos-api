@@ -592,6 +592,94 @@ def test_plus_map_updates_two_independent_choices_from_written_scopes(choice_sql
     asyncio.run(check())
 
 
+@pytest.mark.parametrize('variant', ['speaker', 'other_actor', 'no_actor', 'wish'])
+def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_source, monkeypatch, variant):
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    notes = ('予算が残っていたので、私は木製の額を買った。',
+             '予算が残っていなかったので、私は木製の額を買わなかった。',
+             '私は、名札がそろったので、作品の受け渡しを引き受けた。')
+    refused = '私は、名札が足りなかったので、作品の受け渡しを断った。'
+    if variant != 'speaker':
+        changes = {'other_actor': ('ので、作品', 'ので、姉は作品'), 'no_actor': ('私は、', ''),
+                   'wish': ('断った。', '断りたいと思った。')}
+        refused = refused.replace(*changes[variant])
+
+    def insert(index, note):
+        result = db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [str(UUID(int=1101 + index)), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
+             note, '', ['生活'], ['平穏'], '[]'])
+        assert 'code' not in result, result
+
+    def reply(request):
+        body = json.loads(request.content)
+        kind, phase, authored = bind_reply(body['messages'])
+        assert kind == 'DIRECT'
+        if phase == 'RELATIONS':
+            authored['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(authored)))]))
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    def view(report):
+        return service.map_response_for_renderer(report, 'semantic.v3')
+
+    async def check():
+        for index, note in enumerate(notes[:2]):
+            insert(index, note)
+        initial = view(await service.ensure_map(OWNER, model_source=source))
+        assert initial['report_id'] and initial['refreshed']
+        monthly = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
+        assert monthly['report_id'] == initial['report_id']
+        sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+        insert(2, notes[2])
+        insert(3, refused)
+
+        updated = view(await service.ensure_map(OWNER, model_source=source))
+        assert updated['refreshed'] and updated['report_id'] != initial['report_id']
+        axes = updated['meta']['overview']['primary_structures']
+        assert axes[0] == initial['meta']['overview']['primary_structures'][0]
+        edges = updated['meta']['edges']
+        if variant == 'speaker':
+            assert [axis['title'] for axis in axes] == ['木製の額を買う条件', '作品の受け渡しを引き受ける条件']
+            assert '名札の状況' in axes[1]['description']
+            assert '名札がそろったので、作品の受け渡しを引き受けました。' in axes[1]['description']
+            assert '名札が足りなかったので、作品の受け渡しを断りました。' in axes[1]['description']
+            edge, = (edge for edge in edges if {edge['from_ref'], edge['to_ref']} == set(axes[1]['node_refs']))
+            assert edge['label'] == ('名札がそろった → 私は作品の受け渡しを引き受けた／'
+                                     '名札が足りなかった → 私は作品の受け渡しを断った')
+        else:
+            assert len(axes) == len(edges) == 1 and '受け渡し' not in updated['content_text']
+        current = view(await service.ensure_map(OWNER, ensure=False))
+        detail = view(await get_detail(user_id=OWNER, family='self_structure', report_id=updated['report_id']))['item']
+        assert updated['report_id'] == current['report_id'] == detail['id']
+        assert updated['content_text'] == current['content_text'] == detail['content_text']
+        assert updated['meta'] == current['meta'] == detail['content_json']['watashiMap']
+        assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == monthly
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize('variant', ['authored', 'fallback', 'wrong_object', 'other_actor', 'same_condition', 'split_reason'])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view

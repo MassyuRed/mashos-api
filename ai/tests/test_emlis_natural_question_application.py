@@ -418,6 +418,18 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
     ('古本市では一人で棚を見るのが好きだ', 'どんなときに友人を誘いたくなるのか',
      '古本市で一人で棚を見るのが好きだとおっしゃるのですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。',
      '古本市では一人で棚を見るのが好きだと思っていたんですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。'),
+    pytest.param(
+        '古本市では一人で棚を見るのが好きだ', 'どんなときに友人を誘いたくなるのか',
+        ('古本市でのあなたの気持ちの変化、Emlis は確かに受け取りました。'
+         '以前は「一人で棚を見ること」を好んでいたのが、今は「一人で見るのが好き」という感覚の中に、'
+         '「友人を誘いたくなるかもしれない」という新しい可能性が芽生えているのですね。\n\n'
+         'この「まだ分からない」という部分に、一人の静かな時間と、誰かと共有したいという温かい期待が両方含まれているように感じます。'
+         '古本市という場所が、あなたの内側にあるこの小さな変化を優しく映し出してくれているのかもしれません。\n\n'
+         'このように、自分の好みが少しずつ色づいていくのを実感できたことは、とても貴重な気づきだと思います。'
+         'Emlis も、あなたが古本市でどんな出会いや発見をしながら、その「分からない」が'
+         'いつか形になっていくのか、一緒に見守りたいと思います。'),
+        '古本市では一人で棚を見るのが好きだと思っていたけれど、どんなときに友人を誘いたくなるのかはまだ分からないんですね。',
+        id='actual-book-market-projected-wish'),
     ('庭の手入れは一人でするのが好きだ', 'どんなときに家族を誘いたくなるのか',
      '庭の手入れは一人でするのが好きだと思っていたんですね。家族を誘う条件はまだ分からないんですね。',
      '庭の手入れは一人でするのが好きだと思っていたんですね。家族を誘う条件はまだ分からないんですね。'),
@@ -436,6 +448,10 @@ def test_plus_self_understanding_preserves_written_past_preference(
     details = json.dumps([dict(type='自己理解', strength='medium')])
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
                                   [parent, ['自己理解'], details])
+    if preference.startswith('古本市では'):
+        past = insert_past(qdb, user, '前は、古本市では棚を一人で見て回る方が好きだと思っていました。')
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [past, ['自己理解'], details])
     requests = []
 
     def complete(request):
@@ -452,6 +468,7 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert opened['current_observation']['text'] == accepted
     assert run(owner.get(user, parent)) == opened
     assert len(requests) == 1
+    assert [record['scope'] for record in json.loads(requests[0]['messages'][-1]['content'])['records']] == ['CURRENT_INPUT']
 
 
 def test_plus_self_understanding_opening_does_not_invent_how_an_independent_action_felt(
@@ -786,6 +803,9 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
      '担当する場所を先に選べる日なら、花壇の手入れに加わりたいと聞けて、Emlisはうれしいです。'),
     ('途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思いました。',
      '途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思ったことも、'
+     'Emlisは大切に受け止めています。'),
+    ('途中で役目を交代できない日ならば、花壇の手入れに加わりたくないと思いました。',
+     '途中で役目を交代できない日ならば、花壇の手入れに加わりたくないと思ったことも、'
      'Emlisは大切に受け止めています。'),
 ])
 def test_plus_self_understanding_answer_changes_the_reception_itself(

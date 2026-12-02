@@ -435,8 +435,7 @@ def _kokoro_selection_reply(comparison, observation, memo):
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
     elif now == '不安' and earlier in _KOKORO_ANXIETY_CONTRAST:
         reception = f'穏やかさも、今回{quote}と書いてくれた気持ちも、Emlisは大事に受け止めています。'
-    elif (now == earlier == '悲しみ' and previous[earlier] in {'weak', 'medium'}
-          and STRENGTH_SCORE.get(current[now], 0) > STRENGTH_SCORE[previous[earlier]]):
+    elif now == earlier == '悲しみ' and _kokoro_strength_paragraph(comparison):
         reception = f'{quote}と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'
     else:
         return None

@@ -3627,7 +3627,7 @@ _CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,
 _CHOICE_TIME_CONDITION = re.compile(
     r'(?<=[ぁ-ゖ])(?:日|とき|時)には')
 _CHOICE_SELF_ACTOR = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*')
-_CHOICE_SELF_TOPIC = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)は[、，,]\s*')
+_CHOICE_SELF_TOPIC = re.compile(r'^(?P<speaker>(?:私|わたし|自分|僕|ぼく|俺)は)[、，,]\s*')
 _CHOICE_ACTION = (
     ('引き受け', '引き受けた', '引き受けました', '引き受けなかった', '引き受けませんでした'),
     ('断り', '断った', '断りました', '断らなかった', '断りませんでした'),
@@ -4282,11 +4282,13 @@ def _original_complete_choice(field, quote, sentences):
     choice = _bound_choice(field, quote, sentences)
     if choice is None:
         return None
-    _, action, forms, _ = choice
-    if not _CHOICE_SELF_ACTOR.match(action):
+    condition, action, forms, continuative = choice
+    actor = _CHOICE_SELF_ACTOR.match(action)
+    topic = _CHOICE_SELF_TOPIC.match(quote)
+    if actor is None:
         # An explicitly separated opening topic can own the final action.
         # A separate subject in that action leaves the owner ambiguous.
-        if not _CHOICE_SELF_TOPIC.match(quote) or re.search(r'[はが]', action):
+        if topic is None or re.search(r'[はが]', action):
             return None
     form = next((value for value in forms if action.endswith(value)), '')
     ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
@@ -4297,6 +4299,13 @@ def _original_complete_choice(field, quote, sentences):
     target = bare[:-len(form) - 1]
     if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
         return None
+    if topic is not None:
+        condition = _CHOICE_SELF_TOPIC.sub('', condition, count=1)
+        if actor is None and field['field_path'] == 'memo':
+            # The complete memo stated its chooser before the reason. Keep
+            # that subject with the choice in the generated comparison line.
+            action = topic['speaker'] + action
+        choice = condition, action, forms, continuative
     return target, choice, plain, ending
 
 
@@ -4519,7 +4528,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             continue
         target, choice, plain, ending = case
         if not _CHOICE_SELF_ACTOR.match(choice[1]):
-            # Only an explicit actor in the action establishes a comparison.
+            # An independent action field still requires its own explicit actor.
             continue
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
