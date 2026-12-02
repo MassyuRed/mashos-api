@@ -3926,12 +3926,13 @@ def _preserve_current_negative_wish(text, written, current):
     return f"{text[:start]}{source['time']}{wish}とは思わなかった{text[end:]}"
 
 
-def _remove_repeated_initial_reception(text, written):
+def _remove_repeated_initial_reception(text, written, original):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(text)
     if visible is None:
         return text
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
     for match in reversed(tuple(_INITIAL_REPEATED_RECEPTION.finditer(text))):
         appraisal = match['appraisal']
         if (visible[match.start('lead'):match.end('lead')] == match['lead']
@@ -3939,7 +3940,17 @@ def _remove_repeated_initial_reception(text, written):
                 and appraisal + '。' in written
                 and visible[:match.start()].endswith((appraisal + 'んですね。', appraisal + 'のですね。'))
                 and text[match.end():].strip()):
-            text = text[:match.start()] + text[match.end():]
+            before, after = text[:match.start()], text[match.end():]
+            reception = ''
+            timed_appraisal = f'その場では{appraisal}'
+            action_receipt_end = 'ことも、その日の出来事として記録されています。'
+            tail = after.strip()
+            if (action and f'{timed_appraisal}。' in written
+                    and before.endswith(f'{timed_appraisal}んですね。')
+                    and tail.endswith(action_receipt_end)
+                    and tail.removesuffix(action_receipt_end) in _separate_action_forms(action)):
+                reception = 'その場でどう受け止めたかをEmlisに聞かせてくださって、ありがとうございます。'
+            text = before + reception + after
     return text
 
 
@@ -4189,7 +4200,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                     start, end = match.span('readout')
                     text = text[:start] + text[end:]
     if free_reception and not records:
-        text = _remove_repeated_initial_reception(text, written)
+        text = _remove_repeated_initial_reception(text, written, original)
     return replace(reply, text=text) if text != reply.text else reply
 
 

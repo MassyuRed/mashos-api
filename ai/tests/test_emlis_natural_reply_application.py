@@ -1045,8 +1045,12 @@ def test_free_calm_selection_does_not_extend_to_the_whole_day(
     follow = '染め紙のしわをそのときどう受け止めたかまで聞けて、Emlisはうれしいです。'
     action_reply = '\n\n帰りに傘を干したことも、その日の出来事として記録されています。'
     day = '平穏な気持ちで過ごされた一日だったようです。'
+    # Exact recorded reply from job-dc7n51ijnfac7386ps40 in the first case.
     raw = opening + (follow if concrete_follow else echo) + action_reply + day
-    expected = opening + (follow if concrete_follow else '') + action_reply + (day if authored_day else '')
+    expected_follow = follow if concrete_follow else ''
+    if not (authored_day or concrete_follow):
+        expected_follow = 'その場でどう受け止めたかをEmlisに聞かせてくださって、ありがとうございます。'
+    expected = opening + expected_follow + action_reply + (day if authored_day else '')
     qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
     calls = []
 
@@ -1060,8 +1064,11 @@ def test_free_calm_selection_does_not_extend_to_the_whole_day(
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert saved['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == saved
-    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+    original = run(owner.store.read(user, input_id=parent))
+    assert original['original']['memo'] == memo and original['original']['memo_action'] == action
+    receipt = next(event['payload'] for event in original['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == expected
     assert receipt.get('provider_reply_text') == raw
     assert len(calls) == 1
 
