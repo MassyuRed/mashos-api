@@ -1806,7 +1806,7 @@ def preserve_self_understanding_opening_time(reply, material):
     def comparison_text(text):
         # These inflections can leave the topic unchanged. The complete
         # remaining wording must still match the authored appraisal.
-        text = re.sub(r'のは(?=(?:好き|苦手|得意|向いて))', 'のが', text)
+        text = re.sub(r'(?:のは|こと[はが])(?=(?:好き|苦手|得意|向いて))', 'のが', text)
         text = text.replace('では', 'で').replace('一人でやる', '一人でする')
         return re.sub(r'[はを](?=一人でする)', '', text)
 
@@ -1849,13 +1849,20 @@ def preserve_self_understanding_opening_time(reply, material):
             return replace(reply, text=grounded_opening)
         return reply
 
-    if (action_object and focus in visible
-            and read_past_self_assessment(opening['view'] + 'と思っていた') is not None
-            and re.search(rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
-                r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible)):
-        return replace(reply, text=grounded_opening)
+    same_view = comparison_text(prior) == comparison_text(opening['view'])
+    if action_object:
+        action_prefix = rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
+        if (focus in visible and read_past_self_assessment(opening['view'] + 'と思っていた') is not None
+                and re.search(action_prefix + r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible)):
+            return replace(reply, text=grounded_opening)
+        target = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{focus}はまだ分からない')
+        if (same_view and target is not None
+                and re.search(rf'{re.escape(target["activity"])}たくなる(?:具体的な)?(?:タイミング|とき|時)は'
+                              r'まだ(?:見つかっていない|分からない)', visible)
+                and re.search(action_prefix + r'静かな時間を(?:お過ごしだった|過ごされた)ようです。', visible)):
+            return replace(reply, text=grounded_opening)
 
-    if comparison_text(prior) != comparison_text(opening['view']):
+    if not same_view:
         return reply
     ending = 'と思っていた一方で、' if opening['ending'] == '中、' else 'と思っていたんですね。'
     return replace(reply, text=prior + ending + reply.text[opening.end():])
@@ -2656,6 +2663,8 @@ _INITIAL_CALM_SHARED_REACTION = re.compile(
     r'(?:その)?(?:瞬間|ひととき)[、，][ \t]*Emlis[ \t]*も[ \t]*一緒に'
     r'(?:(?:安心|安堵)と喜び|喜びと(?:安心|安堵))を感じ(?:ています|ました)。)\s*\Z')
 _INITIAL_AUTHORED_JOY = re.compile(r'嬉|うれし|喜|よかった|良かった|幸せ|しあわせ|楽しか|わくわく|ワクワク')
+_INITIAL_COMPLETED_BOOKING_JOY = re.compile(
+    r'(?:うれしい|嬉しい)です。(?P<action>[^。！？、，\r\n]{2,60}を予約できた)からです。?')
 _INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
 _INITIAL_PUBLIC_CALM_EVIDENCE = re.compile(r'和やか|なごやか|和ん|静か|笑顔|微笑')
 _INITIAL_PUBLIC_CALM_EFFECT = re.compile(
@@ -3636,13 +3645,19 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     written = _top_level_text(current)
     if written is None:
         return reply
-    if (not records and original.get('emotions') == ['喜び']
-            and not re.search(r'(?:心|気持ち|気分)(?:が|も)軽|ほっと|安心', written)):
-        visible = _top_level_text(reply.text) or ''
-        unwritten_relief = re.search(r'(?:心|気持ち|気分)が軽くなるような(?=喜びを感じ)', visible)
-        if unwritten_relief:
-            start, end = unwritten_relief.span()
-            reply = replace(reply, text=reply.text[:start] + reply.text[end:])
+    if not records and original.get('emotions') == ['喜び']:
+        if not re.search(r'(?:心|気持ち|気分)(?:が|も)軽|ほっと|安心', written):
+            visible = _top_level_text(reply.text) or ''
+            unwritten_relief = re.search(r'(?:心|気持ち|気分)が軽くなるような(?=喜びを感じ)', visible)
+            if unwritten_relief:
+                start, end = unwritten_relief.span()
+                reply = replace(reply, text=reply.text[:start] + reply.text[end:])
+        booking = _INITIAL_COMPLETED_BOOKING_JOY.fullmatch(written.strip())
+        if (booking and booking[0] == (original.get('memo') or '').strip()
+                and not (original.get('memo_action') or '').strip()):
+            notice = f'{booking["action"]}という知らせを聞いて、喜びを感じていましたね。'
+            if reply.text.startswith(notice):
+                reply = replace(reply, text=f'{booking["action"]}ことが、うれしいんですね。' + reply.text[len(notice):])
     history = '\n'.join(row['original'].get(key) or '' for row in records
                         for key in ('memo', 'memo_action'))
     separated = _preserve_separate_action_and_selection(reply, original, history)

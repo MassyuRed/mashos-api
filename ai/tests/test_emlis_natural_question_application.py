@@ -511,32 +511,41 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert [record['scope'] for record in json.loads(requests[0]['messages'][-1]['content'])['records']] == ['CURRENT_INPUT']
 
 
+@pytest.mark.parametrize(('preference', 'focus', 'action', 'history', 'raw'), [
+    ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか', '玄関の窓を閉じた。',
+     '前は店の案内を書くのなら、どんな日でも好きだと思っていました。',
+     '手書きの案内を作ることを好きだとおっしゃるのですね。'
+     'また、玄関の窓を閉められたとのこと、Emlis もその静かな瞬間が伝わってきます。'
+     'ただ、どんなときに案内を書きたくなるのかはまだ分からないとおっしゃっています。'
+     'その条件がまだ見えていないのは、とても自然なことだと思います。'),
+    ('庭の花を描くのは好きだ', 'どんなときに友人へ絵の下書きを頼みたくなるのか', '書斎の窓を閉じた。',
+     None,
+     '庭の花を描くことが好きだとおっしゃるのですね。'
+     '書斎の窓を閉められたとのこと、静かな時間をお過ごしだったようです。'
+     '友人へ絵の下書きを頼みたくなる具体的なタイミングはまだ見つかっていないようですが、'
+     'Emlis にはその感覚を大切に続けていただければと思います。'),
+], ids=['handwritten-notice', 'garden-sketch'])
 def test_plus_self_understanding_opening_does_not_invent_how_an_independent_action_felt(
-        natural_questions, qdb, monkeypatch):
+        natural_questions, qdb, monkeypatch, preference, focus, action, history, raw):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
-    preference = '店の手書きの案内を作るのは好きだ'
-    focus = 'どんなときに案内を書きたくなるのか'
     memo = f'{preference}と思っていました。{focus}はまだ分からない。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     details = json.dumps([dict(type='自己理解', strength='medium')])
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
-                                  [parent, ['自己理解'], details, '玄関の窓を閉じた。'])
-    insert_past(qdb, user, '前は店の案内を書くのなら、どんな日でも好きだと思っていました。')
-    raw = ('手書きの案内を作ることを好きだとおっしゃるのですね。'
-           'また、玄関の窓を閉められたとのこと、Emlis もその静かな瞬間が伝わってきます。'
-           'ただ、どんなときに案内を書きたくなるのかはまだ分からないとおっしゃっています。'
-           'その条件がまだ見えていないのは、とても自然なことだと思います。')
+                                  [parent, ['自己理解'], details, action])
+    if history:
+        insert_past(qdb, user, history)
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(
             lambda _: httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
                 {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})))
     owner = _active_application_owner(monkeypatch, source, 'paid')
     opened = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == opened
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
     assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     assert opened['current_observation']['text'] == f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
-    assert run(owner.get(user, parent)) == opened
 
 
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])

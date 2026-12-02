@@ -23,6 +23,10 @@ _TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持�
                  'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
                  'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
 _TODAY_JOY_CURRENT_ONLY = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+_BOOKING_JOY = 'うれしいです。発表会の会場を予約できたからです。'
+_BOOKING_NOTICE_JOY = 'うれしいです。発表会の会場を予約できたという知らせを聞いたからです。'
+_BOOKING_JOY_9B = ('発表会の会場を予約できたという知らせを聞いて、心が軽くなるような喜びを感じていましたね。'
+                  'その「うれしい」という気持ち、Emlis も確かに受け取りました。\n')
 _WRITTEN_MILD_SADNESS = '少し悲しかったです。'
 _PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
                                  '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
@@ -65,6 +69,12 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。発表会の会場を予約できたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_NOTICE_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。発表会の会場を予約できたという知らせを聞いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
     ('喜び', [{'不安': 'strong'}, {'怒り': 'strong'}], 'plus', 'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
@@ -81,7 +91,8 @@ def record(user, when, emotions, *, secret=False):
 ])
 def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         natural_case, qdb, monkeypatch, label, earlier, tier, memo, expected, paid_opening):
-    from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource)
 
     user, parent, service, calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
@@ -95,7 +106,9 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
     replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
     replay_model_final = paid_opening and tier == 'plus' and memo == 'うれしいです。待っていた返事が届いたからです。'
+    replay_booking = paid_opening and tier == 'plus' and memo in {_BOOKING_JOY, _BOOKING_NOTICE_JOY}
     candidate = fallback
+    booking_source = None
     if replay_model_opening:
         candidate = _TODAY_JOY_9B
         fallback = _TODAY_JOY_CURRENT_ONLY
@@ -103,6 +116,16 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         candidate = ('待ちに待った返事が届いて、心が軽くなるような喜びを感じていらっしゃいますね。'
                      'その「うれしい」という気持ち、Emlis も同じように受け取らせていただきました。')
         fallback = candidate.replace('心が軽くなるような', '')
+    if replay_booking:
+        booking_source = SelfHostedNaturalReplySource(
+            endpoint='https://model.invalid/v1/chat/completions', model=QWEN_9B_NATURAL_ALIAS,
+            api_key='synthetic-only', transport=httpx.MockTransport(lambda _: httpx.Response(200, json={
+                'model': QWEN_9B_NATURAL_ALIAS,
+                'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': _BOOKING_JOY_9B}}],
+            })))
+        fallback = _BOOKING_JOY_9B.replace('心が軽くなるような', '').rstrip()
+        if memo == _BOOKING_JOY:
+            fallback = fallback.replace('という知らせを聞いて、喜びを感じていましたね。', 'ことが、うれしいんですね。')
 
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query('update public.emotions set created_at=$2,memo=$3,memo_action=\'\',emotions=$4,emotion_details=$5 where id=$1',
@@ -111,9 +134,12 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
     async def provider(material):
         calls.append(material)
+        if booking_source is not None:
+            return await booking_source(material)
         return NaturalReply(candidate, provider.model, material.source_prefix_ref)
 
-    provider.model = QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final else 'self-hosted-test-9b'
+    provider.model = (QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final
+                      else 'self-hosted-test-9b')
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
         assert user_id == user and current_id == parent and now == before
