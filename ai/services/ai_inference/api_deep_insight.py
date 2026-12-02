@@ -326,6 +326,18 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
         candidate = run.candidate
         if candidate is None:
             release_in_background = True
+            if command.lane == "theme":
+                # Another device can acquire the next JST day's lock while
+                # this attempt is still reviewing a candidate from yesterday.
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        _, current = await _issue_state(owner, command.lane)
+                except (HTTPException, TimeoutError) as error:
+                    if isinstance(error, HTTPException) and error.status_code != 503:
+                        raise
+                else:
+                    if current is not None:
+                        return _Attempt(current.status, current)
             return _Attempt(run.disposition, QuestionResult(status="no_question"),
                             rejection_stage=run.rejection_stage, plan_rejection_reason=run.plan_rejection_reason)
 

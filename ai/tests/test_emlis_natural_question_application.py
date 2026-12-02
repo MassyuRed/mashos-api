@@ -4608,3 +4608,126 @@ def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_ques
     assert saved["pending_question"]["text"] == f"「{focus}」について、思い当たる場面があれば聞かせてもらえますか？"
     assert saved["current_observation"]["text"] == expected
     assert run(owner.get(user, parent)) == saved and len(calls) == 1
+
+
+@pytest.mark.parametrize("history", (
+    "related", "same_emotion_unrelated", "past_short_condition", "possibly_past_condition",
+    "already_grounded", "actual_receipt",
+))
+def test_plus_answer_keeps_order_in_the_current_condition_with_history(natural_questions, qdb, monkeypatch, history):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = "どんなときに友人と古い写真を整理したくなるのか"
+    memo = f"古い写真を一人で整理するのは好きだと思っていました。{focus}はまだ分からない。"
+    past_memo = "古い写真を整理する時は、全部自分で進めるのが好きだと思っていました。"
+    if history == "same_emotion_unrelated":
+        past_memo = "楽譜を眺めるのが好きだと思っていました。"
+    elif history in {"past_short_condition", "possibly_past_condition"}:
+        past_memo = ("古い写真を一人で整理するのは好きだと思っていました。"
+                     "どの写真を残すか自分で決められるなら、友人と整理したいと思いました。")
+    user, parent, _, _ = natural_questions(tier="plus", memo=memo)
+    past = insert_past(qdb, user, past_memo)
+    for input_id in (parent, past):
+        assert "code" not in qdb.query(
+            "update public.emotions set emotions=$2,emotion_details=$3 where id=$1",
+            [input_id, ["自己理解"], json.dumps([dict(type="自己理解", strength="medium")])],
+        )
+    full_condition = "どの写真を残すか先に自分で決められるなら"
+    short_condition = full_condition.replace("先に", "")
+    written = full_condition + "、友人と整理したいです。"
+    opening = ("古い写真を一人で整理するのは好きだと思っていたんですね。"
+               "友人と整理したくなるときは、まだ分からないんですね。")
+    reply = short_condition + "、友人と整理したいんですね。"
+    follow = "友人と整理するときに何を自分で決めておきたいのか聞けて、Emlisはうれしいです。"
+    if history == "related":
+        follow = ("前の記録では、古い写真を整理する時は、全部自分で進めるのが好きだと思っていたんですね。"
+                  "今回は、どの写真を残すかという条件まで聞かせてもらえて、Emlisはうれしいです。")
+    if history == "past_short_condition":
+        reply = "前の記録では、" + reply
+        follow = full_condition + "、友人と整理したいと今回聞けて、Emlisはうれしいです。"
+    if history == "already_grounded":
+        reply = full_condition + "、友人と整理したいんですね。"
+    raw = reply + follow
+    expected = (reply.replace(short_condition, full_condition) + follow
+                if history in {"related", "same_emotion_unrelated"} else raw)
+    if history == "actual_receipt":
+        # The original 9B answer from job-dc803kgm7kps73f8fqf0.
+        raw = (
+            'Emlis、昨日の記録と今日のあなたの言葉から、古い写真整理という行為に対するあなたの考え方が少し変わったように感じました。以前は「全部自分で進めること」を好んでいたのに対し、今日は「どの写真を残すか先に自分で決められるなら、友人としたい」という条件が生まれました。\n'
+            '\n'
+            'これは、単に作業の分担が変わったというだけでなく、「整理する」という行為の中で、自分自身の判断や選択の主導権をどこに置くかという点への意識が深まったように Emlis は受け取ります。自分で決めることが前提であれば、誰かと一緒に進めることも悪くない、あるいはむしろ歓迎できるという柔軟な視点が、あなたの心の中に芽生えた瞬間だったのかもしれません。\n'
+            '\n'
+            'その具体的な変化のきっかけや、もし友人と整理する場合にどのような流れを想像しているのか、もう少し教えていただけますか？\n'
+        )
+        expected = '古い写真を一人で整理するのは好きだと思っていたんですね。どの写真を残すか先に自分で決められるなら、友人と整理したいと聞けて、Emlisはうれしいです。'
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        body = opening if len(requests) == 1 else raw
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": body}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint="https://model.invalid/v1/chat/completions", model=QWEN_9B_NATURAL_ALIAS,
+        api_key="synthetic-only", transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, "paid")
+    opened = run(owner.start(user, parent))
+    assert opened["state"] == "AWAITING_ANSWER" and opened["issued_count"] == 1
+    reply = run(answer(owner, user, opened, written))
+    assert reply["state"] == "COMPLETED" and reply["answer_saved"] and reply["issued_count"] == 1
+    assert run(owner.get(user, parent)) == reply and len(requests) == 2
+    assert reply["current_observation"]["text"] == expected
+
+
+@pytest.mark.parametrize("case", ("actual_reply", "authored_feeling", "grounded_reply"))
+def test_plus_opening_keeps_a_closed_window_separate_from_their_preference(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    past_view = "野鳥の絵を描くのは好きだ"
+    focus = "どんなときに友人へ絵の下書きを頼みたくなるのか"
+    memo = f"{past_view}と思っていました。{focus}はまだ分からない。"
+    action = "物置の窓を閉じた。"
+    # Actual PRE_QUESTION reply from the approved 9B job-dc8095uc6qcc73drbbt0.
+    raw = ("野鳥の絵を描くのが好きだということ、そして友人へ下書きを頼みたくなるタイミングが"
+           "まだ分からないとのこと、Emlis もその感覚を共有しています。"
+           "物置の窓を閉じたという行動も、Emlis には静かな決意のように感じられます。\n")
+    expected = (f"{past_view}と思っていたんですね。"
+                f"「{focus}はまだ分からない」と、そこまで聞かせてもらえて、Emlisはうれしいです。")
+    if case == "authored_feeling":
+        # Longer second field supplies its own connection and feeling.
+        action += "窓を閉じながら、静かな決意を感じた。"
+        raw = expected = (f"{past_view}と思っていたんですね。"
+                          f"{focus}はまだ分からないと書いていましたね。"
+                          "窓を閉めたときに静かな決意を感じたことも、Emlisには伝わりました。")
+    if case == "grounded_reply":
+        raw = expected = (f"{past_view}と思っていたんですね。"
+                          f"{focus}はまだ分からないところも、Emlisは受け止めています。")
+    user, parent, _, _ = natural_questions(tier="plus", memo=memo)
+    detail = json.dumps([dict(type="自己理解", strength="medium")])
+    assert "code" not in qdb.query(
+        "update public.emotions set emotions=$2, emotion_details=$3, memo_action=$4 where id=$1",
+        [parent, ["自己理解"], detail, action],
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": raw}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint="https://model.invalid/v1/chat/completions", model=QWEN_9B_NATURAL_ALIAS,
+        api_key="synthetic-only", transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, "paid")
+    saved = run(owner.start(user, parent))
+    if case == "authored_feeling":
+        assert saved["state"] == "COMPLETED" and saved["issued_count"] == 0
+    else:
+        assert saved["state"] == "AWAITING_ANSWER" and saved["issued_count"] == 1
+        assert saved["pending_question"]["text"] == f"「{focus}」について、思い当たる場面があれば聞かせてもらえますか？"
+    assert saved["original"]["memo_action"] == action
+    assert run(owner.get(user, parent)) == saved and len(requests) == 1
+    assert saved["current_observation"]["text"] == expected

@@ -1991,6 +1991,20 @@ def preserve_self_understanding_opening_time(reply, material):
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None
 
+    if (context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
+            and action_object and visible == reply.text):
+        activity = target_focus['activity']
+        compact_activity = re.sub(r'(?<=[へに])[^へにの、，。]{1,12}の', '', activity, count=1)
+        reported_activity = '|'.join(re.escape(item) for item in (activity, compact_activity))
+        inferred_decision = re.fullmatch(
+            rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})ということ[、，]そして'
+            rf'(?:{reported_activity})たくなるタイミングがまだ分からないとのこと[、，]'
+            r'Emlis[ \t]*もその感覚を共有しています。[ \t\r\n]*'
+            rf'{re.escape(action[0])}という行動も[、，]Emlis[ \t]*には'
+            r'静かな決意のように感じられます。', visible)
+        if inferred_decision is not None and comparison_text(prior) == comparison_text(inferred_decision['view']):
+            return receive_openly()
+
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(visible)
     if opening is None:
         if not action_text.strip():
@@ -2057,6 +2071,22 @@ def preserve_self_understanding_opening_time(reply, material):
     return replace(reply, text=prior + ending + reply.text[opening.end():])
 
 
+def _current_shortened_wish(candidate, shortened_wish, visible, source):
+    history = source['past_user_records']
+    if not history:
+        return True
+    # With history, change only a direct opening acknowledgement whose
+    # conditional wish could not have come from one of the older records.
+    if candidate.start() != 0 or not visible[candidate.end():].startswith(('んですね。', 'と思ったんですね。')):
+        return False
+    for record in history:
+        original = record['original']
+        fields = (original.get('memo'), original.get('memo_action'), *(answer['text'] for answer in record['answers']))
+        if any(text and re.search(shortened_wish, text) for text in fields):
+            return False
+    return True
+
+
 def preserve_self_understanding_answer_condition(reply, material, grounded_answer):
     """Keep the person's condition and distinguish it from an inferred cause."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -2087,14 +2117,13 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
             and _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(visible)
             and not _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(authored)):
         return replace(reply, text=grounded_answer)
-    if not source['past_user_records']:
-        shorter = re.sub(r'先に|事前に|あらかじめ', '', condition, count=1)
-        if shorter != condition and condition not in visible and not inferred_cause:
-            shortened_wish = re.escape(shorter + written['connector']) + r'[、，]?' + re.escape(written['wish'])
-            shortened = list(re.finditer(r'(?:^|(?<=[。！？\r\n]))' + shortened_wish, visible))
-            if len(shortened) == 1:
-                start = shortened[0].start()
-                return replace(reply, text=reply.text[:start] + condition + reply.text[start + len(shorter):])
+    shorter = re.sub(r'先に|事前に|あらかじめ', '', condition, count=1)
+    if shorter != condition and condition not in visible and not inferred_cause:
+        shortened_wish = re.escape(shorter + written['connector']) + r'[、，]?' + re.escape(written['wish'])
+        shortened = list(re.finditer(r'(?:^|(?<=[。！？\r\n]))' + shortened_wish, visible))
+        if len(shortened) == 1 and _current_shortened_wish(shortened[0], shortened_wish, visible, source):
+            start = shortened[0].start()
+            return replace(reply, text=reply.text[:start] + condition + reply.text[start + len(shorter):])
     memo = source['current'].get('memo') or ''
     action = source['current'].get('memo_action') or ''
     # Repeating the conditional wish does not establish that the circumstance
@@ -3919,7 +3948,9 @@ def _preserve_past_joy_and_current_loneliness(reply, original):
     if source is None:
         return reply
     earlier, current = source.group('earlier', 'current')
-    if (not source_context_allows_finite_hints(earlier, current)
+    # This ending states that a conversation was possible without reporting speech content.
+    earlier_context = earlier.removesuffix('友人と話せた')
+    if (not source_context_allows_finite_hints(earlier_context, current)
             or _WRITER_RELATIVE_REASON.search(earlier) or _WRITER_RELATIVE_REASON.search(current)):
         return reply
     past_joy = f"{earlier}のが{source['joy']}んですね。"
@@ -3929,7 +3960,15 @@ def _preserve_past_joy_and_current_loneliness(reply, original):
           r"の両方を感じているんですね。\s*"
           r"Emlis[ \t]*も[、，]?(?:その二つ|その両方)の気持ちを受け止めています。"
     )
-    if re.fullmatch(conflation, reply.text) is None:
+    rendered_earlier = re.escape(earlier).replace('帰り道に', '帰り道(?:に|で)', 1)
+    reported_strength = (
+        rf"{re.escape(source['past'].removesuffix('は'))}[、，]?{rendered_earlier}ことが{source['joy']}"
+        r"という気持ち、Emlisもよく分かります。\s*"
+        rf"今は[、，]?{re.escape(current)}ことが寂しいと書かれていて、"
+        r"その寂しさが中程度の強さで感じられているのですね。\s*"
+        r"昔のあの温かい時間と、今の少し寂しい現実のギャップが、とても切なく響いているようです。"
+    )
+    if re.fullmatch(conflation, reply.text) is None and re.fullmatch(reported_strength, reply.text) is None:
         return reply
     reception = f"今は、{current}ことが寂しいと聞いて、その気持ちもEmlisは心に留めています。"
     return replace(reply, text=f"{source['past']}、{past_joy}{reception}")

@@ -3942,7 +3942,8 @@ def test_initial_notice_reception_preserves_the_normal_writer_and_admitted_recor
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("case", ("time_shift", "another_scene", "both_now", "already_separate"))
+@pytest.mark.parametrize("case", ("time_shift", "another_scene", "both_now", "already_separate",
+                                 "measured_gap", "same_source_clean"))
 def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
@@ -3955,6 +3956,10 @@ def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, q
         current = "引っ越しで同じチームに通えなくなった"
         past = "あの頃は"
         joy = "嬉しかった"
+    if case in ("measured_gap", "same_source_clean"):
+        earlier = "子ども会の帰り道に友人と話せた"
+        current = "会う機会が少ない"
+        past = "あの頃は"
     memo = f"{past}、{earlier}のが{joy}。今は、{current}ことが寂しい。"
     conflated = (f"{earlier}のが{joy}んですね。今も、そのうれしさと、"
                  f"{current}寂しさの両方を感じているんですね。"
@@ -3962,6 +3967,10 @@ def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, q
     if case == "another_scene":
         conflated = (f"{earlier}のが{joy}んですね。今も、その喜びと{current}ことの寂しさ"
                      "の両方を感じているんですね。\nEmlis もその両方の気持ちを受け止めています。")
+    if case == "measured_gap":
+        conflated = ("あの頃、子ども会の帰り道で友人と話せたことがうれしかったという気持ち、Emlisもよく分かります。"
+                     "今は会う機会が少ないことが寂しいと書かれていて、その寂しさが中程度の強さで感じられているのですね。"
+                     "昔のあの温かい時間と、今の少し寂しい現実のギャップが、とても切なく響いているようです。")
     separate = (f"{past}、{earlier}のが{joy}んですね。"
                 f"今は、{current}ことが寂しいと聞いて、その気持ちもEmlisは心に留めています。")
     if case == "both_now":
@@ -3969,8 +3978,11 @@ def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, q
         memo += "今も、そのうれしさは残っている。"
     reply_text = separate if case == "already_separate" else conflated
     expected = conflated if case == "both_now" else separate
+    if case == "same_source_clean":
+        reply_text = expected = ("あの頃は、子ども会の帰り道に友人と話せたのがうれしかったんですね。"
+                                 "今は会う機会が少ないことが寂しいと聞いて、Emlisはその気持ちも大事に受け止めています。")
     user, parent, _, _ = natural_case
-    emotions = ["喜び", "悲しみ"]
+    emotions = ["悲しみ"] if case in ("measured_gap", "same_source_clean") else ["喜び", "悲しみ"]
     details = json.dumps([dict(type=emotion, strength="medium") for emotion in emotions])
     assert "code" not in qdb.query(
         "update public.emotions set memo=$2, memo_action='', emotions=$3, emotion_details=$4 where id=$1",

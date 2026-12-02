@@ -984,7 +984,8 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
     assert len(db.query('select job_key from public.astor_jobs')['rows']) == 1
 
 
-def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize('captured', [True, False], ids=['captured', 'current-only'])
+def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch, captured):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -993,6 +994,7 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     import analysis_merge_wire as wire
     import analysis_model_source as model_source
     import api_self_structure as routes
+    import api_self_structure_reports as reports
     from astor_self_structure_report import AnalysisMapContentUnavailable, refresh_myprofile_latest_report
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
     from test_analysis_v24_direct_capacity_recovery import bind_reply, stage_resume_storage
@@ -1049,21 +1051,42 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     notify = AsyncMock()
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
 
+    def apply_month_capture():
+        sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        sql_script(db, '20261201050947_analysis_unlimited_map_history.sql')
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+
+    if not captured:
+        # A first map made after the month boundary belongs only to current.
+        apply_month_capture()
     initial = asyncio.run(service.ensure_map(OWNER, model_source=source))
     assert [axis['title'] for axis in initial['meta']['overview']['primary_structures']] == ['温室の苗の移動を引き受ける条件']
     month = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False))
-    assert month['report_id'] == initial['report_id']
-    sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
-    sql_script(db, '20261201050947_analysis_unlimited_map_history.sql')
-    sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+    assert month['report_id'] == (initial['report_id'] if captured else None)
+    if captured:
+        apply_month_capture()
     stage_resume_storage(db)
     sql_script(db, '20261201233408_analysis_disproven_retained_map.sql')
 
     app = FastAPI()
     monkeypatch.setattr(routes, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))
     routes.register_self_structure_routes(app)
+    reports.register_self_structure_report_routes(app)
     client = TestClient(app, headers={'Authorization': 'Bearer fake', 'X-Watashi-Map-Renderer': 'semantic.v3',
                                       'X-Watashi-Map-Retained-Read': 'v1'})
+    detail_url = '/self-structure/reports/' + initial['report_id']
+    public = service.map_response_for_renderer(initial, 'semantic.v3')
+
+    def assert_detail(*, monthly=False):
+        response = client.get(detail_url, params={'month': month['snapshot_month']} if monthly else None)
+        assert response.status_code == 200, response.text
+        assert response.headers['cache-control'] == 'private, no-store'
+        item = response.json()['item']
+        assert item['id'] == initial['report_id'] and item['content_text'] == public['content_text']
+        assert item['content_json']['watashiMap'] == public['meta']
+        assert item['snapshot_month'] == (month['snapshot_month'] if monthly else None)
+
     def assert_current(visible):
         for url in ('/self-structure/latest?ensure=false', '/self-structure/latest?ensure=false&background=true',
                     '/self-structure/latest/status'):
@@ -1088,6 +1111,7 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     offline = False
     queue_result['last_error'] = 'analysis_model_source_unavailable'
     assert_current(True)
+    assert_detail(monthly=captured)
 
     contrary = insert(3, notes[2])
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
@@ -1103,6 +1127,13 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
                           ('failed', 'analysis_model_source_unavailable'), ('queued', None)]:
         queue_result.update(status=status, last_error=error)
         assert_current(False)
+
+    if captured:
+        assert_detail(monthly=True)
+    else:
+        old_detail = client.get(detail_url)
+        assert old_detail.status_code == 404, old_detail.text
+        assert old_detail.json() == {'detail': 'analysis_report_unavailable'}
 
     enqueue = AsyncMock(return_value='queued')
     monkeypatch.setattr(service, 'request_map_refresh', enqueue)
@@ -1128,6 +1159,7 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2',
                                  ['次は温室の苗の移動を断りたい。', contrary])
     assert_current(True)
+    assert_detail(monthly=captured)
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
 
     assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [notes[2], contrary])

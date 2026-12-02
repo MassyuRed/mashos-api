@@ -264,11 +264,11 @@ async def get_detail(
         require_watashi_map_plan(observed_tier)
         items = result['items']
         if observed_tier == 'plus' and month is None and result['matched'] and not items:
-            # The previous latest map can still be readable after a new entry
-            # even when the map has no monthly capture.
+            # A current-only map can still be read by ID while the saved
+            # reading remains supported by the owner's newer records.
             retained = await read_maps(me, retained=True, retained_latest_only=True)
             require_watashi_map_plan(retained['subscription_tier'])
-            if retained['subscription_tier'] == observed_tier:
+            if retained['subscription_tier'] == observed_tier and not retained.get('prior_disproven'):
                 requested = str(UUID(rid))
                 items = [row for row in retained['items'] if row['id'] == requested]
         if items:

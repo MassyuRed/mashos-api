@@ -410,6 +410,101 @@ def test_plus_theme_reuses_validated_question_when_midnight_passes_during_genera
     assert client.post("/deep-insight/questions", headers=AUTH, json=request).json()["question"] == question
 
 
+@pytest.mark.asyncio
+async def test_plus_theme_reconciles_an_existing_question_when_an_earlier_candidate_is_withheld(api_harness, monkeypatch):
+    sync_client, state, _, _, _ = api_harness
+    before, after = "2026-11-21", "2026-11-22"
+    available_at = "2026-11-22T15:00:04Z"
+    state.update(day=before, can_use_records=False, theme_available_today=True)
+    previous = {**Q, "id": "00000000-0000-0000-0000-000000000102", "lane": "theme", "theme": "人間関係", "issued_on": "2026-11-20",
+                "answer_text": "まず相手の話を聞きます。", "answered_at": "2026-11-21T10:00:00Z"}
+    state["history"] = [previous]
+    old_request = {"lane": "theme", "theme": "仕事・学び"}
+    new_request = {"lane": "theme", "theme": "人間関係"}
+    question = {**Q, **new_request, "issued_on": after, "question_text": "初対面の人と話すとき、最初に何を話しますか？"}
+    old_attempt_started, finish_old_attempt = asyncio.Event(), asyncio.Event()
+    storage = api.sb_post_rpc
+    acquired, writes, generated = [], [], []
+
+    async def acquire(*, lock_key, ttl_seconds):
+        acquired.append(lock_key)
+        return SimpleNamespace(acquired=True, lock_key=lock_key, owner_id="test-lease")
+
+    async def generate(prepared, *args, **kwargs):
+        generated.append(prepared["theme"])
+        if prepared["theme"] == old_request["theme"]:
+            old_attempt_started.set()
+            await finish_old_attempt.wait()
+            return api.QuestionRun(None, "rejected", rejection_stage="writer")
+        candidate = api.QuestionCandidate(question["question_text"], "question-key", "text-key", {})
+        return api.QuestionRun(candidate, "selected")
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            assert payload["p_user_id"] == OWNER and payload["p_day"] == after
+            writes.append(payload["p_theme"])
+            state.update(theme=question, theme_available_today=False, theme_next_available_at=available_at)
+            return httpx.Response(200, json={"status": "issued", "question": question,
+                                             "theme_next_available_at": available_at})
+        if name == "deep_insight_question_by_id":
+            assert payload == {"p_user_id": OWNER, "p_question_id": QUESTION}
+            return httpx.Response(200, json=question)
+        return await storage(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "try_acquire_lock", acquire)
+    monkeypatch.setattr(api, "generate_question", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(sync_client.app),
+                                 base_url="http://testserver", headers=AUTH) as client:
+        old_attempt = asyncio.create_task(client.post("/deep-insight/questions", json=old_request))
+        try:
+            await asyncio.wait_for(old_attempt_started.wait(), timeout=1)
+            state["day"] = after
+            issued = await client.post("/deep-insight/questions", json=new_request)
+        finally:
+            finish_old_attempt.set()
+        old_response = await old_attempt
+        reread = await client.get(f"/deep-insight/questions/{QUESTION}")
+        current = await client.get("/deep-insight")
+
+    assert issued.json() == {"status": "issued", "question": question, "theme_next_available_at": available_at}
+    assert old_response.json() == {**issued.json(), "status": "existing"}
+    assert reread.json() == current.json()["theme"] == question
+    assert current.json()["history"] == [previous]
+    assert current.json()["theme_available_today"] is False and current.json()["theme_next_available_at"] == available_at
+    assert generated == [old_request["theme"], new_request["theme"]] and writes == [new_request["theme"]]
+    assert len(set(acquired)) == 2
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("unavailable", 200), ("timeout", 200), ("unpaid", 403)])
+def test_plus_theme_keeps_the_withheld_candidate_out_of_storage_if_confirmation_fails(api_harness, monkeypatch, outcome, status):
+    client, state, calls, _, _ = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    read_state = api._issue_state
+    generated = False
+
+    async def generate(*args, **kwargs):
+        nonlocal generated
+        generated = True
+        state["can_use_theme"] = outcome != "unpaid"
+        return api.QuestionRun(None, "rejected", rejection_stage="writer")
+
+    async def read(owner, lane):
+        if generated and outcome == "unavailable":
+            raise HTTPException(503, "deep_insight_storage_unavailable")
+        if generated and outcome == "timeout":
+            raise TimeoutError
+        return await read_state(owner, lane)
+
+    monkeypatch.setattr(api, "generate_question", generate)
+    monkeypatch.setattr(api, "_issue_state", read)
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": "仕事・学び"})
+    assert response.status_code == status
+    assert response.json() == ({"detail": api.PAID_PLAN_REQUIRED} if outcome == "unpaid" else
+                               {"status": "no_question", "question": None, "theme_next_available_at": None})
+    assert generated and not any(name == "deep_insight_issue_grounded" for name, _ in calls)
+
+
 @pytest.mark.parametrize(("match", "alternate_repeats"), [
     ("literal", False), ("literal", True),
     ("semantic", False), ("semantic", True), ("unconfirmed", False),
