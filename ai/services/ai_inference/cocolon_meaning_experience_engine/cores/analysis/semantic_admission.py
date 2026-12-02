@@ -4484,7 +4484,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
-        scoped = concessions.get(field['field']) if quote == field['text'] and not material.get('history_stage') else None
+        scoped = concessions.get(field['field']) if quote == field['text'] else None
         # PLAN admission can restore the complete authored field while NODES
         # still calls it a wish. Recover only a fully bound performed choice.
         mislabeled_refusal = (scoped is not None and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -5691,8 +5691,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     if 'primary_structures' in packet:
         stage = material.get('history_stage', {}).get('kind')
         merge_witnesses_enabled = not received_plan and merge_source_reading and stage == 'MERGE'
-        unshown_outcomes = (_unshown_original_choice_outcomes(_semantic_v4_view(prepared), material)
-                           if merge_witnesses_enabled and merge_choice_groups else {})
+        merge_choice_view = (_semantic_v4_view(prepared) if merge_witnesses_enabled and merge_choice_groups else None)
+        unshown_outcomes = _unshown_original_choice_outcomes(merge_choice_view, material) if merge_choice_view else {}
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
@@ -5713,8 +5713,14 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
                 if not axes:
                     raise
-        if unshown_outcomes and bindings:
-            rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes)
+        if (merge_choice_view and bindings and not merge_choice_view.active_source_updates
+                and not merge_choice_view.map_correction_sources_json):
+            comparison_outcomes = {target: list(outcomes) for target, outcomes in unshown_outcomes.items()}
+            for field in material['fields']:
+                if scoped := _scoped_concession_to_choice(field):
+                    target, condition, outcome = scoped
+                    comparison_outcomes.setdefault(target, []).append((condition, outcome))
+            rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, comparison_outcomes)
             if rejected:
                 def comparison_units(raw):
                     return frozenset(anchor.rsplit('.', 1)[0] for anchor in raw['anchors'])
