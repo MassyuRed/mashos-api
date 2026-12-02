@@ -823,15 +823,18 @@ def _saved_open_focus_paragraphs(memo: str) -> tuple[str, ...]:
     return tuple(line.strip() for line in SAVED_PIECE_PARAGRAPH_BREAK.split(memo) if line.strip())
 
 
+OPEN_FOCUS_STATEMENT_STOPS = '。！!'
+
+
 def saved_open_focus_sentences(memo: str) -> tuple[str, ...]:
     """Keep the exact original stops, including an omitted final stop."""
-    written = []
-    for paragraph in _saved_open_focus_paragraphs(memo):
-        *complete, tail = paragraph.split('。')
-        written.extend(sentence + '。' for sentence in complete)
-        if tail:
-            written.append(tail)
-    return tuple(written)
+    pattern = rf'[^{OPEN_FOCUS_STATEMENT_STOPS}]*[{OPEN_FOCUS_STATEMENT_STOPS}]|[^{OPEN_FOCUS_STATEMENT_STOPS}]+$'
+    return tuple(sentence for paragraph in _saved_open_focus_paragraphs(memo)
+                 for sentence in re.findall(pattern, paragraph))
+
+
+def complete_open_focus_paragraph(paragraph: str) -> str:
+    return paragraph if paragraph.endswith(tuple(OPEN_FOCUS_STATEMENT_STOPS)) else paragraph + '。'
 
 
 def answered_self_understanding_paragraphs(meaning):
@@ -863,7 +866,7 @@ def answered_self_understanding_paragraphs(meaning):
     lead_in = 'ただ、' if negative else 'たとえば、'
     linked_answer = lead_in + answer
     # A separate action remains separate and contributes no reason or timing.
-    focus = focus if focus.endswith('。') else focus + '。'
+    focus = complete_open_focus_paragraph(focus)
     paragraphs = (*before, focus + linked_answer, *action_blocks)
     # Previously issued drafts may still need a visual-only review. Accept
     # their exact existing wording without selecting it for a new Piece.

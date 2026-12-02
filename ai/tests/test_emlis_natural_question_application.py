@@ -522,9 +522,9 @@ def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize('archived_9b', [False, True])
+@pytest.mark.parametrize('reply_kind', ['grounded', 'personal_appraisal', 'copied_wish', 'copied_with_valid_follow'])
 def test_plus_self_understanding_first_skip_preserves_the_open_view(
-        natural_questions, qdb, monkeypatch, archived_9b):
+        natural_questions, qdb, monkeypatch, reply_kind):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
@@ -539,9 +539,17 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
                                       [input_id, ['自己理解'], details])
     expected = ('手伝うのは好きだと思っていたんですね。'
                 'どんなときに手伝いたくなるのかはまだ分からないということも、Emlisに伝わりました。')
-    if archived_9b:
+    if reply_kind == 'personal_appraisal':
         raw = (memo + '\n\nお手伝いをする気持ちがあるのは、Emlis にはとても温かいお気持ちとして伝わりました。'
                'その「好き」という感覚が、まだ具体的な場面として形になる前の、とても純粋な部分なのですね。')
+    elif reply_kind == 'copied_wish':
+        # Captured during the approved job, with the first question skipped.
+        raw = (memo + '\n\nEmlisには、お手伝いをしたいという気持ちがあること、'
+               'そしてその気持ちが具体的にどのような場面で芽生えるのかはまだ自分自身で解明できていないという、'
+               'とても誠実な気づきを受け取りました。')
+    elif reply_kind == 'copied_with_valid_follow':
+        raw = memo + '\n\nどんなときに手伝いたくなるかは今の言葉のまま受け取りました。'
+        expected = raw
     else:
         raw = '手伝うのは好きだと思っていたんですね。どんな頼まれ方が合うかは、まだ決まっていないんですね。'
         expected = raw

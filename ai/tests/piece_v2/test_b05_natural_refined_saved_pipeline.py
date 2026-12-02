@@ -492,6 +492,16 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '封筒を箱に入れた。',
         '道具を途中で受け渡せない日なら、隣の班へ声をかけたくないと思いました。', 'ただ、',
         id='grouped-thought-unpunctuated-negative'),
+    pytest.param(
+        '木箱の塗装は一人でする方が好きだと思っていました。どんなときに兄へ声をかけたくなるのかはまだ分からない！',
+        '棚の扉を閉じた。',
+        '使う色を先に選べる日なら、兄へ声をかけたいと思いました。', 'たとえば、',
+        id='authored-emphatic-focus'),
+    pytest.param(
+        '布の端を縫い直すのは好きだと思っていました。\n\nどんなときに家族へ声をかけたくなるのかはまだ分からない!',
+        '封筒を箱に入れた。',
+        '使う糸を先に選べる日なら、家族へ声をかけたいと思いました。', 'たとえば、',
+        id='authored-emphatic-focus-grouped'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -537,10 +547,16 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, action, f'そのおかげで、{answer}'), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    if focus_block.endswith(('！', '!')):
+        softened = focus_block[:-1] + '。'
+        changed = (''.join((*before, softened)),) if grouped else (*before, softened)
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=(*changed, *action_blocks, answer), tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     blocks = [*writer_memo, *action_blocks, answer]
-    essay_focus = focus_block if focus_block.endswith('。') else focus_block + '。'
+    essay_focus = focus_block if focus_block.endswith(('。', '！', '!')) else focus_block + '。'
     composed = [*before, f'{essay_focus}{lead_in}{answer}', *action_blocks]
-    if not grouped and not focus_block.endswith('。'):
+    if not grouped and essay_focus != focus_block:
         punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
         assert punctuated.body_blocks == tuple(composed)

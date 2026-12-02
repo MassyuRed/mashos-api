@@ -1027,7 +1027,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     quoted sentences and already changed discourse keep their model text.
     """
     from .piece_refined import (
-        PieceRefinedMeaning, answered_self_understanding_paragraphs,
+        PieceRefinedMeaning, answered_self_understanding_paragraphs, complete_open_focus_paragraph,
         feeling_circumstance_blocks, refined_meaning_parts,
         grouped_answered_thought_blocks, relative_feeling_anchor_blocks,
     )
@@ -1043,7 +1043,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     if answered is not None:
         original_blocks, stored_paragraphs, focus_index, linked_answer = answered
         focus = original_blocks[focus_index]
-        punctuated = (focus if focus.endswith('。') else focus + '。')
+        punctuated = complete_open_focus_paragraph(focus)
         grouped = grouped_answered_thought_blocks(answered, blocks)
         if grouped is not None or blocks in (original_blocks, (*original_blocks[:focus_index], punctuated,
                                                                *original_blocks[focus_index + 1:])):

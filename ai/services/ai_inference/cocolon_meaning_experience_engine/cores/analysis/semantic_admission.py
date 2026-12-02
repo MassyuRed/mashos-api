@@ -4209,7 +4209,7 @@ _COMPARED_CHOICE_FORMS = (
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _CONCESSIVE_CHOICE = re.compile(
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
-    r'ても[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
+    r'(?:ても|たとしても)[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
     r'(?P<action>[^、，,。．.\r\n]+)[。．.]?')
 
 
@@ -4376,10 +4376,13 @@ def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
     if first:
         new_edges.append(first)
     scopes = []
-    for scoped_ref, scoped_anchor, _, (_, stem, scope, plain, ending), _ in scoped_cases:
+    for scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ in scoped_cases:
+        # The premise was matched as a concession. Keep the person's form
+        # when describing it, without turning it into a recorded occurrence.
+        premise = re.split('[、，,]', quote, maxsplit=1)[0]
         scopes.append(scope)
-        scenes.append(f'{stem}ても、{scope}、{target}を{ending}。')
-        label = f'{accepted[3][0]}場面：{accepted[4]}／{stem}ても、{scope}{plain}'
+        scenes.append(f'{premise}、{scope}、{target}を{ending}。')
+        label = f'{accepted[3][0]}場面：{accepted[4]}／{premise}、{scope}{plain}'
         if not _semantic_map_text(label, 80):
             return None
         if not any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')

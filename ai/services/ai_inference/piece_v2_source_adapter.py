@@ -1709,7 +1709,7 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         read_past_self_assessment, source_context_allows_finite_hints,
     )
     from cocolon_meaning_experience_engine.piece_refined import (
-        PieceAnsweredSelfUnderstanding, saved_open_focus_sentences,
+        OPEN_FOCUS_STATEMENT_STOPS, PieceAnsweredSelfUnderstanding, saved_open_focus_sentences,
     )
 
     thread = prepared.thread
@@ -1723,7 +1723,7 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     if original['emotions'] != ['自己理解'] or not memo:
         return None
     written = saved_open_focus_sentences(memo)
-    sentences = tuple(sentence.removesuffix('。') for sentence in written)
+    sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS) for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
     if (not 1 <= len(sentences) <= 2 or focus is None or wish is None

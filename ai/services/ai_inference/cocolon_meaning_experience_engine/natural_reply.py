@@ -1768,6 +1768,8 @@ _SELF_UNDERSTANDING_CAUSAL_WISH = re.compile(
 _SELF_UNDERSTANDING_WRITTEN_REASON = re.compile(
     r'理由|原因|きっかけ|鍵|おかげ|せいで|ので|から(?:だ|です|で|。)|'
     r'(?:気持ち|意欲|欲求)を(?:呼び起こ|引き出|生)')
+_SELF_UNDERSTANDING_ASSERTED_WISH = re.compile(
+    r'(?:たい|たくない)という(?:お?気持ち|意欲)が(?:あること|あるんですね|あります)')
 
 
 def _written_self_understanding_open_record(source):
@@ -1883,16 +1885,25 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
 
 
 def preserve_self_understanding_after_skip(reply, material):
-    """Restore the prior view and open condition when the closing reply supplies an appraisal."""
+    """Keep an unanswered focus open when the closing reply supplies a personal appraisal."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(reply.text)
-    if not visible or 'とても温かいお気持ち' not in visible or 'とても純粋な部分' not in visible:
+    if not visible:
         return reply
     source = json.loads(material.material_json)
     written = _written_self_understanding_open_record(source)
     if (written is None or (source['current'].get('memo_action') or '').strip()
             or source['current_answers'] or source['past_user_records']):
+        return reply
+    personal_appraisal = 'とても温かいお気持ち' in visible and 'とても純粋な部分' in visible
+    # A copy of the whole record still needs to be received in the listener's
+    # voice when the single added sentence gives the unanswered wish a direction.
+    copied = source['current']['memo'].strip() + '\n\n'
+    added = visible.removeprefix(copied)
+    copied_with_asserted_wish = (added != visible and re.fullmatch(r'[^。！？\r\n]+。', added)
+                                and _SELF_UNDERSTANDING_ASSERTED_WISH.search(added))
+    if not personal_appraisal and not copied_with_asserted_wish:
         return reply
     prior, focus = written
     return replace(reply, text=f'{prior}と思っていたんですね。'

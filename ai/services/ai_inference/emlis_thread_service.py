@@ -51,6 +51,7 @@ _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
 _KOKORO_NEW_SELECTION_STRENGTH_VERSION = 'emlis.kokoro.comparison.v6'
 _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v7'
 _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION = 'emlis.kokoro.comparison.v8'
+_KOKORO_DISTINCT_PREVIOUS_DAY_STRENGTH_VERSION = 'emlis.kokoro.comparison.v9'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -358,6 +359,7 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
     plain_selection = _kokoro_paragraph(comparison)
     use_combined_strength = saved_version in {
         None, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION,
+        _KOKORO_DISTINCT_PREVIOUS_DAY_STRENGTH_VERSION,
     }
     strong_selection = None
     if use_combined_strength or saved_version == _KOKORO_NEW_SELECTION_STRENGTH_VERSION:
@@ -799,14 +801,21 @@ class EmlisThreadService:
             if previous_day_id:
                 labels = 'と'.join(comparison['repeated_labels'])
                 opening = f'前日の記録にも{labels}を残していましたね。'
-                if saved_version in {None, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION}:
-                    # Add a strength comparison only for labels covered here
-                    # but absent from the separate same-day comparison.
-                    day_only = {label: strength for label, strength in comparison.get('previous_day_selection', {}).items()
-                                if label not in comparison['previous']}
-                    directions = _kokoro_strength_directions(day_only, comparison['current'])
+                if saved_version in {None, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION,
+                                     _KOKORO_DISTINCT_PREVIOUS_DAY_STRENGTH_VERSION}:
+                    same_day, current = comparison['previous'], comparison['current']
+                    yesterday = comparison.get('previous_day_selection', {})
+                    prior_strengths = {label: strength for label, strength in yesterday.items() if label not in same_day}
+                    # Equal same-day selections leave room for a distinct
+                    # previous-day direction, while old saved wording still reopens.
+                    distinct = {} if saved_version == _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION else {
+                        label: strength for label, strength in yesterday.items()
+                        if label in same_day and same_day[label] == current.get(label) and strength != current[label]
+                    }
+                    directions = _kokoro_strength_directions({**prior_strengths, **distinct}, current)
                     if directions:
-                        version = _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION
+                        version = (_KOKORO_DISTINCT_PREVIOUS_DAY_STRENGTH_VERSION if distinct else
+                                   _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION)
                         opening = f'前日の記録にも{labels}があり、今回はその記録より{directions}記録していましたね。'
                 text = f'{opening}{text}'
             evidence = {'version': version, 'revision': comparison['revision'],

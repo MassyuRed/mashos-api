@@ -127,7 +127,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
 
 @pytest.mark.parametrize(('period', 'comparison_text'), [
-    ('both-days', '前日の記録にも喜びを残していましたね。今回と同じ日の前の記録にも喜びを残していましたね。'),
+    ('both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
+                  '今回と同じ日の前の記録にも喜びを残していましたね。'),
     ('same-day', '同じ日の前の記録にも喜びを残していましたね。'),
     ('unrelated', None),
     ('none', None),
@@ -344,18 +345,20 @@ def test_kokoro_first_reply_of_the_day_can_compare_a_repeated_yesterday_selectio
 
 
 @pytest.mark.parametrize('crowded', [False, True])
-@pytest.mark.parametrize('same_day_matches', [True, False])
+@pytest.mark.parametrize('same_day_relation', ['weaker', 'same-strength', 'other-feeling'])
 def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
-        natural_case, qdb, monkeypatch, crowded, same_day_matches):
+        natural_case, qdb, monkeypatch, crowded, same_day_relation):
     user, parent, service, model_calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
-    same_day = record(user, before - timedelta(minutes=15), {'平穏' if same_day_matches else '悲しみ': 'weak'})
+    same_day_selections = {'weaker': {'平穏': 'weak'}, 'same-strength': {'平穏': 'medium'},
+                           'other-feeling': {'悲しみ': 'weak'}}
+    same_day = record(user, before - timedelta(minutes=15), same_day_selections[same_day_relation])
     previous_day = record(user, before - timedelta(hours=10), {'平穏': 'strong', '不安': 'medium'})
     unrelated = record(user, before - timedelta(minutes=1), {'喜び': 'strong'})
     secret = record(user, before - timedelta(hours=9, minutes=1), {'平穏': 'strong'}, secret=True)
     rows = [current, same_day, previous_day, secret]
-    if same_day_matches:
+    if same_day_relation != 'other-feeling':
         rows.append(unrelated)
     if crowded:
         # Both days have ordinary volumes, but their combined recent page is
@@ -389,16 +392,19 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
     assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
-    same_day_text = (
-        '今回と同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'
-        if same_day_matches else '今回と同じ日の前の記録では悲しみ、今回は平穏を選んでいましたね。')
+    same_day_text = {
+        'weaker': '今回と同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。',
+        'same-strength': '今回と同じ日の前の記録にも平穏を残していましたね。',
+        'other-feeling': '今回と同じ日の前の記録では悲しみ、今回は平穏を選んでいましたね。',
+    }[same_day_relation]
     yesterday_text = (
-        '前日の記録にも平穏を残していましたね。' if same_day_matches else
+        '前日の記録にも平穏を残していましたね。' if same_day_relation == 'weaker' else
         '前日の記録にも平穏があり、今回はその記録より平穏を弱く記録していましたね。')
     expected = BODY + '\n\n' + yesterday_text + same_day_text
     assert created['current_observation']['text'] == expected
     stored = run(service.store.read(user, input_id=parent))
-    observation = next(event['payload'] for event in stored['events'] if event['kind'] == 'OBSERVATION')
+    event = next(event for event in stored['events'] if event['kind'] == 'OBSERVATION')
+    observation = event['payload']
     assert observation['text'] == BODY
     receipt = observation['kokoro_comparison']
     assert receipt['source_id'] == same_day['id'] and receipt['previous_day_id'] == previous_day['id']
@@ -412,6 +418,27 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
     assert set(calls[-1]['id'].removeprefix('in.(').removesuffix(')').split(',')) == {
         parent, same_day['id'], previous_day['id']}
     assert calls[-1]['limit'] == '3'
+    if same_day_relation == 'same-strength':
+        assert receipt['version'] == 'emlis.kokoro.comparison.v9'
+        read_history = restarted.store.read_history
+
+        async def read_one_year_later(*args, **kwargs):
+            snapshot = await read_history(*args, **kwargs)
+            snapshot['now'] = (before + timedelta(days=366)).isoformat()
+            return snapshot
+
+        monkeypatch.setattr(restarted.store, 'read_history', read_one_year_later)
+        reopened = run(restarted.get(user, parent))
+        assert not reopened['can_write'] and reopened['current_observation'] == created['current_observation']
+        legacy_receipt = {**receipt, 'version': 'emlis.kokoro.comparison.v4',
+                          'text': '前日の記録にも平穏を残していましたね。' + same_day_text}
+        qdb.query("update public.emlis_thread_events set payload=jsonb_set(payload,'{kokoro_comparison}',$2::jsonb) "
+                  "where id=$1", [event['id'], json.dumps(legacy_receipt, ensure_ascii=False)])
+        legacy = run(restarted.get(user, parent))
+        assert legacy['current_observation']['text'] == f"{BODY}\n\n{legacy_receipt['text']}"
+        assert legacy['revision'] == created['revision']
+        qdb.query("update public.emlis_thread_events set payload=jsonb_set(payload,'{kokoro_comparison}',$2::jsonb) "
+                  "where id=$1", [event['id'], json.dumps(receipt, ensure_ascii=False)])
     previous_day['is_secret'] = True
     assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
     previous_day['is_secret'] = False
@@ -667,6 +694,8 @@ def test_kokoro_distinguishes_two_strengths_without_rewriting_saved_paragraph(
     (None, 'weak', 'v3', ''),
     ({'喜び': 'medium'}, 'weak', 'v4', '前日の記録にも喜びを残していましたね。'),
     ({'悲しみ': 'medium'}, 'strong', 'v5', '前日の記録にも悲しみを残していましたね。'),
+    ({'喜び': 'medium', '悲しみ': 'medium'}, 'strong', 'v8',
+     '前日の記録にも喜びと悲しみがあり、今回はその記録より悲しみを強く記録していましたね。'),
 ])
 def test_kokoro_keeps_new_strength_with_other_comparisons(
         natural_case, qdb, monkeypatch, yesterday_feelings, earlier_strength, legacy_version, legacy_prefix):
@@ -707,6 +736,10 @@ def test_kokoro_keeps_new_strength_with_other_comparisons(
         paragraph = paragraph.replace(
             legacy_prefix, '前日の記録にも悲しみがあり、今回はその記録より悲しみを強く記録していましたね。')
         version = 'v8'
+    elif legacy_version == 'v8':
+        legacy_paragraph = paragraph
+        paragraph = paragraph.replace('その記録より悲しみを', 'その記録より喜びを強く、悲しみを')
+        version = 'v9'
     assert created['current_observation']['text'] == f'{BODY}\n\n{paragraph}'
 
     stored = run(service.store.read(user, input_id=parent))
