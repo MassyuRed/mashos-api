@@ -6380,9 +6380,9 @@ def _semantic_plan_reading_fields(material):
     return fields
 
 
-def _semantic_compact_relation_message(material, messages, maximum):
+def _semantic_compact_relation_message(material, messages, maximum, *, force_compact=False):
     """Keep every displayed source, prior fact and qualification in a bounded RELATIONS prompt."""
-    if len(semantic_map_canonical(messages).encode()) <= maximum:
+    if not force_compact and len(semantic_map_canonical(messages).encode()) <= maximum:
         return messages
     compact = dict(material)
     # The assigned field/quote already occur in candidate_nodes.units.evidence,
@@ -6842,7 +6842,9 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
                 '二つのunitを同じnodeに一度だけ置きます。action_fieldは別のnodeです。',
                 'NODES': '思考と補足の項目、独立した行動の項目は、最初の原文に沿うtitleでmeaningは空文字です。',
                 'RELATIONS': '独立した行動と補足済みの思考の間に経緯や関係を加えません。'}[phase])
-    guidance = _semantic_v4_view(prepared)._source_instruction(_SEMANTIC_V4_COMMON + '\n' + guidance + lesson, material)
+    instruction = _SEMANTIC_V4_COMMON + '\n' + guidance
+    source_instruction = _semantic_v4_view(prepared)._source_instruction
+    guidance = source_instruction(instruction + lesson, material)
     guidance += scoped_guidance
     direct_structure = (direct_structure_reading and stage is None
         and material.get('primary_structure_reading') == 'karen.v3')
@@ -6855,7 +6857,14 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
     messages = [dict(role='system', content=guidance), dict(role='user', content=_semantic_occurrence_message(material))]
     if prepared.prompt_version in SEMANTIC_MAP_FACT_REFERENCE_PROFILES and phase == 'RELATIONS':
         maximum = SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES if stage == 'MERGE' else SEMANTIC_MAP_MAX_PROMPT_BYTES
-        return _semantic_compact_relation_message(material, messages, maximum)
+        compact = _semantic_compact_relation_message(material, messages, maximum)
+        if (prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE and stage == 'LEAF' and lesson
+                and len(semantic_map_canonical(compact).encode()) > maximum):
+            # The fictional example is optional. Keep the real sources, admitted
+            # nodes, and shared instructions available to the relation author.
+            messages[0]['content'] = source_instruction(instruction, material) + scoped_guidance
+            return _semantic_compact_relation_message(material, messages, maximum, force_compact=True)
+        return compact
     return messages
 
 

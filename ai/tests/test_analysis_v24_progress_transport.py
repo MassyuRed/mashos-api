@@ -6,13 +6,16 @@ import logging
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
+import analysis_cumulative_service as cumulative
 import analysis_job_progress as progress
 import analysis_merge_wire as wire
 import analysis_model_source as sources
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_merge_response_parser import exchange, planned
 from test_analysis_occurrence_v17_record_owners import packet, prepared
+from test_analysis_v24_direct_capacity_recovery import bind_reply, probe
 
 
 @pytest.fixture(scope='module')
@@ -49,6 +52,69 @@ def model_source(stage, handler):
 def successful_response(content, *, completion_tokens=20):
     return httpx.Response(200, json=dict(model='test-model', usage=dict(completion_tokens=completion_tokens),
         choices=[dict(finish_reason='stop', message=dict(role='assistant', content=content))]))
+
+
+@pytest.mark.parametrize('outcome', ['compact', 'local_capacity', 'provider_unavailable'])
+def test_v24_leaf_compacts_only_the_over_limit_relations_example(monkeypatch, outcome):
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    parent = prepared(['私は庭の土を確かめた。', '私は別の日に鉢を洗った。'], core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    stage = core.prepare_semantic_leaf(parent, (parent.frozen.members[0].saved_record_ref,))
+    build = core.semantic_node_local_v4_wire_messages
+    example = core._semantic_occurrence_v6_example
+    extra = '架空の例の補足。' * 2600
+    received, original = [], []
+
+    def large_example(phase, **kwargs):
+        lesson = example(phase, **kwargs)
+        return lesson + extra if phase == 'RELATIONS' and kwargs.get('leaf') else lesson
+
+    def compare_messages(prepared, phase='PLAN', **kwargs):
+        if phase != 'RELATIONS':
+            return build(prepared, phase, **kwargs)
+        with monkeypatch.context() as normal:
+            normal.setattr(core, '_semantic_occurrence_v6_example', example)
+            original[:] = build(prepared, phase, **kwargs)
+        messages = build(prepared, phase, **kwargs)
+        if outcome == 'local_capacity':
+            messages[0]['content'] += '根拠' * sources.SEMANTIC_MAX_PROMPT_BYTES
+        return messages
+
+    monkeypatch.setattr(core, '_semantic_occurrence_v6_example', large_example)
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', compare_messages)
+
+    def handler(request):
+        messages = json.loads(request.content)['messages']
+        phase = json.loads(messages[1]['content'])['author_phase']
+        received.append(phase)
+        if phase == 'RELATIONS':
+            assert len(core.semantic_map_canonical(original).encode()) + len(extra.encode()) > sources.SEMANTIC_MAX_PROMPT_BYTES
+            assert len(core.semantic_map_canonical(messages).encode()) <= sources.SEMANTIC_MAX_PROMPT_BYTES
+            before, compact = (json.loads(view[1]['content']) for view in (original, messages))
+            assert probe._semantic_relation_fact_parts(compact) == before.pop('evidence_parts_by_unit')
+            assert {key: value for key, value in compact.items()
+                    if key not in {'fact_part_overrides', 'evidence_parts_sha256'}} == before
+            assert probe.semantic_output_schema(messages) == probe.semantic_output_schema(original)
+            assert extra not in messages[0]['content']
+            if outcome == 'provider_unavailable':
+                return httpx.Response(503)
+        _, _, reply = bind_reply(messages)
+        return successful_response(core.semantic_map_canonical(reply))
+
+    async def scenario():
+        source = model_source(stage, handler)
+        if outcome == 'compact':
+            saved = await cumulative._model_response(source, stage, per_phase=True)
+            assert [row['phase'] for row in json.loads(saved.raw)['phases']] == ['PLAN', 'NODES', 'RELATIONS']
+        elif outcome == 'local_capacity':
+            with pytest.raises(cumulative.AnalysisMapHistoryCapacityExceeded):
+                await cumulative._model_response(source, stage, per_phase=True)
+        else:
+            with pytest.raises(HTTPException) as failure:
+                await cumulative._model_response(source, stage, per_phase=True)
+            assert (failure.value.status_code, failure.value.detail) == (503, 'analysis_model_source_unavailable')
+
+    asyncio.run(scenario())
+    assert received == (['PLAN', 'NODES'] if outcome == 'local_capacity' else ['PLAN', 'NODES', 'RELATIONS'])
 
 
 def test_progressing_phases_receive_fresh_clocks_and_keep_shared_tokens(monkeypatch, merge_exchange):

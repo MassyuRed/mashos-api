@@ -86,6 +86,10 @@ class AnalysisDirectHistoryPromptTooLarge(RuntimeError):
     """A whole-history v24 request grew beyond its bound after PLAN was admitted."""
 
 
+class AnalysisLeafPhasePromptTooLarge(RuntimeError):
+    """A v24 LEAF phase still exceeds the local prompt limit after compaction."""
+
+
 class AnalysisModelRateLimited(RuntimeError):
     """The analysis provider has temporarily exhausted its capacity."""
 
@@ -331,6 +335,9 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
                                 and len(prepared.frozen.members) >= 2):
                             raise AnalysisDirectHistoryPromptTooLarge('analysis_model_source_unavailable')
+                        if (getattr(prepared, 'kind', None) == 'LEAF'
+                                and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE):
+                            raise AnalysisLeafPhasePromptTooLarge('analysis_semantic_history_capacity_exceeded')
                         raise core.AnalysisSemanticError('analysis_semantic_history_capacity_exceeded')
                     messages_hash = core.semantic_map_hash(messages)
                     logical_messages_hash = core.semantic_map_hash(legacy_messages(messages)) if compact_merge else None
@@ -486,14 +493,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 raise TimeoutError('analysis_model_source_timeout') from None
             # Never log the provider body or an exception from reading it.
             reason = provider_limit_reason
-            if isinstance(exc, core.AnalysisSemanticMapError):
+            if isinstance(exc, (core.AnalysisSemanticMapError, AnalysisLeafPhasePromptTooLarge)):
                 reason = str(exc)
             logger.warning('analysis_model_acquisition_failed phase=%s stage=%s http_status=%s reason=%s '
                 'remaining_tokens=%s prompt_bytes=%s prompt_limit=%s request_bytes=%s request_limit=%s '
                 'primary_structure_proposals=%s',
                 phase, stage, status, reason, remaining_tokens, prompt_bytes, maximum,
                 request_bytes, SEMANTIC_MAX_REQUEST_BYTES, proposed_axes)
-            if isinstance(exc, (AnalysisDirectHistoryPromptTooLarge, AnalysisModelRateLimited)):
+            if isinstance(exc, (AnalysisDirectHistoryPromptTooLarge, AnalysisLeafPhasePromptTooLarge, AnalysisModelRateLimited)):
                 raise
             if rate_limited is not None:
                 # A timeout while reading or closing an observed 429 does not
