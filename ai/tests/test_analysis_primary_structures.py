@@ -1608,12 +1608,17 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
         return packet
 
     leaves = (core.prepare_semantic_leaf(parent, refs[:3]), core.prepare_semantic_leaf(parent, refs[3:]))
-    omitted_in_leaves = ([(), (fields[spare],)] if counterevidence == 'scoped' else [(hidden_field,), ()])
+    omitted_in_leaves = [(hidden_field,), (fields[spare],) if counterevidence == 'scoped' else ()]
     bound_leaves = tuple((leaf, response(leaf, packet_for(leaf, drop_fields=omitted_fields)))
                          for leaf, omitted_fields in zip(leaves, omitted_in_leaves, strict=True))
     full = core.prepare_semantic_merge(parent, bound_leaves)
     assert hidden in full.material_json and json.loads(full.material_json)['omitted_ranges'] == []
     full_size = len(core.semantic_map_canonical(full.messages()).encode('utf-8'))
+    if counterevidence == 'scoped':
+        with monkeypatch.context() as smaller_budget:
+            smaller_budget.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', 1)
+            too_large = core.prepare_semantic_merge(parent, bound_leaves)
+            assert hidden not in too_large.material_json
     monkeypatch.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', full_size - 1)
     bounded = core.prepare_semantic_merge(parent, bound_leaves)
     material = json.loads(bounded.material_json)

@@ -7712,6 +7712,36 @@ def _semantic_history_leaf_packet(stage, response):
     return packet, graph
 
 
+def _prefer_complete_scoped_choice_fields(material, full_fields):
+    """Restore an omitted scoped refusal that can qualify a shown choice comparison."""
+    omitted = {entry['field'] for entry in material['omitted_ranges']}
+    counterexamples = [(field, authored) for field in full_fields if field['field'] in omitted
+                       and (authored := _written_concessive_choice(field)) is not None]
+    if not counterexamples:
+        return set()
+    targets = {authored[0] for _, authored in counterexamples}
+    sentences = _semantic_display_sentences(material)
+    cases = {}
+    for field in material['fields']:
+        quote = field['text']
+        if (case := _original_complete_choice(field, quote, sentences)) and case[0] in targets:
+            target, choice, plain, ending = case
+            cases.setdefault(target, []).append((field['record'], field['field'], quote, choice, plain, ending))
+    groups = {target: pairs[0] for target, readings in cases.items()
+              if len(pairs := _matching_original_choice_pairs(readings, godan=True)) == 1}
+    restored = set()
+    for field, (target, condition, _, outcome, _) in counterexamples:
+        if target not in groups:
+            continue
+        accepted, refused, *_ = groups[target]
+        if (field['record'] not in (accepted[0], refused[0])
+                and condition + 'た' == _original_choice_condition(accepted[2])
+                and any(accepted[4] == positive and outcome in negatives
+                        for positive, negatives, _ in _COMPARED_CHOICE_FORMS)):
+            restored.add(field['field'])
+    return restored
+
+
 def prepare_semantic_merge(parent, leaves):
     """Admit every leaf and prefer complete original fields within the envelope.
 
@@ -7806,6 +7836,16 @@ def prepare_semantic_merge(parent, leaves):
     full_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, full_material)
     if len(semantic_map_canonical(full_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
         return full_stage
+    if (parent.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            and not parent.active_source_updates and not parent.map_correction_sources_json
+            and (restored := _prefer_complete_scoped_choice_fields(material, full_material['fields']))):
+        preferred = {field['field']: field for field in fragments}
+        preferred.update((field['field'], field) for field in full_material['fields'] if field['field'] in restored)
+        preferred_material = dict(material, fields=[preferred[number] for number in sorted(preferred)],
+            omitted_ranges=[entry for entry in omitted if entry['field'] not in restored])
+        preferred_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, preferred_material)
+        if len(semantic_map_canonical(preferred_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
+            return preferred_stage
     return _semantic_history_stage(parent, 'MERGE', ordered, leaves, material)
 
 

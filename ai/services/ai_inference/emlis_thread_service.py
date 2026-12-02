@@ -418,7 +418,9 @@ def _kokoro_selection_reply(comparison, observation, memo):
     earlier, = previous
     now, = current
     quote = f'「{memo}」'
-    if now == '喜び' and earlier in {'悲しみ', '不安'}:
+    if now == earlier == '喜び' and '。' not in memo:
+        reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
+    elif now == '喜び' and earlier in {'悲しみ', '不安'}:
         if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
