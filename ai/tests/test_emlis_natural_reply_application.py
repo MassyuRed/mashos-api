@@ -1109,6 +1109,47 @@ def test_free_keeps_a_negated_reaction_separate_from_another_action(variant, nat
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('variant', ['real-9b-replay', 'another-wish', 'already-timed', 'different-object'])
+def test_free_keeps_the_current_scope_of_a_written_negative_wish(variant, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '久しぶりに紙の地図を開いた。道はすぐ分かったけれど、今は外へ出たいとは思わなかった。'
+    action = '庭のほうきを片づけた。'
+    raw = ('久しぶりに紙の地図を開いて、道はすぐ分かったけれど、外へ出たいとは感じなかったんですね。'
+           'その平穏な気持ち、Emlis にも伝わってきます。庭のほうきを片づけたという行動も、静かな日常の一部として受け止めました。')
+    if variant == 'another-wish':
+        memo = '楽譜を見た。曲は覚えていたけれど、いまは人前で歌いたいとは思わなかった。'
+        action = '机を拭いた。'
+        raw = '曲は覚えていたけれど、人前で歌いたいとは思わなかったんですね。Emlisにも伝わりました。'
+        expected = raw.replace('人前で歌いたい', 'いまは人前で歌いたい')
+    elif variant == 'already-timed':
+        raw = raw.replace('外へ出たい', '今は、外へ出たい')
+        expected = raw
+    elif variant == 'different-object':
+        raw = raw.replace('外へ出たい', '買い物に行きたい')
+        expected = raw
+    else:
+        expected = raw.replace('外へ出たいとは感じなかった', '今は外へ出たいとは思わなかった')
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+    assert len(calls) == 1
+
+
 _WIND_CHIME_MEMO = '今朝、作業室のそばの風鈴の音を聞いて、以前からあの短い音を聞くとほっとしていたんだと分かりました。'
 _WIND_CHIME_ACTION = '昼休みに小さな工具箱を拭きました。'
 _WIND_CHIME_OPENING = (

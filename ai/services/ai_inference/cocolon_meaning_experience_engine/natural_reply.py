@@ -1759,6 +1759,9 @@ _SELF_UNDERSTANDING_RECEIVED_OPENING = re.compile(
     rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})ということ[、，]'
     r'\s*Emlis\s*は受け取りました。\s*ただ[、，]'
     rf'(?P<focus>{_SELF_UNDERSTANDING_CLAUSE})はまだ分からないとのことですね。')
+_SELF_UNDERSTANDING_JOINED_OPENING = re.compile(
+    rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})[、，]?という(?:お?気持ち|こと)と[、，]?'
+    r'(?P<joined>[^。．.!！?？\r\n]+)[。．.]')
 _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
 
 
@@ -1786,6 +1789,7 @@ def preserve_self_understanding_opening_time(reply, material):
     if written is None:
         return reply
     prior, focus = written
+    grounded_opening = f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。'
 
     def comparison_text(text):
         # These inflections can leave the topic unchanged. The complete
@@ -1794,8 +1798,20 @@ def preserve_self_understanding_opening_time(reply, material):
         text = text.replace('では', 'で').replace('一人でやる', '一人でする')
         return re.sub(r'[はを](?=一人でする)', '', text)
 
+    action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
+    visible = _top_level_text(reply.text) or ''
+    action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
+    if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
+        action_object = None
+
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
     if opening is None:
+        joined = _SELF_UNDERSTANDING_JOINED_OPENING.match(visible)
+        if (joined is not None and action_object
+                and comparison_text(prior) == comparison_text(joined['view'])
+                and action[0] in joined['joined']
+                and re.search(rf'{re.escape(focus)}は[、，]?まだ分からない', visible[joined.end():])):
+            return replace(reply, text=grounded_opening)
         received = _SELF_UNDERSTANDING_RECEIVED_OPENING.fullmatch(reply.text)
         if received is None:
             return reply
@@ -1808,18 +1824,14 @@ def preserve_self_understanding_opening_time(reply, material):
         object_text, particle, _ = shorter.partition('を')
         concise_focus = focus.replace(f'に{object_text}を', 'に', 1) if particle else focus
         if received['focus'] in {focus, concise_focus}:
-            return replace(reply, text=f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。')
+            return replace(reply, text=grounded_opening)
         return reply
 
-    action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
-    visible = _top_level_text(reply.text) or ''
-    if (action is not None and focus in visible
-            and read_past_self_assessment(opening['view'] + 'と思っていた') is not None):
-        action_object, _ = action[1]['target'].split('を', 1)
-        if (all(part not in source['current']['memo'] for part in action_object.split('の'))
-                and re.search(rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
-                    r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible) is not None):
-            return replace(reply, text=f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。')
+    if (action_object and focus in visible
+            and read_past_self_assessment(opening['view'] + 'と思っていた') is not None
+            and re.search(rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
+                r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible)):
+        return replace(reply, text=grounded_opening)
 
     if comparison_text(prior) != comparison_text(opening['view']):
         return reply
@@ -3360,6 +3372,35 @@ def _preserve_later_realization(text, written, current, history):
     return text[:start] + source['time'] + text[end:]
 
 
+_WRITTEN_CURRENT_NEGATIVE_WISH = re.compile(
+    r'(?:\A|[。！？、，\r\n])\s*(?P<time>今は|いまは)[、，]?'
+    r'(?P<wish>[^。！？、，\r\n]{2,40}たい)とは思わなかった(?=[。！？\r\n]|\Z)')
+
+
+def _preserve_current_negative_wish(text, written, current):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    sources = tuple(_WRITTEN_CURRENT_NEGATIVE_WISH.finditer(written))
+    if len(sources) != 1:
+        return text
+    source, = sources
+    wish = source['wish']
+    if (current[source.start():source.end()] != source[0] or written.count(wish) != 1
+            or not source_context_allows_finite_hints(wish.removesuffix('たい'))):
+        return text
+    claim = re.compile(rf'(?:\A|[。！？\r\n]|(?:けれど|けど|でも)[、，])[ \t\u3000]*(?P<claim>{re.escape(wish)}'
+                       r'とは(?:思わ|感じ)なかった)(?=(?:ん|の)ですね。)')
+    matches = tuple(claim.finditer(_top_level_text(text) or ''))
+    if len(matches) != 1:
+        return text
+    match, = matches
+    start, end = match.span('claim')
+    if text[start:end] != match['claim']:
+        return text
+    return f"{text[:start]}{source['time']}{wish}とは思わなかった{text[end:]}"
+
+
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -3482,6 +3523,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history,
                                                 free_reception=free_reception and not records)
     if free_reception and not records:
+        text = _preserve_current_negative_wish(text, written, current)
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
         text = _preserve_separate_action_time(text, original)

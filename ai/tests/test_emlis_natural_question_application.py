@@ -613,12 +613,13 @@ def test_plus_self_understanding_first_skip_recovers_a_writer_question_without_a
     assert len(requests) == 2 and [entry['scope'] for entry in requests[-1]['records']] == ['CURRENT_INPUT']
 
 
-@pytest.mark.parametrize(('view', 'finish'), [
-    ('台所の片づけを人と進めるのは苦手だ', 'answer'),
-    ('台所の片づけを人と進めるのは好きではない', 'skip'),
+@pytest.mark.parametrize(('view', 'finish', 'joined_action'), [
+    ('台所の片づけを人と進めるのは苦手だ', 'answer', False),
+    ('台所の片づけを人と進めるのは好きではない', 'skip', False),
+    ('台所の片づけを人と進めるのは苦手だ', 'answer', True),
 ])
 def test_plus_self_understanding_keeps_the_authored_past_appraisal(
-        natural_questions, qdb, monkeypatch, view, finish):
+        natural_questions, qdb, monkeypatch, view, finish, joined_action):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
@@ -629,8 +630,26 @@ def test_plus_self_understanding_keeps_the_authored_past_appraisal(
     details = json.dumps([dict(type='自己理解', strength='medium')])
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
                                   [parent, ['自己理解'], details, '物置の扉を閉じた。'])
-    replies = iter((f'{view}と思っていらっしゃるのですね。{focus}はまだ分からないんですね。',
-                    '苦手意識が消えて、次の一歩に進めそうですね。もう少し教えてもらえますか？'))
+    opening = f'{view}と思っていらっしゃるのですね。{focus}はまだ分からないんですね。'
+    expected_opening = f'{view}と思っていたんですね。{focus}はまだ分からないんですね。'
+    followup = '苦手意識が消えて、次の一歩に進めそうですね。もう少し教えてもらえますか？'
+    if joined_action:
+        opening = (
+            '台所の片づけを人と進めるのが苦手だ、というお気持ちと、'
+            '物置の扉を閉じたというお行動、Emlis は受け取りました。\n'
+            'どんなときに家族へ声をかけたくなるのかはまだ分からない、とのことですが、'
+            'その条件がまだ見えていない状態は、Emlis も理解しています。')
+        followup = (
+            '朝、物置の扉を閉める前に「分け方を先に相談できる」という条件が浮かんだとき、'
+            '家族へ声をかけたいという気持ちになりましたね。\n\n'
+            '以前は「台所の片づけを人と進めるのが苦手だ」と思っていたけれど、'
+            'この記録では「どんなときに声をかけたいか」が具体的に浮かび上がりました。'
+            'Emlis には、苦手意識があったとしても、その「声をかけたい」という希望が、'
+            '朝の穏やかな時間や具体的な条件（分け方を相談できること）と結びつく瞬間が見えてきました。\n\n'
+            'その具体的な気づき、朝の静かな時間の中でどう浮かんだのか、'
+            'もう少し詳しく教えていただけますか？')
+        expected_opening = f'{view}と思っていたけれど、{focus}はまだ分からないんですね。'
+    replies = iter((opening, followup))
 
     def complete(request):
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
@@ -642,7 +661,7 @@ def test_plus_self_understanding_keeps_the_authored_past_appraisal(
     opened = run(owner.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
     assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
-    assert opened['current_observation']['text'] == f'{view}と思っていたんですね。{focus}はまだ分からないんですね。'
+    assert opened['current_observation']['text'] == expected_opening
     assert run(owner.get(user, parent)) == opened
     if finish == 'answer':
         wish = '分け方を先に相談できる朝なら、家族へ声をかけたい'
