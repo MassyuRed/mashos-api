@@ -637,6 +637,39 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             validate_piece_model_preservation(meaning, plan, packed_artifact, allow_bound_editorial=True)
 
 
+def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(natural_refined_db, monkeypatch):
+    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
+    from piece_v2_preview_service import _model_source_request
+
+    earlier = '紙の飾りは一人で仕上げるのが好きだと思っていました。'
+    focus = 'どんなときに友人へ仕上げを頼みたくなるのかはまだ分からない。'
+    action = '鉛筆を箱に戻した。'
+    answer = '仕上げる順を自分で決められたら、友人へ仕上げを頼みたいと思いました。'
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
+        case_id='grouped-answered-piece-action-copy', memo_text=f'{earlier}\n\n{focus}', action_text=action,
+        first_answer=answer, selection='自己理解',
+        paid_reply_bodies=('まだ分からないところも残っているんですね。',
+                           '仕上げを頼みたいと思う条件を伝えてくださったんですね。'))
+    assert handoff.supplemental.question_id == state['initial_dto']['pending_question']['question_id']
+    assert handoff.answered_self_understanding is not None
+    meaning, plan = piece_model_source_plan(_model_source_request(handoff, {'requested_format': None}),
+                                            realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    for alternative in ((earlier + focus + '鉛筆を机に戻した。', action, answer),
+                        (earlier + focus + action, '鉛筆を机に戻した。', answer),
+                        (earlier + focus + action, action, '友人へ仕上げを頼みたいと思いました。'),
+                        (earlier + focus + action + action, action, answer)):
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=alternative, tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    writer = [earlier + focus + action, action, answer]
+    seen = _provider(monkeypatch, state['case_id'], writer, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    blocks = [earlier, focus + 'たとえば、' + answer, action]
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1
+
+
 @pytest.mark.parametrize('memo,action,answer', [
     pytest.param('どんなときに散歩に出たくなるのかはまだ分からない。', '',
                  '余裕のある朝なら、手紙を書きたいと思いました。', id='different-activity'),

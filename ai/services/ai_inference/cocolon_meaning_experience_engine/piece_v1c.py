@@ -1130,7 +1130,10 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
 
 def _remove_duplicated_original_action(meaning, plan, blocks):
     from .piece_deep_insight import PieceDeepInsightSourceSnapshot
-    from .piece_refined import PieceRefinedMeaning, PieceRefinedSourceSnapshot
+    from .piece_refined import (
+        PieceRefinedMeaning, PieceRefinedSourceSnapshot,
+        answered_self_understanding_paragraphs, grouped_answered_thought_blocks,
+    )
 
     if type(meaning) is PieceRefinedMeaning:
         source = meaning.source
@@ -1144,16 +1147,28 @@ def _remove_duplicated_original_action(meaning, plan, blocks):
         original = meaning
     else:
         return None
-    if original is None or original.saved_snapshot is None or plan is None or len(plan.block_node_ids) != 2:
+    if original is None or original.saved_snapshot is None or plan is None:
         return None
     record = json.loads(original.saved_snapshot.saved_original_json)
     memo, action = record['memo'], record['memo_action']
-    if (type(memo) is not str or type(action) is not str or not memo.endswith(('。', '！', '!'))
-            or not action.endswith(('。', '！', '!')) or blocks[0] != memo + action or blocks[1] != action):
+    if type(memo) is not str or type(action) is not str or not action.endswith(('。', '！', '!')):
+        return None
+    if len(plan.block_node_ids) == 3:
+        # The writer receives two authored thought paragraphs in one slot.
+        # Removing one appended copy must restore the exact three-slot text,
+        # including the separately written action and the confirmed answer.
+        answered = answered_self_understanding_paragraphs(meaning)
+        stripped = blocks[0].removesuffix(action)
+        if grouped_answered_thought_blocks(answered, (stripped, *blocks[1:])) is None:
+            return None
+        memo = stripped
+    elif len(plan.block_node_ids) != 2:
+        return None
+    if not memo.endswith(('。', '！', '!')) or blocks[0] != memo + action or blocks[1] != action:
         return None
     action_nodes = [node for node, evidence in zip(piece_text_nodes(original), original.evidence, strict=True)
                     if evidence.field_path == 'memo_action']
-    if (tuple(node.node_id for node in action_nodes) != plan.block_node_ids[1]
+    if (tuple(node.node_id for node in action_nodes) != plan.block_node_ids[-1]
             or ''.join(node.value for node in action_nodes) != action):
         return None
     # Remove only the exact appended copy in the thought; the authorized
@@ -1209,7 +1224,7 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         text = '\n\n'.join(admitted_blocks)
         reduced = PieceArtifact(admitted_blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))
-        validate_piece_model_preservation(meaning, plan, reduced)
+        validate_piece_model_preservation(meaning, plan, reduced, allow_grouped_answered_thought=allow_grouped)
     if realization_profile in MODEL_REALIZATION_PROFILES:
         blocks, edits, source_formats = _realize_admitted_model_blocks(meaning, plan, admitted_blocks)
         from .piece_refined import PieceRefinedMeaning, PieceCorrectedSourceSnapshot

@@ -548,6 +548,47 @@ def test_plus_self_understanding_opening_does_not_invent_how_an_independent_acti
     assert opened['current_observation']['text'] == f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
 
 
+@pytest.mark.parametrize('archived', [True, False], ids=['archived-9b', 'already-grounded'])
+def test_plus_opening_keeps_a_previous_view_separate_from_a_current_uncertainty(
+        natural_questions, qdb, monkeypatch, archived):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = 'どんなときに手伝いたくなるのか'
+    memo = f'手伝うのは好きだと思っていました。{focus}はまだ分からない。'
+    history = '以前は人に頼られたらどんなときも嬉しいと思っていました。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    past = insert_past(qdb, user, history)
+    for input_id in (parent, past):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [input_id, ['自己理解'], details])
+    grounded = f'手伝うのは好きだと思っていたけれど、{focus}はまだ分からないんですね。'
+    if archived:
+        # Earlier actual 9B opening, job-dc7l9im7bikc73akrhh0.
+        raw = ('以前は頼られたらどんなときも嬉しいと思っていましたが、今回は「手伝うのは好きだ」という気持ちのままで、'
+               'どんなときに手伝いたくなるのかまだ分からないと書かれました。\n'
+               'Emlis も、その「まだ分からない」という部分に、以前とは少し違う新しい気づきがあるように感じます。')
+    else:
+        grounded = raw = (f'以前は「手伝うのは好きだ」と思っていたんですね。'
+                          f'{focus}は、まだ分からないということも聞きました。')
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    immediate = run(owner.start(user, parent))
+    reread = run(owner.get(user, parent))
+    assert immediate == reread and immediate['state'] == 'AWAITING_ANSWER' and immediate['issued_count'] == 1
+    assert immediate['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert len(calls) == 1 and history not in calls[0][-1]['content']
+    assert immediate['current_observation']['text'] == grounded
+
+
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
 def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
         natural_questions, qdb, monkeypatch, case):

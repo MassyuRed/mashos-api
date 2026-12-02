@@ -1818,6 +1818,13 @@ def preserve_self_understanding_opening_time(reply, material):
 
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
     if opening is None:
+        if not (source['current'].get('memo_action') or '').strip():
+            continued = re.search(rf'今回(?:は|も)「{re.escape(prior)}」(?P<claim>という(?:お)?気持ちのままで)[、，]',
+                                  reply.text)
+            if continued is not None and re.search(rf'{re.escape(focus)}(?:は|が)?[、，]?まだ分からない', visible):
+                start, end = continued.span('claim')
+                if visible[start:end] == continued['claim']:
+                    return replace(reply, text=grounded_opening)
         projected = _SELF_UNDERSTANDING_EMERGENT_WISH.search(reply.text)
         if projected is not None and not (source['current'].get('memo_action') or '').strip():
             target = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{focus}はまだ分からない')
