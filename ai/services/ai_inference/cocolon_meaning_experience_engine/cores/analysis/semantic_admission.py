@@ -4356,7 +4356,7 @@ def _concessive_contrast(first, second, sentences):
 def _v3_scoped_choice_axis(target, pair, scoped, edges):
     """Compare the original pair and its scoped counterexample as three written scenes."""
     accepted, refused, verb, factor, condition_label = pair
-    scoped_ref, scoped_anchor, scoped_quote, (_, stem, scope, scoped_plain, scoped_ending) = scoped
+    scoped_ref, scoped_anchor, scoped_quote, (_, stem, scope, scoped_plain, scoped_ending), _ = scoped
     refs = [accepted[0], refused[0], scoped_ref]
     anchors = [accepted[1], refused[1], scoped_anchor]
     if len(set(refs)) != 3 or len(edges) > 46:
@@ -4480,9 +4480,15 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
         scoped = concessions.get(field['field']) if quote == field['text'] and not material.get('history_stage') else None
+        # PLAN admission can restore the complete authored field while NODES
+        # still calls it a wish. Recover only a fully bound performed choice.
+        mislabeled_refusal = (scoped is not None and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            and field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' and unit['source_mode'] == 'PERSON_WISH'
+            and unit['fact'] == node['title'] == quote and len(node['units']) == 1
+            and not any(node['node_id'] in (edge['from'], edge['to']) for edge in edges))
         if (field['record'] in corrected_records
                 or node['perspective'] != 'SELF'
-                or (unit['source_mode'] != 'RECORDED'
+                or (unit['source_mode'] != 'RECORDED' and not mislabeled_refusal
                     and not (complete_judgment or scoped and unit['source_mode'] == 'PERSON_JUDGMENT'))
                 or (field['field_path'] == 'memo_action' and unit['source_mode'] != 'RECORDED')
                 or unit['unknowns'] or len(unit['evidence']) != 1
@@ -4491,7 +4497,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             continue
         if scoped is not None:
             scoped_groups.setdefault(scoped[0], {}).setdefault(
-                field['record'], (node['node_id'], anchor, quote, scoped))
+                field['record'], (node['node_id'], anchor, quote, scoped, node if mislabeled_refusal else None))
             continue
         case = choices.get(field['field']) if quote == field['text'] else None
         if case is None:
@@ -4542,6 +4548,10 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             if reading is not None:
                 visible, bound, added, quotes, meanings = reading
                 _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
+                if (completed := scoped[4]) is not None:
+                    unit, = completed['units']
+                    unit['source_mode'] = 'RECORDED'
+                    completed.update(node_kind='CHOICE_OUTPUT', meaning='')
                 axes.append((visible, bound))
                 graph_edges.extend(added)
                 exact_meanings.update(meanings)

@@ -214,6 +214,8 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
                  True, ['石膏の模型を買う条件'], 'cited_only', id='answer-cited-but-not-compared'),
     pytest.param('予備の台車が使えても、受付当番が重なった日は、私は受付机の移動を断った。',
         True, ['受付机の移動を引き受ける条件', '折り畳み傘立てを買う条件'], 'archived_9b', id='role-real-9b-relations'),
+    pytest.param('予備の台車が使えても、受付当番が重なった日は、私は受付机の移動を断った。',
+        True, ['受付机の移動を引き受ける条件', '折り畳み傘立てを買う条件'], 'archived_wish', id='role-real-9b-source-mode'),
 ])
 def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_month(
         choice_sql_source, monkeypatch, counterexample, answer, expected_titles, last_as_judgment,
@@ -229,7 +231,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample)
     initial_titles = ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
-    if relation_style == 'archived_9b':
+    if relation_style in ('archived_9b', 'archived_wish'):
         notes = ('予備の台車が使えたので、私は受付机の移動を引き受けた。',
                  '予備の台車が故障していたので、私は受付机の移動を断った。',
                  '保管棚に空きがあったので、私は折り畳み傘立てを買った。',
@@ -249,8 +251,16 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         body = json.loads(request.content)
         kind, phase, packet = bind_reply(body['messages'])
         assert kind == 'DIRECT'
-        if phase == 'NODES' and last_as_judgment and len(packet['nodes']) == 5:
-            packet['nodes']['n5']['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
+        if phase == 'PLAN' and relation_style == 'archived_wish' and len(packet['nodes']) == 5:
+            packet['nodes'][4]['units'][0]['evidence'][0]['quote'] = '予備の台車が使えても'
+        elif phase == 'NODES' and len(packet['nodes']) == 5:
+            node = packet['nodes']['n5']
+            if relation_style == 'archived_wish':
+                node['units']['u1']['source_mode'] = 'PERSON_WISH'
+                node.update(node_kind='SELF_POSITION', title=counterexample,
+                            meaning='業務の重なりという別の条件が優先される選択です。')
+            elif last_as_judgment:
+                node['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
         elif phase == 'RELATIONS':
             packet['primary_structures'] = []
             if relation_style == 'cited_only' and len(packet['overview']['node_refs']) == 5:
@@ -258,7 +268,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                     scope='across_records', heading='苗の移動を引き受ける条件', decision_factor='手袋',
                     criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
                     case_reading='手袋が使えたので、温室の苗の移動を引き受けました。手袋が破れていたので、温室の苗の移動を断りました。')]
-            if relation_style == 'archived_9b' and len(packet['overview']['node_refs']) == 5:
+            if relation_style in ('archived_9b', 'archived_wish') and len(packet['overview']['node_refs']) == 5:
                 # The real RELATIONS proposal pooled two independent groups,
                 # and added an unsupported reason to the separate answer axis.
                 packet['primary_structures'] = [
@@ -322,13 +332,14 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
         edges = got['meta']['edges']
-        distinct_scope = relation_style in ('scoped', 'archived_9b')
+        distinct_scope = relation_style in ('scoped', 'archived_9b', 'archived_wish')
         assert ('受付当番' in axes[0]['description']) == distinct_scope
         assert len(edges) == len(expected_titles) + int(distinct_scope)
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
         if distinct_scope:
             assert '使えても、受付当番が重なった日は' in axes[0]['description']
             assert '他者の役割' not in json.dumps(got['meta'], ensure_ascii=False)
+            assert '優先される選択' not in json.dumps(got['meta'], ensure_ascii=False)
             role_edge, = (edge for edge in edges if '受付当番' in edge['label'])
             assert role_edge['relation_kind'] == 'CONTEXT_CONTRAST' and '→' not in role_edge['label']
             assert role_edge['to_ref'] in axes[0]['node_refs']
