@@ -189,30 +189,33 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
 
 
 @pytest.mark.parametrize('last_as_judgment', [False, True], ids=['all-recorded', 'last-judgment'])
-@pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles'), [
+@pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles', 'cite_without_comparing'), [
     ('手袋が使えたので、私は温室の苗の移動を引き受けなかった',
-     False, ['石膏の模型を買う条件']),
+     False, ['石膏の模型を買う条件'], False),
     ('私は、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     False, ['石膏の模型を買う条件']),
+     False, ['石膏の模型を買う条件'], False),
     ('手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('私は、手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('私は、手袋が共有だったので、温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('私は、練習のときは、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
-     True, ['石膏の模型を買う条件']),
+     True, ['石膏の模型を買う条件'], False),
     ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
     ('手袋が使えても、受付当番が重なった日は、私は温室の水やりを断った。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']),
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+                 True, ['石膏の模型を買う条件'], True, id='answer-cited-but-not-compared'),
 ])
 def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_month(
-        choice_sql_source, monkeypatch, counterexample, answer, expected_titles, last_as_judgment):
+        choice_sql_source, monkeypatch, counterexample, answer, expected_titles, last_as_judgment,
+        cite_without_comparing):
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
@@ -240,6 +243,11 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             packet['nodes']['n5']['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
         elif phase == 'RELATIONS':
             packet['primary_structures'] = []
+            if cite_without_comparing and len(packet['overview']['node_refs']) == 5:
+                packet['primary_structures'] = [dict(anchors=['n1.u1.e1', 'n2.u1.e1', 'n5.u1.e1'],
+                    scope='across_records', heading='苗の移動を引き受ける条件', decision_factor='手袋',
+                    criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
+                    case_reading='手袋が使えたので、温室の苗の移動を引き受けました。手袋が破れていたので、温室の苗の移動を断りました。')]
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 

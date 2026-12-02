@@ -1143,17 +1143,42 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     assert notify.await_count == 2
 
 
-def test_last_counterexample_rejects_a_fresh_author_repeating_the_old_proof(monkeypatch):
-    from types import SimpleNamespace
+@pytest.mark.parametrize('use_counterexample', ['omit', 'cite-only', 'compare'])
+def test_last_counterexample_rejects_a_fresh_author_repeating_the_old_proof(monkeypatch, use_counterexample):
+    from dataclasses import dataclass
 
     from cocolon_meaning_experience_engine.cores.analysis import structure_continuity as continuity
 
-    axis = {'scope': 'across_records'}
+    @dataclass(frozen=True)
+    class Graph:
+        overview_json: str
+        meaning_review_json: str
+        nodes_json: str
+        grouped_choice_candidates_json: str = '[]'
+
+    @dataclass(frozen=True)
+    class Artifact:
+        graph: Graph
+
+    axis = {'scope': 'across_records', 'title': '引き受ける条件', 'criterion': '条件で選び方が分かれました。',
+            'description': '条件で選び方が分かれました。ある日は引き受け、別の日は断りました。',
+            'node_refs': ['n1', 'n2']}
     proof = {'factor': '同じ条件', 'roots': ['before-a', 'before-b'], 'records': ['a', 'b'],
              'choice_group': '同じ対象', 'contrasts': [
                  {'records': ['a', 'b'], 'roots': ['before-a', 'before-b'], 'different_choices': True}]}
-    artifact = SimpleNamespace(graph=SimpleNamespace(overview_json=json.dumps({'primary_structures': [axis]}),
-        meaning_review_json=json.dumps({continuity.REVIEW_KEY: [proof]}), grouped_choice_candidates_json='[]'))
+    cited = use_counterexample != 'omit'
+    fresh = (dict(proof, roots=['before-a', 'before-b', 'ending-c'], records=['a', 'b', 'new-opposite'])
+             if cited else proof)
+    authored = dict(axis, node_refs=['n1', 'n2', 'n3']) if cited else axis
+    if use_counterexample == 'compare':
+        fresh['contrasts'] = [*proof['contrasts'],
+            {'records': ['a', 'new-opposite'], 'roots': ['before-a', 'ending-c'], 'different_choices': True}]
+        authored['description'] += '前と同じ条件でも、別の役割が重なった日は断りました。'
+    artifact = Artifact(Graph(json.dumps({'primary_structures': [authored]}),
+        json.dumps({continuity.REVIEW_KEY: [fresh]}), json.dumps([{'node_ref': f'n{i}'} for i in range(1, 4)])))
     monkeypatch.setattr(continuity, '_choice_counterevidence', lambda prepared, previous: {0: {'new-opposite'}})
-    assert continuity.reconcile_admitted_structure_order(artifact, [axis], [proof], prepared=object()
-        ) == continuity.DisprovenPriorStructures(('a', 'b', 'new-opposite'))
+    result = continuity.reconcile_admitted_structure_order(artifact, [axis], [proof], prepared=object())
+    if use_counterexample == 'compare':
+        assert json.loads(result.graph.overview_json)['primary_structures'] == [authored]
+    else:
+        assert result == continuity.DisprovenPriorStructures(('a', 'b', 'new-opposite'))

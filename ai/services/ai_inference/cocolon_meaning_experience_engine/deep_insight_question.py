@@ -91,7 +91,8 @@ _THEME_COORDINATED_ANSWERS = re.compile(
     rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
-_THEME_DEGREE_WORDING = re.compile(r"どのくらい|どれくらい|どの程度")
+_THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
+_THEME_DEGREE_WORDING = re.compile("|".join(_THEME_DEGREE_ALIASES))
 _PREMISE_MARKERS = re.compile(r"はず|に違いない|ということですよね|させられた|診断|性格タイプ")
 _REASON_QUESTION = re.compile(r"なぜ|どうして|理由(?:は|から|で|を|が)|どういう理由")
 _RECORD_REASON_BODY = re.compile(
@@ -1081,6 +1082,16 @@ def _theme_degree_key(question, normalized):
     if _THEME_DEGREE_WORDING.search(normalized):
         return _THEME_DEGREE_WORDING.sub("どのくらい", normalized)
     return None
+
+
+def theme_degree_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
+    """Find stored text hashes for the same complete question with one degree synonym."""
+    normalized = _normal(question)
+    canonical = _theme_degree_key(question, normalized)
+    if canonical is None or canonical.count(_THEME_DEGREE_ALIASES[0]) != 1:
+        return None
+    alternatives = tuple(canonical.replace(_THEME_DEGREE_ALIASES[0], wording) for wording in _THEME_DEGREE_ALIASES)
+    return _text_key(canonical), tuple(_text_key(text) for text in alternatives if text != normalized)
 
 
 def _candidate(question, *, plan, lane, material, question_key=None):

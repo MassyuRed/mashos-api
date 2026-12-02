@@ -1715,8 +1715,8 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         return None
     original = json.loads(saved._original_json)
     memo = (original['memo'] or '').strip()
-    if (original['emotions'] != ['自己理解'] or (original['memo_action'] or '').strip()
-            or not memo.endswith('。')):
+    action = (original['memo_action'] or '').strip()
+    if original['emotions'] != ['自己理解'] or not memo.endswith('。'):
         return None
     sentences = tuple(memo[:-1].split('。'))
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
@@ -1738,7 +1738,14 @@ def _saved_piece_self_understanding(saved, prepared, answer):
                 or not spans[0].endswith('好きだと思っていました')
                 or not source_context_allows_finite_hints(spans[0].removesuffix('と思っていました'))))):
         return None
-    return PieceAnsweredSelfUnderstanding(question.question_id, tuple(sentence + '。' for sentence in sentences))
+    written = tuple(sentence + '。' for sentence in sentences)
+    if action:
+        # The saved question replay accepts this field only as one independent
+        # performed action. Preserve its exact source alongside the memo.
+        if action != thread.original.normalized_current_input.get('memo_action'):
+            return None
+        written += (action,)
+    return PieceAnsweredSelfUnderstanding(question.question_id, written)
 
 
 def _saved_personal_feeling_question(prepared, decision, frozen):

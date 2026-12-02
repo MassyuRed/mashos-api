@@ -106,7 +106,7 @@ def _independent(candidate, others):
         and set(candidate['roots']).isdisjoint(other['roots']) for other in others)
 
 
-def _reproves(new, old):
+def _reproves(new, old, *, require_compared_expansion=True):
     if not set(old['roots']) <= set(new['roots']):
         return False
     if not all(pair in new['contrasts'] for pair in old['contrasts']):
@@ -119,7 +119,7 @@ def _reproves(new, old):
         # A legacy pair with the same exact evidence and contrast is a
         # witness for the newly typed choice even if its heading changed.
         return False
-    if new['roots'] == old['roots']:
+    if not require_compared_expansion or new['roots'] == old['roots']:
         return True
     accounted = {root for pair in new['contrasts'] for root in pair['roots']}
     return set(new['roots']) <= accounted
@@ -262,16 +262,23 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
     current_proof = current_proof + [candidate['proof'] for candidate in pool]
     eligible, retired = set(range(len(current_proof))), set()
     for index, contrary_records in counterevidence.items():
-        matches = [i for i, fresh in enumerate(current_proof) if _reproves(fresh, previous_proof[index])]
-        stale = {i for i in matches if not contrary_records <= set(current_proof[i]['records'])}
-        eligible.difference_update(stale)
-        if all(i in stale for i in matches):
+        old = previous_proof[index]
+        continued = False
+        for fresh_index, fresh in enumerate(current_proof):
+            if not _reproves(fresh, old, require_compared_expansion=False):
+                continue
+            compared_records = {record for contrast in fresh['contrasts'] for record in contrast['records']}
+            if not contrary_records <= compared_records:
+                eligible.discard(fresh_index)
+            elif _reproves(fresh, old):
+                continued = True
+        if not continued:
             retired.add(index)
     if retired:
         if len(retired) == len(previous_proof) and not eligible:
             return _disproven_prior(previous_proof, counterevidence)
         # The saved month keeps its axes. Current continuity discards only
-        # the comparisons whose new author omitted the contrary records.
+        # comparisons that omit the contrary records from the actual reading.
         previous_axes = [axis for index, axis in enumerate(previous_axes) if index not in retired]
         previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
     indices = sorted(eligible)

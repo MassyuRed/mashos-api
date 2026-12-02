@@ -422,6 +422,89 @@ def test_plus_theme_tries_one_other_position_after_older_question_blocks_the_wri
         assert response.json()["status"] == "no_question" and response.json()["question"] is None
 
 
+@pytest.mark.parametrize(("history", "write_collision"), [
+    ("answered", False), ("answered", True), ("quoted", False), ("changed_condition", False),
+    ("unanswered", False), ("unavailable", False),
+])
+def test_plus_theme_reuses_another_position_after_an_answered_degree_alias_in_another_theme(
+        api_harness, monkeypatch, history, write_collision):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _normal, _text_key, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
+    )
+
+    client, state, _, _, _ = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    theme = "これからのこと"
+    first_body = "ほかの予定と両立するには、どのくらいの時間まで使えそうですか？"
+    second_body = "どれから取りかかるかを決める基準は何ですか？"
+    prepare = api.prepare_question_material
+    saved_rpc = api.sb_post_rpc
+    drafts, writes, lookups = [], [], []
+    first_display = None
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        assert material == {"questions": []}
+        choice = ("several_goals", "priority") if excluded_theme_keys else ("time_budget", "boundary")
+        def choose(options):
+            return next(option for option in options if option[0] in choice)
+        return prepare(material, lane=lane, theme=theme, choose_theme=choose,
+                       excluded_theme_keys=excluded_theme_keys)
+
+    async def generate(system, payload):
+        nonlocal first_display
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            body = (first_body, second_body)[len(drafts)]
+            drafts.append(body)
+            return json.dumps({"question": body}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        if len(drafts) == 1:
+            first_display = f"{payload['scene']}、{payload['body']}"
+        return '{"verdict":"accept"}'
+
+    async def get(path, *, params, timeout, read_retry_count):
+        assert path == "/rest/v1/deep_insight_questions" and read_retry_count == 0
+        expected_aliases = [_text_key(_normal(first_display.replace("どのくらい", alias)))
+                            for alias in ("どれくらい", "どの程度")]
+        assert params == {"select": "question_text", "user_id": f"eq.{OWNER}", "lane": "eq.theme",
+                          "theme": f"neq.{theme}", "answered_at": "not.is.null",
+                          "text_key": "in.(" + ",".join(expected_aliases) + ")", "limit": "2"}
+        assert writes == [] and timeout == api._STORAGE_RPC_SECONDS
+        lookups.append(params)
+        if history == "unavailable":
+            return httpx.Response(503)
+        if history == "unanswered":
+            return httpx.Response(200, json=[])
+        older = first_display.replace("どのくらい", "「どの程度」" if history == "quoted" else "どの程度")
+        if history == "changed_condition":
+            older = older.replace("ほかの予定と両立するには", "ほかの予定を動かせるなら")
+        return httpx.Response(200, json=[{"question_text": older}])
+
+    async def rpc(name, payload, *, timeout):
+        if name != "deep_insight_issue_grounded":
+            return await saved_rpc(name, payload, timeout=timeout)
+        writes.append(payload)
+        if write_collision:
+            return httpx.Response(200, json={"status": "no_question", "question": None})
+        question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+        state.update(theme=question, theme_available_today=False)
+        return httpx.Response(200, json={"status": "issued", "question": question})
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "sb_get", get)
+
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    expected = second_body if history == "answered" else first_body
+    assert response.status_code == 200
+    assert len(writes) == 1 and writes[0]["p_question_text"].endswith(expected)
+    assert len(lookups) == 1 and drafts == ([first_body, second_body] if history == "answered" else [first_body])
+    if write_collision:
+        assert response.json()["status"] == "no_question"
+    else:
+        assert response.json()["status"] == "issued" and response.json()["question"]["question_text"].endswith(expected)
+
+
 def test_theme_notification_is_explicit_private_opt_in(api_harness):
     client, _, calls, _, _ = api_harness
     path = "/deep-insight/theme-notification"

@@ -751,7 +751,10 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
                            else 'emlis.kokoro.comparison.v5')
                 evidence[0] = version
                 evidence.append((row['id'], at.isoformat(), selected))
-                repeat = {'previous_day_id': row['id'], 'repeated_labels': labels}
+                repeat = {
+                    'previous_day_id': row['id'], 'repeated_labels': labels,
+                    'previous_day_selection': {label: selected[label] for label in labels},
+                }
                 break
     if previous_day_id is not None and not repeat:
         return None

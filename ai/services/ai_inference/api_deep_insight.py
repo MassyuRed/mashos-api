@@ -18,7 +18,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, Va
 
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from cocolon_meaning_experience_engine.deep_insight_question import (
-    QuestionPlanRejectionReason, QuestionRejectionStage, generate_question, prepare_question_material,
+    QuestionPlanRejectionReason, QuestionRejectionStage, QuestionRun, generate_question, prepare_question_material,
+    theme_degree_aliases,
 )
 from emlis_thread_config import MAX_ANSWER_CHARS, natural_reply_provider_settings
 from generation_lock import build_lock_key, release_lock, try_acquire_lock
@@ -271,6 +272,14 @@ def _release_question_lock_in_background(lease) -> None:
     task.add_done_callback(_PENDING_LOCK_RELEASES.discard)
 
 
+async def _generate_issue_candidate(owner, command, material, prepared, sources, deadline):
+    run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+    if (command.lane == "theme" and run.candidate is not None
+            and await _answered_other_theme_degree_repeat(owner, command.theme, run.candidate.text, deadline)):
+        return QuestionRun(None, "rejected", rejection_stage="duplicate")
+    return run
+
+
 async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline, *, allow_theme_alternate):
     # Foreground and background callers share each owner's daily lane slot.
     lock_key = build_lock_key(namespace="deep-insight", user_id=owner, report_type=command.lane,
@@ -296,7 +305,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             if state.day.isoformat() != day:
                 return _Attempt("source_changed", QuestionResult(status="no_question"))
 
-            run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+            run = await _generate_issue_candidate(owner, command, material, prepared, sources, deadline)
             if (allow_theme_alternate and command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
                     and prepared["question_key"] is not None):
                 # Another position can still ask for a different answer.
@@ -304,8 +313,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 alternate, alternate_sources = prepare_question_material(material, lane="theme", theme=command.theme,
                     excluded_theme_keys=(prepared["question_key"],))
                 if alternate["question_key"] is not None:
-                    run = await generate_question(alternate, alternate_sources, material=material,
-                                                  generate=_generate_candidate)
+                    run = await _generate_issue_candidate(owner, command, material, alternate, alternate_sources, deadline)
         candidate = run.candidate
         if candidate is None:
             release_in_background = True
@@ -399,6 +407,30 @@ def _map_source_matches(material, expected_version):
         return True
     reference = material.get("map") if isinstance(material, dict) else None
     return isinstance(reference, dict) and reference.get("source_version") == expected_version
+
+
+async def _answered_other_theme_degree_repeat(owner, theme, question, deadline):
+    aliases = theme_degree_aliases(question)
+    if aliases is None:
+        return False
+    scope, text_keys = aliases
+    try:
+        async with asyncio.timeout_at(deadline), asyncio.timeout(_STORAGE_RPC_SECONDS):
+            response = await sb_get("/rest/v1/deep_insight_questions", params={
+                "select": "question_text", "user_id": f"eq.{owner}", "lane": "eq.theme", "theme": f"neq.{theme}",
+                "answered_at": "not.is.null", "text_key": "in.(" + ",".join(text_keys) + ")", "limit": str(len(text_keys)),
+            }, timeout=_STORAGE_RPC_SECONDS, read_retry_count=0)
+            if response.status_code != 200:
+                return False
+            rows = response.json()
+            if not isinstance(rows, list) or len(rows) > len(text_keys):
+                return False
+            # The historical key strips quote punctuation. Check the literal
+            # wording before treating a quoted expression as the same scope.
+            return any(older[0] == scope for row in rows if isinstance(row, dict)
+                and isinstance(text := row.get("question_text"), str) and (older := theme_degree_aliases(text)) is not None)
+    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, RuntimeError):
+        return False
 
 
 async def _confirmed_question_text_collision(owner, text_key, deadline):

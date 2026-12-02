@@ -1727,27 +1727,29 @@ _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
     r'(?:と思っていらっしゃる|とおっしゃる)(?P<ending>のですね。|中、)')
 
 
-def _written_self_understanding_past_preference(source):
+def _written_self_understanding_open_record(source):
     from .emlis_question import _OPEN_SELF_UNDERSTANDING
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     if source['user_frame_feedback'] or source.get('interpretation_corrections'):
         return None
     clauses = (source['current'].get('memo') or '').strip().rstrip('。').split('。')
-    if len(clauses) != 2 or _OPEN_SELF_UNDERSTANDING.fullmatch(clauses[1]) is None:
+    if len(clauses) != 2:
         return None
     prior = _SELF_UNDERSTANDING_PAST_PREFERENCE.fullmatch(clauses[0])
-    if prior is not None and source_context_allows_finite_hints(prior['preference']):
-        return prior['preference']
+    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(clauses[1])
+    if prior is not None and focus is not None and source_context_allows_finite_hints(prior['preference']):
+        return prior['preference'], focus['focus']
     return None
 
 
 def preserve_self_understanding_opening_time(reply, material):
     """Keep a plainly authored prior view in the opening the 9B phrased as current."""
-    prior = _written_self_understanding_past_preference(json.loads(material.material_json))
+    written = _written_self_understanding_open_record(json.loads(material.material_json))
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
-    if prior is None or opening is None:
+    if written is None or opening is None:
         return reply
+    prior, _ = written
 
     def comparison_text(text):
         # The live wording varied only in the activity particle, する/やる,
@@ -1770,9 +1772,26 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
             or re.search(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵', visible) is None):
         return reply
     source = json.loads(material.material_json)
-    if _written_self_understanding_past_preference(source) is None or (source['current'].get('memo_action') or '').strip():
+    if _written_self_understanding_open_record(source) is None or (source['current'].get('memo_action') or '').strip():
         return reply
     return replace(reply, text=grounded_answer)
+
+
+def preserve_self_understanding_after_skip(reply, material):
+    """Restore the prior view and open condition when the closing reply supplies an appraisal."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(reply.text)
+    if not visible or 'とても温かいお気持ち' not in visible or 'とても純粋な部分' not in visible:
+        return reply
+    source = json.loads(material.material_json)
+    written = _written_self_understanding_open_record(source)
+    if (written is None or (source['current'].get('memo_action') or '').strip()
+            or source['current_answers'] or source['past_user_records']):
+        return reply
+    prior, focus = written
+    return replace(reply, text=f'{prior}と思っていたんですね。'
+        f'{focus}はまだ分からないということも、Emlisに伝わりました。')
 
 
 def _written_self_understanding_change(memo):

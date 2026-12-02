@@ -179,7 +179,10 @@ def test_kokoro_saves_repeat_across_jst_days_and_reopens_exact_evidence(
     same_day_text = (
         '今回と同じ日の前の記録にも平穏があり、今回はそのときより強く記録していましたね。'
         if same_day_matches else '今回と同じ日の前の記録では悲しみ、今回は平穏を選んでいましたね。')
-    expected = BODY + '\n\n前日の記録にも平穏を残していましたね。' + same_day_text
+    yesterday_text = (
+        '前日の記録にも平穏を残していましたね。' if same_day_matches else
+        '前日の記録にも平穏があり、今回はその記録より平穏を弱く記録していましたね。')
+    expected = BODY + '\n\n' + yesterday_text + same_day_text
     assert created['current_observation']['text'] == expected
     stored = run(service.store.read(user, input_id=parent))
     observation = next(event['payload'] for event in stored['events'] if event['kind'] == 'OBSERVATION')
@@ -239,16 +242,25 @@ def test_kokoro_keeps_independent_previous_day_selections_and_saved_v4(
     same_day_text = '今回と同じ日の前の記録では喜びと悲しみ、今回は喜びと平穏を選んでいましたね。'
     yesterday = '喜びと平穏' if yesterday_also_joy else '平穏'
     assert created['current_observation']['text'] == (
-        f'{BODY}\n\n前日の記録にも{yesterday}を残していましたね。{same_day_text}')
+        f'{BODY}\n\n前日の記録にも{yesterday}があり、今回はその記録より平穏を弱く記録していましたね。'
+        f'{same_day_text}')
     saved = run(service.store.read(user, input_id=parent))
     observation = next(event for event in saved['events'] if event['kind'] == 'OBSERVATION')
     receipt = observation['payload']['kokoro_comparison']
     assert observation['payload']['text'] == BODY
-    assert receipt['version'] == 'emlis.kokoro.comparison.v5'
+    assert receipt['version'] == 'emlis.kokoro.comparison.v8'
 
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
     assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
+    same_day['emotion_details'][0]['strength'] = 'weak'
+    assert run(restarted.get(user, parent))['current_observation']['text'] == BODY
+    same_day['emotion_details'][0]['strength'] = 'medium'
+    v5_text = f'前日の記録にも{yesterday}を残していましたね。{same_day_text}'
+    v5_receipt = {**receipt, 'version': 'emlis.kokoro.comparison.v5', 'text': v5_text}
+    qdb.query("update public.emlis_thread_events set payload=jsonb_set(payload,'{kokoro_comparison}',$2::jsonb) "
+              "where id=$1", [observation['id'], json.dumps(v5_receipt, ensure_ascii=False)])
+    assert run(restarted.get(user, parent))['current_observation']['text'] == f'{BODY}\n\n{v5_text}'
     if yesterday_also_joy:
         # A receipt saved before the change listed only the three-record overlap.
         version = 'emlis.kokoro.comparison.v4'
@@ -477,12 +489,17 @@ def test_kokoro_keeps_new_strength_with_other_comparisons(
     change = 'そのときより喜びを強く記録しています。' if earlier_strength == 'weak' else ''
     legacy_paragraph = f'{legacy_prefix}{period}では{earlier_label}、今回は喜びと悲しみを選んでいましたね。{change}'
     paragraph = legacy_paragraph.replace('今回は喜びと悲しみ', '今回は喜びと強い悲しみ')
+    version = 'v7'
+    if yesterday_feelings == {'悲しみ': 'medium'}:
+        paragraph = paragraph.replace(
+            legacy_prefix, '前日の記録にも悲しみがあり、今回はその記録より悲しみを強く記録していましたね。')
+        version = 'v8'
     assert created['current_observation']['text'] == f'{BODY}\n\n{paragraph}'
 
     stored = run(service.store.read(user, input_id=parent))
     observation = next(event for event in stored['events'] if event['kind'] == 'OBSERVATION')
     receipt = observation['payload']['kokoro_comparison']
-    assert receipt['version'] == 'emlis.kokoro.comparison.v7'
+    assert receipt['version'] == f'emlis.kokoro.comparison.{version}'
     assert receipt['source_id'] == earlier['id']
     assert receipt.get('previous_day_id') == (yesterday['id'] if yesterday else None)
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,

@@ -49,6 +49,7 @@ _KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
 _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
 _KOKORO_NEW_SELECTION_STRENGTH_VERSION = 'emlis.kokoro.comparison.v6'
 _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v7'
+_KOKORO_PREVIOUS_DAY_STRENGTH_VERSION = 'emlis.kokoro.comparison.v8'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
 
 def question_limit(t, tier, *, application=False):
@@ -323,10 +324,7 @@ def _kokoro_strength_paragraph(comparison):
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
 
-def _kokoro_mixed_strength_paragraph(comparison, *, selection_paragraph=None):
-    previous, current = comparison['previous'], comparison['current']
-    if max(len(previous), len(current)) <= 1:
-        return None
+def _kokoro_strength_directions(previous, current):
     changes = []
     for label, strength in current.items():
         earlier = STRENGTH_SCORE.get(previous.get(label))
@@ -334,9 +332,16 @@ def _kokoro_mixed_strength_paragraph(comparison, *, selection_paragraph=None):
         if earlier is not None and later is not None and earlier != later:
             direction = '強く' if later > earlier else '弱く'
             changes.append(f'{label}を{direction}')
-    if not changes:
+    return '、'.join(changes)
+
+
+def _kokoro_mixed_strength_paragraph(comparison, *, selection_paragraph=None):
+    previous, current = comparison['previous'], comparison['current']
+    if max(len(previous), len(current)) <= 1:
         return None
-    directions = '、'.join(changes)
+    directions = _kokoro_strength_directions(previous, current)
+    if not directions:
+        return None
     if previous.keys() == current.keys():
         period = _kokoro_period(comparison)
         labels = 'と'.join(current)
@@ -350,7 +355,9 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
     version = comparison['version']
     has_previous_day = bool(comparison.get('previous_day_id'))
     plain_selection = _kokoro_paragraph(comparison)
-    use_combined_strength = saved_version in {None, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION}
+    use_combined_strength = saved_version in {
+        None, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION,
+    }
     strong_selection = None
     if use_combined_strength or saved_version == _KOKORO_NEW_SELECTION_STRENGTH_VERSION:
         selection = _kokoro_paragraph(comparison, show_new_strength=True)
@@ -725,9 +732,19 @@ class EmlisThreadService:
             version, text = _kokoro_comparison_paragraph(comparison, saved_version)
             if comparison.get('previous_day_id'):
                 labels = 'と'.join(comparison['repeated_labels'])
+                opening = f'前日の記録にも{labels}を残していましたね。'
+                if saved_version in {None, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION}:
+                    # Add a strength comparison only for labels covered here
+                    # but absent from the separate same-day comparison.
+                    day_only = {label: strength for label, strength in comparison.get('previous_day_selection', {}).items()
+                                if label not in comparison['previous']}
+                    directions = _kokoro_strength_directions(day_only, comparison['current'])
+                    if directions:
+                        version = _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION
+                        opening = f'前日の記録にも{labels}があり、今回はその記録より{directions}記録していましたね。'
                 return {'version': version, 'revision': comparison['revision'], 'source_id': comparison['source_id'],
                         'previous_day_id': comparison['previous_day_id'],
-                        'text': f'前日の記録にも{labels}を残していましたね。{text}'}
+                        'text': f'{opening}{text}'}
             return {'version': version, 'revision': comparison['revision'],
                     'source_id': comparison['source_id'], 'text': text}
         return None
@@ -1343,7 +1360,8 @@ class EmlisThreadService:
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
             build_natural_reply_messages, prepare_self_understanding_question_recovery,
-            preserve_self_understanding_answer_condition, preserve_self_understanding_opening_time)
+            preserve_self_understanding_after_skip, preserve_self_understanding_answer_condition,
+            preserve_self_understanding_opening_time)
         from cocolon_meaning_experience_engine.emlis_question import (
             PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_SELF_UNDERSTANDING_FOCUS,
             PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
@@ -1687,6 +1705,10 @@ class EmlisThreadService:
                 else:
                     preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                                  first_skip=current_only)
+                    if (preserved == candidate and current_only and snapshot['tier'] == 'plus'
+                            and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
+                            and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+                        preserved = preserve_self_understanding_after_skip(candidate, material)
                 if preserved != candidate:
                     try:
                         preserved = validate_reply(preserved, material)

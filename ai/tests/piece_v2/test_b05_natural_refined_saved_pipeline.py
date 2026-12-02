@@ -446,39 +446,51 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     assert len(calls) == 2 and len(seen) == 1
 
 
-@pytest.mark.parametrize('focus,answer', [
+@pytest.mark.parametrize('focus,action,answer', [
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
+     '',
      'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'),
     ('どんなときに散歩に出たくなるのかはまだ分からない。',
+     '',
      '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。'),
+    ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
+     '水槽のふたを閉じた。',
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
-                                                                               focus, answer):
+                                                                               focus, action, answer):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
     from piece_v2_preview_service import _model_source_request
 
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
-        case_id='plus-self-understanding-piece', memo_text=focus, first_answer=answer, selection='自己理解',
+        case_id='plus-self-understanding-piece', memo_text=focus, action_text=action,
+        first_answer=answer, selection='自己理解',
         paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
                            '条件について聞かせてくださって、Emlisは少し知れました。'))
     assert handoff.supplemental.answer_text_private == answer
     assert handoff.supplemental.question_id == state['initial_dto']['pending_question']['question_id']
+    request = _model_source_request(handoff, {'requested_format': None})
+    meaning, plan = piece_model_source_plan(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     control = handoff.answered_self_understanding
     assert control.question_id == handoff.supplemental.question_id
+    action_blocks = (action,) if action else ()
+    assert control.original_sentences == tuple(sentence + '。' for sentence in focus[:-1].split('。')) + action_blocks
     invalid = replace(handoff, answered_self_understanding=replace(control, question_id=str(uuid4())))
     with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
         piece_model_source_plan(_model_source_request(invalid, {'requested_format': None}))
-    request = _model_source_request(handoff, {'requested_format': None})
-    meaning, plan = piece_model_source_plan(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     false_certainty = focus.replace('まだ分からない', 'もう分かった')
     lost_condition = answer.split('、', 1)[-1]
-    for invalid_blocks in ((false_certainty, answer), (focus, lost_condition)):
+    for invalid_blocks in ((false_certainty, *action_blocks, answer), (focus, *action_blocks, lost_condition)):
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=invalid_blocks, tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
-    blocks = [focus, answer]
+    if action:
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=(focus, action, f'そのおかげで、{answer}'), tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    blocks = [focus, *action_blocks, answer]
     seen = _provider(monkeypatch, state['case_id'], blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)

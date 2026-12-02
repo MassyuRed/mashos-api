@@ -448,6 +448,57 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize('archived_9b', [False, True])
+def test_plus_self_understanding_first_skip_preserves_the_open_view(
+        natural_questions, qdb, monkeypatch, archived_9b):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    memo = '手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。'
+    past = '以前は人に頼られたらどんなときも嬉しいと思っていました。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past_id = insert_past(qdb, user, past)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    for input_id in (parent, past_id):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [input_id, ['自己理解'], details])
+    expected = ('手伝うのは好きだと思っていたんですね。'
+                'どんなときに手伝いたくなるのかはまだ分からないということも、Emlisに伝わりました。')
+    if archived_9b:
+        raw = (memo + '\n\nお手伝いをする気持ちがあるのは、Emlis にはとても温かいお気持ちとして伝わりました。'
+               'その「好き」という感覚が、まだ具体的な場面として形になる前の、とても純粋な部分なのですね。')
+    else:
+        raw = '手伝うのは好きだと思っていたんですね。どんな頼まれ方が合うかは、まだ決まっていないんですね。'
+        expected = raw
+    requests = []
+
+    def complete(request):
+        messages = json.loads(request.content)['messages']
+        requests.append(json.loads(messages[-1]['content']))
+        text = raw if len(requests) > 1 else 'どんなときに手伝いたくなるのかはまだ分からないんですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    action = dict(action='skip', expected_revision=opened['revision'], idempotency_key='skip-open-view',
+                  question_id=opened['pending_question']['question_id'])
+    skipped = run(owner.action(user, opened['thread_id'], **action))
+    assert skipped['state'] == 'COMPLETED' and not skipped['answer_saved'] and skipped['issued_count'] == 1
+    assert skipped['pending_question'] is None and skipped['current_observation']['text'] == expected
+    assert [entry['scope'] for entry in requests[1]['records']] == ['CURRENT_INPUT']
+    assert past not in json.dumps(requests[1], ensure_ascii=False)
+    assert run(owner.get(user, parent)) == skipped
+    replay = run(owner.action(user, opened['thread_id'], **action))
+    for key in ('state', 'revision', 'current_observation', 'timeline', 'answer_saved', 'pending_question'):
+        assert replay[key] == skipped[key]
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize('invented_change', [False, True])
 def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing_change(
         natural_questions, qdb, monkeypatch, invented_change):
