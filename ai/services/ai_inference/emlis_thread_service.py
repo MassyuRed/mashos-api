@@ -385,24 +385,38 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
     return version, plain_selection
 
 
-def _kokoro_selection_reply(comparison, observation, memo):
+def _kokoro_reply_memo(original):
     from cocolon_meaning_experience_engine.emlis_question import standalone_feeling_match
 
+    memo = original.get('memo') or ''
+    feeling = standalone_feeling_match(memo, original.get('memo_action') or '')
+    if feeling is None:
+        return None
+    adjective = feeling['adjective'] or ''
+    label = None
+    if adjective.startswith(('嬉し', 'うれし')):
+        label = '喜び'
+    elif adjective.startswith('悲し'):
+        label = '悲しみ'
+    elif feeling['nominal'] == '不安':
+        label = '不安'
+    if label and original.get('emotions') == [label]:
+        return memo.strip().rstrip('。．.')
+    return None
+
+
+def _kokoro_selection_reply(comparison, observation, memo):
     previous, current = comparison['previous'], comparison['current']
     if len(previous) != 1 or len(current) != 1 or comparison.get('previous_day_id'):
         return None
-    feeling = standalone_feeling_match(memo, '')
-    if feeling is None:
-        return None
     earlier, = previous
     now, = current
-    adjective = feeling['adjective'] or ''
-    quote = f'「{memo.strip().rstrip("。．.")}」'
-    if now == '喜び' and earlier in {'悲しみ', '不安'} and adjective.startswith(('嬉し', 'うれし')):
+    quote = f'「{memo}」'
+    if now == '喜び' and earlier in {'悲しみ', '不安'}:
         reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
-    elif now == '不安' and earlier == '平穏' and feeling['nominal'] == '不安':
+    elif now == '不安' and earlier == '平穏':
         reception = f'穏やかさも、{quote}と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'
-    elif (now == earlier == '悲しみ' and adjective.startswith('悲し') and previous[earlier] in {'weak', 'medium'}
+    elif (now == earlier == '悲しみ' and previous[earlier] in {'weak', 'medium'}
           and STRENGTH_SCORE.get(current[now], 0) > STRENGTH_SCORE[previous[earlier]]):
         reception = f'{quote}と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'
     else:
@@ -1798,21 +1812,22 @@ class EmlisThreadService:
             t['data']['evaluated_tier'] = snapshot['tier']
         comparison = None
         kokoro_reply = None
-        if (response_stage == 'FINAL' and not correcting and t['issued_count'] == 0
+        selection_reply_memo = _kokoro_reply_memo(snapshot['original']) if not has_reply_history else None
+        graph_stage = response_stage == 'FINAL' or (response_stage == 'PRE_QUESTION' and selection_reply_memo)
+        if (graph_stage and not correcting and t['issued_count'] == 0
                 and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
                 and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS):
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:
-                original = snapshot['original']
-                selection_reply_memo = None
-                if not has_reply_history and not (original.get('memo_action') or '').strip():
-                    selection_reply_memo = original.get('memo')
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo)
                 if comparison:
                     kokoro_reply = comparison.pop('selection_reply', None)
-                    snapshot['kokoro_comparison'] = comparison
+                    if response_stage == 'PRE_QUESTION' and not kokoro_reply:
+                        comparison = None
+                    else:
+                        snapshot['kokoro_comparison'] = comparison
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),

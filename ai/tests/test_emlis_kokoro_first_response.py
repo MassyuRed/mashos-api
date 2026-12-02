@@ -25,6 +25,7 @@ def record(user, when, emotions, *, secret=False):
             "is_secret": secret}
 
 
+@pytest.mark.parametrize('paid_opening', [False, True])
 @pytest.mark.parametrize(('label', 'earlier', 'tier', 'memo', 'expected'), [
     ('喜び', {'悲しみ': 'strong'}, 'plus', '今日はうれしいです。',
      '前日の記録では強い悲しみ、今回は喜びを選んでいましたね。\n'
@@ -41,7 +42,7 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
 ])
 def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
-        natural_case, qdb, monkeypatch, label, earlier, tier, memo, expected):
+        natural_case, qdb, monkeypatch, label, earlier, tier, memo, expected, paid_opening):
     from cocolon_meaning_experience_engine.natural_reply import NaturalReply
 
     user, parent, service, calls = natural_case
@@ -66,9 +67,12 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
     service.natural_reply_source = provider
     service.natural_questions_enabled = False
+    service.paid_question_policy = paid_opening
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
-    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    has_question = paid_opening and tier == 'plus' and memo != '姉から写真が届いた。'
+    assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
+    assert created['issued_count'] == int(has_question)
     observation = created['current_observation']
     stored = run(service.store.read(user, input_id=parent))
     event = next(item['payload'] for item in stored['events'] if item['kind'] == 'OBSERVATION')
@@ -78,6 +82,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         assert observation['text'] == expected
     else:
         assert observation['text'].split('\n\n')[0] == fallback
+        if has_question:
+            assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
     assert run(restarted.get(user, parent))['current_observation'] == observation

@@ -1733,11 +1733,18 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     resolver = thread.resolver()
     spans = tuple(resolver.resolve(node.source_span_ids[0]).raw_text for node in nuclei)
     evidence = resolver.qualified_ref(nuclei[-1].source_span_ids[0]).evidence.evidence_id
-    if (spans != sentences or question.decision.supporting_evidence_refs != (evidence,)
-            or (len(nuclei) == 2 and (nuclei[0].semantic_frame.predicate_kind != 'value'
-                or not spans[0].endswith('好きだと思っていました')
-                or not source_context_allows_finite_hints(spans[0].removesuffix('と思っていました'))))):
+    if spans != sentences or question.decision.supporting_evidence_refs != (evidence,):
         return None
+    if len(nuclei) == 2:
+        frame = nuclei[0].semantic_frame
+        # A verb inside the liked activity can make a written preference
+        # look like an action to the original reader. Require its separate
+        # value evidence and the full past-preference wording in that case.
+        is_preference = (frame.predicate_kind == 'value' or (
+            frame.predicate_kind == 'action' and 'detected_type:value' in frame.attribute_codes))
+        if (not is_preference or not spans[0].endswith('好きだと思っていました')
+                or not source_context_allows_finite_hints(spans[0].removesuffix('と思っていました'))):
+            return None
     written = tuple(sentence + '。' for sentence in sentences)
     if action:
         # The saved question replay accepts this field only as one independent
