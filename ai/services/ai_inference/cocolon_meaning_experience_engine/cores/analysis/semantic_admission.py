@@ -4538,7 +4538,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                                                 other_outcomes=other_outcomes.get(target, ()))
         if not pairs:
             by_record = scoped_groups.get(target, {})
-            if not 1 <= len(by_record) <= 2 or by_record.keys() & cases.keys():
+            if not by_record or by_record.keys() & cases.keys():
                 continue
             scoped_cases = tuple(by_record.values())
             scoped_outcomes = [(case[3][1] + 'た', case[3][3]) for case in scoped_cases]
@@ -4565,11 +4565,17 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                     or {accepted[0], refused[0], *(case[0] for case in scoped_cases)}.intersection(
                         existing_refs | exact_meanings.keys())):
                 continue
-            reading = _v3_scoped_choice_axis(target, earlier[0], scoped_cases, edges + graph_edges)
+            # Keep the existing four-point figure. Use the original record
+            # order when there are more witnessed scopes than it can display.
+            shown = (scoped_cases if len(scoped_cases) <= 2 else
+                     tuple(by_record[record] for record in sorted(by_record)[:2]))
+            reading = _v3_scoped_choice_axis(target, earlier[0], shown, edges + graph_edges)
             if reading is not None:
                 visible, bound, added, quotes, meanings = reading
                 _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
-                for *_, completed in scoped_cases:
+                if additional := [case[1] for case in scoped_cases if case not in shown and case[-1] is None]:
+                    bound['additional_scoped_choice_anchors'] = additional
+                for *_, completed in shown:
                     if completed is not None:
                         unit, = completed['units']
                         unit['source_mode'] = 'RECORDED'

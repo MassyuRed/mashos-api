@@ -7,6 +7,7 @@ import json
 
 REVIEW_KEY = 'primary_structure_continuity_v1'
 POOL_KEY = 'admitted_structure_candidates'
+ADDITIONAL_SCOPES_KEY = 'additional_scoped_choice_roots'
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ def _disproven_prior(previous, counterevidence):
     return DisprovenPriorStructures(tuple(sorted(supporting | contrary)))
 
 
-def witnessed_axes(prepared, nodes, bindings, axes):
+def witnessed_axes(prepared, nodes, bindings, axes, *, additional_scopes=None):
     from .semantic_admission import (
         _choice_comparison_covers, _choice_pairs, _concessive_contrast, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_map_evidence,
@@ -29,7 +30,7 @@ def witnessed_axes(prepared, nodes, bindings, axes):
     material = json.loads(prepared.material_json)
     origins = _primary_structure_origins(material, nodes)
     sentences = _semantic_display_sentences(material)
-    witnesses = []
+    witnesses, proved_additional_scopes = [], []
     for axis in axes:
         sources = [raw for visible, raw in bindings if visible == axis]
         if len(sources) != 1 or not sources[0].get('decision_factor'):
@@ -68,7 +69,13 @@ def witnessed_axes(prepared, nodes, bindings, axes):
         group = raw.get('witnessed_original_choice_group')
         if isinstance(group, str) and (key := _primary_structure_text_key(group)):
             witness['choice_group'] = key
+        if additional_scopes is not None and (extra := raw.get('additional_scoped_choice_anchors')):
+            proved_additional_scopes.append(dict(compared_roots=witness['roots'], additional_roots=[
+                _semantic_map_evidence(prepared, dict(field=origins[key][2]['field'], quote=origins[key][3]))[1]['evidence_id']
+                for key in extra]))
         witnesses.append(witness)
+    if additional_scopes is not None:
+        additional_scopes.extend(proved_additional_scopes)
     return witnesses or None
 
 
@@ -132,7 +139,7 @@ def _reproves(new, old, *, require_compared_expansion=True):
     return set(new['roots']) <= accounted
 
 
-def _choice_counterevidence(prepared, previous, omitted_fields):
+def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope_roots):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
         _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
@@ -155,19 +162,22 @@ def _choice_counterevidence(prepared, previous, omitted_fields):
         if case is None and concession is None:
             continue
         record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
-        omitted_scope = None
+        corroboration = None
         if concession is not None:
             target, condition, outcome = concession
             scoped_key = target, condition, _scoped_choice_outcome_key(outcome)
             if field['field'] in omitted_fields:
-                omitted_scope = scoped_key
+                corroboration = scoped_key
             else:
-                scopes_by_root[root['evidence_id']] = scoped_key
+                scope_root = root['evidence_id']
+                scopes_by_root[scope_root] = scoped_key
+                if scope_root in additional_scope_roots:
+                    corroboration = scope_root
         else:
             target, _, outcome, _ = case
             condition = _original_choice_condition(quote)
             choices_by_root[root['evidence_id']] = target, condition, outcome
-        records_by_outcome.setdefault((target, condition, outcome), set()).add((record, omitted_scope))
+        records_by_outcome.setdefault((target, condition, outcome), set()).add((record, corroboration))
 
     contradicted = {}
     for index, old in candidates:
@@ -187,9 +197,9 @@ def _choice_counterevidence(prepared, previous, omitted_fields):
                 opposites = ((target, accepted[1], negative) for negative in negatives)
                 reversed_records = records_by_outcome.get((target, refused[1], positive), set()).union(
                     *(records_by_outcome.get(outcome, set()) for outcome in opposites))
-                for record, omitted_scope in reversed_records:
+                for record, corroboration in reversed_records:
                     if record not in old['records']:
-                        contradicted.setdefault(index, {}).setdefault(record, set()).add(omitted_scope)
+                        contradicted.setdefault(index, {}).setdefault(record, set()).add(corroboration)
     return contradicted, scopes_by_root
 
 
@@ -269,7 +279,10 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         return artifact
     history = review.get('history_synthesis', {})
     omitted_fields = {entry['field'] for entry in history.get('omitted_ranges', ())} if history.get('kind') == 'MERGE' else set()
-    counterevidence, scopes_by_root = (_choice_counterevidence(prepared, previous_proof, omitted_fields)
+    additional_scopes = {tuple(entry['compared_roots']): set(entry['additional_roots'])
+                         for entry in review.get(ADDITIONAL_SCOPES_KEY, ())}
+    additional_scope_roots = {root for roots in additional_scopes.values() for root in roots}
+    counterevidence, scopes_by_root = (_choice_counterevidence(prepared, previous_proof, omitted_fields, additional_scope_roots)
                                       if prepared is not None and previous_proof else ({}, {}))
     if not current_proof or len(current_proof) != len(axes):
         if counterevidence and len(counterevidence) == len(previous_proof):
@@ -285,11 +298,13 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
             if not _reproves(fresh, old, require_compared_expansion=False):
                 continue
             compared_records = {record for contrast in fresh['contrasts'] for record in contrast['records']}
-            compared_scopes = {scopes_by_root[root] for contrast in fresh['contrasts'] if contrast['different_choices']
-                               for root in contrast['roots'] if root in scopes_by_root}
+            corroborated = {scopes_by_root[root] for contrast in fresh['contrasts'] if contrast['different_choices']
+                            for root in contrast['roots'] if root in scopes_by_root}
             # A compared refusal can already show the limit of the original
-            # criterion when the omitted scope agrees on the premise and outcome.
-            if any(record not in compared_records and not scopes <= compared_scopes
+            # criterion. A corroborating scope may be outside the prompt or
+            # verified with this comparison but beyond the four-point figure.
+            corroborated.update(additional_scopes.get(tuple(fresh['roots']), ()))
+            if any(record not in compared_records and not scopes <= corroborated
                    for record, scopes in contrary_records.items()):
                 eligible.discard(fresh_index)
             elif _reproves(fresh, old):

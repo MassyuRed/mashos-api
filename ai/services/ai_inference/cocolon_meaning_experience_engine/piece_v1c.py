@@ -1029,7 +1029,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     from .piece_refined import (
         PieceRefinedMeaning, answered_self_understanding_paragraphs,
         feeling_circumstance_blocks, refined_meaning_parts,
-        relative_feeling_anchor_blocks,
+        grouped_answered_thought_blocks, relative_feeling_anchor_blocks,
     )
     from piece_v2_content_policy import _piece_model_topic_continuations, _validate_text_envelope
     circumstance = feeling_circumstance_blocks(meaning)
@@ -1044,12 +1044,15 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         original_blocks, stored_paragraphs, focus_index, linked_answer = answered
         focus = original_blocks[focus_index]
         punctuated = (focus if focus.endswith('。') else focus + '。')
-        if blocks in (original_blocks, (*original_blocks[:focus_index], punctuated,
-                                        *original_blocks[focus_index + 1:])):
+        grouped = grouped_answered_thought_blocks(answered, blocks)
+        if grouped is not None or blocks in (original_blocks, (*original_blocks[:focus_index], punctuated,
+                                                               *original_blocks[focus_index + 1:])):
             paragraphs = stored_paragraphs[0]
             try:
                 _validate_text_envelope('\n\n'.join(paragraphs), paragraphs, 'short_essay')
             except PieceContractError:
+                if grouped is not None:
+                    raise
                 # Keep the admitted text if the connective exceeds the essay limit.
                 return blocks, (), ('short_essay',)
             node, = meaning.supplemental.graph.nodes
@@ -1180,8 +1183,9 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
     artifact = PieceArtifact(body_blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                              'short_essay', ('short_essay',))
     admitted_blocks, source_edits = body_blocks, ()
+    allow_grouped = realization_profile == MODEL_MEMO_SELECTION_PROFILE
     try:
-        validate_piece_model_preservation(meaning, plan, artifact)
+        validate_piece_model_preservation(meaning, plan, artifact, allow_grouped_answered_thought=allow_grouped)
     except PieceContractError as error:
         if realization_profile != MODEL_MEMO_SELECTION_PROFILE:
             raise

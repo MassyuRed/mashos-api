@@ -3453,6 +3453,10 @@ def _preserve_later_realization(text, written, current, history):
 _WRITTEN_CURRENT_NEGATIVE_WISH = re.compile(
     r'(?:\A|[。！？、，\r\n])\s*(?P<time>今は|いまは)[、，]?'
     r'(?P<wish>[^。！？、，\r\n]{2,40}たい)とは思わなかった(?=[。！？\r\n]|\Z)')
+_INITIAL_REPEATED_RECEPTION = re.compile(
+    r'(?<=[。！？])(?P<lead>\s*Emlis[ \t]*[はも][、，]\s*その)'
+    r'「(?P<appraisal>[^「」『』。！？\r\n]{3,70})」'
+    r'(?P<ending>という(?:お?気持ち|言葉)を受け取りました。)')
 
 
 def _preserve_current_negative_wish(text, written, current):
@@ -3477,6 +3481,23 @@ def _preserve_current_negative_wish(text, written, current):
     if text[start:end] != match['claim']:
         return text
     return f"{text[:start]}{source['time']}{wish}とは思わなかった{text[end:]}"
+
+
+def _remove_repeated_initial_reception(text, written):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(text)
+    if visible is None:
+        return text
+    for match in reversed(tuple(_INITIAL_REPEATED_RECEPTION.finditer(text))):
+        appraisal = match['appraisal']
+        if (visible[match.start('lead'):match.end('lead')] == match['lead']
+                and visible[match.start('ending'):match.end('ending')] == match['ending']
+                and appraisal + '。' in written
+                and visible[:match.start()].endswith((appraisal + 'んですね。', appraisal + 'のですね。'))
+                and text[match.end():].strip()):
+            text = text[:match.start()] + text[match.end():]
+    return text
 
 
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
@@ -3649,6 +3670,8 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 if match['emotion'] in selected:
                     start, end = match.span('readout')
                     text = text[:start] + text[end:]
+    if free_reception and not records:
+        text = _remove_repeated_initial_reception(text, written)
     return replace(reply, text=text) if text != reply.text else reply
 
 

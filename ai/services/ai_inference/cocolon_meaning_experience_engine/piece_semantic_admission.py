@@ -113,7 +113,7 @@ def _piece_model_uses_memo_only(source, profile):
 
 
 def prepare_piece_model_request(request, *, realization_profile=None):
-    from .piece_v1c import PieceGenerationRequest, MODEL_REALIZATION_PROFILES
+    from .piece_v1c import PieceGenerationRequest, MODEL_MEMO_SELECTION_PROFILE, MODEL_REALIZATION_PROFILES
     from .piece_refined import PieceRefinedSourceSnapshot, PieceCorrectedSourceSnapshot
     from .piece_deep_insight import PieceDeepInsightSourceSnapshot
     from piece_v2_generation import PieceSourceSnapshot
@@ -138,7 +138,8 @@ def prepare_piece_model_request(request, *, realization_profile=None):
     if realization_profile is None and request.requested_format not in (None, 'short_essay'):
         raise PieceSemanticUnsupported('piece_model_format_not_supported')
     material = piece_model_material(request.source, expected_owner_id=request.expected_owner_id,
-        tier=request.tier, original_memo_only=_piece_model_uses_memo_only(request.source, realization_profile))
+        tier=request.tier, original_memo_only=_piece_model_uses_memo_only(request.source, realization_profile),
+        allow_answered_thought_group=realization_profile == MODEL_MEMO_SELECTION_PROFILE)
     if realization_profile is not None:
         material['control']['realization_profile'] = realization_profile
         material['control']['requested_format'] = request.requested_format

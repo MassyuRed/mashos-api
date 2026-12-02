@@ -38,7 +38,7 @@ def record(user, when, emotions, *, secret=False):
      '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
     ('不安', {'平穏': 'weak'}, 'plus', '不安だった。',
      '前日の記録では平穏、今回は不安を選んでいましたね。\n'
-     '穏やかさも、「不安だった」と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'),
+     '穏やかさも、今回「不安だった」と書いてくれた気持ちも、Emlisは大事に受け止めています。'),
     ('悲しみ', {'悲しみ': 'weak'}, 'plus', 'すごく悲しかったです。',
      '前日の記録にも悲しみがあり、今回はそのときより強く記録していましたね。\n'
      '「すごく悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'),
@@ -181,6 +181,60 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
         assert reopened['current_observation'] == {**saved['current_observation'], 'text': _TODAY_JOY_CURRENT_ONLY}
         assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
         witness['is_secret'] = False
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('opening_question', [False, True])
+@pytest.mark.parametrize('history', ['calm', 'calm-then-unrelated', 'unrelated', 'absent'])
+def test_anxiety_reception_keeps_a_same_day_calm_selection_separate_from_the_written_reaction(
+        natural_case, qdb, monkeypatch, history, opening_question):
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+
+    user, parent, service, calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'不安': 'medium'}), 'id': parent}
+    calm = record(user, before - timedelta(hours=3), {'平穏': 'weak'})
+    unrelated = record(user, before - timedelta(hours=1), {'怒り': 'strong'})
+    rows = [current]
+    if history in {'calm', 'calm-then-unrelated'}:
+        rows.append(calm)
+    if history in {'calm-then-unrelated', 'unrelated'}:
+        rows.append(unrelated)
+
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2,memo='少し不安だった。',memo_action='',"
+              "emotions=array['不安'],emotion_details=$3 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
+               json.dumps(current['emotion_details'], ensure_ascii=False)])
+    base = '少し不安だったんですね。聞かせてくださって、ありがとうございます。'
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(base, provider.model, material.source_prefix_ref)
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and end == before
+        return [row for row in rows if not row['is_secret'] and (record_id is None or row['id'] in {parent, record_id})]
+
+    provider.model = 'self-hosted-test-9b'
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    service.paid_question_policy = opening_question
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    saved = run(service.start(user, parent))
+    assert saved['state'] == ('AWAITING_ANSWER' if opening_question else 'COMPLETED')
+    assert saved['issued_count'] == int(opening_question)
+    expected = base
+    if calm in rows:
+        expected = ('同じ日の前の記録では平穏、今回は不安を選んでいましたね。\n'
+                    '穏やかさも、今回「少し不安だった」と書いてくれた気持ちも、Emlisは大事に受け止めています。')
+    assert saved['current_observation']['text'] == expected
+    assert run(service.get(user, parent)) == saved
+    calm['is_secret'] = True
+    reopened = run(service.get(user, parent))
+    assert reopened['current_observation'] == {**saved['current_observation'], 'text': base}
+    assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
     assert len(calls) == 1
 
 

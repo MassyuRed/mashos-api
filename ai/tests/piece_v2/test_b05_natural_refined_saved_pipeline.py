@@ -482,6 +482,16 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '',
         '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
         id='focus-on-a-separate-paragraph'),
+    pytest.param(
+        '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
+        '棚の扉を閉じた。',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        id='grouped-thought-with-action'),
+    pytest.param(
+        '展示台は一人で組む方が好きだと思っていました。\n\nどんなときに隣の班へ声をかけたくなるのかはまだ分からない',
+        '封筒を箱に入れた。',
+        '道具を途中で受け渡せない日なら、隣の班へ声をかけたくないと思いました。', 'ただ、',
+        id='grouped-thought-unpunctuated-negative'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -508,6 +518,8 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     action_blocks = (action,) if action else ()
     memo_blocks = tuple(focus.split('\n\n'))
     before, focus_block = memo_blocks[:-1], memo_blocks[-1]
+    grouped = bool(before and action)
+    writer_memo = (''.join(memo_blocks),) if grouped else memo_blocks
     assert ''.join(control.original_sentences[:len(control.original_sentences) - len(action_blocks)]) == ''.join(memo_blocks)
     if action:
         assert control.original_sentences[-1] == action
@@ -515,19 +527,20 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
         piece_model_source_plan(_model_source_request(invalid, {'requested_format': None}))
     false_certainty = focus_block.replace('まだ分からない', 'もう分かった')
+    false_memo = (''.join((*before, false_certainty)),) if grouped else (*before, false_certainty)
     lost_condition = answer.split('、', 1)[-1]
-    for invalid_blocks in ((*before, false_certainty, *action_blocks, answer), (*memo_blocks, *action_blocks, lost_condition)):
+    for invalid_blocks in ((*false_memo, *action_blocks, answer), (*writer_memo, *action_blocks, lost_condition)):
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=invalid_blocks, tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     if action:
         with pytest.raises(PieceContractError):
-            realize_piece_model_artifact(meaning, plan, body_blocks=(*memo_blocks, action, f'そのおかげで、{answer}'), tier='plus',
+            realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, action, f'そのおかげで、{answer}'), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
-    blocks = [*memo_blocks, *action_blocks, answer]
+    blocks = [*writer_memo, *action_blocks, answer]
     essay_focus = focus_block if focus_block.endswith('。') else focus_block + '。'
     composed = [*before, f'{essay_focus}{lead_in}{answer}', *action_blocks]
-    if not focus_block.endswith('。'):
+    if not grouped and not focus_block.endswith('。'):
         punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
         assert punctuated.body_blocks == tuple(composed)
@@ -541,7 +554,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                                 'short_essay', ('short_essay',))
         with pytest.raises(PieceContractError):
             validate_piece_model_preservation(meaning, plan, altered, allow_bound_editorial=allowed)
-    if lead_in == 'ただ、':
+    if lead_in == 'ただ、' and not before:
         previous = (f'{focus}たとえば、{answer}', *action_blocks)
         text = '\n\n'.join(previous)
         stored = PieceArtifact(previous, text, sha256(text.encode()).hexdigest(),
@@ -554,6 +567,28 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     assert result['detail']['piece_text'] == '\n\n'.join(composed)
     assert result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
+    if grouped:
+        from ai.tools.serve_emlis_natural_reply import piece_output_schema
+
+        writer = seen[0]['prepared']['control']
+        assert writer['grouped_answered_thought'] is True
+        assert {key: slot['literal'] for key, slot in writer['field_slots'].items()} == {
+            'memo_0': focus, 'memo_action_1': action, 'answer_text_private_2': answer,
+        }
+        schema = piece_output_schema(seen[0]['messages'])['properties']['field_blocks']
+        assert schema['required'] == ['answer_text_private_2', 'memo_0', 'memo_action_1']
+        for changed in ((before[0] + ' ' + focus_block, action, answer),
+                        (focus_block + before[0], action, answer),
+                        (focus_block, action, answer),
+                        (writer_memo[0], '玄関を掃除した。', answer)):
+            with pytest.raises(PieceContractError):
+                realize_piece_model_artifact(meaning, plan, body_blocks=changed, tier='plus',
+                    requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+        artifact_text = '\n\n'.join(blocks)
+        packed_artifact = PieceArtifact(tuple(blocks), artifact_text, sha256(artifact_text.encode()).hexdigest(),
+                                        'short_essay', ('short_essay',))
+        with pytest.raises(PieceContractError):
+            validate_piece_model_preservation(meaning, plan, packed_artifact, allow_bound_editorial=True)
 
 
 @pytest.mark.parametrize('memo,action,answer', [
@@ -561,8 +596,8 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                  '余裕のある朝なら、手紙を書きたいと思いました。', id='different-activity'),
     pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
-        '棚の扉を閉じた。', '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。',
-        id='over-paragraph-limit'),
+        '棚の扉を閉じた。', '余裕のある朝なら、手紙を書きたいと思いました。',
+        id='different-activity-with-two-thought-paragraphs'),
 ])
 def test_plus_open_focus_does_not_extend_answer_admission(natural_refined_db, monkeypatch, memo, action, answer):
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan

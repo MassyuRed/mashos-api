@@ -387,6 +387,7 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
 
 
 _KOKORO_JOY_CONTRAST = frozenset({'悲しみ', '不安'})
+_KOKORO_ANXIETY_CONTRAST = frozenset({'平穏'})
 
 
 def _kokoro_reply_memo(original):
@@ -430,8 +431,8 @@ def _kokoro_selection_reply(comparison, observation, memo):
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
-    elif now == '不安' and earlier == '平穏':
-        reception = f'穏やかさも、{quote}と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'
+    elif now == '不安' and earlier in _KOKORO_ANXIETY_CONTRAST:
+        reception = f'穏やかさも、今回{quote}と書いてくれた気持ちも、Emlisは大事に受け止めています。'
     elif (now == earlier == '悲しみ' and previous[earlier] in {'weak', 'medium'}
           and STRENGTH_SCORE.get(current[now], 0) > STRENGTH_SCORE[previous[earlier]]):
         reception = f'{quote}と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'
@@ -778,12 +779,13 @@ class EmlisThreadService:
         history_start = None if viewing_history and source_id else history_material_window_utc(
             snapshot['tier'], now)['start_utc']
         exact_day = {'previous_day_id': previous_day_id, 'saved_version': saved_version} if previous_day_id else {}
-        # The existing two-sentence reception pairs a written reason for joy
-        # with a prior sadness or anxiety selection. Other selections alone
-        # must not displace that comparison or add a stray line to the reply.
-        selection_scope = ({'additional_reply_labels': _KOKORO_JOY_CONTRAST}
-                           if selection_reply_memo and '。' in selection_reply_memo
-                           and original.get('emotions') == ['喜び'] else {})
+        # Keep the prior selections that can inform the existing reception.
+        # The chart reader also retains repeated selections of the current label.
+        selection_scope = {}
+        if selection_reply_memo and original.get('emotions') == ['不安']:
+            selection_scope['additional_reply_labels'] = _KOKORO_ANXIETY_CONTRAST
+        elif selection_reply_memo and '。' in selection_reply_memo and original.get('emotions') == ['喜び']:
+            selection_scope['additional_reply_labels'] = _KOKORO_JOY_CONTRAST
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(
                 user_id, before, current_record=original, history_start_utc=history_start,

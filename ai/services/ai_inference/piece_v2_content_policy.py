@@ -736,7 +736,8 @@ def split_linked_original_action(meaning, plan, body_blocks):
     return thought, paragraph[start:], *body_blocks[1:]
 
 
-def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_editorial=False):
+def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_editorial=False,
+                                      allow_grouped_answered_thought=False):
     """Author-free whole-body review for the bounded model Piece arm.
 
     The reader is independent of the model and author, not an independent
@@ -750,6 +751,7 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
         PieceRefinedMeaning, PieceRefinedPlan, PieceCorrectedSourceSnapshot, refined_source_ref,
         refined_meaning_parts, refined_source_roles, validate_feeling_circumstance_body,
         relative_feeling_anchor_blocks, answered_self_understanding_paragraphs,
+        grouped_answered_thought_blocks,
     )
     from piece_v2_contract import validate_piece_text_binding
     from cocolon_meaning_experience_engine.piece_deep_insight import (
@@ -785,9 +787,12 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
         return
     body_blocks = split_linked_original_action(meaning, plan, artifact.body_blocks) or artifact.body_blocks
     anchor = relative_feeling_anchor_blocks(meaning, plan) if allow_bound_editorial else None
-    answered = answered_self_understanding_paragraphs(meaning) if allow_bound_editorial else None
-    if answered is not None and body_blocks in answered[1]:
+    answered = (answered_self_understanding_paragraphs(meaning)
+                if allow_bound_editorial or allow_grouped_answered_thought else None)
+    if allow_bound_editorial and answered is not None and body_blocks in answered[1]:
         body_blocks = answered[0]
+    elif allow_grouped_answered_thought:
+        body_blocks = grouped_answered_thought_blocks(answered, body_blocks) or body_blocks
     offset = 0
     for part, child_plan in parts:
         source_blocks = _piece_model_source_blocks(part, child_plan)

@@ -4753,19 +4753,24 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                     [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
                     for roots, _, _ in cases]
             overview['primary_structures'] = axes
-            from .structure_continuity import POOL_KEY, REVIEW_KEY, witnessed_axes
+            from .structure_continuity import ADDITIONAL_SCOPES_KEY, POOL_KEY, REVIEW_KEY, witnessed_axes
+            additional_scopes = []
             if grouped:
                 if grouped_proof:
                     review[REVIEW_KEY] = grouped_proof
                     review['original_choice_group_roots'] = [
                         [f'{ref}.u1.e1' for ref in axis['node_refs']] for axis in axes]
-            elif axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes)):
+            elif axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes,
+                                                   additional_scopes=additional_scopes)):
                 review[REVIEW_KEY] = proof
                 if not (assignments or orders or bounded or scoped):
                     candidates = [visible for visible, _ in retained_axes if visible not in axes
                                   and rejected_text.isdisjoint((visible['title'], visible['description'], visible.get('criterion')))]
-                    if candidates and (proofs := witnessed_axes(prepared, joined['nodes'], retained_axes, candidates)):
+                    if candidates and (proofs := witnessed_axes(prepared, joined['nodes'], retained_axes, candidates,
+                                                              additional_scopes=additional_scopes)):
                         review[POOL_KEY] = [dict(axis=axis, proof=proof) for axis, proof in zip(candidates, proofs, strict=True)]
+                if additional_scopes:
+                    review[ADDITIONAL_SCOPES_KEY] = additional_scopes
             recovered = [raw['anchors'] for visible, raw in retained_axes
                          if raw.get('witnessed_choice_fallback') and visible in axes]
             if recovered:

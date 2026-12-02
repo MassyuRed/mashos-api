@@ -1026,8 +1026,13 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('authored_day', [False, True], ids=['real-9b-replay', 'authored-duration'])
-def test_free_calm_selection_does_not_extend_to_the_whole_day(authored_day, natural_case, qdb, monkeypatch):
+@pytest.mark.parametrize(('authored_day', 'concrete_follow'), [
+    pytest.param(False, False, id='real-9b-replay'),
+    pytest.param(True, False, id='authored-duration'),
+    pytest.param(False, True, id='concrete-reception'),
+])
+def test_free_calm_selection_does_not_extend_to_the_whole_day(
+        authored_day, concrete_follow, natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_case
@@ -1035,10 +1040,13 @@ def test_free_calm_selection_does_not_extend_to_the_whole_day(authored_day, natu
     if authored_day:
         memo += 'その日は一日中穏やかに過ごせました。'
     action = '帰りに傘を干しました。'
-    grounded = ('しわが寄った染め紙のことですが、その場では失敗だとは思わなかったんですね。'
-                'Emlis も、その「失敗だとは思わなかった」という気持ちを受け取りました。\n\n'
-                '帰りに傘を干したことも、その日の出来事として記録されています。')
-    raw = grounded + '平穏な気持ちで過ごされた一日だったようです。'
+    opening = 'しわが寄った染め紙のことですが、その場では失敗だとは思わなかったんですね。'
+    echo = 'Emlis も、その「失敗だとは思わなかった」という気持ちを受け取りました。'
+    follow = '染め紙のしわをそのときどう受け止めたかまで聞けて、Emlisはうれしいです。'
+    action_reply = '\n\n帰りに傘を干したことも、その日の出来事として記録されています。'
+    day = '平穏な気持ちで過ごされた一日だったようです。'
+    raw = opening + (follow if concrete_follow else echo) + action_reply + day
+    expected = opening + (follow if concrete_follow else '') + action_reply + (day if authored_day else '')
     qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
     calls = []
 
@@ -1050,11 +1058,11 @@ def test_free_calm_selection_does_not_extend_to_the_whole_day(authored_day, natu
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     saved = run(owner.start(user, parent))
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
-    assert saved['current_observation']['text'] == (raw if authored_day else grounded)
+    assert saved['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == saved
     receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
-    assert receipt.get('provider_reply_text') == (None if authored_day else raw)
+    assert receipt.get('provider_reply_text') == raw
     assert len(calls) == 1
 
 

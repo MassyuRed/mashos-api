@@ -1383,6 +1383,36 @@ def test_theme_requires_matching_context_for_an_equivalent_criterion_ending(prev
         assert calls[-1][0] == _THEME_COMPARE_SYSTEM_MESSAGE
 
 
+@pytest.mark.parametrize(("previous_body", "repeats"), [
+    ("返事までどれくらい待つことになるか分からない場合、何を目安に決めますか？", True),
+    ("返事までどれくらい待てるか分かっている場合、何を目安に決めますか？", False),
+])
+def test_theme_compares_two_equivalent_wordings_in_the_same_criterion_question(previous_body, repeats):
+    theme = "人間関係"
+    body = "返事までどのくらい待つことになるか分からない場合、何が決め手になりますか？"
+    choose = select_theme_angle("contact_channel", "priority")
+    selected, _ = theme_run(theme, body, choose_theme=choose)
+    assert selected.candidate is not None
+    previous_text = selected.candidate.text.removesuffix(body) + previous_body
+    previous_key = deep_insight_question._text_key(deep_insight_question._normal(previous_text))
+    previous = {
+        "question_key": _theme_position_key(theme, "generated:以前の場面", "priority"),
+        "text_key": previous_key,
+        "question_text": previous_text,
+    }
+
+    result, _ = theme_run(theme, body, questions=[previous], choose_theme=choose,
+                          comparison={"verdict": "distinct"})
+    if repeats:
+        assert result.candidate is None and result.rejection_stage == "duplicate"
+    else:
+        assert result.candidate.text == selected.candidate.text
+    scope, other_theme_lookup_keys = deep_insight_question.theme_question_aliases(selected.candidate.text)
+    prior_scope, _ = deep_insight_question.theme_question_aliases(previous_text)
+    assert (previous_key in other_theme_lookup_keys) is repeats
+    assert (prior_scope == scope) is repeats
+
+
 @pytest.mark.parametrize("pair", [
     {"verdict": "distinct"},
     {**theme_pair_result(), "question_answer": " "},

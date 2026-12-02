@@ -1081,36 +1081,34 @@ def _text_key(normalized):
     return identity("deep-insight-text", normalized)
 
 
-def _theme_alias_family(question, normalized):
+def _theme_alias_families(question, normalized):
     # Quoted wording can be the subject of a question. The aliases only
     # exchange ordinary wording while the rest of the question stays exact.
     if any(mark in question for mark in '「」『』｢｣“”‘’"＂'):
-        return None
-    for pattern, aliases in _THEME_WORDING_ALIASES:
-        if pattern.search(normalized):
-            return pattern, aliases
-    return None
+        return ()
+    return tuple((pattern, aliases) for pattern, aliases in _THEME_WORDING_ALIASES if pattern.search(normalized))
 
 
 def _theme_alias_key(question, normalized):
-    family = _theme_alias_family(question, normalized)
-    if family is None:
+    families = _theme_alias_families(question, normalized)
+    if not families:
         return None
-    pattern, aliases = family
-    return pattern.sub(aliases[0], normalized)
+    for pattern, aliases in families:
+        normalized = pattern.sub(aliases[0], normalized)
+    return normalized
 
 
 def theme_question_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
-    """Find stored hashes for a complete question with one interchangeable phrase."""
+    """Find stored hashes for complete wording variants of the same question."""
     normalized = _normal(question)
-    family = _theme_alias_family(question, normalized)
-    if family is None:
+    families = _theme_alias_families(question, normalized)
+    if not families:
         return None
-    pattern, aliases = family
-    parts = pattern.split(normalized)
-    if len(parts) != 2:
-        return None
-    variants = tuple(wording.join(parts) for wording in aliases)
+    variants = (normalized,)
+    for pattern, aliases in families:
+        if len(pattern.split(normalized)) != 2:
+            return None
+        variants = tuple(pattern.sub(wording, text, count=1) for text in variants for wording in aliases)
     return _text_key(variants[0]), tuple(_text_key(text) for text in variants if text != normalized)
 
 

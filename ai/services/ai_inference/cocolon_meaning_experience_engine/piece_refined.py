@@ -873,6 +873,17 @@ def answered_self_understanding_paragraphs(meaning):
     return original_blocks, stored_paragraphs, len(before), linked_answer
 
 
+def grouped_answered_thought_blocks(answered, blocks):
+    """Restore the authored boundary only from an exact three-slot candidate."""
+    if answered is None:
+        return None
+    original_blocks, _, focus_index, _ = answered
+    if focus_index != 1 or len(original_blocks) != 4:
+        return None
+    first, focus, action, answer = original_blocks
+    return original_blocks if blocks == (first + focus, action, answer) else None
+
+
 def relative_feeling_anchor_blocks(meaning, plan):
     """Resolve one optional, source-bound clarification of the answer's time."""
     if (type(meaning) is not PieceRefinedMeaning

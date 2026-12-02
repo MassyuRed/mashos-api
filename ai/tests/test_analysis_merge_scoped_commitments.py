@@ -211,6 +211,12 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'two_scoped_rephrasing',
         id='two-scoped-counterexamples-keep-different-refusal-wording'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'third_scope',
+        id='third-qualified-refusal-keeps-the-four-shown-scenes'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['石膏の模型を買う条件'], 'third_conflict',
+        id='third-unscoped-refusal-still-excludes-the-structure'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'bounded_scope',
         id='one-scoped-counterexample-shown-and-one-omitted'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
@@ -248,7 +254,11 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
-    two_scopes = relation_style in ('two_scoped', 'two_scoped_rephrasing')
+    three_cases = relation_style in ('third_scope', 'third_conflict')
+    two_scopes = three_cases or relation_style in ('two_scoped', 'two_scoped_rephrasing')
+    third_refusal = '手袋が使えても、通院の時間が早まった日は、私は温室の苗の移動を引き受けなかった。'
+    if relation_style == 'third_conflict':
+        third_refusal = '手袋が使えたので、私は温室の苗の移動を引き受けなかった。'
     if relation_style in ('two_scoped_rephrasing', 'bounded_scoped_rephrasing'):
         notes = (*notes[:-1], notes[-1].replace('断りました。', '引き受けませんでした。'))
     bounded_scope = relation_style in ('bounded_scope', 'bounded_scoped_rephrasing')
@@ -405,6 +415,12 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert saved_answer['question']['answer_text'] == counterexample
             if two_scopes or bounded:
                 insert(5)
+            if three_cases:
+                four_scenes = view(await service.ensure_map(OWNER, model_source=source))
+                assert 'この四つの記録' in four_scenes['content_text']
+                added = db.query('''insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')''',
+                                 [str(UUID(int=908)), OWNER, third_refusal, ['生活'], ['平穏']])
+                assert 'code' not in added, added
         else:
             insert(4)
         got = view(await service.ensure_map(OWNER, model_source=source))
@@ -413,8 +429,9 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
         edges = got['meta']['edges']
-        distinct_scope = bounded_scope or two_scopes or relation_style in ('scoped', 'archived_9b', 'archived_wish')
-        scope_count = int(distinct_scope) + int(two_scopes)
+        two_shown = two_scopes and relation_style != 'third_conflict'
+        distinct_scope = bounded_scope or two_shown or relation_style in ('scoped', 'archived_9b', 'archived_wish')
+        scope_count = int(distinct_scope) + int(two_shown)
         assert ('受付当番' in axes[0]['description']) == distinct_scope
         assert len(edges) == len(expected_titles) + scope_count
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
@@ -443,13 +460,28 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert axes[0]['description'].startswith('この三つの記録を比べると、手袋の状況だけでは、')
             assert '来客対応' not in got['content_text']
             assert all('来客対応' not in edge['label'] for edge in edges)
+        if three_cases:
+            assert got['report_id'] != four_scenes['report_id']
+        if relation_style == 'third_scope':
+            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import ADDITIONAL_SCOPES_KEY
+
+            assert got['content_text'] == four_scenes['content_text']
+            assert '通院' not in got['content_text'] and all('通院' not in edge['label'] for edge in edges)
+            graph, = db.query("select private_evidence->'graph' as value from public.analysis_observed_artifacts "
+                'where id=$1 and user_id=$2', [got['report_id'], OWNER])['rows']
+            graph = graph['value']
+            extra, = graph['meaning_review'][ADDITIONAL_SCOPES_KEY]
+            node, = (node for node in graph['nodes'] if str(UUID(int=908)) in node['record_refs'])
+            root, = node['evidence_refs']
+            assert extra['compared_roots'] == comparison['roots']
+            assert extra['additional_roots'] == [root['evidence_id']] and root['evidence_id'] not in comparison['roots']
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']
         assert current['report_id'] == got['report_id'] == saved['id']
         assert current['content_text'] == got['content_text'] == saved['content_text']
         assert current['meta'] == got['meta'] == saved['content_json']['watashiMap']
         assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == monthly
-        assert notify.await_count == 2
+        assert notify.await_count == 2 + int(three_cases)
 
     asyncio.run(check())
 

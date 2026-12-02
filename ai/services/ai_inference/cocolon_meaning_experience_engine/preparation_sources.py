@@ -165,7 +165,7 @@ def _corrected_piece_model_material(source, *, expected_owner_id, tier):
 
 
 def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
-                         original_memo_only: bool = False) -> dict:
+                         original_memo_only: bool = False, allow_answered_thought_group: bool = False) -> dict:
     """Source-only material for one explicitly selected Piece model attempt.
 
     Keep legacy piece_material bytes/IDs unchanged. This projection does not
@@ -319,6 +319,16 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                     partition.append(dict(source_id=item['source_id'], field_path=field,
                                           scalar_start=offset, scalar_end=offset + len(body)))
                 offset += len(line)
+    grouped_thought = (allow_answered_thought_group and refined and not active_update
+        and source.answered_self_understanding is not None
+        and [(row['source_id'], row['field_path']) for row in partition] == [
+            (original.saved_input_id, 'memo'), (original.saved_input_id, 'memo'),
+            (original.saved_input_id, 'memo_action'), (source.supplemental.answer_id, 'answer_text_private')])
+    if grouped_thought:
+        # Keep both saved paragraphs in the same contiguous original field.
+        # This is one private writer slot; the Piece still restores their boundary.
+        partition[0]['scalar_end'] = partition[1]['scalar_end']
+        del partition[1]
     if not partition or len(partition) > 3:
         raise ValueError('piece_model_block_partition')
     material.update(task='PIECE_MODEL_BODY', control={
@@ -330,6 +340,8 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
     })
     if original_memo_only:
         material['control']['original_memo_only'] = True
+    if grouped_thought:
+        material['control']['grouped_answered_thought'] = True
     if deep_insight and answer.bound_complete_clause:
         material['control']['preserve_deep_insight_answer_literal'] = True
     if refined and source.feeling_circumstance is not None:
