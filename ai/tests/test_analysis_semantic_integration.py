@@ -19,6 +19,7 @@ import analysis_semantic_map as semantic
 from cocolon_meaning_experience_engine.cores.analysis.observed_route_realizer import CATEGORY_LABEL_PREFIX
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source
+from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_semantic_map import candidate, sample
 
 
@@ -37,8 +38,10 @@ def row_from_projection(projection, snapshot, coverage):
 
 
 class OwnedStore:
-    def __init__(self, snapshot=None, current=None):
+    def __init__(self, snapshot=None, current=None, *, tier=None):
         self.snapshot = deepcopy(sample() if snapshot is None else snapshot)
+        if tier is not None:
+            self.snapshot['tier'] = tier
         self.current = deepcopy(current)
         self.calls = []
         self.saved = []
@@ -46,13 +49,20 @@ class OwnedStore:
     async def __call__(self, name, payload):
         self.calls.append((name, deepcopy(payload)))
         assert payload['p_user_id'] == OWNER
+        tier = self.snapshot['tier']
+        history_limit = {'free': 2, 'plus': 12, 'premium': None}[tier]
         if name == 'analysis_cumulative_read':
             items = [deepcopy(self.current)] if self.current else []
             if items and payload.get('p_id') and items[0]['id'] != payload['p_id']:
                 items = []
-            return dict(items=items, subscription_tier='free', matched=True, history_limit=2)
+            if payload.get('p_metadata_only'):
+                for item in items:
+                    del item['content_json'], item['content_text']
+            return dict(items=items, subscription_tier=tier, matched=True, history_limit=history_limit)
         if name == 'analysis_cumulative_retained_read':
-            return dict(items=[], subscription_tier='free', matched=False, history_limit=2)
+            return dict(items=[], subscription_tier=tier, matched=False, history_limit=history_limit)
+        if name == 'analysis_cumulative_capture_saved_month':
+            return 0
         if name == 'analysis_cumulative_source_snapshot':
             return deepcopy(self.snapshot)
         assert name == 'analysis_cumulative_commit'
@@ -338,7 +348,7 @@ def test_overlapping_semantic_readers_share_one_acquisition_and_detached_results
 def test_authenticated_latest_and_detail_negotiate_actual_semantic_wire(monkeypatch):
     import api_self_structure as latest
     import api_self_structure_reports as reports
-    store = OwnedStore()
+    store = OwnedStore(tier='plus')
     setup_store(monkeypatch, store)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
@@ -385,13 +395,26 @@ def test_authenticated_latest_and_detail_negotiate_actual_semantic_wire(monkeypa
 def test_semantic_actual_isolated_sql_save_evidence_non_generating_reads_and_immutable_month(sql_source):
     """Actual migrations/RPC/JSON storage; HTTP model result remains synthetic."""
     db, _ = sql_source
-    migration = Path(__file__).parents[2] / 'supabase/migrations/20261107071033_analysis_semantic_map_wire.sql'
-    db.proc.stdin.write(json.dumps({'script': True, 'sql': migration.read_text()}) + '\n')
-    db.proc.stdin.flush()
-    assert 'code' not in json.loads(db.proc.stdout.readline())
+    for migration in (
+        '20261107071033_analysis_semantic_map_wire.sql',
+        '20261114032520_analysis_interpretation_correction_sources.sql',
+        '20261114120000_analysis_if_route_artifacts.sql',
+        '20261114123000_analysis_emlis_material_handoff.sql',
+        '20261114132000_analysis_map_interpretation_corrections.sql',
+        '20261114133000_analysis_map_correction_handoff.sql',
+        '20261121132000_deep_insight_questions.sql',
+        '20261121133000_analysis_deep_insight_answer_handoff.sql',
+        '20261121134000_deep_insight_grounded_questions.sql',
+        '20261122145000_deep_insight_effective_emlis_corrections.sql',
+        '20261125184500_analysis_scoped_map_correction.sql',
+        '20261125191500_analysis_plan_independent_map_identity.sql',
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261129123200_analysis_withhold_copied_self_report.sql',
+    ):
+        sql_script(db, migration)
     snapshot = sample()
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
-    assert 'code' not in db.query("insert into public.profiles values ($1,'free')", [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
     for member in snapshot['members']:
         original = member['original']
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -440,8 +463,11 @@ def test_semantic_actual_isolated_sql_save_evidence_non_generating_reads_and_imm
         unchanged = db.query('select private_evidence,safe_projection from public.analysis_observed_artifacts where id=$1',
             [first['report_id']])['rows'][0]
         assert unchanged['private_evidence'] == first_private and unchanged['safe_projection'] == first['meta']
+        # Preserve a month already saved by the prior commit function when
+        # upgrading to the current month-boundary capture rule.
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
         current = await service.ensure_map(OWNER, model_source=source)
-        monthly = await service.ensure_map(OWNER, monthly=True, force=True, model_source=source)
+        monthly = await service.capture_saved_monthly_map(OWNER)
         readonly = await service.ensure_map(OWNER, ensure=False, force=True, model_source=source)
         detail = (await service.read_maps(OWNER, report_id=first['report_id']))['items'][0]
         for value in (current, monthly, readonly):
@@ -460,7 +486,7 @@ def test_semantic_actual_isolated_sql_save_evidence_non_generating_reads_and_imm
         second = await service.ensure_map(OWNER, force=True, model_source=source)
         assert second['refreshed'] and second['report_id'] != first['report_id']
         assert len(acquired) == 2
-        month_after = await service.ensure_map(OWNER, monthly=True, force=True, model_source=source)
+        month_after = await service.capture_saved_monthly_map(OWNER)
         assert month_after['report_id'] == monthly['report_id']
         assert month_after['meta'] == monthly['meta'] and month_after['content_text'] == monthly['content_text']
         assert month_after['captured_at'] == monthly['captured_at'] and len(acquired) == 2
@@ -474,7 +500,7 @@ def test_background_latest_responds_without_generating_and_status_never_requeues
     import api_self_structure as latest
     import astor_job_queue as queue
     import supabase_client
-    store = OwnedStore()
+    store = OwnedStore(tier='plus')
     setup_store(monkeypatch, store)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
@@ -561,7 +587,7 @@ def test_retained_map_outage_is_distinct_from_confirmed_empty_for_plus(monkeypat
 
 def test_background_manual_update_keeps_current_until_worker_commits_and_preserves_sync_default(monkeypatch):
     import api_self_structure as latest
-    store = OwnedStore()
+    store = OwnedStore(tier='plus')
     setup_store(monkeypatch, store)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
@@ -598,7 +624,7 @@ def test_background_manual_update_keeps_current_until_worker_commits_and_preserv
 
 def test_background_queue_failure_does_not_hide_authorized_saved_content_or_status(monkeypatch):
     import api_self_structure as latest
-    store = OwnedStore()
+    store = OwnedStore(tier='plus')
     setup_store(monkeypatch, store)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
@@ -642,7 +668,7 @@ def test_background_queue_failure_does_not_hide_authorized_saved_content_or_stat
 def test_background_map_reports_known_content_outcome_separately_from_technical_error(
         monkeypatch, last_error, expected_skip):
     import api_self_structure as latest
-    setup_store(monkeypatch, OwnedStore())
+    setup_store(monkeypatch, OwnedStore(tier='plus'))
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
