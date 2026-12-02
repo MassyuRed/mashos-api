@@ -2750,6 +2750,45 @@ def test_http_provider_keeps_reported_questions_and_declarative_replies(text):
     assert reply.text == text and len(calls) == 1
 
 
+@pytest.mark.parametrize('case', ['free-reported', 'plus-reported', 'plus-appended',
+                                 'changed-quote', 'direct-question', 'quote-alone'])
+def test_current_record_quoted_question_keeps_its_words_without_issuing_another_question(
+        natural_case, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '司書に「その棚で合っていますか？」と聞かれた。置き場所を一緒に確認できて安心した。'
+    tier = 'plus' if case.startswith('plus-') else 'free'
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
+    assert 'code' not in qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, memo])
+    reception = ('司書に「その棚で合っていますか？」と聞かれてから、一緒に置き場所を確かめられたんですね。'
+                 '置き場所を確認できてほっとしたと聞いて、Emlisも安心しました。')
+    model_text = {
+        'plus-appended': reception + 'どの棚に置いたのですか？',
+        'changed-quote': reception.replace('その棚で合っていますか？', '向こうの棚で合っていますか？'),
+        'direct-question': reception + 'どの棚に置いたのですか？',
+        'quote-alone': '「その棚で合っていますか？」',
+    }.get(case, reception)
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": model_text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint="https://model.invalid/v1/chat/completions",
+        model=QWEN_9B_NATURAL_ALIAS, api_key="synthetic-only", transport=httpx.MockTransport(respond))
+    service = _active_application_owner(monkeypatch, source, None)
+    result = run(service.start(user, parent))
+    assert result['issued_count'] == 0
+    if case in {'changed-quote', 'direct-question', 'quote-alone'}:
+        assert result['state'] == 'RESPONSE_FAILED' and result['current_observation'] is None
+    else:
+        assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == reception
+    assert run(service.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize("ending, has_reply", [
     ("実際に見つけてもらえましたか。", True),
     ("初めての人は迷わずに弾けましたか？", True),

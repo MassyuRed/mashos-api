@@ -1695,6 +1695,11 @@ def _material(original):
 
 
 _QUESTION_ENDING = re.compile(r"(?:でしょうか|でしたか|ましたか|ですか|ますか)[ \t\u3000]*(?=[。．.!！\r\n]|$)")
+_QUESTION_MARKER = re.compile(r'[?？]')
+_REPORTED_QUESTION_QUOTE = re.compile(
+    r'(?P<quote>「[^「」『』\r\n]+」|『[^「」『』\r\n]+』)'
+    r'(?P<attribution>という(?:言葉|ひと言|一言|声|問い|質問)'
+    r'|(?:と|って)[、，]?(?:聞(?:い|かれ)|訊(?:い|かれ)|尋ね(?:た|られ)|言(?:っ|われ)|声をかけ))')
 _INDIRECT_SELF_UNDERSTANDING_QUESTION = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t\u3000]*[^。！？\r\n]{0,100}'
     r'(?:(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
@@ -1720,6 +1725,30 @@ def _has_unpunctuated_question(text, *, ending=_QUESTION_ENDING):
     top_level = _top_level_text(text)
     # Malformed grouping must not conceal a matching question ending.
     return bool(ending.search(text if top_level is None else top_level))
+
+
+def _has_unbound_question_marker(text, writer):
+    """Exempt only exact, attributed speech in currently admitted user text."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    positions = {mark.start() for mark in _QUESTION_MARKER.finditer(text)}
+    if not positions:
+        return False
+    visible = _top_level_text(text)
+    if visible is None or _QUESTION_MARKER.search(visible):
+        return True
+    authored = [
+        field['text']
+        for record in writer.get('records', ())
+        if record.get('scope') == 'CURRENT_INPUT' and record.get('active_state') != 'PENDING'
+        for field in record.get('active_fields', ())
+        if field.get('source_role') in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'}
+    ]
+    for match in _REPORTED_QUESTION_QUOTE.finditer(text):
+        start, end = match.span('attribution')
+        if visible[start:end] == match['attribution'] and any(match['quote'] in field for field in authored):
+            positions.difference_update(range(*match.span('quote')))
+    return bool(positions)
 
 
 def _recovers_refined_self_understanding(request, writer):
@@ -1756,7 +1785,7 @@ def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, 
         return None
     opening = text[:last.start()].rstrip()
     if (len(sentences) > 1 and opening.endswith(('。', '．', '.', '!', '！'))
-            and not any(mark in opening for mark in ('?', '？')) and not _has_unpunctuated_question(opening)):
+            and not _QUESTION_MARKER.search(visible[:last.start()]) and not _has_unpunctuated_question(opening)):
         return opening
     if not fallback_anchor:
         return None
@@ -4421,7 +4450,8 @@ def validate_reply(reply, request, *, check_initial_availability=False):
         raise _NaturalReplyValidationError("reply_length")
     if any(x in reply.text for x in ("<think>", "</think>", "```")):
         raise _NaturalReplyValidationError("internal_format")
-    if "？" in reply.text or "?" in reply.text:
+    writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
+    if _has_unbound_question_marker(reply.text, writer):
         raise _NaturalReplyValidationError("question_marker")
     if _has_unpunctuated_question(reply.text):
         raise _NaturalReplyValidationError("question_ending")
@@ -4433,7 +4463,6 @@ def validate_reply(reply, request, *, check_initial_availability=False):
             raise _NaturalReplyValidationError("empty_reply")
         if addressed != reply.text:
             reply = replace(reply, text=addressed)
-    writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
     if (_recovers_refined_self_understanding(request, writer)
             and _has_unpunctuated_question(reply.text, ending=_INDIRECT_SELF_UNDERSTANDING_QUESTION)):
         raise _NaturalReplyValidationError('question_ending')
