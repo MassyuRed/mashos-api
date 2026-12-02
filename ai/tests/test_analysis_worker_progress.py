@@ -198,6 +198,77 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.row['status'], self.row['last_error']),
                          ('failed', cumulative.NO_ACCEPTED_MAP_STRUCTURE))
 
+    async def test_only_deterministic_map_planning_overflow_is_terminal(self):
+        from fastapi import HTTPException
+
+        import analysis_cumulative_service as cumulative
+        import analysis_model_source as sources
+        import astor_worker as worker
+        from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
+            AnalysisSemanticMapError, SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+        from test_analysis_cumulative import OWNER, source_snapshot
+        from test_analysis_merge_scoped_commitments import CHOICE_RECORDS
+
+        now = datetime.now(timezone.utc)
+        snapshot = source_snapshot(18, tier='plus')
+        snapshot.update(now=now.isoformat(), period_end=now.isoformat(),
+                        period_start=(now - timedelta(days=103)).isoformat())
+        for index, member in enumerate(snapshot['members']):
+            memo = CHOICE_RECORDS[index % len(CHOICE_RECORDS)]
+            memo += ('机の上に置いた道具と替えの材料を一つずつ確かめました。' * 35)[:800]
+            member['original'].update(memo=memo, created_at=(now - timedelta(days=(17 - index) * 6 + 1)).isoformat())
+        source = sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://synthetic.invalid/chat/completions',
+            model=sources.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic',
+            semantic_prompt_version=SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+        acquire = AsyncMock(side_effect=AssertionError('planning terminates before any inference'))
+        initial = dict(self.row, user_id=OWNER, job_key='myprofile_latest_refresh:' + OWNER)
+        actual_plan = cumulative.prepare_semantic_history_batches
+
+        for overflow in (True, False):
+            with self.subTest(overflow=overflow):
+                self.row = deepcopy(initial)
+                claimed = queue._row_to_job(self.row)
+                snapshot_read = AsyncMock(return_value=snapshot)
+
+                def plan(*args, **kwargs):
+                    if overflow:
+                        return actual_plan(*args, **kwargs)
+                    raise AnalysisSemanticMapError('analysis_semantic_input_unbound')
+
+                with patch.dict(worker.os.environ, {'COCOLON_ANALYSIS_OBSERVED_MODE': 'development',
+                        'COCOLON_ANALYSIS_PLAN_READ_ROLLOUT': 'free_plus.v1',
+                        'COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT': 'grounded.v1', 'ASTOR_WORKER_QUEUE_ENABLED': 'true'}), \
+                        patch.object(sources, 'application_analysis_model_source', return_value=source), \
+                        patch.object(cumulative, '_model_response', acquire), \
+                        patch.object(cumulative, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'plus'})), \
+                        patch.object(cumulative, '_rpc', snapshot_read), \
+                        patch.object(cumulative, 'prepare_semantic_history_batches', plan), \
+                        patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
+                        patch.object(worker, 'fetch_next_queued_job', AsyncMock(side_effect=[claimed, asyncio.CancelledError()])), \
+                        patch.object(worker, 'claim_job', AsyncMock(return_value=claimed)), \
+                        patch('supabase_client.sb_get', AsyncMock(side_effect=lambda *a, **k: response(200, [self.row]))), \
+                        patch.object(queue, 'enqueue_job', AsyncMock()) as enqueue:
+                    if overflow:
+                        with self.assertRaises(HTTPException) as synchronous:
+                            await cumulative.ensure_map(OWNER, paid_only=True)
+                        self.assertEqual((synchronous.exception.status_code, synchronous.exception.detail),
+                            (422, 'analysis_saved_source_unavailable'))
+                        snapshot_read.reset_mock()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker._worker_loop()
+                    snapshot_read.assert_awaited_once_with('analysis_cumulative_source_snapshot', {'p_user_id': OWNER})
+                    if overflow:
+                        self.assertEqual((self.row['status'], self.row['last_error']),
+                            ('failed', 'analysis_semantic_history_capacity_exceeded'))
+                        self.assertEqual(await cumulative.request_map_refresh(OWNER), 'failed')
+                        enqueue.assert_not_awaited()
+                        self.assertEqual(await cumulative.request_map_refresh(OWNER, trigger='emotion_history_delete'), 'queued')
+                        enqueue.assert_awaited_once()
+                    else:
+                        self.assertEqual(self.row['status'], 'queued')
+                        self.assertIn('analysis_saved_source_unavailable', self.row['last_error'])
+        acquire.assert_not_awaited()
+
     async def test_settlement_retries_transport_loss_without_replacing_another_claim(self):
         attempts = 0
 

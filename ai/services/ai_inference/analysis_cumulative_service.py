@@ -225,8 +225,16 @@ _RAW_MAP_DETAIL = re.compile(r'(?m)^[ \t]*(?:(?:考えたこと・感じたこ�
     r'(?: [0-9]{2}:[0-9]{2})?(?:の)?(?:記録|入力)[：:]|記録[0-9]+（[^）]+）[：:])')
 _NO_SUPPORTED_STRUCTURE = '現時点の記録からは、選び方を支える条件をまだ確かめられていません。'
 NO_ACCEPTED_MAP_STRUCTURE = 'analysis_primary_structure_unavailable'
+MAP_HISTORY_CAPACITY_EXCEEDED = 'analysis_semantic_history_capacity_exceeded'
 INSUFFICIENT_MAP_INPUT = 'analysis_insufficient_input'
 PREVIOUS_MAP_RETAINED = 'analysis_previous_map_retained'
+
+
+class AnalysisMapHistoryCapacityExceeded(HTTPException):
+    """The checked source cannot fit the existing deterministic leaf plan."""
+
+    def __init__(self):
+        super().__init__(422, 'analysis_saved_source_unavailable')
 
 
 def _legacy_copied_self_report(axis):
@@ -1126,8 +1134,8 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
         SEMANTIC_PIPELINE_TIMEOUT_SECONDS, SEMANTIC_REQUEST_TIMEOUT_SECONDS)
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-        admit_semantic_history_prior_leaf, prepare_semantic_merge, semantic_history_parent_scope,
-        semantic_node_local_v4_uses_compact_merge, _semantic_map_require)
+        AnalysisSemanticMapError, admit_semantic_history_prior_leaf, prepare_semantic_merge,
+        semantic_history_parent_scope, semantic_node_local_v4_uses_compact_merge, _semantic_map_require)
     if per_phase is None:
         per_phase = await _v24_history_uses_per_phase(source, parent)
     options = {'per_phase': True} if per_phase else {}
@@ -1152,7 +1160,12 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
             planner = prepare_semantic_history_batches
             if split_fitting_parent:
                 planner = partial(planner, split_fitting_parent=True)
-            stages = await cpu_step(planner, parent)
+            try:
+                stages = await cpu_step(planner, parent)
+            except AnalysisSemanticMapError as error:
+                if str(error) != MAP_HISTORY_CAPACITY_EXCEEDED:
+                    raise
+                raise AnalysisMapHistoryCapacityExceeded() from None
             if split_fitting_parent:
                 remember_map_history_split(source, parent)
             if not per_phase:
@@ -1609,9 +1622,10 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
         if row and row.get('job_type') == 'myprofile_latest_refresh_v1':
             status = row.get('status')
             if status == 'failed':
-                if include_analysis_outcome and row.get('last_error') == NO_ACCEPTED_MAP_STRUCTURE:
+                reason = row.get('last_error')
+                if include_analysis_outcome and reason == NO_ACCEPTED_MAP_STRUCTURE:
                     return NO_ACCEPTED_MAP_STRUCTURE
-                if for_automatic_refresh and row.get('last_error') != NO_ACCEPTED_MAP_STRUCTURE:
+                if for_automatic_refresh and reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                     return None
             if status in {'queued', 'running', 'failed'}:
                 return status

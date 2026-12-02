@@ -3540,8 +3540,14 @@ async def refresh_myprofile_latest_report(
 
     from analysis_observed_service import observed_enabled
     if observed_enabled():
-        from analysis_cumulative_service import INSUFFICIENT_MAP_INPUT, NO_ACCEPTED_MAP_STRUCTURE, ensure_map
-        result = await ensure_map(uid, force=force, paid_only=True)
+        from analysis_cumulative_service import (
+            AnalysisMapHistoryCapacityExceeded, INSUFFICIENT_MAP_INPUT, MAP_HISTORY_CAPACITY_EXCEEDED,
+            NO_ACCEPTED_MAP_STRUCTURE, ensure_map,
+        )
+        try:
+            result = await ensure_map(uid, force=force, paid_only=True)
+        except AnalysisMapHistoryCapacityExceeded:
+            raise AnalysisMapContentUnavailable(MAP_HISTORY_CAPACITY_EXCEEDED) from None
         if (result.get('reason') == NO_ACCEPTED_MAP_STRUCTURE
                 or (result.get('skip_reason') == INSUFFICIENT_MAP_INPUT
                     and result.get('refresh_status') == 'failed')):
