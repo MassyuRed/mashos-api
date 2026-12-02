@@ -774,28 +774,36 @@ def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
 
 
 @pytest.mark.parametrize("history", ["same-choice", "different-condition", "quoted"])
-def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase(api_harness, monkeypatch, history):
+@pytest.mark.parametrize("theme,scene,scene_text,choice,prior_ending,other_scene,other_angle,alternate_body", [
+    ("これからのこと", "several_goals", "始めてみたいことがいくつかあるとき",
+     "どれから取りかかるか", "何を基準に決めますか", "change_habits", "change",
+     "残したい習慣について、暮らしにどんな変化があれば、やり方を見直しますか？"),
+    ("仕事・学び", "scope", "進めている課題に新しい依頼や情報が加わったとき",
+     "進めていた作業と追加で必要になった対応のどちらを先にするか", "何を目安に決めますか", "feedback", "cue",
+     "どこを直すか決める前に、相手の指摘のどんな点を確かめますか？"),
+], ids=["several-goals", "work-scope"])
+def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase(
+        api_harness, monkeypatch, history, theme, scene, scene_text, choice, prior_ending,
+        other_scene, other_angle, alternate_body):
     from cocolon_meaning_experience_engine.deep_insight_question import (
         _normal, _text_key, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
     )
 
     client, state, _, _, _ = api_harness
-    state.update(can_use_records=False, theme_available_today=True)
-    theme = "これからのこと"
-    earlier = "始めてみたいことがいくつかあるとき、どれから取りかかるか、何を基準に決めますか？"
-    actual_body = "どれから取りかかるかを決める基準は何ですか？"
-    alternate_body = "残したい習慣について、暮らしにどんな変化があれば、やり方を見直しますか？"
-    answer = ("早起きが難しい勤務になったら、散歩を昼休みに移します。" if history == "same-choice"
-              else "一週間で試せるものから始めます。")
+    next_at = "2026-11-22T07:00:00Z"
+    state.update(can_use_records=False, theme_available_today=False, theme_next_available_at=next_at)
+    earlier = f"{scene_text}、{choice}、{prior_ending}？"
+    actual_body = f"{choice}を決める基準は何ですか？"
+    answer = "あとで戻せるものから先に確認します。"
     prepare, storage = api.prepare_question_material, api.sb_post_rpc
-    first_key = _theme_position_key(theme, "several_goals", "priority")
+    first_key = _theme_position_key(theme, scene, "priority")
     drafts, writes = [], []
 
     def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
         assert material == {"questions": []}
         if excluded_theme_keys:
             assert excluded_theme_keys == (first_key,)
-        position = ("change_habits", "change") if excluded_theme_keys else ("several_goals", "priority")
+        position = (other_scene, other_angle) if excluded_theme_keys else (scene, "priority")
         return prepare(material, lane=lane, theme=theme, excluded_theme_keys=excluded_theme_keys,
             choose_theme=lambda options: next(option for option in options if option[0] in position))
 
@@ -810,23 +818,26 @@ def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase
     async def get(path, *, params, timeout, read_retry_count):
         assert path == "/rest/v1/deep_insight_questions" and read_retry_count == 0
         assert params["user_id"] == f"eq.{OWNER}" and params["answered_at"] == "not.is.null" and params["theme"] == f"neq.{theme}"
-        assert _text_key(_normal(earlier)) in params["text_key"] and not writes
         older = earlier
         if history == "different-condition":
             older = "期限が迫っていて、" + older
         elif history == "quoted":
-            older = older.replace("何を基準に決めますか", "「何を基準に決めますか」")
-        return httpx.Response(200, json=[{"question_text": older}])
+            older = older.replace(prior_ending, f"「{prior_ending}」")
+        keys = params["text_key"].removeprefix("in.(").removesuffix(")").split(",")
+        assert not writes
+        return httpx.Response(200, json=[{"question_text": older}] if _text_key(_normal(older)) in keys else [])
 
     async def rpc(name, payload, *, timeout):
         if name == "deep_insight_issue_grounded":
             writes.append(payload)
-            question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+            assert payload["p_day"] == "2026-11-22"
+            question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"],
+                        "issued_on": payload["p_day"]}
             state.update(theme=question, theme_available_today=False)
             return httpx.Response(200, json={"status": "issued", "question": question})
         if name == "deep_insight_answer_and_refresh":
             assert payload["p_answer_text"] == answer and payload["p_enqueue_map"] is True
-            question = {**state["theme"], "answer_text": answer, "answered_at": "2026-11-21T10:00:00Z"}
+            question = {**state["theme"], "answer_text": answer, "answered_at": "2026-11-22T07:01:00Z"}
             state.update(theme=question)
             return httpx.Response(200, json={"inserted": True, "question": question})
         if name == "deep_insight_question_by_id":
@@ -839,6 +850,11 @@ def test_plus_theme_uses_a_new_question_after_an_answered_start_order_paraphrase
     monkeypatch.setattr(api, "sb_post_rpc", rpc)
     monkeypatch.setattr(api, "sb_get", get)
 
+    held = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert held.status_code == 200 and held.json()["status"] == "daily_limit"
+    assert held.json()["theme_next_available_at"].replace("+00:00", "Z") == next_at
+    assert drafts == writes == []
+    state.update(day="2026-11-22", theme_available_today=True, theme_next_available_at=None)
     reply = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
     assert reply.status_code == 200 and reply.json()["status"] == "issued"
     question = reply.json()["question"]
