@@ -4641,7 +4641,9 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
                  for i, node in enumerate(nodes[1:], 1)]
     if self_report:
         edges.append(dict(edge_ref='e2', from_ref='n2', to_ref='n3', relation_kind='SHARED_MEANING',
-                          label='自分で引き受ける範囲を選ぶ', explanation=contrast))
+                          label='自分で引き受ける範囲を選ぶ',
+                          explanation=('自分で範囲を選んでから返事ができると力を貸したいと思うことがある、'
+                                       'という自己理解と、一部を引き受けた行動が重なります。')))
     coverage = json.loads(graph.coverage_json)
     coverage.update(mapped_count=len(mapped), unparsed_count=coverage['processed_count'] - len(mapped))
     return replace(graph, nodes_json=semantic_map_canonical(nodes), edges_json=semantic_map_canonical(edges),

@@ -1147,6 +1147,7 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
                                    'no_action_roots', 'grouped_action_roots',
                                    'unbound_no_action_roots', 'unbound_planned', 'explicit_self_report',
                                    'explicit_self_report_no_action_roots', 'explicit_self_report_alt',
+                                   'explicit_self_report_library',
                                    'explicit_self_report_without_prefix', 'explicit_self_report_long_scenes',
                                    'explicit_self_report_unrelated_prefix',
                                    'explicit_self_report_other_actor', 'explicit_self_report_unrelated_request'])
@@ -1177,6 +1178,13 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         right_thought = '展示札の整理を頼まれました。自分で担当する範囲を決められるように先に聞かれた。'
         learned = '私は自分で担当できる範囲を選んでから返事をすると、協力したいと感じることがあります。'
         prefix = '私は、協力が嫌なわけではありません。'
+    elif fault == 'explicit_self_report_library':
+        declined = 'その日は時間は十分あったが、朗読係は引き受けていないと伝え、当番表の名前を外してもらいました。'
+        accepted = '作業に使える時間は限られていたが、返却箱の絵本だけを整理すると伝えて引き受けました。'
+        left_thought = '返事をする前に朗読係として私の名前が載っていた。'
+        right_thought = '返却箱の絵本の整理を頼まれた。自分で担当する範囲を選べるように聞いてくれました。'
+        learned = '私は、自分でできる範囲を選んでから返事をすると、手伝いたいと思うことがあります。'
+        prefix = ''
     elif fault == 'explicit_self_report_without_prefix':
         prefix = ''
     elif fault == 'explicit_self_report_long_scenes':
@@ -1264,19 +1272,23 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         return
     axis, = axes
     expected_context = fault in ('explicit_self_report', 'explicit_self_report_no_action_roots',
-                                 'explicit_self_report_alt', 'explicit_self_report_without_prefix',
+                                 'explicit_self_report_alt', 'explicit_self_report_library',
+                                 'explicit_self_report_without_prefix',
                                  'explicit_self_report_long_scenes')
     if expected_context:
         assert axis['title'] == '引き受ける範囲と返事の余地'
-        has_distinction = bool(prefix) and fault != 'explicit_self_report_long_scenes'
+        assert axis['criterion'] == ('この二つの場面では、引き受ける範囲を自分で選んでから'
+                                     '返事ができるかで、引き受け方が分かれています。')
+        with_prefix = f'「{prefix}{learned.removesuffix("。")}」'
+        without_prefix = f'「{learned.removesuffix("。")}」'
+        full_description = axis['description'].replace(without_prefix, with_prefix)
+        assert with_prefix in axis['description'] or len(full_description) > 360
         assert learned.removesuffix('。') in axis['description']
-        if prefix:
-            assert (prefix in axis['description']) == has_distinction
         assert '返事をする前に' in axis['description']
         assert '自分で範囲を選べるように聞かれました。' in axis['description']
-        distinction = '協力そのものと、範囲を選んで返事できることを分けて見比べられます。'
-        assert (distinction in axis['description']) == has_distinction
-        assert 'と書いた自己理解' in axis['description']
+        assert axis['description'].endswith('という自己理解は、範囲を選んで一部を引き受けた場面にも表れています。')
+        assert '手がかり' not in axis['description']
+        assert '見比べられます' not in axis['description']
         assert '理由' not in axis['description']
     else:
         assert axis['description'] == axis['criterion'] + (
@@ -1295,7 +1307,9 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
             '返事の前に名前が載った場面', '範囲を選んで一部を引き受けた場面', '自己理解にある返事の余地']
         assert plus['nodes'][2]['node_kind'] == 'SELF_POSITION'
         assert plus['nodes'][2]['explanation'] == prefix + learned
-        assert [line['relation_kind'] for line in other_edges] == ['SHARED_MEANING']
+        connection, = other_edges
+        assert (connection['from_ref'], connection['to_ref'], connection['relation_kind']) == ('n2', 'n3', 'SHARED_MEANING')
+        assert 'という自己理解と、一部を引き受けた行動が重なります。' in connection['explanation']
         assert [len(roots) for roots in private['original_assignment_contrast_roots']] == [2, 2]
         evidence, = private_graph['nodes'][2]['evidence_refs']
         assert evidence['evidence_id'] == private['original_assignment_self_report_root']
