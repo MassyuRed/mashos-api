@@ -77,6 +77,12 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_NOTICE_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '発表会の会場を予約できたという知らせを聞いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
+    ('喜び', {'喜び': 'strong'}, 'plus', _BOOKING_JOY,
+     '前日の記録にも喜びがあり、今回はそのときより弱く記録していましたね。\n'
+     '発表会の会場を予約できたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
+    ('喜び', {'喜び': 'strong'}, 'plus', _BOOKING_NOTICE_JOY,
+     '前日の記録にも喜びがあり、今回はそのときより弱く記録していましたね。\n'
+     '発表会の会場を予約できたという知らせを聞いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'不安': 'strong'}, 'plus', _ARRIVAL_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '先週、友人から荷物が届いたことがうれしかったんですね。Emlisも一緒に喜んでいます。'),
@@ -195,6 +201,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     assert all(row['id'] not in calls[0].material_json for row in previous)
 
 
+@pytest.mark.parametrize('written_reason', [False, True])
 @pytest.mark.parametrize(('period', 'comparison_text'), [
     ('both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
                   '今回と同じ日の前の記録にも喜びを残していましたね。'),
@@ -203,7 +210,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     ('none', None),
 ])
 def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
-        natural_case, qdb, monkeypatch, period, comparison_text):
+        natural_case, qdb, monkeypatch, period, comparison_text, written_reason):
     from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
 
     user, parent, service, calls = natural_case
@@ -218,14 +225,19 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
         rows.append(unrelated)
 
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
-    qdb.query("update public.emotions set created_at=$2,memo='今日はうれしいです。',memo_action='',"
-              "emotions=array['喜び'],emotion_details=$3 where id=$1",
+    memo = _BOOKING_JOY if written_reason else '今日はうれしいです。'
+    qdb.query("update public.emotions set created_at=$2,memo=$3,memo_action='',"
+              "emotions=array['喜び'],emotion_details=$4 where id=$1",
               [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
-               json.dumps(current['emotion_details'], ensure_ascii=False)])
+               memo, json.dumps(current['emotion_details'], ensure_ascii=False)])
+
+    current_only = ('発表会の会場を予約できて、うれしいですね。Emlisもうれしいです。'
+                    if written_reason else _TODAY_JOY_CURRENT_ONLY)
 
     async def provider(material):
         calls.append(material)
-        return NaturalReply(_TODAY_JOY_9B, provider.model, material.source_prefix_ref)
+        return NaturalReply(current_only if written_reason else _TODAY_JOY_9B,
+                            provider.model, material.source_prefix_ref)
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None,
                     current_id=None, previous_day_id=None):
@@ -239,16 +251,19 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
     service.paid_question_policy = True
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     saved = run(service.start(user, parent))
-    assert saved['state'] == 'AWAITING_ANSWER' and saved['issued_count'] == 1
-    expected = _TODAY_JOY_CURRENT_ONLY
+    assert saved['state'] == ('COMPLETED' if written_reason else 'AWAITING_ANSWER')
+    assert saved['issued_count'] == int(not written_reason)
+    expected = current_only
     if comparison_text:
-        expected = f'{comparison_text}\n今回の「今日はうれしいです」という気持ちも聞かせてもらえて、Emlisはうれしいです。'
+        follow = ('発表会の会場を予約できたことがうれしいんですね。Emlisも一緒に喜んでいます。'
+                  if written_reason else '今回の「今日はうれしいです」という気持ちも聞かせてもらえて、Emlisはうれしいです。')
+        expected = f'{comparison_text}\n{follow}'
     assert saved['current_observation']['text'] == expected
     assert run(service.get(user, parent)) == saved
     for witness in related:
         witness['is_secret'] = True
         reopened = run(service.get(user, parent))
-        assert reopened['current_observation'] == {**saved['current_observation'], 'text': _TODAY_JOY_CURRENT_ONLY}
+        assert reopened['current_observation'] == {**saved['current_observation'], 'text': current_only}
         assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
         witness['is_secret'] = False
     assert len(calls) == 1

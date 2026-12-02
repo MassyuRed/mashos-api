@@ -445,16 +445,18 @@ def _kokoro_selection_reply(comparison, observation, memo):
         return None
     now, = current
     quote = f'「{memo}」'
+    repeated = previous.keys() == current.keys()
+    joy_contrast = previous.keys() <= _KOKORO_JOY_CONTRAST
     written_joy = _kokoro_written_joy_reason(memo) if now == '喜び' else None
-    if now == '喜び' and previous.keys() == current.keys() and '。' not in memo and not written_joy:
+    if written_joy and (repeated or joy_contrast):
+        reason, feeling = written_joy
+        reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
+    elif now == '喜び' and repeated and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
     elif comparison.get('previous_day_id'):
         return None
-    elif now == '喜び' and previous.keys() <= _KOKORO_JOY_CONTRAST:
-        if written_joy:
-            reason, feeling = written_joy
-            reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
-        elif '。' in memo:
+    elif now == '喜び' and joy_contrast:
+        if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
