@@ -1,5 +1,6 @@
 """Owner answers enter normal MAP through the actual saved-source boundary."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from uuid import UUID, uuid4
 from unittest.mock import AsyncMock
@@ -13,9 +14,11 @@ import analysis_plan_source_choices as choices
 import analysis_semantic_map as semantic
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as admission
 from cocolon_meaning_experience_engine.cores.analysis.source_adapter import DEEP_INSIGHT_ANSWER_ROLE
+from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source
 from test_analysis_interpretation_correction_sources import sql_script
+from test_analysis_merge_scoped_commitments import choice_sql_source
 from test_analysis_node_local_native_profile import accepts, probe
 from test_analysis_v24_progress_transport import successful_response
 from test_emlis_natural_reply_application import natural_case
@@ -569,3 +572,173 @@ def test_v24_whole_plan_keeps_two_answered_thoughts_and_actions_separate(natural
             short, = private['record_refs']
             root, = private['evidence_refs']
             assert root['source_envelope_id'] == expected[short]
+
+
+@pytest.mark.parametrize(('reply', 'reflects_choices'), [
+    ('自分でできる範囲を決めてから返事ができると、手伝いたいと思うことがある。', True),
+    ('次は自分で範囲を決めてから返事をしたいです。', False),
+], ids=['stated-reflection', 'future-wish'])
+def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source, monkeypatch, reply, reflects_choices):
+    """A saved answer adds the missing first-person basis to the original choices."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import api_deep_insight
+    import astor_job_queue as queue
+    import astor_worker as worker
+    from astor_self_structure_report import refresh_myprofile_latest_report
+    from report_artifact_read_service import get_detail
+    from test_analysis_v24_direct_capacity_recovery import bind_reply, stage_resume_storage
+
+    db = choice_sql_source
+    stage_resume_storage(db)
+    for setup in (
+        'alter table public.astor_jobs add priority integer',
+        'grant all on public.astor_jobs to service_role',
+        'alter table public.profiles add push_enabled boolean, add push_token text',
+    ):
+        assert 'code' not in db.query(setup)
+    for migration in (
+        '20261121185000_deep_insight_theme_cooldown.sql',
+        '20261121185100_deep_insight_theme_ready_notifications.sql',
+        '20261121190000_deep_insight_theme_candidate_context.sql',
+        '20261121194000_deep_insight_question_by_id.sql',
+        '20261128054929_deep_insight_answer_refresh.sql',
+        '20261129123200_analysis_withhold_copied_self_report.sql',
+        '20261130103000_deep_insight_paid_access.sql',
+        '20261201050947_analysis_unlimited_map_history.sql',
+        '20261201061302_analysis_capture_saved_map_month.sql',
+        '20261201233408_analysis_disproven_retained_map.sql',
+    ):
+        sql_script(db, migration)
+
+    question = '共同作業で役割を分けるとき、まず何から話し合いますか？'
+    declined = '時間はあったけれど、展示係は引き受けていないと伝え、当番表の名前を外してもらいました。'
+    accepted = '準備に使える時間は少なかったが、最初の二枚だけを確認すると伝えて引き受けました。'
+    for user in (OWNER, OTHER):
+        assert 'code' not in db.query('insert into auth.users values ($1)', [user])
+        assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [user])
+    for index, (thought, action) in enumerate((
+        ('返事をする前に、展示係として私の名前が載っていた。', declined),
+        ('写真の確認を頼まれました。自分で担当する範囲を決められるように先に聞かれた。', accepted),
+    ), 1):
+        result = db.query("insert into public.emotions values ($1,$2,(now()-$3::int*interval '1 day')"
+            " at time zone 'UTC',$4,$5,array['生活'],array['平穏'],'[]')",
+            [str(UUID(int=481 + index)), OWNER, 3 - index, thought, action])
+        assert 'code' not in result, result
+    assert 'code' not in db.query('''insert into public.deep_insight_questions
+        (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+        values($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,'queue-test','queue-test')''',
+        [QUESTION_ID, OWNER, question])
+
+    phases = []
+
+    def author(request):
+        body = json.loads(request.content)
+        stage, phase, packet = bind_reply(body['messages'])
+        assert stage == 'DIRECT'
+        phases.append(phase)
+        if phase == 'PLAN':
+            fields = choices.restore_view(json.loads(body['messages'][1]['content']))[0]['fields']
+            units = {}
+            for field, node in zip(fields, packet['nodes'], strict=True):
+                units.setdefault(field['record'], []).extend(node['units'])
+            packet['nodes'] = [dict(node_id=f'n{i}', units=roots)
+                               for i, roots in enumerate(units.values(), 1)]
+        elif phase == 'RELATIONS':
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant',
+                content=json.dumps(packet, ensure_ascii=False)))]))
+
+    model = model_sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://isolated.invalid/chat/completions',
+        model=model_sources.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        transport=httpx.MockTransport(author), semantic_prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    monkeypatch.setattr(model_sources, 'application_analysis_model_source', lambda: model)
+    for key, value in (('COCOLON_ANALYSIS_OBSERVED_MODE', 'development'),
+                        ('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1'),
+                        ('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1'),
+                        ('ASTOR_WORKER_QUEUE_ENABLED', 'true')):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    async def read_row(path, *, params, **_):
+        assert params['user_id'] == 'eq.' + OWNER
+        if path == '/rest/v1/astor_jobs':
+            result = db.query('select status, job_type, last_error from public.astor_jobs where user_id=$1',
+                              [OWNER], 'service_role')
+        else:
+            assert path == '/rest/v1/analysis_observed_artifacts'
+            result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+                              'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+                              [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER], 'service_role')
+        assert 'code' not in result, result
+        return httpx.Response(200, json=result['rows'])
+
+    monkeypatch.setattr('supabase_client.sb_get', read_row)
+
+    def view(report):
+        return cumulative.map_response_for_renderer(report, 'semantic.v3')
+
+    old = view(run(cumulative.ensure_map(OWNER)))
+    assert [axis['title'] for axis in old['meta']['overview']['primary_structures']] == ['時間の余裕と引き受けた範囲']
+
+    async def post_rpc(name, payload, **_):
+        assert name in {'deep_insight_answer_and_refresh', 'deep_insight_question_by_id'}
+        bindings = ','.join(f'{key} => ${i}' for i, key in enumerate(payload, 1))
+        result = db.query(f'select public.{name}({bindings}) as value', list(payload.values()), 'service_role')
+        return httpx.Response(400 if 'code' in result else 200, json=result if 'code' in result else result['rows'][0]['value'])
+
+    monkeypatch.setattr(api_deep_insight, 'sb_post_rpc', post_rpc)
+    monkeypatch.setattr(api_deep_insight, '_resolve_user_id_from_token',
+                        AsyncMock(side_effect=lambda token: OWNER if token == 'owner' else OTHER))
+    app = FastAPI()
+    api_deep_insight.register_deep_insight_routes(app)
+    command = dict(question_id=QUESTION_ID, answer_text=reply)
+    with TestClient(app) as client:
+        assert client.post('/deep-insight/answers', json=command, headers={'Authorization': 'Bearer other'}).status_code == 404
+        for _ in range(2):
+            answer_result = client.post('/deep-insight/answers', json=command, headers={'Authorization': 'Bearer owner'})
+            assert answer_result.status_code == 200, answer_result.text
+            assert answer_result.json()['question']['answer_text'] == reply
+
+    pending, = db.query('select * from public.astor_jobs')['rows']
+    assert pending['status'] == 'queued' and pending['user_id'] == OWNER
+    assert pending['payload']['trigger'] == 'deep_insight_answer'
+    assert reply not in json.dumps(pending['payload'])
+    claimed, = db.query("update public.astor_jobs set status='running', attempts=1, worker_id='isolated-worker',"
+                         " started_at=now() where job_key=$1 returning *", [pending['job_key']])['rows']
+    claim = queue._row_to_job(claimed)
+    monkeypatch.setattr(worker, 'renew_map_job_progress', AsyncMock())
+    monkeypatch.setattr(worker, 'check_map_job_owner', AsyncMock())
+    assert run(worker._run_map_job(claim, refresh_myprofile_latest_report, trigger=claim.payload['trigger']))['status'] == 'ok'
+    assert phases == ['PLAN', 'NODES', 'RELATIONS'] * 2
+
+    current = view(run(cumulative.ensure_map(OWNER, ensure=False, paid_only=True)))
+    assert current['report_id'] != old['report_id']
+    axis, = current['meta']['overview']['primary_structures']
+    assert all(text in axis['description'] for text in (declined, accepted))
+    assert question not in current['content_text']
+    artifact = view(run(get_detail(user_id=OWNER, family='self_structure', report_id=current['report_id'])))['item']
+    assert artifact['content_text'] == current['content_text']
+    assert artifact['content_json']['watashiMap'] == current['meta']
+    assert len(phases) == 6
+    if not reflects_choices:
+        assert axis['title'] == '時間の余裕と引き受けた範囲'
+        assert reply[:-1] not in axis['description']
+        assert [edge['relation_kind'] for edge in current['meta']['edges']] == ['CONTEXT_CONTRAST']
+        return
+
+    assert axis['title'] == '引き受ける範囲と返事の余地'
+    assert reply[:-1] in axis['description'] and '「わたしを知る問い」への回答' in axis['description']
+    assert [(edge['from_ref'], edge['to_ref'], edge['relation_kind'])
+            for edge in current['meta']['edges']] == [
+                ('n1', 'n2', 'CONTEXT_CONTRAST'), ('n2', 'n3', 'SHARED_MEANING')]
+    saved = db.query('select private_evidence from public.analysis_observed_artifacts where id=$1',
+                     [current['report_id']], 'service_role')['rows'][0]['private_evidence']['graph']
+    insight = saved['nodes'][2]
+    assert insight['node_kind'] == 'SELF_POSITION' and insight['record_refs'] == [QUESTION_ID]
+    assert insight['explanation'] == reply
+    evidence, = insight['evidence_refs']
+    assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
+    assert evidence['evidence_id'] == saved['meaning_review']['original_assignment_self_report_root']

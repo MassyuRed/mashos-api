@@ -5214,12 +5214,19 @@ def _assignment_contrast_with_self_report(prepared, material, nodes, refs, cases
     case_records = {declined_record, accepted_record}
     insight_records = _primary_self_insight_records(material) - case_records
     related_records = case_records | insight_records
-    thoughts = [field for field in material['fields'] if field['source_role'] == 'ORIGINAL_INPUT'
-                and field['field_path'] == 'memo' and field['record'] not in qualified
-                and field['record'] in related_records
-                and field['text'] == originals[field['field']]]
+    # An issued question is framing. Only its complete, admitted owner answer
+    # can support the comparison as a separate reflection.
+    answer_fields = {field['field'] for node, unit, field, quote in _primary_structure_origins(material, nodes).values()
+                     if (field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+                         and field['record'] not in case_records and quote == field['text']
+                         and node['perspective'] == 'SELF'
+                         and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT'))}
+    thoughts = [field for field in material['fields'] if field['field_path'] == 'memo'
+                and field['record'] not in qualified and field['text'] == originals[field['field']]
+                and (field['field'] in answer_fields or (
+                    field['source_role'] == 'ORIGINAL_INPUT' and field['record'] in related_records))]
     complete = _semantic_display_sentences({'fields': thoughts})
-    decline_context, accept_context, self_reports = [], [], []
+    decline_context, accept_context, self_reports, answer_reports = [], [], [], []
     for field in thoughts:
         record, number, original = field['record'], field['field'], field['text']
         for sentence in complete.get(number, ()):
@@ -5232,10 +5239,15 @@ def _assignment_contrast_with_self_report(prepared, material, nodes, refs, cases
                 for requested in complete[number]:
                     if request.fullmatch(requested) and original.count(requested + sentence) == 1:
                         accept_context.append(dict(root, quote=requested + sentence))
-            elif record in insight_records and _ASSIGNMENT_SCOPE_SELF_REPORT.fullmatch(sentence):
+            elif _ASSIGNMENT_SCOPE_SELF_REPORT.fullmatch(sentence):
                 prefix = original.removesuffix(sentence)
                 if original.endswith(sentence) and (not prefix or _ASSIGNMENT_SELF_REPORT_PREFIX.fullmatch(prefix)):
-                    self_reports.append((root, original))
+                    if number in answer_fields:
+                        answer_reports.append((root, original))
+                    elif record in insight_records:
+                        self_reports.append((root, original))
+    if not self_reports:
+        self_reports = answer_reports
     if not len(decline_context) == len(accept_context) == len(self_reports) == 1:
         return None
 
@@ -5248,7 +5260,8 @@ def _assignment_contrast_with_self_report(prepared, material, nodes, refs, cases
     left = f'返事をする前に{refused_role}として名前が載っていました。{declined_sentence}'
     right = f'自分で範囲を選べるように聞かれました。{accepted_sentence}'
     comparison = criterion + left + right
-    connection = 'という自己理解は、範囲を選んで一部を引き受けた場面にも表れています。'
+    report_kind = '「わたしを知る問い」への回答' if insight['field'] in answer_fields else '自己理解'
+    connection = f'という{report_kind}は、範囲を選んで一部を引き受けた場面にも表れています。'
     description = f'{comparison}「{insight_sentence}」{connection}'
     if full_self_report != insight['quote']:
         insight = dict(insight, quote=full_self_report)

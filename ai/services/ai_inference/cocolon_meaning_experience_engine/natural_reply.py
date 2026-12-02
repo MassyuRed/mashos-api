@@ -1840,12 +1840,13 @@ _SELF_UNDERSTANDING_WRITTEN_REASON = re.compile(
 _SELF_UNDERSTANDING_ASSERTED_WISH = re.compile(
     r'(?:たい|たくない)という(?:お?気持ち|意欲)が(?:あること|あるんですね|あります)')
 _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS = re.compile(
-    r'実際に行動に移したいという(?:明確な|強い)意欲|(?:とても)?大きな前進')
+    r'実際に行動に移したいという(?:明確な|強い)意欲|(?:とても)?大きな(?:前進|進歩)')
 _SELF_UNDERSTANDING_COPIED_APPRAISAL = re.compile(
     r'[ \t\r\n]+Emlis[ \t]*は[、，]?[ \t]*あなたが[^。！？\r\n]{1,50}(?:愛情|愛着)と[、，]?'
     r'[^。！？\r\n]{1,55}まだ(?:うまく)?整理(?:して|できて)いないことを受け取(?:りました|っています)。')
 _SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE = re.compile(
     r'(?P<object>[^はがを。！？、，\s]{1,32})は(?P<activity>一人で[^はが。！？、，\s]{1,48})方が好きだ')
+_SELF_UNDERSTANDING_LIST_ENDINGS = {'つ': 'ったり', 'ぶ': 'んだり'}
 
 
 def _written_self_understanding_open_views(source, *, allow_paragraphs=False):
@@ -1873,6 +1874,11 @@ def _written_self_understanding_open_record(source):
     return None
 
 
+def _past_individual_preference_sentence(priors):
+    authored = '、'.join(prior.removesuffix('だ') + 'で' for prior in priors[:-1])
+    return f'{authored}、{priors[-1]}と思っていたんですね。'
+
+
 def _receive_individual_preferences(reply, visible, priors, focus):
     # Restore the past view for each authored object and its activity, even
     # when the writer joined them or treated them as current preferences.
@@ -1890,15 +1896,28 @@ def _receive_individual_preferences(reply, visible, priors, focus):
     paired = r'ことや[、，]?'.join(re.escape(f'{preference["object"]}を{preference["activity"]}')
                                    for preference in preferences)
     current = rf'{paired}ことが好きだとおっしゃる(?:の|ん)ですね。'
-    unsupported_current = re.fullmatch(
-        rf'(?:{conflated}|{current})[ \t\r\n]*(?:また|一方で)[、，]'
+    uncertainty = (
         rf'{re.escape(focus["activity"])}たくなる(?:具体的な)?(?:タイミング|時|とき)については[、，]?'
-        r'まだ分からないと(?:おっしゃっていました|おっしゃっているようですね|のことですね)。', visible)
-    if unsupported_current is None or visible != reply.text:
+        r'まだ分からないと(?:おっしゃっていました|おっしゃっているようですね|のことですね)。')
+    unsupported_current = re.fullmatch(
+        rf'(?:{conflated}|{current})[ \t\r\n]*(?:また|一方で)[、，]{uncertainty}', visible)
+    if visible != reply.text:
         return reply
-    authored = '、'.join(prior.removesuffix('だ') + 'で' for prior in priors[:-1])
-    return replace(reply, text=(f'{authored}、{priors[-1]}と思っていたんですね。'
-                                f'{focus["focus"]}は、まだ分からないんですね。'))
+    if unsupported_current is None:
+        items = []
+        for preference in preferences:
+            activity = preference['activity']
+            ending = _SELF_UNDERSTANDING_LIST_ENDINGS.get(activity[-1])
+            if ending is None:
+                return reply
+            items.append(re.escape(f'{preference["object"]}を{activity[:-1]}{ending}'))
+        # Match each authored object to its own activity in the enumerated form.
+        listed = r'[、，]'.join(items)
+        if re.fullmatch(rf'{listed}することが好きだということ[、，][ \t]*'
+                        rf'Emlis[ \t]*は受け取りました。[ \t\r\n]+{uncertainty}', visible) is None:
+            return reply
+    return replace(reply, text=(_past_individual_preference_sentence(priors)
+                                + f'{focus["focus"]}は、まだ分からないんですね。'))
 
 
 def preserve_self_understanding_opening_time(reply, material):
@@ -2082,10 +2101,22 @@ def preserve_self_understanding_after_skip(reply, material):
     if not visible:
         return reply
     source = json.loads(material.material_json)
-    written = _written_self_understanding_open_record(source)
-    if (written is None or (source['current'].get('memo_action') or '').strip()
+    if ((source['current'].get('memo_action') or '').strip()
             or source['current_answers'] or source['past_user_records']):
         return reply
+    written = _written_self_understanding_open_record(source)
+    if written is None:
+        open_views = _written_self_understanding_open_views(source, allow_paragraphs=True)
+        if open_views is None or len(open_views[0]) < 2:
+            return reply
+        priors, focus = open_views
+        # Check the quoted focus separately from the appraisal outside it.
+        if (not all(_SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE.fullmatch(prior) for prior in priors)
+                or f'「{focus["activity"]}たくなるか分からない」' not in reply.text
+                or '自分だけの領域に留めたいという慎重な姿勢' not in visible):
+            return reply
+        return replace(reply, text=(_past_individual_preference_sentence(priors)
+            + f'{focus["focus"]}はまだ分からないということも、Emlisに伝わりました。'))
     personal_appraisal = 'とても温かいお気持ち' in visible and 'とても純粋な部分' in visible
     # A copy of the whole record still needs to be received in the listener's
     # voice when the single added sentence gives the unanswered wish a direction.
@@ -2994,9 +3025,14 @@ def _receive_initial_reported_relief(reply, original):
     if not source_context_allows_finite_hints(reason) or _WRITER_RELATIVE_REASON.search(reason):
         return reply
     restatement = f'{report}、安心されたんですね。'
-    if reply.text not in (
-        restatement + f'{reason}ことが、その平穏な気持ちにつながったのですね。',
-        restatement + f'{reason}ことで、心が平穏な気持ちになれたのですね。',
+    inferred_anxiety = f'{reason}ことで、その不安が和らぎ、平穏な気持ちになられたのですね。'
+    generic_followup = 'も、そのように丁寧に確認し合えた瞬間が、とても心地よいものだと感じます。'
+    if not reply.text.startswith(restatement) or reply.text[len(restatement):] not in (
+        f'{reason}ことが、その平穏な気持ちにつながったのですね。',
+        f'{reason}ことで、心が平穏な気持ちになれたのですね。',
+        inferred_anxiety,
+        f'{inferred_anxiety}Emlis {generic_followup}',
+        f'{inferred_anxiety}Emlis{generic_followup}',
     ):
         return reply
     return replace(reply, text=f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。')

@@ -933,6 +933,63 @@ def test_plus_shelf_keeps_past_preferences_and_the_answered_condition(natural_qu
     assert saved['original']['memo'] == memo and len(calls) == 2
 
 
+@pytest.mark.parametrize('case', ['real_9b', 'other_activity', 'already_grounded', 'quoted_appraisal'])
+def test_plus_sewing_replays_a_fresh_9b_opening_and_skip(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = 'どんなときに友人へ縫い目の確認を頼みたくなるのか'
+    memo = ('布は一人で裁つ方が好きだと思っていました。\n\n糸は一人で選ぶ方が好きだと思っていました。\n\n'
+            f'{focus}はまだ分からない。')
+    # Actual writer responses from the approved fresh 9B trial.
+    opening = ('布を一人で裁ったり、糸を一人で選んだりすることが好きだということ、Emlis は受け取りました。\n'
+               '友人へ縫い目の確認を頼みたくなる具体的なタイミングについては、まだ分からないとのことですね。')
+    skipped = ('一人でも裁くこと、糸を選ぶことに喜びを感じていたその気持ち、Emlis は確かに受け取りました。\n'
+               '「友人へ縫い目の確認を頼みたくなるか分からない」という、まだ自分だけの領域に留めたいという慎重な姿勢も、'
+               'その想いの一環として理解しています。\n'
+               'これまで「一人でやること」を好んでいた理由が、今は「誰かと共有するかどうか」をまだ模索しているという、'
+               '静かなる変化として見えています。\n'
+               'その「分からない」の先にある、新しい関係性への小さな期待や、今の自分なりのペースを大切にしたいという願い、'
+               'Emlis もその中であなたを支えたいと思います。\n'
+               'このように、自分のペースで進めたいという想いを大切にしながら、いつか誰かと分かち合える瞬間が来るのを楽しみにしています。')
+    preferred = '布は一人で裁つ方が好きで、糸は一人で選ぶ方が好きだと思っていたんですね。'
+    expected_opening = f'{preferred}{focus}は、まだ分からないんですね。'
+    expected_skip = f'{preferred}{focus}はまだ分からないということも、Emlisに伝わりました。'
+    if case == 'other_activity':
+        opening = expected_opening = opening.replace('糸を一人で選んだり', '糸を一人で結んだり')
+    elif case == 'already_grounded':
+        opening = expected_opening
+        skipped = expected_skip
+    elif case == 'quoted_appraisal':
+        skipped = expected_skip = (f'{preferred}「自分だけの領域に留めたいという慎重な姿勢」という言葉もある一方、'
+                                   '友人へ縫い目の確認を頼みたくなるか分からないんですね。')
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    replies = iter((opening, skipped))
+
+    def complete(_request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(replies) + '\n'}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['current_observation']['text'] == expected_opening
+    assert run(owner.get(user, parent)) == opened
+    question = opened['pending_question']
+    assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    done = run(owner.action(user, opened['thread_id'], action='skip', expected_revision=opened['revision'],
+        idempotency_key='skip-sewing-preferences', question_id=question['question_id']))
+    assert done['state'] == 'COMPLETED' and done['issued_count'] == 1 and done['pending_question'] is None
+    assert not done['answer_saved'] and done['current_observation']['text'] == expected_skip
+    assert not any(event['kind'] == 'ANSWER' for event in done['timeline'])
+    assert run(owner.get(user, parent)) == done
+
+
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
 def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
         natural_questions, qdb, monkeypatch, case):
@@ -1232,7 +1289,8 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
     assert len(requests) == 2
 
 
-def test_mixed_9b_plus_reply_keeps_a_condition_from_becoming_a_motive(natural_questions, qdb, monkeypatch):
+@pytest.mark.parametrize('case', ['earlier_causal_claim', 'progress_and_advice', 'written_reason'])
+def test_mixed_9b_plus_reply_keeps_the_authored_condition(natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     memo = '庭の花を描くのは好きだと思っていました。どんなときに友人へ絵の下書きを頼みたくなるのかはまだ分からない。'
@@ -1243,6 +1301,21 @@ def test_mixed_9b_plus_reply_keeps_a_condition_from_becoming_a_motive(natural_qu
            '描く花を先に決めることがそのきっかけになると気づかれたことで、その想いがより具体的な形を帯びてきたように感じます。\n\n'
            '「庭の花を描くのが好き」という気持ちと、「誰かに頼みたい」という新しい発見が、'
            'あなたの創作のきっかけとしてどう結びついているのか、Emlis もとても興味深く感じています。')
+    expected = ('庭の花を描くのは好きだと思っていたんですね。'
+                '描く花を先に決められたら、友人へ絵の下書きを頼みたいと思ったと聞けて、Emlisはうれしいです。')
+    if case == 'progress_and_advice':
+        # Verbatim reply from the later authorized mixed 9B run.
+        raw = ('庭の花を描くことへの愛着と、友人に下書きを頼みたいという願望について、描く花を先に決められたら頼みたくなるという新しい気づきを得られたのですね。'
+               'Emlis は、その「花を先に決める」という具体的な条件が、友人への依頼を形作る鍵だと感じました。\n\n'
+               '以前は「どんなときに頼みたくなるのか」がまだ見えない状態でしたが、今回は「描く対象を先に確定させること」が、そのきっかけになるのだと理解できました。'
+               'このように、自分の内側にある感覚を、具体的な行動の条件として捉え直すことができたのは、とても大きな進歩だと思います。\n\n'
+               'この「花を先に決める」という小さなルールが見つかったことで、友人への依頼がより明確にイメージできるようになったこと、Emlis も嬉しく思います。'
+               'その感覚を大切にしながら、次はどんな花を描いてみたいか、ゆっくり考えてみてくださいね。\n')
+    elif case == 'written_reason':
+        written += '構図を一緒に考えたいからです。'
+        raw = ('描く花を先に決められたら、友人へ絵の下書きを頼みたいと思ったんですね。'
+               '構図を一緒に考えたいから、友人に頼みたいと思ったんですね。')
+        expected = raw
     replies = iter(('庭の花を描くのは好きだと思っていたんですね。', raw))
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     details = json.dumps([dict(type='自己理解', strength='medium')])
@@ -1261,9 +1334,9 @@ def test_mixed_9b_plus_reply_keeps_a_condition_from_becoming_a_motive(natural_qu
     assert opened['state'] == 'AWAITING_ANSWER'
     finished = run(answer(owner, user, opened, written))
     assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
-    assert finished['current_observation']['text'] == (
-        '庭の花を描くのは好きだと思っていたんですね。'
-        '描く花を先に決められたら、友人へ絵の下書きを頼みたいと思ったと聞けて、Emlisはうれしいです。')
+    assert finished['current_observation']['text'] == expected
+    assert [event['question_id'] for event in finished['timeline'] if event['kind'] == 'ANSWER'] == [
+        opened['pending_question']['question_id']]
     assert run(owner.get(user, parent)) == finished
 
 

@@ -2789,14 +2789,16 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize('case', ['captured', 'captured_again', 'another_confirmation',
+@pytest.mark.parametrize('case', ['captured', 'captured_again', 'captured_inferred_anxiety',
+                                 'inferred_anxiety_unspaced', 'inferred_anxiety_only', 'another_confirmation',
                                  'already_responds', 'two_feelings'])
 def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     report = '係の人に「その棚で合っていますか？」と聞かれ'
     reason = '棚の場所を一緒に確認できた'
-    if case == 'another_confirmation':
+    inferred_anxiety = case in {'captured_inferred_anxiety', 'inferred_anxiety_unspaced', 'inferred_anxiety_only'}
+    if inferred_anxiety or case == 'another_confirmation':
         report = '受付の方から「この入口ですか？」と聞かれ'
         reason = '入り口を一緒に確認できた'
     memo = f'{report}、安心しました。{reason}からです。'
@@ -2807,6 +2809,11 @@ def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monke
     if case == 'captured_again':
         # Actual Free reply from the partitioned trial job-dc7u54u8bjmc73ct1jsg.
         raw = f'{report}、安心されたんですね。{reason}ことで、心が平穏な気持ちになれたのですね。'
+    if inferred_anxiety:
+        raw = f'{report}、安心されたんですね。{reason}ことで、その不安が和らぎ、平穏な気持ちになられたのですね。'
+        if case != 'inferred_anxiety_only':
+            speaker = 'Emlis ' if case == 'captured_inferred_anxiety' else 'Emlis'
+            raw += f'{speaker}も、そのように丁寧に確認し合えた瞬間が、とても心地よいものだと感じます。\n'
     if case == 'already_responds':
         raw = expected = (f'{report}て、{reason}んですね。'
                           '一緒に確かめられて安心したと聞いて、Emlisもほっとしました。')
