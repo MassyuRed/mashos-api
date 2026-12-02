@@ -663,6 +663,111 @@ def test_home_receives_a_past_view_without_making_it_current(
         assert 'provider_reply_text' not in receipts[1]
 
 
+@pytest.mark.parametrize('case', [
+    'free', 'free-reworded', 'free-quote', 'free-written-reason',
+    'plus-answer', 'plus-skip', 'plus-reworded', 'plus-already-past', 'plus-other-focus',
+])
+def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    tier = 'free' if case.startswith('free') else 'plus'
+    if tier == 'free':
+        focus = 'どんなときに友人へ下絵を頼みたくなるのか'
+        memo = f'版画を作るのは好きだと思っていました。{focus}はまだ分からない。'
+        action = '台所の窓を閉じた。'
+        raw = (memo + '\n\nEmlis は、あなたが版画制作への愛情と、'
+               '友人への依頼のタイミングについてまだ整理していないことを受け取りました。')
+        expected = f'版画を作るのは好きだと思っていたんですね。{focus}は、まだ分からないんですね。'
+        if case == 'free-reworded':
+            focus = 'どんなときに妹へ仕上げを頼みたくなるか'
+            memo = f'小物を作るのは得意だと思っていました。\n\n{focus}はまだ分からない。'
+            raw = (memo + '\n\nEmlisはあなたが小物づくりへの愛着と、'
+                   '妹に頼むときについてまだ整理できていないことを受け取っています。')
+            expected = f'小物を作るのは得意だと思っていたんですね。{focus}は、まだ分からないんですね。'
+        elif case == 'free-quote':
+            raw = expected = f'「{memo}」' + raw[len(memo):]
+        elif case == 'free-written-reason':
+            extra = '見本を見たときに作品への愛情を感じた。'
+            memo = extra + memo
+            raw = expected = extra + raw
+    else:
+        focus = 'どんなときに友人へ相談したくなるのか'
+        memo = ('下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\n'
+                f'{focus}はまだ分からない。')
+        action = ''
+        raw = ('下絵や作業を一人で進めることが好きだとおっしゃる点、Emlis はそのお気持ちを受け止めました。'
+               'また、友人へ相談したくなる具体的なタイミングについては、まだ分からないとおっしゃっているようですね。')
+        expected = (f'下絵は一人で直す方が、作業は一人で進める方が好きだと思っていたんですね。'
+                    f'{focus}は、まだ分からないんですね。')
+        if case == 'plus-already-past':
+            raw = expected = ('下絵を一人で直す方が好きだと思っていたんですね。'
+                              '相談したくなる場面も、少しずつ分かってくるといいですね。')
+        elif case == 'plus-other-focus':
+            raw = expected = raw.replace('友人へ相談', '姉へ相談')
+        elif case == 'plus-reworded':
+            focus = 'どんなときに仲間へ助言を頼みたくなるのか'
+            memo = ('楽譜は一人で探す方が好きだと思っていました。\n\n音合わせは一人で進める方が好きだと思っていました。\n\n'
+                    f'{focus}はまだ分からない。')
+            raw = ('楽譜や音合わせを一人で進めるのが好きだと話されること、Emlisもその思いを受け取りました。\n'
+                   'また、仲間へ助言を頼みたくなるときについては、まだ分からないとのことですね。')
+            expected = (f'楽譜は一人で探す方が、音合わせは一人で進める方が好きだと思っていたんですね。'
+                        f'{focus}は、まだ分からないんですね。')
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+              [parent, ['自己理解'], details, action])
+    written = '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。'
+    answered = '描き直す場所を先に決められる日なら、友人へ相談したいと思ったんですね。'
+    raw_answer = (
+        '下絵を一人で直す、作業を一人で進めるというあなたの思いは、Emlis には「自分のペースで物事を進めたい」という'
+        '強い意志として受け止められます。その中で、描き直す場所を先に決められる日なら友人へ相談したいという新たな気づきは、'
+        '一人で進めることへのこだわりと、条件が整えば他者と共有したいという柔軟な気持ちの両方が共存していることを'
+        '示しているように感じます。\n\n'
+        '「どんなときに相談したくなるのか」という問いに、場所が決まるという具体的な条件が浮かんだことで、'
+        'あなたの「一人でやる」という選択が、単なる孤立ではなく、環境が整えば開かれる扉のようなものだと理解できました。'
+        'このように、自分の行動の背景にある理由が、状況によって色を変えるように見えるのは、とても興味深い視点です。\n\n'
+        'この「場所が決まれば相談もできる」という条件付けが、あなたの一人作業のイメージをどう変えたのか、'
+        'もう少し詳しく教えていただけますか？\n')
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'][-1]['content'])
+        text = raw_answer if written in calls[-1] else raw + '\n'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == opened
+    if tier == 'free':
+        assert opened['state'] == 'COMPLETED' and opened['issued_count'] == 0
+    else:
+        assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+        assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    if case == 'plus-answer':
+        done = run(answer(owner, user, opened, written))
+        assert done['current_observation']['text'] == answered and done['answer_saved']
+    elif case == 'plus-skip':
+        done = run(owner.action(user, opened['thread_id'], action='skip', expected_revision=opened['revision'],
+            idempotency_key='skip-separate-views', question_id=opened['pending_question']['question_id']))
+        assert done['current_observation']['text'] == expected and not done['answer_saved']
+    if case in {'plus-answer', 'plus-skip'}:
+        assert done['state'] == 'COMPLETED' and done['issued_count'] == 1
+        assert run(owner.get(user, parent)) == done
+        assert len(calls) == 2
+    else:
+        assert len(calls) == 1
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['original']['memo'] == memo and saved['original']['memo_action'] == action
+    receipt = next(event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+
+
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
 def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
         natural_questions, qdb, monkeypatch, case):

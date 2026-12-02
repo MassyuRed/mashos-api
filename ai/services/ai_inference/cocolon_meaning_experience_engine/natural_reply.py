@@ -1774,21 +1774,59 @@ _SELF_UNDERSTANDING_WRITTEN_REASON = re.compile(
     r'(?:気持ち|意欲|欲求)を(?:呼び起こ|引き出|生)')
 _SELF_UNDERSTANDING_ASSERTED_WISH = re.compile(
     r'(?:たい|たくない)という(?:お?気持ち|意欲)が(?:あること|あるんですね|あります)')
+_SELF_UNDERSTANDING_COPIED_APPRAISAL = re.compile(
+    r'[ \t\r\n]+Emlis[ \t]*は[、，]?[ \t]*あなたが[^。！？\r\n]{1,50}(?:愛情|愛着)と[、，]?'
+    r'[^。！？\r\n]{1,55}まだ(?:うまく)?整理(?:して|できて)いないことを受け取(?:りました|っています)。')
+_SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE = re.compile(
+    r'(?P<object>[^はがを。！？、，\s]{1,32})は(?P<activity>一人で[^はが。！？、，\s]{1,48})方が好きだ')
 
 
-def _written_self_understanding_open_record(source):
+def _written_self_understanding_open_views(source, *, allow_paragraphs=False):
     from .emlis_question import _OPEN_SELF_UNDERSTANDING
 
     if source['user_frame_feedback'] or source.get('interpretation_corrections'):
         return None
     clauses = (source['current'].get('memo') or '').strip().rstrip('。').split('。')
-    if len(clauses) != 2:
+    if allow_paragraphs:
+        clauses = [clause.strip() for clause in clauses]
+    if len(clauses) < 2 or (not allow_paragraphs and len(clauses) != 2):
         return None
-    prior = read_past_self_assessment(clauses[0])
-    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(clauses[1])
-    if prior is not None and focus is not None:
-        return prior, focus['focus']
+    priors = tuple(read_past_self_assessment(clause) for clause in clauses[:-1])
+    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(clauses[-1])
+    if None not in priors and focus is not None:
+        return priors, focus
     return None
+
+
+def _written_self_understanding_open_record(source):
+    written = _written_self_understanding_open_views(source)
+    if written is not None:
+        priors, focus = written
+        return priors[0], focus['focus']
+    return None
+
+
+def _receive_individual_preferences(reply, visible, priors, focus):
+    # The writer can fuse the objects and reuse one action for both. Restore
+    # each authored object and its own activity under the shared past view.
+    preferences = tuple(_SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE.fullmatch(prior) for prior in priors)
+    if None in preferences:
+        return reply
+    objects = tuple(preference['object'] for preference in preferences)
+    if len(set(objects)) != len(objects):
+        return reply
+    objects_pattern = 'や'.join(map(re.escape, objects))
+    activities = '|'.join(re.escape(preference['activity']) for preference in preferences)
+    conflated = re.fullmatch(
+        rf'{objects_pattern}を(?:{activities})(?:こと|の)が好きだと(?:おっしゃる|話される)(?:点|こと)[、，][ \t]*'
+        r'Emlis[ \t]*[はも]その(?:お気持ち|思い)を受け(?:止め|取り)ました。[ \t\r\n]*'
+        rf'また[、，]{re.escape(focus["activity"])}たくなる(?:具体的な)?(?:タイミング|時|とき)については[、，]?'
+        r'まだ分からないと(?:おっしゃっているよう|のこと)ですね。', visible)
+    if conflated is None or visible != reply.text:
+        return reply
+    authored = '、'.join(prior.removesuffix('好きだ') for prior in priors[:-1])
+    return replace(reply, text=(f'{authored}、{priors[-1]}と思っていたんですね。'
+                                f'{focus["focus"]}は、まだ分からないんですね。'))
 
 
 def preserve_self_understanding_opening_time(reply, material):
@@ -1801,10 +1839,18 @@ def preserve_self_understanding_opening_time(reply, material):
     source = json.loads(material.material_json)
     if source['current'].get('emotions') != ['自己理解'] or source['current_answers']:
         return reply
-    written = _written_self_understanding_open_record(source)
+    written = _written_self_understanding_open_views(source, allow_paragraphs=True)
     if written is None:
         return reply
-    prior, focus = written
+    priors, target_focus = written
+    action_text = source['current'].get('memo_action') or ''
+    visible = _top_level_text(reply.text) or ''
+    if len(priors) > 1:
+        if action_text.strip():
+            return reply
+        return _receive_individual_preferences(reply, visible, priors, target_focus)
+    prior, = priors
+    focus = target_focus['focus']
     grounded_opening = f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。'
 
     def comparison_text(text):
@@ -1814,9 +1860,14 @@ def preserve_self_understanding_opening_time(reply, material):
         text = text.replace('では', 'で').replace('一人でやる', '一人でする')
         return re.sub(r'[はを](?=一人でする)', '', text)
 
-    action_text = source['current'].get('memo_action') or ''
     action = initial_plain_action({'memo_action': action_text})
-    visible = _top_level_text(reply.text) or ''
+    copied = (source['current'].get('memo') or '').strip()
+    added = visible.removeprefix(copied)
+    if ((not action_text.strip() or action is not None) and added != visible and visible == reply.text
+            and not re.search(r'愛情|愛着|整理', copied)
+            and (action is None or action[1]['target'] not in added)
+            and _SELF_UNDERSTANDING_COPIED_APPRAISAL.fullmatch(added)):
+        return replace(reply, text=f'{prior}と思っていたんですね。{focus}は、まだ分からないんですね。')
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None

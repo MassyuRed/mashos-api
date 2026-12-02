@@ -155,13 +155,24 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
     value = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=invalid)
     if candidate_format == PIECE_FIELD_SLOTS_FORMAT:
         from .preparation_sources import piece_model_field_slots
-        slots = piece_model_field_slots(prepared.payload())
+        material = prepared.payload()
+        slots = piece_model_field_slots(material)
         require(type(value) is dict and set(value) == {'field_blocks'}
                 and type(value['field_blocks']) is dict
-                and set(value['field_blocks']) == set(slots)
-                and all(type(b) is str and b.strip() and '\n' not in b and '\r' not in b
-                        for b in value['field_blocks'].values()), 'piece_model_field_slots_shape')
-        value = dict(body_blocks=[value['field_blocks'][key] for key in slots])
+                and set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
+        blocks = []
+        for key, slot in slots.items():
+            block = value['field_blocks'][key]
+            require(type(block) is str and block.strip(), 'piece_model_field_slots_shape')
+            if '\n' in block or '\r' in block:
+                require(key == 'memo_0' and slot['source_role'] == 'ORIGINAL_INPUT'
+                        and material['control'].get('grouped_answered_thought') is True
+                        and block == slot.get('literal'), 'piece_model_field_slots_shape')
+                from .piece_refined import _saved_open_focus_paragraphs
+                # Only the candidate's internal slot is packed. The receipt keeps the raw response.
+                block = ''.join(_saved_open_focus_paragraphs(block))
+            blocks.append(block)
+        value = dict(body_blocks=blocks)
     else:
         require(candidate_format is None, 'piece_model_candidate_format')
     require(type(value) is dict and set(value) == {'body_blocks'}

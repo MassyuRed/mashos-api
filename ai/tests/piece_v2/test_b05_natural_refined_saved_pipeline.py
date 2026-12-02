@@ -595,7 +595,10 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
         punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
         assert punctuated.body_blocks == tuple(composed)
-    seen = _provider(monkeypatch, state['case_id'], blocks,
+    literal_memo = len(memo_blocks) == 3
+    wire_case = 'three-thought-literal-response' if literal_memo else state['case_id']
+    wire_blocks = {'answer_text_private_1': answer, 'memo_0': focus} if literal_memo else blocks
+    seen = _provider(monkeypatch, wire_case, wire_blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     for candidate, allowed in ((tuple(composed), False),
                                ((*before, f'{essay_focus}{lead_in}{lost_condition}', *action_blocks), True),
@@ -618,6 +621,53 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     assert result['detail']['piece_text'] == '\n\n'.join(composed)
     assert result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
+    if literal_memo:
+        from cocolon_meaning_experience_engine.piece_semantic_admission import (
+            PIECE_FIELD_SLOTS_FORMAT, prepare_piece_model_request, receive_piece_model_candidate,
+        )
+        import api_piece_v2
+        import piece_v2_owner_service
+        from piece_v2_runtime_control import create_piece_preview_application
+        from test_cmee_piece_request_saved_pipeline import load_legacy_piece_detail
+
+        model_request = prepare_piece_model_request(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+        options = dict(finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+                       realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+        raw = seen[0]['response']['choices'][0]['message']['content']
+        receipt = receive_piece_model_candidate(model_request, raw_output=raw, **options)
+        assert receipt.status == 'CANDIDATE_UNREVIEWED' and receipt.raw_output == raw
+        assert json.loads(receipt.candidate_json) == {'body_blocks': blocks}
+        for fields in ({**wire_blocks, 'memo_0': focus.replace('\n\n', '\n', 1)},
+                       {**wire_blocks, 'memo_0': focus.replace('下絵', '原画', 1)},
+                       {**wire_blocks, 'answer_text_private_1': '\n' + answer}):
+            changed = json.dumps({'field_blocks': fields}, ensure_ascii=False)
+            rejected = receive_piece_model_candidate(model_request, raw_output=changed, **options)
+            assert rejected.status == 'INVALID_FORMAT' and rejected.raw_output == changed
+
+        owner, piece_id = state['owner'], result['persisted_row']['id']
+
+        async def verify(authorization):
+            assert authorization == 'Bearer ' + state['token']
+            return owner
+
+        async def load(params):
+            return load_legacy_piece_detail(natural_refined_db, owner, piece_id, params)
+
+        monkeypatch.setattr(api_piece_v2, '_verify_bearer', verify)
+        monkeypatch.setattr(piece_v2_owner_service, 'load_saved_records', load)
+        app = create_piece_preview_application(owner_read_requested=True, owner_read_ready=True,
+                                                export_requested=True, export_ready=True)
+
+        async def read_artifacts():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
+                path = '/emotion/piece/' + piece_id
+                headers = {'Authorization': 'Bearer ' + state['token'], 'X-Piece-Palette': '7',
+                           'X-Piece-Decoration-Palette': '8'}
+                return await client.get(path, headers=headers), await client.get(path + '/export', headers=headers)
+
+        detail, export = run(read_artifacts())
+        assert detail.status_code == export.status_code == 200
+        assert detail.json() == export.json() == result['detail']
     if grouped:
         from ai.tools.serve_emlis_natural_reply import piece_output_schema
 
