@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Path
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from api_account_visibility import _require_user_id
@@ -31,9 +31,19 @@ def _pick_rows(resp) -> list[dict[str, Any]]:
     return []
 
 
+async def _request_map_refresh_after_delete(owner: str) -> None:
+    try:
+        from analysis_cumulative_service import request_map_refresh
+
+        await request_map_refresh(owner, trigger="emotion_history_delete")
+    except Exception:
+        logger.warning("Cumulative map refresh enqueue failed after history deletion")
+
+
 def register_emotion_history_manage_routes(app: FastAPI) -> None:
     @app.delete("/emotion/history/{emotion_id}", response_model=EmotionHistoryDeleteResponse)
     async def delete_emotion_history_row(
+        background_tasks: BackgroundTasks,
         emotion_id: str = Path(..., min_length=1),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> EmotionHistoryDeleteResponse:
@@ -69,4 +79,5 @@ def register_emotion_history_manage_routes(app: FastAPI) -> None:
         except Exception as exc:
             logger.warning("global summary enqueue failed (emotion_history_delete): %s", exc)
 
+        background_tasks.add_task(_request_map_refresh_after_delete, me)
         return EmotionHistoryDeleteResponse(emotion_id=str(deleted_row.get("id") or emotion_id), deleted=True)

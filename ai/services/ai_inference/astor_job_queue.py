@@ -52,6 +52,7 @@ QUEUE_STATS_LIMIT = int(os.getenv("ASTOR_QUEUE_STATS_LIMIT", "5000") or "5000")
 
 MAP_JOB_TYPES = frozenset({'myprofile_latest_refresh_v1', 'analyze_self_structure_standard_v1',
                            'analyze_self_structure_deep_v1'})
+MAP_MATERIAL_CHANGE_TRIGGERS = frozenset({"emlis_answer", "emotion_history_delete"})
 
 
 class AstorQueueTemporarilyUnavailable(RuntimeError):
@@ -163,6 +164,52 @@ def _run_after_from_debounce(
     return (base + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
 
 
+def _map_material_queue_rows(response):
+    if response.status_code not in (200, 201):
+        raise RuntimeError("map_material_queue_unavailable")
+    try:
+        rows = response.json()
+    except (TypeError, ValueError):
+        raise RuntimeError("map_material_queue_invalid") from None
+    if type(rows) is not list or len(rows) > 1 or (rows and type(rows[0]) is not dict):
+        raise RuntimeError("map_material_queue_invalid")
+    return rows
+
+
+async def _enqueue_map_material_change(row, now_dt):
+    """Refresh changed owner material without replacing any pending manual request."""
+    path = f"/rest/v1/{JOBS_TABLE}"
+    key = {field: f"eq.{row[field]}" for field in ("job_key", "user_id", "job_type")}
+    for _ in range(3):
+        found = _map_material_queue_rows(await sb_get(
+            path, params={**key, "select": "status,updated_at", "limit": "1"}, timeout=6.0))
+        if not found:
+            written = await sb_post(path, json=row, params={"on_conflict": "job_key"},
+                prefer="resolution=ignore-duplicates,return=representation", timeout=6.0)
+        else:
+            status = found[0].get("status")
+            if status == "queued":
+                # The worker will load material after claiming this queued request.
+                return
+            previous_updated_at = found[0].get("updated_at")
+            previous = _parse_iso_z(previous_updated_at)
+            if status not in {"running", "done", "failed"} or previous is None:
+                raise RuntimeError("map_material_queue_invalid")
+            updated_at = max(now_dt, previous + timedelta(microseconds=1)).isoformat().replace("+00:00", "Z")
+            if status == "running":
+                # Invalidate the worker's completion fence without changing its request.
+                values = {"updated_at": updated_at, "last_error": "map_updated_while_running"}
+            else:
+                values = {**row, "updated_at": updated_at, "status": "queued", "attempts": 0,
+                    "last_error": None, "worker_id": None, "started_at": None, "finished_at": None}
+            written = await sb_patch(path, json=values,
+                params={**key, "status": f"eq.{status}", "updated_at": f"eq.{previous_updated_at}"},
+                prefer="return=representation", timeout=6.0)
+        if _map_material_queue_rows(written):
+            return
+    raise RuntimeError("map_material_queue_unavailable")
+
+
 async def enqueue_job(
     *,
     job_key: str,
@@ -202,6 +249,20 @@ async def enqueue_job(
         debounce_seconds=debounce_seconds,
         now_dt=now_dt,
     )
+    row = {
+        "job_key": jk,
+        "job_type": jt,
+        "user_id": uid,
+        "payload": payload or {},
+        "priority": int(priority or 0),
+        "run_after": run_after,
+        "max_attempts": int(max_attempts or 8),
+        "updated_at": now_iso,
+    }
+    if (jt == "myprofile_latest_refresh_v1" and not row["payload"].get("force")
+            and row["payload"].get("trigger") in MAP_MATERIAL_CHANGE_TRIGGERS):
+        await _enqueue_map_material_change(row, now_dt)
+        return
 
     # 1) If running: update payload only
     patch_running = {
@@ -279,16 +340,6 @@ async def enqueue_job(
 
     # 4) Insert (upsert-safe). Do NOT include status/attempts to avoid resetting
     # a running or queued generation when another enqueue wins the race.
-    row = {
-        "job_key": jk,
-        "job_type": jt,
-        "user_id": uid,
-        "payload": payload or {},
-        "priority": int(priority or 0),
-        "run_after": run_after,
-        "max_attempts": int(max_attempts or 8),
-        "updated_at": now_iso,
-    }
     resp3 = await sb_post(
         f"/rest/v1/{JOBS_TABLE}",
         json=row,

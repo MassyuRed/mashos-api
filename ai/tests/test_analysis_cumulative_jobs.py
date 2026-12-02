@@ -224,6 +224,80 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row['status'], 'running')
         self.assertEqual(self.row['attempts'], 1)
 
+    async def _read_material_job(self, path, *, params, **kwargs):
+        import httpx
+        self.assertEqual(params['user_id'], f'eq.{OWNER}')
+        self.assertEqual(params['job_type'], 'eq.myprofile_latest_refresh_v1')
+        self.assertEqual(params['select'], 'status,updated_at')
+        return httpx.Response(200, json=[{field: self.row[field] for field in ('status', 'updated_at')}]
+            if self.row else [])
+
+    async def _enqueue_material_change(self, trigger):
+        await queue.enqueue_job(job_key='myprofile_latest_refresh:' + OWNER,
+            job_type='myprofile_latest_refresh_v1', user_id=OWNER,
+            payload={'trigger': trigger, 'force': False, 'requested_at': 'new-material'},
+            debounce_seconds=20, priority=50)
+
+    async def test_material_change_preserves_queued_manual_force_and_retry_budget(self):
+        self.row.update(payload={'trigger': 'manual', 'force': True, 'requested_at': 'manual-requested'},
+            attempts=2, run_after='2026-11-08T00:00:05Z')
+        before = deepcopy(self.row)
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            for trigger in ('emlis_answer', 'emotion_history_delete'):
+                await self._enqueue_material_change(trigger)
+                self.assertEqual(self.row, before)
+
+    async def test_material_change_dirties_running_manual_without_replacing_its_request(self):
+        self.row.update(payload={'trigger': 'manual', 'force': True, 'requested_at': 'manual-requested'}, attempts=2)
+        claim = await queue.claim_job(job_key=self.row['job_key'], worker_id='synthetic-worker', attempts=2)
+        before = deepcopy(self.row)
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await self._enqueue_material_change('emlis_answer')
+        self.assertGreater(queue._parse_iso_z(self.row['updated_at']), queue._parse_iso_z(before['updated_at']))
+        self.assertEqual(self.row, dict(before, updated_at=self.row['updated_at'], last_error='map_updated_while_running'))
+        self.assertFalse(await queue.mark_done_if_unchanged(job_key=claim.job_key,
+            worker_id=claim.worker_id, expected_updated_at=claim.updated_at))
+
+    async def test_material_change_rechecks_a_terminal_row_concurrently_replaced_by_manual(self):
+        self.row.update(status='done', attempts=4)
+        manual = dict(self.row, status='queued', updated_at='2026-11-08T00:00:05Z',
+            payload={'trigger': 'manual', 'force': True, 'requested_at': 'newer-manual'})
+
+        async def replace_then_patch(path, *, json, params, **kwargs):
+            self.row = deepcopy(manual)
+            return await self._patch(path, json=json, params=params, **kwargs)
+
+        with (patch.object(queue, 'sb_get', self._read_material_job),
+                patch.object(queue, 'sb_patch', replace_then_patch)):
+            await self._enqueue_material_change('emlis_answer')
+        self.assertEqual(self.row, manual)
+
+    async def test_material_change_insert_collision_does_not_merge_into_new_manual(self):
+        manual = dict(self.row, payload={'trigger': 'manual', 'force': True})
+        self.row = None
+
+        async def insert_manual_first(path, *, json, params, prefer, **kwargs):
+            import httpx
+            self.assertEqual(prefer, 'resolution=ignore-duplicates,return=representation')
+            self.assertEqual(params, {'on_conflict': 'job_key'})
+            self.row = deepcopy(manual)
+            return httpx.Response(201, json=[])
+
+        with (patch.object(queue, 'sb_get', self._read_material_job),
+                patch.object(queue, 'sb_post', insert_manual_first)):
+            await self._enqueue_material_change('emotion_history_delete')
+        self.assertEqual(self.row, manual)
+
+    async def test_material_change_replaces_only_a_terminal_attempt(self):
+        self.row.update(status='failed', attempts=8, worker_id='old-worker', started_at='old-start',
+            finished_at='old-finish', last_error='old-failure', payload={'trigger': 'manual', 'force': True})
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await self._enqueue_material_change('emlis_answer')
+        self.assertEqual(self.row['status'], 'queued')
+        self.assertEqual(self.row['attempts'], 0)
+        self.assertEqual(self.row['payload'], {'trigger': 'emlis_answer', 'force': False, 'requested_at': 'new-material'})
+        self.assertTrue(all(self.row[key] is None for key in ('worker_id', 'started_at', 'finished_at', 'last_error')))
+
 
 class CompletionPushReservationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

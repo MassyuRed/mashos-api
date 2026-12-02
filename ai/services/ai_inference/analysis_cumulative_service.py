@@ -1630,7 +1630,8 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
     owner = _owner(user_id)
     if not _map_refresh_queue_enabled():
         return None
-    if trigger not in {'map_view', 'manual', 'emotion_submit', 'deep_insight_answer'}:
+    from astor_job_queue import MAP_MATERIAL_CHANGE_TRIGGERS, enqueue_job
+    if trigger not in {'map_view', 'manual', 'emotion_submit', 'deep_insight_answer'} | MAP_MATERIAL_CHANGE_TRIGGERS:
         raise ValueError('analysis_refresh_trigger_invalid')
     automatic_refresh = not force and trigger == 'map_view'
     declined_fallback = False
@@ -1648,7 +1649,6 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
     if automatic_refresh and (declined_fallback or status == 'failed'):
         return 'failed'
     from datetime import datetime, timezone
-    from astor_job_queue import enqueue_job
     await enqueue_job(job_key='myprofile_latest_refresh:' + owner,
         job_type='myprofile_latest_refresh_v1', user_id=owner,
         payload=dict(trigger=trigger, force=bool(force), requested_at=requested_at or
