@@ -1847,9 +1847,10 @@ _SELF_UNDERSTANDING_COPIED_APPRAISAL = re.compile(
 _SELF_UNDERSTANDING_FORCED_WAIT = re.compile(
     r'[ \t\r\n]*(?P<partner>[^。！？「」『』、，\r\n]{1,20})とそうしたくなるきっかけはまだ分からないとのこと[、，]'
     r'[ \t]*Emlis[ \t]*も[、，]?その条件が明確になるまで待つしかないようです。')
-_SELF_UNDERSTANDING_COPIED_PROGRESS = re.compile(
-    r'[ \t\r\n]+Emlis[ \t]*も[、，]?その「分からない」状態が[、，]'
-    r'あなたが自分自身の好みをさらに深く理解するための大切な時間だと感じています。')
+_SELF_UNDERSTANDING_COPIED_RECEPTION = re.compile(
+    r'[ \t\r\n]+Emlis[ \t]*も[、，]?その(?:'
+    r'「分からない」状態が[、，]あなたが自分自身の好みをさらに深く理解するための大切な時間だと感じています'
+    r'|「どんなときか分からない」という状態を[、，]条件がまだ見えていない言葉として受け止めました)。')
 _SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE = re.compile(
     r'(?P<object>[^はがを。！？、，\s]{1,32})は(?P<activity>一人で[^はが。！？、，\s]{1,48})方が好きだ')
 _SELF_UNDERSTANDING_LIST_ENDINGS = {'つ': 'ったり', 'ぶ': 'んだり'}
@@ -1968,7 +1969,7 @@ def preserve_self_understanding_opening_time(reply, material):
     action = initial_plain_action({'memo_action': action_text})
     copied = (source['current'].get('memo') or '').strip()
     if (can_receive_openly and reply.text.startswith(copied)
-            and _SELF_UNDERSTANDING_COPIED_PROGRESS.fullmatch(reply.text[len(copied):])):
+            and _SELF_UNDERSTANDING_COPIED_RECEPTION.fullmatch(reply.text[len(copied):])):
         return receive_openly()
     added = visible.removeprefix(copied)
     copied_appraisal = ((not action_text.strip() or action is not None) and added != visible and visible == reply.text
@@ -2047,8 +2048,14 @@ def preserve_self_understanding_opening_time(reply, material):
 
     same_view = comparison_text(prior) == comparison_text(opening['view'])
     if can_receive_openly and same_view and visible == reply.text:
-        waiting = _SELF_UNDERSTANDING_FORCED_WAIT.fullmatch(visible[opening.end():])
+        closing = visible[opening.end():]
+        waiting = _SELF_UNDERSTANDING_FORCED_WAIT.fullmatch(closing)
         if waiting is not None and target_focus['activity'].startswith(waiting['partner'] + 'と'):
+            return receive_openly()
+        # The entire closing just reports the source's unanswered focus again.
+        activity = re.escape(target_focus['activity'])
+        repeated = rf'[ \t\r\n]+{activity}たくなるタイミングについては[、，]まだ分からないとのことでした。'
+        if re.fullmatch(repeated, closing):
             return receive_openly()
 
     if action_object:

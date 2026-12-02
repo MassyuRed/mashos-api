@@ -457,7 +457,8 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
      '庭の手入れは一人でするのが好きだと思っていた一方で、家族を誘いたくなるタイミングはまだ分からないとのこと、Emlis もその感覚を尊重します。'),
     ('古本市では一人で棚を見るのが好きだ', 'どんなときに友人を誘いたくなるのか',
      '古本市で一人で棚を見るのが好きだとおっしゃるのですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。',
-     '古本市では一人で棚を見るのが好きだと思っていたんですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。'),
+     '古本市では一人で棚を見るのが好きだと思っていたんですね。'
+     '「どんなときに友人を誘いたくなるのかはまだ分からない」と、そこまで聞かせてもらえて、Emlisはうれしいです。'),
     pytest.param(
         '古本市では一人で棚を見るのが好きだ', 'どんなときに友人を誘いたくなるのか',
         ('古本市でのあなたの気持ちの変化、Emlis は確かに受け取りました。'
@@ -4557,7 +4558,10 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
     assert len(calls) == (2 if label == 'plus-paper-decoration-answer' else 1)
 
 
-@pytest.mark.parametrize("case", ("actual_wait", "actual_progress", "grounded"))
+@pytest.mark.parametrize("case", (
+    "actual_wait", "actual_progress", "actual_repetition", "actual_music",
+    "grounded", "grounded_moss", "grounded_music",
+))
 def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
@@ -4568,6 +4572,14 @@ def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_ques
         prior = "苗の植え替えは一人でするのが好きだ"
         focus = "どんなときに友人に苗の植え替えを頼みたくなるのか"
         previous = None
+    if case in {"actual_repetition", "grounded_moss"}:
+        prior = "苔の植え替えは一人でするのが好きだ"
+        focus = "どんなときに友人と苔を植え替えたくなるのか"
+        previous = "苔の植え替えは一人でする方が好きだと思っていました。"
+    if case in {"actual_music", "grounded_music"}:
+        prior = "短い曲を一人で練習するのは好きだ"
+        focus = "どんなときに友人へ楽譜の確認を頼みたくなるのか"
+        previous = "短い曲は一人で弾くのが好きだと思っていました。"
     uncertainty = f"{focus}はまだ分からない"
     memo = f"{prior}と思っていました。{uncertainty}。"
     # The two initial replies came from the same authorized 9B job.
@@ -4579,7 +4591,21 @@ def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_ques
     if case == "actual_progress":
         raw = (memo + '\nEmlis も、その「分からない」状態が、'
                'あなたが自分自身の好みをさらに深く理解するための大切な時間だと感じています。\n')
-    if case == "grounded":
+    if case == "actual_repetition":
+        # Verbatim first response from job-dc8095uc6qcc73drbbt0.
+        raw = (memo + '\nEmlis も、その「どんなときか分からない」という状態を、'
+               '条件がまだ見えていない言葉として受け止めました。\n')
+    if case in {"actual_music", "grounded_music"}:
+        # Actual initial writer output from the t10 mixed 9B job.
+        raw = ("短い曲を一人で練習するのが好きだとおっしゃるのですね。\n"
+               "友人へ楽譜の確認を頼みたくなるタイミングについては、まだ分からないとのことでした。\n")
+        if case == "grounded_music":
+            # A real response to the same point after the opening should survive.
+            reply_tail = "楽譜を見てもらう場面がまだ分からないところまで、Emlisに聞かせてくださってありがとうございます。"
+            raw += reply_tail
+            expected = raw.replace("短い曲を一人で練習するのが好きだとおっしゃるのですね。",
+                                   f"{prior}と思っていたんですね。")
+    if case in {"grounded", "grounded_moss"}:
         raw = expected = (f"{prior}と思っていたんですね。"
                           f"{focus}はまだ分からない、というところもEmlisに伝わりました。")
     user, parent, _, _ = natural_questions(tier="plus", memo=memo)
@@ -4591,12 +4617,22 @@ def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_ques
             "update public.emotions set emotions=$2,emotion_details=$3 where id=$1",
             [input_id, ["自己理解"], json.dumps([dict(type="自己理解", strength="medium")])],
         )
+    skip_provider_reply = (
+        '苔の植え替えを一人でやることを好むというあなたの気持ち、Emlis は確かに受け止めました。'
+        '友人とやろうとする瞬間がまだ見えないというその「分からない」こと自体が、今のあなたにとって大切な境界線のように感じます。\n'
+        '\n'
+        'この記録から、あなたは「一人でやること」を単なる作業の選択ではなく、自分自身と向き合うための重要な時間として捉えているのだと理解しました。'
+        'その静かなる選択の裏にある、自分自身を大切にしたいという想いが伝わってきます。\n'
+        '\n'
+        'その「まだ分からない」部分について、もし友人と苔を植え替えるような場面が訪れたとき、どのような気持ちになるのか、あるいはその可能性をどう感じているのか、もう少し教えていただけますか？\n'
+    )
     calls = []
 
     def respond(request):
         calls.append(request)
+        reply = raw if len(calls) == 1 else skip_provider_reply
         return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
-            "finish_reason": "stop", "message": {"role": "assistant", "content": raw}}]})
+            "finish_reason": "stop", "message": {"role": "assistant", "content": reply}}]})
 
     source = SelfHostedNaturalReplySource(
         endpoint="https://model.invalid/v1/chat/completions", model=QWEN_9B_NATURAL_ALIAS,
@@ -4608,6 +4644,16 @@ def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_ques
     assert saved["pending_question"]["text"] == f"「{focus}」について、思い当たる場面があれば聞かせてもらえますか？"
     assert saved["current_observation"]["text"] == expected
     assert run(owner.get(user, parent)) == saved and len(calls) == 1
+    if case == "actual_repetition":
+        done = run(owner.action(
+            user, saved["thread_id"], action="skip", expected_revision=saved["revision"],
+            idempotency_key="skip-copy-reception", question_id=saved["pending_question"]["question_id"],
+        ))
+        assert done["state"] == "COMPLETED" and done["issued_count"] == 1 and done["pending_question"] is None
+        assert done["current_observation"]["text"] == (
+            f"{prior}と思っていたんですね。{uncertainty}、というところもEmlisに伝わりました。"
+        )
+        assert run(owner.get(user, parent)) == done and len(calls) == 2
 
 
 @pytest.mark.parametrize("history", (
