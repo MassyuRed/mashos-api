@@ -230,7 +230,8 @@ def test_piece_adapter_revision_is_server_owned_and_never_added_to_other_profile
 
 
 def synthetic_generator(monkeypatch, *, constrained, input_count=1, with_piece_adapter=False,
-                        raw_output=None, inject_order_reset=False, qwen_9b=False, context_tokens=16384):
+                        raw_output=None, inject_order_reset=False, qwen_9b=False, context_tokens=16384,
+                        capture_runtime=False):
     """Load the real serving closure with a CPU-only deterministic stand-in."""
     from lmformatenforcer.tokenenforcer import TokenEnforcer, TokenEnforcerTokenizerData
     raw = (raw_output if raw_output is not None else
@@ -317,6 +318,8 @@ def synthetic_generator(monkeypatch, *, constrained, input_count=1, with_piece_a
                 sequence.append(token)
             return Result(sequence)
     tokenizer, model = Tokenizer(), Model()
+    if capture_runtime:
+        captured.update(tokenizer=tokenizer, model=model)
     transformer_stub = SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=lambda *_a, **_k: tokenizer),
         Qwen3_5ForConditionalGeneration=SimpleNamespace(from_pretrained=lambda *_a, **_k: model),
         StoppingCriteria=object, StoppingCriteriaList=list)

@@ -376,3 +376,89 @@ def test_v10_never_enters_a_reserved_free_edge_without_a_legal_closing_token():
         # `}` was forbidden only after there was no other edge choice left.
         with pytest.raises(ValueError):
             advance(native, render(comparison, [rejected]).split(',"label":', 1)[0])
+
+
+def test_v10_decoder_continues_after_one_invalid_optional_edge(monkeypatch):
+    import sys
+    import time
+    from test_piece_model_server_constraints import synthetic_generator
+
+    first = '案内所への部品依頼を提案した。'
+    second = '同僚の交換部品の依頼連絡に返事をした。'
+    third = '展示会では、準備の段取りを見直した。'
+    messages = _request_relation_messages(first, second,
+        '同僚から交換部品を案内所へ頼んだと連絡があった。', third, version=wire.JUDGMENT_VERSION)
+    codec = wire.response_codec(messages)
+    decline = next(choice for choice in codec.judgments[0] if choice[0] == '別件')
+    response = codec.encode(dict(schema_version=wire.MODEL_SCHEMA + '.relations',
+        nodes_sha256=codec.binding, qualification_review={}, edges=[],
+        overview=dict(node_refs=['n1', 'n2', 'n3'], title_proposal='', title='3件の記録を振り返って')))
+    first_edge = {'from': 'n1', 'to': 'n3', 'from_unit': 'n1.u1', 'to_unit': 'n3.u1',
+                  'from_source': first[:16], 'to_source': third[:16],
+                  'label': first + '後の記録では、' + third, 'relation_kind': 'SHARED_MEANING'}
+    invalid_edge = dict(first_edge, relation_kind='CONTEXT_CONTRAST')
+    assert codec.free_comparisons_allowed([first_edge])
+    assert not codec.free_comparisons_allowed([invalid_edge])
+    raw = wire.compact_json(dict(response, comparisons=[decline], edges=[first_edge]))
+    prefix = raw[:raw.index(',"overview":')]
+    unfinished = prefix[:-1] + ',' + wire.compact_json(invalid_edge)[:-1]
+    assert probe._close_optional_edges_before_rejected_edge(unfinished) == prefix
+    empty = wire.compact_json(dict(response, comparisons=[decline], edges=[])).split(',"overview":')[0]
+    assert probe._close_optional_edges_before_rejected_edge(empty[:-1] + wire.compact_json(invalid_edge)[:-1]) == empty
+
+    class Tensor(np.ndarray):
+        def __new__(cls, values):
+            return np.asarray(values).view(cls)
+
+        def to(self, _device):
+            return self
+
+        def new_tensor(self, values):
+            return Tensor(values)
+
+        def unsqueeze(self, axis):
+            return np.expand_dims(self, axis)
+
+    vocabulary_raw = raw + unfinished + ' '
+    generate, captured, _, eos = synthetic_generator(monkeypatch, constrained=True,
+        qwen_9b=True, input_count=3, raw_output=vocabulary_raw, capture_runtime=True)
+    alphabet = ''.join(dict.fromkeys('P' + vocabulary_raw + '\n'))
+    token_ids = {char: index for index, char in enumerate(alphabet)}
+    tokenizer = captured['tokenizer']
+    monkeypatch.setattr(tokenizer, 'encode',
+        lambda text, *, add_special_tokens: [token_ids[c] for c in text], raising=False)
+    monkeypatch.setattr(tokenizer, 'apply_chat_template', lambda *_a, **_k:
+        dict(input_ids=Tensor([[0, 0, 0]]), attention_mask=Tensor([[1, 1, 1]])))
+    monkeypatch.setattr(sys.modules['torch'], 'cat',
+        lambda values, dim=0: Tensor(np.concatenate(values, axis=dim)), raising=False)
+    monkeypatch.setattr(sys.modules['torch'], 'ones_like',
+        lambda value: Tensor(np.ones_like(value)), raising=False)
+
+    attempts = []
+    budget = len(raw) + len(unfinished)
+    def run(**options):
+        sequence = options['input_ids'][0]
+        callback = options['prefix_allowed_tokens_fn']
+        attempts.append(len(sequence))
+        if len(attempts) == 1:
+            assert options['max_new_tokens'] == budget
+            extension = [token_ids[c] for c in unfinished]
+        else:
+            assert sequence.tolist() == [0, 0, 0] + [token_ids[c] for c in prefix]
+            assert options['attention_mask'].tolist() == [[1] * len(sequence)]
+            assert options['max_new_tokens'] == budget - len(unfinished)
+            extension = [token_ids[c] for c in raw[len(prefix):]] + [eos]
+        for token in extension:
+            assert token in callback(0, sequence)
+            sequence = Tensor([*sequence, token])
+        if len(attempts) == 1:
+            callback(0, sequence)
+            raise AssertionError('invalid edge has no valid closing token')
+        return sequence.unsqueeze(0)
+
+    monkeypatch.setattr(captured['model'], 'generate', run)
+    content, finish, usage = generate(messages, time.monotonic() + 210, profile='event_plan',
+                                      output_tokens=budget)
+    assert attempts == [3, 3 + len(prefix)]
+    assert content == raw and finish == 'stop' and usage['prompt_tokens'] == 3
+    assert codec.decode(json.loads(content))['edges'] == [first_edge]

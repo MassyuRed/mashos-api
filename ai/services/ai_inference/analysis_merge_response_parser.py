@@ -249,19 +249,22 @@ class ResponseParser(CharacterLevelParser):
             return ''.join(c for c in chars if c in '0123456789') + ''.join(self._next(self.ops[1:])._choices())
         return ''.join(c for c in chars if c in '"-0123456789')
 
+    def rejected_optional_edge(self):
+        if not self.ops or self.ops[0][0] != 'passthrough' or len(self.ops[0]) == 1:
+            return False
+        # Only a completed-in-content free edge awaiting its closing brace
+        # parses here. Inner objects and the outer response do not match.
+        try:
+            edges = json.loads(self.projected_prefix() + '}],"overview":{}}')['edges']
+        except (ValueError, KeyError):
+            return False
+        return not self.codec.free_comparisons_allowed(edges[self.ops[0][1]:])
+
     def get_allowed_characters(self):
         if self.ops and self.ops[0][0] == 'passthrough':
             allowed = self.logical.get_allowed_characters()
-            if '}' in allowed and len(self.ops[0])>1:
-                # At the end of an ordinary edge check the same two source bindings as API admission.
-                # Other nested/outer object endings do not parse as a completed edge prefix.
-                try:
-                    current = json.loads(self.projected_prefix() + '}],"overview":{}}')['edges']
-                except (ValueError,KeyError):
-                    pass
-                else:
-                    if not self.codec.free_comparisons_allowed(current[self.ops[0][1]:]):
-                        return ''.join(c for c in allowed if c!='}')
+            if '}' in allowed and self.rejected_optional_edge():
+                return allowed.replace('}', '')
             return allowed
         if self.ops and self.ops[0][0] == 'scalar':
             return self._scalar_chars()

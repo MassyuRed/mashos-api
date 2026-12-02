@@ -385,6 +385,59 @@ def _occurrence_greedy_relation_filter(prefix, *, prompt_tokens=0):
     return choose
 
 
+class _SemanticTokenContinuationUnavailable(ValueError):
+    pass
+
+
+class _RejectedOptionalMergeEdge(ValueError):
+    def __init__(self, tokens):
+        super().__init__('semantic_optional_merge_edge_rejected')
+        self.tokens = tokens
+
+
+def _close_optional_edges_before_rejected_edge(prefix):
+    """Keep the physical wire through the last complete optional edge."""
+    decoder = json.JSONDecoder()
+
+    def content_start(position):
+        while position < len(prefix) and prefix[position] in ' \t\n\r':
+            position += 1
+        return position
+
+    position = content_start(0)
+    if prefix[position:position + 1] != '{':
+        return None
+    try:
+        while True:
+            key, position = decoder.raw_decode(prefix, content_start(position + 1))
+            position = content_start(position)
+            if prefix[position:position + 1] != ':':
+                return None
+            position = content_start(position + 1)
+            if key == 'edges':
+                break
+            _, position = decoder.raw_decode(prefix, position)
+            position = content_start(position)
+            if prefix[position:position + 1] != ',':
+                return None
+    except ValueError:
+        return None
+    if prefix[position:position + 1] != '[':
+        return None
+    while True:
+        boundary = position
+        position = content_start(position + 1)
+        if prefix[position:position + 1] != '{':
+            return None
+        try:
+            _, position = decoder.raw_decode(prefix, position)
+        except ValueError:
+            return prefix[:boundary] + (']' if prefix[boundary] == ',' else '[]')
+        position = content_start(position)
+        if prefix[position:position + 1] != ',':
+            return None
+
+
 def semantic_free_text_tokens(prefix, batch, sent, blocked, invalid_json_tokens=frozenset()):
     """Exclude raw-control/blank loops only from generated prose, not quotes."""
     allowed = prefix(batch, sent)
@@ -398,7 +451,7 @@ def semantic_free_text_tokens(prefix, batch, sent, blocked, invalid_json_tokens=
         excluded = invalid_json_tokens | blocked
     allowed = [token for token in allowed if token not in excluded]
     if not allowed:
-        raise ValueError('semantic_free_text_tokens_unavailable')
+        raise _SemanticTokenContinuationUnavailable('semantic_free_text_tokens_unavailable')
     return allowed
 
 
@@ -3223,6 +3276,12 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                 invalid_json_tokens | unsupported_unicode_tokens)
             material = json.loads(messages[1]['content']) if profile == 'event_plan' else None
             prefix_offset = _semantic_merge_prefix_offset(profile, material, messages, count)
+            recover_optional_edge = (prefix_offset
+                and material.get('author_phase') == 'RELATIONS'
+                and material.get('merge_wire_version') == _semantic_merge_wire_module().JUDGMENT_VERSION)
+            if recover_optional_edge:
+                eos_ids = tokenizer_data.eos_token_id
+                closure_only = blocked_free_text | (set(eos_ids) if isinstance(eos_ids, list) else {eos_ids})
             previous_allowed = None
             def private_prefix(batch, sent):
                 nonlocal previous_allowed
@@ -3238,8 +3297,22 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                     generation_stage('prefix_constraint_violation')
                     raise ValueError('semantic_prefix_constraint_violation')
                 history = _semantic_prefix_input(sent, prefix_offset)
-                allowed = semantic_free_text_tokens(allowed_prefix, batch, history,
-                    set() if profile == "piece" else blocked_free_text, profile_invalid_json_tokens)
+                try:
+                    allowed = semantic_free_text_tokens(allowed_prefix, batch, history,
+                        set() if profile == "piece" else blocked_free_text, profile_invalid_json_tokens)
+                except _SemanticTokenContinuationUnavailable:
+                    if not recover_optional_edge:
+                        raise
+                    allowed = []
+                if recover_optional_edge and all(token in closure_only for token in allowed):
+                    # LMFE can return only whitespace or its emergency EOS
+                    # after the terminal source check rejects a draft edge.
+                    state = allowed_prefix.token_enforcer.prefix_states[tuple(history.tolist())]
+                    rejected = getattr(state.parser, 'rejected_optional_edge', None)
+                    if rejected is not None and rejected():
+                        raise _RejectedOptionalMergeEdge(history.tolist())
+                if not allowed:
+                    raise _SemanticTokenContinuationUnavailable('semantic_free_text_tokens_unavailable')
                 previous_allowed = allowed
                 if measured:
                     parser = allowed_prefix.token_enforcer.prefix_states[tuple(history.tolist())].parser
@@ -3265,9 +3338,38 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             format_options['prefix_allowed_tokens_fn'] = private_prefix
             format_options['eos_token_id'] = tokenizer_data.eos_token_id
             generation_stage('decode')
-        with adapter_context, torch.inference_mode():
-            result = model.generate(**encoded, max_new_tokens=output_budget, do_sample=False,
+        def decode_to(encoding, remaining):
+            return model.generate(**encoding, max_new_tokens=remaining, do_sample=False,
                 num_beams=1, use_cache=True, stopping_criteria=StoppingCriteriaList([stopping]), **format_options)
+
+        with adapter_context, torch.inference_mode():
+            kept = None
+            try:
+                result = decode_to(encoded, output_budget)
+            except _RejectedOptionalMergeEdge as rejected:
+                if time.monotonic() >= end or process_stop.is_set() or set(encoded) != {'input_ids', 'attention_mask'}:
+                    raise
+                options = dict(skip_special_tokens=True, clean_up_tokenization_spaces=False)
+                prefix = _close_optional_edges_before_rejected_edge(tokenizer.decode(rejected.tokens, **options))
+                if prefix is None:
+                    raise
+                kept = tokenizer.encode(prefix, add_special_tokens=False)
+                remaining = output_budget - len(rejected.tokens)
+                if (not kept or remaining <= 0 or len(kept) + remaining > output_budget
+                        or tokenizer.decode(kept, **options) != prefix):
+                    raise
+            if kept is not None:
+                # Do not retain the first attempt's traceback and model cache
+                # while starting the continuation on the same GPU.
+                seeded = encoded['input_ids'].new_tensor(kept).unsqueeze(0)
+                previous_allowed = None
+                recalled = torch.cat((encoded['input_ids'][0], seeded[0]))
+                for position in range(count, len(recalled)):
+                    if int(recalled[position]) not in private_prefix(0, recalled[:position]):
+                        raise ValueError('semantic_optional_merge_prefix_invalid')
+                generation_stage('resuming_optional_edge_closed')
+                result = decode_to(dict(input_ids=recalled.unsqueeze(0),
+                    attention_mask=torch.cat((encoded['attention_mask'], torch.ones_like(seeded)), dim=-1)), remaining)
         tokens = result[0, count:]
         eos = tokenizer_data.eos_token_id if use_semantic_json else model.generation_config.eos_token_id
         eos = eos if isinstance(eos, list) else [eos]
