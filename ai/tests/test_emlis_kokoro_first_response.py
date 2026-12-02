@@ -43,13 +43,20 @@ def record(user, when, emotions, *, secret=False):
 ])
 def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         natural_case, qdb, monkeypatch, label, earlier, tier, memo, expected, paid_opening):
-    from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
 
     user, parent, service, calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
     selection = {**record(user, before, {label: 'strong' if label == '悲しみ' else 'medium'}), 'id': parent}
     previous = record(user, before - timedelta(days=1), earlier)
     fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
+    replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
+    candidate = fallback
+    if replay_model_opening:
+        candidate = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
+                     'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
+                     'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
+        fallback = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
 
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query('update public.emotions set created_at=$2,memo=$3,memo_action=\'\',emotions=$4,emotion_details=$5 where id=$1',
@@ -58,7 +65,9 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
     async def provider(material):
         calls.append(material)
-        return NaturalReply(fallback, 'self-hosted-test-9b', material.source_prefix_ref)
+        return NaturalReply(candidate, provider.model, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS if replay_model_opening else 'self-hosted-test-9b'
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
         assert user_id == user and current_id == parent and now == before

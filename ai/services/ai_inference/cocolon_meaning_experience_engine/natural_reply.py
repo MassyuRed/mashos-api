@@ -1746,11 +1746,25 @@ def _written_self_understanding_open_record(source):
 
 def preserve_self_understanding_opening_time(reply, material):
     """Keep a plainly authored prior view in the opening the 9B phrased as current."""
-    written = _written_self_understanding_open_record(json.loads(material.material_json))
-    opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
-    if written is None or opening is None:
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    source = json.loads(material.material_json)
+    written = _written_self_understanding_open_record(source)
+    if written is None:
         return reply
-    prior, _ = written
+    prior, focus = written
+    opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
+    if opening is None:
+        return reply
+
+    action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
+    visible = _top_level_text(reply.text) or ''
+    if action is not None and focus in visible:
+        action_object, _ = action[1]['target'].split('を', 1)
+        if (all(part not in source['current']['memo'] for part in action_object.split('の'))
+                and re.search(rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
+                    r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible) is not None):
+            return replace(reply, text=f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。')
 
     def comparison_text(text):
         # The live wording varied only in the activity particle, する/やる,
@@ -1821,7 +1835,8 @@ def _receive_written_self_understanding_change(match):
             '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
 
 
-def prepare_self_understanding_question_recovery(material, *, pending_question=None, prepared_answer=None):
+def prepare_self_understanding_question_recovery(material, *, pending_question=None, prepared_answer=None,
+                                                 first_skip=False):
     """Read explicit source evidence when the writer appends an unissued question."""
     from .emlis_question import _OPEN_SELF_UNDERSTANDING, PERSONAL_SELF_UNDERSTANDING_FOCUS
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -1829,6 +1844,13 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
     source = json.loads(material.material_json)
     if source['current']['emotions'] != ['自己理解'] or source['user_frame_feedback']:
         return None
+    if first_skip:
+        written = _written_self_understanding_open_record(source)
+        if written is None or source['current_answers'] or source['past_user_records']:
+            return None
+        prior, focus = written
+        return (f'{prior}と思っていたんですね。'
+                f'{focus}はまだ分からない、というところもEmlisに伝わりました。')
     if pending_question is not None:
         if pending_question.decision.target_kind != PERSONAL_SELF_UNDERSTANDING_FOCUS:
             return None
@@ -1917,6 +1939,14 @@ def preserve_standalone_question_opening(reply, original):
     visible = _top_level_text(reply.text)
     if visible is None:
         return reply
+    memo = (original.get('memo') or '').strip()
+    feeling = standalone_feeling_match(memo, original.get('memo_action') or '')
+    if (reply.model == QWEN_9B_NATURAL_ALIAS and feeling and original.get('emotions') == ['喜び']
+            and (feeling['adjective'] or '').startswith(('嬉し', 'うれし'))
+            and re.search(r'(?:弱い|中程度の|強い)強さで[^。！？]*感じ取れ', visible)
+            and re.search(r'(?:温かい|穏やかな|素敵な)一日を過ご', visible)):
+        quote = memo.rstrip('。．.')
+        return replace(reply, text=f'「{quote}」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。')
     closing = _OPENING_LISTENER_BURDEN.search(visible)
     end = closing.start() if closing else len(reply.text)
     advice = _OPENING_BEHAVIOR_ADVICE.search(reply.text, 0, end)
@@ -2504,6 +2534,9 @@ _INITIAL_CALM_TIED_TO_EVENT = re.compile(
     r'(?:(?:平穏な|穏やかな)気持ちで(?:過ごせた|過ごした|いられた)'
     r'|(?:平穏|穏やかさ|安心感)(?:があった|を感じた)|(?:少し)?(?:ほっと|安心)できた)'
     r'(?:よう)?(?:です(?:ね)?|なのですね|んですね|のですね)。)\Z')
+_INITIAL_CALM_WHOLE_DAY = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?P<claim>(?:平穏|穏やか)な気持ちで'
+    r'(?:過ごされた|過ごした|過ごせた)一日だった(?:ようです(?:ね)?|のですね|んですね)。)\s*\Z')
 _INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
 _INITIAL_PUBLIC_CALM_EVIDENCE = re.compile(r'和やか|なごやか|和ん|静か|笑顔|微笑')
 _INITIAL_PUBLIC_CALM_EFFECT = re.compile(
@@ -3250,7 +3283,7 @@ def _preserve_later_realization(text, written, current, history):
     return text[:start] + source['time'] + text[end:]
 
 
-def _preserve_initial_feeling_boundaries(text, original, written, source_text):
+def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(text)
@@ -3269,6 +3302,10 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text):
             if cause is not None:
                 return (text[:cause.start()] +
                         'その工夫のお話も、今回の穏やかな気持ちも、Emlisには伝わりました。')
+        # A feeling selection does not establish the duration of that feeling.
+        day = _INITIAL_CALM_WHOLE_DAY.search(visible) if free_reception else None
+        if day is not None and text[day.start('claim'):day.end('claim')] == day['claim']:
+            return text[:day.start()]
     if (selected != {'喜び', '不安'} or _INITIAL_EXPECTATION_FEELING_SOURCE.search(source_text)
             or not re.search(r'嬉しくな|うれしくな', written)):
         return text
@@ -3358,7 +3395,8 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     text = _preserve_later_realization(text, written, current, history)
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
-    text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history)
+    text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history,
+                                                free_reception=free_reception and not records)
     if free_reception and not records:
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)

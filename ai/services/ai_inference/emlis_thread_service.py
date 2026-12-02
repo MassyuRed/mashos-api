@@ -1620,10 +1620,10 @@ class EmlisThreadService:
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
                 and ((response_stage == 'FINAL' and not t['issued_count'] and has_reply_history)
                      or (response_stage == 'PRE_QUESTION' and next_question is not None)
-                     or (response_stage == 'REFINED' and prepared_meaning is not None))):
+                     or (response_stage == 'REFINED' and prepared_meaning is not None) or current_only)):
             self_understanding_recovery = prepare_self_understanding_question_recovery(
                 material, pending_question=next_question if response_stage == 'PRE_QUESTION' else None,
-                prepared_answer=prepared_meaning)
+                prepared_answer=prepared_meaning, first_skip=current_only)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening

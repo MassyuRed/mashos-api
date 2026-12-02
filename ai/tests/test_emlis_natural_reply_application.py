@@ -1026,6 +1026,50 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('authored_day', [False, True], ids=['real-9b-replay', 'authored-duration'])
+def test_free_calm_selection_does_not_extend_to_the_whole_day(authored_day, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '作った染め紙にしわが寄ったけれど、その場では失敗だとは思わなかった。'
+    if authored_day:
+        memo += 'その日は一日中穏やかに過ごせました。'
+    action = '帰りに傘を干しました。'
+    grounded = ('しわが寄った染め紙のことですが、その場では失敗だとは思わなかったんですね。'
+                'Emlis も、その「失敗だとは思わなかった」という気持ちを受け取りました。\n\n'
+                '帰りに傘を干したことも、その日の出来事として記録されています。')
+    raw = grounded + '平穏な気持ちで過ごされた一日だったようです。'
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == (raw if authored_day else grounded)
+    assert run(owner.get(user, parent)) == saved
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (None if authored_day else raw)
+    assert len(calls) == 1
+
+
+def test_free_calm_duration_repair_does_not_change_a_reported_quote():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
+    )
+
+    current = dict(memo='陶器の縁を見た。', memo_action='帰りに傘を干しました。', emotions=['平穏'])
+    request = NaturalReplyInput('source', json.dumps(dict(current=current), ensure_ascii=False))
+    reply = NaturalReply('陶器の縁を見たんですね。「平穏な気持ちで過ごされた一日だったようです。」',
+                         QWEN_9B_NATURAL_ALIAS, 'source')
+    assert preserve_initial_request_and_time(reply, request, free_reception=True) == reply
+
+
 _WIND_CHIME_MEMO = '今朝、作業室のそばの風鈴の音を聞いて、以前からあの短い音を聞くとほっとしていたんだと分かりました。'
 _WIND_CHIME_ACTION = '昼休みに小さな工具箱を拭きました。'
 _WIND_CHIME_OPENING = (

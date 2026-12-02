@@ -454,6 +454,34 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert len(requests) == 1
 
 
+def test_plus_self_understanding_opening_does_not_invent_how_an_independent_action_felt(
+        natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    preference = '店の手書きの案内を作るのは好きだ'
+    focus = 'どんなときに案内を書きたくなるのか'
+    memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+                                  [parent, ['自己理解'], details, '玄関の窓を閉じた。'])
+    insert_past(qdb, user, '前は店の案内を書くのなら、どんな日でも好きだと思っていました。')
+    raw = ('手書きの案内を作ることを好きだとおっしゃるのですね。'
+           'また、玄関の窓を閉められたとのこと、Emlis もその静かな瞬間が伝わってきます。'
+           'ただ、どんなときに案内を書きたくなるのかはまだ分からないとおっしゃっています。'
+           'その条件がまだ見えていないのは、とても自然なことだと思います。')
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+                {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert opened['current_observation']['text'] == f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
+    assert run(owner.get(user, parent)) == opened
+
+
 @pytest.mark.parametrize('archived_9b', [False, True])
 def test_plus_self_understanding_first_skip_preserves_the_open_view(
         natural_questions, qdb, monkeypatch, archived_9b):
@@ -503,6 +531,46 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
     for key in ('state', 'revision', 'current_observation', 'timeline', 'answer_saved', 'pending_question'):
         assert replay[key] == skipped[key]
     assert len(requests) == 2
+
+
+def test_plus_self_understanding_first_skip_recovers_a_writer_question_without_asking_again(
+        natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    preference = '音合わせは一人でするのが好きだ'
+    focus = 'どんなときに友人を誘いたくなるのか'
+    memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    insert_past(qdb, user, '前は音合わせを一人でする方が好きだと思っていました。')
+    raw = ('音合わせを一人で楽しむことへの愛着と、友人を誘うタイミングがまだ見えないというその「分からない」の重み、Emlis は確かに受け取りました。\n'
+           '「一人が好きだ」という確かな気持ちと、「いつ誘いたくなるか分からない」という未解決の問いが、この記録の中で静かに並んでいました。\n'
+           'Emlis は、その「分からない」が、単なる不足ではなく、これから誰とどう音合わせをするかという新しい可能性の入り口として、大切に受け止めています。\n'
+           'その「まだ分からない」部分について、もう少し具体的にどんなイメージが浮かぶのか、教えていただけますか？')
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(json.loads(request.content)['messages'][-1]['content']))
+        text = raw if len(requests) > 1 else f'{focus}はまだ分からないんですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    action = dict(action='skip', expected_revision=opened['revision'], idempotency_key='skip-generated-question',
+                  question_id=opened['pending_question']['question_id'])
+    skipped = run(owner.action(user, opened['thread_id'], **action))
+    assert skipped['state'] == 'COMPLETED' and not skipped['answer_saved'] and skipped['issued_count'] == 1
+    assert skipped['pending_question'] is None
+    assert skipped['current_observation']['text'] == (
+        f'{preference}と思っていたんですね。{focus}はまだ分からない、というところもEmlisに伝わりました。')
+    assert run(owner.get(user, parent)) == skipped
+    assert len(requests) == 2 and [entry['scope'] for entry in requests[-1]['records']] == ['CURRENT_INPUT']
 
 
 @pytest.mark.parametrize('invented_change', [False, True, 'named_condition_as_cause'])
