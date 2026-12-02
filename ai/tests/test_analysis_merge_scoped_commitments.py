@@ -77,6 +77,46 @@ def test_merge_can_compare_explicit_choices_bound_to_the_same_written_deadline(
         assert pairs == ()
 
 
+@pytest.mark.parametrize('variant', ['recorded', 'other-record', 'fragment', 'wish', 'missing-condition'])
+def test_grouped_merge_recovers_a_choice_complete_in_its_own_action_field(variant):
+    complete_refusal = '返す時刻が決まらなかったので、私はフィルムカメラの貸し出しを引き受けませんでした。'
+    refusal = '私はフィルムカメラの貸し出しを引き受けませんでした。' if variant == 'missing-condition' else complete_refusal
+    agreement = '返す時刻を午後3時までと決められたので、私はフィルムカメラの貸し出しを引き受けました。'
+    thought = '以前からの知人に週末だけ貸してほしいと頼まれました。'
+    fields = [
+        dict(field=1, record=3 if variant == 'other-record' else 1, field_path='memo', text=thought),
+        dict(field=2, record=1, field_path='memo_action', text=refusal),
+        dict(field=3, record=2, field_path='memo', text=agreement),
+    ]
+    for field in fields:
+        field.update(source_role='ORIGINAL_INPUT',
+                     fragment_is_complete_field=not (field['field'] == 2 and variant == 'fragment'))
+    nodes = [
+        dict(node_id='n1', perspective='SELF', units=[dict(
+            source_mode='PERSON_WISH' if variant == 'wish' else 'RECORDED', unknowns=[],
+            evidence=[dict(field=1, quote=thought), dict(field=2, quote=refusal)])]),
+        dict(node_id='n2', perspective='SELF', units=[dict(
+            source_mode='RECORDED', unknowns=[], evidence=[dict(field=3, quote=agreement)])]),
+    ]
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    result = core._v3_read_grouped_merge_choices(prepared, dict(fields=fields, field_manifest=fields), nodes, retained)
+    if variant != 'recorded':
+        assert result == retained == []
+        return
+
+    axis, = result
+    assert axis['scope'] == 'across_records'
+    assert set(axis['node_refs']) == {'n1', 'n2'}
+    assert '返す時刻が決まったかどうか' in axis['criterion']
+    assert '引き受けました' in axis['description'] and '引き受けませんでした' in axis['description']
+    group = retained[0][1]['witnessed_grouped_merge_choices']
+    assert [node['units'][0]['evidence'][0]['quote'] for node in group['nodes']] == [refusal, agreement]
+    edge, = group['edges']
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+
+
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source

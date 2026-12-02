@@ -4759,11 +4759,17 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
     original_roots = {}
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
         number = field['field']
+        same_record_fields = record_fields[field['record']]
+        # A complete action field can prove its own choice even when the
+        # model grouped it with the other field from the same record.
+        recorded_action = (field['field_path'] == 'memo_action' and unit['source_mode'] == 'RECORDED'
+                           and not unit['unknowns']
+                           and all(root['field'] in same_record_fields for root in unit['evidence']))
         if (node['perspective'] == 'SELF' and len(quote) <= 80 and quote == field['text']
                 and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
                 and field['source_role'] == 'ORIGINAL_INPUT'
-                and (field['field_path'] == 'memo' or unit['source_mode'] == 'RECORDED' and not unit['unknowns'])
-                and field.get('fragment_is_complete_field') and record_fields[field['record']] == [number]):
+                and field.get('fragment_is_complete_field')
+                and (recorded_action or (field['field_path'] == 'memo' and same_record_fields == [number]))):
             original_roots.setdefault(number, (quote, node['node_id']))
 
     witnesses, source_nodes, edges, bindings = [], {}, [], []

@@ -2634,8 +2634,7 @@ def test_normal_reply_entry_returns_pending_before_model_and_meta_survives_sanit
     monkeypatch.setattr("emlis_thread_factory.application_thread_service", lambda: service)
 
     async def scenario():
-        snapshot = await service.store.read(user, input_id=parent)
-        reply = await render_emlis_ai_reply(user_id=user, subscription_tier="free", current_input=snapshot["original"])
+        reply = await render_emlis_ai_reply(user_id=user, subscription_tier="free", current_input={"id": parent})
         assert not calls and reply.comment_text == ""
         public = build_public_emlis_input_feedback_meta(reply.meta, comment_text_present=False, subscription_tier="free")
         assert "thread_reply_pending" in public["rejection_reasons"]
