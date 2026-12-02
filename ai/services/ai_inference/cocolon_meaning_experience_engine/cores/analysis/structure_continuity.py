@@ -142,7 +142,7 @@ def _reproves(new, old, *, require_compared_expansion=True):
 def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope_roots):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
-        _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
+        _COMPARED_CHOICE_FORMS, _bound_role_choice, _original_choice_condition, _original_complete_choice,
         _primary_structure_text_key, _scoped_choice_outcome_key, _scoped_concession_to_choice,
         _semantic_display_sentences, _semantic_map_evidence,
     )
@@ -157,9 +157,11 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
     choices_by_root, scopes_by_root, records_by_outcome = {}, {}, {}
     for field in material['fields']:
         quote = field['text']
-        case = _original_complete_choice(field, quote, sentences)
-        concession = _scoped_concession_to_choice(field) if case is None else None
-        if case is None and concession is None:
+        role_scope = (_bound_role_choice(field, quote, allow_reported_concession=True)
+                      if (field['source_role'], field['field_path']) == ('ORIGINAL_INPUT', 'memo') else None)
+        case = _original_complete_choice(field, quote, sentences) if role_scope is None else None
+        concession = _scoped_concession_to_choice(field) if case is None and role_scope is None else None
+        if case is None and concession is None and role_scope is None:
             continue
         record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
         corroboration = None
@@ -174,8 +176,14 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
                 if scope_root in additional_scope_roots:
                     corroboration = scope_root
         else:
-            target, _, outcome, _ = case
-            condition = _original_choice_condition(quote)
+            if role_scope is not None:
+                choice, reason, target = role_scope
+                qualifier = reason['qualifier'] or ''
+                condition = f'{qualifier}{reason["activity"]}する範囲を自分で{reason["ability"]}'
+                outcome = choice[2][0]
+            else:
+                target, _, outcome, _ = case
+                condition = _original_choice_condition(quote)
             choices_by_root[root['evidence_id']] = target, condition, outcome
         records_by_outcome.setdefault((target, condition, outcome), set()).add((record, corroboration))
 

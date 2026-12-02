@@ -1831,6 +1831,78 @@ def test_v3_compares_only_the_opposite_written_decisions_about_the_same_role(fir
     assert axis['description'] in description
 
 
+@pytest.mark.parametrize('scenario_kind', [
+    'independent', 'unrelated', 'same_venue', 'different_venues',
+    'same_venue_counterexample', 'different_venue_later', 'long_unrenderable_edge',
+])
+def test_role_scope_adds_an_independent_reading_only_when_other_records_allow_it(scenario_kind):
+    first = '自分で準備できたので、私は資料確認を引き受けた。'
+    second = '相手が困っていたので、私は資料確認を引き受けた。'
+    accepted = '案内できる範囲を自分で決められたので、展示会の案内係を引き受けました。'
+    refused = '案内する範囲を自分で決められなかったので、展示会の案内係は断りました。'
+    if scenario_kind in ('same_venue', 'different_venues', 'same_venue_counterexample', 'different_venue_later'):
+        accepted = '公民館で' + accepted
+        refused = ('体育館で' if scenario_kind == 'different_venues' else '公民館で') + refused
+    elif scenario_kind == 'long_unrenderable_edge':
+        accepted = '市民交流センターで' + accepted.replace('展示会の案内係', '春の市民講座の学習支援案内係')
+        refused = '市民交流センターで' + refused.replace('展示会の案内係', '春の市民講座の学習支援案内係')
+    notes = [first, second, accepted, refused]
+    if scenario_kind in ('same_venue_counterexample', 'different_venue_later'):
+        place = '体育館で' if scenario_kind == 'different_venue_later' else '公民館で'
+        notes.append(place + '案内できる範囲を自分で決められたけれど、展示会の案内係は断りました。')
+    elif scenario_kind == 'unrelated':
+        notes.append('帰ってから本棚を片づけました。')
+    original_axis = dict(scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
+        decision_factor='引き受ける理由', criterion='同じ資料確認でも、引き受ける理由は場面ごとに違っています。',
+        case_reading='自分で準備できたときは資料確認を引き受けました。'
+                     '相手が困っていたときも資料確認を引き受け、引き受ける理由が異なっています。',
+        heading='同じ手伝いを選んだ二つの場面')
+    def build_from_records(records):
+        prepared, plan, bodies = scenario(*records, version='karen.v3')
+        nodes = core._semantic_v4_join(plan, bodies)
+        candidate = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
+            qualification_review={}, edges=[], primary_structures=[original_axis],
+            overview=dict(node_refs=[node['node_id'] for node in nodes],
+                          title_proposal='', title=f'{len(records)}件の記録を振り返って'))
+        raw_plan = packet(prepared, [[[(index, note)]] for index, note in enumerate(records, 1)])
+        artifact, coverage = _build_role_scope_artifact(prepared, raw_plan, plan, bodies, candidate)
+        return prepared, artifact, coverage
+
+    prepared, artifact, coverage = build_from_records(notes)
+    assert coverage['mapped_count'] == len(notes)
+
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    plus, description = service.map_projection_for_plan(graph, 'plus')
+    axes = plus['overview']['primary_structures']
+    assert axes[0]['description'] == original_axis['criterion'] + original_axis['case_reading']
+    if scenario_kind in ('different_venues', 'same_venue_counterexample', 'different_venue_later', 'long_unrenderable_edge'):
+        assert len(axes) == 1
+        assert all(edge['from_ref'] != 'n3' for edge in plus['edges'])
+        if len(notes) == 5:
+            from cocolon_meaning_experience_engine.cores.analysis import structure_continuity as continuity
+            _, previous, _ = build_from_records(notes[:4])
+            previous_axes = previous.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures']
+            previous_proof = previous.private_evidence()['graph']['meaning_review'][continuity.REVIEW_KEY]
+            current = continuity.reconcile_admitted_structure_order(artifact, previous_axes, previous_proof,
+                                                                   prepared=prepared)
+            assert len(previous_axes) == 2
+            if scenario_kind == 'different_venue_later':
+                assert current is None
+            else:
+                assert current.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures'] == (
+                    graph['overview']['primary_structures'])
+        return
+
+    assert len(axes) == 2
+    role_axis = axes[1]
+    assert role_axis['title'] == '展示会の案内係を引き受けるかの分かれ目'
+    prefix = '公民館で' if scenario_kind == 'same_venue' else ''
+    assert f'この二つの記録では、{prefix}案内する範囲を自分で決められるかで、展示会の案内係を引き受けるかが変わりました。' in description
+    assert role_axis['node_refs'] == ['n3', 'n4']
+    role_edge, = [edge for edge in plus['edges'] if edge['from_ref'] == 'n3']
+    assert role_edge['relation_kind'] == 'CONTEXT_CONTRAST' and role_edge['to_ref'] == 'n4'
+
+
 def _build_role_scope_artifact(prepared, raw_plan, plan, bodies, candidate):
     receipts = []
     for phase, authored in zip(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES,

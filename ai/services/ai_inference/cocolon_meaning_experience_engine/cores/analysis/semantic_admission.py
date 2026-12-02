@@ -3638,9 +3638,10 @@ _CHOICE_ACTION = (
 _CHOICE_ARGUMENT = re.compile(r'(?:(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*)?'
     r'(?:[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,48}(?:を))?')
 _ROLE_CHOICE_CONDITION = re.compile(
-    r'(?:[一-鿿々ァ-ヺ0-9０-９ー]{1,12}(?:に|で))?'
+    r'(?P<qualifier>[一-鿿々ァ-ヺ0-9０-９ー]{1,12}(?:に|で))?'
     r'(?P<activity>[一-鿿々ァ-ヺー]{2,12})(?:できる|する)範囲を自分で'
     r'(?P<ability>決められた|決められなかった)')
+_ROLE_CHOICE_CONCESSION = re.compile(r'(?:けれど(?:も)?|が)[、，,]')
 _ROLE_CHOICE_ACTION = re.compile(
     r'(?:(?:私|わたし|自分|僕|ぼく)(?:は|が)[、，, ]*)?'
     r'(?P<role>(?:[一-鿿々ァ-ヺ0-9０-９ー]{1,18}の){0,2}'
@@ -3669,13 +3670,15 @@ def _choice_added_action(text, source):
     return any(action.search(text) and not action.search(source) for action in _CHOICE_ADDED_ACTIONS)
 
 
-def _bound_role_choice(field, quote):
+def _bound_role_choice(field, quote, *, allow_reported_concession=False):
     """Bind a whole written choice about the scope of one particular role."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
     if field['text'] != quote or not field.get('fragment_is_complete_field', True):
         return None
     link = _CHOICE_LINK.search(quote)
+    if link is None and allow_reported_concession:
+        link = _ROLE_CHOICE_CONCESSION.search(quote)
     if link is None:
         return None
     condition = quote[:link.start()]
@@ -4153,14 +4156,22 @@ def _v3_read_confirmed_choice_contrast(prepared, material, nodes, authored_axes)
     return display
 
 
-def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained):
-    """Compare opposite outcomes only for the same written role and condition."""
+def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained, *, existing=()):
+    """Compare opposite written decisions about a role without dropping other roles."""
     if (prepared.map_correction_sources_json or prepared.active_source_updates
-            or len(material['records']) != 2):
+            or material.get('omitted_ranges') or len(existing) >= 3):
         return []
     sentences = _semantic_display_sentences(material)
+    origins = _primary_structure_origins(material, nodes)
+    occupied_nodes = {ref for axis in existing for ref in axis['node_refs']}
+    occupied_records = {field['record'] for node, _, field, _ in origins.values()
+                        if node['node_id'] in occupied_nodes}
+    fields_by_record = {}
+    for field in material['fields']:
+        fields_by_record.setdefault(field['record'], []).append(field['text'])
     cases = {}
-    for anchor, origin in _primary_structure_origins(material, nodes).items():
+    extended_history = len(material['records']) > 2
+    for anchor, origin in origins.items():
         node, unit, field, quote = origin
         if ((field['source_role'], field['field_path']) != ('ORIGINAL_INPUT', 'memo')
                 or len(unit['evidence']) != 1 or unit['unknowns']):
@@ -4169,36 +4180,63 @@ def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained):
         if role_choice is None or _choice_from_origin(origin, sentences) != role_choice[0]:
             continue
         choice, reason, role = role_choice
-        if reason['ability'] in cases:
-            return []
-        cases[reason['ability']] = (field['record'], node['node_id'], anchor, quote, choice, role, reason['activity'])
-    if set(cases) != {'決められた', '決められなかった'}:
-        return []
-    accepted, refused = cases['決められた'], cases['決められなかった']
-    accepted_record, accepted_node, accepted_anchor, accepted_quote, accepted_choice, role, activity = accepted
-    refused_record, refused_node, refused_anchor, refused_quote, refused_choice, other_role, other_activity = refused
-    accepted_condition, _, (_, accepted_action), _ = accepted_choice
-    refused_condition, _, (_, refused_action), _ = refused_choice
-    if (role != other_role or activity != other_activity
-            or accepted_record == refused_record or accepted_node == refused_node
-            or accepted_action != '引き受けました' or refused_action != '断りました'):
-        return []
-    title = '自分で決められる範囲'
-    criterion = f'この二つの記録では、{activity}する範囲を自分で決められるかで、{role}を引き受けるかが変わりました。'
-    comparison = f'{accepted_condition}ので、{role}を{accepted_action}。{refused_condition}ので、{role}を{refused_action}。'
-    refs = [accepted_node, refused_node]
-    anchors = [accepted_anchor, refused_anchor]
-    visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + comparison,
-                   node_refs=refs)
-    _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
-    _semantic_v14_visible_text(prepared, (title, visible['description']), (accepted_quote, refused_quote))
-    if retained is not None:
-        retained.append((visible, dict(anchors=anchors, witnessed_choice_fallback=True)))
-    edge = _v3_choice_contrast_edge(refs, (accepted_choice, refused_choice), edges,
-                                   units=[anchor.rsplit('.', 1)[0] for anchor in anchors])
-    if edge is not None:
-        edges.append(edge)
-    return [visible]
+        qualifier = reason['qualifier'] if extended_history else None
+        outcomes = cases.setdefault((role, reason['activity'], qualifier), {})
+        outcomes.setdefault(reason['ability'], {}).setdefault(field['record'], (node['node_id'], anchor, quote, choice))
+
+    axes = []
+    titles = {axis['title'] for axis in existing}
+    for (role, activity, qualifier), outcomes in cases.items():
+        if len(axes) + len(existing) >= 3 or len(edges) >= 48:
+            break
+        accepted = outcomes.get('決められた', {})
+        refused = outcomes.get('決められなかった', {})
+        if len(accepted) != 1 or len(refused) != 1:
+            continue
+        (accepted_record, (accepted_ref, accepted_anchor, accepted_quote, accepted_choice)), = accepted.items()
+        (refused_record, (refused_ref, refused_anchor, refused_quote, refused_choice)), = refused.items()
+        accepted_condition, _, (_, accepted_action), _ = accepted_choice
+        refused_condition, _, (_, refused_action), _ = refused_choice
+        records = {accepted_record, refused_record}
+        refs = [accepted_ref, refused_ref]
+        # A mention of the same role elsewhere may limit this reading even if
+        # the model did not select it. Read every field, including supplements.
+        if (len(records) != 2 or len(set(refs)) != 2 or not records.isdisjoint(occupied_records)
+                or not occupied_nodes.isdisjoint(refs)
+                or any(role in text for record, texts in fields_by_record.items() if record not in records
+                       for text in texts)
+                or accepted_action != '引き受けました' or refused_action != '断りました'):
+            continue
+        title = f'{role}を引き受けるかの分かれ目' if extended_history else '自分で決められる範囲'
+        factor = f'{qualifier or ""}{activity}する範囲を自分で決められるか'
+        criterion = f'この二つの記録では、{factor}で、{role}を引き受けるかが変わりました。'
+        comparison = f'{accepted_condition}ので、{role}を{accepted_action}。{refused_condition}ので、{role}を{refused_action}。'
+        visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + comparison,
+                       node_refs=refs)
+        if title in titles or not all(_semantic_map_text(text, limit) for text, limit in (
+                (title, 60), (criterion, 160), (visible['description'], 360))):
+            continue
+        anchors = [accepted_anchor, refused_anchor]
+        units = [anchor.rsplit('.', 1)[0] for anchor in anchors]
+        edge = _v3_choice_contrast_edge(refs, (accepted_choice, refused_choice), edges, units=units)
+        if extended_history and edge is None and not any(
+                existing_edge['relation_kind'] == 'CONTEXT_CONTRAST'
+                and {existing_edge['from_unit'], existing_edge['to_unit']} == set(units)
+                for existing_edge in edges):
+            continue
+        _check_public_primary_structures([visible], {node['node_id'] for node in nodes})
+        _semantic_v14_visible_text(prepared, (title, visible['description']), (accepted_quote, refused_quote))
+        if retained is not None:
+            retained.append((visible, dict(anchors=anchors, decision_factor=role + 'の' + factor,
+                case_reading=comparison, witnessed_choice_fallback=True, witnessed_original_choice_pairs=[anchors],
+                witnessed_original_choice_group=f'{role}を引き受ける')))
+        if edge is not None:
+            edges.append(edge)
+        axes.append(visible)
+        titles.add(title)
+        occupied_records.update(records)
+        occupied_nodes.update(refs)
+    return axes
 
 
 _COMPARED_CHOICE_FORMS = (
@@ -5776,8 +5814,11 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes, edges,
                         retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes,
                         unshown_scopes=unshown_scopes)
-                elif stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
-                    _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
+                elif stage is None and direct_structure_reading:
+                    axes.extend(_v3_read_witnessed_role_scope(prepared, material, nodes, edges,
+                                                            retained_axes, existing=axes))
+                    if prepared.recover_witnessed_structures:
+                        _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
                 axes = _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained_axes)
             if not axes and not material.get('history_stage'):
