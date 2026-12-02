@@ -1709,7 +1709,8 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         read_past_self_assessment, source_context_allows_finite_hints,
     )
     from cocolon_meaning_experience_engine.piece_refined import (
-        OPEN_FOCUS_STATEMENT_STOPS, PieceAnsweredSelfUnderstanding, saved_open_focus_sentences,
+        OPEN_FOCUS_STATEMENT_STOPS, PieceAnsweredSelfUnderstanding, _saved_open_focus_paragraphs,
+        saved_open_focus_sentences,
     )
 
     thread = prepared.thread
@@ -1726,16 +1727,19 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS) for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
-    # The attached answer shares the focus paragraph. A separate action takes a paragraph of its own.
-    memo_sentence_limit = 2 if action else 3
-    if (not 1 <= len(sentences) <= memo_sentence_limit or focus is None or wish is None
+    # The attached answer shares the focus paragraph. Only a separate action takes another paragraph.
+    if (not 1 <= len(sentences) <= 3 or len(_saved_open_focus_paragraphs(memo)) + bool(action) > 3
+            or focus is None or wish is None
             or wish['wish'].removesuffix('たくない').removesuffix('たい') != focus['activity']
             or 'は' in wish['condition'] or not source_context_allows_finite_hints(wish['condition'], focus['activity'])):
         return None
     nuclei = [node for node in prepared.original_plan.nuclei if node.source_fields == ('memo',)]
-    if len(nuclei) != len(sentences) or any(
-            len(node.source_span_ids) != 1 or node.grounding_kind != 'explicit' or node.retention != 'required'
-            or node.semantic_frame.actor != 'current_user' for node in nuclei):
+    # The questioned focus must be required. Earlier appraisals can have lower
+    # reply priority, but Piece keeps them only as exact, explicitly written text.
+    if (len(nuclei) != len(sentences) or nuclei[-1].retention != 'required' or any(
+            len(node.source_span_ids) != 1 or node.grounding_kind != 'explicit'
+            or node.retention not in {'required', 'should'} or node.semantic_frame.actor != 'current_user'
+            for node in nuclei)):
         return None
     resolver = thread.resolver()
     spans = tuple(resolver.resolve(node.source_span_ids[0]).raw_text for node in nuclei)

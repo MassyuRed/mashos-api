@@ -488,6 +488,11 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
         id='grouped-thought-with-action'),
     pytest.param(
+        '押し花は一人で続ける方が好きだと思っていました。\n\n台紙を選ぶ作業も好きだと思っていました。どんなときに友人へ相談したくなるのかはまだ分からない。',
+        '棚の扉を閉じた。',
+        '先に用途を決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        id='three-thought-sentences-two-paragraphs-with-action'),
+    pytest.param(
         '下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
         '',
         '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
@@ -625,11 +630,6 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
         from cocolon_meaning_experience_engine.piece_semantic_admission import (
             PIECE_FIELD_SLOTS_FORMAT, prepare_piece_model_request, receive_piece_model_candidate,
         )
-        import api_piece_v2
-        import piece_v2_owner_service
-        from piece_v2_runtime_control import create_piece_preview_application
-        from test_cmee_piece_request_saved_pipeline import load_legacy_piece_detail
-
         model_request = prepare_piece_model_request(request, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
         options = dict(finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
                        realization_profile=MODEL_MEMO_SELECTION_PROFILE)
@@ -643,6 +643,12 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             changed = json.dumps({'field_blocks': fields}, ensure_ascii=False)
             rejected = receive_piece_model_candidate(model_request, raw_output=changed, **options)
             assert rejected.status == 'INVALID_FORMAT' and rejected.raw_output == changed
+
+    if grouped:
+        import api_piece_v2
+        import piece_v2_owner_service
+        from piece_v2_runtime_control import create_piece_preview_application
+        from test_cmee_piece_request_saved_pipeline import load_legacy_piece_detail
 
         owner, piece_id = state['owner'], result['persisted_row']['id']
 
@@ -668,7 +674,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
         detail, export = run(read_artifacts())
         assert detail.status_code == export.status_code == 200
         assert detail.json() == export.json() == result['detail']
-    if grouped:
+
         from ai.tools.serve_emlis_natural_reply import piece_output_schema
 
         writer = seen[0]['prepared']['control']
@@ -742,6 +748,10 @@ def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(
         'どんなときに友人へ飾り付けを頼みたくなるのかはまだ分からない。',
         '物置の窓を閉じた。', '材料を用意できたら、手紙を書きたいと思いました。',
         id='conditional-tara-different-activity'),
+    pytest.param(
+        '押し花は一人で続ける方が好きだと思っていました。\n\n台紙を選ぶ作業も好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
+        '棚の扉を閉じた。', '先に用途を決められる日なら、友人へ相談したいと思いました。',
+        id='separate-action-would-need-a-fourth-paragraph'),
 ])
 def test_plus_open_focus_does_not_extend_answer_admission(natural_refined_db, monkeypatch, memo, action, answer):
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan

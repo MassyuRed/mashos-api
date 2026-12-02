@@ -1875,7 +1875,8 @@ def test_v3_compares_only_the_opposite_written_decisions_about_the_same_role(fir
 
 
 @pytest.mark.parametrize('scenario_kind', [
-    'independent', 'unrelated', 'same_venue', 'different_venues',
+    'independent', 'unrelated', 'other_person_same_role', 'wish_for_same_role', 'ambiguous_same_role',
+    'same_venue', 'different_venues',
     'same_venue_counterexample', 'different_venue_later', 'long_unrenderable_edge',
 ])
 def test_role_scope_adds_an_independent_reading_only_when_other_records_allow_it(scenario_kind):
@@ -1895,6 +1896,12 @@ def test_role_scope_adds_an_independent_reading_only_when_other_records_allow_it
         notes.append(place + '案内できる範囲を自分で決められたけれど、展示会の案内係は断りました。')
     elif scenario_kind == 'unrelated':
         notes.append('帰ってから本棚を片づけました。')
+    elif scenario_kind == 'other_person_same_role':
+        notes.append('同僚が展示会の案内係を引き受けました。')
+    elif scenario_kind == 'wish_for_same_role':
+        notes.append('私は展示会の案内係を引き受けたくないと思いました。')
+    elif scenario_kind == 'ambiguous_same_role':
+        notes.append('展示会の案内係を引き受けたいと思っていたが、結局は展示会の案内係を断った。')
     original_axis = dict(scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
         decision_factor='引き受ける理由', criterion='同じ資料確認でも、引き受ける理由は場面ごとに違っています。',
         case_reading='自分で準備できたときは資料確認を引き受けました。'
@@ -1918,10 +1925,11 @@ def test_role_scope_adds_an_independent_reading_only_when_other_records_allow_it
     plus, description = service.map_projection_for_plan(graph, 'plus')
     axes = plus['overview']['primary_structures']
     assert axes[0]['description'] == original_axis['criterion'] + original_axis['case_reading']
-    if scenario_kind in ('different_venues', 'same_venue_counterexample', 'different_venue_later', 'long_unrenderable_edge'):
+    if scenario_kind in ('different_venues', 'same_venue_counterexample', 'different_venue_later', 'long_unrenderable_edge',
+                         'ambiguous_same_role'):
         assert len(axes) == 1
         assert all(edge['from_ref'] != 'n3' for edge in plus['edges'])
-        if len(notes) == 5:
+        if scenario_kind in ('same_venue_counterexample', 'different_venue_later'):
             from cocolon_meaning_experience_engine.cores.analysis import structure_continuity as continuity
             _, previous, _ = build_from_records(notes[:4])
             previous_axes = previous.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures']

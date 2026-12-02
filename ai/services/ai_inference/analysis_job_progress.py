@@ -48,7 +48,7 @@ class MapHistoryProgress:
 
     @property
     def has_split_progress(self):
-        return self.split_required or bool(self.responses or self.leaf_phases)
+        return self.split_required or bool(self.responses or self.leaf_phases or self.merge_phases)
 
     def clear_leaf(self):
         self.leaf_request_ref = None
@@ -302,9 +302,18 @@ async def map_merge_phase_responses(source, prepared):
     """Recover admitted MERGE phases for this exact request and history window."""
     callbacks = _callbacks.get()
     history = callbacks[2] if callbacks is not None else None
-    if (history is None or not history.responses
+    if (history is None or history.source is not source
             or history.source_identity != (prepared.source_guard, prepared.parent.request_ref)):
         return None
+    if not history.responses:
+        from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisSemanticHistoryPriorLeaf
+
+        # A new record with no admissible text can leave every LEAF unchanged.
+        # Its already qualified carried leaves allow an in-process MERGE retry.
+        # The existing SQL checkpoint still requires a leaf from this request.
+        if not prepared.leaves or not all(type(receipt) is AnalysisSemanticHistoryPriorLeaf
+                                          for _, receipt in prepared.leaves):
+            return None
     if history.merge_request_ref != prepared.request_ref:
         history.clear_merge()
         history.merge_request_ref = prepared.request_ref

@@ -3647,6 +3647,10 @@ _ROLE_CHOICE_ACTION = re.compile(
     r'(?P<role>(?:[一-鿿々ァ-ヺ0-9０-９ー]{1,18}の){0,2}'
     r'[一-鿿々ァ-ヺ0-9０-９ー]{0,18}(?:役|係|担当))'
     r'(?:を|は)(?P<choice>引き受けた|引き受けました|断った|断りました)')
+_ROLE_OTHER_ACTOR = re.compile(r'(?:姉|妹|兄|弟|母|父|友人|同僚|先輩|後輩|上司|相手)(?:は|が)[、，, ]*')
+_ROLE_CHOICE_WISH = re.compile(
+    r'(?:引き受け|断り)(?:たい|たくない|たかった|たくなかった)(?:です|と思(?:う|います|った|いました))?'
+    r'|(?:引き受け|断り)たくありません(?:でした)?')
 _CHOICE_LOCATION = re.compile(r'^[^、，,。]{1,24}(?:では|には|時は|ときは)[、，,]\s*')
 _CHOICE_TERM = re.compile(r'[一-鿿々ァ-ヺー][ぁ-ゖ一-鿿々ァ-ヺー0-9]{2}')
 _CHOICE_CASE_BOUNDARY = re.compile(
@@ -4156,6 +4160,21 @@ def _v3_read_confirmed_choice_contrast(prepared, material, nodes, authored_axes)
     return display
 
 
+def _role_mention_is_wish_or_other_choice(field, role):
+    """A complete clause can establish a wish or somebody else's choice."""
+    if (field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] not in ('memo', 'memo_action')
+            or field.get('fragment_is_complete_field') is False):
+        return False
+    before, _, after = field['text'].partition(role)
+    if not after.startswith(('を', 'は')):
+        return False
+    ending = after[1:].removesuffix('。')
+    if _ROLE_OTHER_ACTOR.fullmatch(before):
+        return any(ending in forms[1:] for forms in _CHOICE_ACTION[:2])
+    return ((not before or _CHOICE_SELF_ACTOR.fullmatch(before) is not None)
+            and _ROLE_CHOICE_WISH.fullmatch(ending) is not None)
+
+
 def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained, *, existing=()):
     """Compare opposite written decisions about a role without dropping other roles."""
     if (prepared.map_correction_sources_json or prepared.active_source_updates
@@ -4168,7 +4187,7 @@ def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained, *,
                         if node['node_id'] in occupied_nodes}
     fields_by_record = {}
     for field in material['fields']:
-        fields_by_record.setdefault(field['record'], []).append(field['text'])
+        fields_by_record.setdefault(field['record'], []).append(field)
     cases = {}
     extended_history = len(material['records']) > 2
     for anchor, origin in origins.items():
@@ -4199,12 +4218,12 @@ def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained, *,
         refused_condition, _, (_, refused_action), _ = refused_choice
         records = {accepted_record, refused_record}
         refs = [accepted_ref, refused_ref]
-        # A mention of the same role elsewhere may limit this reading even if
-        # the model did not select it. Read every field, including supplements.
+        # Read all fields, including supplements, for potentially conflicting
+        # choices. A complete wish or another person's choice is a separate scene.
         if (len(records) != 2 or len(set(refs)) != 2 or not records.isdisjoint(occupied_records)
                 or not occupied_nodes.isdisjoint(refs)
-                or any(role in text for record, texts in fields_by_record.items() if record not in records
-                       for text in texts)
+                or any(role in field['text'] and not _role_mention_is_wish_or_other_choice(field, role)
+                       for record, fields in fields_by_record.items() if record not in records for field in fields)
                 or accepted_action != '引き受けました' or refused_action != '断りました'):
             continue
         title = f'{role}を引き受けるかの分かれ目' if extended_history else '自分で決められる範囲'
