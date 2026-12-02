@@ -613,6 +613,53 @@ def test_plus_self_understanding_first_skip_recovers_a_writer_question_without_a
     assert len(requests) == 2 and [entry['scope'] for entry in requests[-1]['records']] == ['CURRENT_INPUT']
 
 
+@pytest.mark.parametrize(('view', 'finish'), [
+    ('台所の片づけを人と進めるのは苦手だ', 'answer'),
+    ('台所の片づけを人と進めるのは好きではない', 'skip'),
+])
+def test_plus_self_understanding_keeps_the_authored_past_appraisal(
+        natural_questions, qdb, monkeypatch, view, finish):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    focus = 'どんなときに家族へ声をかけたくなるのか'
+    memo = f'{view}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+                                  [parent, ['自己理解'], details, '物置の扉を閉じた。'])
+    replies = iter((f'{view}と思っていらっしゃるのですね。{focus}はまだ分からないんですね。',
+                    '苦手意識が消えて、次の一歩に進めそうですね。もう少し教えてもらえますか？'))
+
+    def complete(request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(replies)}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert opened['current_observation']['text'] == f'{view}と思っていたんですね。{focus}はまだ分からないんですね。'
+    assert run(owner.get(user, parent)) == opened
+    if finish == 'answer':
+        wish = '分け方を先に相談できる朝なら、家族へ声をかけたい'
+        completed = run(answer(owner, user, opened, wish + 'と思いました。'))
+        expected = f'{wish}と思ったと聞けて、Emlisはうれしいです。'
+    else:
+        completed = run(owner.action(user, opened['thread_id'], action='skip',
+                        expected_revision=opened['revision'], idempotency_key='skip-written-appraisal',
+                        question_id=opened['pending_question']['question_id']))
+        expected = f'{focus}はまだ分からない、というところもEmlisに伝わりました。'
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['answer_saved'] == (finish == 'answer')
+    assert completed['pending_question'] is None
+    assert completed['current_observation']['text'] == f'{view}と思っていたんですね。{expected}'
+    assert run(owner.get(user, parent)) == completed
+
+
 @pytest.mark.parametrize('invented_change', [False, True, 'named_condition_as_cause'])
 def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing_change(
         natural_questions, qdb, monkeypatch, invented_change):

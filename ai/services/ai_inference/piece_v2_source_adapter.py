@@ -1705,7 +1705,9 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         _OPEN_SELF_UNDERSTANDING, PERSONAL_SELF_UNDERSTANDING_FOCUS,
     )
     from cocolon_meaning_experience_engine.natural_reply import _SELF_UNDERSTANDING_CONDITIONAL_WISH
-    from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
+    from cocolon_meaning_experience_engine.natural_reply_cognition import (
+        read_past_self_assessment, source_context_allows_finite_hints,
+    )
     from cocolon_meaning_experience_engine.piece_refined import PieceAnsweredSelfUnderstanding
 
     thread = prepared.thread
@@ -1742,8 +1744,15 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         # value evidence and the full past-preference wording in that case.
         is_preference = (frame.predicate_kind == 'value' or (
             frame.predicate_kind == 'action' and 'detected_type:value' in frame.attribute_codes))
-        if (not is_preference or not spans[0].endswith('好きだと思っていました')
-                or not source_context_allows_finite_hints(spans[0].removesuffix('と思っていました'))):
+        previous = spans[0]
+        is_established_preference = (is_preference and previous.endswith('好きだと思っていました')
+                                     and source_context_allows_finite_hints(previous.removesuffix('と思っていました')))
+        # The general reader can label a bounded past appraisal as an event.
+        # Admit its exact uncertain wording without promoting it to a trait.
+        appraisal = read_past_self_assessment(previous)
+        is_written_appraisal = (frame.modality == 'uncertain' and appraisal is not None
+                                and (is_preference or not appraisal.endswith('好きだ')))
+        if not (is_established_preference or is_written_appraisal):
             return None
     written = tuple(sentence + '。' for sentence in sentences)
     if action:

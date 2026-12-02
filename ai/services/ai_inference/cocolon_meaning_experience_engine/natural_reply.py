@@ -16,6 +16,7 @@ import httpx
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision, merge_emlis_safety_triage_decisions
 from emlis_ai_user_address_service import repair_emlis_reply_address
 from .emlis_thread_source import admit_emlis_thread
+from .natural_reply_cognition import read_past_self_assessment
 
 PROFILE = "natural_reply.v1"
 ACTIVE_MEANING_PROFILE = "source_grounded_active_meaning.v1"
@@ -1750,13 +1751,12 @@ _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
     rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
-_SELF_UNDERSTANDING_PAST_PREFERENCE = re.compile(
-    rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)と思っていました')
+_SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
-    rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)'
+    rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})'
     r'(?:と思っていらっしゃる|とおっしゃる)(?P<ending>のですね。|中、)')
 _SELF_UNDERSTANDING_RECEIVED_OPENING = re.compile(
-    rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)ということ[、，]'
+    rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})ということ[、，]'
     r'\s*Emlis\s*は受け取りました。\s*ただ[、，]'
     rf'(?P<focus>{_SELF_UNDERSTANDING_CLAUSE})はまだ分からないとのことですね。')
 _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
@@ -1764,17 +1764,16 @@ _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？
 
 def _written_self_understanding_open_record(source):
     from .emlis_question import _OPEN_SELF_UNDERSTANDING
-    from .natural_reply_cognition import source_context_allows_finite_hints
 
     if source['user_frame_feedback'] or source.get('interpretation_corrections'):
         return None
     clauses = (source['current'].get('memo') or '').strip().rstrip('。').split('。')
     if len(clauses) != 2:
         return None
-    prior = _SELF_UNDERSTANDING_PAST_PREFERENCE.fullmatch(clauses[0])
+    prior = read_past_self_assessment(clauses[0])
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(clauses[1])
-    if prior is not None and focus is not None and source_context_allows_finite_hints(prior['preference']):
-        return prior['preference'], focus['focus']
+    if prior is not None and focus is not None:
+        return prior, focus['focus']
     return None
 
 
@@ -1787,6 +1786,14 @@ def preserve_self_understanding_opening_time(reply, material):
     if written is None:
         return reply
     prior, focus = written
+
+    def comparison_text(text):
+        # These inflections can leave the topic unchanged. The complete
+        # remaining wording must still match the authored appraisal.
+        text = re.sub(r'のは(?=(?:好き|苦手|得意|向いて))', 'のが', text)
+        text = text.replace('では', 'で').replace('一人でやる', '一人でする')
+        return re.sub(r'[はを](?=一人でする)', '', text)
+
     opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
     if opening is None:
         received = _SELF_UNDERSTANDING_RECEIVED_OPENING.fullmatch(reply.text)
@@ -1794,8 +1801,8 @@ def preserve_self_understanding_opening_time(reply, material):
             return reply
         # The writer can shorten the object in both clauses, but both still
         # need to refer to the person's authored preference and uncertainty.
-        preference = prior.replace('のは好きだ', 'のが好きだ')
-        shorter = received['preference'].replace('のは好きだ', 'のが好きだ')
+        preference = comparison_text(prior)
+        shorter = comparison_text(received['view'])
         if preference != shorter and not preference.endswith(f'の{shorter}'):
             return reply
         object_text, particle, _ = shorter.partition('を')
@@ -1806,20 +1813,15 @@ def preserve_self_understanding_opening_time(reply, material):
 
     action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
     visible = _top_level_text(reply.text) or ''
-    if action is not None and focus in visible:
+    if (action is not None and focus in visible
+            and read_past_self_assessment(opening['view'] + 'と思っていた') is not None):
         action_object, _ = action[1]['target'].split('を', 1)
         if (all(part not in source['current']['memo'] for part in action_object.split('の'))
                 and re.search(rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
                     r'Emlis[ \t]*[はも][、，]?(?:その)?静かな(?:瞬間|時間)が伝わってきます。', visible) is not None):
             return replace(reply, text=f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。')
 
-    def comparison_text(text):
-        # The live wording varied only in the activity particle, する/やる,
-        # or では/で. Compare those forms without broadening the referent.
-        text = text.replace('では', 'で').replace('一人でやる', '一人でする')
-        return re.sub(r'[はを](?=一人でする)', '', text)
-
-    if comparison_text(prior) != comparison_text(opening['preference']):
+    if comparison_text(prior) != comparison_text(opening['view']):
         return reply
     ending = 'と思っていた一方で、' if opening['ending'] == '中、' else 'と思っていたんですね。'
     return replace(reply, text=prior + ending + reply.text[opening.end():])

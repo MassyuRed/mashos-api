@@ -69,6 +69,25 @@ def source_context_allows_finite_hints(*texts: str) -> bool:
     return not any(_UNQUALIFIED_CONTEXT.search(text) for text in texts)
 
 
+_PAST_SELF_ASSESSMENT = re.compile(
+    r'(?P<view>(?P<activity>[^。．.!！?？、，,\r\n]{2,96}?)'
+    r'(?P<assessment>好きだ|好きではない|好きじゃない|苦手だ|得意だ|得意ではない|得意じゃない|'
+    r'向いている|向いていない))と思ってい(?:ました|た)')
+_ACTIVITY_SUBJECT = re.compile(r'[^はが]{2,96}(?:の[はが]|方が)')
+
+
+def read_past_self_assessment(text: str) -> str | None:
+    """Return an authored past appraisal without treating it as a current trait."""
+    match = _PAST_SELF_ASSESSMENT.fullmatch(text)
+    if match is None or not source_context_allows_finite_hints(match['view']):
+        return None
+    # Preserve existing preference readings. New appraisal forms require the
+    # grammatical subject to be the activity, without a competing は/が actor.
+    if match['assessment'] != '好きだ' and _ACTIVITY_SUBJECT.fullmatch(match['activity']) is None:
+        return None
+    return match['view']
+
+
 def read_reported_availability(text: str) -> str | None:
     """Read the contents of an explicit notice with both times stated."""
     match = _REPORTED_AVAILABILITY.fullmatch(text)

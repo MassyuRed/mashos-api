@@ -459,6 +459,9 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     ('店の手書きの案内を作るのは好きだと思っていました。どんなときに案内を書きたくなるのかはまだ分からない。',
      '玄関の窓を閉じた。',
      '書くところを先に自分で選べる日なら、案内を書きたいと思いました。'),
+    ('台所の片づけを人と進めるのは苦手だと思っていました。どんなときに家族へ声をかけたくなるのかはまだ分からない。',
+     '物置の扉を閉じた。',
+     '分け方を先に相談できる朝なら、家族へ声をかけたいと思いました。'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer):
