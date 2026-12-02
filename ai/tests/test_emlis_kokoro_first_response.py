@@ -38,6 +38,9 @@ def record(user, when, emotions, *, secret=False):
      '「すごく悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'),
     ('喜び', {}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'平穏': 'medium'}, 'plus', '今日はうれしいです。', None),
+    ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
     ('喜び', {'悲しみ': 'strong'}, 'plus', '姉から写真が届いた。', None),
     ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
 ])
@@ -79,7 +82,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     service.paid_question_policy = paid_opening
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
-    has_question = paid_opening and tier == 'plus' and memo != '姉から写真が届いた。'
+    has_question = paid_opening and tier == 'plus' and memo.count('。') == 1 and memo != '姉から写真が届いた。'
     assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
     assert created['issued_count'] == int(has_question)
     observation = created['current_observation']

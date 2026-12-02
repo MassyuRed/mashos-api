@@ -11,6 +11,7 @@ import base64
 import copy
 import hashlib
 import json
+import re
 from dataclasses import asdict, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -389,7 +390,12 @@ def _kokoro_reply_memo(original):
     from cocolon_meaning_experience_engine.emlis_question import standalone_feeling_match
 
     memo = original.get('memo') or ''
-    feeling = standalone_feeling_match(memo, original.get('memo_action') or '')
+    action = original.get('memo_action') or ''
+    feeling = standalone_feeling_match(memo, action)
+    if feeling is None and not action.strip() and original.get('emotions') == ['喜び']:
+        opening, _, reason = memo.strip().rstrip('。').partition('。')
+        if re.fullmatch(r'[^。！？!?「」『』\n]{2,100}(?:から|ため)です', reason.strip()):
+            feeling = standalone_feeling_match(opening, action)
     if feeling is None:
         return None
     adjective = feeling['adjective'] or ''
@@ -413,7 +419,10 @@ def _kokoro_selection_reply(comparison, observation, memo):
     now, = current
     quote = f'「{memo}」'
     if now == '喜び' and earlier in {'悲しみ', '不安'}:
-        reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
+        if '。' in memo:
+            reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
+        else:
+            reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
     elif now == '不安' and earlier == '平穏':
         reception = f'穏やかさも、{quote}と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'
     elif (now == earlier == '悲しみ' and previous[earlier] in {'weak', 'medium'}
