@@ -2036,13 +2036,18 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
         return reply
     original = source['current']
     authored = '\n'.join((original.get('memo') or '', original.get('memo_action') or '', answer['text']))
+    condition = written['condition']
+    potential_stem = condition.removesuffix('られ')
+    if (not source['past_user_records'] and written['connector'] == 'たら' and potential_stem != condition
+            and not _SELF_UNDERSTANDING_WRITTEN_REASON.search(authored)
+            and re.search(re.escape(potential_stem) + r'ることがそのきっかけになると気[づ付]', visible)):
+        return replace(reply, text=grounded_answer)
     if (not source['past_user_records']
             and (written['wish'] in visible or written['condition'] + written['connector'] in reply.text)
             and _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(visible)
             and not _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(authored)):
         return replace(reply, text=grounded_answer)
     if not source['past_user_records']:
-        condition = written['condition']
         shorter = re.sub(r'先に|事前に|あらかじめ', '', condition, count=1)
         if shorter != condition and condition not in visible and not inferred_cause:
             shortened_wish = re.escape(shorter + written['connector']) + r'[、，]?' + re.escape(written['wish'])

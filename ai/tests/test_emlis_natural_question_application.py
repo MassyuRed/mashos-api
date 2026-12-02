@@ -1232,6 +1232,41 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
     assert len(requests) == 2
 
 
+def test_mixed_9b_plus_reply_keeps_a_condition_from_becoming_a_motive(natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = '庭の花を描くのは好きだと思っていました。どんなときに友人へ絵の下書きを頼みたくなるのかはまだ分からない。'
+    written = '描く花を先に決められたら、友人へ絵の下書きを頼みたいと思いました。'
+    # Output from the authorized mixed trial job-dc7tr597lnhs738b0bag.
+    raw = ('庭の花を描くことへの愛着と、友人に下書きを頼みたいという願望について、Emlis はこう受け取りました。\n\n'
+           '最初は「どんなときに頼みたくなるのか」がまだ見えない状態だった記録でしたが、'
+           '描く花を先に決めることがそのきっかけになると気づかれたことで、その想いがより具体的な形を帯びてきたように感じます。\n\n'
+           '「庭の花を描くのが好き」という気持ちと、「誰かに頼みたい」という新しい発見が、'
+           'あなたの創作のきっかけとしてどう結びついているのか、Emlis もとても興味深く感じています。')
+    replies = iter(('庭の花を描くのは好きだと思っていたんですね。', raw))
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query(
+        'update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+        [parent, ['自己理解'], details, '書斎の窓を閉じた。'])
+
+    def complete(request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(replies)}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER'
+    finished = run(answer(owner, user, opened, written))
+    assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
+    assert finished['current_observation']['text'] == (
+        '庭の花を描くのは好きだと思っていたんですね。'
+        '描く花を先に決められたら、友人へ絵の下書きを頼みたいと思ったと聞けて、Emlisはうれしいです。')
+    assert run(owner.get(user, parent)) == finished
+
+
 @pytest.mark.parametrize(('written', 'expected'), [
     ('担当する場所を先に選べる日なら、花壇の手入れに加わりたいです。',
      '担当する場所を先に選べる日なら、花壇の手入れに加わりたいと聞けて、Emlisはうれしいです。'),
