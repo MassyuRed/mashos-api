@@ -5202,22 +5202,29 @@ def _assignment_contrast_with_self_report(prepared, material, nodes, refs, cases
             elif record in insight_records and _ASSIGNMENT_SCOPE_SELF_REPORT.fullmatch(sentence):
                 prefix = original.removesuffix(sentence)
                 if original.endswith(sentence) and (not prefix or _ASSIGNMENT_SELF_REPORT_PREFIX.fullmatch(prefix)):
-                    self_reports.append(root)
+                    self_reports.append((root, original))
     if not len(decline_context) == len(accept_context) == len(self_reports) == 1:
         return None
 
     decline_thought, = decline_context
     accept_thought, = accept_context
-    insight, = self_reports
+    (insight, full_self_report), = self_reports
     insight_sentence = insight['quote'].removesuffix('。')
     title = '引き受ける範囲と返事の余地'
     criterion = 'この二つの場面では、引き受ける範囲を自分で選んで返事ができるかが、選び方の違いを読む手がかりになります。'
     left = f'返事をする前に{refused_role}として名前が載っていました。{declined_sentence}'
     right = f'自分で範囲を選べるように聞かれました。{accepted_sentence}'
-    reading = f'「{insight_sentence}」と書いた自己理解と照らして、二つの選び方を見比べられます。'
+    comparison = criterion + left + right
+    description = comparison + f'「{insight_sentence}」と書いた自己理解と照らして、二つの選び方を見比べられます。'
+    if full_self_report != insight['quote']:
+        insight = dict(insight, quote=full_self_report)
+        distinction = (comparison + f'「{full_self_report.removesuffix("。")}」と書いた自己理解に照らすと、'
+                       '協力そのものと、範囲を選んで返事できることを分けて見比べられます。')
+        if _semantic_map_text(distinction, 360):
+            description = distinction
     visible = dict(scope='across_records', title=title, criterion=criterion,
-                   description=criterion + left + right + reading, node_refs=refs)
-    if not _semantic_map_text(visible['description'], 360):
+                   description=description, node_refs=refs)
+    if not _semantic_map_text(description, 360):
         return None
     scenes = [([decline_thought, declined], '返事の前に名前が載った場面', left),
               ([accept_thought, accepted], '範囲を選んで一部を引き受けた場面', right)]

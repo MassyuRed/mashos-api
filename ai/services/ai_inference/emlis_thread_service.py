@@ -1787,6 +1787,9 @@ class EmlisThreadService:
                         repaired = preserve_plus_initial_authored_reason_scope(repaired, material, thread_request)
                         if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION and has_reply_history:
                             repaired = preserve_self_understanding_separate_action(repaired, material)
+                    if (not has_reply_history and writer_context in {
+                            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION}):
+                        repaired = preserve_self_understanding_opening_time(repaired, material)
                     repaired = preserve_initial_request_and_time(repaired, material,
                         free_reception=snapshot['tier'] == 'free')
                     try:
@@ -1812,7 +1815,9 @@ class EmlisThreadService:
                     if (preserved == candidate and current_only and snapshot['tier'] == 'plus'
                             and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
                             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
-                        preserved = preserve_self_understanding_after_skip(candidate, material)
+                        preserved = preserve_self_understanding_opening_time(candidate, material)
+                        if preserved == candidate:
+                            preserved = preserve_self_understanding_after_skip(candidate, material)
                 if preserved != candidate:
                     try:
                         preserved = validate_reply(preserved, material)

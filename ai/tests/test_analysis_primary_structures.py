@@ -1147,6 +1147,8 @@ def test_v3_across_records_allows_short_quotes_but_rejects_combined_full_sources
                                    'no_action_roots', 'grouped_action_roots',
                                    'unbound_no_action_roots', 'unbound_planned', 'explicit_self_report',
                                    'explicit_self_report_no_action_roots', 'explicit_self_report_alt',
+                                   'explicit_self_report_without_prefix', 'explicit_self_report_long_scenes',
+                                   'explicit_self_report_unrelated_prefix',
                                    'explicit_self_report_other_actor', 'explicit_self_report_unrelated_request'])
 def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     from analysis_plan_source_choices import WholeMapTitle
@@ -1165,6 +1167,7 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         accepted = accepted.replace('持ち帰れる時間は少なかった', '時間はあった')
     has_insight = bool(fault and fault.startswith('explicit_self_report'))
     learned = '自分でできる範囲を決めてから返事ができると、手伝いたいと思うことがある。'
+    prefix = '私は手伝いそのものが嫌なのではない。'
     left_thought = '連絡係の名前に私が先に載っていて、返事をしていないのに決まったようで腹が立った。名前を外せたので、そのあと少し落ち着いた。'
     right_thought = '配布チラシの見直しを頼まれた。自分で範囲を選べるよう最初に聞いてくれたのが嬉しかった。'
     if fault == 'explicit_self_report_alt':
@@ -1173,6 +1176,20 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         left_thought = '返事をする前に、受付係として私の名前が載っていた。'
         right_thought = '展示札の整理を頼まれました。自分で担当する範囲を決められるように先に聞かれた。'
         learned = '私は自分で担当できる範囲を選んでから返事をすると、協力したいと感じることがあります。'
+        prefix = '私は、協力が嫌なわけではありません。'
+    elif fault == 'explicit_self_report_without_prefix':
+        prefix = ''
+    elif fault == 'explicit_self_report_long_scenes':
+        role = '文化祭展示資料の保管場所の外部受付担当者'
+        declined = (f'今日は時間はあったけれど、{role}は引き受けていないと伝え、'
+                    '文化祭実行委員会の参加者受付案内当番の業務分担名簿から'
+                    '受付案内当番用連絡先資料の最終確認版の名前を外してもらった。')
+        accepted = ('持ち帰れる時間は少なかったが、外部出展団体参加申込確認資料の入口受付担当者用案内資料の'
+                    '初回確認版だけを見直すと伝えて引き受けた。')
+        left_thought = f'返事をする前に、{role}として私の名前が載っていた。'
+        right_thought = '外部出展団体の案内資料の見直しを頼まれた。自分で範囲を選べるよう最初に聞いてくれたのが嬉しかった。'
+    elif fault == 'explicit_self_report_unrelated_prefix':
+        prefix = '今日は別のことが気にかかった。'
     elif fault == 'explicit_self_report_other_actor':
         learned = '姉は' + learned
     elif fault == 'explicit_self_report_unrelated_request':
@@ -1185,14 +1202,15 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
             member['original']['memo'] = note
     if has_insight:
         for member, thought in zip(snapshot['members'],
-                (left_thought, right_thought, '私は手伝いそのものが嫌なのではない。' + learned), strict=True):
+                (left_thought, right_thought, prefix + learned), strict=True):
             member['original']['memo'] = thought
         snapshot['members'][-1]['original']['emotions'] = ['自己理解']
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
         recover_witnessed_structures=True)
     material = json.loads(prepared.material_json)
-    if fault in ('no_action_roots', 'unbound_no_action_roots', 'explicit_self_report_no_action_roots'):
+    if fault in ('no_action_roots', 'unbound_no_action_roots', 'explicit_self_report_no_action_roots',
+                 'explicit_self_report_long_scenes'):
         selected = [(field['field'], field['text']) for field in material['fields'] if field['field_path'] == 'memo']
     elif has_insight:
         actions = [field for field in material['fields'] if field['field_path'] == 'memo_action']
@@ -1245,12 +1263,19 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
         assert not axes and not graph['edges']
         return
     axis, = axes
-    expected_context = fault in ('explicit_self_report', 'explicit_self_report_no_action_roots', 'explicit_self_report_alt')
+    expected_context = fault in ('explicit_self_report', 'explicit_self_report_no_action_roots',
+                                 'explicit_self_report_alt', 'explicit_self_report_without_prefix',
+                                 'explicit_self_report_long_scenes')
     if expected_context:
         assert axis['title'] == '引き受ける範囲と返事の余地'
+        has_distinction = bool(prefix) and fault != 'explicit_self_report_long_scenes'
         assert learned.removesuffix('。') in axis['description']
+        if prefix:
+            assert (prefix in axis['description']) == has_distinction
         assert '返事をする前に' in axis['description']
         assert '自分で範囲を選べるように聞かれました。' in axis['description']
+        distinction = '協力そのものと、範囲を選んで返事できることを分けて見比べられます。'
+        assert (distinction in axis['description']) == has_distinction
         assert 'と書いた自己理解' in axis['description']
         assert '理由' not in axis['description']
     else:
@@ -1262,16 +1287,19 @@ def test_v3_compares_assignment_choices_without_a_causal_time_claim(fault):
     edge, *other_edges = plus['edges']
     assert (edge['from_ref'], edge['to_ref'], edge['relation_kind']) == ('n1', 'n2', 'CONTEXT_CONTRAST')
     assert '理由' not in edge['label'] and '→' not in edge['label']
-    private = artifact.private_evidence()['graph']['meaning_review']
+    private_graph = artifact.private_evidence()['graph']
+    private = private_graph['meaning_review']
     if expected_context:
         assert edge['label'] == '返事の前に範囲を選べたか'
         assert [node['title'] for node in plus['nodes']] == [
             '返事の前に名前が載った場面', '範囲を選んで一部を引き受けた場面', '自己理解にある返事の余地']
         assert plus['nodes'][2]['node_kind'] == 'SELF_POSITION'
-        assert plus['nodes'][2]['explanation'] == learned
+        assert plus['nodes'][2]['explanation'] == prefix + learned
         assert [line['relation_kind'] for line in other_edges] == ['SHARED_MEANING']
         assert [len(roots) for roots in private['original_assignment_contrast_roots']] == [2, 2]
-        assert 'original_assignment_self_report_root' in private
+        evidence, = private_graph['nodes'][2]['evidence_refs']
+        assert evidence['evidence_id'] == private['original_assignment_self_report_root']
+        assert evidence['literal_sha256'] == hashlib.sha256((prefix + learned).encode()).hexdigest()
     elif original_fallback:
         assert not other_edges
         assert len(private['original_assignment_contrast_roots']) == 2

@@ -488,6 +488,11 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
         id='grouped-thought-with-action'),
     pytest.param(
+        '下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
+        '',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        id='three-thought-paragraphs'),
+    pytest.param(
         '展示台は一人で組む方が好きだと思っていました。\n\nどんなときに隣の班へ声をかけたくなるのかはまだ分からない',
         '封筒を箱に入れた。',
         '道具を途中で受け渡せない日なら、隣の班へ声をかけたくないと思いました。', 'ただ、',
@@ -543,7 +548,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     action_blocks = (action,) if action else ()
     memo_blocks = tuple(focus.split('\n\n'))
     before, focus_block = memo_blocks[:-1], memo_blocks[-1]
-    grouped = bool(before and action)
+    grouped = len(memo_blocks) + len(action_blocks) + 1 > 3
     writer_memo = (''.join(memo_blocks),) if grouped else memo_blocks
     assert ''.join(control.original_sentences[:len(control.original_sentences) - len(action_blocks)]) == ''.join(memo_blocks)
     if action:
@@ -618,15 +623,19 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
 
         writer = seen[0]['prepared']['control']
         assert writer['grouped_answered_thought'] is True
-        assert {key: slot['literal'] for key, slot in writer['field_slots'].items()} == {
-            'memo_0': focus, 'memo_action_1': action, 'answer_text_private_2': answer,
-        }
+        fields = {'memo_0': focus}
+        if action:
+            fields['memo_action_1'] = action
+        fields[f'answer_text_private_{len(fields)}'] = answer
+        assert {key: slot['literal'] for key, slot in writer['field_slots'].items()} == fields
         schema = piece_output_schema(seen[0]['messages'])['properties']['field_blocks']
-        assert schema['required'] == ['answer_text_private_2', 'memo_0', 'memo_action_1']
-        for changed in ((before[0] + ' ' + focus_block, action, answer),
-                        (focus_block + before[0], action, answer),
-                        (focus_block, action, answer),
-                        (writer_memo[0], '玄関を掃除した。', answer)):
+        assert schema['required'] == sorted(fields)
+        changed_blocks = [(before[0] + ' ' + ''.join((*before[1:], focus_block)), *action_blocks, answer),
+                          (focus_block + ''.join(before), *action_blocks, answer),
+                          (focus_block, *action_blocks, answer)]
+        if action:
+            changed_blocks.append((writer_memo[0], '玄関を掃除した。', answer))
+        for changed in changed_blocks:
             with pytest.raises(PieceContractError):
                 realize_piece_model_artifact(meaning, plan, body_blocks=changed, tier='plus',
                     requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)

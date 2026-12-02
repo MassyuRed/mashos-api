@@ -877,14 +877,15 @@ def answered_self_understanding_paragraphs(meaning):
 
 
 def grouped_answered_thought_blocks(answered, blocks):
-    """Restore the authored boundary only from an exact three-slot candidate."""
+    """Restore the authored boundaries only from the exact packed writer text."""
     if answered is None:
         return None
     original_blocks, _, focus_index, _ = answered
-    if focus_index != 1 or len(original_blocks) != 4:
+    if focus_index < 1 or len(original_blocks) != 4:
         return None
-    first, focus, action, answer = original_blocks
-    return original_blocks if blocks == (first + focus, action, answer) else None
+    memo_count = focus_index + 1
+    packed = (''.join(original_blocks[:memo_count]), *original_blocks[memo_count:])
+    return original_blocks if blocks == packed else None
 
 
 def relative_feeling_anchor_blocks(meaning, plan):

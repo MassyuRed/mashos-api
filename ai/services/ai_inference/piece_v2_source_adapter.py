@@ -1726,7 +1726,9 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS) for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
-    if (not 1 <= len(sentences) <= 2 or focus is None or wish is None
+    # The attached answer shares the focus paragraph. A separate action takes a paragraph of its own.
+    memo_sentence_limit = 2 if action else 3
+    if (not 1 <= len(sentences) <= memo_sentence_limit or focus is None or wish is None
             or wish['wish'].removesuffix('たくない').removesuffix('たい') != focus['activity']
             or 'は' in wish['condition'] or not source_context_allows_finite_hints(wish['condition'], focus['activity'])):
         return None
@@ -1740,14 +1742,13 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     evidence = resolver.qualified_ref(nuclei[-1].source_span_ids[0]).evidence.evidence_id
     if spans != sentences or question.decision.supporting_evidence_refs != (evidence,):
         return None
-    if len(nuclei) == 2:
-        frame = nuclei[0].semantic_frame
+    for nucleus, previous in zip(nuclei[:-1], spans[:-1], strict=True):
+        frame = nucleus.semantic_frame
         # A verb inside the liked activity can make a written preference
         # look like an action to the original reader. Require its separate
         # value evidence and the full past-preference wording in that case.
         is_preference = (frame.predicate_kind == 'value' or (
             frame.predicate_kind == 'action' and 'detected_type:value' in frame.attribute_codes))
-        previous = spans[0]
         is_established_preference = (is_preference and previous.endswith('好きだと思っていました')
                                      and source_context_allows_finite_hints(previous.removesuffix('と思っていました')))
         # The general reader can label a bounded past appraisal as an event.

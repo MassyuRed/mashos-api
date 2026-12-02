@@ -589,6 +589,80 @@ def test_plus_opening_keeps_a_previous_view_separate_from_a_current_uncertainty(
     assert immediate['current_observation']['text'] == grounded
 
 
+@pytest.mark.parametrize('followup', ['free', 'answer', 'skip', 'current-view'])
+def test_home_receives_a_past_view_without_making_it_current(
+        natural_questions, qdb, monkeypatch, followup):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    tier = 'plus' if followup in {'answer', 'skip'} else 'free'
+    focus = 'どんなときに友人へ下絵を頼みたくなるのか'
+    view = '版画を作るのは好きだ'
+    memo = f'{view}と思っていました。{focus}はまだ分からない。'
+    action = ('今も版画を作るのは好きだと思っています。' if followup == 'current-view'
+              else '台所の窓を閉じた。')
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+              [parent, ['自己理解'], details, action])
+    ending = f'{focus}は、まだ分からないんですね。'
+    if followup != 'current-view':
+        ending += '台所の窓を閉じたことも聞きました。'
+    false_present = f'今も{view}と思っているんですね。' + ending
+    expected = false_present if followup == 'current-view' else f'{view}と思っていたんですね。' + ending
+    opening = expected if followup == 'skip' else false_present
+    written = '色を先に一つ決めてからなら、友人へ下絵を頼みたいと思いました。'
+    answered = ('色を一つ決めてからなら、友人へ下絵を頼みたいと思ったんですね。'
+                '色を決める順序が関わっていると聞けて、Emlisはうれしいです。')
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'][-1]['content'])
+        if len(calls) == 1:
+            text = opening
+        else:
+            text = answered if written in calls[-1] else false_present
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == opened
+    if tier == 'free':
+        assert opened['state'] == 'COMPLETED' and opened['issued_count'] == 0
+        assert len(calls) == 1
+    else:
+        assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+        question = opened['pending_question']
+        assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+        if followup == 'answer':
+            completed = run(answer(owner, user, opened, written))
+            assert completed['answer_saved'] and completed['current_observation']['text'] == answered
+        else:
+            skip = dict(action='skip', expected_revision=opened['revision'], idempotency_key='skip-past-view',
+                        question_id=question['question_id'])
+            completed = run(owner.action(user, opened['thread_id'], **skip))
+            assert not completed['answer_saved'] and completed['current_observation']['text'] == expected
+            assert run(owner.action(user, opened['thread_id'], **skip))['timeline'] == completed['timeline']
+        assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+        assert run(owner.get(user, parent)) == completed
+        assert len(calls) == 2
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['original']['memo'] == memo and saved['original']['memo_action'] == action
+    receipts = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipts[0]['reply']['text'] == expected
+    assert receipts[0].get('provider_reply_text') == (opening if opening != expected else None)
+    if followup == 'skip':
+        assert receipts[1]['reply']['text'] == expected
+        assert receipts[1]['provider_reply_text'] == false_present
+    if followup == 'answer':
+        assert receipts[1]['reply']['text'] == answered
+        assert 'provider_reply_text' not in receipts[1]
+
+
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
 def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
         natural_questions, qdb, monkeypatch, case):

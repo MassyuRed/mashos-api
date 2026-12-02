@@ -319,16 +319,19 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                     partition.append(dict(source_id=item['source_id'], field_path=field,
                                           scalar_start=offset, scalar_end=offset + len(body)))
                 offset += len(line)
-    grouped_thought = (allow_answered_thought_group and refined and not active_update
-        and source.answered_self_understanding is not None
-        and [(row['source_id'], row['field_path']) for row in partition] == [
-            (original.saved_input_id, 'memo'), (original.saved_input_id, 'memo'),
-            (original.saved_input_id, 'memo_action'), (source.supplemental.answer_id, 'answer_text_private')])
-    if grouped_thought:
-        # Keep both saved paragraphs in the same contiguous original field.
-        # This is one private writer slot; the Piece still restores their boundary.
-        partition[0]['scalar_end'] = partition[1]['scalar_end']
-        del partition[1]
+    grouped_thought = False
+    if (allow_answered_thought_group and refined and not active_update
+            and source.answered_self_understanding is not None and len(partition) == 4):
+        memo_slot = (original.saved_input_id, 'memo')
+        answer_slot = (source.supplemental.answer_id, 'answer_text_private')
+        fields = [(row['source_id'], row['field_path']) for row in partition]
+        grouped_thought = fields in ([memo_slot, memo_slot, memo_slot, answer_slot],
+            [memo_slot, memo_slot, (original.saved_input_id, 'memo_action'), answer_slot])
+        if grouped_thought:
+            # Pack the writer's thought slot. The Piece will restore every authored boundary.
+            memo_count = fields.count(memo_slot)
+            partition[0]['scalar_end'] = partition[memo_count - 1]['scalar_end']
+            del partition[1:memo_count]
     if not partition or len(partition) > 3:
         raise ValueError('piece_model_block_partition')
     material.update(task='PIECE_MODEL_BODY', control={

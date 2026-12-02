@@ -1754,8 +1754,8 @@ _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
 _SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
-    rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})'
-    r'(?:と思っていらっしゃる|とおっしゃる)(?P<ending>のですね。|中、)')
+    rf'(?:今も[、，]?)?(?P<view>{_SELF_UNDERSTANDING_VIEW})'
+    r'(?:と思ってい(?:る|らっしゃる)|とおっしゃる)(?P<ending>(?:の|ん)ですね。|中、)')
 _SELF_UNDERSTANDING_RECEIVED_OPENING = re.compile(
     rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})ということ[、，]'
     r'\s*Emlis\s*は受け取りました。\s*ただ[、，]'
@@ -1796,7 +1796,11 @@ def preserve_self_understanding_opening_time(reply, material):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_question import _OPEN_SELF_UNDERSTANDING
 
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
     source = json.loads(material.material_json)
+    if source['current'].get('emotions') != ['自己理解'] or source['current_answers']:
+        return reply
     written = _written_self_understanding_open_record(source)
     if written is None:
         return reply
@@ -1810,15 +1814,16 @@ def preserve_self_understanding_opening_time(reply, material):
         text = text.replace('では', 'で').replace('一人でやる', '一人でする')
         return re.sub(r'[はを](?=一人でする)', '', text)
 
-    action = initial_plain_action({'memo_action': source['current'].get('memo_action')})
+    action_text = source['current'].get('memo_action') or ''
+    action = initial_plain_action({'memo_action': action_text})
     visible = _top_level_text(reply.text) or ''
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None
 
-    opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(reply.text)
+    opening = _SELF_UNDERSTANDING_PRESENT_OPENING.match(visible)
     if opening is None:
-        if not (source['current'].get('memo_action') or '').strip():
+        if not action_text.strip():
             continued = re.search(rf'今回(?:は|も)「{re.escape(prior)}」(?P<claim>という(?:お)?気持ちのままで)[、，]',
                                   reply.text)
             if continued is not None and re.search(rf'{re.escape(focus)}(?:は|が)?[、，]?まだ分からない', visible):
@@ -1826,7 +1831,7 @@ def preserve_self_understanding_opening_time(reply, material):
                 if visible[start:end] == continued['claim']:
                     return replace(reply, text=grounded_opening)
         projected = _SELF_UNDERSTANDING_EMERGENT_WISH.search(reply.text)
-        if projected is not None and not (source['current'].get('memo_action') or '').strip():
+        if projected is not None and not action_text.strip():
             target = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{focus}はまだ分からない')
             wish = projected['wish']
             start, end = projected.span('claim')
@@ -1869,7 +1874,9 @@ def preserve_self_understanding_opening_time(reply, material):
                 and re.search(action_prefix + r'静かな時間を(?:お過ごしだった|過ごされた)ようです。', visible)):
             return replace(reply, text=grounded_opening)
 
-    if not same_view:
+    # The other field may explicitly say the same view still holds. Only a
+    # blank field or an independently legible physical action rules that out.
+    if not same_view or (action_text.strip() and action is None):
         return reply
     ending = 'と思っていた一方で、' if opening['ending'] == '中、' else 'と思っていたんですね。'
     return replace(reply, text=prior + ending + reply.text[opening.end():])
