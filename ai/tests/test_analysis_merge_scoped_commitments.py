@@ -43,6 +43,9 @@ CHOICE_RECORDS = (
 
 @pytest.mark.parametrize(('positive_condition', 'negative_condition', 'opposite_outcome', 'expected'), [
     ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', False, True),
+    ('返す時刻を午後3時までと決められた', '返す時刻が決まらなかった', False, True),
+    ('返す時刻を午後3時までと決められた', '返す時刻が決まらなかった', True, False),
+    ('返す時刻を午後3時にしたものの予算が余った', '返す時刻を午後3時にしたものの予算が足りなかった', False, False),
     ('返す時刻を夕方までと決められた', '返す場所が決まらなかった', False, False),
     ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', True, False),
     ('返す時刻を指定されたものの予算が余った', '返す時刻を指定されたものの予算が足りなかった', False, False),
