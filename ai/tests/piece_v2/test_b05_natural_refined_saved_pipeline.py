@@ -477,6 +477,11 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '物置の扉を閉じた。',
         '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'たとえば、',
         id='unpunctuated-focus-separate-action'),
+    pytest.param(
+        '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
+        '',
+        '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。', 'たとえば、',
+        id='focus-on-a-separate-paragraph'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -501,34 +506,36 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     control = handoff.answered_self_understanding
     assert control.question_id == handoff.supplemental.question_id
     action_blocks = (action,) if action else ()
-    assert ''.join(control.original_sentences[:len(control.original_sentences) - len(action_blocks)]) == focus
+    memo_blocks = tuple(focus.split('\n\n'))
+    before, focus_block = memo_blocks[:-1], memo_blocks[-1]
+    assert ''.join(control.original_sentences[:len(control.original_sentences) - len(action_blocks)]) == ''.join(memo_blocks)
     if action:
         assert control.original_sentences[-1] == action
     invalid = replace(handoff, answered_self_understanding=replace(control, question_id=str(uuid4())))
     with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
         piece_model_source_plan(_model_source_request(invalid, {'requested_format': None}))
-    false_certainty = focus.replace('まだ分からない', 'もう分かった')
+    false_certainty = focus_block.replace('まだ分からない', 'もう分かった')
     lost_condition = answer.split('、', 1)[-1]
-    for invalid_blocks in ((false_certainty, *action_blocks, answer), (focus, *action_blocks, lost_condition)):
+    for invalid_blocks in ((*before, false_certainty, *action_blocks, answer), (*memo_blocks, *action_blocks, lost_condition)):
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=invalid_blocks, tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     if action:
         with pytest.raises(PieceContractError):
-            realize_piece_model_artifact(meaning, plan, body_blocks=(focus, action, f'そのおかげで、{answer}'), tier='plus',
+            realize_piece_model_artifact(meaning, plan, body_blocks=(*memo_blocks, action, f'そのおかげで、{answer}'), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
-    blocks = [focus, *action_blocks, answer]
-    essay_focus = focus if focus.endswith('。') else focus + '。'
-    composed = [f'{essay_focus}{lead_in}{answer}', *action_blocks]
-    if not focus.endswith('。'):
-        punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(essay_focus, *action_blocks, answer),
+    blocks = [*memo_blocks, *action_blocks, answer]
+    essay_focus = focus_block if focus_block.endswith('。') else focus_block + '。'
+    composed = [*before, f'{essay_focus}{lead_in}{answer}', *action_blocks]
+    if not focus_block.endswith('。'):
+        punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
         assert punctuated.body_blocks == tuple(composed)
     seen = _provider(monkeypatch, state['case_id'], blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     for candidate, allowed in ((tuple(composed), False),
-                               ((f'{essay_focus}{lead_in}{lost_condition}', *action_blocks), True),
-                               ((f'{essay_focus}そのおかげで、{answer}', *action_blocks), True)):
+                               ((*before, f'{essay_focus}{lead_in}{lost_condition}', *action_blocks), True),
+                               ((*before, f'{essay_focus}そのおかげで、{answer}', *action_blocks), True)):
         text = '\n\n'.join(candidate)
         altered = PieceArtifact(candidate, text, sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))
@@ -549,14 +556,21 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     assert len(calls) == 2 and len(seen) == 1
 
 
-def test_plus_open_focus_does_not_allow_a_condition_for_a_different_activity(natural_refined_db, monkeypatch):
+@pytest.mark.parametrize('memo,action,answer', [
+    pytest.param('どんなときに散歩に出たくなるのかはまだ分からない。', '',
+                 '余裕のある朝なら、手紙を書きたいと思いました。', id='different-activity'),
+    pytest.param(
+        '下絵は一人で直す方が好きだと思っていました。\n\nどんなときに友人へ相談したくなるのかはまだ分からない。',
+        '棚の扉を閉じた。', '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。',
+        id='over-paragraph-limit'),
+])
+def test_plus_open_focus_does_not_extend_answer_admission(natural_refined_db, monkeypatch, memo, action, answer):
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
     from piece_v2_preview_service import _model_source_request
 
     _, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
         case_id='plus-self-understanding-other-activity',
-        memo_text='どんなときに散歩に出たくなるのかはまだ分からない。',
-        first_answer='余裕のある朝なら、手紙を書きたいと思いました。', selection='自己理解',
+        memo_text=memo, action_text=action, first_answer=answer, selection='自己理解',
         paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
                            '朝のことを聞かせてくださって、Emlisは少し知れました。'))
     assert handoff.answered_self_understanding is None

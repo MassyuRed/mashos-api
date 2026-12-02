@@ -416,13 +416,15 @@ def _kokoro_reply_memo(original):
 
 def _kokoro_selection_reply(comparison, observation, memo):
     previous, current = comparison['previous'], comparison['current']
-    if len(previous) != 1 or len(current) != 1 or comparison.get('previous_day_id'):
+    if len(previous) != 1 or len(current) != 1:
         return None
     earlier, = previous
     now, = current
     quote = f'「{memo}」'
     if now == earlier == '喜び' and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
+    elif comparison.get('previous_day_id'):
+        return None
     elif now == '喜び' and earlier in _KOKORO_JOY_CONTRAST:
         if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
@@ -791,7 +793,8 @@ class EmlisThreadService:
             return None
         if comparison:
             version, text = _kokoro_comparison_paragraph(comparison, saved_version)
-            if comparison.get('previous_day_id'):
+            previous_day_id = comparison.get('previous_day_id')
+            if previous_day_id:
                 labels = 'と'.join(comparison['repeated_labels'])
                 opening = f'前日の記録にも{labels}を残していましたね。'
                 if saved_version in {None, _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION}:
@@ -803,11 +806,11 @@ class EmlisThreadService:
                     if directions:
                         version = _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION
                         opening = f'前日の記録にも{labels}があり、今回はその記録より{directions}記録していましたね。'
-                return {'version': version, 'revision': comparison['revision'], 'source_id': comparison['source_id'],
-                        'previous_day_id': comparison['previous_day_id'],
-                        'text': f'{opening}{text}'}
+                text = f'{opening}{text}'
             evidence = {'version': version, 'revision': comparison['revision'],
                         'source_id': comparison['source_id'], 'text': text}
+            if previous_day_id:
+                evidence['previous_day_id'] = previous_day_id
             if selection_reply_memo:
                 evidence['selection_reply'] = _kokoro_selection_reply(comparison, text, selection_reply_memo)
             return evidence

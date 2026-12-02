@@ -136,7 +136,8 @@ def _choice_counterevidence(prepared, previous, omitted_fields):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
         _COMPARED_CHOICE_FORMS, _original_choice_condition, _original_complete_choice,
-        _primary_structure_text_key, _scoped_concession_to_choice, _semantic_display_sentences, _semantic_map_evidence,
+        _primary_structure_text_key, _scoped_choice_outcome_key, _scoped_concession_to_choice,
+        _semantic_display_sentences, _semantic_map_evidence,
     )
 
     if prepared.active_source_updates or prepared.map_correction_sources_json:
@@ -157,10 +158,11 @@ def _choice_counterevidence(prepared, previous, omitted_fields):
         omitted_scope = None
         if concession is not None:
             target, condition, outcome = concession
+            scoped_key = target, condition, _scoped_choice_outcome_key(outcome)
             if field['field'] in omitted_fields:
-                omitted_scope = concession
+                omitted_scope = scoped_key
             else:
-                scopes_by_root[root['evidence_id']] = concession
+                scopes_by_root[root['evidence_id']] = scoped_key
         else:
             target, _, outcome, _ = case
             condition = _original_choice_condition(quote)

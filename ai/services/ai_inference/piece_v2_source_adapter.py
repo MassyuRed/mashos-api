@@ -1711,6 +1711,7 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     from cocolon_meaning_experience_engine.piece_refined import (
         PieceAnsweredSelfUnderstanding, saved_open_focus_sentences,
     )
+    from cocolon_meaning_experience_engine.piece_source import SAVED_PIECE_PARAGRAPH_BREAK
 
     thread = prepared.thread
     question = thread.control.question_control_context.pending_question
@@ -1721,6 +1722,10 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     memo = (original['memo'] or '').strip()
     action = (original['memo_action'] or '').strip()
     if original['emotions'] != ['自己理解'] or not memo:
+        return None
+    if action and SAVED_PIECE_PARAGRAPH_BREAK.search(memo):
+        # Two thought paragraphs plus an action and answer would exceed the
+        # existing three-paragraph author request.
         return None
     written = saved_open_focus_sentences(memo)
     sentences = tuple(sentence.removesuffix('。') for sentence in written)

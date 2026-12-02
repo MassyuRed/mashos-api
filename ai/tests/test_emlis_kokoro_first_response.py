@@ -19,6 +19,12 @@ from test_emlis_q2_application import run
 from test_emlis_q3_application import qdb
 
 
+_TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
+                 'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
+                 'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
+_TODAY_JOY_CURRENT_ONLY = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+
+
 def record(user, when, emotions, *, secret=False):
     return {"id": str(uuid4()), "user_id": user, "created_at": when.isoformat(),
             "emotion_details": [dict(type=label, strength=strength) for label, strength in emotions.items()],
@@ -67,10 +73,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     replay_model_final = paid_opening and tier == 'plus' and memo == 'うれしいです。待っていた返事が届いたからです。'
     candidate = fallback
     if replay_model_opening:
-        candidate = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
-                     'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
-                     'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
-        fallback = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+        candidate = _TODAY_JOY_9B
+        fallback = _TODAY_JOY_CURRENT_ONLY
     if replay_model_final:
         candidate = ('待ちに待った返事が届いて、心が軽くなるような喜びを感じていらっしゃいますね。'
                      'その「うれしい」という気持ち、Emlis も同じように受け取らせていただきました。')
@@ -120,6 +124,64 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     assert run(restarted.get(user, parent))['current_observation']['text'] == fallback
     assert len(calls) == 1
     assert all(row['id'] not in calls[0].material_json for row in previous)
+
+
+@pytest.mark.parametrize(('period', 'comparison_text'), [
+    ('both-days', '前日の記録にも喜びを残していましたね。今回と同じ日の前の記録にも喜びを残していましたね。'),
+    ('same-day', '同じ日の前の記録にも喜びを残していましたね。'),
+    ('unrelated', None),
+    ('none', None),
+])
+def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
+        natural_case, qdb, monkeypatch, period, comparison_text):
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=13, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'喜び': 'medium'}), 'id': parent}
+    prior = record(user, before - timedelta(days=1), {'喜び': 'strong'})
+    earlier = record(user, before - timedelta(hours=1), {'喜び': 'medium'})
+    unrelated = record(user, before - timedelta(minutes=5), {'怒り': 'strong'})
+    related = {'both-days': [prior, earlier], 'same-day': [earlier]}.get(period, [])
+    rows = [current, *related]
+    if period != 'none':
+        rows.append(unrelated)
+
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.emotions set created_at=$2,memo='今日はうれしいです。',memo_action='',"
+              "emotions=array['喜び'],emotion_details=$3 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
+               json.dumps(current['emotion_details'], ensure_ascii=False)])
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(_TODAY_JOY_9B, provider.model, material.source_prefix_ref)
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None,
+                    current_id=None, previous_day_id=None):
+        assert user_id == user and current_id == parent and now == before
+        exact = {current_id, record_id, previous_day_id}
+        return [row for row in rows if not row['is_secret'] and (record_id is None or row['id'] in exact)]
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_reply_source = provider
+    service.paid_question_policy = True
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    saved = run(service.start(user, parent))
+    assert saved['state'] == 'AWAITING_ANSWER' and saved['issued_count'] == 1
+    expected = _TODAY_JOY_CURRENT_ONLY
+    if comparison_text:
+        expected = f'{comparison_text}\n今回の「今日はうれしいです」という気持ちも聞かせてもらえて、Emlisはうれしいです。'
+    assert saved['current_observation']['text'] == expected
+    assert run(service.get(user, parent)) == saved
+    for witness in related:
+        witness['is_secret'] = True
+        reopened = run(service.get(user, parent))
+        assert reopened['current_observation'] == {**saved['current_observation'], 'text': _TODAY_JOY_CURRENT_ONLY}
+        assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
+        witness['is_secret'] = False
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(('previous', 'current', 'hours', 'paragraph'), [

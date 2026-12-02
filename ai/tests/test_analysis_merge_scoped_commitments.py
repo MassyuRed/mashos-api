@@ -208,11 +208,20 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'two_scoped',
         id='two-scoped-counterexamples-compared'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'two_scoped_rephrasing',
+        id='two-scoped-counterexamples-keep-different-refusal-wording'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'bounded_scope',
         id='one-scoped-counterexample-shown-and-one-omitted'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'bounded_scoped_rephrasing',
+        id='one-scoped-counterexample-shown-and-rephrased-refusal-omitted'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['石膏の模型を買う条件'], 'bounded_plain',
         id='one-scoped-counterexample-shown-and-unscoped-conflict-omitted'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['石膏の模型を買う条件'], 'bounded_plain_rephrasing',
+        id='one-scoped-counterexample-shown-and-rephrased-unscoped-conflict-omitted'),
     ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
      True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
@@ -239,10 +248,16 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
-    bounded = relation_style in ('bounded_scope', 'bounded_plain')
+    two_scopes = relation_style in ('two_scoped', 'two_scoped_rephrasing')
+    if relation_style in ('two_scoped_rephrasing', 'bounded_scoped_rephrasing'):
+        notes = (*notes[:-1], notes[-1].replace('断りました。', '引き受けませんでした。'))
+    bounded_scope = relation_style in ('bounded_scope', 'bounded_scoped_rephrasing')
+    bounded = bounded_scope or relation_style in ('bounded_plain', 'bounded_plain_rephrasing')
     omitted = notes[-1] if bounded else ''
     if relation_style == 'bounded_plain':
         omitted = '手袋が使えたので、私は温室の苗の移動を断った。'
+    elif relation_style == 'bounded_plain_rephrasing':
+        omitted = '手袋が使えたので、私は温室の苗の移動を引き受けなかった。'
     if bounded:
         notes = (*notes[:-1], '帰宅して窓を閉めた。')
     initial_titles = ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
@@ -388,7 +403,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             saved_answer = await service._rpc('deep_insight_answer',
                 dict(p_user_id=OWNER, p_question_id=question, p_answer_text=counterexample))
             assert saved_answer['question']['answer_text'] == counterexample
-            if relation_style == 'two_scoped' or bounded:
+            if two_scopes or bounded:
                 insert(5)
         else:
             insert(4)
@@ -398,8 +413,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
         edges = got['meta']['edges']
-        distinct_scope = relation_style in ('scoped', 'two_scoped', 'archived_9b', 'archived_wish', 'bounded_scope')
-        scope_count = int(distinct_scope) + int(relation_style == 'two_scoped')
+        distinct_scope = bounded_scope or two_scopes or relation_style in ('scoped', 'archived_9b', 'archived_wish')
+        scope_count = int(distinct_scope) + int(two_scopes)
         assert ('受付当番' in axes[0]['description']) == distinct_scope
         assert len(edges) == len(expected_titles) + scope_count
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
@@ -412,7 +427,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert role_edge['to_ref'] in axes[0]['node_refs']
             if scope_count == 2:
                 assert 'この四つの記録' in axes[0]['description']
-                assert '手袋が使えても、来客対応を頼まれた日には、温室の苗の移動を断りました。' in axes[0]['description']
+                assert notes[5].replace('には私は', 'には、') in axes[0]['description']
                 visitor_edge, = (edge for edge in edges if '来客対応' in edge['label'])
                 assert visitor_edge['relation_kind'] == 'CONTEXT_CONTRAST' and '→' not in visitor_edge['label']
                 assert visitor_edge['to_ref'] in axes[0]['node_refs']
@@ -424,7 +439,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert any(question in pair['records'] for pair in comparison['contrasts'])
         if bounded:
             assert merge_materials and all(len(omissions) == 1 for omissions in merge_materials)
-        if relation_style == 'bounded_scope':
+        if bounded_scope:
             assert axes[0]['description'].startswith('この三つの記録を比べると、手袋の状況だけでは、')
             assert '来客対応' not in got['content_text']
             assert all('来客対応' not in edge['label'] for edge in edges)

@@ -1763,6 +1763,11 @@ _SELF_UNDERSTANDING_JOINED_OPENING = re.compile(
     rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})[、，]?という(?:お?気持ち|こと)と[、，]?'
     r'(?P<joined>[^。．.!！?？\r\n]+)[。．.]')
 _SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
+_SELF_UNDERSTANDING_CAUSAL_WISH = re.compile(
+    r'(?:気持ち|意欲|欲求)を(?:呼び起こす|引き出す)(?:鍵|理由|きっかけ)だ')
+_SELF_UNDERSTANDING_WRITTEN_REASON = re.compile(
+    r'理由|原因|きっかけ|鍵|おかげ|せいで|ので|から(?:だ|です|で|。)|'
+    r'(?:気持ち|意欲|欲求)を(?:呼び起こ|引き出|生)')
 
 
 def _written_self_understanding_open_record(source):
@@ -1844,16 +1849,29 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(reply.text)
-    if not visible or 'という条件が' not in visible:
+    if not visible:
+        return reply
+    inferred_cause = _SELF_UNDERSTANDING_CAUSAL_WISH.search(visible)
+    stated_condition = 'という条件が' in visible
+    if not inferred_cause and not stated_condition:
         return reply
     source = json.loads(material.material_json)
     answers = source['current_answers']
-    if (len(answers) != 1 or _written_self_understanding_open_record(source) is None
-            or (source['current'].get('memo_action') or '').strip()):
+    if len(answers) != 1:
         return reply
     answer, = answers
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
+        return reply
+    memo = source['current'].get('memo') or ''
+    action = source['current'].get('memo_action') or ''
+    # Repeating the conditional wish does not establish that the circumstance
+    # produced the wish or that the person found it comfortable.
+    if (inferred_cause and not source['past_user_records']
+            and written['condition'] in visible and written['wish'] in visible
+            and not any(_SELF_UNDERSTANDING_WRITTEN_REASON.search(text) for text in (memo, action, answer['text']))):
+        return replace(reply, text=grounded_answer)
+    if not stated_condition or _written_self_understanding_open_record(source) is None or action.strip():
         return reply
     condition = re.escape(written['condition'])
     attributed_cause = re.search(

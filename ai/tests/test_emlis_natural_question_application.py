@@ -728,6 +728,51 @@ def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize('causal_inference', [False, True])
+def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
+        natural_questions, qdb, monkeypatch, causal_inference):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = 'どんなときに散歩に出たくなるのか'
+    memo = f'机に「散歩」と題した本があります。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    opening = ('机に「散歩」と題した本があるんですね。どんなときに散歩に出たくなるのか、まだ分からないと書かれています。\n'
+               'その「まだ分からない」という状態を、Emlis は受け取ります。')
+    grounded = '帰る時間を自分で決められる朝なら、散歩に出たいと思ったんですね。'
+    grounded_follow = '朝の散歩を、ご自身で決めた時間まで楽しめるといいですね。'
+    raw = grounded + grounded_follow
+    if causal_inference:
+        # The approved 9B job produced this reply without an extra question.
+        raw = ('机に置かれた「散歩」という本と、帰る時間を自分で決められる朝に散歩に出たいというお気持ち、Emlis は受け取りました。\n'
+               '「どんなときに」という問いに対し、ご自身のペースで一日を切り開ける朝の自由さが、散歩への欲求を呼び起こす鍵だと気づかれたのですね。\n'
+               'その「自分で決められる」という感覚が、今のあなたにとってどれほど心地よいものなのか、Emlis も少しだけ感じることができました。')
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': opening if len(requests) == 1 else raw}}
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert opened['current_observation']['text'] == opening and run(owner.get(user, parent)) == opened
+    authored_answer = '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。'
+    finished = run(answer(owner, user, opened, authored_answer))
+    assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
+    assert finished['pending_question'] is None
+    assert finished['current_observation']['text'] == (grounded if causal_inference else raw)
+    assert run(owner.get(user, parent)) == finished
+    assert len(requests) == 2
+
+
 @pytest.mark.parametrize(('written', 'expected'), [
     ('担当する場所を先に選べる日なら、花壇の手入れに加わりたいです。',
      '担当する場所を先に選べる日なら、花壇の手入れに加わりたいと聞けて、Emlisはうれしいです。'),

@@ -4334,6 +4334,12 @@ def _scoped_concession_to_choice(field):
     return None
 
 
+def _scoped_choice_outcome_key(outcome):
+    """Compare equivalent refusals without merging ambiguous choice forms."""
+    choices = [verb for _, negatives, verb in _COMPARED_CHOICE_FORMS if outcome in negatives]
+    return choices[0] if len(choices) == 1 else outcome
+
+
 def _concessive_contrast(first, second, sentences):
     """Check a same-target comparison between a witnessed choice and a scoped refusal."""
     for original, scoped in ((first, second), (second, first)):
@@ -4542,9 +4548,11 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             # An omitted scoped refusal still blocks the original criterion.
             # A shown refusal proves its limit without citing another refusal
             # of the same premise and outcome.
-            for outcome in (unshown_scopes or {}).get(target, ()):
-                if outcome in scoped_outcomes:
-                    previous_outcomes.remove(outcome)
+            shown_scopes = {(condition, _scoped_choice_outcome_key(outcome))
+                            for condition, outcome in scoped_outcomes}
+            for condition, outcome in (unshown_scopes or {}).get(target, ()):
+                if (condition, _scoped_choice_outcome_key(outcome)) in shown_scopes:
+                    previous_outcomes.remove((condition, outcome))
             earlier = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
                                                       other_outcomes=previous_outcomes)
             if len(earlier) != 1:

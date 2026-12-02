@@ -23,7 +23,9 @@ from piece_v2_contract import canonical_json_bytes
 from .contracts import EngineStatus
 from .emlis_thread_contracts import SupplementalAnswerSource, InterpretationCorrectionSource
 from .emlis_thread_source import FrozenSupplementalAnswer, freeze_supplemental_answer
-from .piece_source import PieceSourceMeaning, bound_future_concern_source_topics, build_piece_source_meaning
+from .piece_source import (
+    PieceSourceMeaning, SAVED_PIECE_PARAGRAPH_BREAK, bound_future_concern_source_topics, build_piece_source_meaning,
+)
 from .emlis_answer_update import BoundFeelingCircumstance
 
 if TYPE_CHECKING:
@@ -817,10 +819,19 @@ def validate_feeling_circumstance_body(meaning, blocks):
     return True
 
 
+def _saved_open_focus_paragraphs(memo: str) -> tuple[str, ...]:
+    return tuple(line.strip() for line in SAVED_PIECE_PARAGRAPH_BREAK.split(memo) if line.strip())
+
+
 def saved_open_focus_sentences(memo: str) -> tuple[str, ...]:
     """Keep the exact original stops, including an omitted final stop."""
-    *complete, tail = memo.split('。')
-    return tuple(sentence + '。' for sentence in complete) + ((tail,) if tail else ())
+    written = []
+    for paragraph in _saved_open_focus_paragraphs(memo):
+        *complete, tail = paragraph.split('。')
+        written.extend(sentence + '。' for sentence in complete)
+        if tail:
+            written.append(tail)
+    return tuple(written)
 
 
 def answered_self_understanding_paragraphs(meaning):
@@ -842,7 +853,9 @@ def answered_self_understanding_paragraphs(meaning):
     if (not memo_sentences or conditional is None
             or source.answered_self_understanding.original_sentences != memo_sentences + action_blocks):
         return None
-    original_blocks = (memo, *action_blocks, answer)
+    memo_paragraphs = _saved_open_focus_paragraphs(memo)
+    before, focus = memo_paragraphs[:-1], memo_paragraphs[-1]
+    original_blocks = (*memo_paragraphs, *action_blocks, answer)
     # The source adapter has already proved that this is the author's answer
     # about the same activity. An unwillingness is not an example of wanting
     # to do it. Keep its condition, tense and wording intact in either case.
@@ -850,14 +863,14 @@ def answered_self_understanding_paragraphs(meaning):
     lead_in = 'ただ、' if negative else 'たとえば、'
     linked_answer = lead_in + answer
     # A separate action remains separate and contributes no reason or timing.
-    focus = memo if memo.endswith('。') else memo + '。'
-    paragraphs = (focus + linked_answer, *action_blocks)
+    focus = focus if focus.endswith('。') else focus + '。'
+    paragraphs = (*before, focus + linked_answer, *action_blocks)
     # Previously issued drafts may still need a visual-only review. Accept
     # their exact existing wording without selecting it for a new Piece.
     stored_paragraphs = (paragraphs,)
-    if negative and memo.endswith('。'):
+    if negative and not before and memo.endswith('。'):
         stored_paragraphs += ((memo + 'たとえば、' + answer, *action_blocks),)
-    return original_blocks, stored_paragraphs, linked_answer
+    return original_blocks, stored_paragraphs, len(before), linked_answer
 
 
 def relative_feeling_anchor_blocks(meaning, plan):

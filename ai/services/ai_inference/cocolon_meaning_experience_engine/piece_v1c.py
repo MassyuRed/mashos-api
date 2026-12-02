@@ -1041,9 +1041,11 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         return realized, edits, ('short_essay',)
     answered = answered_self_understanding_paragraphs(meaning)
     if answered is not None:
-        original_blocks, stored_paragraphs, linked_answer = answered
-        memo, *rest = original_blocks
-        if blocks == original_blocks or (not memo.endswith('。') and blocks == (memo + '。', *rest)):
+        original_blocks, stored_paragraphs, focus_index, linked_answer = answered
+        focus = original_blocks[focus_index]
+        punctuated = (focus if focus.endswith('。') else focus + '。')
+        if blocks in (original_blocks, (*original_blocks[:focus_index], punctuated,
+                                        *original_blocks[focus_index + 1:])):
             paragraphs = stored_paragraphs[0]
             try:
                 _validate_text_envelope('\n\n'.join(paragraphs), paragraphs, 'short_essay')
@@ -1051,7 +1053,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
                 # Keep the admitted text if the connective exceeds the essay limit.
                 return blocks, (), ('short_essay',)
             node, = meaning.supplemental.graph.nodes
-            edit = (meaning.supplemental.envelope.source_record_id, node.node_id, 0, blocks[-1], linked_answer)
+            edit = (meaning.supplemental.envelope.source_record_id, node.node_id, focus_index, blocks[-1], linked_answer)
             return paragraphs, (edit,), ('short_essay',)
     pairs = refined_meaning_parts(meaning, plan) if type(meaning) is PieceRefinedMeaning else ((meaning, plan),)
     result, edits, offset = [], [], 0
