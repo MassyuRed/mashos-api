@@ -4665,7 +4665,8 @@ def _witnessed_grouped_choice_graph(graph, prepared, joined, group):
     graph = _witnessed_scene_graph(graph, prepared, joined, scenes, source_roots=True)
     nodes = json.loads(graph.nodes_json)
     edges = [dict(from_ref=refs[edge['from']], to_ref=refs[edge['to']], relation_kind=edge['relation_kind'],
-                  label=edge['label'], explanation=axis_for_ref[edge['from']]['criterion']) for edge in group['edges']]
+                  label=edge['label'], explanation=edge.get('explanation', axis_for_ref[edge['from']]['criterion']))
+             for edge in group['edges']]
     proof = witnessed_axes(prepared, group['nodes'], group['bindings'], axes)
     axes = [dict(axis, node_refs=[refs[ref] for ref in axis['node_refs']]) for axis in axes]
     graph, shown = project_grouped_choice_graph(graph, axes[:shown_count], nodes, edges)

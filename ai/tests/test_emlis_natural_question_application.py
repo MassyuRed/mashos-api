@@ -79,6 +79,31 @@ def test_independent_consulting_action_does_not_block_first_natural_reply(natura
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(('tier', 'paid_policy', 'enabled'), [
+    ('free', True, True),
+    ('plus', False, False),
+])
+def test_ineligible_initial_question_skips_optional_source_planning(
+        natural_questions, monkeypatch, tier, paid_policy, enabled):
+    from cocolon_meaning_experience_engine import emlis_question
+
+    user, parent, service, calls = natural_questions(tier=tier, enabled=enabled)
+    service.paid_question_policy = paid_policy
+    planned = []
+    original_plan = emlis_question.original_meaning_plan
+
+    def observe_plan(*args, **kwargs):
+        planned.append(True)
+        return original_plan(*args, **kwargs)
+
+    monkeypatch.setattr(emlis_question, 'original_meaning_plan', observe_plan)
+    reply = run(service.start(user, parent))
+    assert reply['current_observation']['text'] == FINAL
+    assert run(service.get(user, parent))['current_observation'] == reply['current_observation']
+    assert len(calls) == 1
+    assert planned == []
+
+
 _SELF_UNDERSTANDING_OPEN = (
     '頼られることが好きだと思っていました。'
     'でも、どんな相手だと引き受けたくなるかはまだ分からない。'
@@ -1976,6 +2001,42 @@ def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_questi
     assert receipt['writer_context_version'] == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
     assert run(owner.get(user, parent)) == dto
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(('history', 'ending'), [
+    (None, 'よければ、その言葉をどう受け取ったか聞かせてください。'),
+    ('以前も褒められたけれど、工夫には気づいてもらえなかった。',
+     'よければ、その言葉をどう受け取ったか聞かせてください。'),
+    (None, 'その言葉はどんな意味として届きましたか？'),
+])
+def test_plus_ordinary_contrast_saves_only_the_reception_before_the_bound_question(
+        natural_questions, qdb, monkeypatch, history, ending):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    user, parent, _, _ = natural_questions(tier='plus')
+    if history:
+        insert_past(qdb, user, history)
+    opening = '褒められた言葉を、嬉しいとは受け取れなかったのですね。'
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS,
+            'choices': [{'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': opening + ending}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    service = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(service.start(user, parent))
+
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
+    assert opened['current_observation']['text'] == opening
+    assert run(service.get(user, parent)) == opened
+    payload, = requests
+    if history:
+        assert history in payload['messages'][-1]['content']
 
 
 @pytest.mark.parametrize(('legacy_receipt', 'independent_history'), [(False, False), (False, True), (True, False)])

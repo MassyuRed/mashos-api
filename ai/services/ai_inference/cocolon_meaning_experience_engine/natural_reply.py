@@ -1761,7 +1761,8 @@ def _has_unbound_question_marker(text, writer):
 def _checks_indirect_question(request, writer, *, check_pre_question=False):
     stage = writer.get('response_purpose', {}).get('stage')
     if check_pre_question and stage == 'PRE_QUESTION':
-        return (request.pre_question_standalone_feeling or request.pre_question_concern_anchor is not None
+        return (request.recover_trailing_question or request.pre_question_standalone_feeling
+                or request.pre_question_concern_anchor is not None
                 or request.self_understanding_question_recovery is not None)
     return stage == 'REFINED' and request.self_understanding_question_recovery is not None
 

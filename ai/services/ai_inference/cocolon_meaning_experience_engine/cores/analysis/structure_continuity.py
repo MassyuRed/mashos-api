@@ -46,6 +46,10 @@ def witnessed_axes(prepared, nodes, bindings, axes, *, additional_scopes=None):
         if axis['scope'] == 'across_records':
             exact_pairs = raw.get('witnessed_original_choice_pairs')
             for left, right in combinations(range(len(keys)), 2):
+                if [keys[left], keys[right]] == raw.get('witnessed_same_choice_pair'):
+                    comparisons.append(dict(records=sorted((proof[left][0], proof[right][0])),
+                        roots=sorted((roots[left], roots[right])), different_choices=False))
+                    continue
                 selected = origins[keys[left]], origins[keys[right]]
                 pair = next(_choice_pairs(selected, sentences, allow_same_action=True), None)
                 if exact_pairs is not None:

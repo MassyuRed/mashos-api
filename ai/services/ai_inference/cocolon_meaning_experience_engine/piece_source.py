@@ -162,21 +162,24 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     quotes, balanced = _body_primary_quote_spans(memo)
     if not balanced or any(character in memo for character in '『』"“”'):
         return None
-    focus = None
+    focal_paragraphs = []
+    written_choices = []
     for paragraph in re.finditer(r'[^\r\n\u2028\u2029]+', memo):
         literal = paragraph.group()
         start, end = paragraph.span()
         if any(start < quote_end + 1 and quote_start - 1 < end for quote_start, quote_end in quotes):
             continue
-        sentences = (part.strip() for part in re.findall(r'[^。！？!?]+[。！!]', literal))
-        if not any(_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
-                   for sentence in sentences):
-            continue
-        if focus is not None:
-            return None
-        focus = paragraph
-    if focus is None:
+        sentences = [part.strip() for part in re.findall(r'[^。！？!?]+[。！!]', literal)]
+        if any(_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
+               for sentence in sentences):
+            focal_paragraphs.append(paragraph)
+        written_choices.extend(paragraph for sentence in sentences if _WRITTEN_MEMO_CHOICE.fullmatch(sentence))
+    # Preserve the previously established selection. If that cannot choose,
+    # one explicit author-stated focus can distinguish it from other thoughts.
+    choices = focal_paragraphs if len(focal_paragraphs) == 1 else written_choices
+    if len(choices) != 1:
         return None
+    focus = choices[0]
     literal = focus.group()
     try:
         _validate_text_envelope(literal, [literal], 'short_essay')
@@ -189,6 +192,11 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
 _WRITTEN_DECISION_REASON = re.compile(
     r'[^。！？!?]+(?:した|なかった|いた|[いん]だ|った|[一-龯]た)'
     r'理由として(?:残しました|記録しました|書きました|残した|記録した|書いた)[。！!]')
+
+_WRITTEN_MEMO_CHOICE = re.compile(
+    r'(?:私|わたし|僕|ぼく)が(?:今日の)?記録に残し(?:たい|ておきたい)のは[、，,][ \t\u3000]*'
+    r'(?!これ|それ|あれ|このこと|そのこと|あのこと)'
+    r'[^\s。！？!?「」][^。！？!?「」]*(?:た|[いん]だ)こと(?:です|だ)[。！!]')
 
 
 def _personal_focus_sentence(sentence: str) -> bool:

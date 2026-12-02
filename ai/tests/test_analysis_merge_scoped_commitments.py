@@ -158,6 +158,70 @@ def test_grouped_merge_compares_two_choices_linked_to_written_container_fit(vari
     assert '道具箱に入らなかった' in edge['label']
 
 
+@pytest.mark.parametrize('variant', [
+    'written', 'another_item', 'reported_speaker', 'future_choice', 'duplicate_quote',
+    'nested_quote', 'different_range', 'fragment', 'unselected', 'competing_complete_choices', 'different_condition',
+])
+def test_grouped_merge_keeps_an_exact_completed_loan_from_a_long_original(variant):
+    quote = '土曜の午後2時までに返せると確かめられたので、私は映写機を貸しました。'
+    context = ('上映会の入り口に、雨で濡れた案内を置く机がありました。'
+               '会場の座席を整えて開く時間を書きました。金曜は照明が暗く、紙の色を別にしておきました。'
+               '入り口から映像を見る場所までは離れていたので、電源の位置は会場係に先に伝えました。'
+               '出る前に受付の鍵を所定の場所に戻しました。')
+    if variant == 'another_item':
+        quote = quote.replace('映写機', '投影幕')
+    if variant == 'reported_speaker':
+        quote = quote.replace('私は', '母は')
+    if variant == 'future_choice':
+        quote = quote.replace('貸しました', '貸すつもりです')
+    accepted = '返す時刻を夕方までと決められたので、私は映写機の貸し出しを引き受けました。'
+    refused = '返す時刻が決まらなかったので、私は映写機の貸し出しを引き受けませんでした。'
+    if variant == 'different_condition':
+        accepted, refused = (sentence.replace('返す時刻', '渡す時刻') for sentence in (accepted, refused))
+    action = quote + context
+    if variant == 'duplicate_quote':
+        action += quote
+    elif variant == 'nested_quote':
+        action = '母は「' + quote + '」と話しました。' + context
+    elif variant == 'competing_complete_choices':
+        action += quote.replace('土曜', '月曜')
+    roots = []
+    if variant != 'unselected':
+        offset = action.index(quote) + (variant == 'different_range')
+        roots.append(dict(field=3, quote=quote, scalar_range=[offset, offset + len(quote)]))
+    if variant == 'competing_complete_choices':
+        second = quote.replace('土曜', '月曜')
+        roots.append(dict(field=3, quote=second, scalar_range=[len(action) - len(second), len(action)]))
+    fields = [dict(field=i, record=i, field_path='memo_action' if i == 3 else 'memo',
+        source_role='ORIGINAL_INPUT', text=text, fragment_is_complete_field=(i != 3 or variant != 'fragment'))
+        for i, text in enumerate((accepted, refused, action), 1)]
+    nodes = [dict(node_id=f'n{i}', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+        evidence=[dict(field=i, quote=text)])]) for i, text in enumerate((accepted, refused, context), 1)]
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    axis, = core._v3_read_grouped_merge_choices(prepared, dict(fields=fields, field_manifest=fields,
+        leaf_source_index=roots), nodes, retained)
+    assert axis['scope'] == 'across_records'
+    factor = '渡す時刻' if variant == 'different_condition' else '返す時刻'
+    assert f'{factor}が決まったかどうか' in axis['criterion']
+    group = retained[0][1]['witnessed_grouped_merge_choices']
+    _, proof = group['bindings'][0]
+    if variant != 'written':
+        assert axis['node_refs'] == ['n1', 'n2']
+        assert len(group['edges']) == 1 and group['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'
+        assert 'witnessed_same_choice_pair' not in proof
+        return
+
+    assert axis['description'].endswith(f'別の場面では、{quote}')
+    assert axis['node_refs'] == ['n1', 'n2', 'n3']
+    assert proof['witnessed_original_choice_pairs'] == [['n1.u1.e1', 'n2.u1.e1']]
+    assert proof['witnessed_same_choice_pair'] == ['n1.u1.e1', 'n3.u1.e1']
+    assert group['nodes'][2]['units'][0]['evidence'] == [dict(field=3, quote=quote)]
+    assert [edge['relation_kind'] for edge in group['edges']] == ['CONTEXT_CONTRAST', 'SHARED_MEANING']
+    assert group['edges'][1]['explanation'].endswith(quote)
+
+
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source

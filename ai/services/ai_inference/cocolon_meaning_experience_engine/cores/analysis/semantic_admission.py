@@ -4265,11 +4265,11 @@ _COMPARED_CHOICE_FORMS = (
     ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
+_WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'
+    r'(?:午前|午後)?[0-9０-９一二三四五六七八九十]{1,4}時(?:半|[0-9０-９一二三四五六七八九十]{1,4}分)?)')
 _SET_TIME_CONDITION = re.compile(
     r'(?P<subject>[一-鿿々]{1,8}[うくぐすつぬぶむる](?:時刻|時間|期限))を'
-    r'(?:朝|昼|正午|午後|夕方|夜|'
-    r'(?:午前|午後)?[0-9０-９一二三四五六七八九十]{1,4}時(?:半|[0-9０-９一二三四五六七八九十]{1,4}分)?)'
-    r'(?:まで)?と決められた')
+    rf'{_WRITTEN_CLOCK_TIME}(?:まで)?と決められた')
 _CONTAINER_FIT = re.compile(
     r'(?:[^、，,。．.\r\n]{1,24}で[、，,]\s*)?'
     r'(?P<container>[一-鿿々ぁ-ゖァ-ヺー]{1,24})に入る(?:長さ|大きさ|幅|高さ)だった')
@@ -4766,6 +4766,74 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     return visible
 
 
+_CONFIRMED_LOAN = re.compile(
+    rf'(?:[月火水木金土日]曜(?:日)?の)?{_WRITTEN_CLOCK_TIME}までに返せると(?:確認できた|確かめられた)ので[、，,]\s*'
+    r'(?:私|わたし|自分|僕|ぼく|俺)(?:は|が)[、，, ]*(?P<item>[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,40})を貸(?:した|しました)。')
+
+
+def _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindings, source_nodes):
+    """Keep a completed loan selected by a leaf as support for an admitted contrast."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    leaf_roots = material.get('leaf_source_index', ())
+    if not leaf_roots:
+        return
+    source_fields = {field['field']: (field, node['node_id']) for node, unit, field, _ in origins.values()
+        if (node['perspective'] == 'SELF' and unit['source_mode'] == 'RECORDED' and not unit['unknowns']
+            and field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo_action'
+            and field.get('fragment_is_complete_field') and len(field['text']) > 160)}
+    witness_origins = _primary_structure_origins(material, witnesses)
+    used_records = {field['record'] for _, _, field, _ in witness_origins.values()}
+    candidates = {}
+    for root in leaf_roots:
+        number, quote = root['field'], root['quote']
+        match = _CONFIRMED_LOAN.fullmatch(quote)
+        if match is None or number not in source_fields:
+            continue
+        field, source_node = source_fields[number]
+        start, end = root['scalar_range']
+        if (source_node not in source_nodes.values() and field['record'] not in used_records
+                and field['text'][start:end] == quote and field['text'].count(quote) == 1
+                and quote in _semantic_display_sentences({'fields': [field]}).get(number, ())
+                and source_context_allows_finite_hints(quote)):
+            candidates.setdefault(match['item'], set()).add((number, quote, source_node))
+    for axis, proof in bindings:
+        choice_group = proof['witnessed_original_choice_group']
+        loan = 'の貸し出しを引き受ける'
+        if (not choice_group.endswith(loan) or len(axis['node_refs']) != 2 or len(edges) >= 48
+                or len(proof['anchors']) != 2):
+            continue
+        accepted, refused = (_original_choice_condition(witness_origins[anchor][3]) for anchor in proof['anchors'])
+        if _set_time_contrast(accepted, refused) != '返す時刻':
+            continue
+        possible = candidates.get(choice_group.removesuffix(loan), ())
+        if len(possible) != 1:
+            continue
+        (number, quote, source_node), = possible
+        if source_node in source_nodes.values() or source_fields[number][0]['record'] in used_records:
+            continue
+        supporting = f'別の場面では、{quote}'
+        description = axis['description'] + supporting
+        if not _semantic_map_text(description, 360):
+            continue
+        try:
+            _semantic_v14_visible_text(prepared, (supporting,), (quote,))
+        except AnalysisSemanticMapError:
+            continue
+        ref = f'n{len(witnesses) + 1}'
+        witnesses.append(dict(node_id=ref, title=quote, perspective='SELF', meaning='',
+            units=[dict(evidence=[dict(field=number, quote=quote)], source_mode='RECORDED', unknowns=[])]))
+        source_nodes[ref] = source_node
+        used_records.add(source_fields[number][0]['record'])
+        axis['node_refs'].append(ref)
+        axis['description'] = description
+        added_anchor = f'{ref}.u1.e1'
+        proof['witnessed_same_choice_pair'] = [proof['anchors'][0], added_anchor]
+        proof['anchors'].append(added_anchor)
+        edges.append(dict(**{'from': axis['node_refs'][0], 'to': ref}, relation_kind='SHARED_MEANING',
+            label='返す時刻が分かる場面での貸し出し', explanation=supporting))
+
+
 def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
     if prepared.map_correction_sources_json or prepared.active_source_updates:
@@ -4774,7 +4842,8 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
     for field in material['field_manifest']:
         record_fields.setdefault(field['record'], []).append(field['field'])
     original_roots = {}
-    for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
+    origins = _primary_structure_origins(material, nodes)
+    for node, unit, field, quote in origins.values():
         number = field['field']
         same_record_fields = record_fields[field['record']]
         # A complete action field can prove its own choice even when the
@@ -4803,6 +4872,7 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
                                             unshown_outcomes=unshown_outcomes)
     if not exact:
         return []
+    _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindings, source_nodes)
     group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
     visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
         for axis in exact]

@@ -1383,6 +1383,13 @@ class EmlisThreadService:
             original_meaning_plan, question_candidate)
         request = _request(snapshot)
         admitted = admit_emlis_thread(request)
+
+        def can_ask_question():
+            return (t["data"].get("natural_questions_enabled", True)
+                    and not t["data"].get("natural_question_stop")
+                    and t["issued_count"] < question_limit(t, snapshot["tier"],
+                                                          application=self.paid_question_policy))
+
         prepared = None
         if admitted.answers:
             from cocolon_meaning_experience_engine.emlis_answer_update import (
@@ -1414,6 +1421,8 @@ class EmlisThreadService:
                 return snapshot, None, prepared
             plan = await asyncio.to_thread(build_updated_grounded_plan, prepared)
         else:
+            if not can_ask_question():
+                return snapshot, None, None
             # Source/Safety admission has already succeeded in the caller.
             # This optional old finite adapter cannot manufacture a missing
             # dimension from a parser failure or block ordinary free prose.
@@ -1421,10 +1430,7 @@ class EmlisThreadService:
                 plan = await asyncio.to_thread(original_meaning_plan, admitted)
             except Exception:
                 return snapshot, None, None
-        if (not t["data"].get("natural_questions_enabled", True)
-                or t["data"].get("natural_question_stop")
-                or t["issued_count"] >= question_limit(t, snapshot["tier"],
-                                                       application=self.paid_question_policy)):
+        if not can_ask_question():
             return snapshot, None, prepared
         try:
             decision, question = await asyncio.to_thread(question_candidate,
@@ -1697,7 +1703,8 @@ class EmlisThreadService:
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
-            recover_trailing_question=plus_initial_without_history,
+            recover_trailing_question=(plus_initial_without_history
+                or (prior is None and plus_question_opening and next_question is not None)),
             self_understanding_question_recovery=self_understanding_recovery)
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
