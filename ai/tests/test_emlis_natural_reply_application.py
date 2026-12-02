@@ -1477,6 +1477,71 @@ def test_initial_reply_places_relief_in_its_own_record(variant):
     assert preserve_initial_request_and_time(raw, request).text == expected
 
 
+@pytest.mark.parametrize('tier', ['plus', 'free'])
+def test_initial_joy_keeps_report_and_own_appraisal_distinct(natural_case, qdb, monkeypatch, tier):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = ('返却棚の青い札の置き場所を、次の当番が探さずに済んだと由衣さんが教えてくれた。'
+            '今回は自分が決めた置き方が役に立ったことが嬉しかった。')
+    action = '返却棚の青い札を同じ位置に移した。'
+    earlier = '返却棚の青い札を今日中に戻せたので、閉館に間に合ってほっとした。'
+    prior = insert_past(qdb, user, earlier, days=10)
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    assert 'code' not in qdb.query("update public.emotions set memo=$2,memo_action=$3,category=array['生活'],"
+        "emotions=array['喜び'],emotion_details=$4 where id=$1",
+        [parent, memo, action, json.dumps([dict(type='喜び', strength='medium')])])
+    assert 'code' not in qdb.query("update public.emotions set category=array['生活'],memo_action=$2 where id=$1",
+        [prior, '返却棚に青い札を戻した。由衣さんには、戻した場所だけ伝えた。'])
+    # This Plus draft is the recorded response for P01 in ordinary_cmee_evidence.json.
+    first = '由衣さんから、あなたが決めた青い札の置き方が次の当番の役に立ったと教えてもらえて、嬉しかったですね。'
+    raw = first
+    if tier == 'plus':
+        raw += ('\n返却棚の整理で「閉館に間に合った」という安心感があったことも、この記録には確かに感じられます。'
+                '\nその積み重ねが、あなたが「自分でできる範囲を決めてから返事ができると、手伝いたい」という気持ちにつながっているのかもしれません。'
+                '\nEmlis も、あなたが自分のペースでコツコツと準備を進め、それが周囲に良い影響を与えていることを知って、とても嬉しいです。')
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert run(owner.get(user, parent)) == saved and len(calls) == 1
+    material = json.loads(calls[0].material_json)
+    assert [row['input_id'] for row in material['past_user_records']] == ([prior] if tier == 'plus' else [])
+    history = '前の記録では、閉館に間に合ってほっとしたんですね。\n\n' if tier == 'plus' else ''
+    lead = '今回は、' if tier == 'plus' else ''
+    expected = (history + lead + '返却棚の青い札の置き場所を、次の当番が探さずに済んだと、由衣さんが教えてくれたんですね。'
+                'ご自身が決めた置き方が役に立ったことがうれしかったと聞いて、Emlisもうれしいです。')
+    assert saved['current_observation']['text'] == expected
+
+
+@pytest.mark.parametrize('variant', ['another_topic', 'confirmed_report', 'different_speaker', 'quoted'])
+def test_reported_joy_repairs_only_the_authored_appraisals(variant):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time
+
+    report = '受付の古い名札と新しい名札をすぐ分けられた'
+    appraisal = '考えた並べ方が役に立った'
+    raw = f'麻衣さんから、あなたが{appraisal}と教えてもらえて、嬉しかったですね。'
+    if variant == 'confirmed_report':
+        report = f'あなたが{appraisal}'
+    elif variant == 'different_speaker':
+        raw = raw.replace('麻衣さん', '友美さん')
+    elif variant == 'quoted':
+        raw = f'「{raw}」と聞いたんですね。'
+    memo = f'{report}と麻衣さんが教えてくれた。自分で{appraisal}ことがうれしかった。'
+    material = NaturalReplyInput('source', json.dumps({'current': {'memo': memo}}, ensure_ascii=False))
+    candidate = NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+    expected = (f'{report}と、麻衣さんが教えてくれたんですね。'
+                f'ご自身で{appraisal}ことがうれしかったと聞いて、Emlisもうれしいです。') if variant == 'another_topic' else raw
+    assert preserve_initial_request_and_time(candidate, material).text == expected
+
+
 @pytest.mark.parametrize('variant', ['selection', 'authored_cause', 'not_selected', 'separate'])
 def test_initial_reply_keeps_calm_separate_from_a_qualified_choice(variant):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time

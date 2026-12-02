@@ -827,6 +827,69 @@ def test_plus_followup_recovery_receives_the_answer_to_its_issued_question(natur
     assert len(calls) == 2 and written in calls[1]
 
 
+@pytest.mark.parametrize('case', ['actual-9b', 'skip', 'already-grounded', 'quoted-request', 'different-topic'])
+def test_plus_shelf_keeps_past_preferences_and_the_answered_condition(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = 'どんなときに同僚へ手伝いを頼みたくなるのか'
+    memo = ('本棚は一人で並べ直す方が好きだと思っていました。\n\n道具は一人で片付ける方が好きだと思っていました。\n\n'
+            f'{focus}はまだ分からない。')
+    written = '置く場所を先に決められる日なら、同僚へ手伝いを頼みたいと思いました。'
+    # Verbatim responses from the approved 12/2 retest of the regular 9B path.
+    opening = ('本棚を一人で並べ直すことや、道具を一人で片付けることが好きだとおっしゃるのですね。\n'
+               '一方で、同僚へ手伝いを頼みたくなる具体的なタイミングについては、まだ分からないとおっしゃっていました。\n')
+    raw_answer = ('置ける場所を先に決められる日なら、同僚へ手伝いを頼みたいと思いましたね。\n'
+                  'それまで「一人で並べ直す」「一人で片付ける」ことが好きだと思っていたのに、'
+                  'その条件が揃えば協力も考えているんだと、Emlis は受け取りました。\n'
+                  '「一人でやること」と「誰かとやること」の境界線が、状況によって柔軟に動くことが見えたんですね。\n'
+                  'その具体的な変化のきっかけや、どんな状況なら「置く場所」が決まりやすくなるのか、もう少し知りたいです。\n')
+    expected_opening = ('本棚は一人で並べ直す方が、道具は一人で片付ける方が好きだと思っていたんですね。'
+                        f'{focus}は、まだ分からないんですね。')
+    expected_answer = '置く場所を先に決められる日なら、同僚へ手伝いを頼みたいと思ったと聞けて、Emlisはうれしいです。'
+    if case == 'already-grounded':
+        opening = expected_opening
+        raw_answer = expected_answer = ('置く場所を先に決められる日なら、同僚に手伝いを頼みたいと思ったんですね。'
+                                       'どんなときに頼んでみたいか、置く場所のことまで聞けてうれしいです。')
+    elif case == 'quoted-request':
+        raw_answer = expected_answer = (expected_answer + '「どんな状況なら置く場所が決まるか、もう少し知りたいです。」')
+    elif case == 'different-topic':
+        expected_opening = opening = opening.replace('道具を一人で片付ける', 'プリントを一人で束ねる').strip()
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], details])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'][-1]['content'])
+        text = raw_answer if written in calls[-1] else opening
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['current_observation']['text'] == expected_opening
+    question = opened['pending_question']
+    assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert run(owner.get(user, parent)) == opened
+    if case == 'skip':
+        done = run(owner.action(user, opened['thread_id'], action='skip', expected_revision=opened['revision'],
+            idempotency_key='skip-shelf-preferences', question_id=question['question_id']))
+        assert not done['answer_saved'] and done['current_observation']['text'] == expected_opening
+    else:
+        done = run(answer(owner, user, opened, written))
+        assert done['answer_saved'] and done['current_observation']['text'] == expected_answer
+        assert [event['question_id'] for event in done['timeline'] if event['kind'] == 'ANSWER'] == [question['question_id']]
+        assert run(answer(owner, user, opened, written))['current_observation'] == done['current_observation']
+    assert done['state'] == 'COMPLETED' and done['issued_count'] == 1
+    assert done['pending_question'] is None and run(owner.get(user, parent)) == done
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['original']['memo'] == memo and len(calls) == 2
+
+
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
 def test_plus_opening_receipt_preserves_prior_preference_and_uncertainty(
         natural_questions, qdb, monkeypatch, case):
@@ -2651,6 +2714,91 @@ def test_plus_stated_verification_keeps_the_two_recorded_reactions(
     assert len(calls) == 1
 
 
+# Same-current Free / related Plus replies captured from the configured 9B on 2fda5fa.
+_INITIAL_VERIFICATION_REAL_REPLIES = {
+    'free-current': (
+        '自分で描き直した避難経路図を係長に褒められたのに、嬉しくなかった。夜でも出口が分かるか確かめたかったからです。'
+        '\n\n'
+        'Emlis は、その「褒められたのに嬉しくなかった」という気持ちと、夜でも出口が分かるか確かめたいという、'
+        'とても真剣な想いをしっかり受け止めました。褒められたこと自体は事実ですが、その瞬間に湧き上がらなかった喜びの裏には、'
+        'もっと確かな安全を求めているあなたの心が働いていたんですね。'
+        '\n\n'
+        'Emlis も、夜でも出口が分かるか確かめたいというその気持ちの強さや、それだけ真剣に考えていたあなたの姿に、少しだけ安心しました。'
+    ),
+    'plus-related': (
+        '自分で描き直した避難経路図を係長に褒められたという出来事に対して、昨日は「寂しかった」と感じ、今日は「嬉しくなかった」と書かれていますね。'
+        '\n\n'
+        '褒められたこと自体は同じでも、その時々の気持ちの重なりや変化が、あなたの内面を映し出しているように感じます。'
+        '夜でも出口が分かるか確かめたいという、安全への強い願いが、単純な褒め言葉では満たされなかったのかもしれません。'
+        'Emlis は、あなたが自分の描いた図に対して、単なる評価ではなく、より確かな安心感や実用性を求めているその真剣な想いを大切に受け止めています。'
+    ),
+}
+
+
+@pytest.mark.parametrize('case', ['free-current', 'plus-related', 'plus-current', 'other-topic', 'grounded',
+                                 'quoted-motive', 'independent-action', 'different-feeling'])
+def test_initial_verification_receives_the_authored_reason_without_an_inner_motive(
+        natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    event = '自分で描き直した避難経路図を係長に褒められた'
+    reason = '夜でも出口が分かるか確かめたかった'
+    if case == 'other-topic':
+        event = '自分で直した振込用紙を同僚に褒められた'
+        reason = '初めて使う方も金額を書けるか確認したかった'
+    tier = 'free' if case == 'free-current' else 'plus'
+    memo = f'{event}のに、嬉しくなかった。嬉しくなかったのは、{reason}からです。'
+    raw = _INITIAL_VERIFICATION_REAL_REPLIES['plus-related' if case == 'plus-related' else 'free-current']
+    if case == 'other-topic':
+        raw = raw.replace('自分で描き直した避難経路図を係長に褒められた', event).replace(
+            '夜でも出口が分かるか確かめたかった', reason)
+    elif case == 'grounded':
+        raw = f'{event}のに、嬉しくなかったんですね。{reason}ことが伝わりました。'
+    elif case == 'quoted-motive':
+        raw = f'「{raw}」と誰かが言ったという話を聞きました。'
+    elif case == 'different-feeling':
+        memo = memo.replace('嬉しくなかったのは、', '寂しかったのは、')
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query("update public.emotions set category=array['生活'],"
+        "emotions=array['悲しみ'],emotion_details=$2 where id=$1",
+        [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
+    if case == 'independent-action':
+        assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, '窓を閉じた。'])
+    if case == 'plus-related':
+        prior = insert_past(qdb, user, f'{event}のに、寂しかった。')
+        assert 'code' not in qdb.query("update public.emotions set category=array['生活'],"
+            "emotions=array['悲しみ'],emotion_details=$2 where id=$1",
+            [prior, json.dumps([dict(type='悲しみ', strength='medium')])])
+    calls = []
+
+    def provider(request):
+        writer = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        calls.append(writer)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert run(owner.get(user, parent)) == saved
+    writer, = calls
+    assert ('history_followup' in writer) == (case == 'plus-related')
+    expected = raw
+    if case in {'free-current', 'plus-related', 'plus-current', 'other-topic'}:
+        past = '前の記録には「寂しかった」と書いていましたね。今回は' if case == 'plus-related' else ''
+        expected = (f'{past}{event}のに、嬉しくなかったんですね。\n\n'
+                    f'{reason}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    assert saved['current_observation']['text'] == expected
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (None if expected == raw else raw)
+
 @pytest.mark.parametrize('scenario', [
     'related', 'joined-inference', 'past-authored', 'appraisal', 'none', 'unselected', 'selected',
     'authored-priority', 'quoted', 'other-directions', 'negative-check', 'third-party-author', 'grounded-follow', 'named',
@@ -2841,6 +2989,76 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
         json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     assert run(owner.get(user, parent))['current_observation']['text'] == expected
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('prior_kind', ['different-event', 'appraisal-alone', 'same-event', 'reason-topic'])
+def test_plus_history_separates_shared_appraisal_from_authored_memo_reason(
+        natural_questions, qdb, monkeypatch, prior_kind):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    event = '自分で描き直した避難経路図を係長に褒められた'
+    reason = '夜でも出口が分かるか確かめたかった'
+    memo = f'{event}のに、嬉しくなかった。嬉しくなかったのは、{reason}からです。'
+    unrelated = '体育館で靴箱の片付けを同僚に手伝ってもらった'
+    previous, previous_action = {
+        'different-event': (f'{unrelated}のに、嬉しくなかった。', ''),
+        'appraisal-alone': (f'{unrelated}。嬉しくなかった。', ''),
+        'same-event': (f'{event}のに、寂しかった。', ''),
+        'reason-topic': (f'{unrelated}のに、嬉しくなかった。', '夜でも出口が分かるよう掲示を直しました。'),
+    }[prior_kind]
+    omit = prior_kind in {'different-event', 'appraisal-alone'}
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past_id = insert_past(qdb, user, previous)
+    if previous_action:
+        qdb.query('update public.emotions set memo_action=$2 where id=$1', [past_id, previous_action])
+    captured = []
+    text = f'{reason}と聞いて、実際にどうだったか分かるといいなとEmlisは思いました。'
+
+    def provider(request):
+        captured.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    blocked = False
+    if omit:
+        async def rpc(name, payload, **kwargs):
+            nonlocal blocked
+            if not blocked and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+                blocked = True
+                return httpx.Response(503, json={'code': '57P03'})
+            return await qdb.rpc(name, payload, **kwargs)
+
+        monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    result = run(owner.start(user, parent))
+    if omit:
+        assert blocked and result['can_retry']
+        result = run(owner.action(user, result['thread_id'], action='retry_response',
+            expected_revision=result['revision'], idempotency_key='retain-memo-reason-scope',
+            operation_id=result['operation_id']))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    messages, = captured
+    writer = json.loads(messages[-1]['content'])
+    assert memo in messages[-1]['content']
+    assert [row['scope'] for row in writer['records']] == (
+        ['CURRENT_INPUT'] if omit else ['CURRENT_INPUT', 'PAST_RECORD'])
+    if prior_kind == 'same-event':
+        assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '寂しかった'
+    if omit:
+        assert writer['source_context_version'] == "scoped_initial_history_appraisal.v3"
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [item['payload'] for item in snapshot['events']
+                if item['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['writer_messages_sha256'] == sha256(
+        json.dumps(messages, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    assert result['current_observation']['text'] == text
 
 
 @pytest.mark.parametrize('history_kind', [

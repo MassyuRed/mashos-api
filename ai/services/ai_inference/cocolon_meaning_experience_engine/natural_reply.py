@@ -41,8 +41,10 @@ SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION = "scoped_initial_history.v3"
 SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION = "scoped_initial_history.v4"
 SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v1"
 SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v2"
+SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION = "scoped_initial_history_appraisal.v3"
 _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION,
+    SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION,
 )
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
@@ -873,14 +875,19 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     inflection_only_history, inflection_context_version = (_initial_history_scope(material, scope_initial_history)
         if scope_initial_history and bind_writer_context else (set(), None))
     if bind_writer_context and scope_initial_history in _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS:
-        appraisal_only, standalone_appraisal_only = _initial_appraisal_only_history(admitted, material,
-            include_standalone=scope_initial_history == SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION)
-        if appraisal_only - inflection_only_history:
-            inflection_only_history |= appraisal_only
-            inflection_context_version = SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
-        if standalone_appraisal_only - inflection_only_history:
-            inflection_only_history |= standalone_appraisal_only
-            inflection_context_version = SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
+        appraisal_only, standalone_appraisal_only, inline_reason = _initial_appraisal_only_history(admitted, material,
+            include_standalone=scope_initial_history != SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
+            include_inline_reason=scope_initial_history == SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION)
+        if inline_reason and (appraisal_only | standalone_appraisal_only) - inflection_only_history:
+            inflection_only_history |= appraisal_only | standalone_appraisal_only
+            inflection_context_version = SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION
+        else:
+            if appraisal_only - inflection_only_history:
+                inflection_only_history |= appraisal_only
+                inflection_context_version = SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
+            if standalone_appraisal_only - inflection_only_history:
+                inflection_only_history |= standalone_appraisal_only
+                inflection_context_version = SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
     if self_understanding_context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
@@ -1268,34 +1275,45 @@ def _received_contrast_context_text(original, pair):
     return '\n'.join((event, original.get('memo_action') or '')).lower()
 
 
-def _standalone_appraisal_context(original, appraisal):
-    """Read the surrounding topic only when the final appraisal is its own sentence."""
+def _standalone_appraisal_context(original, appraisal, *, include_linked=False):
+    """Read the topic around a verified, unquoted final appraisal."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     memo = (original.get('memo') or '').strip()
     visible = _top_level_text(memo)
     if visible is None:
         return None
-    match = re.search(rf'(?:\A|[。\n])[ \t\u3000]*(?P<appraisal>{re.escape(appraisal)})[。．.]?\Z', visible)
+    boundary = r'\A|[。\n]'
+    if include_linked:
+        boundary += r'|(?:のに|けれども?|けど)[、，,]?'
+    match = re.search(rf'(?:{boundary})[ \t\u3000]*(?P<appraisal>{re.escape(appraisal)})[。．.]?\Z', visible)
     if match is None or memo[slice(*match.span('appraisal'))] != appraisal:
         return None
     return '\n'.join((memo[:match.start()], original.get('memo_action') or '')).lower()
 
 
-def _initial_appraisal_only_history(admitted, material, *, include_standalone=False):
+def _initial_appraisal_only_history(admitted, material, *, include_standalone=False, include_inline_reason=False):
     """Keep a shared appraisal from standing in for a shared occasion."""
     from .emlis_thread_history import _original_event_contrast
 
     omitted, standalone_omitted = set(), set()
     if not material['past_user_records'] or admitted.control.frame_feedback_sources:
-        return omitted, standalone_omitted
+        return omitted, standalone_omitted, False
+    original = material['current']
+    inline_reason = False
     try:
         current = _original_event_contrast(admitted)
         if current is None:
-            return omitted, standalone_omitted
-        context = _received_contrast_context_text(material['current'], current)
+            return omitted, standalone_omitted, False
+        context = _received_contrast_context_text(original, current)
+        if context is None and include_inline_reason and not (original.get('memo_action') or '').strip():
+            # This reason belongs to the appraisal and can itself identify the topic.
+            reason = _history_authored_reason(original, *current)
+            if reason is not None:
+                context = '\n'.join((current[0], reason)).lower()
+                inline_reason = True
         if context is None:
-            return omitted, standalone_omitted
+            return omitted, standalone_omitted, False
         cues = _history_search_cues(context)
         prior_rows = {row['input_id']: row['original'] for row in material['past_user_records']}
         for source in admitted.control.admitted_history:
@@ -1307,7 +1325,7 @@ def _initial_appraisal_only_history(admitted, material, *, include_standalone=Fa
                 continue
             previous = _original_event_contrast(prior)
             if include_standalone and previous is None:
-                past_context = _standalone_appraisal_context(prior_rows[past_id], current[1])
+                past_context = _standalone_appraisal_context(prior_rows[past_id], current[1], include_linked=inline_reason)
                 target = standalone_omitted
             elif previous is not None and previous[0] != current[0] and previous[1] == current[1]:
                 past_context = _received_contrast_context_text(prior_rows[past_id], previous)
@@ -1316,10 +1334,10 @@ def _initial_appraisal_only_history(admitted, material, *, include_standalone=Fa
                 continue
             if past_context is not None and not any(cue in past_context for cue in cues):
                 target.add(past_id)
-        return omitted, standalone_omitted
+        return omitted, standalone_omitted, inline_reason
     except ValueError:
         # No additional relevance decision when the bounded source plan cannot be read.
-        return set(), set()
+        return set(), set(), False
 
 
 def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inflections=_HISTORY_INFLECTIONS,
@@ -1677,6 +1695,10 @@ def _material(original):
 
 
 _QUESTION_ENDING = re.compile(r"(?:でしょうか|でしたか|ましたか|ですか|ますか)[ \t\u3000]*(?=[。．.!！\r\n]|$)")
+_INDIRECT_SELF_UNDERSTANDING_QUESTION = re.compile(
+    r'(?:\A|(?<=[。！？\r\n]))[^。！？\r\n]{0,100}'
+    r'(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
+    r'[、，][ \t]*もう少し(?:詳しく)?(?:知りたい|教えてほしい)です。')
 _OPENING_SENTENCE = re.compile(r'[^。．.!！?？\r\n]+(?:[。．.!！?？]|\r?\n|$)')
 _DIRECT_FEELING_INSTRUCTION_ECHO = re.compile(
     r"気持ちの強さや時点を変え(?:ず|ない|ません)"
@@ -1685,21 +1707,26 @@ _DIRECT_FEELING_INSTRUCTION_ECHO = re.compile(
 _DIRECT_FEELING_QUOTE_MARKS = ('「」', '『』', '“”', '‘’', '〝〟', '""', '＂＂')
 
 
-def _has_unpunctuated_question(text):
+def _has_unpunctuated_question(text, *, ending=_QUESTION_ENDING):
     """Catch the witnessed question endings, preserving quoted source speech.
 
     Reuse the existing offset-preserving quote view. This finite check does
     not certify that other Japanese wording is free of questions.
     """
-    if not _QUESTION_ENDING.search(text):
+    if not ending.search(text):
         return False
     from emlis_ai_grounded_observation_plan import _top_level_text
     top_level = _top_level_text(text)
     # Malformed grouping must not conceal a matching question ending.
-    return bool(_QUESTION_ENDING.search(text if top_level is None else top_level))
+    return bool(ending.search(text if top_level is None else top_level))
 
 
-def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None):
+def _recovers_refined_self_understanding(request, writer):
+    return (request.self_understanding_question_recovery is not None
+            and writer.get('response_purpose', {}).get('stage') == 'REFINED')
+
+
+def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, include_indirect=False):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
@@ -1713,7 +1740,8 @@ def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None):
 
     def is_question(sentence):
         surface = sentence.group().strip()
-        return surface.endswith(('?', '？')) or bool(_QUESTION_ENDING.search(surface))
+        return (surface.endswith(('?', '？')) or bool(_QUESTION_ENDING.search(surface))
+                or (include_indirect and bool(_INDIRECT_SELF_UNDERSTANDING_QUESTION.fullmatch(surface))))
 
     # A source-bound replacement never publishes the model's own clauses.
     # A question between complete statements is therefore recoverable too.
@@ -1807,8 +1835,8 @@ def _written_self_understanding_open_record(source):
 
 
 def _receive_individual_preferences(reply, visible, priors, focus):
-    # The writer can fuse the objects and reuse one action for both. Restore
-    # each authored object and its own activity under the shared past view.
+    # Restore the past view for each authored object and its activity, even
+    # when the writer joined them or treated them as current preferences.
     preferences = tuple(_SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE.fullmatch(prior) for prior in priors)
     if None in preferences:
         return reply
@@ -1817,12 +1845,17 @@ def _receive_individual_preferences(reply, visible, priors, focus):
         return reply
     objects_pattern = 'や'.join(map(re.escape, objects))
     activities = '|'.join(re.escape(preference['activity']) for preference in preferences)
-    conflated = re.fullmatch(
+    conflated = (
         rf'{objects_pattern}を(?:{activities})(?:こと|の)が好きだと(?:おっしゃる|話される)(?:点|こと)[、，][ \t]*'
-        r'Emlis[ \t]*[はも]その(?:お気持ち|思い)を受け(?:止め|取り)ました。[ \t\r\n]*'
-        rf'また[、，]{re.escape(focus["activity"])}たくなる(?:具体的な)?(?:タイミング|時|とき)については[、，]?'
-        r'まだ分からないと(?:おっしゃっているよう|のこと)ですね。', visible)
-    if conflated is None or visible != reply.text:
+        r'Emlis[ \t]*[はも]その(?:お気持ち|思い)を受け(?:止め|取り)ました。')
+    paired = r'ことや[、，]?'.join(re.escape(f'{preference["object"]}を{preference["activity"]}')
+                                   for preference in preferences)
+    current = rf'{paired}ことが好きだとおっしゃる(?:の|ん)ですね。'
+    unsupported_current = re.fullmatch(
+        rf'(?:{conflated}|{current})[ \t\r\n]*(?:また|一方で)[、，]'
+        rf'{re.escape(focus["activity"])}たくなる(?:具体的な)?(?:タイミング|時|とき)については[、，]?'
+        r'まだ分からないと(?:おっしゃっていました|おっしゃっているようですね|のことですね)。', visible)
+    if unsupported_current is None or visible != reply.text:
         return reply
     authored = '、'.join(prior.removesuffix('好きだ') for prior in priors[:-1])
     return replace(reply, text=(f'{authored}、{priors[-1]}と思っていたんですね。'
@@ -2278,13 +2311,17 @@ _HISTORY_OPEN_VERIFICATION = re.compile(
     r'[^「」『』。．.!！?？\r\n]{2,100}か(?:確かめ|確認し)たかった')
 _NEGATIVE_PRAISE_FEELING = r'(?:(?:嬉|うれ)しく(?:は)?なかった|(?:嬉|うれ)しいとは思わなかった|喜べなかった)'
 _HISTORY_PRAISE_APPRAISAL = re.compile(
-    r'(?P<event>[^「」『』。．.!！?？\r\n]{2,100}を褒められた)'
+    r'(?P<event>[^「」『』。．.!！?？\r\n]{2,100}を(?:[^「」『』、，。．.!！?？\r\n]{1,24}に)?褒められた)'
     rf'(?:のに|けれども?|けど)[、,]?[ \t]*'
     rf'(?P<feeling>{_NEGATIVE_PRAISE_FEELING}|(?:嬉|うれ)しかった|悲しかった|寂しかった|不安だった)')
 _HISTORY_INFERRED_APPRAISAL = re.compile(
     r'(?:嬉しさ|喜び)よりも[^。！？\r\n]*(?:方が強く|優先)|'
     r'不安が(?:表面化|表に出)|よりも[^。！？\r\n]*(?:優先されて|一番の焦点)|'
     r'褒められたこと自体は[、，]?[ \t]*(?:嬉|うれ)しい気持ち(?:も湧いた|にもなる)')
+_HISTORY_INFERRED_CHECK_MOTIVE = re.compile(
+    r'喜びの裏には[^。！？\r\n]{2,120}あなたの心が働いていた|'
+    r'褒められたこと自体は同じでも[^。！？\r\n]{2,100}あなたの内面を映し出している|'
+    r'不安や確認への欲求が[^。！？\r\n]{2,60}感情を覆い隠している')
 _CURRENT_PRAISE_POSITIVE_FEELING = re.compile(
     r'(?:\A|(?<=[。！？]))[ \t\r\n]*(?:今回は?|今日は?)[、，]?[ \t]*'
     r'褒められたこと(?:で|自体(?:が|は))[、，]?[ \t]*'
@@ -2318,21 +2355,26 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
     return replace(reply, text=text) if text != reply.text else reply
 
 
-def _preserve_history_open_verification(reply, request, writer, material, visible):
+def _preserve_history_open_verification(reply, request, writer, material, visible, *, linked_reason=False):
     """Receive an explicitly written open check without rating the two appraisals."""
-    if not (_HISTORY_INFERRED_APPRAISAL.search(visible) or _CURRENT_PRAISE_POSITIVE_FEELING.search(visible)):
+    if not (linked_reason or _HISTORY_INFERRED_APPRAISAL.search(visible)
+            or _CURRENT_PRAISE_POSITIVE_FEELING.search(visible)):
         return reply
     original = material['current']
     if (original.get('memo_action') or '').strip():
         return reply
     appraisal, stop, verification = (original.get('memo') or '').strip().partition('。')
-    verification = verification.removesuffix('。')
     current = _HISTORY_PRAISE_APPRAISAL.fullmatch(appraisal)
-    records = writer['records']
+    if linked_reason and current:
+        verification = _history_authored_reason(original, current['event'], current['feeling']) or ''
+    else:
+        verification = verification.removesuffix('。')
+    records = writer.get('records', ())
     if (not stop or not _HISTORY_OPEN_VERIFICATION.fullmatch(verification) or not current
             or not re.fullmatch(_NEGATIVE_PRAISE_FEELING, current['feeling'])
             or len(records) not in {1, 2}
-            or re.search(r'よりも|優先|表面化|表に出|一番の焦点', appraisal + verification)):
+            or (_HISTORY_INFERRED_CHECK_MOTIVE.search(appraisal + verification) if linked_reason else
+                re.search(r'よりも|優先|表面化|表に出|一番の焦点', appraisal + verification))):
         return reply
     history = ''
     if len(records) == 2:
@@ -2342,9 +2384,13 @@ def _preserve_history_open_verification(reply, request, writer, material, visibl
         previous = _HISTORY_PRAISE_APPRAISAL.fullmatch(prior_fields[0]['text'].strip().removesuffix('。'))
         if not previous or previous['event'] != current['event'] or previous['feeling'] == current['feeling']:
             return reply
-        history = f'前の記録には「{previous["feeling"]}」と書かれていましたね。'
+        if linked_reason:
+            history = f'前の記録には「{previous["feeling"]}」と書いていましたね。今回は'
+        else:
+            history = f'前の記録には「{previous["feeling"]}」と書かれていましたね。'
     call = f'{request.recipient_display_name_call}、' if request.recipient_display_name_call else ''
-    text = (f'{call}{appraisal}んですね。{history}'
+    opening = f'{history}{appraisal}んですね。' if linked_reason else f'{appraisal}んですね。{history}'
+    text = (f'{call}{opening}'
             f'\n\n{verification}と聞いて、'
             '実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
     return replace(reply, text=text)
@@ -2724,6 +2770,18 @@ _INITIAL_RELIEF_UNWRITTEN_CONCLUSION = re.compile(
     r'\nその積み重ねが[、，][^。！？\r\n]+につながっているのかもしれません。'
     r'\nEmlis[ \t]*も[、，]あなたが自分のペースでコツコツと[^。！？\r\n]+[、，]'
     r'それが周囲に良い影響を与えていることを知って[、，]とても嬉しいです。\Z')
+_REPORTED_JOY_SPEAKER = r'[ぁ-ゖァ-ヺ一-鿿々ー]{1,20}さん'
+_REPORTED_JOY_CLAUSE = r'[^。！？「」『』\r\n]{2,108}'
+_REPORTED_JOY_ASSESSMENT = re.compile(
+    r'(?P<choice>決めた|選んだ|考えた|工夫した)[^、，。！？「」『』\r\n]{2,45}'
+    r'(?P<effect>役に立った|役立った)')
+_REPORTED_JOY_ORIGINAL = re.compile(
+    rf'(?P<report>{_REPORTED_JOY_CLAUSE})と(?P<speaker>{_REPORTED_JOY_SPEAKER})が教えてくれた。'
+    rf'(?:今回は[、，]?)?自分(?P<subject_particle>[がで])(?P<assessment>{_REPORTED_JOY_CLAUSE})'
+    r'ことが(?:嬉|うれ)しかった。?')
+_REPORTED_JOY_ATTRIBUTION = re.compile(
+    rf'(?P<speaker>{_REPORTED_JOY_SPEAKER})から[、，](?:あなた|ご自身)[がで]'
+    rf'(?P<assessment>{_REPORTED_JOY_CLAUSE})と教えてもらえて[、，](?:嬉|うれ)しかった(?:ん)?ですね。')
 _INITIAL_AUTHORED_CALM = re.compile(r'平穏|穏やか|落ち着|ほっと|ホッと|安堵|安心|安ら|心が静|気持ちが軽')
 _INITIAL_CHOICE_JOY = re.compile(
     r'[^。！？\r\n]{2,50}(?:を|も)頼まれた。自分で範囲を選べるよう(?:最初に|先に)聞いてくれたのが(?:嬉|うれ)しかった。')
@@ -3536,6 +3594,27 @@ def _preserve_written_action_separate_from_selected_joy(text, original, history)
     return text
 
 
+def _receive_initial_reported_joy(opening, original, *, between_records=False):
+    """Distinguish what someone reported from what the writer found joyful."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    written = _REPORTED_JOY_ORIGINAL.fullmatch((original.get('memo') or '').strip())
+    claimed = _REPORTED_JOY_ATTRIBUTION.fullmatch(opening)
+    if not written or not claimed or written['speaker'] != claimed['speaker']:
+        return None
+    authored = _REPORTED_JOY_ASSESSMENT.fullmatch(written['assessment'])
+    attributed = _REPORTED_JOY_ASSESSMENT.fullmatch(claimed['assessment'])
+    if (not authored or not attributed or authored.groups() != attributed.groups()
+            or authored['effect'] in written['report'] or _WRITER_RELATIVE_REASON.search(written['report'])
+            or not source_context_allows_finite_hints(written['report'], written['assessment'],
+                                                      original.get('memo_action') or '')):
+        return None
+    lead = '今回は、' if between_records else ''
+    return (f'{lead}{written["report"]}と、{written["speaker"]}が教えてくれたんですね。'
+            f'ご自身{written["subject_particle"]}{written["assessment"]}ことがうれしかったと聞いて、'
+            'Emlisもうれしいです。')
+
+
 def _preserve_earlier_relief(text, original, current, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from publish_governance import parse_iso_utc
@@ -3572,6 +3651,9 @@ def _preserve_earlier_relief(text, original, current, records):
 
     suffix = text[claimed.end():]
     if _INITIAL_RELIEF_UNWRITTEN_CONCLUSION.fullmatch(suffix):
+        received = _receive_initial_reported_joy(text[:claimed.start()].strip(), original, between_records=True)
+        if received:
+            return f'前の記録では、{scene}ってほっとしたんですね。\n\n{received}'
         suffix = 'また違う嬉しさを聞かせてもらえて、Emlisもうれしいです。'
     return f'{text[:claimed.start()]}以前の記録では、{scene}ってほっとしたんですね。{suffix}'
 
@@ -3727,6 +3809,17 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     material = json.loads(request.material_json)
     if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         return reply
+    if _HISTORY_INFERRED_CHECK_MOTIVE.search(reply.text) and request.writer_material_json:
+        writer = json.loads(request.writer_material_json)
+        version = writer.get('source_context_version')
+        current_only = free_reception and version is None and not material.get('past_user_records')
+        visible = _top_level_text(reply.text) or ''
+        if ((current_only or version in {SOURCE_CONTEXT_VERSION, *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS})
+                and _HISTORY_INFERRED_CHECK_MOTIVE.search(visible)):
+            received = _preserve_history_open_verification(
+                reply, request, writer, material, visible, linked_reason=True)
+            if received != reply:
+                return received
     original = material['current']
     records = material.get('past_user_records', ())
     if free_reception and not records:
@@ -3799,6 +3892,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             text = text[:start] + written_clause + text[end:]
     text = _preserve_written_action_separate_from_selected_joy(text, original, history)
     text = _preserve_later_realization(text, written, current, history)
+    text = _receive_initial_reported_joy(text, original) or text
     text = _preserve_earlier_relief(text, original, current, records)
     text = _preserve_calm_as_selection(text, original, current)
     text = _preserve_initial_feeling_boundaries(text, original, written, current + '\n' + history,
@@ -4310,6 +4404,9 @@ def validate_reply(reply, request, *, check_initial_availability=False):
         if addressed != reply.text:
             reply = replace(reply, text=addressed)
     writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
+    if (_recovers_refined_self_understanding(request, writer)
+            and _has_unpunctuated_question(reply.text, ending=_INDIRECT_SELF_UNDERSTANDING_QUESTION)):
+        raise _NaturalReplyValidationError('question_ending')
     context_version = writer.get('source_context_version')
     if context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
         _validate_bound_answer_follow(reply.text, writer['focused_answer_scene'])
@@ -4614,7 +4711,8 @@ class SelfHostedNaturalReplySource:
                                 or request.recover_trailing_question or request.self_understanding_question_recovery)):
                     raise
                 opening = _recover_reply_before_question(text, request.pre_question_concern_anchor,
-                    source_reply=request.self_understanding_question_recovery)
+                    source_reply=request.self_understanding_question_recovery,
+                    include_indirect=_recovers_refined_self_understanding(request, writer))
                 if opening is None:
                     raise
                 return validate_reply(replace(reply, text=opening), request)
