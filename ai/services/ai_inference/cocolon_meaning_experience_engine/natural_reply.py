@@ -39,10 +39,14 @@ SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION = "scoped_initial_history.v2"
 SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION = "scoped_initial_history.v3"
 SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION = "scoped_initial_history.v4"
 SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v1"
+SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v2"
+_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS = (
+    SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION,
+)
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
     SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
-    SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION)
+    *_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS)
 FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION = "first_skipped_distress.v1"
 DIRECT_FEELING_CORRECTION_RECIPIENT_CONTEXT_VERSION = "bound_field_and_answer_context.v8"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSION = "bound_field_and_answer_context.v9"
@@ -867,11 +871,15 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         if scope_feeling_answer_observation and bind_writer_context and not corrected_circumstance else set())
     inflection_only_history, inflection_context_version = (_initial_history_scope(material, scope_initial_history)
         if scope_initial_history and bind_writer_context else (set(), None))
-    if bind_writer_context and scope_initial_history == SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION:
-        appraisal_only = _initial_appraisal_only_history(admitted, material) - inflection_only_history
-        if appraisal_only:
+    if bind_writer_context and scope_initial_history in _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS:
+        appraisal_only, standalone_appraisal_only = _initial_appraisal_only_history(admitted, material,
+            include_standalone=scope_initial_history == SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION)
+        if appraisal_only - inflection_only_history:
             inflection_only_history |= appraisal_only
             inflection_context_version = SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
+        if standalone_appraisal_only - inflection_only_history:
+            inflection_only_history |= standalone_appraisal_only
+            inflection_context_version = SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
     if self_understanding_context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
@@ -908,8 +916,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         return NaturalReplyInput(admitted.source_prefix_ref, _compact_json(material), meaning_profile,
             _compact_json(writer), _compact_json(active)), safety
     history_focus = None
-    if scope_initial_history in {SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
-                                SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION}:
+    if scope_initial_history in (SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+                                 *_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS):
         from .emlis_thread_history import original_contrast_history_focus
 
         history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id})
@@ -1259,36 +1267,58 @@ def _received_contrast_context_text(original, pair):
     return '\n'.join((event, original.get('memo_action') or '')).lower()
 
 
-def _initial_appraisal_only_history(admitted, material):
+def _standalone_appraisal_context(original, appraisal):
+    """Read the surrounding topic only when the final appraisal is its own sentence."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    memo = (original.get('memo') or '').strip()
+    visible = _top_level_text(memo)
+    if visible is None:
+        return None
+    match = re.search(rf'(?:\A|[。\n])[ \t\u3000]*(?P<appraisal>{re.escape(appraisal)})[。．.]?\Z', visible)
+    if match is None or memo[slice(*match.span('appraisal'))] != appraisal:
+        return None
+    return '\n'.join((memo[:match.start()], original.get('memo_action') or '')).lower()
+
+
+def _initial_appraisal_only_history(admitted, material, *, include_standalone=False):
     """Keep a shared appraisal from standing in for a shared occasion."""
     from .emlis_thread_history import _original_event_contrast
 
+    omitted, standalone_omitted = set(), set()
     if not material['past_user_records'] or admitted.control.frame_feedback_sources:
-        return set()
+        return omitted, standalone_omitted
     try:
         current = _original_event_contrast(admitted)
         if current is None:
-            return set()
+            return omitted, standalone_omitted
         context = _received_contrast_context_text(material['current'], current)
         if context is None:
-            return set()
+            return omitted, standalone_omitted
         cues = _history_search_cues(context)
         prior_rows = {row['input_id']: row['original'] for row in material['past_user_records']}
-        omitted = set()
         for source in admitted.control.admitted_history:
             past_id = source.source_guard[0]
             if past_id not in prior_rows:
                 continue
-            previous = _original_event_contrast(admit_emlis_thread(source.request))
-            if previous is None or previous[0] == current[0] or previous[1] != current[1]:
+            prior = admit_emlis_thread(source.request)
+            if prior.answers or prior.control.interpretation_corrections:
                 continue
-            past_context = _received_contrast_context_text(prior_rows[past_id], previous)
+            previous = _original_event_contrast(prior)
+            if include_standalone and previous is None:
+                past_context = _standalone_appraisal_context(prior_rows[past_id], current[1])
+                target = standalone_omitted
+            elif previous is not None and previous[0] != current[0] and previous[1] == current[1]:
+                past_context = _received_contrast_context_text(prior_rows[past_id], previous)
+                target = omitted
+            else:
+                continue
             if past_context is not None and not any(cue in past_context for cue in cues):
-                omitted.add(past_id)
-        return omitted
+                target.add(past_id)
+        return omitted, standalone_omitted
     except ValueError:
         # No additional relevance decision when the bounded source plan cannot be read.
-        return set()
+        return set(), set()
 
 
 def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inflections=_HISTORY_INFLECTIONS,
@@ -2218,8 +2248,8 @@ def preserve_initial_written_contrast_reason(reply, request, thread_request):
         return reply
     material = json.loads(request.material_json)
     writer = json.loads(request.writer_material_json)
-    if (writer.get('source_context_version') not in {
-            SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION}
+    if (writer.get('source_context_version') not in (
+            SOURCE_CONTEXT_VERSION, *_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS)
             or any(material.get(key) for key in (
                 'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
@@ -2284,8 +2314,8 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
     repaired = _preserve_history_open_verification(reply, request, writer, material, visible)
     if repaired != reply:
         return repaired
-    if context not in {SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
-                       SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}:
+    if context not in (SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+                       *_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS):
         return reply
     original = material['current']
     linked_reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())

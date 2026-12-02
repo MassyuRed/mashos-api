@@ -1352,6 +1352,35 @@ def test_theme_rejects_only_a_degree_wording_change_in_an_issued_question(previo
         assert calls[-1][0] == _THEME_COMPARE_SYSTEM_MESSAGE
 
 
+@pytest.mark.parametrize(("previous_body", "repeats"), [
+    ("何を決め手にしますか？", True),
+    ("何を基準に決めますか？", True),
+    ("相手と会える日が少ないなら、何を基準に決めますか？", False),
+    ("「何を決め手にしますか？」という言い方を使いますか？", False),
+])
+def test_theme_requires_matching_context_for_an_equivalent_criterion_ending(previous_body, repeats):
+    theme = "人間関係"
+    body = "何が決め手になりますか？"
+    choose = select_theme_angle("contact_channel", "priority")
+    selected, _ = theme_run(theme, body, choose_theme=choose)
+    previous_text = selected.candidate.text.removesuffix(body) + previous_body
+    previous = {
+        "question_key": _theme_position_key(theme, "generated:以前の場面", "priority"),
+        "text_key": deep_insight_question._text_key(deep_insight_question._normal(previous_text)),
+        "question_text": previous_text,
+    }
+
+    result, calls = theme_run(theme, body, questions=[previous], choose_theme=choose,
+                              comparison={"verdict": "distinct"})
+
+    if repeats:
+        assert result.candidate is None and result.rejection_stage == "duplicate"
+        assert len(calls) == 1
+    else:
+        assert result.candidate.text == selected.candidate.text
+        assert calls[-1][0] == _THEME_COMPARE_SYSTEM_MESSAGE
+
+
 @pytest.mark.parametrize("pair", [
     {"verdict": "distinct"},
     {**theme_pair_result(), "question_answer": " "},

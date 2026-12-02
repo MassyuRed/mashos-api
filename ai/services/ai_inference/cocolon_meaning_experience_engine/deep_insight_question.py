@@ -92,7 +92,11 @@ _THEME_COORDINATED_ANSWERS = re.compile(
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
-_THEME_DEGREE_WORDING = re.compile("|".join(_THEME_DEGREE_ALIASES))
+_THEME_CRITERION_ENDINGS = ("何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか")
+_THEME_WORDING_ALIASES = (
+    (re.compile("|".join(_THEME_DEGREE_ALIASES)), _THEME_DEGREE_ALIASES),
+    (re.compile("(?:" + "|".join(_THEME_CRITERION_ENDINGS) + r")\Z"), _THEME_CRITERION_ENDINGS),
+)
 _PREMISE_MARKERS = re.compile(r"はず|に違いない|ということですよね|させられた|診断|性格タイプ")
 _REASON_QUESTION = re.compile(r"なぜ|どうして|理由(?:は|から|で|を|が)|どういう理由")
 _RECORD_REASON_BODY = re.compile(
@@ -1074,24 +1078,37 @@ def _text_key(normalized):
     return identity("deep-insight-text", normalized)
 
 
-def _theme_degree_key(question, normalized):
-    # A quoted phrase can be the subject of the question. Compare an
-    # unquoted degree synonym only when the rest of the question matches.
+def _theme_alias_family(question, normalized):
+    # Quoted wording can be the subject of a question. The aliases only
+    # exchange ordinary wording while the rest of the question stays exact.
     if any(mark in question for mark in '「」『』｢｣“”‘’"＂'):
         return None
-    if _THEME_DEGREE_WORDING.search(normalized):
-        return _THEME_DEGREE_WORDING.sub("どのくらい", normalized)
+    for pattern, aliases in _THEME_WORDING_ALIASES:
+        if pattern.search(normalized):
+            return pattern, aliases
     return None
 
 
-def theme_degree_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
-    """Find stored text hashes for the same complete question with one degree synonym."""
-    normalized = _normal(question)
-    canonical = _theme_degree_key(question, normalized)
-    if canonical is None or canonical.count(_THEME_DEGREE_ALIASES[0]) != 1:
+def _theme_alias_key(question, normalized):
+    family = _theme_alias_family(question, normalized)
+    if family is None:
         return None
-    alternatives = tuple(canonical.replace(_THEME_DEGREE_ALIASES[0], wording) for wording in _THEME_DEGREE_ALIASES)
-    return _text_key(canonical), tuple(_text_key(text) for text in alternatives if text != normalized)
+    pattern, aliases = family
+    return pattern.sub(aliases[0], normalized)
+
+
+def theme_question_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
+    """Find stored hashes for a complete question with one interchangeable phrase."""
+    normalized = _normal(question)
+    family = _theme_alias_family(question, normalized)
+    if family is None:
+        return None
+    pattern, aliases = family
+    parts = pattern.split(normalized)
+    if len(parts) != 2:
+        return None
+    variants = tuple(wording.join(parts) for wording in aliases)
+    return _text_key(variants[0]), tuple(_text_key(text) for text in variants if text != normalized)
 
 
 def _candidate(question, *, plan, lane, material, question_key=None):
@@ -1109,13 +1126,13 @@ def _candidate(question, *, plan, lane, material, question_key=None):
     if any(question_key == p.get("question_key") or text_key == p.get("text_key") for p in issued):
         return None
     if lane == "theme":
-        degree_key = _theme_degree_key(question, normalized)
+        alias_key = _theme_alias_key(question, normalized)
         for row in issued:
             text = row.get("question_text")
             if not isinstance(text, str):
                 continue
             previous = _normal(text)
-            if normalized == previous or (degree_key is not None and degree_key == _theme_degree_key(text, previous)):
+            if normalized == previous or (alias_key is not None and alias_key == _theme_alias_key(text, previous)):
                 return None
     if lane == "records":
         known = [p["question_text"] for p in issued if p.get("question_text")]

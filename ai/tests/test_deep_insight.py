@@ -397,9 +397,13 @@ def test_plus_theme_tries_one_other_position_after_older_question_blocks_the_wri
 
     async def get(path, *, params, timeout, read_retry_count):
         assert path == "/rest/v1/deep_insight_questions" and read_retry_count == 0
+        assert timeout == api._STORAGE_RPC_SECONDS
+        if params["select"] == "question_text":
+            assert params["user_id"] == f"eq.{OWNER}" and params["answered_at"] == "not.is.null"
+            assert not writes
+            return httpx.Response(200, json=[])
         assert params == {"select": "id", "user_id": f"eq.{OWNER}",
                           "text_key": f"eq.{writes[0]['p_text_key']}", "limit": "1"}
-        assert timeout == api._STORAGE_RPC_SECONDS
         confirmations.append(params)
         if lookup == "unavailable":
             return httpx.Response(503)
@@ -503,6 +507,96 @@ def test_plus_theme_reuses_another_position_after_an_answered_degree_alias_in_an
         assert response.json()["status"] == "no_question"
     else:
         assert response.json()["status"] == "issued" and response.json()["question"]["question_text"].endswith(expected)
+
+
+@pytest.mark.parametrize(("older_ending", "different_condition", "expected_repeat"), [
+    ("何を決め手にしますか？", False, True),
+    ("何を基準に決めますか？", False, True),
+    ("何を決め手にしますか？", True, False),
+    ("「何を決め手にしますか？」", False, False),
+])
+def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
+        api_harness, monkeypatch, older_ending, different_condition, expected_repeat):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _normal, _text_key, _theme_position_key, _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE,
+    )
+
+    client, state, _, _, context = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    theme = "人間関係"
+    first_key = _theme_position_key(theme, "contact_channel", "priority")
+    original = "何が決め手になりますか？"
+    alternate = "人にしかできない作業で誰かに助けを求めるかどうかを決める際、どんなことを手がかりにしますか？"
+    answer_text = ("資料の専門用語を自分では確認できないときは、詳しい人に相談します。" if expected_repeat
+                   else "受け取り方が分かれそうな話なら、直接伝えます。")
+    prepare = api.prepare_question_material
+    storage = api.sb_post_rpc
+    drafts, writes, lookups = [], [], []
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        assert material == {"questions": []}
+        if excluded_theme_keys:
+            assert excluded_theme_keys == (first_key,)
+        position = ("asking_help" if excluded_theme_keys else "contact_channel", "priority")
+        return prepare(material, lane=lane, theme=theme, excluded_theme_keys=excluded_theme_keys,
+            choose_theme=lambda options: next(option for option in options if option[0] in position))
+
+    async def generate(system, payload):
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            body = (original, alternate)[len(drafts)]
+            drafts.append(body)
+            return json.dumps({"question": body}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        return '{"verdict":"accept"}'
+
+    async def get(path, *, params, timeout, read_retry_count):
+        scene = "大切な話をメッセージにするか直接伝えるか迷ったとき、"
+        stored_scene = scene if not different_condition else "その日のうちに返事が必要なとき、" + scene
+        hashes = [_text_key(_normal(scene + ending)) for ending in ("何を決め手にしますか？", "何を基準に決めますか？")]
+        assert path == "/rest/v1/deep_insight_questions" and writes == []
+        assert timeout == api._STORAGE_RPC_SECONDS and read_retry_count == 0
+        assert params == {"select": "question_text", "user_id": f"eq.{OWNER}", "lane": "eq.theme",
+                          "theme": f"neq.{theme}", "answered_at": "not.is.null",
+                          "text_key": "in.(" + ",".join(hashes) + ")", "limit": "2"}
+        lookups.append(params)
+        return httpx.Response(200, json=[{"question_text": stored_scene + older_ending}])
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            writes.append(payload)
+            question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+            state.update(theme=question, theme_available_today=False)
+            return httpx.Response(200, json={"status": "issued", "question": question})
+        if name == "deep_insight_answer_and_refresh":
+            assert payload == {"p_user_id": OWNER, "p_question_id": QUESTION,
+                               "p_answer_text": answer_text, "p_enqueue_map": True}
+            question = {**state["theme"], "answer_text": payload["p_answer_text"], "answered_at": "2026-11-21T10:00:00Z"}
+            state.update(theme=question)
+            return httpx.Response(200, json={"inserted": True, "question": question})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_question_id"] == QUESTION
+            return httpx.Response(200, json=state["theme"])
+        return await storage(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "sb_get", get)
+
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert response.status_code == 200 and response.json()["status"] == "issued"
+    shown = response.json()["question"]
+    assert shown["question_text"].endswith(alternate if expected_repeat else original)
+    assert len(lookups) == len(writes) == 1
+    assert writes[0]["p_material_guard"] == context["theme_guard"]
+    assert drafts == ([original, alternate] if expected_repeat else [original])
+    answered = client.post("/deep-insight/answers", headers=AUTH, json={
+        "question_id": shown["id"], "answer_text": answer_text,
+    })
+    assert answered.status_code == 200
+    same_question = client.get(f"/deep-insight/questions/{shown['id']}", headers=AUTH)
+    assert same_question.json() == answered.json()["question"]
+    assert same_question.json()["question_text"] == shown["question_text"]
 
 
 def test_theme_notification_is_explicit_private_opt_in(api_harness):

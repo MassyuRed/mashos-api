@@ -2232,27 +2232,38 @@ def test_history_keeps_the_full_kana_verb_even_when_its_fragments_are_polite_end
     assert _initial_history_scope(material, SCOPED_INITIAL_HISTORY_VERB_CONTEXT_VERSION) == (set(), None)
 
 
-@pytest.mark.parametrize('prior_context', ['appraisal-only', 'related-event', 'related-reason'])
+@pytest.mark.parametrize('prior_context', [
+    'none', 'appraisal-only', 'standalone-only', 'separate-appraisal', 'related-event', 'related-reason',
+    'separate-related-event', 'separate-related-reason', 'quoted-appraisal',
+])
 def test_plus_initial_history_requires_more_than_a_shared_appraisal(
         natural_questions, qdb, monkeypatch, prior_context):
     from cocolon_meaning_experience_engine.natural_reply import (
-        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SelfHostedNaturalReplySource,
+        QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
+        SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION, SelfHostedNaturalReplySource,
     )
 
     current = '自分で作った花壇の札を主任に褒められたのに、嬉しくなかった。'
     reason = 'その理由は、初めて来た人にも案内が伝わるか確かめたかったからです。'
     unrelated = '駅前のいすを移す係を部長に頼まれたのに、嬉しくなかった。'
-    previous = current if prior_context == 'related-event' else unrelated
+    previous = {
+        'related-event': current,
+        'standalone-only': '嬉しくなかった。',
+        'separate-appraisal': '駅前のいすを運んだ。嬉しくなかった。',
+        'separate-related-event': '自分で作った花壇の札を主任に褒められた。嬉しくなかった。',
+        'separate-related-reason': '駅前のいすを運んだ。嬉しくなかった。',
+        'quoted-appraisal': '駅前で「嬉しくなかった。」という台詞を読んだ。',
+    }.get(prior_context, unrelated)
     expected = '初めて来た人にも案内が伝わるか確かめたかったのですね。そこまで聞かせてくださって、ありがとうございます。'
     user, parent, _, _ = natural_questions(tier='plus', memo=current)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, reason])
-    past_id = insert_past(qdb, user, previous)
+    past_id = insert_past(qdb, user, previous) if prior_context != 'none' else None
     prior_reason = '初めて来た人にも場所が分かるよう、いすを並べ直した。'
-    if prior_context == 'related-reason':
+    if prior_context in {'related-reason', 'separate-related-reason'}:
         qdb.query('update public.emotions set memo_action=$2 where id=$1', [past_id, prior_reason])
     calls = []
-    model_text = (expected + '実際に初めて来た人にも伝わりましたか。'
-                  if prior_context == 'appraisal-only' else expected)
+    omit = prior_context in {'appraisal-only', 'standalone-only', 'separate-appraisal'}
+    model_text = expected + '実際に初めて来た人にも伝わりましたか。' if omit else expected
 
     def provider(request):
         calls.append(json.loads(request.content)['messages'])
@@ -2265,7 +2276,7 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
     owner = _active_application_owner(monkeypatch, source, 'paid')
     owner.kokoro_comparison_source = None
     blocked = False
-    if prior_context == 'appraisal-only':
+    if omit:
         async def rpc(name, payload, **kwargs):
             nonlocal blocked
             if not blocked and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
@@ -2275,7 +2286,7 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
 
         monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
     dto = run(owner.start(user, parent))
-    if prior_context == 'appraisal-only':
+    if omit:
         assert blocked and dto['can_retry']
         dto = run(owner.action(user, dto['thread_id'], action='retry_response',
             expected_revision=dto['revision'], idempotency_key='retain-authored-reception',
@@ -2284,15 +2295,17 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
     wire, = calls
     records = json.loads(wire[-1]['content'])['records']
     past = [row for row in records if row['scope'] == 'PAST_RECORD']
-    assert len(past) == (0 if prior_context == 'appraisal-only' else 1)
+    assert len(past) == (0 if omit or prior_context == 'none' else 1)
     assert current in wire[-1]['content'] and reason in wire[-1]['content']
-    if prior_context == 'related-reason':
+    if prior_context in {'related-reason', 'separate-related-reason'}:
         assert previous in wire[-1]['content'] and prior_reason in wire[-1]['content']
     snapshot = run(owner.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in snapshot['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     appraisal_scoped = receipt['writer_context_version'] == SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION
     assert appraisal_scoped is (prior_context == 'appraisal-only')
+    standalone_scoped = receipt['writer_context_version'] == SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
+    assert standalone_scoped is (prior_context in {'standalone-only', 'separate-appraisal'})
     assert receipt['writer_messages_sha256'] == sha256(
         json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     assert run(owner.get(user, parent))['current_observation']['text'] == expected
