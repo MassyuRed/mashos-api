@@ -975,10 +975,16 @@ class EmlisThreadService:
                     "attempt_id":found["attempt_id"], "status":terminal["payload"].get("status",terminal["payload"].get("reason","SAVED"))}
             return dto
 
-    async def _process_question_admission(self, user_id, snapshot, next_state, command, *additional_events):
+    async def _process_question_admission(self, user_id, snapshot, next_state, command, *additional_events,
+                                          on_answer_saved=None):
         events = [command, *additional_events]
         key = command['idempotency_key']
         fingerprint = command['payload']['request_fingerprint']
+
+        def notify_saved(saved):
+            if on_answer_saved is not None and saved['tier'] == 'plus' and command['kind'] == 'ANSWER':
+                on_answer_saved(command['payload']['source']['recorded_at'])
+
         try:
             saved = await self._commit(user_id, snapshot, next_state, events)
         except ThreadStoreError as exc:
@@ -995,6 +1001,7 @@ class EmlisThreadService:
                     actual = _find(fresh, expected['id'])
                     if actual is None or any(actual.get(field) != value for field, value in expected.items()):
                         raise
+                notify_saved(fresh)
                 if (current and fresh['tier'] == snapshot['tier']
                         and current['revision'] == snapshot['thread']['revision'] + 1
                         and all(current.get(field) == next_state[field] for field in (
@@ -1004,10 +1011,11 @@ class EmlisThreadService:
             if replay:
                 return replay
             raise
+        notify_saved(saved)
         return await self._process(user_id, saved)
 
     async def answer(self, user_id, thread_id, *, question_id, expected_revision, idempotency_key,
-                     answer_text, authored_at=None):
+                     answer_text, authored_at=None, on_answer_saved=None):
         self._require_write()
         if not isinstance(answer_text, str) or not answer_text.strip() or len(answer_text) > MAX_ANSWER_CHARS:
             raise ThreadStoreError("answer_invalid", 422)
@@ -1037,7 +1045,8 @@ class EmlisThreadService:
         proposed = {**snapshot, "thread": t, "events": snapshot["events"] + [answer]}
         t["source_prefix_ref"] = admit_emlis_thread(_request(proposed)).source_prefix_ref
         operation = _event("OPERATION", {"status": "RUNNING", "stage": "ANSWER"}, t)
-        return await self._process_question_admission(user_id, snapshot, t, answer, operation)
+        return await self._process_question_admission(user_id, snapshot, t, answer, operation,
+                                                      on_answer_saved=on_answer_saved)
 
     async def correct_interpretation(self, user_id, thread_id, *, target_event_id, target_text,
                                      explanation, expected_revision, idempotency_key):

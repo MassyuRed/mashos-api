@@ -1,16 +1,29 @@
 """Authenticated, default-off application API with a persistent read-only mode."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from api_account_visibility import _require_user_id
 from emlis_thread_config import MAX_ANSWER_CHARS, read_enabled, writes_enabled
 from emlis_thread_store import ThreadStoreError
+
+logger = logging.getLogger(__name__)
+
+
+async def _refresh_map_after_answer(owner: str, recorded_at: str) -> None:
+    from analysis_cumulative_service import request_map_refresh
+    try:
+        await request_map_refresh(owner, trigger="emlis_answer", requested_at=recorded_at)
+    except Exception:
+        # The saved answer remains readable and an ordinary map opening can
+        # reserve the existing owner job when it finds changed material.
+        logger.warning("Cumulative map refresh enqueue failed after Emlis answer save")
 
 
 class ThreadOperationBody(BaseModel):
@@ -179,11 +192,15 @@ def register_emlis_thread_routes(app: FastAPI, *, service=None):
         return await call(owner().get(me, str(emotion_id)))
 
     @app.post("/emlis/threads/{thread_id}/answers", response_model=ThreadResponse, response_model_exclude_unset=True)
-    async def answer(thread_id: UUID, body: ThreadAnswerBody, response: Response, authorization: str | None = Header(default=None)):
+    async def answer(thread_id: UUID, body: ThreadAnswerBody, response: Response, background_tasks: BackgroundTasks,
+                     authorization: str | None = Header(default=None)):
         me = await user(authorization, response, write=True)
         values = body.model_dump()
         values["authored_at"] = body.authored_at.isoformat() if body.authored_at else None
-        return await call(owner().answer(me, str(thread_id), **values))
+        return await call(owner().answer(
+            me, str(thread_id), **values,
+            on_answer_saved=lambda recorded_at: background_tasks.add_task(_refresh_map_after_answer, me, recorded_at),
+        ))
 
     @app.post("/emlis/threads/{thread_id}/actions", response_model=ThreadResponse, response_model_exclude_unset=True)
     async def action(thread_id: UUID, body: ThreadActionBody, response: Response, authorization: str | None = Header(default=None)):
