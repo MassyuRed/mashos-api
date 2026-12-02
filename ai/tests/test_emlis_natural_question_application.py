@@ -302,8 +302,8 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
     elif case == 'bound_answer_no_question':
         expected = grounded_answer
     else:
-        expected = ('できるところを自分で選べる頼み方なら、手伝いたいと思ったんですね。'
-                    'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+        expected = ('手伝うのは好きだと思っていたんですね。'
+                    'できるところを自分で選べる頼み方なら、手伝いたいと思ったと聞けて、Emlisはうれしいです。')
     assert result['state'] == ('COMPLETED' if reply_exists else 'RESPONSE_FAILED')
     if reply_exists:
         assert result['current_observation']['text'] == expected
@@ -388,14 +388,20 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
     owner = _active_application_owner(monkeypatch, source, 'paid')
     opened = run(owner.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
-    assert opened['current_observation']['text'] == f'{focus}はまだ分からないんですね。'
+    expected_opening = f'{focus}はまだ分からないんですね。'
+    if case != 'book_market':
+        expected_opening = memo.split('と思っていました。', 1)[0] + 'と思っていたけれど、' + expected_opening
+    assert opened['current_observation']['text'] == expected_opening
     assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     assert run(owner.get(user, parent)) == opened
     finished = run(answer(owner, user, opened, written))
     assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
     assert finished['pending_question'] is None and not finished['can_continue']
+    expected_answer = ('回る棚を先に自分で決められる日なら、友人と一緒に見て歩きたい'
+                       if case == 'book_market' else observed.removesuffix('んですね。'))
     assert finished['current_observation']['text'] == (
-        observed + 'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+        memo.split('と思っていました。', 1)[0] + 'と思っていたんですね。'
+        + expected_answer + 'と聞けて、Emlisはうれしいです。')
     assert [row['question_id'] for row in finished['timeline'] if row['kind'] == 'ANSWER'] == [
         opened['pending_question']['question_id']]
     assert run(owner.get(user, parent)) == finished
@@ -499,7 +505,7 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
     assert len(requests) == 2
 
 
-@pytest.mark.parametrize('invented_change', [False, True])
+@pytest.mark.parametrize('invented_change', [False, True, 'named_condition_as_cause'])
 def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing_change(
         natural_questions, qdb, monkeypatch, invented_change):
     from cocolon_meaning_experience_engine.natural_reply import (
@@ -515,7 +521,9 @@ def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing
                                       [input_id, ['自己理解'], details])
     authored_answer = '私は、作業を終える時間を先に決められる日なら、家族と一緒に手入れをしたいと思いました。'
     grounded = '作業を終える時間を先に決められる日なら、家族と一緒に手入れをしたいと思ったんですね。'
-    if invented_change:
+    if invented_change == 'named_condition_as_cause':
+        raw = grounded + '作業を終える時間を先に決められる日という条件が、家族と一緒に作業したい気持ちを生んだのですね。'
+    elif invented_change:
         raw = ('庭の手入れという同じことでも、前と今のあなたの気持ちに少し変化が見えましたね。'
                '以前は「一人でするのが好きだ」と感じていたのに、今回は「作業を終える時間を先に決められる日なら、家族と一緒にしたい」と思えるようになった。'
                'その「自分のペースで終わらせられる」という条件が、一人の好きだった作業を誰かと共有したいという気持ちに変える鍵だったのですね。\n\n'
@@ -538,11 +546,53 @@ def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
     finished = run(answer(owner, user, opened, authored_answer))
     assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
-    expected = grounded + ('どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。'
-                           if invented_change else '')
+    expected = ('庭の手入れは一人でするのが好きだと思っていたんですね。'
+                '作業を終える時間を先に決められる日なら、家族と一緒に手入れをしたいと思ったと聞けて、Emlisはうれしいです。'
+                if invented_change else grounded)
     assert finished['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == finished
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize(('written', 'expected'), [
+    ('担当する場所を先に選べる日なら、花壇の手入れに加わりたいです。',
+     '担当する場所を先に選べる日なら、花壇の手入れに加わりたいと聞けて、Emlisはうれしいです。'),
+    ('途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思いました。',
+     '途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思ったことも、'
+     'Emlisは大切に受け止めています。'),
+])
+def test_plus_self_understanding_answer_changes_the_reception_itself(
+        natural_questions, qdb, monkeypatch, written, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    preference = '花壇の手入れは一人でする方が好きだ'
+    focus = 'どんなときに花壇の手入れに加わりたくなるのか'
+    memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+                                  [parent, ['自己理解'], details, '封筒を箱に入れた。'])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'])
+        text = ('花壇の手入れに加わりたくなるときは、まだ分からないんですね。どんなときでしょうか？'
+                if len(calls) == 1 else '迷いがなくなったんですね。ほかにも教えていただけますか？')
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['current_observation']['text'] == f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
+    assert run(owner.get(user, parent)) == opened
+    finished = run(answer(owner, user, opened, written))
+    assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
+    assert finished['current_observation']['text'] == f'{preference}と思っていたんですね。{expected}'
+    assert run(owner.get(user, parent)) == finished
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize('case',

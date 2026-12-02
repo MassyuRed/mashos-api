@@ -461,7 +461,11 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                                                                                focus, action, answer):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
-    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
+    from cocolon_meaning_experience_engine.piece_v1c import (
+        MODEL_MEMO_SELECTION_PROFILE, PieceArtifact, realize_piece_model_artifact,
+    )
+    from hashlib import sha256
+    from piece_v2_content_policy import validate_piece_model_preservation
     from piece_v2_preview_service import _model_source_request
 
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
@@ -493,8 +497,17 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     blocks = [focus, *action_blocks, answer]
     seen = _provider(monkeypatch, state['case_id'], blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
-    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    composed = [f'{focus}たとえば、{answer}', *action_blocks]
+    for candidate, allowed in ((tuple(composed), False),
+                               ((f'{focus}たとえば、{lost_condition}', *action_blocks), True)):
+        text = '\n\n'.join(candidate)
+        altered = PieceArtifact(candidate, text, sha256(text.encode()).hexdigest(),
+                                'short_essay', ('short_essay',))
+        with pytest.raises(PieceContractError):
+            validate_piece_model_preservation(meaning, plan, altered, allow_bound_editorial=allowed)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state,
+                                     expected_blocks=composed, visual_change=True)
+    assert result['detail']['piece_text'] == '\n\n'.join(composed)
     assert result['source_unchanged'] and result['emlis_unchanged']
     assert len(calls) == 2 and len(seen) == 1
 

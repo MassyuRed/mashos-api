@@ -385,6 +385,31 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
     return version, plain_selection
 
 
+def _kokoro_selection_reply(comparison, observation, memo):
+    from cocolon_meaning_experience_engine.emlis_question import standalone_feeling_match
+
+    previous, current = comparison['previous'], comparison['current']
+    if len(previous) != 1 or len(current) != 1 or comparison.get('previous_day_id'):
+        return None
+    feeling = standalone_feeling_match(memo, '')
+    if feeling is None:
+        return None
+    earlier, = previous
+    now, = current
+    adjective = feeling['adjective'] or ''
+    quote = f'「{memo.strip().rstrip("。．.")}」'
+    if now == '喜び' and earlier in {'悲しみ', '不安'} and adjective.startswith(('嬉し', 'うれし')):
+        reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
+    elif now == '不安' and earlier == '平穏' and feeling['nominal'] == '不安':
+        reception = f'穏やかさも、{quote}と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'
+    elif (now == earlier == '悲しみ' and adjective.startswith('悲し') and previous[earlier] in {'weak', 'medium'}
+          and STRENGTH_SCORE.get(current[now], 0) > STRENGTH_SCORE[previous[earlier]]):
+        reception = f'{quote}と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'
+    else:
+        return None
+    return f'{observation}\n{reception}'
+
+
 def _observation_text(snapshot, payload, *, include_kokoro=False):
     artifact = payload.get("artifact", {})
     if artifact.get("history_line") and not _context_current(snapshot, payload.get("context_guards", [])):
@@ -394,6 +419,8 @@ def _observation_text(snapshot, payload, *, include_kokoro=False):
         comparison = payload.get('kokoro_comparison')
         if (include_kokoro and snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
                 and comparison == snapshot.get('kokoro_comparison')):
+            if payload.get('kokoro_reply'):
+                return payload['kokoro_reply']
             return f"{text}\n\n{comparison['text']}"
         return text
     return payload["text"]
@@ -710,7 +737,7 @@ class EmlisThreadService:
         return snapshot
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
-                                      previous_day_id=None, viewing_history=False):
+                                      previous_day_id=None, viewing_history=False, selection_reply_memo=None):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -745,8 +772,11 @@ class EmlisThreadService:
                 return {'version': version, 'revision': comparison['revision'], 'source_id': comparison['source_id'],
                         'previous_day_id': comparison['previous_day_id'],
                         'text': f'{opening}{text}'}
-            return {'version': version, 'revision': comparison['revision'],
-                    'source_id': comparison['source_id'], 'text': text}
+            evidence = {'version': version, 'revision': comparison['revision'],
+                        'source_id': comparison['source_id'], 'text': text}
+            if selection_reply_memo:
+                evidence['selection_reply'] = _kokoro_selection_reply(comparison, text, selection_reply_memo)
+            return evidence
         return None
 
     async def _commit(self, user_id, snapshot, next_state, events, **kwargs):
@@ -1767,14 +1797,21 @@ class EmlisThreadService:
             t['data']['analysis_material'] = analysis_material
             t['data']['evaluated_tier'] = snapshot['tier']
         comparison = None
+        kokoro_reply = None
         if (response_stage == 'FINAL' and not correcting and t['issued_count'] == 0
                 and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
                 and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS):
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:
-                comparison = await self._read_kokoro_comparison(user_id, snapshot)
+                original = snapshot['original']
+                selection_reply_memo = None
+                if not has_reply_history and not (original.get('memo_action') or '').strip():
+                    selection_reply_memo = original.get('memo')
+                comparison = await self._read_kokoro_comparison(
+                    user_id, snapshot, selection_reply_memo=selection_reply_memo)
                 if comparison:
+                    kokoro_reply = comparison.pop('selection_reply', None)
                     snapshot['kokoro_comparison'] = comparison
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
@@ -1782,6 +1819,7 @@ class EmlisThreadService:
             "context_guards": t["data"].get("context_guards", []),
             **({'first_skip_current_only': True} if current_only else {}),
             **({'kokoro_comparison': comparison} if comparison else {}),
+            **({'kokoro_reply': kokoro_reply} if kokoro_reply else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
                          "model": candidate.model, "analysis_state": analysis_state,
                          **({'analysis_material': analysis_material,

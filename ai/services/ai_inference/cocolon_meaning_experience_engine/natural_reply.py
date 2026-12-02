@@ -1725,6 +1725,7 @@ _SELF_UNDERSTANDING_PAST_PREFERENCE = re.compile(
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
     rf'(?P<preference>{_SELF_UNDERSTANDING_CLAUSE}好きだ)'
     r'(?:と思っていらっしゃる|とおっしゃる)(?P<ending>のですね。|中、)')
+_SELF_UNDERSTANDING_INVENTED_CHANGE = re.compile(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵')
 
 
 def _written_self_understanding_open_record(source):
@@ -1768,13 +1769,24 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     visible = _top_level_text(reply.text)
-    if (not visible or '思えるようになった' not in visible
-            or re.search(r'という条件が[^。！？\r\n]{1,110}気持ちに変える鍵', visible) is None):
+    if not visible or 'という条件が' not in visible:
         return reply
     source = json.loads(material.material_json)
-    if _written_self_understanding_open_record(source) is None or (source['current'].get('memo_action') or '').strip():
+    answers = source['current_answers']
+    if (len(answers) != 1 or _written_self_understanding_open_record(source) is None
+            or (source['current'].get('memo_action') or '').strip()):
         return reply
-    return replace(reply, text=grounded_answer)
+    answer, = answers
+    written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
+    if written is None:
+        return reply
+    condition = re.escape(written['condition'])
+    attributed_cause = re.search(
+        rf'{condition}という条件が[^。！？\r\n]{{0,110}}(?:気持ち|意欲)を(?:生ん|生み出し|芽生えさせ)', visible)
+    if attributed_cause or ('思えるようになった' in visible
+                            and _SELF_UNDERSTANDING_INVENTED_CHANGE.search(visible)):
+        return replace(reply, text=grounded_answer)
+    return reply
 
 
 def preserve_self_understanding_after_skip(reply, material):
@@ -1825,6 +1837,9 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
             last = re.split(r'[。．.\r\n]', original)[-1].strip()
             match = _OPEN_SELF_UNDERSTANDING.fullmatch(last)
             if match and pending_question.prompt_private.startswith(f'「{match["focus"]}」について、'):
+                written = _written_self_understanding_open_record(source)
+                if field == 'memo' and written is not None and written[1] == match['focus']:
+                    return f'{written[0]}と思っていたけれど、{match["focus"]}はまだ分からないんですね。'
                 return f'{match["focus"]}はまだ分からないんですね。'
         return None
     if prepared_answer is not None:
@@ -1840,9 +1855,18 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
         wish_stem = match['wish'].removesuffix('たくない').removesuffix('たい')
         if 'は' in match['condition'] or not source_context_allows_finite_hints(match['condition'], wish_stem):
             return None
-        ending = 'と思ったんですね' if match['ending'].startswith('と') else 'んですね'
-        return (f"{match['condition']}なら、{match['wish']}{ending}。"
-                'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
+        wish = f"{match['condition']}なら、{match['wish']}"
+        ending = 'と思った' if match['ending'].startswith('と') else ''
+        written = _written_self_understanding_open_record(source)
+        if written is None or not question.prompt_private.startswith(f'「{written[1]}」について、'):
+            return f'{wish}{ending}んですね。'
+        # Receive the earlier view once, then use the concrete condition and
+        # wish in Emlis's own sentence. Neither fact alone implies a change.
+        earlier = f'{written[0]}と思っていたんですね。'
+        if match['wish'].endswith('たくない'):
+            received = 'と思ったこと' if ending else 'という気持ち'
+            return earlier + f'{wish}{received}も、Emlisは大切に受け止めています。'
+        return earlier + f'{wish}{ending}と聞けて、Emlisはうれしいです。'
     if source['current_answers']:
         return None
     if (source['current'].get('memo_action') or '').strip() and _separate_self_understanding_action(source) is None:

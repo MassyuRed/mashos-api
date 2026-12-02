@@ -1,4 +1,4 @@
-"""The optional graph paragraph is a read projection, never a new source."""
+"""Graph-aware replies reopen only while their original evidence is current."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -23,6 +23,67 @@ def record(user, when, emotions, *, secret=False):
     return {"id": str(uuid4()), "user_id": user, "created_at": when.isoformat(),
             "emotion_details": [dict(type=label, strength=strength) for label, strength in emotions.items()],
             "is_secret": secret}
+
+
+@pytest.mark.parametrize(('label', 'earlier', 'tier', 'memo', 'expected'), [
+    ('喜び', {'悲しみ': 'strong'}, 'plus', '今日はうれしいです。',
+     '前日の記録では強い悲しみ、今回は喜びを選んでいましたね。\n'
+     '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
+    ('不安', {'平穏': 'weak'}, 'plus', '不安だった。',
+     '前日の記録では平穏、今回は不安を選んでいましたね。\n'
+     '穏やかさも、「不安だった」と書いてくれた今回の気持ちも、Emlisは大事に受け止めています。'),
+    ('悲しみ', {'悲しみ': 'weak'}, 'plus', 'すごく悲しかったです。',
+     '前日の記録にも悲しみがあり、今回はそのときより強く記録していましたね。\n'
+     '「すごく悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'),
+    ('喜び', {}, 'plus', '今日はうれしいです。', None),
+    ('喜び', {'平穏': 'medium'}, 'plus', '今日はうれしいです。', None),
+    ('喜び', {'悲しみ': 'strong'}, 'plus', '姉から写真が届いた。', None),
+    ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
+])
+def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
+        natural_case, qdb, monkeypatch, label, earlier, tier, memo, expected):
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+
+    user, parent, service, calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
+    selection = {**record(user, before, {label: 'strong' if label == '悲しみ' else 'medium'}), 'id': parent}
+    previous = record(user, before - timedelta(days=1), earlier)
+    fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
+
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set created_at=$2,memo=$3,memo_action=\'\',emotions=$4,emotion_details=$5 where id=$1',
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(), memo, [label],
+               json.dumps(selection['emotion_details'], ensure_ascii=False)])
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(fallback, 'self-hosted-test-9b', material.source_prefix_ref)
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and now == before
+        return [selection, previous] if earlier and not previous['is_secret'] else [selection]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    created = run(service.start(user, parent))
+    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    observation = created['current_observation']
+    stored = run(service.store.read(user, input_id=parent))
+    event = next(item['payload'] for item in stored['events'] if item['kind'] == 'OBSERVATION')
+    assert event['text'] == fallback
+    assert event.get('kokoro_reply') == expected
+    if expected:
+        assert observation['text'] == expected
+    else:
+        assert observation['text'].split('\n\n')[0] == fallback
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
+                                  kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
+    assert run(restarted.get(user, parent))['current_observation'] == observation
+    previous['is_secret'] = True
+    assert run(restarted.get(user, parent))['current_observation']['text'] == fallback
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(('previous', 'current', 'hours', 'paragraph'), [

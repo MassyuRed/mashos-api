@@ -817,6 +817,31 @@ def validate_feeling_circumstance_body(meaning, blocks):
     return True
 
 
+def answered_self_understanding_paragraphs(meaning):
+    """Keep the author's uncertainty and its answered example together."""
+    if (type(meaning) is not PieceRefinedMeaning
+            or type(meaning.source) is not PieceRefinedSourceSnapshot
+            or meaning.source.answered_self_understanding is None):
+        return None
+    source = meaning.source
+    record = json.loads(source.original.saved_original_json)
+    memo = (record['memo'] or '').strip()
+    action = (record['memo_action'] or '').strip()
+    answer = source.supplemental.answer_text_private.strip()
+    action_blocks = (action,) if action else ()
+    memo_sentences = tuple(sentence + '。' for sentence in memo[:-1].split('。'))
+    if (not memo.endswith('。') or not answer
+            or source.answered_self_understanding.original_sentences != memo_sentences + action_blocks):
+        return None
+    original_blocks = (memo, *action_blocks, answer)
+    example = 'たとえば、' + answer
+    # The source adapter has already proved that this is the author's answer
+    # about the same activity. Keep its condition, tense and wording intact.
+    # A separate action remains separate and contributes no reason or timing.
+    paragraphs = (memo + example, *action_blocks)
+    return original_blocks, paragraphs, example
+
+
 def relative_feeling_anchor_blocks(meaning, plan):
     """Resolve one optional, source-bound clarification of the answer's time."""
     if (type(meaning) is not PieceRefinedMeaning

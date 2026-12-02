@@ -1027,10 +1027,11 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
     quoted sentences and already changed discourse keep their model text.
     """
     from .piece_refined import (
-        PieceRefinedMeaning, feeling_circumstance_blocks, refined_meaning_parts,
+        PieceRefinedMeaning, answered_self_understanding_paragraphs,
+        feeling_circumstance_blocks, refined_meaning_parts,
         relative_feeling_anchor_blocks,
     )
-    from piece_v2_content_policy import _piece_model_topic_continuations
+    from piece_v2_content_policy import _piece_model_topic_continuations, _validate_text_envelope
     circumstance = feeling_circumstance_blocks(meaning)
     if circumstance is not None:
         realized = circumstance[1]
@@ -1038,6 +1039,17 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
             for index, (part, raw, final) in enumerate(zip(
                 (meaning.original, meaning.supplemental), blocks, realized, strict=True)) if raw != final)
         return realized, edits, ('short_essay',)
+    answered = answered_self_understanding_paragraphs(meaning)
+    if answered is not None and blocks == answered[0]:
+        _, paragraphs, example = answered
+        try:
+            _validate_text_envelope('\n\n'.join(paragraphs), paragraphs, 'short_essay')
+        except PieceContractError:
+            # Keep the admitted text if the connective exceeds the essay limit.
+            return blocks, (), ('short_essay',)
+        node, = meaning.supplemental.graph.nodes
+        edit = (meaning.supplemental.envelope.source_record_id, node.node_id, 0, blocks[-1], example)
+        return paragraphs, (edit,), ('short_essay',)
     pairs = refined_meaning_parts(meaning, plan) if type(meaning) is PieceRefinedMeaning else ((meaning, plan),)
     result, edits, offset = [], [], 0
     eligible = None
@@ -1211,7 +1223,7 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         text = '\n\n'.join(blocks)
         review = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                               'short_essay', ('short_essay',))
-        validate_piece_model_preservation(meaning, plan, review, allow_bound_feeling_anchor=True)
+        validate_piece_model_preservation(meaning, plan, review, allow_bound_editorial=True)
         # The source author's established eligibility is necessary. The model
         # cannot award quote/declaration eligibility or override plan rules.
         formats = []

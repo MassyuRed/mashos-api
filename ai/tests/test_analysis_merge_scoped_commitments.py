@@ -204,6 +204,9 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
      False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'scoped', id='scoped-answer-compared'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'two_scoped',
+        id='two-scoped-counterexamples-compared'),
     ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
      True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
@@ -229,7 +232,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '手袋が破れていたので、私は温室の苗の移動を断った。',
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
-             counterexample)
+             counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
     initial_titles = ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
     if relation_style in ('archived_9b', 'archived_wish'):
         notes = ('予備の台車が使えたので、私は受付机の移動を引き受けた。',
@@ -241,7 +244,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
 
     def insert(index):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
-            [str(UUID(int=901 + index)), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
+            [str(UUID(int=901 + index + (index == 5))), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
              notes[index], '', ['生活'], ['平穏'], '[]'])
 
     for index in range(4):
@@ -324,6 +327,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             saved_answer = await service._rpc('deep_insight_answer',
                 dict(p_user_id=OWNER, p_question_id=question, p_answer_text=counterexample))
             assert saved_answer['question']['answer_text'] == counterexample
+            if relation_style == 'two_scoped':
+                insert(5)
         else:
             insert(4)
         got = view(await service.ensure_map(OWNER, model_source=source))
@@ -332,9 +337,10 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
         edges = got['meta']['edges']
-        distinct_scope = relation_style in ('scoped', 'archived_9b', 'archived_wish')
+        distinct_scope = relation_style in ('scoped', 'two_scoped', 'archived_9b', 'archived_wish')
+        scope_count = int(distinct_scope) + int(relation_style == 'two_scoped')
         assert ('受付当番' in axes[0]['description']) == distinct_scope
-        assert len(edges) == len(expected_titles) + int(distinct_scope)
+        assert len(edges) == len(expected_titles) + scope_count
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
         if distinct_scope:
             assert '使えても、受付当番が重なった日は' in axes[0]['description']
@@ -343,11 +349,17 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             role_edge, = (edge for edge in edges if '受付当番' in edge['label'])
             assert role_edge['relation_kind'] == 'CONTEXT_CONTRAST' and '→' not in role_edge['label']
             assert role_edge['to_ref'] in axes[0]['node_refs']
+            if scope_count == 2:
+                assert 'この四つの記録' in axes[0]['description']
+                assert '手袋が使えても、来客対応を頼まれた日には、温室の苗の移動を断りました。' in axes[0]['description']
+                visitor_edge, = (edge for edge in edges if '来客対応' in edge['label'])
+                assert visitor_edge['relation_kind'] == 'CONTEXT_CONTRAST' and '→' not in visitor_edge['label']
+                assert visitor_edge['to_ref'] in axes[0]['node_refs']
             previous = await previous_proof('/rest/v1/analysis_observed_artifacts',
                 params={'user_id': 'eq.' + OWNER, 'id': 'eq.' + got['report_id']}, timeout=1)
             comparison, _ = previous.json()[0]['proof']
-            assert len(comparison['roots']) == 3
-            assert len(comparison['contrasts']) == 2
+            assert len(comparison['roots']) == 2 + scope_count
+            assert len(comparison['contrasts']) == 1 + scope_count
             assert any(question in pair['records'] for pair in comparison['contrasts'])
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']

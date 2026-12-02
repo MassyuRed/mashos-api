@@ -4209,7 +4209,7 @@ _COMPARED_CHOICE_FORMS = (
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _CONCESSIVE_CHOICE = re.compile(
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
-    r'ても[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)は)[、，,]\s*'
+    r'ても[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
     r'(?P<action>[^、，,。．.\r\n]+)[。．.]?')
 
 
@@ -4353,39 +4353,44 @@ def _concessive_contrast(first, second, sentences):
     return False
 
 
-def _v3_scoped_choice_axis(target, pair, scoped, edges):
-    """Compare the original pair and its scoped counterexample as three written scenes."""
+def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
+    """Compare the original pair with the written limits on its explanation."""
     accepted, refused, verb, factor, condition_label = pair
-    scoped_ref, scoped_anchor, scoped_quote, (_, stem, scope, scoped_plain, scoped_ending), _ = scoped
-    refs = [accepted[0], refused[0], scoped_ref]
-    anchors = [accepted[1], refused[1], scoped_anchor]
-    if len(set(refs)) != 3 or len(edges) > 46:
+    refs = [accepted[0], refused[0], *(case[0] for case in scoped_cases)]
+    anchors = [accepted[1], refused[1], *(case[1] for case in scoped_cases)]
+    if len(set(refs)) != len(refs):
         return None
     title = f'{target}を{verb}条件'
-    criterion = f'この三つの記録を比べると、{condition_label}だけでは、{target}を{verb}かを説明しきれません。'
+    count = '三つ' if len(scoped_cases) == 1 else '四つ'
+    criterion = f'この{count}の記録を比べると、{condition_label}だけでは、{target}を{verb}かを説明しきれません。'
     scenes = [f'{case[3][0]}ので、{target}を{case[5]}。' for case in (accepted, refused)]
-    scenes.append(f'{stem}ても、{scope}、{target}を{scoped_ending}。')
-    reading = ''.join(scenes)
-    visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + reading,
-                   node_refs=refs)
-    label = f'{accepted[3][0]}場面：{accepted[4]}／{stem}ても、{scope}{scoped_plain}'
-    if not all(_semantic_map_text(text, limit) for text, limit in (
-            (title, 60), (criterion, 160), (visible['description'], 360), (label, 80))):
-        return None
     new_edges = []
     first = _v3_choice_contrast_edge(refs[:2], (accepted[3], refused[3]), edges,
                                     units=[anchor.rsplit('.', 1)[0] for anchor in anchors[:2]])
     if first:
         new_edges.append(first)
-    if not any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
-               and {edge['from'], edge['to']} == {refs[0], scoped_ref} for edge in edges):
-        new_edges.append(dict(from_unit=anchors[0].rsplit('.', 1)[0],
-            to_unit=scoped_anchor.rsplit('.', 1)[0], label=label, relation_kind='CONTEXT_CONTRAST',
-            **{'from': refs[0], 'to': scoped_ref}))
-    source = dict(anchors=anchors, scope='across_records', heading=title, decision_factor=f'{factor}と{scope}',
+    scopes = []
+    for scoped_ref, scoped_anchor, _, (_, stem, scope, plain, ending), _ in scoped_cases:
+        scopes.append(scope)
+        scenes.append(f'{stem}ても、{scope}、{target}を{ending}。')
+        label = f'{accepted[3][0]}場面：{accepted[4]}／{stem}ても、{scope}{plain}'
+        if not _semantic_map_text(label, 80):
+            return None
+        if not any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
+                   and {edge['from'], edge['to']} == {refs[0], scoped_ref} for edge in edges):
+            new_edges.append(dict(from_unit=anchors[0].rsplit('.', 1)[0],
+                to_unit=scoped_anchor.rsplit('.', 1)[0], label=label, relation_kind='CONTEXT_CONTRAST',
+                **{'from': refs[0], 'to': scoped_ref}))
+    reading = ''.join(scenes)
+    visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + reading,
+                   node_refs=refs)
+    if len(edges) + len(new_edges) > 48 or not all(_semantic_map_text(text, limit) for text, limit in (
+            (title, 60), (criterion, 160), (visible['description'], 360))):
+        return None
+    source = dict(anchors=anchors, scope='across_records', heading=title, decision_factor='と'.join((factor, *scopes)),
                   criterion=criterion, case_reading=reading, witnessed_original_choice_group=f'{target}を{verb}',
-                  witnessed_original_choice_pairs=[[anchors[0], anchors[1]], [anchors[0], anchors[2]]])
-    quotes = (accepted[2], refused[2], scoped_quote)
+                  witnessed_original_choice_pairs=[[anchors[0], anchor] for anchor in anchors[1:]])
+    quotes = (accepted[2], refused[2], *(case[2] for case in scoped_cases))
     exact_meanings = {ref: {'', quote, scene} for ref, quote, scene in zip(refs, quotes, scenes, strict=True)}
     return visible, source, new_edges, quotes, exact_meanings
 
@@ -4525,33 +4530,35 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         pairs = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
                                                 other_outcomes=other_outcomes.get(target, ()))
         if not pairs:
-            scoped_cases = scoped_groups.get(target, {})
-            if len(scoped_cases) != 1:
+            by_record = scoped_groups.get(target, {})
+            if not 1 <= len(by_record) <= 2 or by_record.keys() & cases.keys():
                 continue
-            scoped_record, scoped = next(iter(scoped_cases.items()))
-            if scoped_record in cases:
-                continue
-            _, condition, _, outcome, _ = scoped[3]
+            scoped_cases = tuple(by_record.values())
+            scoped_outcomes = [(case[3][1] + 'た', case[3][3]) for case in scoped_cases]
             previous_outcomes = list(other_outcomes[target])
-            previous_outcomes.remove((condition + 'た', outcome))
+            for outcome in scoped_outcomes:
+                previous_outcomes.remove(outcome)
             earlier = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
                                                       other_outcomes=previous_outcomes)
             if len(earlier) != 1:
                 continue
             accepted, refused, _, _, _ = earlier[0]
-            if (condition + 'た' != _original_choice_condition(accepted[2])
-                    or not any(accepted[4] == positive and outcome in negatives
-                               for positive, negatives, _ in _COMPARED_CHOICE_FORMS)
-                    or {accepted[0], refused[0], scoped[0]}.intersection(existing_refs | exact_meanings.keys())):
+            accepted_condition = _original_choice_condition(accepted[2])
+            if (not all(condition == accepted_condition and any(accepted[4] == positive and outcome in negatives
+                            for positive, negatives, _ in _COMPARED_CHOICE_FORMS)
+                        for condition, outcome in scoped_outcomes)
+                    or {accepted[0], refused[0], *(case[0] for case in scoped_cases)}.intersection(
+                        existing_refs | exact_meanings.keys())):
                 continue
-            reading = _v3_scoped_choice_axis(target, earlier[0], scoped, edges + graph_edges)
+            reading = _v3_scoped_choice_axis(target, earlier[0], scoped_cases, edges + graph_edges)
             if reading is not None:
                 visible, bound, added, quotes, meanings = reading
                 _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
-                if (completed := scoped[4]) is not None:
-                    unit, = completed['units']
-                    unit['source_mode'] = 'RECORDED'
-                    completed.update(node_kind='CHOICE_OUTPUT', meaning='')
+                for *_, completed in scoped_cases:
+                    if completed is not None:
+                        unit, = completed['units']
+                        unit['source_mode'] = 'RECORDED'
+                        completed.update(node_kind='CHOICE_OUTPUT', meaning='')
                 axes.append((visible, bound))
                 graph_edges.extend(added)
                 exact_meanings.update(meanings)
