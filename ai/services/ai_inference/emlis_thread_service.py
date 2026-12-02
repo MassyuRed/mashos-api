@@ -448,7 +448,7 @@ def _kokoro_selection_reply(comparison, observation, memo):
     repeated = previous.keys() == current.keys()
     joy_contrast = previous.keys() <= _KOKORO_JOY_CONTRAST
     written_joy = _kokoro_written_joy_reason(memo) if now == '喜び' else None
-    if written_joy and (repeated or joy_contrast):
+    if written_joy and (now in previous or joy_contrast):
         reason, feeling = written_joy
         reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
     elif now == '喜び' and repeated and '。' not in memo:
