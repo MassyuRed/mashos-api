@@ -42,6 +42,9 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'悲しみ': 'strong', '不安': 'medium'}, 'plus', '今日はうれしいです。',
      '前日の記録では強い悲しみと不安、今回は喜びを選んでいましたね。\n'
      '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
+    ('喜び', [{'悲しみ': 'strong', '不安': 'medium'}, {'怒り': 'strong'}], 'plus', '今日はうれしいです。',
+     '前日の記録では強い悲しみと不安、今回は喜びを選んでいましたね。\n'
+     '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
     ('不安', {'平穏': 'weak'}, 'plus', '不安だった。',
      '前日の記録では平穏、今回は不安を選んでいましたね。\n'
      '穏やかさも、今回「不安だった」と書いてくれた気持ちも、Emlisは大事に受け止めています。'),
@@ -55,6 +58,7 @@ def record(user, when, emotions, *, secret=False):
     ('悲しみ', {}, 'plus', _WRITTEN_MILD_SADNESS, None),
     ('喜び', {}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'平穏': 'medium'}, 'plus', '今日はうれしいです。', None),
+    ('喜び', {'怒り': 'strong'}, 'plus', '今日はうれしいです。', None),
     ('喜び', {'喜び': 'strong'}, 'plus', '少しうれしかったです。',
      '前日の記録にも喜びがあり、今回はそのときより弱く記録していましたね。\n'
      '今回の「少しうれしかったです」という気持ちも聞かせてもらえて、Emlisはうれしいです。'),
@@ -134,7 +138,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         assert observation['text'] == expected
     else:
         assert observation['text'].split('\n\n')[0] == fallback
-        if has_question or memo == 'うれしいです。待っていた返事が届いたからです。':
+        if has_question or memo in {'今日はうれしいです。', 'うれしいです。待っていた返事が届いたからです。'}:
             assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)

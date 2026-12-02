@@ -18,8 +18,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, Va
 
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from cocolon_meaning_experience_engine.deep_insight_question import (
-    QuestionPlanRejectionReason, QuestionRejectionStage, QuestionRun, generate_question, prepare_question_material,
-    theme_question_aliases,
+    QuestionCandidate, QuestionPlanRejectionReason, QuestionRejectionStage, QuestionRun,
+    generate_question, prepare_question_material, theme_question_aliases,
 )
 from emlis_thread_config import MAX_ANSWER_CHARS, natural_reply_provider_settings
 from generation_lock import build_lock_key, release_lock, try_acquire_lock
@@ -127,6 +127,7 @@ class _Attempt:
     rejection_stage: QuestionRejectionStage | None = None
     plan_rejection_reason: QuestionPlanRejectionReason | None = None
     theme_collision_candidate: tuple[str, str] | None = None
+    unsaved_theme_candidate: QuestionCandidate | None = None
 
 
 class AnswerCommand(BaseModel):
@@ -272,15 +273,19 @@ def _release_question_lock_in_background(lease) -> None:
     task.add_done_callback(_PENDING_LOCK_RELEASES.discard)
 
 
-async def _generate_issue_candidate(owner, command, material, prepared, sources, deadline):
-    run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+async def _issue_candidate(owner, command, material, prepared, sources, deadline, *, retained_candidate=None):
+    if retained_candidate is None:
+        run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+    else:
+        run = QuestionRun(retained_candidate, "selected")
     if (command.lane == "theme" and run.candidate is not None
             and await _answered_other_theme_wording_repeat(owner, command.theme, run.candidate.text, deadline)):
         return QuestionRun(None, "rejected", rejection_stage="duplicate")
     return run
 
 
-async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline, *, allow_theme_alternate):
+async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline, *,
+                               allow_theme_alternate, retained_candidate=None):
     # Foreground and background callers share each owner's daily lane slot.
     lock_key = build_lock_key(namespace="deep-insight", user_id=owner, report_type=command.lane,
                               period_start=day, period_end=f"{command.lane}-slot")
@@ -308,7 +313,8 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 disposition = "theme_day_changed_before_generation" if command.lane == "theme" else "source_changed"
                 return _Attempt(disposition, QuestionResult(status="no_question"))
 
-            run = await _generate_issue_candidate(owner, command, material, prepared, sources, deadline)
+            run = await _issue_candidate(owner, command, material, prepared, sources, deadline,
+                                         retained_candidate=retained_candidate)
             if (allow_theme_alternate and command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
                     and prepared["question_key"] is not None):
                 # Another position can still ask for a different answer.
@@ -316,7 +322,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 alternate, alternate_sources = prepare_question_material(material, lane="theme", theme=command.theme,
                     excluded_theme_keys=(prepared["question_key"],))
                 if alternate["question_key"] is not None:
-                    run = await _generate_issue_candidate(owner, command, material, alternate, alternate_sources, deadline)
+                    run = await _issue_candidate(owner, command, material, alternate, alternate_sources, deadline)
         candidate = run.candidate
         if candidate is None:
             release_in_background = True
@@ -346,7 +352,8 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
             collision = None
             if allow_theme_alternate and command.lane == "theme" and prepared["question_key"] == candidate.question_key:
                 collision = candidate.question_key, candidate.text_key
-            return _Attempt("source_changed_or_duplicate", result, theme_collision_candidate=collision)
+            return _Attempt("source_changed_or_duplicate", result, theme_collision_candidate=collision,
+                            unsaved_theme_candidate=candidate if command.lane == "theme" else None)
         return _Attempt(result.status, result)
     finally:
         if release_in_background:
@@ -372,16 +379,19 @@ async def _candidate_context(owner, command):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
 
 
-async def _try_issue(owner, command, day, guard, material, deadline, *, excluded_theme_key=None):
-    selection = {} if excluded_theme_key is None else {"excluded_theme_keys": (excluded_theme_key,)}
-    try:
-        prepared, sources = prepare_question_material(material, lane=command.lane, theme=command.theme, **selection)
-    except (ValueError, KeyError, TypeError):
-        raise HTTPException(503, "deep_insight_storage_unavailable") from None
-    if command.lane == "records" and not sources:
-        return _Attempt("no_material", QuestionResult(status="no_question"))
-    if excluded_theme_key is not None and prepared["question_key"] is None:
-        return _Attempt("rejected", QuestionResult(status="no_question"), rejection_stage="duplicate")
+async def _try_issue(owner, command, day, guard, material, deadline, *, excluded_theme_key=None,
+                     retained_candidate=None):
+    prepared, sources = None, ()
+    if retained_candidate is None:
+        selection = {} if excluded_theme_key is None else {"excluded_theme_keys": (excluded_theme_key,)}
+        try:
+            prepared, sources = prepare_question_material(material, lane=command.lane, theme=command.theme, **selection)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(503, "deep_insight_storage_unavailable") from None
+        if command.lane == "records" and not sources:
+            return _Attempt("no_material", QuestionResult(status="no_question"))
+        if excluded_theme_key is not None and prepared["question_key"] is None:
+            return _Attempt("rejected", QuestionResult(status="no_question"), rejection_stage="duplicate")
 
     scope = guard + ":" + (command.theme or "")
     if excluded_theme_key is not None:
@@ -393,7 +403,8 @@ async def _try_issue(owner, command, day, guard, material, deadline, *, excluded
         try:
             async with asyncio.timeout_at(deadline + _ISSUE_CONFIRMATION_SECONDS):
                 return await _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline,
-                    allow_theme_alternate=excluded_theme_key is None)
+                    allow_theme_alternate=excluded_theme_key is None and retained_candidate is None,
+                    retained_candidate=retained_candidate)
         except TimeoutError:
             return _Attempt("unavailable", error=(503, "deep_insight_question_unavailable", None))
         except HTTPException as exc:
@@ -466,11 +477,12 @@ async def _issue_question(owner, command, deadline, *, expected_map_version=None
         return outcome
 
     # Re-read eligibility and the lane's material after a conflicting write
-    # or after the unused theme generation slot rolls over at midnight.
+    # or an observed change in the theme generation slot at midnight.
     refreshed_state, previous = await _issue_state(owner, command.lane)
     if previous is not None:
         return _Attempt(previous.status, previous)
-    if not rollover_before_generation and refreshed_state.day != state.day:
+    day_changed = refreshed_state.day != state.day
+    if day_changed and not rollover_before_generation and outcome.unsaved_theme_candidate is None:
         return _Attempt("source_changed", outcome.result)
 
     refreshed_guard, refreshed_material = await _candidate_context(owner, command)
@@ -478,6 +490,13 @@ async def _issue_question(owner, command, deadline, *, expected_map_version=None
         return _Attempt("stale_map", QuestionResult(status="no_question"))
     if rollover_before_generation:
         return await _try_issue(owner, command, refreshed_state.day.isoformat(), refreshed_guard, refreshed_material, deadline)
+    if day_changed:
+        # The old write explicitly reported no question. Keep the answerable
+        # wording if its theme history is unchanged, using the new owner's slot.
+        if refreshed_guard != guard:
+            return _Attempt("source_changed", outcome.result)
+        return await _try_issue(owner, command, refreshed_state.day.isoformat(), refreshed_guard, refreshed_material, deadline,
+            retained_candidate=outcome.unsaved_theme_candidate)
     if refreshed_guard == guard:
         if outcome.theme_collision_candidate is None:
             return outcome

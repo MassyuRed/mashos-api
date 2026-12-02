@@ -1748,7 +1748,7 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
-    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?)[、，]?'
+    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?|たら)[、，]?'
     r'(?:私は[、，]?)?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
@@ -3129,6 +3129,20 @@ def preserve_self_understanding_separate_action(reply, request):
             text = observed + f'{shared}時間も楽しめるといいですね。'
             if between:
                 text += '\n\n' + between
+            return replace(reply, text=text)
+
+    if separator and prior_view.endswith('好きだ') and after.endswith('方が好きだ') and not original.get('memo_action'):
+        qualifier, _, subject = condition.partition('の')
+        shared_activity = after.removesuffix('方が好きだ')
+        companion, _, activity = shared_activity.partition('と')
+        if (subject and companion and activity.endswith('する')
+                and visible.startswith(f'{topic}で、{qualifier}なら{companion}としたいという気持ち、')
+                and f'{prior_view.removesuffix("好きだ")}好みだったけれど' in visible):
+            # The opening lost what the condition applied to and turned a
+            # preference the person observed into a wish to act.
+            text = (f'{witness["before"]}と思っていたけれど、{witness["now"] or ""}'
+                    f'{condition}なら、{after}と分かったんですね。'
+                    f'{shared_activity}時間も楽しめるといいですね。')
             return replace(reply, text=text)
 
     action = _separate_self_understanding_action(material)

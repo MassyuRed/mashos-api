@@ -7747,24 +7747,36 @@ def _semantic_history_leaf_packet(stage, response):
 
 
 def _prefer_complete_scoped_choice_fields(material, full_fields):
-    """Restore an omitted scoped refusal that can qualify a shown choice comparison."""
+    """Restore one absent original field when the other two ground a comparison."""
     omitted = {entry['field'] for entry in material['omitted_ranges']}
-    counterexamples = [(field, authored) for field in full_fields if field['field'] in omitted
-                       and (authored := _written_concessive_choice(field)) is not None]
-    if not counterexamples:
+    if not omitted:
         return set()
-    targets = {authored[0] for _, authored in counterexamples}
-    sentences = _semantic_display_sentences(material)
-    cases = {}
-    for field in material['fields']:
+    scopes = [(field, authored) for field in full_fields
+              if (authored := _written_concessive_choice(field)) is not None]
+    if not scopes:
+        return set()
+    targets = {authored[0] for _, authored in scopes}
+    shown_scope_targets = {authored[0] for field, authored in scopes if field['field'] not in omitted}
+    sentences = _semantic_display_sentences({'fields': full_fields})
+    shown_cases, full_cases = {}, {}
+    for field in full_fields:
         quote = field['text']
         if (case := _original_complete_choice(field, quote, sentences)) and case[0] in targets:
             target, choice, plain, ending = case
-            cases.setdefault(target, []).append((field['record'], field['field'], quote, choice, plain, ending))
-    groups = {target: pairs[0] for target, readings in cases.items()
-              if len(pairs := _matching_original_choice_pairs(readings, godan=True)) == 1}
+            if not _CHOICE_SELF_ACTOR.match(choice[1]):
+                continue
+            row = field['record'], field['field'], quote, choice, plain, ending
+            if field['field'] not in omitted:
+                shown_cases.setdefault(target, []).append(row)
+            if target in shown_scope_targets:
+                full_cases.setdefault(target, []).append(row)
+    shown_pairs = {target: pairs[0] for target, readings in shown_cases.items()
+                   if len(pairs := _matching_original_choice_pairs(readings, godan=True)) == 1}
+    full_pairs = {target: pairs[0] for target, readings in full_cases.items()
+                  if len(pairs := _matching_original_choice_pairs(readings, godan=True)) == 1}
     restored = set()
-    for field, (target, condition, _, outcome, _) in counterexamples:
+    for field, (target, condition, _, outcome, _) in scopes:
+        groups = shown_pairs if field['field'] in omitted else full_pairs
         if target not in groups:
             continue
         accepted, refused, *_ = groups[target]
@@ -7772,7 +7784,11 @@ def _prefer_complete_scoped_choice_fields(material, full_fields):
                 and condition + 'た' == _original_choice_condition(accepted[2])
                 and any(accepted[4] == positive and outcome in negatives
                         for positive, negatives, _ in _COMPARED_CHOICE_FORMS)):
-            restored.add(field['field'])
+            # Two complete, separate fields must already be displayed. Keep
+            # an entirely unseen comparison outside this one-field recovery.
+            missing = {field['field'], accepted[1], refused[1]} & omitted
+            if len(missing) == 1:
+                restored.update(missing)
     return restored
 
 

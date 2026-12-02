@@ -324,6 +324,92 @@ def test_plus_theme_uses_the_fresh_issue_day_when_midnight_passes_before_generat
     assert client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH).json() == question
 
 
+@pytest.mark.parametrize("change", [None, "theme_history", "other_theme_answer"])
+def test_plus_theme_reuses_validated_question_when_midnight_passes_during_generation(api_harness, monkeypatch, change):
+    from cocolon_meaning_experience_engine.deep_insight_question import _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE
+
+    client, state, _, _, context = api_harness
+    before, after = "2026-11-21", "2026-11-22"
+    state.update(day=before, can_use_records=False, theme_available_today=True)
+    theme = "これからのこと"
+    body = "どれから取りかかるかを決める基準は何ですか？"
+    storage, prepare = api.sb_post_rpc, api.prepare_question_material
+    old_slot, new_slot = (api.build_lock_key(namespace="deep-insight", user_id=OWNER, report_type="theme",
+        period_start=day, period_end="theme-slot") for day in (before, after))
+    acquired, released, stages, writes = [], [], [], []
+
+    async def acquire(*, lock_key, ttl_seconds):
+        if lock_key == new_slot:
+            assert released == [old_slot]
+        acquired.append(lock_key)
+        return SimpleNamespace(acquired=True, lock_key=lock_key, owner_id="test-lease")
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        released.append(lock_key)
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        return prepare(material, lane=lane, theme=theme, excluded_theme_keys=excluded_theme_keys,
+            choose_theme=lambda options: next(item for item in options if item[0] in ("several_goals", "priority")))
+
+    async def provider(system, payload):
+        assert acquired == [old_slot]
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            assert state["day"] == before
+            stages.append("write")
+            state["day"] = after
+            return json.dumps({"question": body}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        stages.append("review")
+        return '{"verdict":"accept"}'
+
+    async def get(path, *, params, timeout, read_retry_count):
+        assert path == "/rest/v1/deep_insight_questions"
+        assert params["theme"] == f"neq.{theme}" and params["answered_at"] == "not.is.null"
+        older = "始めてみたいことがいくつかあるとき、どれから取りかかるか、何を基準に決めますか？"
+        return httpx.Response(200, json=[{"question_text": older}] if change == "other_theme_answer" and writes else [])
+
+    next_at = "2026-11-22T15:00:04Z"
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            writes.append(payload)
+            if payload["p_day"] != state["day"]:
+                if change == "theme_history":
+                    context["theme_guard"] = "updated-theme-history"
+                return httpx.Response(200, json={"status": "no_question", "question": None})
+            question = {**Q, "lane": "theme", "theme": theme, "issued_on": after,
+                        "question_text": payload["p_question_text"]}
+            state.update(theme=question, theme_available_today=False, theme_next_available_at=next_at)
+            return httpx.Response(200, json={"status": "issued", "question": question, "theme_next_available_at": next_at})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_question_id"] == QUESTION
+            return httpx.Response(200, json=state["theme"])
+        return await storage(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", provider)
+    monkeypatch.setattr(api, "sb_get", get)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "try_acquire_lock", acquire)
+    monkeypatch.setattr(api, "release_lock", release)
+
+    request = {"lane": "theme", "theme": theme}
+    response = client.post("/deep-insight/questions", headers=AUTH, json=request)
+    assert response.status_code == 200 and stages == ["write", "review"]
+    if change is not None:
+        assert response.json()["status"] == "no_question"
+        assert [write["p_day"] for write in writes] == [before]
+        return
+    question = response.json()["question"]
+    assert response.json()["status"] == "issued" and response.json()["theme_next_available_at"] == next_at
+    assert question["issued_on"] == after and body in question["question_text"]
+    assert writes == [writes[0], {**writes[0], "p_day": after}] and writes[0]["p_day"] == before
+    assert acquired == [old_slot, new_slot]
+    assert client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH).json() == question
+    assert client.post("/deep-insight/questions", headers=AUTH, json=request).json()["question"] == question
+
+
 @pytest.mark.parametrize(("match", "alternate_repeats"), [
     ("literal", False), ("literal", True),
     ("semantic", False), ("semantic", True), ("unconfirmed", False),

@@ -784,7 +784,7 @@ class EmlisThreadService:
         selection_scope = {}
         if selection_reply_memo and original.get('emotions') == ['不安']:
             selection_scope['additional_reply_labels'] = _KOKORO_ANXIETY_CONTRAST
-        elif selection_reply_memo and '。' in selection_reply_memo and original.get('emotions') == ['喜び']:
+        elif selection_reply_memo and original.get('emotions') == ['喜び']:
             selection_scope['additional_reply_labels'] = _KOKORO_JOY_CONTRAST
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(

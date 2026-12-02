@@ -877,6 +877,147 @@ def test_plus_history_keeps_a_written_past_contrast_in_one_of_three_structures(c
     asyncio.run(check())
 
 
+@pytest.mark.parametrize('variant', ['recorded', 'other_actor', 'other_target', 'wish'])
+def test_plus_bounded_merge_recovers_an_original_choice_for_a_shown_scope(choice_sql_source, monkeypatch, variant):
+    from analysis_plan_source_choices import restore_view
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    stable = ('予算が足りたので、私は陶器の鉢を買った。',
+              '予算が足りなかったので、私は陶器の鉢を買わなかった。',
+              '文字が収まったので、私は見開きの案内図を選んだ。',
+              '文字が収まらなかったので、私は見開きの案内図を選ばなかった。')
+    accepted = '工具が使えたので、私は腕時計の調整を引き受けた。'
+    refused = '工具が故障していたので、私は腕時計の調整を断った。'
+    scoped = '工具が使えても、返却の時刻が早まった日は、私は腕時計の調整を断った。'
+    separate_action = '玄関で靴を乾かした。'
+    spare = '午後に届いた今月の会報を玄関横の低い本棚のいちばん下にある透明なファイルへしまった。'
+    if variant != 'recorded':
+        changes = {'other_actor': ('私は', '弟は'), 'other_target': ('腕時計の調整', '壁掛け時計の修理'),
+                   'wish': ('断った。', '断りたいと思った。')}
+        refused = refused.replace(*changes[variant])
+
+    def insert(index, note, action=''):
+        result = db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [str(UUID(int=1301 + index)), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
+             note, action, ['生活'], ['平穏'], '[]'])
+        assert 'code' not in result, result
+
+    original_wire = core.semantic_node_local_v4_wire_messages
+    original_merge = core.prepare_semantic_merge
+    merge_inputs, phases = [], []
+
+    def force_history(prepared, phase='PLAN', **kwargs):
+        messages = original_wire(prepared, phase, **kwargs)
+        if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                and not prepared.request_ref.startswith('analysis-semantic-stage:') and refused in prepared.material_json):
+            return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+        return messages
+
+    def bound_merge(parent, leaves):
+        full = original_merge(parent, leaves)
+        size = len(core.semantic_map_canonical(full.messages()).encode('utf-8'))
+        with monkeypatch.context() as limit:
+            limit.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', size - 1)
+            bounded = original_merge(parent, leaves)
+        assert len(core.semantic_map_canonical(bounded.messages()).encode('utf-8')) <= size - 1
+        merge_inputs.append({field['text'] for field in json.loads(bounded.material_json)['fields']})
+        return bounded
+
+    def reply(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, authored = bind_reply(messages)
+        phases.append((kind, phase))
+        codec = wire.response_codec(messages)
+        expanded = codec.decode(authored) if codec else authored
+        if phase == 'PLAN':
+            material, _, _ = restore_view(json.loads(wire.legacy_messages(messages)[1]['content'] if codec
+                                                      else messages[1]['content']))
+            visible = {field['text'] for field in material['fields']}
+            skipped = {spare, separate_action if kind == 'MERGE' and refused in visible else refused}
+            excluded = {field['field'] for field in material['fields'] if field['text'] in skipped}
+            nodes = [node for node in expanded['nodes'] if node['units'][0]['evidence'][0]['field'] not in excluded]
+            expanded['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(nodes, 1)]
+        elif phase == 'RELATIONS' and kind != 'LEAF':
+            expanded['primary_structures'] = []
+        authored = codec.encode(expanded) if codec else expanded
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(authored)))]))
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+    monkeypatch.setattr(core, 'prepare_semantic_merge', bound_merge)
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    def view(report):
+        return service.map_response_for_renderer(report, 'semantic.v3')
+
+    async def check():
+        for index, note in enumerate(stable):
+            insert(index, note)
+        initial = view(await service.ensure_map(OWNER, model_source=source))
+        old_axes = initial['meta']['overview']['primary_structures']
+        assert [axis['title'] for axis in old_axes] == ['陶器の鉢を買う条件', '見開きの案内図を選ぶ条件']
+        monthly = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
+        assert monthly['report_id'] == initial['report_id']
+        sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+        insert(4, accepted, spare)
+        insert(5, refused, separate_action)
+        question = str(UUID(int=1310))
+        result = db.query('''insert into public.deep_insight_questions
+            (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+            values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,'clock-key','clock-text')''',
+            [question, OWNER, 'どんな日に引き受け方が変わりますか？'])
+        assert 'code' not in result, result
+        answer = await service._rpc('deep_insight_answer',
+            dict(p_user_id=OWNER, p_question_id=question, p_answer_text=scoped))
+        assert answer['question']['answer_text'] == scoped
+
+        updated = view(await service.ensure_map(OWNER, model_source=source))
+        assert updated['refreshed'] and updated['report_id'] != initial['report_id']
+        assert phases.count(('LEAF', 'PLAN')) == 2 and phases[-1] == ('MERGE', 'RELATIONS')
+        axes = updated['meta']['overview']['primary_structures']
+        assert axes[:2] == old_axes and len(axes) == 2 + int(variant == 'recorded')
+        assert merge_inputs and all({accepted, scoped} <= fields and spare not in fields for fields in merge_inputs)
+        assert all((refused in fields) == (variant == 'recorded') for fields in merge_inputs)
+        if variant == 'recorded':
+            assert axes[2]['title'] == '腕時計の調整を引き受ける条件'
+            assert '工具が故障していたので、腕時計の調整を断りました。' in axes[2]['description']
+            assert '工具が使えても、返却の時刻が早まった日は、腕時計の調整を断りました。' in axes[2]['description']
+            assert 'この三つの記録' in axes[2]['description'] and 'だけでは' in axes[2]['description']
+            related = [edge for edge in updated['meta']['edges']
+                       if {edge['from_ref'], edge['to_ref']} <= set(axes[2]['node_refs'])]
+            assert len(related) == 2
+            assert any('工具が故障していた' in edge['label'] for edge in related)
+            assert any('返却の時刻が早まった' in edge['label'] for edge in related)
+        current = view(await service.ensure_map(OWNER, ensure=False))
+        detail = view(await get_detail(user_id=OWNER, family='self_structure', report_id=updated['report_id']))['item']
+        assert updated['report_id'] == current['report_id'] == detail['id']
+        assert updated['content_text'] == current['content_text'] == detail['content_text']
+        assert updated['meta'] == current['meta'] == detail['content_json']['watashiMap']
+        assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == monthly
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
                                     'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth',
                                     'grouped_same_condition', 'authored_judgments', 'authored_judgments_other_actor'])

@@ -313,6 +313,46 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
     assert len(messages) == (1 if first else 2)
 
 
+@pytest.mark.parametrize('archived', [True, False], ids=['archived-9b', 'already-grounded'])
+def test_plus_initial_self_understanding_keeps_what_is_new_in_the_written_condition(
+        natural_questions, qdb, monkeypatch, archived):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    memo = '夜の練習は一人が好きだと思っていたけれど、今は初めての曲なら仲間と練習する方が好きだと分かった。'
+    history = '夜の練習は曲に関係なく一人の方が好きだと思っていました。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    past = insert_past(qdb, user, history)
+    for input_id in (parent, past):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [input_id, ['自己理解'], details])
+    expected = ('夜の練習は一人が好きだと思っていたけれど、今は初めての曲なら、'
+                '仲間と練習する方が好きだと分かったんですね。仲間と練習する時間も楽しめるといいですね。')
+    if archived:
+        # Original initial response from the December 2 9B job, dc7l9im7bikc73akrhh0.
+        raw = ('夜の練習で、初めてなら仲間としたいという気持ち、Emlis は受け取りました。\n'
+               '以前は曲に関係なく一人が好みだったけれど、今は「初めて」という条件がついて、気持ちが変わったのですね。\n'
+               '一人でも仲間でも、Emlis はその変化を尊重します。')
+    else:
+        expected = raw = ('初めての曲を練習するときは、仲間と練習する方が好きだと分かったんですね。'
+                          '一人で練習する方が好きだと思っていた頃のお話も聞けて、Emlisはうれしいです。')
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    immediate = run(owner.start(user, parent))
+    reread = run(owner.get(user, parent))
+    assert immediate == reread and immediate['state'] == 'COMPLETED' and immediate['issued_count'] == 0
+    assert immediate['current_observation']['text'] == expected
+    assert len(calls) == 1 and history in calls[0][-1]['content']
+
+
 @pytest.mark.parametrize('case', ['help', 'invite', 'book_market'])
 def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
         natural_questions, qdb, monkeypatch, case):
