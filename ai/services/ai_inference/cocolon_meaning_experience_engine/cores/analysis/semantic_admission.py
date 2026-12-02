@@ -7794,6 +7794,46 @@ def _semantic_history_leaf_packet(stage, response):
     return packet, graph
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class AnalysisSemanticHistoryPriorLeaf:
+    stage: AnalysisSemanticMapStageInput
+    response: AnalysisModelQuotedParentUnitsResponse
+
+
+def _semantic_history_leaf_source(stage):
+    material = json.loads(stage.material_json)
+    del material['history_stage']['parent_request_ref']
+    # The caller bounds reuse to the same observation day. The new MERGE
+    # still reads the current upper bound and requalifies current evidence.
+    del material['analysis_as_of']
+    fields = {field['field'] for field in material['fields']}
+    parent = stage.parent
+    return (material, tuple(field for field in parent.fields if field[0] in fields),
+        parent.dictionary_json, parent.recover_witnessed_structures)
+
+
+def semantic_history_merge_leaf(stage, receipt):
+    """Keep an append carry-forward bound to its actual author request."""
+    if type(receipt) is not AnalysisSemanticHistoryPriorLeaf:
+        return stage, receipt
+    previous = receipt.stage
+    _semantic_history_parent(stage.parent)
+    _semantic_map_require(stage == prepare_semantic_leaf(stage.parent, stage.record_refs)
+        and stage.prompt_version == previous.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+        and stage.parent.frozen.owner_scope == previous.parent.frozen.owner_scope
+        and stage.parent.frozen.period[0] == previous.parent.frozen.period[0]
+        and stage.record_refs == previous.record_refs
+        and _semantic_history_leaf_source(stage) == _semantic_history_leaf_source(previous),
+        'analysis_semantic_history_prior_leaf_source_changed')
+    return previous, receipt.response
+
+
+def admit_semantic_history_prior_leaf(stage, receipt):
+    """A failed carry-forward is an ordinary new leaf, without changing its receipt."""
+    author_stage, response = semantic_history_merge_leaf(stage, receipt)
+    _semantic_history_leaf_packet(author_stage, response)
+
+
 def _prefer_complete_scoped_choice_fields(material, full_fields):
     """Restore one absent original field when the other two ground a comparison."""
     omitted = {entry['field'] for entry in material['omitted_ranges']}
@@ -7860,10 +7900,11 @@ def prepare_semantic_merge(parent, leaves):
         stage, response = item
         _semantic_map_require(type(stage) is AnalysisSemanticMapStageInput and stage.parent == parent,
             'analysis_semantic_history_parent_invalid')
-        packet, graph = _semantic_history_leaf_packet(stage, response)
+        author_stage, response = semantic_history_merge_leaf(stage, response)
+        packet, graph = _semantic_history_leaf_packet(author_stage, response)
         refs.extend(stage.record_refs)
         represented.update(ref for node in json.loads(graph.nodes_json) for ref in node['record_refs'])
-        receipts.append(dict(leaf_request_ref=stage.request_ref,
+        receipts.append(dict(leaf_request_ref=author_stage.request_ref,
             messages_sha256=response.messages_sha256, response_sha256=response.raw_sha256))
         for node in packet['nodes']:
             for evidence in node['evidence']:

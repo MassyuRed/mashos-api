@@ -1,9 +1,11 @@
 """Bind verified MAP progress to the claiming worker's task, if there is one."""
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import json
 import re
 
 
@@ -16,6 +18,10 @@ class MapJobClaimUnavailable(Exception):
 
 
 _callbacks = ContextVar('analysis_map_job_callbacks', default=None)
+_map_append_cache = {}
+_MAP_APPEND_CACHE_OWNERS = 2
+_MAP_APPEND_CACHE_BYTES = 2 * 1024 * 1024
+_MAP_APPEND_CACHE_SECONDS = 1200
 
 
 @dataclass(eq=False)
@@ -34,6 +40,7 @@ class MapHistoryProgress:
     leaf_phases: dict = field(default_factory=dict, repr=False)
     merge_request_ref: str | None = None
     merge_phases: dict = field(default_factory=dict, repr=False)
+    append_leaves: tuple = field(default=(), repr=False)
 
     @property
     def can_resume(self):
@@ -67,6 +74,7 @@ async def resume_map_history_snapshot(source, snapshot):
     if callbacks is None or callbacks[2] is None:
         return snapshot
     history = callbacks[2]
+    history.append_leaves = ()
     scope = snapshot['guard'], snapshot['tier'], snapshot['period_start']
     if history.can_resume and history.source is source and history.snapshot_scope == scope:
         # The source snapshot is fresh. Its moving analysis period, unlike the
@@ -151,6 +159,108 @@ def _bound_map_history(source, parent):
 def map_history_responses(source, parent):
     history = _bound_map_history(source, parent)
     return history.responses if history is not None else None
+
+
+def _append_snapshot(parent):
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import semantic_map_hash
+
+    snapshot = json.loads(parent.source_snapshot_json)
+    as_of = datetime.fromisoformat(snapshot['period_end'])
+    day = as_of.astimezone(timezone(timedelta(hours=9))).date()
+    scope = day, semantic_map_hash({key: value for key, value in snapshot.items()
+        if key not in {'members', 'guard', 'now', 'period_end'}})
+    members = []
+    for member in snapshot['members']:
+        context = member.get('context')
+        # This evaluation timestamp moves when unchanged Emlis context is
+        # reread. Its other visibility, source and supplement data must match.
+        if isinstance(context, dict):
+            member = dict(member, context={key: value for key, value in context.items() if key != 'now'})
+        members.append(semantic_map_hash(member))
+    return scope, as_of, tuple(members), parent.source_guard
+
+
+def _drop_map_append_leaves(owner):
+    previous = _map_append_cache.pop(owner, None)
+    if previous is not None:
+        previous[-1].cancel()
+
+
+def prior_map_append_leaves(source, parent):
+    """Look for same-owner leaves from the last confirmed compatible save."""
+    from analysis_model_source import analysis_history_resume_binding
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisSemanticMapInput
+
+    if (not _map_append_cache or type(parent) is not AnalysisSemanticMapInput
+            or _bound_map_history(source, parent) is None):
+        return {}
+    owner = parent.frozen.owner_scope
+    previous = _map_append_cache.get(owner)
+    if previous is None:
+        return {}
+    if len(parent.source_snapshot_json.encode('utf-8')) > _MAP_APPEND_CACHE_BYTES:
+        _drop_map_append_leaves(owner)
+        return {}
+    binding, (scope, as_of, members, guard), leaves, _ = previous
+    current_scope, current_as_of, current_members, current_guard = _append_snapshot(parent)
+    if (binding != analysis_history_resume_binding(source) or scope != current_scope
+            or current_members[:len(members)] != members):
+        _drop_map_append_leaves(owner)
+        return {}
+    if len(members) >= len(current_members) or as_of >= current_as_of or guard == current_guard:
+        return {}
+    return leaves
+
+
+def remember_map_append_leaves(source, parent, leaves):
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisSemanticMapInput
+
+    history = _bound_map_history(source, parent)
+    if history is not None and type(parent) is AnalysisSemanticMapInput:
+        history.append_leaves = parent, leaves
+
+
+def confirm_map_append_leaves(source, owner, guard, tier):
+    """Keep only bounded raw receipts read back through the normal save guard."""
+    from analysis_model_source import analysis_history_resume_binding
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisSemanticHistoryPriorLeaf
+
+    callbacks = _callbacks.get()
+    history = callbacks[2] if callbacks is not None else None
+    if history is None or not history.append_leaves:
+        return
+    parent, receipts = history.append_leaves
+    history.append_leaves = ()
+    binding = analysis_history_resume_binding(source)
+    if binding is None or history.source is not source or parent.frozen.owner_scope != owner or parent.source_guard != guard:
+        return
+    if tier != json.loads(parent.source_snapshot_json)['tier']:
+        _drop_map_append_leaves(owner)
+        return
+    leaves = {stage.record_refs: receipt if type(receipt) is AnalysisSemanticHistoryPriorLeaf
+              else AnalysisSemanticHistoryPriorLeaf(stage, receipt) for stage, receipt in receipts}
+    parents = {id(leaf.stage.parent): leaf.stage.parent for leaf in leaves.values()}
+    parents[id(parent)] = parent
+    byte_count = sum(sum(len(value.encode('utf-8')) for value in
+        (item.source_snapshot_json, item.material_json, item.source_duties_json,
+         item.map_correction_sources_json)) for item in parents.values())
+    byte_count += sum(len(leaf.response.raw.encode('utf-8')) + len(leaf.stage.material_json.encode('utf-8'))
+                      for leaf in leaves.values())
+    previous = _map_append_cache.get(owner)
+    loop = asyncio.get_running_loop()
+    expires = loop.time() + _MAP_APPEND_CACHE_SECONDS
+    carried = [(stage, receipt) for stage, receipt in receipts if type(receipt) is AnalysisSemanticHistoryPriorLeaf]
+    if carried:
+        if previous is None or any(previous[2].get(stage.record_refs) is not receipt for stage, receipt in carried):
+            return
+        expires = previous[-1].when()
+    _drop_map_append_leaves(owner)
+    if expires <= loop.time() or byte_count > _MAP_APPEND_CACHE_BYTES:
+        return
+    if len(_map_append_cache) >= _MAP_APPEND_CACHE_OWNERS:
+        _drop_map_append_leaves(next(iter(_map_append_cache)))
+    expiry = loop.call_at(expires, _drop_map_append_leaves, owner)
+    _map_append_cache[owner] = binding, _append_snapshot(parent), leaves, expiry
 
 
 def map_history_can_resume(source, parent):

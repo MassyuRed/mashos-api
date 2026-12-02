@@ -4816,7 +4816,7 @@ def compile_analysis_semantic_stage(stage, packet, *, response_sha256):
     """
     from .semantic_admission import (AnalysisSemanticMapStageInput,
         _semantic_map_require, _semantic_map_evidence, semantic_map_canonical,
-        semantic_map_hash, _semantic_history_corrections, _semantic_history_leaf_packet,
+        semantic_map_hash, semantic_history_merge_leaf, _semantic_history_corrections, _semantic_history_leaf_packet,
         SEMANTIC_HISTORY_PROFILE, SEMANTIC_HISTORY_MERGE_PROFILE, SEMANTIC_MAP_NODE_LOCAL_V3_PROFILE,
         SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES, _semantic_v4_view)
     _semantic_map_require(type(stage) is AnalysisSemanticMapStageInput
@@ -4884,11 +4884,14 @@ def compile_analysis_semantic_stage(stage, packet, *, response_sha256):
         # Leaf candidates are retained as unassessed private history. They
         # neither become new person source nor add words to the final graph.
         # Rederive them from the bound receipts, never from model material.
-        for leaf, receipt in stage.leaves:
+        for current_leaf, input_receipt in stage.leaves:
+            leaf, receipt = semantic_history_merge_leaf(current_leaf, input_receipt)
             leaf_packet, leaf_graph = _semantic_history_leaf_packet(leaf, receipt)
             leaf_candidates.append(dict(leaf_request_ref=leaf.request_ref,
                 messages_sha256=receipt.messages_sha256, response_sha256=receipt.raw_sha256,
                 raw=receipt.raw, packet=leaf_packet, coverage=json.loads(leaf_graph.coverage_json)))
+            if leaf is not current_leaf:
+                leaf_candidates[-1]['prior_parent_request_ref'] = leaf.parent.request_ref
             for node in leaf_packet['nodes']:
                 if node['unknowns']:
                     scoped_unknowns.append(dict(leaf_request_ref=leaf.request_ref, node_id=node['node_id'],

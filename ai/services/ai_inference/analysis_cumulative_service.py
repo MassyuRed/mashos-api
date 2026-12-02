@@ -1120,13 +1120,14 @@ async def _v24_history_uses_per_phase(source, parent):
 
 async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting_parent=False):
     from analysis_job_progress import (check_map_job_owner, map_history_responses,
-        map_history_response_restored, remember_map_history_response, remember_map_history_split)
+        map_history_response_restored, prior_map_append_leaves, remember_map_append_leaves,
+        remember_map_history_response, remember_map_history_split)
     from analysis_model_source import (semantic_analysis_input_fits,
         SEMANTIC_PIPELINE_TIMEOUT_SECONDS, SEMANTIC_REQUEST_TIMEOUT_SECONDS)
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-        prepare_semantic_merge, semantic_history_parent_scope, semantic_node_local_v4_uses_compact_merge,
-        _semantic_map_require)
+        admit_semantic_history_prior_leaf, prepare_semantic_merge, semantic_history_parent_scope,
+        semantic_node_local_v4_uses_compact_merge, _semantic_map_require)
     if per_phase is None:
         per_phase = await _v24_history_uses_per_phase(source, parent)
     options = {'per_phase': True} if per_phase else {}
@@ -1168,11 +1169,21 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
             else:
                 with semantic_history_parent_scope():
                     completed = map_history_responses(source, parent) if per_phase else None
-                    if completed:
+                    prior_leaves = prior_map_append_leaves(source, parent) if completed is not None else {}
+                    if completed or prior_leaves:
                         await check_map_job_owner()
                     receipts = []
                     for stage in stages:
                         response = completed.get(stage.request_ref) if completed is not None else None
+                        prior = prior_leaves.get(stage.record_refs) if prior_leaves and response is None else None
+                        if prior is not None:
+                            try:
+                                await cpu_step(admit_semantic_history_prior_leaf, stage, prior)
+                            except (ValueError, TypeError, KeyError, AttributeError):
+                                pass
+                            else:
+                                receipts.append((stage, prior))
+                                continue
                         if response is None:
                             response = await _model_response(source, stage, **options)
                         try:
@@ -1193,6 +1204,8 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
                     outcome = await cpu_step(build_semantic_history_stage, merged, response)
                     if outcome.artifact is None:
                         raise ValueError(outcome.reason_codes[0])
+                    if completed is not None:
+                        remember_map_append_leaves(source, parent, tuple(receipts))
                     result = outcome.artifact, outcome.coverage
         if deadline.expired():
             raise TimeoutError
@@ -1249,8 +1262,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     Saved reads do not acquire responses. During a rebuild, a v24 whole-history
     prompt overflow can switch once to source-bound leaves and their merge.
     """
-    from analysis_job_progress import (check_map_job_owner, map_history_can_resume, map_history_has_split_progress,
-        reject_map_history_window, resume_map_history_snapshot)
+    from analysis_job_progress import (check_map_job_owner, confirm_map_append_leaves, map_history_can_resume,
+        map_history_has_split_progress, reject_map_history_window, resume_map_history_snapshot)
 
     owner = _owner(user_id)
     from datetime import datetime, timezone, timedelta
@@ -1470,6 +1483,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 raise unconfirmed_commit
             raise HTTPException(409, 'analysis_source_changed')
         if refreshed and row['id'] == str(UUID(artifact.artifact_id[9:])):
+            if semantic_source and per_phase and not monthly:
+                confirm_map_append_leaves(model_source, owner, snapshot['guard'], tier)
             await _queue_map_update_notification(owner, row)
     return _response(row, refreshed=refreshed, monthly=monthly, coverage=coverage, tier=tier,
                      analysis_unavailable=declined_saved and row is None)
