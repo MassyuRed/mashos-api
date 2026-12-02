@@ -6403,6 +6403,51 @@ def _semantic_compact_relation_message(material, messages, maximum, *, force_com
     return [dict(role='system', content=guidance), dict(role='user', content=_semantic_occurrence_message(compact))]
 
 
+_SINGLE_RECORD_LEAF_RELATIONS = (
+    'LEAFのRELATIONSです。fieldsの本人原文だけを根拠に、この記録の留保と概要を選びます。'
+    'candidate_nodesとfactは前段のAI出力です。本人と他者、対象・場面・条件・時点、思考欄と行動欄を区別します。'
+    '希望・予定・実行・完了・中止・否定・留保を元の出来事と保ち、他者の行為と本人が知ったことを分けます。'
+    'recorded_at_indexの記入日と出来事の日を区別し、時系列・因果・意図・人格を推測で足しません。'
+    'カテゴリ・感情・強度は記録の条件です。感情の併存を保ち、自己理解に強度を足さず、空欄を補いません。\n'
+    'source_dutiesは補助読取りが確認した範囲です。claimsを原文と照合し、unassessed_source_rangesもfields全文で読みます。'
+    'written_relationsの順序・併記は原文で示された範囲に限り、そこから意味や因果を確定しません。\n'
+    'candidate_nodesのunitsはu1、u2の順です。evidence順にe1、e2…とし、本文片はquote、'
+    '対応するfact_part_overridesがある箇所はその値です。factは本文片を順につないだ文です。'
+    '事実判断はevidenceとfieldsの本人原文で確かめます。\n'
+    'JSONの順はschema_version,nodes_sha256,qualification_review,edges,overviewです。edgesは[]です。'
+    'qualification_candidates全件のq番号と引用末尾を照合し、候補IDごとに判定を一つ書きます。'
+    '原文が明記した事実・非実施・予定・意向は{"status":"STATED"}、後に同じ対象で解消した当時の不明は'
+    '{"status":"EARLIER"}、既に残した同一範囲は{"status":"DUPLICATE"}です。'
+    '本人がまだ知らない具体的な対象は{"status":"OPEN","source_quote":"原文"}で、'
+    '候補内かつ同じ欄で一意な連続引用を選びます。後に分かった事実や併記した確定事項を未確認に含めません。候補がなければ{}です。\n'
+    'overviewはnode_refsを重複なく1〜8件選び、選んだ項目すべての原文と条件に沿うtitleを80字以内で書きます。'
+    '一場面でも構いません。別の場面・対象・話者は区別し、根拠のある条件の違いを保ちます。'
+    '原文から分からない比較を足さず、日付だけの題にしません。内部IDや作成手順は表示文へ書きません。'
+)
+_SINGLE_RECORD_LEAF_RELATIONS_KEYS = frozenset({
+    'analysis_as_of', 'author_profile', 'history_stage', 'model_schema', 'primary_structure_reading',
+    'source_duties', 'author_phase', 'recorded_at_index', 'plan_sha256', 'evidence_parts_by_unit',
+    'records', 'fields', 'candidate_nodes', 'qualification_candidates',
+})
+
+
+def _semantic_single_record_leaf_relations(source_view, material, messages, maximum):
+    # The generic prompt includes writing edges and comparing across records.
+    # The existing native decoder forbids edges on every leaf. Limit the shorter
+    # guidance to one untouched record with just its original journal fields.
+    if (len(material['history_stage']['records']) == 1
+            and not source_view.active_source_updates and material.keys() <= _SINGLE_RECORD_LEAF_RELATIONS_KEYS
+            and all(record.keys() <= {'record', 'recorded_at', 'emotion_details', 'selected_categories', 'selected_emotions'}
+                    for record in material['records'])
+            and all(field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] in ('memo', 'memo_action')
+                    and field.get('supplement') is None
+                    for field in material['fields'])):
+        limited = [dict(role='system', content=_SINGLE_RECORD_LEAF_RELATIONS), messages[1]]
+        if len(semantic_map_canonical(limited).encode()) <= maximum:
+            return limited
+    return messages
+
+
 _SEMANTIC_RECORD_READING = (
     '今回は根拠を選ぶPLANです。まず記録ごとに、行動欄と同じ記録の思考欄を読み合わせます。'
     '本人か他者か、何を実行したか、見送ったか、何を知ったかを確かめ、その場面の条件や結果まで伝わる原文を選びます。'
@@ -6843,7 +6888,8 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
                 'NODES': '思考と補足の項目、独立した行動の項目は、最初の原文に沿うtitleでmeaningは空文字です。',
                 'RELATIONS': '独立した行動と補足済みの思考の間に経緯や関係を加えません。'}[phase])
     instruction = _SEMANTIC_V4_COMMON + '\n' + guidance
-    source_instruction = _semantic_v4_view(prepared)._source_instruction
+    source_view = _semantic_v4_view(prepared)
+    source_instruction = source_view._source_instruction
     guidance = source_instruction(instruction + lesson, material)
     guidance += scoped_guidance
     direct_structure = (direct_structure_reading and stage is None
@@ -6867,7 +6913,9 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
             # The fictional example is optional. Keep the real sources, admitted
             # nodes, and shared instructions available to the relation author.
             messages[0]['content'] = source_instruction(instruction, material) + scoped_guidance
-            return _semantic_compact_relation_message(material, messages, maximum, force_compact=True)
+            compact = _semantic_compact_relation_message(material, messages, maximum, force_compact=True)
+            if len(semantic_map_canonical(compact).encode()) > maximum:
+                return _semantic_single_record_leaf_relations(source_view, material, compact, maximum)
         return compact
     return messages
 

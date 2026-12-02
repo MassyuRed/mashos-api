@@ -54,6 +54,58 @@ def successful_response(content, *, completion_tokens=20):
         choices=[dict(finish_reason='stop', message=dict(role='assistant', content=content))]))
 
 
+@pytest.mark.parametrize('leaf_records', [1, 2])
+def test_v24_oversized_leaf_relations_uses_only_applicable_guidance_for_one_original_record(monkeypatch, leaf_records):
+    parent = prepared(['私は朝に庭の土を確かめた。', '私は夕方に鉢を洗った。', '私は種の袋を開けた。'],
+                      core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    stage = core.prepare_semantic_leaf(parent, tuple(member.saved_record_ref for member in parent.frozen.members[:leaf_records]))
+    add_sources = core.AnalysisSemanticMapInput._source_instruction
+    compact = core._semantic_compact_relation_message
+    long_instructions = '従来の説明。' * 3000
+    previous, phases = [], []
+
+    def long_source_instructions(self, instruction, material):
+        guidance = add_sources(self, instruction, material)
+        return guidance + long_instructions if material['author_phase'] == 'RELATIONS' else guidance
+
+    def record_existing_compaction(material, messages, maximum, **options):
+        result = compact(material, messages, maximum, **options)
+        if options.get('force_compact'):
+            previous[:] = result
+        return result
+
+    monkeypatch.setattr(core.AnalysisSemanticMapInput, '_source_instruction', long_source_instructions)
+    monkeypatch.setattr(core, '_semantic_compact_relation_message', record_existing_compaction)
+
+    def handler(request):
+        messages = json.loads(request.content)['messages']
+        phase = json.loads(messages[1]['content'])['author_phase']
+        phases.append(phase)
+        if phase == 'RELATIONS':
+            assert len(core.semantic_map_canonical(previous).encode()) > sources.SEMANTIC_MAX_PROMPT_BYTES
+            assert len(core.semantic_map_canonical(messages).encode()) <= sources.SEMANTIC_MAX_PROMPT_BYTES
+            assert messages[1] == previous[1]
+            assert probe.semantic_output_schema(messages) == probe.semantic_output_schema(previous)
+            assert long_instructions not in messages[0]['content']
+        _, _, packet = bind_reply(messages)
+        return successful_response(core.semantic_map_canonical(packet))
+
+    async def run():
+        source = model_source(stage, handler)
+        if leaf_records == 1:
+            result = await source(stage, per_phase=True)
+            assert [row['phase'] for row in json.loads(result.raw)['phases']] == ['PLAN', 'NODES', 'RELATIONS']
+            with core.semantic_history_parent_scope():
+                graph = core.build_semantic_stage(stage, result)
+            assert [node['record_refs'] for node in json.loads(graph.nodes_json)] == [[stage.record_refs[0]]]
+        else:
+            with pytest.raises(sources.AnalysisLeafPhasePromptTooLarge):
+                await source(stage, per_phase=True)
+
+    asyncio.run(run())
+    assert phases == (['PLAN', 'NODES', 'RELATIONS'] if leaf_records == 1 else ['PLAN', 'NODES'])
+
+
 @pytest.mark.parametrize('outcome', ['compact', 'local_capacity', 'provider_unavailable'])
 @pytest.mark.parametrize('large_phase', ['NODES', 'RELATIONS'])
 def test_v24_leaf_compacts_only_the_over_limit_example(monkeypatch, outcome, large_phase):
