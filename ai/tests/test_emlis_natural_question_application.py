@@ -756,7 +756,7 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
         raw = ('下絵や作業を一人で進めることが好きだとおっしゃる点、Emlis はそのお気持ちを受け止めました。'
                'また、友人へ相談したくなる具体的なタイミングについては、まだ分からないとおっしゃっているようですね。')
         expected = (f'下絵は一人で直す方が好きで、作業は一人で進める方が好きだと思っていたんですね。'
-                    f'{focus}は、まだ分からないんですね。')
+                    f'「{focus}はまだ分からない」と、そこまでEmlisに聞かせてくださってありがとうございます。')
         if case == 'plus-already-past':
             raw = expected = ('下絵を一人で直す方が好きだと思っていたんですね。'
                               '相談したくなる場面も、少しずつ分かってくるといいですね。')
@@ -769,7 +769,7 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
             raw = ('楽譜や音合わせを一人で進めるのが好きだと話されること、Emlisもその思いを受け取りました。\n'
                    'また、仲間へ助言を頼みたくなるときについては、まだ分からないとのことですね。')
             expected = (f'楽譜は一人で探す方が好きで、音合わせは一人で進める方が好きだと思っていたんですね。'
-                        f'{focus}は、まだ分からないんですね。')
+                        f'「{focus}はまだ分からない」と、そこまでEmlisに聞かせてくださってありがとうございます。')
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
     details = json.dumps([dict(type='自己理解', strength='medium')])
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
@@ -901,11 +901,11 @@ def test_plus_shelf_keeps_past_preferences_and_the_answered_condition(natural_qu
                   'その条件が揃えば協力も考えているんだと、Emlis は受け取りました。\n'
                   '「一人でやること」と「誰かとやること」の境界線が、状況によって柔軟に動くことが見えたんですね。\n'
                   'その具体的な変化のきっかけや、どんな状況なら「置く場所」が決まりやすくなるのか、もう少し知りたいです。\n')
-    expected_opening = ('本棚は一人で並べ直す方が好きで、道具は一人で片付ける方が好きだと思っていたんですね。'
-                        f'{focus}は、まだ分からないんですね。')
+    preferred = '本棚は一人で並べ直す方が好きで、道具は一人で片付ける方が好きだと思っていたんですね。'
+    expected_opening = f'{preferred}「{focus}はまだ分からない」と、そこまでEmlisに聞かせてくださってありがとうございます。'
     expected_answer = '置く場所を先に決められる日なら、同僚へ手伝いを頼みたいと思ったと聞けて、Emlisはうれしいです。'
     if case == 'already-grounded':
-        opening = expected_opening
+        opening = expected_opening = f'{preferred}{focus}は、まだ分からないんですね。'
         raw_answer = expected_answer = ('置く場所を先に決められる日なら、同僚に手伝いを頼みたいと思ったんですね。'
                                        'どんなときに頼んでみたいか、置く場所のことまで聞けてうれしいです。')
     elif case == 'quoted-request':
@@ -969,12 +969,12 @@ def test_plus_sewing_replays_a_fresh_9b_opening_and_skip(natural_questions, qdb,
                'Emlis もその中であなたを支えたいと思います。\n'
                'このように、自分のペースで進めたいという想いを大切にしながら、いつか誰かと分かち合える瞬間が来るのを楽しみにしています。')
     preferred = '布は一人で裁つ方が好きで、糸は一人で選ぶ方が好きだと思っていたんですね。'
-    expected_opening = f'{preferred}{focus}は、まだ分からないんですね。'
+    expected_opening = f'{preferred}「{focus}はまだ分からない」と、そこまでEmlisに聞かせてくださってありがとうございます。'
     expected_skip = f'{preferred}{focus}はまだ分からないということも、Emlisに伝わりました。'
     if case == 'other_activity':
         opening = expected_opening = opening.replace('糸を一人で選んだり', '糸を一人で結んだり')
     elif case == 'already_grounded':
-        opening = expected_opening
+        opening = expected_opening = f'{preferred}{focus}は、まだ分からないんですね。'
         skipped = expected_skip
     elif case == 'quoted_appraisal':
         skipped = expected_skip = (f'{preferred}「自分だけの領域に留めたいという慎重な姿勢」という言葉もある一方、'

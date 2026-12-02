@@ -1924,7 +1924,7 @@ def _receive_individual_preferences(reply, visible, priors, focus):
                         rf'Emlis[ \t]*は受け取りました。[ \t\r\n]+{uncertainty}', visible) is None:
             return reply
     return replace(reply, text=(_past_individual_preference_sentence(priors)
-                                + f'{focus["focus"]}は、まだ分からないんですね。'))
+        + f'「{focus[0]}」と、そこまでEmlisに聞かせてくださってありがとうございます。'))
 
 
 def preserve_self_understanding_opening_time(reply, material):
