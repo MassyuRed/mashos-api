@@ -4484,7 +4484,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
-        scoped = concessions.get(field['field']) if quote == field['text'] and not material.get('history_stage') else None
+        scoped = concessions.get(field['field']) if quote == field['text'] else None
         # PLAN admission can restore the complete authored field while NODES
         # still calls it a wish. Recover only a fully bound performed choice.
         mislabeled_refusal = (scoped is not None and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -5691,8 +5691,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     if 'primary_structures' in packet:
         stage = material.get('history_stage', {}).get('kind')
         merge_witnesses_enabled = not received_plan and merge_source_reading and stage == 'MERGE'
-        unshown_outcomes = (_unshown_original_choice_outcomes(_semantic_v4_view(prepared), material)
-                           if merge_witnesses_enabled and merge_choice_groups else {})
+        merge_choice_view = (_semantic_v4_view(prepared) if merge_witnesses_enabled and merge_choice_groups else None)
+        unshown_outcomes = _unshown_original_choice_outcomes(merge_choice_view, material) if merge_choice_view else {}
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
@@ -5713,8 +5713,14 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
                 if not axes:
                     raise
-        if unshown_outcomes and bindings:
-            rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes)
+        if (merge_choice_view and bindings and not merge_choice_view.active_source_updates
+                and not merge_choice_view.map_correction_sources_json):
+            comparison_outcomes = {target: list(outcomes) for target, outcomes in unshown_outcomes.items()}
+            for field in material['fields']:
+                if scoped := _scoped_concession_to_choice(field):
+                    target, condition, outcome = scoped
+                    comparison_outcomes.setdefault(target, []).append((condition, outcome))
+            rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, comparison_outcomes)
             if rejected:
                 def comparison_units(raw):
                     return frozenset(anchor.rsplit('.', 1)[0] for anchor in raw['anchors'])
@@ -7706,6 +7712,36 @@ def _semantic_history_leaf_packet(stage, response):
     return packet, graph
 
 
+def _prefer_complete_scoped_choice_fields(material, full_fields):
+    """Restore an omitted scoped refusal that can qualify a shown choice comparison."""
+    omitted = {entry['field'] for entry in material['omitted_ranges']}
+    counterexamples = [(field, authored) for field in full_fields if field['field'] in omitted
+                       and (authored := _written_concessive_choice(field)) is not None]
+    if not counterexamples:
+        return set()
+    targets = {authored[0] for _, authored in counterexamples}
+    sentences = _semantic_display_sentences(material)
+    cases = {}
+    for field in material['fields']:
+        quote = field['text']
+        if (case := _original_complete_choice(field, quote, sentences)) and case[0] in targets:
+            target, choice, plain, ending = case
+            cases.setdefault(target, []).append((field['record'], field['field'], quote, choice, plain, ending))
+    groups = {target: pairs[0] for target, readings in cases.items()
+              if len(pairs := _matching_original_choice_pairs(readings, godan=True)) == 1}
+    restored = set()
+    for field, (target, condition, _, outcome, _) in counterexamples:
+        if target not in groups:
+            continue
+        accepted, refused, *_ = groups[target]
+        if (field['record'] not in (accepted[0], refused[0])
+                and condition + 'た' == _original_choice_condition(accepted[2])
+                and any(accepted[4] == positive and outcome in negatives
+                        for positive, negatives, _ in _COMPARED_CHOICE_FORMS)):
+            restored.add(field['field'])
+    return restored
+
+
 def prepare_semantic_merge(parent, leaves):
     """Admit every leaf and prefer complete original fields within the envelope.
 
@@ -7800,6 +7836,16 @@ def prepare_semantic_merge(parent, leaves):
     full_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, full_material)
     if len(semantic_map_canonical(full_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
         return full_stage
+    if (parent.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            and not parent.active_source_updates and not parent.map_correction_sources_json
+            and (restored := _prefer_complete_scoped_choice_fields(material, full_material['fields']))):
+        preferred = {field['field']: field for field in fragments}
+        preferred.update((field['field'], field) for field in full_material['fields'] if field['field'] in restored)
+        preferred_material = dict(material, fields=[preferred[number] for number in sorted(preferred)],
+            omitted_ranges=[entry for entry in omitted if entry['field'] not in restored])
+        preferred_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, preferred_material)
+        if len(semantic_map_canonical(preferred_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
+            return preferred_stage
     return _semantic_history_stage(parent, 'MERGE', ordered, leaves, material)
 
 
