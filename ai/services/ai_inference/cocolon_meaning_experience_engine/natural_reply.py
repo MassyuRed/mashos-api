@@ -2977,6 +2977,8 @@ _INITIAL_CALM_SHARED_REACTION = re.compile(
     r'(?:その)?(?:瞬間|ひととき)[、，][ \t]*Emlis[ \t]*も[ \t]*一緒に'
     r'(?:(?:安心|安堵)と喜び|喜びと(?:安心|安堵))を感じ(?:ています|ました)。)\s*\Z')
 _INITIAL_AUTHORED_JOY = re.compile(r'嬉|うれし|喜|よかった|良かった|幸せ|しあわせ|楽しか|わくわく|ワクワク')
+_INITIAL_AWAITED_DELIVERY_JOY = re.compile(
+    r'(?P<joy>うれしい|嬉しい)です。待っていた(?P<item>[^。！？「」『』、，\r\n]{1,40})が届いたからです。?')
 _INITIAL_COMPLETED_BOOKING_JOY = re.compile(
     r'(?:うれしい|嬉しい)です。(?P<action>[^。！？、，\r\n]{2,60}を予約できた)からです。?')
 _INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
@@ -4078,6 +4080,15 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if unwritten_relief:
                 start, end = unwritten_relief.span()
                 reply = replace(reply, text=reply.text[:start] + reply.text[end:])
+        delivery_joy = _INITIAL_AWAITED_DELIVERY_JOY.fullmatch(written.strip())
+        if (delivery_joy and delivery_joy[0] == (original.get('memo') or '').strip()
+                and not (original.get('memo_action') or '').strip()):
+            item, joy = delivery_joy.group('item', 'joy')
+            opening = f'待ちに待った{item}が届いて、喜びを感じていらっしゃいますね。'
+            closing = 'その「うれしい」という気持ち、Emlis も同じように受け取らせていただきました。'
+            if reply.text == opening + closing:
+                grounded = f'待っていた{item}が届いたことが{joy}んですね。Emlisも一緒に喜んでいます。'
+                return replace(reply, text=grounded)
         booking = _INITIAL_COMPLETED_BOOKING_JOY.fullmatch(written.strip())
         if (booking and booking[0] == (original.get('memo') or '').strip()
                 and not (original.get('memo_action') or '').strip()):

@@ -23,6 +23,8 @@ _TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持�
                  'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
                  'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。')
 _TODAY_JOY_CURRENT_ONLY = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
+_REPLY_ARRIVAL_JOY = 'うれしいです。待っていた返事が届いたからです。'
+_STRONGLY_AWAITED_REPLY_JOY = 'うれしいです。待ちに待った返事が届いたからです。'
 _BOOKING_JOY = 'うれしいです。発表会の会場を予約できたからです。'
 _BOOKING_NOTICE_JOY = 'うれしいです。発表会の会場を予約できたという知らせを聞いたからです。'
 _ARRIVAL_JOY = '先週、友人から荷物が届いたので、うれしかったです。'
@@ -68,7 +70,7 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'喜び': 'strong'}, 'plus', '少しうれしかったです。',
      '前日の記録にも喜びがあり、今回はそのときより弱く記録していましたね。\n'
      '今回の「少しうれしかったです」という気持ちも聞かせてもらえて、Emlisはうれしいです。'),
-    ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
+    ('喜び', {'不安': 'strong'}, 'plus', _REPLY_ARRIVAL_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_JOY,
@@ -99,17 +101,18 @@ def record(user, when, emotions, *, secret=False):
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '「うれしいです。姉から返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
     ('喜び', {'不安': 'strong'}, 'free', _ARRIVAL_JOY, None),
-    ('喜び', [{'不安': 'strong'}, {'怒り': 'strong'}], 'plus', 'うれしいです。待っていた返事が届いたからです。',
+    ('喜び', [{'不安': 'strong'}, {'怒り': 'strong'}], 'plus', _REPLY_ARRIVAL_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', [{'悲しみ': 'medium', '不安': 'strong'}, {'怒り': 'strong'}], 'plus',
-     'うれしいです。待っていた返事が届いたからです。',
+     _REPLY_ARRIVAL_JOY,
      '前日の記録では悲しみと強い不安、今回は喜びを選んでいましたね。\n'
      '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'悲しみ': 'medium', '不安': 'strong', '怒り': 'strong'}, 'plus',
-     'うれしいです。待っていた返事が届いたからです。', None),
-    ('喜び', {'怒り': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。', None),
-    ('喜び', {}, 'plus', 'うれしいです。待っていた返事が届いたからです。', None),
+     _REPLY_ARRIVAL_JOY, None),
+    ('喜び', {'怒り': 'strong'}, 'plus', _REPLY_ARRIVAL_JOY, None),
+    ('喜び', {}, 'plus', _REPLY_ARRIVAL_JOY, None),
+    ('喜び', {}, 'plus', _STRONGLY_AWAITED_REPLY_JOY, None),
     ('喜び', {'悲しみ': 'strong'}, 'plus', '姉から写真が届いた。', None),
     ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
 ])
@@ -129,7 +132,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
                 for index, selected in enumerate(earlier_selections) if selected]
     fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
     replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
-    replay_model_final = paid_opening and tier == 'plus' and memo == 'うれしいです。待っていた返事が届いたからです。'
+    replay_model_final = paid_opening and tier == 'plus' and memo in {_REPLY_ARRIVAL_JOY, _STRONGLY_AWAITED_REPLY_JOY}
     replay_booking = paid_opening and tier == 'plus' and memo in {_BOOKING_JOY, _BOOKING_NOTICE_JOY}
     candidate = fallback
     booking_source = None
@@ -137,9 +140,11 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         candidate = _TODAY_JOY_9B
         fallback = _TODAY_JOY_CURRENT_ONLY
     if replay_model_final:
+        # Captured on the authorized 9B trial job-dc7ncu15efls73e10sm0.
         candidate = ('待ちに待った返事が届いて、心が軽くなるような喜びを感じていらっしゃいますね。'
                      'その「うれしい」という気持ち、Emlis も同じように受け取らせていただきました。')
-        fallback = candidate.replace('心が軽くなるような', '')
+        fallback = ('待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'
+                    if memo == _REPLY_ARRIVAL_JOY else candidate.replace('心が軽くなるような', ''))
     if replay_booking:
         booking_source = SelfHostedNaturalReplySource(
             endpoint='https://model.invalid/v1/chat/completions', model=QWEN_9B_NATURAL_ALIAS,
@@ -191,7 +196,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         assert observation['text'] == expected
     else:
         assert observation['text'].split('\n\n')[0] == fallback
-        if has_question or memo in {'今日はうれしいです。', 'うれしいです。待っていた返事が届いたからです。'}:
+        if has_question or memo in {'今日はうれしいです。', _REPLY_ARRIVAL_JOY}:
             assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
