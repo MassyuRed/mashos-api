@@ -189,33 +189,35 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
 
 
 @pytest.mark.parametrize('last_as_judgment', [False, True], ids=['all-recorded', 'last-judgment'])
-@pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles', 'cite_without_comparing'), [
+@pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles', 'relation_style'), [
     ('手袋が使えたので、私は温室の苗の移動を引き受けなかった',
-     False, ['石膏の模型を買う条件'], False),
+     False, ['石膏の模型を買う条件'], None),
     ('私は、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     False, ['石膏の模型を買う条件'], False),
+     False, ['石膏の模型を買う条件'], None),
     ('手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('私は、手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('私は、手袋が共有だったので、温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('私は、練習のときは、手袋が使えたので、温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
-    ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
-     True, ['石膏の模型を買う条件'], False),
-    ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
-    ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
-    ('手袋が使えても、受付当番が重なった日は、私は温室の水やりを断った。',
-     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], False),
+     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
-                 True, ['石膏の模型を買う条件'], True, id='answer-cited-but-not-compared'),
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'scoped', id='scoped-answer-compared'),
+    ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
+    ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
+    ('手袋が使えても、受付当番が重なった日は、私は温室の水やりを断った。',
+     True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+                 True, ['石膏の模型を買う条件'], 'cited_only', id='answer-cited-but-not-compared'),
+    pytest.param('予備の台車が使えても、受付当番が重なった日は、私は受付机の移動を断った。',
+        True, ['受付机の移動を引き受ける条件', '折り畳み傘立てを買う条件'], 'archived_9b', id='role-real-9b-relations'),
 ])
 def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_month(
         choice_sql_source, monkeypatch, counterexample, answer, expected_titles, last_as_judgment,
-        cite_without_comparing):
+        relation_style):
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
@@ -226,6 +228,14 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample)
+    initial_titles = ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
+    if relation_style == 'archived_9b':
+        notes = ('予備の台車が使えたので、私は受付机の移動を引き受けた。',
+                 '予備の台車が故障していたので、私は受付机の移動を断った。',
+                 '保管棚に空きがあったので、私は折り畳み傘立てを買った。',
+                 '保管棚に空きがなかったので、私は折り畳み傘立てを買わなかった。',
+                 counterexample)
+        initial_titles = expected_titles
 
     def insert(index):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -243,11 +253,25 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             packet['nodes']['n5']['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
         elif phase == 'RELATIONS':
             packet['primary_structures'] = []
-            if cite_without_comparing and len(packet['overview']['node_refs']) == 5:
+            if relation_style == 'cited_only' and len(packet['overview']['node_refs']) == 5:
                 packet['primary_structures'] = [dict(anchors=['n1.u1.e1', 'n2.u1.e1', 'n5.u1.e1'],
                     scope='across_records', heading='苗の移動を引き受ける条件', decision_factor='手袋',
                     criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
                     case_reading='手袋が使えたので、温室の苗の移動を引き受けました。手袋が破れていたので、温室の苗の移動を断りました。')]
+            if relation_style == 'archived_9b' and len(packet['overview']['node_refs']) == 5:
+                # The real RELATIONS proposal pooled two independent groups,
+                # and added an unsupported reason to the separate answer axis.
+                packet['primary_structures'] = [
+                    dict(anchors=['n1.u1.e1', 'n2.u1.e1', 'n3.u1.e1', 'n4.u1.e1'],
+                         scope='across_records', decision_factor='物理的制約（台車・棚）の有無',
+                         criterion='条件が満たされれば行動し、満たされなければ中止する',
+                         case_reading='予備の台車が使えた日（n1）と故障した日（n2）では、受付机の移動をそれぞれ引き受けたか断った。'
+                             'また、保管棚に空きがあった日（n3）となかった日（n4）では、折り畳み傘立ての購入をそれぞれ行ったか中止した。',
+                         heading='物理的制約による選択と中止'),
+                    dict(anchors=['n5.u1.e1'], scope='in_this_record', decision_factor='役割の衝突（当番重なり）',
+                         criterion='物理的制約が整っても、他者の役割と衝突する場合は行動しない',
+                         case_reading=counterexample.replace('私は', '本人は'), heading='役割の衝突による優先判断'),
+                ]
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
@@ -275,7 +299,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
     async def check():
         initial = view(await service.ensure_map(OWNER, model_source=source))
         old_axes = initial['meta']['overview']['primary_structures']
-        assert [axis['title'] for axis in old_axes] == ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
+        assert [axis['title'] for axis in old_axes] == initial_titles
         monthly = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
         assert monthly['report_id'] == initial['report_id']
         sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
@@ -297,9 +321,23 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         axes = got['meta']['overview']['primary_structures']
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
-        assert len(got['meta']['edges']) == len(expected_titles)
-        assert all(any({edge['from_ref'], edge['to_ref']} == set(axis['node_refs'])
-                       for edge in got['meta']['edges']) for axis in axes)
+        edges = got['meta']['edges']
+        distinct_scope = relation_style in ('scoped', 'archived_9b')
+        assert ('受付当番' in axes[0]['description']) == distinct_scope
+        assert len(edges) == len(expected_titles) + int(distinct_scope)
+        assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
+        if distinct_scope:
+            assert '使えても、受付当番が重なった日は' in axes[0]['description']
+            assert '他者の役割' not in json.dumps(got['meta'], ensure_ascii=False)
+            role_edge, = (edge for edge in edges if '受付当番' in edge['label'])
+            assert role_edge['relation_kind'] == 'CONTEXT_CONTRAST' and '→' not in role_edge['label']
+            assert role_edge['to_ref'] in axes[0]['node_refs']
+            previous = await previous_proof('/rest/v1/analysis_observed_artifacts',
+                params={'user_id': 'eq.' + OWNER, 'id': 'eq.' + got['report_id']}, timeout=1)
+            comparison, _ = previous.json()[0]['proof']
+            assert len(comparison['roots']) == 3
+            assert len(comparison['contrasts']) == 2
+            assert any(question in pair['records'] for pair in comparison['contrasts'])
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']
         assert current['report_id'] == got['report_id'] == saved['id']

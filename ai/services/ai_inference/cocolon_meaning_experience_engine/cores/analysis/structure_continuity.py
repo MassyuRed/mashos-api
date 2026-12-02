@@ -22,7 +22,7 @@ def _disproven_prior(previous, counterevidence):
 
 def witnessed_axes(prepared, nodes, bindings, axes):
     from .semantic_admission import (
-        _choice_comparison_covers, _choice_pairs, _primary_structure_origins,
+        _choice_comparison_covers, _choice_pairs, _concessive_contrast, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_map_evidence,
     )
 
@@ -47,14 +47,21 @@ def witnessed_axes(prepared, nodes, bindings, axes):
             for left, right in combinations(range(len(keys)), 2):
                 selected = origins[keys[left]], origins[keys[right]]
                 pair = next(_choice_pairs(selected, sentences, allow_same_action=True), None)
-                if not pair:
-                    continue
-                witnessed = [keys[left], keys[right]] in exact_pairs if exact_pairs is not None else (
-                    _choice_comparison_covers(raw['case_reading'], *pair,
-                        literal_actions=any(origin[2]['field_path'] == 'memo_action' for origin in selected)))
+                if exact_pairs is not None:
+                    witnessed = [keys[left], keys[right]] in exact_pairs
+                    concession = witnessed and pair is None and _concessive_contrast(*selected, sentences)
+                    if pair is None and not concession:
+                        continue
+                else:
+                    if pair is None:
+                        continue
+                    witnessed = _choice_comparison_covers(raw['case_reading'], *pair,
+                        literal_actions=any(origin[2]['field_path'] == 'memo_action' for origin in selected))
+                    concession = False
                 if witnessed:
                     comparisons.append(dict(records=sorted((proof[left][0], proof[right][0])),
-                        roots=sorted((roots[left], roots[right])), different_choices=set(pair[0][2]).isdisjoint(pair[1][2])))
+                        roots=sorted((roots[left], roots[right])),
+                        different_choices=concession or set(pair[0][2]).isdisjoint(pair[1][2])))
         witness = dict(factor=_primary_structure_text_key(raw['decision_factor']),
             roots=sorted(set(roots)), records=sorted({record for record, _ in proof}),
             contrasts=sorted(comparisons, key=lambda contrast: contrast['roots']))

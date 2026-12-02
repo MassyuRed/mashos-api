@@ -4300,8 +4300,8 @@ def _original_complete_choice(field, quote, sentences):
     return target, choice, plain, ending
 
 
-def _scoped_concession_to_choice(field):
-    """A recorded choice can limit a comparison without proving its conceding clause happened."""
+def _written_concessive_choice(field):
+    """Read the written scope and the action without asserting the conceded premise."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
     source = field['source_role'], field['field_path']
@@ -4323,8 +4323,71 @@ def _scoped_concession_to_choice(field):
                 if action.endswith(form):
                     argument = action[:-len(form)]
                     if argument.endswith('を') and _CHOICE_ARGUMENT.fullmatch(argument):
-                        return argument[:-1], match['condition'] + 'た', plain
+                        return argument[:-1], match['condition'], match['scope'], plain, spoken
     return None
+
+
+def _scoped_concession_to_choice(field):
+    if written := _written_concessive_choice(field):
+        target, condition, _, plain, _ = written
+        return target, condition + 'た', plain
+    return None
+
+
+def _concessive_contrast(first, second, sentences):
+    """Check a same-target comparison between a witnessed choice and a scoped refusal."""
+    for original, scoped in ((first, second), (second, first)):
+        node, unit, field, quote = scoped
+        if (node['perspective'] != 'SELF' or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT')
+                or unit['unknowns'] or quote != field['text'] or field['record'] == original[2]['record']):
+            continue
+        written = _written_concessive_choice(field)
+        choice = _original_complete_choice(original[2], original[3], sentences)
+        if written is None or choice is None or _choice_from_origin(original, sentences) is None:
+            continue
+        target, condition, _, refused, _ = written
+        if (choice[0] == target and _original_choice_condition(original[3]) == condition + 'た'
+                and any(choice[2] == positive and refused in negatives
+                        for positive, negatives, _ in _COMPARED_CHOICE_FORMS)):
+            return True
+    return False
+
+
+def _v3_scoped_choice_axis(target, pair, scoped, edges):
+    """Compare the original pair and its scoped counterexample as three written scenes."""
+    accepted, refused, verb, factor, condition_label = pair
+    scoped_ref, scoped_anchor, scoped_quote, (_, stem, scope, scoped_plain, scoped_ending) = scoped
+    refs = [accepted[0], refused[0], scoped_ref]
+    anchors = [accepted[1], refused[1], scoped_anchor]
+    if len(set(refs)) != 3 or len(edges) > 46:
+        return None
+    title = f'{target}を{verb}条件'
+    criterion = f'この三つの記録を比べると、{condition_label}だけでは、{target}を{verb}かを説明しきれません。'
+    scenes = [f'{case[3][0]}ので、{target}を{case[5]}。' for case in (accepted, refused)]
+    scenes.append(f'{stem}ても、{scope}、{target}を{scoped_ending}。')
+    reading = ''.join(scenes)
+    visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + reading,
+                   node_refs=refs)
+    label = f'{accepted[3][0]}場面：{accepted[4]}／{stem}ても、{scope}{scoped_plain}'
+    if not all(_semantic_map_text(text, limit) for text, limit in (
+            (title, 60), (criterion, 160), (visible['description'], 360), (label, 80))):
+        return None
+    new_edges = []
+    first = _v3_choice_contrast_edge(refs[:2], (accepted[3], refused[3]), edges,
+                                    units=[anchor.rsplit('.', 1)[0] for anchor in anchors[:2]])
+    if first:
+        new_edges.append(first)
+    if not any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
+               and {edge['from'], edge['to']} == {refs[0], scoped_ref} for edge in edges):
+        new_edges.append(dict(from_unit=anchors[0].rsplit('.', 1)[0],
+            to_unit=scoped_anchor.rsplit('.', 1)[0], label=label, relation_kind='CONTEXT_CONTRAST',
+            **{'from': refs[0], 'to': scoped_ref}))
+    source = dict(anchors=anchors, scope='across_records', heading=title, decision_factor=f'{factor}と{scope}',
+                  criterion=criterion, case_reading=reading, witnessed_original_choice_group=f'{target}を{verb}',
+                  witnessed_original_choice_pairs=[[anchors[0], anchors[1]], [anchors[0], anchors[2]]])
+    quotes = (accepted[2], refused[2], scoped_quote)
+    exact_meanings = {ref: {'', quote, scene} for ref, quote, scene in zip(refs, quotes, scenes, strict=True)}
+    return visible, source, new_edges, quotes, exact_meanings
 
 
 def _unshown_original_choice_outcomes(prepared, material):
@@ -4394,7 +4457,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         corrected_records = {i for i, member in enumerate(prepared.frozen.members, 1)
                              if member.saved_record_ref in corrected_refs}
     sentences = _semantic_display_sentences(material)
-    choices, groups = {}, {}
+    choices, groups, concessions, scoped_groups = {}, {}, {}, {}
     other_outcomes = {target: list(outcomes) for target, outcomes in (unshown_outcomes or {}).items()}
     # A full original sentence can disprove a comparison even if the model
     # did not select or classify it as a structural witness.
@@ -4407,19 +4470,28 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             choices[field['field']] = case
             target, _, plain, _ = case
             other_outcomes.setdefault(target, []).append((_original_choice_condition(quote), plain))
-        elif (concession := _scoped_concession_to_choice(field)) is not None:
-            target, condition, plain = concession
-            other_outcomes.setdefault(target, []).append((condition, plain))
+        elif (concession := _written_concessive_choice(field)) is not None:
+            concessions[field['field']] = concession
+            target, condition, _, plain, _ = concession
+            other_outcomes.setdefault(target, []).append((condition + 'た', plain))
     # The grouped merge already reads complete original decisions in both source modes.
     supplementing_merge = bool(existing) and material.get('history_stage', {}).get('kind') == 'MERGE'
     for anchor, (node, unit, field, quote) in _primary_structure_origins(material, nodes).items():
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
+        scoped = concessions.get(field['field']) if quote == field['text'] and not material.get('history_stage') else None
         if (field['record'] in corrected_records
-                or node['perspective'] != 'SELF' or (unit['source_mode'] != 'RECORDED' and not complete_judgment)
+                or node['perspective'] != 'SELF'
+                or (unit['source_mode'] != 'RECORDED'
+                    and not (complete_judgment or scoped and unit['source_mode'] == 'PERSON_JUDGMENT'))
                 or (field['field_path'] == 'memo_action' and unit['source_mode'] != 'RECORDED')
-                or unit['unknowns'] or len(unit['evidence']) != 1 or node['title'] != quote
+                or unit['unknowns'] or len(unit['evidence']) != 1
+                or (node['title'] != quote and (scoped is None or node['title'] not in quote))
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
+            continue
+        if scoped is not None:
+            scoped_groups.setdefault(scoped[0], {}).setdefault(
+                field['record'], (node['node_id'], anchor, quote, scoped))
             continue
         case = choices.get(field['field']) if quote == field['text'] else None
         if case is None:
@@ -4447,6 +4519,32 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         pairs = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
                                                 other_outcomes=other_outcomes.get(target, ()))
         if not pairs:
+            scoped_cases = scoped_groups.get(target, {})
+            if len(scoped_cases) != 1:
+                continue
+            scoped_record, scoped = next(iter(scoped_cases.items()))
+            if scoped_record in cases:
+                continue
+            _, condition, _, outcome, _ = scoped[3]
+            previous_outcomes = list(other_outcomes[target])
+            previous_outcomes.remove((condition + 'た', outcome))
+            earlier = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
+                                                      other_outcomes=previous_outcomes)
+            if len(earlier) != 1:
+                continue
+            accepted, refused, _, _, _ = earlier[0]
+            if (condition + 'た' != _original_choice_condition(accepted[2])
+                    or not any(accepted[4] == positive and outcome in negatives
+                               for positive, negatives, _ in _COMPARED_CHOICE_FORMS)
+                    or {accepted[0], refused[0], scoped[0]}.intersection(existing_refs | exact_meanings.keys())):
+                continue
+            reading = _v3_scoped_choice_axis(target, earlier[0], scoped, edges + graph_edges)
+            if reading is not None:
+                visible, bound, added, quotes, meanings = reading
+                _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
+                axes.append((visible, bound))
+                graph_edges.extend(added)
+                exact_meanings.update(meanings)
             continue
         witnesses = [case for pair in pairs for case in pair[:2]]
         refs, anchors, quotes, choices, _, endings = zip(*witnesses, strict=True)
