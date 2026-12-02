@@ -4515,17 +4515,27 @@ _ROSTER_MEMO = f'{_ROSTER_APPRAISAL}。うれしくなかったのは、{_ROSTER
 _PAPER_FOCUS = 'どんなときに友人に配色を相談したくなるのか'
 _PAPER_MEMO = f'紙の飾りを作るのは好きだと思っていました。{_PAPER_FOCUS}はまだ分からない。'
 _PAPER_ANSWER = '大きさを先に決められる日なら、友人に配色を相談したいと思いました。'
+_PAPER_RECEPTION = (
+    '紙の飾りを作るのは好きだと思っていたんですね。'
+    f'「{_PAPER_FOCUS}はまだ分からない」と、そこまで聞かせてもらえて、Emlisはうれしいです。'
+)
+_PAPER_GROUNDED = (
+    '紙の飾りを作るのは好きだと思っていたんですね。'
+    '友人に配色を相談したくなる場面はまだ分からないと、話してくださってありがとうございます。'
+)
 
 
 @pytest.mark.parametrize('label', [
     'free-leather-bookmark', 'plus-related-library-roster',
-    'plus-unrelated-library-roster', 'plus-paper-decoration-answer',
+    'plus-unrelated-library-roster', 'plus-paper-decoration-answer', 'plus-paper-decoration-grounded',
 ])
 def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, qdb, monkeypatch, label):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     tier = 'free' if label.startswith('free-') else 'plus'
-    reflection = label in {'free-leather-bookmark', 'plus-paper-decoration-answer'}
+    paper = label.startswith('plus-paper-decoration-')
+    paper_grounded = label == 'plus-paper-decoration-grounded'
+    reflection = tier == 'free' or paper
     action = '玄関の傘を畳んだ。' if tier == 'free' else ''
     memo = (_BOOKMARK_REFLECTION if tier == 'free' else _PAPER_MEMO) if reflection else _ROSTER_MEMO
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
@@ -4543,7 +4553,12 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
 
     def complete(request):
         calls.append(json.loads(request.content)['messages'][-1]['content'])
-        raw = _DECEMBER_2_FRESH_REPLIES[label, 'initial' if len(calls) == 1 else 'answer']
+        stage = 'initial' if len(calls) == 1 else 'answer'
+        if paper_grounded and stage == 'initial':
+            raw = _PAPER_GROUNDED
+        else:
+            captured_label = 'plus-paper-decoration-answer' if paper else label
+            raw = _DECEMBER_2_FRESH_REPLIES[captured_label, stage]
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
 
@@ -4554,11 +4569,18 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
     if tier == 'free':
         expected = ('革のしおりを作るのは好きだと思っていたんですね。'
                     'どんなときに姉へ色選びを頼みたくなるのか、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。')
-    elif reflection:
-        assert result['current_observation']['text'] == (
-            f'紙の飾りを作るのは好きだと思っていたけれど、{_PAPER_FOCUS}はまだ分からないんですね。')
+    elif paper:
+        opening = _PAPER_GROUNDED if paper_grounded else _PAPER_RECEPTION
+        assert result['current_observation']['text'] == opening
         assert result['state'] == 'AWAITING_ANSWER'
         assert result['issued_count'] == 1 and run(owner.get(user, parent)) == result
+        assert result['pending_question']['text'] == f'「{_PAPER_FOCUS}」について、思い当たる場面があれば聞かせてもらえますか？'
+        snapshot = run(owner.store.read(user, input_id=parent))
+        receipt, = [event['payload'] for event in snapshot['events']
+                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+        assert receipt['reply']['text'] == opening
+        captured = _DECEMBER_2_FRESH_REPLIES['plus-paper-decoration-answer', 'initial']
+        assert receipt.get('provider_reply_text') == (None if paper_grounded else captured)
         result = run(answer(owner, user, result, _PAPER_ANSWER))
         assert result['answer_saved'] and result['issued_count'] == 1 and result['pending_question'] is None
         expected = ('紙の飾りを作るのは好きだと思っていたんですね。'
@@ -4571,7 +4593,7 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
                     f'{_ROSTER_REASON}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
     assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == result
-    assert len(calls) == (2 if label == 'plus-paper-decoration-answer' else 1)
+    assert len(calls) == (2 if paper else 1)
 
 
 @pytest.mark.parametrize("case", (

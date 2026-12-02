@@ -61,6 +61,36 @@ def test_progress_can_span_an_hour_without_reusing_any_response(monkeypatch):
     assert seen == [*leaves, merge] and elapsed[0] == 4095
 
 
+def test_oversized_merge_after_accepted_leaves_returns_history_capacity(monkeypatch):
+    parent = SimpleNamespace(prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    leaves = (SimpleNamespace(kind='LEAF', request_ref='left'), SimpleNamespace(kind='LEAF', request_ref='right'))
+    merge = SimpleNamespace(kind='MERGE')
+    acquired, compiled = [], []
+
+    async def acquire(_, stage, **_kwargs):
+        acquired.append(stage)
+        return stage.request_ref
+
+    def compile_stage(stage, response):
+        assert response == stage.request_ref
+        compiled.append(stage)
+
+    def prepare_merge(original, receipts):
+        assert original is parent
+        assert receipts == ((leaves[0], 'left'), (leaves[1], 'right'))
+        return merge
+
+    monkeypatch.setattr(cumulative, 'prepare_semantic_history_batches', lambda _: leaves)
+    monkeypatch.setattr(cumulative, '_model_response', acquire)
+    monkeypatch.setattr(maps, 'build_semantic_history_stage', compile_stage)
+    monkeypatch.setattr(core, 'prepare_semantic_merge', prepare_merge)
+    monkeypatch.setattr(sources, 'semantic_analysis_input_fits', lambda stage: stage is not merge)
+    with pytest.raises(cumulative.AnalysisMapHistoryCapacityExceeded) as error:
+        asyncio.run(cumulative._semantic_history_map(source(), parent, per_phase=True))
+    assert (error.value.status_code, error.value.detail) == (422, 'analysis_saved_source_unavailable')
+    assert tuple(acquired) == tuple(compiled) == leaves
+
+
 @pytest.mark.parametrize(('changed', 'expected'), [
     ('none', ['merge']), ('guard', ['left', 'right', 'merge']),
     ('owner', ['left', 'right', 'merge']), ('enqueue', ['left', 'right', 'merge']),

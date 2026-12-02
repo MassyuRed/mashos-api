@@ -1984,10 +1984,9 @@ def preserve_self_understanding_opening_time(reply, material):
             f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。'))
     if copied_appraisal:
         return replace(reply, text=f'{prior}と思っていたんですね。{focus}は、まだ分からないんですね。')
-    if (context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION and not action_text.strip()
-            and target_focus['activity'] in visible
+    if (can_receive_openly and target_focus['activity'] in visible
             and re.search(r'まだ\s*Emlis\s*も\s*分からない', visible)):
-        return replace(reply, text=grounded_opening)
+        return receive_openly()
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None

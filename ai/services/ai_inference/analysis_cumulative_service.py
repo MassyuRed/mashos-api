@@ -231,7 +231,7 @@ PREVIOUS_MAP_RETAINED = 'analysis_previous_map_retained'
 
 
 class AnalysisMapHistoryCapacityExceeded(HTTPException):
-    """The checked source cannot fit the existing deterministic leaf plan."""
+    """The checked history cannot fit the bounded leaf or merge input."""
 
     def __init__(self):
         super().__init__(422, 'analysis_saved_source_unavailable')
@@ -1137,7 +1137,7 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
     from analysis_semantic_map import build_semantic_map, build_semantic_history_stage
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
         AnalysisSemanticMapError, admit_semantic_history_prior_leaf, prepare_semantic_merge,
-        semantic_history_parent_scope, semantic_node_local_v4_uses_compact_merge, _semantic_map_require)
+        semantic_history_parent_scope, semantic_node_local_v4_uses_compact_merge)
     if per_phase is None:
         per_phase = await _v24_history_uses_per_phase(source, parent)
     options = {'per_phase': True} if per_phase else {}
@@ -1212,8 +1212,11 @@ async def _semantic_history_map(source, parent, *, per_phase=None, split_fitting
                             await remember_map_history_response(source, parent, stage, response)
                         receipts.append((stage, response))
                     merged = await cpu_step(prepare_semantic_merge, parent, tuple(receipts))
-                    _semantic_map_require(semantic_analysis_input_fits(merged),
-                        'analysis_semantic_history_capacity_exceeded')
+                    if not semantic_analysis_input_fits(merged):
+                        if per_phase:
+                            # A v24 retry will restore these same admitted leaves.
+                            raise AnalysisMapHistoryCapacityExceeded()
+                        raise AnalysisSemanticMapError(MAP_HISTORY_CAPACITY_EXCEEDED)
                     merge_deadline = deadline.when() if semantic_node_local_v4_uses_compact_merge(merged) else None
                     response = await _model_response(source, merged, merge_deadline=merge_deadline, **options)
                     outcome = await cpu_step(build_semantic_history_stage, merged, response)
