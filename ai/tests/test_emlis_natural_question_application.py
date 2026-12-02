@@ -133,14 +133,18 @@ def test_home_self_understanding_only_asks_about_an_explicit_open_focus(
 
 
 @pytest.mark.parametrize('action', ['answer', 'skip'])
+@pytest.mark.parametrize('use_production_model', [False, True])
 @pytest.mark.parametrize(('memo', 'memo_action'), [
     (_SELF_UNDERSTANDING_OPEN, ''),
     (_SELF_UNDERSTANDING_OPEN, '水槽のふたを閉じた。'),
     ('机に「散歩」と題した本があります。' + _SELF_UNDERSTANDING_OPEN, ''),
 ])
 def test_home_self_understanding_question_preserves_its_answer_or_skip(
-        natural_questions, qdb, monkeypatch, action, memo, memo_action):
-    from cocolon_meaning_experience_engine.natural_reply import SELF_UNDERSTANDING_CONTEXT_VERSION
+        natural_questions, qdb, monkeypatch, action, memo, memo_action, use_production_model):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS,
+        SELF_UNDERSTANDING_CONTEXT_VERSION,
+    )
 
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
@@ -158,10 +162,19 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
         text = response if content['current_answers'] else '引き受けたいと思う相手について、今も考えているんですね。'
         return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
 
+    if use_production_model:
+        provider.model = QWEN_9B_NATURAL_ALIAS
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     opened = run(owner.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER'
     assert [past['input_id'] for past in calls[0]['past_user_records']] == [past_id]
+    assert writer_calls[0]['source_context_version'] == (PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
+        if use_production_model else SELF_UNDERSTANDING_CONTEXT_VERSION)
+    if use_production_model:
+        current, = writer_calls[0]['records']
+        assert current['scope'] == 'CURRENT_INPUT'
+        assert 'どんな相手だと引き受けたくなるかはまだ分からない。' in json.dumps(current, ensure_ascii=False)
+        assert '以前は頼られること' not in json.dumps(writer_calls[0], ensure_ascii=False)
     question_id = opened['pending_question']['question_id']
     if action == 'skip':
         completed = run(owner.action(user, opened['thread_id'], action='skip',
@@ -175,6 +188,8 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
         assert completed['current_observation']['text'] == response
         assert calls[1]['current_answers'][0]['ai_question_context'] == _SELF_UNDERSTANDING_QUESTION
         assert calls[1]['current_answers'][0]['text'] == answer_text
+        assert [past['input_id'] for past in calls[1]['past_user_records']] == [past_id]
+        assert [record['scope'] for record in writer_calls[1]['records']] == ['CURRENT_INPUT', 'PAST_RECORD']
         record = writer_calls[1]['records'][0]
         supplements = [*record['active_fields'], *record.get('unresolved_sources', [])]
         assert any(row['source_role'] == 'SUPPLEMENTAL_ANSWER'
@@ -190,8 +205,8 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
     assert reopened['current_observation'] == completed['current_observation']
     assert reopened['timeline'] == completed['timeline']
     assert len(calls) == 2
-    assert all(call['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
-               and 'emotion_details' not in call['records'][0]['metadata'] for call in writer_calls)
+    assert writer_calls[1]['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    assert all('emotion_details' not in call['records'][0]['metadata'] for call in writer_calls)
 
 
 def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natural_questions, qdb, monkeypatch):
@@ -267,7 +282,7 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
     owner = _active_application_owner(monkeypatch, source, 'paid')
     result = run(owner.start(user, parent))
-    assert history in messages[0][-1]['content']
+    assert (history in messages[0][-1]['content']) is first
     if not first:
         assert result['state'] == 'AWAITING_ANSWER'
         assert result['pending_question']['text'] == '「どんなときに手伝いたくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'
@@ -275,6 +290,7 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         opened = result
         result = run(answer(owner, user, opened, authored_answer))
         assert result['answer_saved'] and authored_answer in messages[-1][-1]['content']
+        assert history in messages[-1][-1]['content']
         assert [row['question_id'] for row in result['timeline'] if row['kind'] == 'ANSWER'] == [question]
         replay = run(answer(owner, user, opened, authored_answer))
         assert replay['current_observation'] == result['current_observation']
