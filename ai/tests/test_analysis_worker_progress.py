@@ -228,6 +228,36 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 180)
         self.assertEqual(requeue.await_args.kwargs['error'], 'analysis_model_rate_limited')
 
+    async def test_revised_map_gets_fresh_budget_after_existing_provider_wait(self):
+        from fastapi import HTTPException
+        import astor_worker as worker
+
+        initial = deepcopy(self.row)
+        for budget in (1, 8):
+            with self.subTest(budget=budget):
+                self.row = dict(initial, max_attempts=budget)
+                claimed = queue._row_to_job(self.row)
+
+                async def late_answer(*args, **kwargs):
+                    # The normal answer handoff changes the same running row's revision.
+                    self.row.update(updated_at=queue._now_iso_z(), last_error='map_updated_while_running',
+                                    payload={'trigger': 'deep_insight_answer'})
+                    raise HTTPException(429, 'analysis_model_rate_limited', headers={'Retry-After': '180'})
+
+                with patch.object(worker, '_run_map_job', late_answer), \
+                        patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
+                        patch.object(worker, 'fetch_next_queued_job', AsyncMock(
+                            side_effect=[claimed, asyncio.CancelledError()])), \
+                        patch.object(worker, 'claim_job', AsyncMock(return_value=claimed)):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker._worker_loop()
+
+                self.assertEqual((self.row['status'], self.row['attempts']), ('queued', 0))
+                self.assertEqual(self.row['payload'], {'trigger': 'deep_insight_answer'})
+                retry_at = queue._parse_iso_z(self.row['run_after'])
+                settled_at = queue._parse_iso_z(self.row['updated_at'])
+                self.assertEqual((retry_at - settled_at).total_seconds(), 180)
+
     async def test_snapshot_does_not_dispatch_a_second_map_after_input_refresh_check(self):
         import analysis_observed_service as observed
         import astor_worker as worker

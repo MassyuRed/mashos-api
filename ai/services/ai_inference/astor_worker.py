@@ -4596,7 +4596,7 @@ async def _worker_loop() -> None:
                 model_limited = map_claim is not None and isinstance(exc, HTTPException) and (
                     exc.status_code == 429 and exc.detail == 'analysis_model_rate_limited')
                 last_error = exc.detail if model_limited else str(exc)
-                if attempts >= max_attempts:
+                if attempts >= max_attempts and not model_limited:
                     try:
                         if claimed.job_type == "inspect_reflection_v1":
                             reflection_id = str(((claimed.payload or {}).get("reflection_id")) or "").strip()

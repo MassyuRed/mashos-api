@@ -599,8 +599,12 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     if not isinstance(rows, list) or len(rows) > 1:
         raise MapJobClaimUnavailable('map_retry_unavailable')
     if not rows:
+        run_after = now
+        if job.job_type in MAP_JOB_TYPES and patch.get('last_error') == 'analysis_model_rate_limited':
+            # A new source starts a fresh generation within the provider's existing wait.
+            run_after = patch.get('run_after', now)
         response = await _patch_claim_settlement(
-            patch=dict(status='queued', attempts=0, run_after=now, updated_at=now, last_error=None),
+            patch=dict(status='queued', attempts=0, run_after=run_after, updated_at=now, last_error=None),
             params={**owner, 'updated_at': 'neq.' + job.updated_at}, prefer='return=minimal')
         if response.status_code not in (200, 204):
             raise MapJobClaimUnavailable('map_retry_unavailable')
