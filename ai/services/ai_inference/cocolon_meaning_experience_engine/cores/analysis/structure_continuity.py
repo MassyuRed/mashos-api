@@ -8,6 +8,20 @@ import json
 REVIEW_KEY = 'primary_structure_continuity_v1'
 POOL_KEY = 'admitted_structure_candidates'
 ADDITIONAL_SCOPES_KEY = 'additional_scoped_choice_roots'
+SCOPED_CHOICE_BRANCHES_KEY = 'scoped_choice_branches'
+
+
+def selected_scoped_choice_branches(entries, axes, edges):
+    """Keep branches with the same accepted comparison and a saved contrast."""
+    axis_refs = {frozenset(axis['node_refs']) for axis in axes}
+    core_refs = set().union(*axis_refs)
+    contrasts = {(edge['from_ref'], edge['to_ref']) for edge in edges
+                 if edge['relation_kind'] == 'CONTEXT_CONTRAST'}
+    return [entry for entry in entries
+            if frozenset(entry['axis_node_refs']) in axis_refs
+            and entry['from_ref'] in entry['axis_node_refs']
+            and entry['to_ref'] not in core_refs
+            and (entry['from_ref'], entry['to_ref']) in contrasts]
 
 
 @dataclass(frozen=True)
@@ -367,6 +381,10 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         return None
     overview['primary_structures'] = shown
     review[REVIEW_KEY] = [current_proof[fresh] for fresh, _ in selected]
+    if branches := review.pop(SCOPED_CHOICE_BRANCHES_KEY, None):
+        selected_branches = selected_scoped_choice_branches(branches, shown, json.loads(graph.edges_json))
+        if selected_branches:
+            review[SCOPED_CHOICE_BRANCHES_KEY] = selected_branches
     if relations := review.get('structure_relations'):
         order = {fresh: new for new, (fresh, _) in enumerate(selected)}
         views, witnesses = [], []

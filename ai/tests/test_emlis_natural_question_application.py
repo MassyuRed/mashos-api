@@ -2902,6 +2902,12 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
     ('2 days', '一昨日は', 'none', '一昨日は'),
     ('3 minutes', '一昨日の記録に', 'none', '同じ日の前の記録に'),
     ('10 minutes', '一昨日の記録で', 'none', '前日の記録で'),
+    ('10 minutes', '今日の記録に', 'none', '前日の記録に'),
+    ('3 minutes', '今日の記録に', 'none', '今日の記録に'),
+    ('10 minutes', '今日の記録に', 'only', '今日の記録に'),
+    ('10 minutes', '今日の記録に', 'also-written', '今日の記録に'),
+    ('5 days', 'きょうは', 'none', '前の記録では'),
+    ('2 days', '本日の記録には', 'none', '一昨日の記録には'),
 ])
 def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
         natural_questions, qdb, monkeypatch, past_offset, lead, quote, period):
@@ -2912,14 +2918,17 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
     event = '自分で作った見取り図を主任に褒められた'
     user, parent, _, _ = natural_questions(tier='plus', memo=event + 'のに、嬉しくなかった。')
     prior = insert_past(qdb, user, event + 'のに、悲しかった。')
+    action = 'その理由は、説明の仕方まで見てほしかったからです。'
+    if quote == 'also-written':
+        action = 'その理由は、説明の仕方まで見てほしくて、今日は少し悲しかったからです。'
     qdb.query("update public.emotions set created_at=(now() at time zone 'UTC')::date"
               " - interval '2 days' + interval '15 hours 5 minutes', memo_action=$2 where id=$1",
-              [parent, 'その理由は、説明の仕方まで見てほしかったからです。'])
+              [parent, action])
     qdb.query('update public.emotions set created_at=(select created_at from public.emotions where id=$2)'
               ' - $3::interval where id=$1', [prior, parent, past_offset])
     reference = f'{lead}「悲しかった」と書いていましたね。'
     quoted_reference = f'『{reference}』という言葉がありましたね。'
-    prefix = quoted_reference if quote != 'none' else ''
+    prefix = quoted_reference if quote in {'first', 'only'} else ''
     observed = prefix if quote == 'only' else prefix + reference
     expected = prefix if quote == 'only' else prefix + reference.replace(lead, period, 1)
     follow = '今回は説明の仕方まで見てほしかったと聞いて、Emlisには今回の気持ちが伝わりました。'

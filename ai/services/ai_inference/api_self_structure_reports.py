@@ -91,6 +91,7 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
             report_id=str(report_id or "").strip(),
             now_utc=datetime.now(timezone.utc),
             month=month,
+            include_branches=map_renderer == 'semantic.v3',
         )
         from analysis_cumulative_service import map_response_for_renderer
         response.headers['Cache-Control'] = 'private, no-store'

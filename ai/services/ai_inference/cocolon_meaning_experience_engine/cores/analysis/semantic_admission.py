@@ -4466,6 +4466,17 @@ def _concessive_contrast(first, second, sentences):
     return False
 
 
+def _v3_scoped_choice_comparison(accepted, target, scoped_case):
+    scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ = scoped_case
+    # The premise can be a past fact or a condition granted for comparison.
+    premise = re.split('[、，,]', quote, maxsplit=1)[0]
+    edge = {'from': accepted[0], 'to': scoped_ref,
+            'from_unit': accepted[1].rsplit('.', 1)[0], 'to_unit': scoped_anchor.rsplit('.', 1)[0],
+            'relation_kind': 'CONTEXT_CONTRAST',
+            'label': f'{accepted[3][0]}場面：{accepted[4]}／{premise}、{scope}{plain}'}
+    return scope, f'{premise}、{scope}、{target}を{ending}。', edge
+
+
 def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
     """Compare the original pair with the written limits on its explanation."""
     accepted, refused, verb, factor, condition_label = pair
@@ -4483,19 +4494,15 @@ def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
     if first:
         new_edges.append(first)
     scopes = []
-    for scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ in scoped_cases:
-        # Preserve whether the person stated a past fact or granted a premise.
-        premise = re.split('[、，,]', quote, maxsplit=1)[0]
+    for case in scoped_cases:
+        scope, scene, contrast = _v3_scoped_choice_comparison(accepted, target, case)
         scopes.append(scope)
-        scenes.append(f'{premise}、{scope}、{target}を{ending}。')
-        label = f'{accepted[3][0]}場面：{accepted[4]}／{premise}、{scope}{plain}'
-        if not _semantic_map_text(label, 80):
+        scenes.append(scene)
+        if not _semantic_map_text(contrast['label'], 80):
             return None
         if not any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
-                   and {edge['from'], edge['to']} == {refs[0], scoped_ref} for edge in edges):
-            new_edges.append(dict(from_unit=anchors[0].rsplit('.', 1)[0],
-                to_unit=scoped_anchor.rsplit('.', 1)[0], label=label, relation_kind='CONTEXT_CONTRAST',
-                **{'from': refs[0], 'to': scoped_ref}))
+                   and {edge['from'], edge['to']} == {refs[0], case[0]} for edge in edges):
+            new_edges.append(contrast)
     reading = ''.join(scenes)
     visible = dict(scope='across_records', title=title, criterion=criterion, description=criterion + reading,
                    node_refs=refs)
@@ -4629,7 +4636,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             continue
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
-    axes, graph_edges, exact_meanings = [], [], {}
+    axes, graph_edges, exact_meanings, continuation_edges = [], [], {}, []
     existing_refs = {ref for axis in existing for ref in axis['node_refs']}
     existing_titles = {_primary_structure_text_key(axis['title']) for axis in existing}
     for target, cases in groups.items():
@@ -4682,8 +4689,17 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             if reading is not None:
                 visible, bound, added, quotes, meanings = reading
                 _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
-                if additional := [case[1] for case in scoped_cases if case not in shown and case[-1] is None]:
-                    bound['additional_scoped_choice_anchors'] = additional
+                additional = [case for case in scoped_cases if case not in shown and case[-1] is None]
+                if additional:
+                    bound['additional_scoped_choice_anchors'] = [case[1] for case in additional]
+                for case in additional:
+                    _, _, contrast = _v3_scoped_choice_comparison(accepted, target, case)
+                    if _semantic_map_text(contrast['label'], 80):
+                        try:
+                            _semantic_v14_visible_text(prepared, (contrast['label'],), (accepted[2], case[2]))
+                        except AnalysisSemanticMapError:
+                            continue
+                        continuation_edges.append((bound, contrast))
                 for *_, completed in shown:
                     if completed is not None:
                         unit, = completed['units']
@@ -4758,6 +4774,21 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         # Paid projections show lines only for selected structures. Keep each
         # proven line available if a later source comparison selects its axis.
         edges.extend(graph_edges[:max(0, 48 - len(edges))])
+        core_refs = existing_refs | {ref for axis, _ in axes for ref in axis['node_refs']}
+        completed = {node['node_id'] for node in nodes if node['node_kind'] == 'CHOICE_OUTPUT'}
+        branch_refs = set()
+        for bound, contrast in continuation_edges:
+            source, target = contrast['from'], contrast['to']
+            if target in core_refs or target in branch_refs or target not in completed:
+                continue
+            same_pair = next((edge for edge in edges if edge['relation_kind'] == 'CONTEXT_CONTRAST'
+                              and {edge['from'], edge['to']} == {source, target}), None)
+            if same_pair is None and len(edges) < 48:
+                edges.append(contrast)
+            elif same_pair != contrast:
+                continue
+            bound.setdefault('scoped_choice_branch_pairs', []).append([source, target])
+            branch_refs.add(target)
         for node in nodes:
             ref = node['node_id']
             if ref in exact_meanings and node['meaning'] not in exact_meanings[ref]:

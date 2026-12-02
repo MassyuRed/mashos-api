@@ -706,8 +706,17 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
 
-    async def previous_proof(path, *, params, timeout):
+    async def previous_proof(path, *, params, timeout, **options):
         assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        if 'scoped_choice_branches' in params.get('select', ''):
+            assert params['source_profile'] == 'eq.cumulative.v1'
+            result = db.query(
+                "select id::text, user_id::text, source_profile, private_evidence->>'projection_of' as projection_of, "
+                "private_evidence#>'{graph,meaning_review,scoped_choice_branches}' as branches "
+                "from public.analysis_observed_artifacts where id=$1 and user_id=$2 and source_profile='cumulative.v1'",
+                [params['id'].removeprefix('eq.'), OWNER])
+            assert 'code' not in result, result
+            return httpx.Response(200, json=result['rows'])
         result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
             'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
             [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
@@ -826,12 +835,60 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             root, = node['evidence_refs']
             assert extra['compared_roots'] == comparison['roots']
             assert extra['additional_roots'] == [root['evidence_id']] and root['evidence_id'] not in comparison['roots']
+        if three_cases:
+            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import SCOPED_CHOICE_BRANCHES_KEY
+
+            stored, = db.query("select private_evidence->'graph' as graph, safe_projection as projection "
+                'from public.analysis_observed_artifacts where id=$1 and user_id=$2', [got['report_id'], OWNER])['rows']
+            saved_graph, projection = stored['graph'], stored['projection']
+            if relation_style == 'third_scope':
+                assert saved_graph['meaning_review'][SCOPED_CHOICE_BRANCHES_KEY] == [{
+                    'axis_node_refs': axes[0]['node_refs'], 'from_ref': axes[0]['node_refs'][0], 'to_ref': node['node_ref']}]
+                contrast, = (edge for edge in projection['edges'] if edge['to_ref'] == node['node_ref'])
+                assert contrast['from_ref'] == axes[0]['node_refs'][0] and contrast['relation_kind'] == 'CONTEXT_CONTRAST'
+                assert '通院の時間が早まった日は' in contrast['label'] and '→' not in contrast['label']
+            else:
+                assert SCOPED_CHOICE_BRANCHES_KEY not in saved_graph['meaning_review']
+                assert all('通院' not in edge['label'] for edge in projection['edges'])
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']
         assert current['report_id'] == got['report_id'] == saved['id']
         assert current['content_text'] == got['content_text'] == saved['content_text']
         assert current['meta'] == got['meta'] == saved['content_json']['watashiMap']
         assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == monthly
+        if three_cases:
+            from fastapi import FastAPI
+            from api_self_structure_reports import register_self_structure_report_routes
+
+            with_branch = view(await service.ensure_map(OWNER, ensure=False, include_branches=True))
+            assert with_branch['report_id'] == got['report_id']
+            assert with_branch['content_text'] == got['content_text']
+            assert with_branch['meta']['overview'] == got['meta']['overview']
+            app = FastAPI()
+            monkeypatch.setattr('api_self_structure_reports._require_user_id', AsyncMock(return_value=OWNER))
+            register_self_structure_report_routes(app)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
+                response = await client.get('/self-structure/reports/' + got['report_id'],
+                    headers={'X-Watashi-Map-Renderer': 'semantic.v3'})
+            assert response.status_code == 200, response.text
+            assert response.headers['Cache-Control'] == 'private, no-store'
+            item = response.json()['item']
+            assert item['id'] == got['report_id'] and item['content_text'] == got['content_text']
+            assert item['content_json']['watashiMap'] == with_branch['meta']
+            branch_edges = [edge for edge in with_branch['meta']['edges'] if '通院' in edge['label']]
+            if relation_style == 'third_scope':
+                branch, = branch_edges
+                assert branch['relation_kind'] == 'CONTEXT_CONTRAST'
+                assert branch['from_ref'] in axes[0]['node_refs']
+                assert branch['to_ref'] not in {ref for axis in axes for ref in axis['node_refs']}
+                added, = [node for node in with_branch['meta']['nodes'] if node['node_ref'] == branch['to_ref']]
+                assert '通院の時間が早まった日' in added['title']
+                assert len(with_branch['meta']['nodes']) == len(got['meta']['nodes']) + 1
+                assert len(with_branch['meta']['edges']) == len(got['meta']['edges']) + 1
+            else:
+                assert not branch_edges
+                assert with_branch['meta'] == got['meta']
+            assert view(await service.ensure_map(OWNER, monthly=True, ensure=False, include_branches=True)) == monthly
         assert notify.await_count == 2 + int(three_cases)
 
     asyncio.run(check())

@@ -245,6 +245,7 @@ async def get_detail(
     report_id: str,
     now_utc: Optional[datetime] = None,
     month: Optional[str] = None,
+    include_branches: bool = False,
 ) -> Dict[str, Any]:
     config = _get_family_config(family)
     me = str(user_id or "").strip()
@@ -259,14 +260,14 @@ async def get_detail(
     observed_tier = None
     if observed:
         from analysis_cumulative_service import map_report_for_plan, read_maps, require_watashi_map_plan
-        result = await read_maps(me, report_id=rid, month=month, limit=1)
+        result = await read_maps(me, report_id=rid, month=month, limit=1, include_branches=include_branches)
         observed_tier = result['subscription_tier']
         require_watashi_map_plan(observed_tier)
         items = result['items']
         if observed_tier == 'plus' and month is None and result['matched'] and not items:
             # A current-only map can still be read by ID while the saved
             # reading remains supported by the owner's newer records.
-            retained = await read_maps(me, retained=True, retained_latest_only=True)
+            retained = await read_maps(me, retained=True, retained_latest_only=True, include_branches=include_branches)
             require_watashi_map_plan(retained['subscription_tier'])
             if retained['subscription_tier'] == observed_tier and not retained.get('prior_disproven'):
                 requested = str(UUID(rid))

@@ -2509,15 +2509,24 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
     if current_at is None or past_at is None or past_at >= current_at:
         return reply
     days = (current_at.astimezone(JST).date() - past_at.astimezone(JST).date()).days
+    today = {'今日', 'きょう', '本日'}
+    current_mentions_feeling = any(past_feeling in field['text'] for field in current_record['active_fields'])
     phrasing = re.compile(
-        r'(?<![一-鿿々])(?P<lead>(?P<day>一昨日|おととい|前々日|昨日|きのう|前日)'
+        r'(?<![一-鿿々])(?P<lead>(?P<day>一昨日|おととい|前々日|昨日|きのう|前日|今日|きょう|本日)'
         r'(?:の記録(?P<particle>では|には|で|に)|は))'
         rf'「{re.escape(past_feeling)}」(?:と(?:記録|書|残)|という記録)')
     period = {0: '同じ日の前の記録', 1: '前日の記録', 2: '一昨日の記録'}.get(days, '前の記録')
     text = reply.text
     for match in reversed(tuple(phrasing.finditer(reply.text))):
         start, end = match.span('lead')
-        claimed_days = 2 if match['day'] in {'一昨日', 'おととい', '前々日'} else 1
+        day = match['day']
+        if day in today:
+            # An appraisal written in both records may refer to this one.
+            if current_mentions_feeling:
+                continue
+            claimed_days = 0
+        else:
+            claimed_days = 2 if day in {'一昨日', 'おととい', '前々日'} else 1
         if days == claimed_days or visible[start:end] != match['lead']:
             continue
         particle = match['particle'] or 'では'
