@@ -52,7 +52,8 @@ QUEUE_STATS_LIMIT = int(os.getenv("ASTOR_QUEUE_STATS_LIMIT", "5000") or "5000")
 
 MAP_JOB_TYPES = frozenset({'myprofile_latest_refresh_v1', 'analyze_self_structure_standard_v1',
                            'analyze_self_structure_deep_v1'})
-MAP_MATERIAL_CHANGE_TRIGGERS = frozenset({"emlis_answer", "emotion_history_delete"})
+MAP_MATERIAL_CHANGE_TRIGGERS = frozenset({"emlis_answer", "emotion_history_delete", "emotion_submit"})
+MAP_MODEL_RATE_LIMITED = "analysis_model_rate_limited"
 
 
 class AstorQueueTemporarilyUnavailable(RuntimeError):
@@ -182,23 +183,31 @@ async def _enqueue_map_material_change(row, now_dt):
     key = {field: f"eq.{row[field]}" for field in ("job_key", "user_id", "job_type")}
     for _ in range(3):
         found = _map_material_queue_rows(await sb_get(
-            path, params={**key, "select": "status,updated_at", "limit": "1"}, timeout=6.0))
+            path, params={**key, "select": "status,updated_at,payload,last_error", "limit": "1"}, timeout=6.0))
         if not found:
             written = await sb_post(path, json=row, params={"on_conflict": "job_key"},
                 prefer="resolution=ignore-duplicates,return=representation", timeout=6.0)
         else:
-            status = found[0].get("status")
+            pending = found[0]
+            status = pending.get("status")
             if status == "queued":
-                # The worker will load material after claiming this queued request.
-                return
-            previous_updated_at = found[0].get("updated_at")
+                payload = pending.get("payload")
+                forced = isinstance(payload, dict) and payload.get("force") is True
+                if (row["payload"]["trigger"] != "emotion_submit" or forced
+                        or pending.get("last_error") == MAP_MODEL_RATE_LIMITED):
+                    # The worker will load the new material at the reserved time.
+                    return
+            previous_updated_at = pending.get("updated_at")
             previous = _parse_iso_z(previous_updated_at)
-            if status not in {"running", "done", "failed"} or previous is None:
+            if status not in {"queued", "running", "done", "failed"} or previous is None:
                 raise RuntimeError("map_material_queue_invalid")
             updated_at = max(now_dt, previous + timedelta(microseconds=1)).isoformat().replace("+00:00", "Z")
             if status == "running":
                 # Invalidate the worker's completion fence without changing its request.
                 values = {"updated_at": updated_at, "last_error": "map_updated_while_running"}
+            elif status == "queued":
+                # Ordinary input keeps the trailing debounce and current retry budget.
+                values = {**row, "updated_at": updated_at, "last_error": None}
             else:
                 values = {**row, "updated_at": updated_at, "status": "queued", "attempts": 0,
                     "last_error": None, "worker_id": None, "started_at": None, "finished_at": None}
@@ -600,11 +609,13 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
         raise MapJobClaimUnavailable('map_retry_unavailable')
     if not rows:
         run_after = now
-        if job.job_type in MAP_JOB_TYPES and patch.get('last_error') == 'analysis_model_rate_limited':
+        retry_error = None
+        if job.job_type in MAP_JOB_TYPES and patch.get('last_error') == MAP_MODEL_RATE_LIMITED:
             # A new source starts a fresh generation within the provider's existing wait.
             run_after = patch.get('run_after', now)
+            retry_error = MAP_MODEL_RATE_LIMITED
         response = await _patch_claim_settlement(
-            patch=dict(status='queued', attempts=0, run_after=run_after, updated_at=now, last_error=None),
+            patch=dict(status='queued', attempts=0, run_after=run_after, updated_at=now, last_error=retry_error),
             params={**owner, 'updated_at': 'neq.' + job.updated_at}, prefer='return=minimal')
         if response.status_code not in (200, 204):
             raise MapJobClaimUnavailable('map_retry_unavailable')

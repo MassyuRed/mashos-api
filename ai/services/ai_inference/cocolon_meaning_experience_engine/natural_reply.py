@@ -2068,6 +2068,8 @@ def preserve_self_understanding_opening_time(reply, material):
                 and re.search(rf'{re.escape(target["activity"])}たくなる(?:具体的な)?(?:タイミング|とき|時)は'
                               r'まだ(?:見つかっていない|分からない)', visible)
                 and re.search(action_prefix + r'静かな時間を(?:お過ごしだった|過ごされた)ようです。', visible)):
+            if context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
+                return receive_openly()
             return replace(reply, text=grounded_opening)
 
     # The other field may explicitly say the same view still holds. Only a

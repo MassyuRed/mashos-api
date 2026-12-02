@@ -228,8 +228,9 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
         import httpx
         self.assertEqual(params['user_id'], f'eq.{OWNER}')
         self.assertEqual(params['job_type'], 'eq.myprofile_latest_refresh_v1')
-        self.assertEqual(params['select'], 'status,updated_at')
-        return httpx.Response(200, json=[{field: self.row[field] for field in ('status', 'updated_at')}]
+        fields = ('status', 'updated_at', 'payload', 'last_error')
+        self.assertEqual(params['select'], ','.join(fields))
+        return httpx.Response(200, json=[{field: self.row.get(field) for field in fields}]
             if self.row else [])
 
     async def _enqueue_material_change(self, trigger):
@@ -243,9 +244,29 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
             attempts=2, run_after='2026-11-08T00:00:05Z')
         before = deepcopy(self.row)
         with patch.object(queue, 'sb_get', self._read_material_job):
-            for trigger in ('emlis_answer', 'emotion_history_delete'):
+            for trigger in ('emlis_answer', 'emotion_history_delete', 'emotion_submit'):
                 await self._enqueue_material_change(trigger)
                 self.assertEqual(self.row, before)
+
+    async def test_saved_input_preserves_pending_provider_cooldown(self):
+        self.row.update(payload={'trigger': 'map_view', 'force': False, 'requested_at': 'existing-request'},
+            attempts=2, run_after='2026-11-08T00:03:00Z', last_error='analysis_model_rate_limited')
+        before = deepcopy(self.row)
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await self._enqueue_material_change('emotion_submit')
+        self.assertEqual(self.row, before)
+
+    async def test_saved_input_extends_an_ordinary_queued_job_debounce(self):
+        self.row.update(payload={'trigger': 'emotion_submit', 'force': False, 'requested_at': 'first-input'},
+            attempts=1, run_after='2026-11-08T00:00:05Z')
+        original_deadline = queue._parse_iso_z(self.row['run_after'])
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await self._enqueue_material_change('emotion_submit')
+        deadline = queue._parse_iso_z(self.row['run_after'])
+        self.assertGreater(deadline, original_deadline)
+        self.assertEqual((deadline - queue._parse_iso_z(self.row['updated_at'])).total_seconds(), 20)
+        self.assertEqual(self.row['payload']['requested_at'], 'new-material')
+        self.assertEqual((self.row['status'], self.row['attempts']), ('queued', 1))
 
     async def test_material_change_dirties_running_manual_without_replacing_its_request(self):
         self.row.update(payload={'trigger': 'manual', 'force': True, 'requested_at': 'manual-requested'}, attempts=2)

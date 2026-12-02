@@ -512,22 +512,27 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert [record['scope'] for record in json.loads(requests[0]['messages'][-1]['content'])['records']] == ['CURRENT_INPUT']
 
 
-@pytest.mark.parametrize(('preference', 'focus', 'action', 'history', 'raw'), [
+@pytest.mark.parametrize(('preference', 'focus', 'action', 'history', 'raw', 'reply_kind'), [
     ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか', '玄関の窓を閉じた。',
      '前は店の案内を書くのなら、どんな日でも好きだと思っていました。',
      '手書きの案内を作ることを好きだとおっしゃるのですね。'
      'また、玄関の窓を閉められたとのこと、Emlis もその静かな瞬間が伝わってきます。'
      'ただ、どんなときに案内を書きたくなるのかはまだ分からないとおっしゃっています。'
-     'その条件がまだ見えていないのは、とても自然なことだと思います。'),
+     'その条件がまだ見えていないのは、とても自然なことだと思います。', 'grounded'),
     ('庭の花を描くのは好きだ', 'どんなときに友人へ絵の下書きを頼みたくなるのか', '書斎の窓を閉じた。',
      None,
      '庭の花を描くことが好きだとおっしゃるのですね。'
      '書斎の窓を閉められたとのこと、静かな時間をお過ごしだったようです。'
      '友人へ絵の下書きを頼みたくなる具体的なタイミングはまだ見つかっていないようですが、'
-     'Emlis にはその感覚を大切に続けていただければと思います。'),
-], ids=['handwritten-notice', 'garden-sketch'])
+     'Emlis にはその感覚を大切に続けていただければと思います。', 'received'),
+    ('庭の花を描くのは好きだ', 'どんなときに友人へ絵の下書きを頼みたくなるのか',
+     '書斎の窓を閉じた。', None,
+     '庭の花を描くのは好きだと思っていたんですね。'
+     'どんなときに友人へ絵の下書きを頼みたくなるのか、まだ分からないところまで話してもらえて、Emlisはうれしいです。'
+     '書斎の窓を閉じたことも聞きました。', 'original'),
+], ids=['handwritten-notice', 'garden-sketch', 'already-received'])
 def test_plus_self_understanding_opening_does_not_invent_how_an_independent_action_felt(
-        natural_questions, qdb, monkeypatch, preference, focus, action, history, raw):
+        natural_questions, qdb, monkeypatch, preference, focus, action, history, raw, reply_kind):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     memo = f'{preference}と思っていました。{focus}はまだ分からない。'
@@ -546,7 +551,18 @@ def test_plus_self_understanding_opening_does_not_invent_how_an_independent_acti
     assert run(owner.get(user, parent)) == opened
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
     assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
-    assert opened['current_observation']['text'] == f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
+    expected = f'{preference}と思っていたけれど、{focus}はまだ分からないんですね。'
+    if reply_kind == 'received':
+        expected = (f'{preference}と思っていたんですね。'
+                    f'「{focus}はまだ分からない」と、そこまで聞かせてもらえて、Emlisはうれしいです。')
+    elif reply_kind == 'original':
+        expected = raw
+    assert opened['current_observation']['text'] == expected
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['original']['memo_action'] == action
+    receipt = next(event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
 
 
 @pytest.mark.parametrize('archived', [True, False], ids=['archived-9b', 'already-grounded'])

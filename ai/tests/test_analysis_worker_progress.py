@@ -325,6 +325,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual((self.row['status'], self.row['attempts']), ('queued', 0))
                 self.assertEqual(self.row['payload'], {'trigger': 'deep_insight_answer'})
+                self.assertEqual(self.row['last_error'], 'analysis_model_rate_limited')
                 retry_at = queue._parse_iso_z(self.row['run_after'])
                 settled_at = queue._parse_iso_z(self.row['updated_at'])
                 self.assertEqual((retry_at - settled_at).total_seconds(), 180)
