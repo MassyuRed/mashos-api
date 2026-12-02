@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_merge_scoped_commitments import CHOICE_RECORDS, choice_sql_source  # noqa: F401
+from test_analysis_saved_period import with_answer
 from test_analysis_v24_direct_capacity_recovery import bind_reply
 
 
@@ -47,7 +49,8 @@ def test_production_packing_keeps_the_full_earlier_leaves_after_append():
 
 
 @pytest.mark.parametrize('change', ['append', 'plus-append', 'plus-expanded-tail',
-    'plus-excluded-append-retry', 'plus-excluded-append-expired', 'edited', 'source', 'tier', 'epoch', 'expired'])
+    'plus-home-answer', 'plus-excluded-append-retry', 'plus-excluded-append-expired',
+    'edited', 'source', 'tier', 'epoch', 'expired'])
 def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, choice_sql_source, change):
     import astor_job_queue as queue
     import astor_worker as worker
@@ -55,9 +58,10 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 
     expands_tail = change == 'plus-expanded-tail'
+    answers_home = change == 'plus-home-answer'
     retries_merge = change.startswith('plus-excluded-append-')
     expires_before_retry = change == 'plus-excluded-append-expired'
-    grouped_leaves = expands_tail or retries_merge
+    grouped_leaves = expands_tail or retries_merge or answers_home
     plus = change.startswith('plus-')
     appends = change == 'append' or plus
     _, db_rpc = sql_source
@@ -89,6 +93,8 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
     for index in range(initial_count):
         add_record(index)
     seen, writes, checkpoints = [], [], []
+    answer_source_seen = []
+    answer_text = '私は日付を記録した。'
     interrupt_merge = False
 
     async def rpc(name, payload):
@@ -107,6 +113,13 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         kind, phase, packet = bind_reply(messages)
         material = json.loads((wire.legacy_messages(messages) if wire.is_compact(messages) else messages)[1]['content'])
         seen.append((kind, phase, tuple(material['history_stage']['records'])))
+        if answers_home and phase == 'PLAN':
+            from analysis_plan_source_choices import restore_view
+
+            restored, _, _ = restore_view(material)
+            if any(field['source_role'] == 'SUPPLEMENTAL_ANSWER' and field['text'] == answer_text
+                   for field in restored['fields']):
+                answer_source_seen.append(kind)
         if plus and (kind, phase) == ('MERGE', 'RELATIONS'):
             if interrupt_merge:
                 interrupt_merge = False
@@ -123,7 +136,12 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
 
     fits = sources.semantic_analysis_input_fits
     target_fits = sources.semantic_history_leaf_target_fits
-    if grouped_leaves:
+    if answers_home:
+        monkeypatch.setattr(sources, 'semantic_analysis_input_fits',
+            lambda stage: type(stage) is not core.AnalysisSemanticMapInput and fits(stage))
+        monkeypatch.setattr(sources, 'semantic_history_leaf_target_fits',
+            lambda stage: len(stage.record_refs) <= 3 and target_fits(stage))
+    elif grouped_leaves:
         initial_snapshot = dict(snapshot, members=snapshot['members'][:initial_count])
         for member, memo in zip(initial_snapshot['members'], notes):
             member['original']['memo'] = memo
@@ -148,6 +166,8 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
             lambda stage: len(stage.record_refs) == 1 and target_fits(stage))
     monkeypatch.setattr(progress, '_map_append_cache', {})
     monkeypatch.setattr(cumulative, '_rpc', rpc)
+    notify = AsyncMock()
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     if plus:
         monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
@@ -178,6 +198,26 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
 
     async def exercise():
         nonlocal interrupt_merge
+        if answers_home:
+            write('update public.emotions set emotion_details=$2 where id=$1',
+                  snapshot['members'][-1]['original']['id'],
+                  json.dumps([dict(type='平穏', strength='medium')], ensure_ascii=False))
+            saved = await db_rpc('analysis_cumulative_source_snapshot', {'p_user_id': OWNER})
+            answered = with_answer(saved['members'][-1], answer_text)
+            thread = answered['thread']
+            write("""insert into public.emlis_input_threads
+                (id,user_id,original_emotion_id,revision,state,issued_count,source_snapshot,data)
+                values ($1,$2,$3,2,'AWAITING_ANSWER',$4,$5,$6)""",
+                thread['id'], OWNER, thread['original_emotion_id'], thread['issued_count'],
+                json.dumps(thread['source_snapshot']), json.dumps(thread['data']))
+
+            def add_event(sequence, event):
+                write("""insert into public.emlis_thread_events
+                    (id,thread_id,seq,kind,round_index,question_id,payload) values ($1,$2,$3,$4,$5,$6,$7)""",
+                    event['id'], thread['id'], sequence, event['kind'], event['round_index'],
+                    event['question_id'], json.dumps(event['payload']))
+
+            add_event(1, answered['events'][0])
 
         async def generate(candidate, job=claim):
             if not plus:
@@ -198,6 +238,13 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         checkpoints.clear()
         for index in range(initial_count, len(notes)):
             add_record(index)
+        if answers_home:
+            add_event(2, answered['events'][1])
+            write("update public.emlis_input_threads set state='COMPLETED',revision=3 where id=$1", thread['id'])
+            updated = await db_rpc('analysis_cumulative_source_snapshot', {'p_user_id': OWNER})
+            prepared = prepare_semantic_map(OWNER, updated, prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+                primary_structures='karen.v3', recover_witnessed_structures=True)
+            assert len(prepared.frozen.members) == initial_count, prepared.exclusion_reasons_json
         if change == 'edited':
             write('update public.emotions set memo=$1 where id=$2',
                 '私は午後に土を見た。', snapshot['members'][0]['original']['id'])
@@ -228,11 +275,16 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         else:
             second = await generate(second_source)
             first_new = 3 if appends else 1
-            leaf_records = [(4, 5)] if expands_tail else [(number,) for number in range(first_new, len(notes) + 1)]
+            if answers_home:
+                leaf_records = [(4,)]
+                assert answer_source_seen == ['LEAF', 'MERGE']
+            else:
+                leaf_records = [(4, 5)] if expands_tail else [(number,) for number in range(first_new, len(notes) + 1)]
             merge_records = tuple(range(1, len(notes) + 1))
             assert seen == ([('LEAF', phase, records) for records in leaf_records for phase in phases]
                             + [('MERGE', phase, merge_records) for phase in phases])
         assert len(writes) == 2 and second['report_id'] != first['report_id']
+        assert notify.await_count == 2
         assert second['content_text'] and second['meta']['nodes']
         if retries_merge:
             assert second['map_context']['source_count'] == 5 and second['map_context']['processed_count'] == 4
@@ -245,6 +297,9 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
             current_titles = [axis['title'] for axis in current['meta']['overview']['primary_structures']]
             assert len(previous_titles) == (2 if grouped_leaves else 1) and len(current_titles) == 2
             assert current_titles[:len(previous_titles)] == previous_titles
+            if answers_home:
+                assert current['content_text'] == first['content_text']
+                assert current['meta']['edges'] == first['meta']['edges']
             write("update public.profiles set subscription_tier='free' where id=$1", OWNER)
             seen.clear()
             assert (await worker._run_map_job(claim, refresh_myprofile_latest_report))['status'] == 'empty'
@@ -252,7 +307,7 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         original, updated = [write['p_private_evidence']['graph']['meaning_review']['history_synthesis']
             for write in writes]
         if appends and not expires_before_retry:
-            reused = 1 if expands_tail else 2
+            reused = 1 if expands_tail or answers_home else 2
             assert updated['leaf_receipts'][:reused] == original['leaf_receipts'][:reused]
             for old, historical in zip(original['leaf_candidates'][:reused], updated['leaf_candidates']):
                 assert historical == dict(old, prior_parent_request_ref=original['parent_request_ref'])

@@ -169,15 +169,20 @@ def _append_snapshot(parent):
     day = as_of.astimezone(timezone(timedelta(hours=9))).date()
     scope = day, semantic_map_hash({key: value for key, value in snapshot.items()
         if key not in {'members', 'guard', 'now', 'period_end'}})
-    members = []
+    members = {}
     for member in snapshot['members']:
         context = member.get('context')
         # This evaluation timestamp moves when unchanged Emlis context is
         # reread. Its other visibility, source and supplement data must match.
         if isinstance(context, dict):
             member = dict(member, context={key: value for key, value in context.items() if key != 'now'})
-        members.append(semantic_map_hash(member))
-    return scope, as_of, tuple(members), parent.source_guard
+        original = member['original']
+        # A new response can replace the derived observation in the saved view.
+        # An existing question, answer or correction must still match exactly.
+        events = tuple((event['kind'], semantic_map_hash(event)) for event in member.get('events', ())
+                       if event['kind'] != 'OBSERVATION')
+        members[original['id']] = semantic_map_hash(original), semantic_map_hash(member), events
+    return scope, as_of, members, parent.source_guard
 
 
 def _drop_map_append_leaves(owner):
@@ -204,12 +209,25 @@ def prior_map_append_leaves(source, parent):
     binding, (scope, as_of, members, guard), leaves, _ = previous
     current_scope, current_as_of, current_members, current_guard = _append_snapshot(parent)
     if (binding != analysis_history_resume_binding(source) or scope != current_scope
-            or current_members[:len(members)] != members):
+            or tuple(current_members)[:len(members)] != tuple(members)):
         _drop_map_append_leaves(owner)
         return {}
-    if len(members) >= len(current_members) or as_of >= current_as_of or guard == current_guard:
+    if as_of >= current_as_of or guard == current_guard:
         return {}
-    return leaves
+    answered_records = set()
+    for record_ref, (original, member, events) in members.items():
+        current_original, current_member, current_events = current_members[record_ref]
+        if member == current_member:
+            continue
+        added_kinds = {kind for kind, _ in current_events[len(events):]}
+        if (original != current_original or current_events[:len(events)] != events
+                or 'ANSWER' not in added_kinds or not added_kinds <= {'QUESTION', 'ANSWER'}):
+            _drop_map_append_leaves(owner)
+            return {}
+        answered_records.add(record_ref)
+    if len(current_members) == len(members) and not answered_records:
+        return {}
+    return {refs: receipt for refs, receipt in leaves.items() if answered_records.isdisjoint(refs)}
 
 
 def remember_map_append_leaves(source, parent, leaves):
