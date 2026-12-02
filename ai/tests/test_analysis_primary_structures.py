@@ -1506,6 +1506,7 @@ def test_v3_diagram_uses_exact_choices_after_independent_axis_admission(raw_kind
 
 @pytest.mark.parametrize('variant', ['independent', 'different_target', 'another_person', 'future',
                                      'multiple_same_target', 'two_independent_conditions',
+                                     'alternative_positive_state', 'three_states_and_conflicting_outcome',
                                      'same_condition_other_outcome', 'unpunctuated_counterexample'])
 def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
     from analysis_plan_source_choices import WholeMapTitle
@@ -1524,6 +1525,11 @@ def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
         originals[1] = originals[1].replace('断った', '断るつもりだった')
     elif variant == 'multiple_same_target':
         originals.append('手袋を受け取れたので、私は温室の苗の移動を引き受けた。')
+    elif variant == 'alternative_positive_state':
+        originals.append('手袋が手元にあったので、私は温室の苗の移動を引き受けた。')
+    elif variant == 'three_states_and_conflicting_outcome':
+        originals.extend(('手袋が共有だったので、私は温室の苗の移動を引き受けなかった。',
+                          '手袋が使えたので、私は温室の苗の移動を断った。'))
     elif variant in ('same_condition_other_outcome', 'unpunctuated_counterexample'):
         counterexample = '手袋が使えたので、私は温室の苗の移動を断った。'
         originals.append(counterexample.removesuffix('。') if variant == 'unpunctuated_counterexample' else counterexample)
@@ -1548,10 +1554,19 @@ def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
     joined = core.semantic_node_local_v4_relations(prepared, plan, bodies, raw, retained_axes=retained)
     surfaces = joined['overview']['primary_structures']
     expected = {'independent': [['n1', 'n2']],
+                'alternative_positive_state': [['n1', 'n5', 'n2']],
                 'two_independent_conditions': [['n1', 'n2', 'n5', 'n6']]}.get(variant, []) + [['n3', 'n4']]
     assert [axis['node_refs'] for axis in surfaces] == expected
-    assert [[edge['from'], edge['to']] for edge in joined['edges']] == [
+    expected_edges = [
         axis[i:i + 2] for axis in expected for i in range(0, len(axis), 2)]
+    if variant == 'alternative_positive_state':
+        expected_edges = [['n1', 'n2'], ['n5', 'n2'], ['n3', 'n4']]
+        assert '手袋が手元にあったので' in surfaces[0]['description']
+        from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import witnessed_axes
+
+        comparison, _ = witnessed_axes(prepared, joined['nodes'], retained, surfaces)
+        assert len(comparison['roots']) == 3 and len(comparison['contrasts']) == 2
+    assert [[edge['from'], edge['to']] for edge in joined['edges']] == expected_edges
     assert all('どの場面でも' not in axis['description'] for axis in surfaces)
     assert [bind['anchors'] for _, bind in retained] == [[f'{ref}.u1.e1' for ref in pair] for pair in expected]
     assert all(bind['criterion'] + bind['case_reading'] == axis['description'] for axis, bind in retained)

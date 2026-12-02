@@ -23,7 +23,7 @@ from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_node_local_v4_phases import response
 from test_analysis_occurrence_v17_record_owners import packet
-from test_analysis_v24_direct_capacity_recovery import bind_reply
+from test_analysis_v24_direct_capacity_recovery import bind_reply, stage_resume_storage
 
 
 THOUGHTS = ('無理なく対応できる範囲を先に伝えようと思いました。',
@@ -198,8 +198,9 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
      False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('私は、手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
      False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
-    ('私は、手袋が共有だったので、温室の苗の移動を引き受けなかった。',
-     False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
+    pytest.param('私は、手袋が共有だったので、温室の苗の移動を引き受けなかった。',
+        False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'third_written_condition',
+        id='three-written-conditions-on-the-same-subject'),
     ('私は、練習のときは、手袋が使えたので、温室の苗の移動を引き受けなかった。',
      False, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
@@ -255,6 +256,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
     three_cases = relation_style in ('third_scope', 'third_conflict')
+    compare_third_condition = relation_style == 'third_written_condition' and not last_as_judgment
     two_scopes = three_cases or relation_style in ('two_scoped', 'two_scoped_rephrasing')
     third_refusal = '手袋が使えても、通院の時間が早まった日は、私は温室の苗の移動を引き受けなかった。'
     if relation_style == 'third_conflict':
@@ -402,7 +404,12 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         monthly = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
         assert monthly['report_id'] == initial['report_id']
         sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        if relation_style == 'third_written_condition':
+            sql_script(db, '20261201050947_analysis_unlimited_map_history.sql')
         sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+        if relation_style == 'third_written_condition':
+            stage_resume_storage(db)
+            sql_script(db, '20261201233408_analysis_disproven_retained_map.sql')
 
         if answer:
             question = str(UUID(int=906))
@@ -433,8 +440,22 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         distinct_scope = bounded_scope or two_shown or relation_style in ('scoped', 'archived_9b', 'archived_wish')
         scope_count = int(distinct_scope) + int(two_shown)
         assert ('受付当番' in axes[0]['description']) == distinct_scope
-        assert len(edges) == len(expected_titles) + scope_count
+        assert len(edges) == len(expected_titles) + scope_count + int(compare_third_condition)
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
+        if compare_third_condition:
+            assert axes[0]['description'] == (
+                'この三つの場面では、手袋の状況によって、温室の苗の移動を引き受けるかが分かれました。'
+                '手袋が使えたので、温室の苗の移動を引き受けました。'
+                '手袋が破れていたので、温室の苗の移動を断りました。'
+                '手袋が共有だったので、温室の苗の移動を引き受けませんでした。')
+            edge, = (edge for edge in edges if '手袋が共有だった' in edge['label'])
+            assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+            assert {edge['from_ref'], edge['to_ref']} <= set(axes[0]['node_refs'])
+            proof = await previous_proof('/rest/v1/analysis_observed_artifacts',
+                params={'user_id': 'eq.' + OWNER, 'id': 'eq.' + got['report_id']}, timeout=1)
+            comparison, _ = proof.json()[0]['proof']
+            assert len(comparison['roots']) == 3 and len(comparison['contrasts']) == 2
+            assert any(str(UUID(int=905)) in pair['records'] for pair in comparison['contrasts'])
         if distinct_scope:
             assert '使えても、受付当番が重なった日は' in axes[0]['description']
             assert '他者の役割' not in json.dumps(got['meta'], ensure_ascii=False)

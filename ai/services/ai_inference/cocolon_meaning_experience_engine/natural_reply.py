@@ -2058,6 +2058,16 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
         ending = 'と思った' if match['ending'].startswith('と') else ''
         written = _written_self_understanding_open_record(source)
         if written is None or not question.prompt_private.startswith(f'「{written[1]}」について、'):
+            # A person's explicit answer can resolve the focus without
+            # drawing conclusions about any of their separate past views.
+            if (ending and match['wish'].endswith('たい') and not source['past_user_records']
+                    and not (source['current'].get('memo_action') or '').strip()):
+                views = _written_self_understanding_open_views(source, allow_paragraphs=True)
+                if views is not None:
+                    priors, focus = views
+                    if (len(priors) > 1 and focus['activity'] == wish_stem
+                            and question.prompt_private.startswith(f'「{focus["focus"]}」について、')):
+                        return f'{wish}{ending}と聞けて、Emlisはうれしいです。'
             return f'{wish}{ending}んですね。'
         # Receive the earlier view once, then use the concrete condition and
         # wish in Emlis's own sentence. Neither fact alone implies a change.
@@ -2262,8 +2272,8 @@ _HISTORY_REINTERPRETATION = re.compile(
     r'捉え直したことに(?:触れ|応じ)|捉え直されています|測り直している(?:のだ|よう)'
     r'|(?:受け止め方|捉え方)が(?:少し)?変わっている')
 _HISTORY_AUTHORED_TIME = re.compile(r'以前|前回|先日|昨日|今日|その(?:時|とき)|当時|[0-9０-９]+日')
-_HISTORY_CURRENT_REASON = re.compile(
-    r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
+_HISTORY_REASON_CLAUSE = r'[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?'
+_HISTORY_CURRENT_REASON = re.compile(r'(?:その理由は|そう感じたのは)' + _HISTORY_REASON_CLAUSE)
 _HISTORY_OPEN_VERIFICATION = re.compile(
     r'[^「」『』。．.!！?？\r\n]{2,100}か(?:確かめ|確認し)たかった')
 _NEGATIVE_PRAISE_FEELING = r'(?:(?:嬉|うれ)しく(?:は)?なかった|(?:嬉|うれ)しいとは思わなかった|喜べなかった)'
@@ -2340,6 +2350,21 @@ def _preserve_history_open_verification(reply, request, writer, material, visibl
     return replace(reply, text=text)
 
 
+def _history_authored_reason(original, event, feeling):
+    action = (original.get('memo_action') or '').strip()
+    linked = _HISTORY_CURRENT_REASON.fullmatch(action)
+    if linked:
+        return linked['reason']
+    if not action:
+        appraisal, period, action = (original.get('memo') or '').strip().partition('。')
+        if not period or not re.fullmatch(
+                rf'{re.escape(event)}(?:のに|けれども?|けど)[、，,]?[ \t]*{re.escape(feeling)}', appraisal):
+            return None
+    # Accept another wording only when it identifies this record's feeling.
+    linked = re.fullmatch(rf'{re.escape(feeling)}のは' + _HISTORY_REASON_CLAUSE, action.strip())
+    return linked['reason'] if linked else None
+
+
 def preserve_distinct_initial_history_occasions(reply, request):
     """Repair a cross-record reinterpretation unsupported by either original."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -2369,11 +2394,17 @@ def preserve_distinct_initial_history_occasions(reply, request):
     if not reinterpreted and any(_HISTORY_AUTHORED_TIME.search(text) for text in written):
         return reply
     original = json.loads(request.material_json)['current']
-    reason = _HISTORY_CURRENT_REASON.fullmatch((original.get('memo_action') or '').strip())
+    event = focus['双方に書かれた出来事']
+    reason = _history_authored_reason(original, event, current)
     if reason is None:
         return reply
+    if _HISTORY_OPEN_VERIFICATION.fullmatch(reason):
+        text = (f'前の記録には「{previous}」と書いていましたね。'
+                f'今回は{event}のに、{current}んですね。\n\n'
+                f'{reason}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+        return replace(reply, text=text)
     text = (f'前の記録では「{previous}」と聞かせてくださいましたね。'
-            f'今回は「{current}」と書いて、その理由も「{reason["reason"]}」と伝えてくださいました。'
+            f'今回は「{current}」と書いて、その理由も「{reason}」と伝えてくださいました。'
             'その言葉をEmlisは大切に受け止めています。')
     return replace(reply, text=text)
 

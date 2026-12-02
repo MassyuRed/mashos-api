@@ -4297,9 +4297,17 @@ def _matching_original_choice_pairs(cases, *, godan=False, other_outcomes=()):
             pairs.append((first, second, verb, *compared))
     if len(pairs) == 1:
         return tuple(pairs)
-    # An additional record about the same object need not share the
-    # compared condition. Only competing matches affect the comparison.
-    if len({case[0] for pair in pairs for case in pair[:2]}) != 4:
+    witnesses = {case[0]: case for pair in pairs for case in pair[:2]}
+    if len(pairs) == 2 and len(witnesses) == 3 and pairs[0][2:] == pairs[1][2:]:
+        # Two contrasts can share one decision when all three written
+        # conditions state a different situation of the same subject.
+        subject = pairs[0][3] + 'が'
+        conditions = {case[3][0] for case in witnesses.values()}
+        if len(conditions) == 3 and all(case[3][0] == _original_choice_condition(case[2])
+                                        and case[3][0].startswith(subject)
+                                        for case in witnesses.values()):
+            return tuple(pairs)
+    if len(witnesses) != 4:
         return ()
     matching = [(a, b) for a, b in combinations(pairs, 2) if a[2] == b[2] and a[3] != b[3]
                 and len({case[0] for case in (*a[:2], *b[:2])}) == 4]
@@ -4633,7 +4641,10 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 graph_edges.extend(added)
                 exact_meanings.update(meanings)
             continue
-        witnesses = [case for pair in pairs for case in pair[:2]]
+        witnesses = list(dict.fromkeys(case for pair in pairs for case in pair[:2]))
+        if len(witnesses) == 3:
+            # The private proof reads each contrast in its anchor order.
+            witnesses.sort(key=lambda case: case[4] != pairs[0][0][4])
         refs, anchors, quotes, choices, _, endings = zip(*witnesses, strict=True)
         existing_choice = None
         if existing_refs.intersection(case[0] for case in cases.values()):
@@ -4641,8 +4652,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             if len(pairs) != 2 or len(shared) != 1:
                 continue
             existing_choice, = shared
-            # Only grow an already shown comparison when it is one whole pair
-            # in the same original choice, with a second disjoint pair.
+            # Only grow an already shown comparison when it is one whole
+            # pair in the same original choice.
             if (existing_choice['scope'] != 'across_records'
                     or not any(set(existing_choice['node_refs']) == {left[0], right[0]}
                                for left, right, *_ in pairs)):
@@ -4655,8 +4666,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         if (title_key in existing_titles and (existing_choice is None
                 or title_key != _primary_structure_text_key(existing_choice['title']))):
             continue
-        scene_count = '二つ' if len(pairs) == 1 else '四つ'
-        condition_labels = 'や'.join(pair[4] for pair in pairs)
+        scene_count = {2: '二つ', 3: '三つ', 4: '四つ'}[len(witnesses)]
+        condition_labels = 'や'.join(dict.fromkeys(pair[4] for pair in pairs))
         criterion = f'この{scene_count}の場面では、{condition_labels}によって、{target}を{verb}かが分かれました。'
         case_lines = [f'{choice[0]}ので、{target}を{ending}。' for choice, ending in zip(choices, endings, strict=True)]
         case_reading = ''.join(case_lines)

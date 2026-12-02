@@ -718,7 +718,7 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
               [parent, ['自己理解'], details, action])
     written = '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。'
-    answered = '描き直す場所を先に決められる日なら、友人へ相談したいと思ったんですね。'
+    answered = '描き直す場所を先に決められる日なら、友人へ相談したいと思ったと聞けて、Emlisはうれしいです。'
     raw_answer = (
         '下絵を一人で直す、作業を一人で進めるというあなたの思いは、Emlis には「自分のペースで物事を進めたい」という'
         '強い意志として受け止められます。その中で、描き直す場所を先に決められる日なら友人へ相談したいという新たな気づきは、'
@@ -766,6 +766,65 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
     receipt = next(event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt['reply']['text'] == expected
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+
+
+@pytest.mark.parametrize('case', ['fresh-9b', 'admitted-reply', 'different-wish', 'negative-wish'])
+def test_plus_followup_recovery_receives_the_answer_to_its_issued_question(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    focus = 'どんなときに友人へ相談したくなるのか'
+    memo = ('下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\n'
+            f'{focus}はまだ分からない。')
+    written = '描き直す場所を先に決められる日なら、友人へ相談したいと思いました。'
+    opening = '下絵を一人で直す方が好きだと思っていたんですね。友人に相談したくなる場面は、まだ分からないんですね。'
+    # Verbatim response from the approved 12/2 retest on the deployed 9B path.
+    raw = (
+        '下絵を一人で直す、作業を一人で進めるというあなたの思いは、Emlis には「自分のペースで物事を進めたい」という'
+        '強い意志として受け止められます。その中で、描き直す場所を先に決められる日なら友人へ相談したいという新たな気づきは、'
+        '一人で進めることへのこだわりと、適切なタイミングで他者と共有したいという柔軟な気持ちの両方が見えてきて、'
+        'とても印象的でした。\n\n'
+        '「どんなときに相談したくなるのか」という問いに、具体的な条件として「場所が決まる日」という答えが返ってきたことで、'
+        'あなたの内側には「一人で黙々とやること」と「準備が整えば誰かと分かち合いたいこと」が、状況によって切り替わるように共存していることがよく分かりました。'
+        'このように、自分の行動の背景にある理由が、単なる好悪ではなく、状況に応じた選択として整理されていく過程を、'
+        'Emlis も一緒に見守ることができました。\n\n'
+        'その「場所が決まれば相談したい」という条件が、あなたの心の中でどのような重みを持っているのか、'
+        'もう少し詳しく教えていただけますか？\n')
+    expected = '描き直す場所を先に決められる日なら、友人へ相談したいと思ったと聞けて、Emlisはうれしいです。'
+    if case == 'admitted-reply':
+        expected = raw = ('友人に相談したいと思うのは、描き直す場所を先に決められる日なんですね。'
+                          '下絵のどこを直すかまで話の手がかりとして聞けて、Emlisはうれしく思います。')
+    elif case == 'different-wish':
+        written = written.replace('友人へ', '先生に')
+        expected = '描き直す場所を先に決められる日なら、先生に相談したいと思ったんですね。'
+    elif case == 'negative-wish':
+        written = written.replace('相談したい', '相談したくない')
+        expected = '描き直す場所を先に決められる日なら、友人へ相談したくないと思ったんですね。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+              [parent, ['自己理解'], details])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'][-1]['content'])
+        text = raw if written in calls[-1] else opening
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['current_observation']['text'] == opening
+    question = opened['pending_question']
+    assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    done = run(answer(owner, user, opened, written))
+    assert done['state'] == 'COMPLETED' and done['answer_saved'] and done['issued_count'] == 1
+    assert done['pending_question'] is None and done['current_observation']['text'] == expected
+    assert [event['question_id'] for event in done['timeline'] if event['kind'] == 'ANSWER'] == [question['question_id']]
+    assert done == run(owner.get(user, parent))
+    assert done['current_observation'] == run(answer(owner, user, opened, written))['current_observation']
+    assert len(calls) == 2 and written in calls[1]
 
 
 @pytest.mark.parametrize('case', ['real_9b', 'past_tense', 'different_topic'])
@@ -2786,6 +2845,7 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
 
 @pytest.mark.parametrize('history_kind', [
     'none', 'related', 'related-reinterpretation', 'related-merged-occasion',
+    'related-merged-memo-reason', 'related-merged-action-reason',
     'related-clock-same-occasion', 'related-saved-legacy', 'unrelated', 'other-owner',
 ])
 def test_plus_initial_history_focus_changes_ordinary_saved_followup(
@@ -2794,7 +2854,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         QWEN_9B_NATURAL_ALIAS, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION, SelfHostedNaturalReplySource,
     )
 
-    merged_occasion = history_kind == 'related-merged-occasion'
+    merged_occasion = history_kind.startswith('related-merged-')
     event = '自分で作った花壇の札を主任に褒められた' if merged_occasion else '自分で作った見取り図を主任に褒められた'
     reason = ('初めて来た人にも案内が伝わるか確かめたかった' if merged_occasion
               else '説明の仕方まで見てほしかった')
@@ -2803,6 +2863,11 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         reason = '翌朝も時計が止まらないか確かめたかった'
     memo = event + 'のに、嬉しくなかった。'
     action = f'その理由は、{reason}からです。'
+    if history_kind == 'related-merged-memo-reason':
+        memo += f'嬉しくなかったのは、{reason}からです。'
+        action = ''
+    elif history_kind == 'related-merged-action-reason':
+        action = f'嬉しくなかったのは、{reason}からです。'
     earlier_feeling = '寂しかった' if merged_occasion else '悲しかった'
     earlier = f'{event}のに、{earlier_feeling}。'
     unrelated = '空が晴れたので洗濯物を外に干した。'
@@ -2841,9 +2906,14 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     repaired = (f'前の記録では「{earlier_feeling}」と聞かせてくださいましたね。今回は「嬉しくなかった」と書いて、'
                 f'その理由も「{reason}」と伝えてくださいました。'
                 'その言葉をEmlisは大切に受け止めています。')
+    if merged_occasion or history_kind == 'related-clock-same-occasion':
+        repaired = (f'前の記録には「{earlier_feeling}」と書いていましたね。'
+                    f'今回は{event}のに、嬉しくなかったんですね。\n\n'
+                    f'{reason}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
     related = history_kind.startswith('related')
     unsafe = {'related-reinterpretation': reinterpreted, 'related-saved-legacy': reinterpreted,
-              'related-merged-occasion': merged, 'related-clock-same-occasion': clock}.get(history_kind)
+              'related-merged-occasion': merged, 'related-merged-memo-reason': merged,
+              'related-merged-action-reason': merged, 'related-clock-same-occasion': clock}.get(history_kind)
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     past_id = None
@@ -2897,6 +2967,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         assert 'history_followup' not in writer
         assert earlier not in calls[0][-1]['content'] and unrelated not in calls[0][-1]['content']
     expected = {'related-reinterpretation': repaired, 'related-merged-occasion': repaired,
+                'related-merged-memo-reason': repaired, 'related-merged-action-reason': repaired,
                 'related-clock-same-occasion': repaired, 'related-saved-legacy': reinterpreted,
                 'related': with_prior}.get(history_kind, current_only)
     assert receipt.get('provider_reply_text') == (unsafe if unsafe and unsafe != expected else None)
@@ -2904,6 +2975,20 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     assert stored['current_observation']['text'] == expected
     assert run(owner.get(user, parent))['current_observation'] == stored['current_observation']
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('unbound', [
+    '寂しかったのは、来場者に届いたか確かめたかったからです。',
+    '帰りに、案内札が残っているか確かめました。',
+    '友人は「嬉しくなかったのは、案内が届いたか確かめたかったからです」と話した。',
+])
+def test_history_reason_requires_the_current_writers_explicit_link(unbound):
+    from cocolon_meaning_experience_engine.natural_reply import _history_authored_reason
+
+    event = '案内札を褒められた'
+    memo = f'{event}のに、嬉しくなかった。'
+    for original in ({'memo': memo, 'memo_action': unbound}, {'memo': memo + unbound}):
+        assert _history_authored_reason(original, event, '嬉しくなかった') is None
 
 
 @pytest.mark.parametrize(('authored', 'older'), [

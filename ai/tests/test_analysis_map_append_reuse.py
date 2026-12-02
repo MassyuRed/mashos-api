@@ -10,30 +10,59 @@ import analysis_cumulative_service as cumulative
 import analysis_job_progress as progress
 import analysis_merge_wire as wire
 import analysis_model_source as sources
+from analysis_semantic_map import prepare_semantic_map
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import CHOICE_RECORDS, choice_sql_source  # noqa: F401
 from test_analysis_v24_direct_capacity_recovery import bind_reply
 
 
-@pytest.mark.parametrize('change', ['append', 'plus-append', 'edited', 'source', 'tier', 'epoch', 'expired'])
+def test_production_packing_keeps_the_full_earlier_leaves_after_append():
+    notes = source_snapshot(32, tier='plus')
+    detail = ('机の上に置いた道具と替えの材料を一つずつ確かめました。' * 20)[:350]
+    for index, member in enumerate(notes['members']):
+        member['original']['memo'] = CHOICE_RECORDS[index % len(CHOICE_RECORDS)] + detail
+
+    def prepare(snapshot):
+        parent = prepare_semantic_map(OWNER, snapshot,
+            prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+            recover_witnessed_structures=True)
+        assert not sources.semantic_analysis_input_fits(parent)
+        return cumulative.prepare_semantic_history_batches(parent)
+
+    before = prepare(dict(notes, members=notes['members'][:-1]))
+    after = prepare(dict(notes, guard='analysis-db-cumulative-v1:' + 'b' * 64,
+        period_end='2026-11-01T08:01:00+00:00', now='2026-11-01T08:01:00+00:00'))
+    assert [len(stage.record_refs) for stage in before] == [3] * 10 + [1]
+    assert [len(stage.record_refs) for stage in after] == [3] * 10 + [2]
+    for old, current in zip(before[:-1], after[:-1]):
+        assert old.record_refs == current.record_refs
+        assert old.request_ref != current.request_ref
+        assert core._semantic_history_leaf_source(old) == core._semantic_history_leaf_source(current)
+    assert before[-1].record_refs == after[-1].record_refs[:-1]
+
+
+@pytest.mark.parametrize('change', ['append', 'plus-append', 'plus-expanded-tail', 'edited', 'source', 'tier', 'epoch', 'expired'])
 def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, choice_sql_source, change):
     import astor_job_queue as queue
     import astor_worker as worker
     from astor_self_structure_report import refresh_myprofile_latest_report
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 
-    plus = change == 'plus-append'
-    appends = change in {'append', 'plus-append'}
+    expands_tail = change == 'plus-expanded-tail'
+    plus = change.startswith('plus-')
+    appends = change == 'append' or plus
     _, db_rpc = sql_source
     db = choice_sql_source
     sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
     sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
-    notes = (['引き出しに入ったので、私は裁縫箱を選んだ。', '引き出しに入らなかったので、私は裁縫箱を選ばなかった。',
-             '列の案内を分担できたので、私は募金受付を引き受けた。', '列の案内を分担できなかったので、私は募金受付を引き受けなかった。']
-             if plus else ['私は朝に庭の土を見た。', '私は夕方に植木鉢へ水を足した。', '私は窓を開けた。'])
+    notes = list(CHOICE_RECORDS[:4]) if plus else [
+        '私は朝に庭の土を見た。', '私は夕方に植木鉢へ水を足した。', '私は窓を開けた。']
+    if expands_tail:
+        notes.append('私は夕方に庭の窓を閉めた。')
+    initial_count = 4 if expands_tail else 2
     plan = 'plus' if plus else 'premium'
     snapshot = source_snapshot(len(notes), tier=plan)
 
@@ -49,8 +78,8 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
 
     write('insert into auth.users values ($1)', OWNER)
     write('insert into public.profiles values ($1, $2)', OWNER, plan)
-    add_record(0)
-    add_record(1)
+    for index in range(initial_count):
+        add_record(index)
     seen, writes = [], []
 
     async def rpc(name, payload):
@@ -81,10 +110,29 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
 
     fits = sources.semantic_analysis_input_fits
     target_fits = sources.semantic_history_leaf_target_fits
-    monkeypatch.setattr(sources, 'semantic_analysis_input_fits',
-        lambda stage: type(stage) is not core.AnalysisSemanticMapInput and fits(stage))
-    monkeypatch.setattr(sources, 'semantic_history_leaf_target_fits',
-        lambda stage: len(stage.record_refs) == 1 and target_fits(stage))
+    if expands_tail:
+        initial_snapshot = dict(snapshot, members=snapshot['members'][:initial_count])
+        for member, memo in zip(initial_snapshot['members'], notes):
+            member['original']['memo'] = memo
+        sample = prepare_semantic_map(OWNER, initial_snapshot,
+            prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
+            recover_witnessed_structures=True)
+        refs = tuple(member.saved_record_ref for member in sample.frozen.members)
+        size = sources._semantic_message_bytes
+        leaf_size = size(core.prepare_semantic_leaf(sample, refs[:3]))
+        next_size = size(core.prepare_semantic_leaf(sample, refs))
+        monkeypatch.setattr(sources, 'SEMANTIC_LEAF_MAX_PROMPT_BYTES', (leaf_size + next_size) // 2)
+        # Scale the packing budget for a short fixture. The real serialized
+        # message bytes and the planner choose which leaf must grow.
+        first_parent_budget = size(sample) - 128
+        monkeypatch.setattr(sources, 'semantic_analysis_input_fits',
+            lambda stage: fits(stage) and (type(stage) is not core.AnalysisSemanticMapInput
+                                          or size(stage) <= first_parent_budget))
+    else:
+        monkeypatch.setattr(sources, 'semantic_analysis_input_fits',
+            lambda stage: type(stage) is not core.AnalysisSemanticMapInput and fits(stage))
+        monkeypatch.setattr(sources, 'semantic_history_leaf_target_fits',
+            lambda stage: len(stage.record_refs) == 1 and target_fits(stage))
     monkeypatch.setattr(progress, '_map_append_cache', {})
     monkeypatch.setattr(cumulative, '_rpc', rpc)
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
@@ -124,12 +172,12 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         first = await generate(first_source)
         assert len(writes) == 1 and first['content_text'] and first['meta']['nodes']
         assert set(progress._map_append_cache) == {OWNER}
-        assert seen == ([('LEAF', phase, records) for records in ((1,), (2,)) for phase in phases]
-                        + [('MERGE', phase, (1, 2)) for phase in phases])
+        first_leaves = ((1, 2, 3), (4,)) if expands_tail else ((1,), (2,))
+        assert seen == ([('LEAF', phase, records) for records in first_leaves for phase in phases]
+                        + [('MERGE', phase, tuple(range(1, initial_count + 1))) for phase in phases])
         seen.clear()
-        add_record(2)
-        if plus:
-            add_record(3)
+        for index in range(initial_count, len(notes)):
+            add_record(index)
         if change == 'edited':
             write('update public.emotions set memo=$1 where id=$2',
                 '私は午後に土を見た。', snapshot['members'][0]['original']['id'])
@@ -142,7 +190,7 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         assert len(writes) == 2 and second['report_id'] != first['report_id']
         assert second['content_text'] and second['meta']['nodes']
         first_new = 3 if appends else 1
-        leaf_records = [(number,) for number in range(first_new, len(notes) + 1)]
+        leaf_records = [(4, 5)] if expands_tail else [(number,) for number in range(first_new, len(notes) + 1)]
         merge_records = tuple(range(1, len(notes) + 1))
         assert seen == ([('LEAF', phase, records) for records in leaf_records for phase in phases]
                         + [('MERGE', phase, merge_records) for phase in phases])
@@ -152,8 +200,8 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         if plus:
             previous_titles = [axis['title'] for axis in first['meta']['overview']['primary_structures']]
             current_titles = [axis['title'] for axis in current['meta']['overview']['primary_structures']]
-            assert len(previous_titles) == 1 and len(current_titles) == 2
-            assert current_titles[:1] == previous_titles
+            assert len(previous_titles) == (2 if expands_tail else 1) and len(current_titles) == 2
+            assert current_titles[:len(previous_titles)] == previous_titles
             write("update public.profiles set subscription_tier='free' where id=$1", OWNER)
             seen.clear()
             assert (await worker._run_map_job(claim, refresh_myprofile_latest_report))['status'] == 'empty'
@@ -161,9 +209,11 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         original, updated = [write['p_private_evidence']['graph']['meaning_review']['history_synthesis']
             for write in writes]
         if appends:
-            assert updated['leaf_receipts'][:2] == original['leaf_receipts']
-            for old, historical in zip(original['leaf_candidates'], updated['leaf_candidates']):
+            reused = 1 if expands_tail else 2
+            assert updated['leaf_receipts'][:reused] == original['leaf_receipts'][:reused]
+            for old, historical in zip(original['leaf_candidates'][:reused], updated['leaf_candidates']):
                 assert historical == dict(old, prior_parent_request_ref=original['parent_request_ref'])
+            assert all('prior_parent_request_ref' not in leaf for leaf in updated['leaf_candidates'][reused:])
         else:
             assert not any('prior_parent_request_ref' in leaf for leaf in updated['leaf_candidates'])
         for owner in list(progress._map_append_cache):
