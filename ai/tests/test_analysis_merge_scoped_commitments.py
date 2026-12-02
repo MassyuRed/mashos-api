@@ -117,6 +117,47 @@ def test_grouped_merge_recovers_a_choice_complete_in_its_own_action_field(varian
     assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
 
 
+@pytest.mark.parametrize('variant', [
+    'written', 'other-object', 'other-container', 'wish', 'fits-but-refused', 'does-not-fit-but-accepted',
+])
+def test_grouped_merge_compares_two_choices_linked_to_written_container_fit(variant):
+    accepted = '焼き物の教室で、道具箱に入る長さだったので、私は持ち手の長いへらを選びました。'
+    refused = '持ち手の長いへらは道具箱に入らなかったので、私はそのへらを選びませんでした。'
+    if variant == 'other-object':
+        refused = refused.replace('持ち手の長いへらは', '持ち手の短いへらは')
+    if variant == 'other-container':
+        refused = refused.replace('道具箱', '筆箱')
+    if variant == 'wish':
+        refused = refused.replace('選びませんでした', '選ばないつもりです')
+    quotes = [accepted, refused]
+    if variant == 'fits-but-refused':
+        quotes.append(accepted.replace('選びました', '選びませんでした'))
+    if variant == 'does-not-fit-but-accepted':
+        quotes.append(refused.replace('選びませんでした', '選びました'))
+    fields = [dict(field=i, record=i, field_path='memo', source_role='ORIGINAL_INPUT', text=quote,
+                   fragment_is_complete_field=True) for i, quote in enumerate(quotes, 1)]
+    nodes = [dict(node_id=f'n{i}', perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+        evidence=[dict(field=i, quote=quote)])]) for i, quote in enumerate(quotes[:2], 1)]
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    result = core._v3_read_grouped_merge_choices(prepared, dict(fields=fields, field_manifest=fields), nodes, retained)
+    if variant != 'written':
+        assert result == retained == []
+        return
+
+    axis, = result
+    assert axis['scope'] == 'across_records' and axis['node_refs'] == ['n1', 'n2']
+    assert '道具箱に入るかどうか' in axis['criterion']
+    assert '焼き物の教室で、道具箱に入る長さだったので' in axis['description']
+    assert '持ち手の長いへらを選びませんでした' in axis['description']
+    group = retained[0][1]['witnessed_grouped_merge_choices']
+    assert [node['units'][0]['evidence'][0]['quote'] for node in group['nodes']] == quotes
+    edge, = group['edges']
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+    assert '道具箱に入らなかった' in edge['label']
+
+
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source
