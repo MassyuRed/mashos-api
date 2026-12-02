@@ -41,6 +41,39 @@ CHOICE_RECORDS = (
 )
 
 
+@pytest.mark.parametrize(('positive_condition', 'negative_condition', 'opposite_outcome', 'expected'), [
+    ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', False, True),
+    ('返す時刻を夕方までと決められた', '返す場所が決まらなかった', False, False),
+    ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', True, False),
+    ('返す時刻を指定されたものの予算が余った', '返す時刻を指定されたものの予算が足りなかった', False, False),
+])
+def test_merge_can_compare_explicit_choices_bound_to_the_same_written_deadline(
+        positive_condition, negative_condition, opposite_outcome, expected):
+    quotes = (positive_condition + 'ので、私はフィルムカメラの貸し出しを引き受けました。',
+              negative_condition + 'ので、私はフィルムカメラの貸し出しを引き受けませんでした。')
+    fields = [dict(field=index, source_role='ORIGINAL_INPUT', field_path=path, text=quote)
+              for index, (path, quote) in enumerate(zip(('memo', 'memo_action'), quotes, strict=True), 1)]
+    sentences = core._semantic_display_sentences({'fields': fields})
+    cases = []
+    for field in fields:
+        index = field['field']
+        target, choice, plain, ending = core._original_complete_choice(field, field['text'], sentences)
+        assert target == 'フィルムカメラの貸し出し'
+        cases.append((f'n{index}', f'n{index}.u1.e1', field['text'], choice, plain, ending))
+
+    assert core._matching_original_choice_pairs(cases) == ()
+    contradictions = [(positive_condition, '引き受けなかった')] if opposite_outcome else []
+    pairs = core._matching_original_choice_pairs(cases, godan=True, other_outcomes=contradictions)
+    if expected:
+        assert pairs == ((*cases, '引き受ける', '返す時刻', '返す時刻が決まったかどうか'),)
+        conditions_and_choices = tuple(case[3] for case in cases)
+        assert core._v3_choice_contrast_edge(['n1', 'n2'], conditions_and_choices, []) is None
+        edge = core._v3_choice_contrast_edge(['n1', 'n2'], conditions_and_choices, [], compact=True)
+        assert edge['label'] == '／'.join(f'{condition}→{action}' for condition, action, *_ in conditions_and_choices)
+    else:
+        assert pairs == ()
+
+
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source

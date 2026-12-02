@@ -3990,11 +3990,12 @@ def _v3_source_contrast_edge(material, nodes, axes, edges):
     return _v3_choice_contrast_edge(refs, pair, edges)
 
 
-def _v3_choice_contrast_edge(refs, pair, edges, *, units=None):
+def _v3_choice_contrast_edge(refs, pair, edges, *, units=None, compact=False):
     if any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
             and {edge['from'], edge['to']} == set(refs) for edge in edges):
         return None
-    label = '／'.join(f'{condition} → {action}' for condition, action, *_ in pair)
+    arrow = '→' if compact else ' → '
+    label = '／'.join(f'{condition}{arrow}{action}' for condition, action, *_ in pair)
     if not _semantic_map_text(label, 80):
         return None
     left, right = units if units is not None else [ref + '.u1' for ref in refs]
@@ -4264,10 +4265,21 @@ _COMPARED_CHOICE_FORMS = (
     ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
+_SET_TIME_CONDITION = re.compile(
+    r'(?P<subject>[一-鿿々]{1,8}[うくぐすつぬぶむる](?:時刻|時間|期限))を'
+    r'(?:朝|昼|正午|午後|夕方|夜|[0-9０-９一二三四五六七八九十]{1,4}時(?:半|[0-9０-９一二三四五六七八九十]{1,4}分)?)'
+    r'(?:まで)?と決められた')
 _CONCESSIVE_CHOICE = re.compile(
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
     r'(?:ても|たとしても|たけれど(?:も)?)[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
     r'(?P<action>[^、，,。．.\r\n]+)[。．.]?')
+
+
+def _set_time_contrast(positive, negative):
+    match = _SET_TIME_CONDITION.fullmatch(positive)
+    if match is not None and negative == match['subject'] + 'が決まらなかった':
+        return match['subject']
+    return None
 
 
 def _contrasting_choice_conditions(positive, negative, *, godan=False):
@@ -4284,6 +4296,8 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
     left, right = _CONDITION_SUBJECT.match(positive), _CONDITION_SUBJECT.match(negative)
     if left and right and left[1] == right[1]:
         return left[1], f'{left[1]}の状況'
+    if godan and (subject := _set_time_contrast(positive, negative)) is not None:
+        return subject, f'{subject}が決まったかどうか'
     return None
 
 
@@ -4703,7 +4717,11 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                    and {edge['from'], edge['to']} == endpoints for edge in edges):
                 continue
             units = [case[1].rsplit('.', 1)[0] for case in (left, right)]
-            edge = _v3_choice_contrast_edge([left[0], right[0]], (left[3], right[3]), graph_edges, units=units)
+            pair = left[3], right[3]
+            edge = _v3_choice_contrast_edge([left[0], right[0]], pair, graph_edges, units=units)
+            if edge is None and godan and _set_time_contrast(left[3][0], right[3][0]):
+                # Keep both written conditions and choices by compacting only the arrow spacing.
+                edge = _v3_choice_contrast_edge([left[0], right[0]], pair, graph_edges, units=units, compact=True)
             if edge is None:
                 break
             added_edges.append(edge)
