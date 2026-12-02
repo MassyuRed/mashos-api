@@ -2993,8 +2993,11 @@ def _receive_initial_reported_relief(reply, original):
     report, reason = written.group('report', 'reason')
     if not source_context_allows_finite_hints(reason) or _WRITER_RELATIVE_REASON.search(reason):
         return reply
-    if reply.text != (f'{report}、安心されたんですね。'
-                      f'{reason}ことが、その平穏な気持ちにつながったのですね。'):
+    restatement = f'{report}、安心されたんですね。'
+    if reply.text not in (
+        restatement + f'{reason}ことが、その平穏な気持ちにつながったのですね。',
+        restatement + f'{reason}ことで、心が平穏な気持ちになれたのですね。',
+    ):
         return reply
     return replace(reply, text=f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。')
 

@@ -2789,7 +2789,8 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize('case', ['captured', 'another_confirmation', 'already_responds', 'two_feelings'])
+@pytest.mark.parametrize('case', ['captured', 'captured_again', 'another_confirmation',
+                                 'already_responds', 'two_feelings'])
 def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
@@ -2803,6 +2804,9 @@ def test_free_responds_to_the_written_reason_for_relief(natural_case, qdb, monke
     # Actual Free reply from the authorized mixed trial job-dc7tr597lnhs738b0bag.
     raw = f'{report}、安心されたんですね。{reason}ことが、その平穏な気持ちにつながったのですね。'
     expected = f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。'
+    if case == 'captured_again':
+        # Actual Free reply from the partitioned trial job-dc7u54u8bjmc73ct1jsg.
+        raw = f'{report}、安心されたんですね。{reason}ことで、心が平穏な気持ちになれたのですね。'
     if case == 'already_responds':
         raw = expected = (f'{report}て、{reason}んですね。'
                           '一緒に確かめられて安心したと聞いて、Emlisもほっとしました。')
