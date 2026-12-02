@@ -1529,7 +1529,7 @@ def test_v3_recovers_only_independent_complete_original_choice_groups(variant):
     assert all(bind['criterion'] + bind['case_reading'] == axis['description'] for axis, bind in retained)
 
 
-@pytest.mark.parametrize('counterevidence', ['same_condition', 'other_person', 'scoped'])
+@pytest.mark.parametrize('counterevidence', ['same_condition', 'other_person', 'scoped', 'scoped_budget'])
 @pytest.mark.parametrize('authored_axis', [False, True])
 def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
         monkeypatch, counterevidence, authored_axis):
@@ -1546,14 +1546,20 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
     )
     hidden = '手袋が使えたので、' + ('姉は' if counterevidence == 'other_person' else '私は') + '温室の苗の移動を断った。'
     spare = '午後は帰宅して玄関の靴を片づけてから本棚の埃を拭き取り，下の段に置いた雑誌を紙袋にまとめた。'
-    if counterevidence == 'scoped':
+    scoped_counterexample = counterevidence in ('scoped', 'scoped_budget')
+    competing_scopes = counterevidence == 'scoped_budget'
+    if scoped_counterexample:
         hidden = '手袋が使えても、受付当番が重なった日には、私は温室の苗の移動を断った。'
+    if competing_scopes:
+        notes = (*notes[:3], '展示箱が使えたので、私は石膏の模型を買った。',
+                 '展示箱が破れていたので、私は石膏の模型を買わなかった。', '玄関先で雨が止むのを待った。')
+        spare = '展示箱が使えても、午後の受付当番と片づけの時間が重なった日には、私は石膏の模型を買わなかった。'
     snapshot = source_snapshot(len(notes), 'plus')
     for member, note in zip(snapshot['members'], notes, strict=True):
         member['original'].update(memo=note, memo_action='')
     snapshot['members'][2]['original']['memo_action'] = hidden
-    if counterevidence == 'scoped':
-        snapshot['members'][3]['original']['memo_action'] = spare
+    if scoped_counterexample:
+        snapshot['members'][-1 if competing_scopes else 3]['original']['memo_action'] = spare
     parent = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
     refs = tuple(member.saved_record_ref for member in parent.frozen.members)
@@ -1570,11 +1576,11 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
             codec = merge.response_codec(messages)
             if phase == 'PLAN':
                 expanded = codec.decode(authored) if codec else authored
-                if drop_fields or (kind == 'MERGE' and counterevidence == 'scoped'):
+                if drop_fields or (kind == 'MERGE' and scoped_counterexample):
                     kept = [node for node in expanded['nodes']
                             if node['units'][0]['evidence'][0]['field'] not in drop_fields]
                     assert len(kept) == len(expanded['nodes']) - len(drop_fields)
-                    if kind == 'MERGE' and counterevidence == 'scoped':
+                    if kind == 'MERGE' and scoped_counterexample:
                         kept.sort(key=lambda node: node['units'][0]['evidence'][0]['field'] == hidden_field)
                     expanded['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(kept, 1)]
                     authored = codec.encode(expanded) if codec else expanded
@@ -1595,6 +1601,13 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
                         criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
                         case_reading=notes[0].replace('引き受けた。', '引き受けました。')
                         + notes[1].replace('断った。', '断りました。') + '両日で手袋の状況が違いました。'))
+                    if competing_scopes:
+                        expanded['primary_structures'].append(dict(
+                            anchors=['n4.u1.e1', 'n5.u1.e1'], scope='across_records',
+                            heading='石膏の模型を買う条件', decision_factor='展示箱の状況',
+                            criterion='石膏の模型を買うかは、展示箱の状況で決めています。',
+                            case_reading=notes[3].replace('買った。', '買いました。')
+                            + notes[4].replace('買わなかった。', '買いませんでした。') + '両日で展示箱の状況が違いました。'))
                 authored = codec.encode(expanded)
             raw = merge.compact_json(authored)
             receipt = dict(phase=phase, messages_sha256=core.semantic_map_hash(messages),
@@ -1608,30 +1621,35 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
         return packet
 
     leaves = (core.prepare_semantic_leaf(parent, refs[:3]), core.prepare_semantic_leaf(parent, refs[3:]))
-    omitted_in_leaves = [(hidden_field,), (fields[spare],) if counterevidence == 'scoped' else ()]
+    omitted_in_leaves = [(hidden_field,), (fields[spare],) if scoped_counterexample else ()]
     bound_leaves = tuple((leaf, response(leaf, packet_for(leaf, drop_fields=omitted_fields)))
                          for leaf, omitted_fields in zip(leaves, omitted_in_leaves, strict=True))
     full = core.prepare_semantic_merge(parent, bound_leaves)
     assert hidden in full.material_json and json.loads(full.material_json)['omitted_ranges'] == []
     full_size = len(core.semantic_map_canonical(full.messages()).encode('utf-8'))
-    if counterevidence == 'scoped':
+    if scoped_counterexample:
         with monkeypatch.context() as smaller_budget:
             smaller_budget.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', 1)
             too_large = core.prepare_semantic_merge(parent, bound_leaves)
             assert hidden not in too_large.material_json
+            if competing_scopes:
+                assert core._prefer_complete_scoped_choice_fields(json.loads(too_large.material_json),
+                    json.loads(full.material_json)['fields']) == {hidden_field, fields[spare]}
     monkeypatch.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', full_size - 1)
     bounded = core.prepare_semantic_merge(parent, bound_leaves)
     material = json.loads(bounded.material_json)
-    omitted_text = spare if counterevidence == 'scoped' else hidden
+    omitted_text = spare if scoped_counterexample else hidden
     assert material['omitted_ranges'] == [dict(field=fields[omitted_text], ranges=[[0, len(omitted_text)]],
         reason='NO_LEAF_EVIDENCE')]
     assert omitted_text not in bounded.material_json and omitted_text not in core.semantic_map_canonical(bounded.messages())
+    if competing_scopes:
+        assert len(core.semantic_map_canonical(bounded.messages()).encode('utf-8')) <= full_size - 1
     packet = packet_for(bounded)
     assert omitted_text not in core.semantic_map_canonical(packet)
     result = core.build_semantic_stage(bounded, response(bounded, packet))
     public = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
     expected = ([] if counterevidence == 'same_condition' else ['温室の苗の移動を引き受ける条件'])
-    if counterevidence != 'other_person' or not authored_axis:
+    if not competing_scopes and (counterevidence != 'other_person' or not authored_axis):
         expected.append('石膏の模型を買う条件')
     assert [axis['title'] for axis in public['overview']['primary_structures']] == expected
     private = result.artifact.private_evidence()['graph']
@@ -1639,10 +1657,11 @@ def test_v24_bounded_merge_reads_only_supported_complete_counterevidence(
     if authored_axis and counterevidence == 'other_person':
         assert public['overview']['primary_structures'][0]['criterion'].endswith('手袋の状況で決めています。')
     scoped, _ = service.map_projection_for_plan(public, 'plus')
-    assert len(scoped['edges']) == len(expected) + int(counterevidence == 'scoped')
+    assert len(scoped['edges']) == len(expected) + int(scoped_counterexample)
     action_roots = [root for node in private['nodes'] for root in node['evidence_refs'] if root['field_path'] == 'memo_action']
-    if counterevidence == 'scoped':
+    if scoped_counterexample:
         assert action_roots
+        assert 'だけでは' in public['overview']['primary_structures'][0]['criterion']
         assert '受付当番が重なった日には' in public['overview']['primary_structures'][0]['description']
         assert any('受付当番が重なった日には' in edge['label'] for edge in scoped['edges'])
     else:

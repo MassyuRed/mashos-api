@@ -446,25 +446,30 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     assert len(calls) == 2 and len(seen) == 1
 
 
-@pytest.mark.parametrize('focus,action,answer', [
+@pytest.mark.parametrize('focus,action,answer,lead_in', [
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '',
-     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'),
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'たとえば、'),
     ('どんなときに散歩に出たくなるのかはまだ分からない。',
      '',
-     '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。'),
+     '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。', 'たとえば、'),
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '水槽のふたを閉じた。',
-     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'),
+     'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'たとえば、'),
     ('店の手書きの案内を作るのは好きだと思っていました。どんなときに案内を書きたくなるのかはまだ分からない。',
      '玄関の窓を閉じた。',
-     '書くところを先に自分で選べる日なら、案内を書きたいと思いました。'),
+     '書くところを先に自分で選べる日なら、案内を書きたいと思いました。', 'たとえば、'),
     ('台所の片づけを人と進めるのは苦手だと思っていました。どんなときに家族へ声をかけたくなるのかはまだ分からない。',
      '物置の扉を閉じた。',
-     '分け方を先に相談できる朝なら、家族へ声をかけたいと思いました。'),
+     '分け方を先に相談できる朝なら、家族へ声をかけたいと思いました。', 'たとえば、'),
+    pytest.param(
+        '花壇の手入れは一人でする方が好きだと思っていました。どんなときに花壇の手入れに加わりたくなるのかはまだ分からない。',
+        '封筒を箱に入れた。',
+        '途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思いました。', 'ただ、',
+        id='negative-answer'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
-                                                                               focus, action, answer):
+                                                                               focus, action, answer, lead_in):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
     from cocolon_meaning_experience_engine.piece_v1c import (
@@ -503,14 +508,23 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     blocks = [focus, *action_blocks, answer]
     seen = _provider(monkeypatch, state['case_id'], blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    composed = [f'{focus}たとえば、{answer}', *action_blocks]
+    composed = [f'{focus}{lead_in}{answer}', *action_blocks]
     for candidate, allowed in ((tuple(composed), False),
-                               ((f'{focus}たとえば、{lost_condition}', *action_blocks), True)):
+                               ((f'{focus}{lead_in}{lost_condition}', *action_blocks), True),
+                               ((f'{focus}そのおかげで、{answer}', *action_blocks), True)):
         text = '\n\n'.join(candidate)
         altered = PieceArtifact(candidate, text, sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))
         with pytest.raises(PieceContractError):
             validate_piece_model_preservation(meaning, plan, altered, allow_bound_editorial=allowed)
+    if lead_in == 'ただ、':
+        previous = (f'{focus}たとえば、{answer}', *action_blocks)
+        text = '\n\n'.join(previous)
+        stored = PieceArtifact(previous, text, sha256(text.encode()).hexdigest(),
+                               'short_essay', ('short_essay',))
+        validate_piece_model_preservation(meaning, plan, stored, allow_bound_editorial=True)
+        with pytest.raises(PieceContractError):
+            validate_piece_model_preservation(meaning, plan, stored)
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state,
                                      expected_blocks=composed, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(composed)

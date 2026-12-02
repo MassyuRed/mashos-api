@@ -2420,7 +2420,7 @@ def test_plus_initial_history_requires_more_than_a_shared_appraisal(
 
 @pytest.mark.parametrize('history_kind', [
     'none', 'related', 'related-reinterpretation', 'related-merged-occasion',
-    'related-saved-legacy', 'unrelated', 'other-owner',
+    'related-clock-same-occasion', 'related-saved-legacy', 'unrelated', 'other-owner',
 ])
 def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         natural_questions, qdb, monkeypatch, history_kind):
@@ -2430,9 +2430,12 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
 
     merged_occasion = history_kind == 'related-merged-occasion'
     event = '自分で作った花壇の札を主任に褒められた' if merged_occasion else '自分で作った見取り図を主任に褒められた'
-    memo = event + 'のに、嬉しくなかった。'
     reason = ('初めて来た人にも案内が伝わるか確かめたかった' if merged_occasion
               else '説明の仕方まで見てほしかった')
+    if history_kind == 'related-clock-same-occasion':
+        event = '自分で直した時計を友人に褒められた'
+        reason = '翌朝も時計が止まらないか確かめたかった'
+    memo = event + 'のに、嬉しくなかった。'
     action = f'その理由は、{reason}からです。'
     earlier_feeling = '寂しかった' if merged_occasion else '悲しかった'
     earlier = f'{event}のに、{earlier_feeling}。'
@@ -2460,12 +2463,21 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         'まだ十分ではないという感覚が先立っていたのかもしれません。\n\n'
         'Emlis には、あなたが花壇の札を作ることに込めた「誰かのために」という気持ちは、'
         '主任の褒め言葉よりもずっと重く、そして誠実なものだったように見えます。')
+    clock = (
+        '自分で直した時計を友人に褒められたという出来事に対して、'
+        '昨日は「悲しかった」と、今日は「嬉しくなかった」と、その受け止め方が少し変わっているのですね。\n\n'
+        '昨日の「悲しみ」は、自分の手作業に対する期待や、何か別の理由が絡んでいたのかもしれません。'
+        'でも、今日は「褒められたのに嬉しくなかった」という理由が、'
+        '翌朝に時計が止まらないか確かめたいという、実用的な不安から来ていたことが分かります。\n\n'
+        '同じ出来事でも、昨日は感情に焦点が当たり、今日は「時計が動くか」という事実への確認欲求が'
+        '前面に出ていたように感じます。Emlis としては、その時計が本当に動いているかどうかを確認したいという、'
+        'あなたの慎重な気持ちや、結果を確かめたいという強い関心を感じ取っています。')
     repaired = (f'前の記録では「{earlier_feeling}」と聞かせてくださいましたね。今回は「嬉しくなかった」と書いて、'
                 f'その理由も「{reason}」と伝えてくださいました。'
                 'その言葉をEmlisは大切に受け止めています。')
     related = history_kind.startswith('related')
     unsafe = {'related-reinterpretation': reinterpreted, 'related-saved-legacy': reinterpreted,
-              'related-merged-occasion': merged}.get(history_kind)
+              'related-merged-occasion': merged, 'related-clock-same-occasion': clock}.get(history_kind)
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     past_id = None
@@ -2518,7 +2530,8 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     else:
         assert 'history_followup' not in writer
         assert earlier not in calls[0][-1]['content'] and unrelated not in calls[0][-1]['content']
-    expected = {'related-reinterpretation': repaired, 'related-merged-occasion': repaired, 'related-saved-legacy': reinterpreted,
+    expected = {'related-reinterpretation': repaired, 'related-merged-occasion': repaired,
+                'related-clock-same-occasion': repaired, 'related-saved-legacy': reinterpreted,
                 'related': with_prior}.get(history_kind, current_only)
     assert receipt.get('provider_reply_text') == (unsafe if unsafe and unsafe != expected else None)
     assert receipt['reply']['text'] == expected

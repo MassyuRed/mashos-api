@@ -7833,20 +7833,44 @@ def prepare_semantic_merge(parent, leaves):
         fragment_scalar_range=[0, len(text)], fragment_is_complete_field=True,
         semantic_coverage='UNASSESSED') for number, text, _, _ in parent.fields],
         omitted_ranges=[])
+
+    def fits(stage):
+        payload = semantic_map_canonical(stage.messages()).encode('utf-8')
+        return len(payload) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES
+
     full_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, full_material)
-    if len(semantic_map_canonical(full_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
+    if fits(full_stage):
         return full_stage
+    bounded_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, material)
     if (parent.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
             and not parent.active_source_updates and not parent.map_correction_sources_json
             and (restored := _prefer_complete_scoped_choice_fields(material, full_material['fields']))):
-        preferred = {field['field']: field for field in fragments}
-        preferred.update((field['field'], field) for field in full_material['fields'] if field['field'] in restored)
-        preferred_material = dict(material, fields=[preferred[number] for number in sorted(preferred)],
-            omitted_ranges=[entry for entry in omitted if entry['field'] not in restored])
-        preferred_stage = _semantic_history_stage(parent, 'MERGE', ordered, leaves, preferred_material)
-        if len(semantic_map_canonical(preferred_stage.messages()).encode('utf-8')) <= SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES:
+        fragments_by_number = {field['field']: field for field in fragments}
+        scoped_by_number = {field['field']: field for field in full_material['fields'] if field['field'] in restored}
+
+        def restored_stage(selected):
+            fields = dict(fragments_by_number)
+            fields.update((number, scoped_by_number[number]) for number in selected)
+            preferred = dict(material, fields=[fields[number] for number in sorted(fields)],
+                omitted_ranges=[entry for entry in omitted if entry['field'] not in selected])
+            return _semantic_history_stage(parent, 'MERGE', ordered, leaves, preferred)
+
+        preferred_stage = restored_stage(restored)
+        if fits(preferred_stage):
             return preferred_stage
-    return _semantic_history_stage(parent, 'MERGE', ordered, leaves, material)
+        if len(restored) > 1:
+            # Complete fields are optional; an oversized field must not keep
+            # another comparison's evidence out of the bounded source.
+            selected = set()
+            for number in sorted(restored):
+                trial = selected | {number}
+                if trial == restored:  # The all-restored stage is already over budget.
+                    break
+                candidate = restored_stage(trial)
+                if fits(candidate):
+                    selected.add(number)
+                    bounded_stage = candidate
+    return bounded_stage
 
 
 def build_semantic_stage(stage, response):

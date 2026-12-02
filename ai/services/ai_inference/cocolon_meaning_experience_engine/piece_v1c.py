@@ -1041,14 +1041,15 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         return realized, edits, ('short_essay',)
     answered = answered_self_understanding_paragraphs(meaning)
     if answered is not None and blocks == answered[0]:
-        _, paragraphs, example = answered
+        _, stored_paragraphs, linked_answer = answered
+        paragraphs = stored_paragraphs[0]
         try:
             _validate_text_envelope('\n\n'.join(paragraphs), paragraphs, 'short_essay')
         except PieceContractError:
             # Keep the admitted text if the connective exceeds the essay limit.
             return blocks, (), ('short_essay',)
         node, = meaning.supplemental.graph.nodes
-        edit = (meaning.supplemental.envelope.source_record_id, node.node_id, 0, blocks[-1], example)
+        edit = (meaning.supplemental.envelope.source_record_id, node.node_id, 0, blocks[-1], linked_answer)
         return paragraphs, (edit,), ('short_essay',)
     pairs = refined_meaning_parts(meaning, plan) if type(meaning) is PieceRefinedMeaning else ((meaning, plan),)
     result, edits, offset = [], [], 0

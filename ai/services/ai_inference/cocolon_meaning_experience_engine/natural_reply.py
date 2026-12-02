@@ -2141,9 +2141,10 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
     return replace(reply, text=separated + reception)
 
 
-_HISTORY_SAME_OCCASION = re.compile(r'同じ(?:出来事|場面)(?:に対して|について|を)')
+_HISTORY_SAME_OCCASION = re.compile(r'同じ(?:出来事|場面)(?:に対して|について|を|でも)')
 _HISTORY_REINTERPRETATION = re.compile(
-    r'捉え直したことに(?:触れ|応じ)|捉え直されています|測り直している(?:のだ|よう)')
+    r'捉え直したことに(?:触れ|応じ)|捉え直されています|測り直している(?:のだ|よう)'
+    r'|(?:受け止め方|捉え方)が(?:少し)?変わっている')
 _HISTORY_AUTHORED_TIME = re.compile(r'以前|前回|先日|昨日|今日|その(?:時|とき)|当時|[0-9０-９]+日')
 _HISTORY_CURRENT_REASON = re.compile(
     r'(?:その理由は|そう感じたのは)[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?')
@@ -2598,6 +2599,19 @@ _INITIAL_CALM_TIED_TO_EVENT = re.compile(
 _INITIAL_CALM_WHOLE_DAY = re.compile(
     r'(?<=[。！？])[ \t\r\n]*(?P<claim>(?:平穏|穏やか)な気持ちで'
     r'(?:過ごされた|過ごした|過ごせた)一日だった(?:ようです(?:ね)?|のですね|んですね)。)\s*\Z')
+_INITIAL_AUTHORED_DAILY_ATMOSPHERE = re.compile(
+    r'静か|しずか|和やか|なごやか|のどか|のんびり|普段|ふだん|いつも|日常|暮らし|毎日|習慣')
+_INITIAL_DAILY_ATMOSPHERE = (
+    r'(?:(?:静か|穏やか)な(?:日常|暮らし|毎日)|(?:その|この)(?:静か|穏やか)な(?:時間|ひととき))'
+    r'の(?:一部|一場面|ひと[こコ]ま|一[こコ]ま)')
+_INITIAL_CALM_STRENGTH_GROWTH = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?P<claim>その(?:「平穏」|平穏)な気持ち[、，][ \t]*'
+    r'中程度の(?:強さ|強度)で穏やかに広がっているように感じます。)')
+_INITIAL_CALM_SHARED_REACTION = re.compile(
+    r'(?<=[。！？])[ \t\r\n]*(?P<claim>[^。！？、，\r\n]{1,65}(?:心穏やか|穏やか)に過ごせた'
+    r'(?:その)?(?:瞬間|ひととき)[、，][ \t]*Emlis[ \t]*も[ \t]*一緒に'
+    r'(?:(?:安心|安堵)と喜び|喜びと(?:安心|安堵))を感じ(?:ています|ました)。)\s*\Z')
+_INITIAL_AUTHORED_JOY = re.compile(r'嬉|うれし|喜|よかった|良かった|幸せ|しあわせ|楽しか|わくわく|ワクワク')
 _INITIAL_AUTHORED_RELIEF = re.compile(r'ゆったり|ゆっくりでき|胸を[な撫]でおろ|肩の力が抜け|気が楽')
 _INITIAL_PUBLIC_CALM_EVIDENCE = re.compile(r'和やか|なごやか|和ん|静か|笑顔|微笑')
 _INITIAL_PUBLIC_CALM_EFFECT = re.compile(
@@ -2799,6 +2813,52 @@ def _separate_action_forms(action):
             stem = action.removesuffix(polite)
             return {action: action, stem + plain: stem + plain, stem + honorific: stem + plain}
     return {action: action}
+
+
+def _preserve_action_without_daily_atmosphere(text, visible, original, source_text):
+    """Keep the separately written action when the reply infers a quiet routine around it."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if (not (original.get('memo') or '').strip() or _INITIAL_AUTHORED_DAILY_ATMOSPHERE.search(source_text)
+            or not _bounded_structural_action_endpoint(action) or not source_context_allows_finite_hints(action)):
+        return text
+    actions = _separate_action_forms(action)
+    for form, written in tuple(actions.items()):
+        if form.endswith('した') and written.endswith('した'):
+            stem = form.removesuffix('した')
+            actions.update({stem + 'す': written, stem + 'する': written})
+    surface = '|'.join(re.escape(value) for value in actions)
+    claim = re.compile(r'(?<=[。！？])[ \t\r\n]*'
+                       rf'(?P<claim>(?P<action>{surface})(?:という(?:小さな)?(?:行動|こと)|こと)も[、，][ \t\u3000]*'
+                       rf'{_INITIAL_DAILY_ATMOSPHERE}として(?:受け止めました|自然に感じられます)。)'
+                       r'(?=[ \t]*(?:[\r\n]|\Z))')
+    matches = tuple(claim.finditer(visible))
+    if len(matches) != 1:
+        return text
+    match, = matches
+    start, end = match.span('claim')
+    if text[start:end] != match['claim']:
+        return text
+    written_action = actions[match['action']]
+    closing = 'ね。' if written_action.endswith('ました') else 'んですね。'
+    return text[:start] + written_action + closing + text[end:]
+
+
+def _remove_initial_calm_strength_growth(text, visible, original, source_text):
+    match = _INITIAL_CALM_STRENGTH_GROWTH.search(text)
+    if match is None or '中程度' in source_text:
+        return text
+    details = original.get('emotion_details') or ()
+    if not any(item.get('type') == '平穏' and item.get('strength') == 'medium'
+               for item in details if isinstance(item, dict)):
+        return text
+    start, end = match.span('claim')
+    surface = match['claim'].replace('「平穏」', '    ')
+    if visible[start:end] != surface:
+        return text
+    return text[:match.start()] + text[end:]
 
 
 def _preserve_separate_action_cause(text, original):
@@ -3424,6 +3484,15 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text, *
         day = _INITIAL_CALM_WHOLE_DAY.search(visible) if free_reception else None
         if day is not None and text[day.start('claim'):day.end('claim')] == day['claim']:
             return text[:day.start()]
+        if free_reception:
+            shared = _INITIAL_CALM_SHARED_REACTION.search(visible)
+            if (shared is not None and not _INITIAL_AUTHORED_JOY.search(source_text)
+                    and text[shared.start('claim'):shared.end('claim')] == shared['claim']):
+                text = text[:shared.start()]
+                visible = visible[:shared.start()]
+            text = _remove_initial_calm_strength_growth(text, visible, original, source_text)
+            visible = _top_level_text(text) or ''
+            return _preserve_action_without_daily_atmosphere(text, visible, original, source_text)
     if (selected != {'喜び', '不安'} or _INITIAL_EXPECTATION_FEELING_SOURCE.search(source_text)
             or not re.search(r'嬉しくな|うれしくな', written)):
         return text

@@ -1109,28 +1109,45 @@ def test_free_keeps_a_negated_reaction_separate_from_another_action(variant, nat
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('variant', ['real-9b-replay', 'another-wish', 'already-timed', 'different-object'])
-def test_free_keeps_the_current_scope_of_a_written_negative_wish(variant, natural_case, qdb, monkeypatch):
+@pytest.mark.parametrize('variant', [
+    'real-9b-replay', 'another-wish', 'already-timed', 'different-object',
+    'another-action', 'authored-atmosphere', 'quoted-atmosphere',
+])
+def test_free_keeps_a_current_wish_and_separate_action_grounded(variant, natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_case
     memo = '久しぶりに紙の地図を開いた。道はすぐ分かったけれど、今は外へ出たいとは思わなかった。'
     action = '庭のほうきを片づけた。'
-    raw = ('久しぶりに紙の地図を開いて、道はすぐ分かったけれど、外へ出たいとは感じなかったんですね。'
-           'その平穏な気持ち、Emlis にも伝わってきます。庭のほうきを片づけたという行動も、静かな日常の一部として受け止めました。')
+    opening = ('久しぶりに紙の地図を開いて、道はすぐ分かったけれど、外へ出たいとは感じなかったんですね。'
+               'その平穏な気持ち、Emlis にも伝わってきます。')
+    characterization = '庭のほうきを片づけたという行動も、静かな日常の一部として受け止めました。'
+    raw = opening + characterization
+    timed = opening.replace('外へ出たいとは感じなかった', '今は外へ出たいとは思わなかった')
+    expected = timed + '庭のほうきを片づけたんですね。'
     if variant == 'another-wish':
         memo = '楽譜を見た。曲は覚えていたけれど、いまは人前で歌いたいとは思わなかった。'
         action = '机を拭いた。'
         raw = '曲は覚えていたけれど、人前で歌いたいとは思わなかったんですね。Emlisにも伝わりました。'
         expected = raw.replace('人前で歌いたい', 'いまは人前で歌いたい')
     elif variant == 'already-timed':
-        raw = raw.replace('外へ出たい', '今は、外へ出たい')
+        raw = opening.replace('外へ出たい', '今は、外へ出たい') + '庭のほうきを片づけたんですね。'
         expected = raw
     elif variant == 'different-object':
-        raw = raw.replace('外へ出たい', '買い物に行きたい')
+        raw = opening.replace('外へ出たい', '買い物に行きたい') + '庭のほうきを片づけたんですね。'
         expected = raw
-    else:
-        expected = raw.replace('外へ出たいとは感じなかった', '今は外へ出たいとは思わなかった')
+    elif variant == 'another-action':
+        memo = '昼休みに図書室で本を受け取った。以前は人がいると緊張したけれど、今日は緊張しなかった。'
+        action = '玄関で折りたたみ傘を乾かしました。'
+        opening = '昼休みに図書室で本を受け取って、今日は緊張しなかったんですね。'
+        raw = opening + '玄関で折りたたみ傘を乾かしたことも、穏やかな暮らしのひとこまとして受け止めました。'
+        expected = opening + '玄関で折りたたみ傘を乾かしたんですね。'
+    elif variant == 'authored-atmosphere':
+        memo += '庭のほうきを片づけるのは、静かな日常の一部だと思う。'
+        expected = timed + characterization
+    elif variant == 'quoted-atmosphere':
+        raw = opening + '「' + characterization + '」'
+        expected = timed + '「' + characterization + '」'
     qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
     calls = []
 
@@ -1148,6 +1165,48 @@ def test_free_keeps_the_current_scope_of_a_written_negative_wish(variant, natura
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('variant', ['real-9b-replay', 'written-intensity', 'written-time', 'written-emotion', 'quoted'])
+def test_free_keeps_the_library_reaction_and_separate_action_at_their_written_scope(
+        variant, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '昼休みに図書室で本を受け取った。以前は人がいると緊張したけれど、今日は緊張しなかった。'
+    action = '玄関で折りたたみ傘を乾かした。'
+    opening = ('昼休みに図書室で本を受け取ったこと、そして以前は人がいると緊張していたけれど'
+               '今日は緊張しなかったという感覚、Emlis はとても温かく受け止めました。')
+    intensity = 'その「平穏」な気持ち、中程度の強さで穏やかに広がっているように感じます。'
+    timing = '玄関で折りたたみ傘を乾かすという小さな行動も、その静かな時間の一部として自然に感じられます。'
+    shared = '人がいる場所でも心穏やかに過ごせたその瞬間、Emlis も一緒に安堵と喜びを感じています。'
+    raw = '\n'.join((opening, intensity, timing, shared))
+    expected = opening + '\n玄関で折りたたみ傘を乾かしたんですね。'
+    if variant == 'written-intensity':
+        memo += '気持ちが中程度の強さで穏やかに広がった。'
+        expected = raw = opening + '\n' + intensity
+    elif variant == 'written-time':
+        action += '折りたたみ傘を乾かしたときも、図書室と同じ穏やかさがあった。'
+        expected = raw = opening + '\n' + timing
+    elif variant == 'written-emotion':
+        memo += '人がいても緊張しなかったのが嬉しかった。'
+        expected = raw = opening + '\n' + shared
+    elif variant == 'quoted':
+        expected = raw = opening + '\n『' + intensity + '』'
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
+
+    async def provider(material):
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert run(owner.get(user, parent)) == saved
+    assert saved['current_observation']['text'] == expected
+    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
 
 
 _WIND_CHIME_MEMO = '今朝、作業室のそばの風鈴の音を聞いて、以前からあの短い音を聞くとほっとしていたんだと分かりました。'

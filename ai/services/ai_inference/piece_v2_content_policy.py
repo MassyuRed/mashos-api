@@ -786,7 +786,7 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
     body_blocks = split_linked_original_action(meaning, plan, artifact.body_blocks) or artifact.body_blocks
     anchor = relative_feeling_anchor_blocks(meaning, plan) if allow_bound_editorial else None
     answered = answered_self_understanding_paragraphs(meaning) if allow_bound_editorial else None
-    if answered is not None and body_blocks == answered[1]:
+    if answered is not None and body_blocks in answered[1]:
         body_blocks = answered[0]
     offset = 0
     for part, child_plan in parts:

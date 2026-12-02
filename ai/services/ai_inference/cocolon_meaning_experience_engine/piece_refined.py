@@ -818,28 +818,37 @@ def validate_feeling_circumstance_body(meaning, blocks):
 
 
 def answered_self_understanding_paragraphs(meaning):
-    """Keep the author's uncertainty and its answered example together."""
+    """Keep the author's uncertainty and the related conditional answer together."""
     if (type(meaning) is not PieceRefinedMeaning
             or type(meaning.source) is not PieceRefinedSourceSnapshot
             or meaning.source.answered_self_understanding is None):
         return None
+    from .natural_reply import _SELF_UNDERSTANDING_CONDITIONAL_WISH
+
     source = meaning.source
     record = json.loads(source.original.saved_original_json)
     memo = (record['memo'] or '').strip()
     action = (record['memo_action'] or '').strip()
     answer = source.supplemental.answer_text_private.strip()
+    conditional = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer)
     action_blocks = (action,) if action else ()
     memo_sentences = tuple(sentence + '。' for sentence in memo[:-1].split('。'))
-    if (not memo.endswith('。') or not answer
+    if (not memo.endswith('。') or conditional is None
             or source.answered_self_understanding.original_sentences != memo_sentences + action_blocks):
         return None
     original_blocks = (memo, *action_blocks, answer)
-    example = 'たとえば、' + answer
     # The source adapter has already proved that this is the author's answer
-    # about the same activity. Keep its condition, tense and wording intact.
+    # about the same activity. An unwillingness is not an example of wanting
+    # to do it. Keep its condition, tense and wording intact in either case.
+    negative = conditional['wish'].endswith('たくない')
+    lead_in = 'ただ、' if negative else 'たとえば、'
+    linked_answer = lead_in + answer
     # A separate action remains separate and contributes no reason or timing.
-    paragraphs = (memo + example, *action_blocks)
-    return original_blocks, paragraphs, example
+    paragraphs = (memo + linked_answer, *action_blocks)
+    # Previously issued drafts may still need a visual-only review. Accept
+    # their exact existing wording without selecting it for a new Piece.
+    stored_paragraphs = (paragraphs, (memo + 'たとえば、' + answer, *action_blocks)) if negative else (paragraphs,)
+    return original_blocks, stored_paragraphs, linked_answer
 
 
 def relative_feeling_anchor_blocks(meaning, plan):
