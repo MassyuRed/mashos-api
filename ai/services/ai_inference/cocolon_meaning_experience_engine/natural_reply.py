@@ -489,6 +489,7 @@ class NaturalReplyInput:
     pre_question_standalone_feeling: bool = False
     recover_trailing_question: bool = False
     self_understanding_question_recovery: str | None = None
+    recover_first_skip_question: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1759,6 +1760,8 @@ def _has_unbound_question_marker(text, writer):
 
 
 def _checks_indirect_question(request, writer, *, check_pre_question=False):
+    if check_pre_question and request.recover_first_skip_question:
+        return True
     stage = writer.get('response_purpose', {}).get('stage')
     if check_pre_question and stage == 'PRE_QUESTION':
         return (request.recover_trailing_question or request.pre_question_standalone_feeling
@@ -4970,13 +4973,14 @@ class SelfHostedNaturalReplySource:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
             reply = NaturalReply(text, self.model, request.source_prefix_ref)
             try:
-                # Apply the new opening check before storing a receipt. A
-                # persisted receipt can still resume without a provider call.
+                # Check for an extra question before storing a fresh receipt.
+                # A persisted receipt still resumes without a provider call.
                 return validate_reply(reply, request, check_pre_question=True)
             except _NaturalReplyValidationError as exc:
                 if (exc.reason not in {'question_marker', 'question_ending'}
                         or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling
-                                or request.recover_trailing_question or request.self_understanding_question_recovery)):
+                                or request.recover_trailing_question or request.self_understanding_question_recovery
+                                or request.recover_first_skip_question)):
                     raise
                 opening = _recover_reply_before_question(text, request.pre_question_concern_anchor,
                     source_reply=request.self_understanding_question_recovery,

@@ -222,6 +222,59 @@ def test_grouped_merge_keeps_an_exact_completed_loan_from_a_long_original(varian
     assert group['edges'][1]['explanation'].endswith(quote)
 
 
+@pytest.mark.parametrize('variant', [
+    'written', 'other_actor', 'reported_speaker', 'wish', 'plan', 'ordinary_record',
+    'partial_field', 'different_condition', 'different_choice_factor', 'competing_reflection',
+])
+def test_grouped_merge_links_only_own_complete_lending_reflection(variant):
+    accepted = '返す時刻を夕方までと決められたので、私は映写機の貸し出しを引き受けました。'
+    refused = '返す時刻が決まらなかったので、私は映写機の貸し出しを引き受けませんでした。'
+    reflection = '大切な物でも、返す時刻を自分で確認できると、わたしは安心して貸せることに気づいた。'
+    if variant == 'other_actor':
+        reflection = reflection.replace('わたしは', '母は')
+    elif variant == 'reported_speaker':
+        reflection = f'先輩が「{reflection}」と話した。'
+    elif variant == 'different_condition':
+        reflection = reflection.replace('返す時刻', '返す場所')
+    elif variant == 'different_choice_factor':
+        accepted, refused = (line.replace('返す時刻', '渡す時刻') for line in (accepted, refused))
+    notes = [accepted, refused, reflection]
+    if variant == 'competing_reflection':
+        notes.append(reflection.replace('安心して', '気持ちよく'))
+    fields = [dict(field=i, record=i, field_path='memo', source_role='ORIGINAL_INPUT', text=note,
+                   fragment_is_complete_field=i != 3 or variant != 'partial_field')
+              for i, note in enumerate(notes, 1)]
+    records = [dict(record=i, recorded_at='2026-10-01T22:08:00', selected_emotions=['自己理解'])
+               for i in range(3, len(notes) + 1)] if variant != 'ordinary_record' else []
+    source_modes = {'wish': 'PERSON_WISH', 'plan': 'DECIDED_PLAN'}
+    nodes = [dict(node_id=f'n{i}', perspective='SELF', units=[dict(
+        source_mode=source_modes.get(variant, 'RECORDED') if i == 3 else 'RECORDED', unknowns=[],
+        evidence=[dict(field=i, quote=note)])]) for i, note in enumerate(notes, 1)]
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    axis, = core._v3_read_grouped_merge_choices(prepared, dict(fields=fields, field_manifest=fields,
+        records=records), nodes, retained)
+    group = retained[0][1]['witnessed_grouped_merge_choices']
+    _, proof = group['bindings'][0]
+    assert proof['anchors'] == ['n1.u1.e1', 'n2.u1.e1']
+    assert group['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'
+    if variant != 'written':
+        assert reflection not in axis['description'] and axis['node_refs'] == ['n1', 'n2']
+        assert 'witnessed_grouped_self_report' not in proof and len(group['edges']) == 1
+        return
+
+    assert axis['node_refs'] == ['n1', 'n2', 'n3']
+    assert f'2026年10月2日の記録では、自己理解として「{reflection[:-1]}」' in axis['description']
+    supported = group['nodes'][2]
+    assert supported['node_kind'] == 'SELF_POSITION'
+    root = dict(field=3, quote=reflection)
+    assert supported['units'] == [dict(evidence=[root], source_mode='PERSON_JUDGMENT', unknowns=[])]
+    assert proof['witnessed_grouped_self_report'] == root
+    edge = group['edges'][1]
+    assert (edge['from'], edge['to'], edge['relation_kind']) == ('n1', 'n3', 'SHARED_MEANING')
+
+
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source

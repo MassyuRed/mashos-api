@@ -14,6 +14,7 @@ import hashlib
 from itertools import combinations, permutations
 import json
 import unicodedata
+from datetime import timedelta, timezone
 
 from .source_adapter import (AnalysisObservedMapRequest, AnalysisSourceError, freeze_analysis_sources,
                              source_field_text, commitment, canonical_bytes)
@@ -3774,7 +3775,7 @@ def _primary_structure_origins(material, nodes):
 
 
 def _primary_self_insight_records(material):
-    return {record['record'] for record in material['records']
+    return {record['record'] for record in material.get('records', ())
             if any(emotion in ('自己理解', 'self_insight') for emotion in (record.get('selected_emotions') or ()))}
 
 
@@ -4834,6 +4835,63 @@ def _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindi
             label='返す時刻が分かる場面での貸し出し', explanation=supporting))
 
 
+_LOAN_TIME_SELF_REPORT = re.compile(
+    r'(?:(?:大事な|大切な)?(?:道具|物|もの)でも[、，])?'
+    r'返(?:してもらう|す)時刻を自分で(?:確かめられる|確認できる)と[、，]'
+    r'(?:私|わたし)は(?:気持ちよく|安心して)貸せることに気づ(?:いた|きました)。')
+
+
+def _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, bindings, source_nodes):
+    """Attach a separately recorded reflection to its one witnessed lending condition."""
+    from .source_adapter import _time
+
+    insight_records = _primary_self_insight_records(material)
+    if not insight_records:
+        return
+    dates = {record['record']: record['recorded_at'] for record in material['records']
+             if record['record'] in insight_records}
+    used_records = {field['record'] for _, _, field, _ in _primary_structure_origins(material, witnesses).values()}
+    reports = {(field['field'], field['record'], quote, node['node_id'])
+               for node, unit, field, quote in origins.values()
+               if (node['perspective'] == 'SELF' and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
+                   and field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo'
+                   and field.get('fragment_is_complete_field') and quote == field['text']
+                   and field['record'] in dates and field['record'] not in used_records
+                   and _LOAN_TIME_SELF_REPORT.fullmatch(quote))}
+    loan_groups = [(axis, proof) for axis, proof in bindings
+                   if proof['witnessed_original_choice_group'].endswith('の貸し出しを引き受ける')
+                   and proof['decision_factor'] == '返す時刻']
+    if len(reports) != 1 or len(loan_groups) != 1 or len(edges) >= 48:
+        return
+    (number, record, quote, source_node), = reports
+    (axis, proof), = loan_groups
+    if len(axis['node_refs']) >= 4:
+        return
+    recorded_on = _time(dates[record], saved_utc=True).astimezone(timezone(timedelta(hours=9))).date()
+    title = '貸すときの自己理解'
+    observation = f'{recorded_on.year}年{recorded_on.month}月{recorded_on.day}日の記録では、自己理解として「{quote.removesuffix("。")}」と書いています。'
+    description = axis['description'] + observation
+    if not _semantic_map_text(description, 360):
+        return
+    # The structural qualification and date are ours. Verify the source text
+    # before adding the quotes used to distinguish the person's words.
+    try:
+        _semantic_v14_visible_text(prepared, (quote,), (quote,))
+    except AnalysisSemanticMapError:
+        return
+    ref = f'n{len(witnesses) + 1}'
+    root = dict(field=number, quote=quote)
+    witnesses.append(dict(node_id=ref, node_kind='SELF_POSITION', title=title, meaning=observation, perspective='SELF',
+        units=[dict(evidence=[root], source_mode='PERSON_JUDGMENT', unknowns=[])]))
+    source_nodes[ref] = source_node
+    axis['node_refs'].append(ref)
+    axis['description'] = description
+    proof['witnessed_grouped_self_report'] = root
+    edges.append(dict(**{'from': axis['node_refs'][0], 'to': ref}, relation_kind='SHARED_MEANING',
+                      label='返す時刻を確かめられること',
+                      explanation='同じ条件について、この場面の行動と本人が記した気づきがそれぞれ残っています。'))
+
+
 def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
     if prepared.map_correction_sources_json or prepared.active_source_updates:
@@ -4873,6 +4931,7 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
     if not exact:
         return []
     _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindings, source_nodes)
+    _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, bindings, source_nodes)
     group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
     visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
         for axis in exact]

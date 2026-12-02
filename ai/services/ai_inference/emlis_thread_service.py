@@ -1705,7 +1705,11 @@ class EmlisThreadService:
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
             recover_trailing_question=(plus_initial_without_history
                 or (prior is None and plus_question_opening and next_question is not None)),
-            self_understanding_question_recovery=self_understanding_recovery)
+            self_understanding_question_recovery=self_understanding_recovery,
+            recover_first_skip_question=(prior is None and response_stage == 'FINAL' and current_only
+                and self.paid_question_policy and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and snapshot['original'].get('emotions') != ['自己理解']
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:

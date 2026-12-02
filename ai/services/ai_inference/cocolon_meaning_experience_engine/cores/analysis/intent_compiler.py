@@ -4661,9 +4661,12 @@ def _witnessed_grouped_choice_graph(graph, prepared, joined, group):
     witnesses = sorted((node for node in group['nodes'] if node['node_id'] in axis_for_ref),
                        key=lambda node: node['node_id'] not in shown_refs)
     refs = {node['node_id']: f'n{i}' for i, node in enumerate(witnesses, 1)}
-    scenes = [(node['units'][0]['evidence'], node['title'], node['title']) for node in witnesses]
+    scenes = [(node['units'][0]['evidence'], node['title'], node['meaning'] or node['title']) for node in witnesses]
     graph = _witnessed_scene_graph(graph, prepared, joined, scenes, source_roots=True)
     nodes = json.loads(graph.nodes_json)
+    for node, witness in zip(nodes, witnesses, strict=True):
+        if witness.get('node_kind') == 'SELF_POSITION':
+            node['node_kind'] = 'SELF_POSITION'
     edges = [dict(from_ref=refs[edge['from']], to_ref=refs[edge['to']], relation_kind=edge['relation_kind'],
                   label=edge['label'], explanation=edge.get('explanation', axis_for_ref[edge['from']]['criterion']))
              for edge in group['edges']]
@@ -4756,13 +4759,13 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                     [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
                     for roots, _, _ in cases]
             overview['primary_structures'] = axes
-            from .structure_continuity import ADDITIONAL_SCOPES_KEY, POOL_KEY, REVIEW_KEY, witnessed_axes
+            from .structure_continuity import (ADDITIONAL_SCOPES_KEY, POOL_KEY, REVIEW_KEY,
+                                               grouped_choice_root_paths, witnessed_axes)
             additional_scopes = []
             if grouped:
                 if grouped_proof:
                     review[REVIEW_KEY] = grouped_proof
-                    review['original_choice_group_roots'] = [
-                        [f'{ref}.u1.e1' for ref in axis['node_refs']] for axis in axes]
+                    review['original_choice_group_roots'] = grouped_choice_root_paths(graph, axes)
             elif axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes,
                                                    additional_scopes=additional_scopes)):
                 review[REVIEW_KEY] = proof

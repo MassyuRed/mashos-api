@@ -73,6 +73,8 @@ def witnessed_axes(prepared, nodes, bindings, axes, *, additional_scopes=None):
         group = raw.get('witnessed_original_choice_group')
         if isinstance(group, str) and (key := _primary_structure_text_key(group)):
             witness['choice_group'] = key
+        if self_report := raw.get('witnessed_grouped_self_report'):
+            witness['self_report_root'] = _semantic_map_evidence(prepared, self_report)[1]['evidence_id']
         if additional_scopes is not None and (extra := raw.get('additional_scoped_choice_anchors')):
             proved_additional_scopes.append(dict(compared_roots=witness['roots'], additional_roots=[
                 _semantic_map_evidence(prepared, dict(field=origins[key][2]['field'], quote=origins[key][3]))[1]['evidence_id']
@@ -90,10 +92,12 @@ def valid_axis_proof(proof):
                 and len(set(values)) == len(values))
 
     required = {'factor', 'roots', 'records', 'contrasts'}
-    if (type(proof) is not dict or set(proof) not in (required, required | {'choice_group'})
+    if (type(proof) is not dict or not required <= proof.keys() <= required | {'choice_group', 'self_report_root'}
             or not isinstance(proof['factor'], str) or not proof['factor']
             or ('choice_group' in proof and (not isinstance(proof['choice_group'], str) or not proof['choice_group']))
             or not valid_ids(proof['roots'], 4) or not valid_ids(proof['records'], 4)
+            or ('self_report_root' in proof and (not isinstance(proof['self_report_root'], str)
+                or not proof['self_report_root'] or proof['self_report_root'] in proof['roots']))
             or type(proof['contrasts']) is not list or len(proof['contrasts']) > 6):
         return False
     return all(type(pair) is dict and set(pair) == {'records', 'roots', 'different_choices'}
@@ -276,6 +280,12 @@ def project_grouped_choice_graph(graph, axes, nodes, edges):
                    coverage_json=semantic_map_canonical(coverage)), shown_axes
 
 
+def grouped_choice_root_paths(graph, axes):
+    choice_refs = {node['node_ref'] for node in json.loads(graph.nodes_json)
+                   if node['node_kind'] == 'CHOICE_OUTPUT'}
+    return [[f'{ref}.u1.e1' for ref in axis['node_refs'] if ref in choice_refs] for axis in axes]
+
+
 def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, *, prepared=None):
     """Return an admitted new artifact, or keep the still-valid predecessor."""
     from .semantic_admission import _check_public_primary_structures, semantic_map_canonical
@@ -338,7 +348,8 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
     shown = []
     for index, (fresh, tied) in enumerate(selected):
         axis = axes[fresh]
-        if tied and axis['scope'] == previous_axes[index]['scope']:
+        if (tied and axis['scope'] == previous_axes[index]['scope']
+                and current_proof[fresh].get('self_report_root') == previous_proof[index].get('self_report_root')):
             axis = dict(previous_axes[index], node_refs=axis['node_refs'])
         shown.append(axis)
     if grouped:
@@ -349,7 +360,7 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         graph, shown = project_grouped_choice_graph(graph, shown, nodes, edges)
         graph = replace(graph, grouped_choice_candidates_json='[]')
         overview['summary'] = ''.join(axis['criterion'] for axis in shown)
-        review['original_choice_group_roots'] = [[f'{ref}.u1.e1' for ref in axis['node_refs']] for axis in shown]
+        review['original_choice_group_roots'] = grouped_choice_root_paths(graph, shown)
     try:
         _check_public_primary_structures(shown, {node['node_ref'] for node in json.loads(graph.nodes_json)})
     except ValueError:

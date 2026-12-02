@@ -2039,6 +2039,66 @@ def test_plus_ordinary_contrast_saves_only_the_reception_before_the_bound_questi
         assert history in payload['messages'][-1]['content']
 
 
+@pytest.mark.parametrize(('ending', 'has_body'), [
+    ('よければ、その言葉をどう受け取ったか聞かせてください。', True),
+    ('その言葉はどんな意味として届きましたか？', True),
+    ('よければ、その言葉をどう受け取ったか聞かせてください。', False),
+    ('その言葉はどんな意味として届きましたか？', False),
+])
+def test_first_ordinary_plus_skip_saves_only_a_complete_current_reception(
+        natural_questions, qdb, monkeypatch, ending, has_body):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    user, parent, _, _ = natural_questions(tier='plus')
+    history = '以前も褒められたけれど、工夫には気づいてもらえなかった。'
+    insert_past(qdb, user, history)
+    opening = '褒められた言葉を、嬉しいとは受け取れなかったのですね。'
+    final = '褒められても嬉しくはなかったと、Emlisは聞きました。'
+    raw = (final if has_body else '') + ending
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS,
+            'choices': [{'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': opening if len(requests) == 1 else raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    service = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(service.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    question = opened['pending_question']
+    assert question['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
+    params = dict(action='skip', question_id=question['question_id'],
+                  expected_revision=opened['revision'], idempotency_key='first-ordinary-skip')
+    done = run(service.action(user, opened['thread_id'], **params))
+
+    assert len(requests) == 2
+    assert history in requests[0]['messages'][-1]['content']
+    assert history not in requests[1]['messages'][-1]['content']
+    assert done['issued_count'] == 1 and not done['answer_saved'] and done['pending_question'] is None
+    assert run(service.get(user, parent)) == done
+    replay = run(service.action(user, opened['thread_id'], **params))
+    assert (replay['state'], replay['current_observation']) == (done['state'], done['current_observation'])
+    assert len(requests) == 2
+    assert [event['question_id'] for event in done['timeline'] if event['kind'] == 'QUESTION'] == [
+        question['question_id']]
+    saved = run(service.store.read(user, input_id=parent))
+    assert not any(event['kind'] == 'ANSWER' for event in saved['events'])
+    assert saved['thread']['data']['natural_question_stop'] == 'skip'
+    receipts = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    if has_body:
+        assert done['state'] == 'COMPLETED' and done['body_state'] == 'FINAL'
+        assert done['current_observation']['text'] == final
+        assert done['current_observation']['event_id'] != opened['current_observation']['event_id']
+        assert len(receipts) == 2 and receipts[-1]['reply']['text'] == final
+    else:
+        assert done['state'] == 'RESPONSE_FAILED'
+        assert len(receipts) == 1
+
+
 @pytest.mark.parametrize(('legacy_receipt', 'independent_history'), [(False, False), (False, True), (True, False)])
 def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
         natural_questions, qdb, monkeypatch, legacy_receipt, independent_history):

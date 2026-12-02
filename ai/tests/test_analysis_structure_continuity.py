@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import hashlib
 import json
 from unittest.mock import AsyncMock
@@ -165,7 +166,11 @@ def test_additional_nonmatching_reason_preserves_the_supported_choice_contrast(a
     assert '色が好み' not in text
 
 
-def test_complete_admission_reconciliation_keeps_artifact_identity_and_prior_body():
+@pytest.mark.parametrize(('prior_report', 'current_report'), [
+    (None, None), (None, 'reflection'), ('reflection', None),
+    ('reflection', 'reflection'), ('original-reflection', 'edited-reflection'),
+])
+def test_complete_admission_reconciliation_keeps_artifact_identity_and_bound_body(prior_report, current_report):
     from analysis_plan_source_choices import WholeMapTitle
 
     prepared, plan, bodies = scenario(FIRST, SECOND, version='karen.v3')
@@ -176,15 +181,22 @@ def test_complete_admission_reconciliation_keeps_artifact_identity_and_prior_bod
         overview=dict(node_refs=['n1', 'n2'], title_proposal='', title=WholeMapTitle(material, joined).neutral))
     artifact = admitted_map(prepared, plan, bodies, (FIRST, SECOND), relation)
     public = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    review = json.loads(artifact.graph.meaning_review_json)
+    proof = [dict(proof) for proof in review[REVIEW_KEY]]
+    if prior_report:
+        proof[0]['self_report_root'] = prior_report
+    if current_report:
+        review[REVIEW_KEY][0]['self_report_root'] = current_report
+        artifact = replace(artifact, graph=replace(artifact.graph, meaning_review_json=json.dumps(review)))
     private = artifact.private_evidence()
-    proof = private['graph']['meaning_review'][REVIEW_KEY]
     old = dict(public['overview']['primary_structures'][0], title='先に自分で決める余地')
     reconciled = reconcile_admitted_structure_order(artifact, [old], proof)
     projection = reconciled.safe_projection(authenticated_owner_scope=OWNER)
-    assert projection['overview']['primary_structures'] == [old]
+    expected = [old] if prior_report == current_report else public['overview']['primary_structures']
+    assert projection['overview']['primary_structures'] == expected
     assert projection['projection_of'] == public['projection_of'] == reconciled.private_evidence()['projection_of']
     assert projection['nodes'] == public['nodes'] and projection['edges'] == public['edges']
-    assert old['title'] in reconciled.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    assert expected[0]['title'] in reconciled.safe_text_projection(authenticated_owner_scope=OWNER)['text']
     assert reconciled.private_evidence()['graph_commitment'] == private['graph_commitment']
     assert REVIEW_KEY not in json.dumps(projection)
 
