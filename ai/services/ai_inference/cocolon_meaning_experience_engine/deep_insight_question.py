@@ -94,7 +94,7 @@ _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|�
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
 _THEME_CRITERION_ENDINGS = (
     "何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか",
-    "何を目安に決めますか", "決め手は何ですか",
+    "何を目安に決めますか", "決め手は何ですか", "何を基準にしますか",
 )
 _THEME_START_ORDER = "どれから取りかかるか"
 _THEME_START_ORDER_ENDINGS = (*_THEME_CRITERION_ENDINGS, "を決める基準は何ですか")

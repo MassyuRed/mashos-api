@@ -390,6 +390,25 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
 
 _KOKORO_JOY_CONTRAST = frozenset({'悲しみ', '不安'})
 _KOKORO_ANXIETY_CONTRAST = frozenset({'平穏'})
+_KOKORO_JOY_FEELING = r'(?P<feeling>(?:うれし|嬉し)(?:い|かった))(?:(?:ん|の)?です)?'
+_KOKORO_JOY_REASON = r'(?P<reason>[^。！？!?「」『』\r\n]{2,100}?)'
+_KOKORO_JOY_REASON_FORMS = (
+    re.compile(rf'{_KOKORO_JOY_FEELING}。[ \t\u3000]*{_KOKORO_JOY_REASON}(?:から|ため)です'),
+    re.compile(rf'{_KOKORO_JOY_REASON}(?:ので|から)[、，,]?[ \t\u3000]*{_KOKORO_JOY_FEELING}'),
+)
+_KOKORO_WRITER_RELATIVE = re.compile(r'私|わたし|僕|ぼく|俺|おれ|自分|うち|我が|父|母|兄|姉|弟|妹')
+
+
+def _kokoro_written_joy_reason(memo):
+    for form in _KOKORO_JOY_REASON_FORMS:
+        match = form.fullmatch(memo)
+        if match and not _KOKORO_WRITER_RELATIVE.search(match['reason']):
+            # Use the authored past clause as written. The subject of a
+            # report, a completed action and its time remain distinct.
+            reason = match['reason'].strip()
+            if reason.endswith(('た', 'んだ', 'いだ')) and not reason.endswith(('ました', 'でした')):
+                return reason, match['feeling']
+    return None
 
 
 def _kokoro_reply_memo(original):
@@ -399,6 +418,9 @@ def _kokoro_reply_memo(original):
     action = original.get('memo_action') or ''
     feeling = standalone_feeling_match(memo, action)
     if feeling is None and not action.strip() and original.get('emotions') == ['喜び']:
+        plain_memo = memo.strip().rstrip('。．.')
+        if _kokoro_written_joy_reason(plain_memo):
+            return plain_memo
         opening, _, reason = memo.strip().rstrip('。').partition('。')
         if re.fullmatch(r'[^。！？!?「」『』\n]{2,100}(?:から|ため)です', reason.strip()):
             feeling = standalone_feeling_match(opening, action)
@@ -423,12 +445,16 @@ def _kokoro_selection_reply(comparison, observation, memo):
         return None
     now, = current
     quote = f'「{memo}」'
-    if now == '喜び' and previous.keys() == current.keys() and '。' not in memo:
+    written_joy = _kokoro_written_joy_reason(memo) if now == '喜び' else None
+    if now == '喜び' and previous.keys() == current.keys() and '。' not in memo and not written_joy:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
     elif comparison.get('previous_day_id'):
         return None
     elif now == '喜び' and previous.keys() <= _KOKORO_JOY_CONTRAST:
-        if '。' in memo:
+        if written_joy:
+            reason, feeling = written_joy
+            reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
+        elif '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'

@@ -671,9 +671,11 @@ def test_plus_theme_reuses_another_position_after_an_answered_degree_alias_in_an
 @pytest.mark.parametrize(("older_ending", "different_condition", "expected_repeat"), [
     ("何を決め手にしますか？", False, True),
     ("何を基準に決めますか？", False, True),
+    ("何を基準にしますか？", False, True),
     ("何を目安に決めますか？", False, True),
     ("決め手は何ですか？", False, True),
     ("何を決め手にしますか？", True, False),
+    ("何を基準にしますか？", True, False),
     ("「何を決め手にしますか？」", False, False),
 ])
 def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
@@ -713,16 +715,22 @@ def test_plus_theme_avoids_reasking_the_same_choice_with_a_new_criterion_ending(
     async def get(path, *, params, timeout, read_retry_count):
         scene = "大切な話をメッセージにするか直接伝えるか迷ったとき、"
         stored_scene = scene if not different_condition else "その日のうちに返事が必要なとき、" + scene
-        hashes = [_text_key(_normal(scene + ending)) for ending in (
+        baseline_hashes = {_text_key(_normal(scene + ending)) for ending in (
             "何を決め手にしますか？", "何を基準に決めますか？", "何を目安に決めますか？", "決め手は何ですか？",
-        )]
+        )}
         assert path == "/rest/v1/deep_insight_questions" and writes == []
         assert timeout == api._STORAGE_RPC_SECONDS and read_retry_count == 0
+        query_keys = params["text_key"]
+        assert query_keys.startswith("in.(") and query_keys.endswith(")")
+        hashes = set(query_keys.removeprefix("in.(").removesuffix(")").split(","))
+        assert baseline_hashes <= hashes
         assert params == {"select": "question_text", "user_id": f"eq.{OWNER}", "lane": "eq.theme",
                           "theme": f"neq.{theme}", "answered_at": "not.is.null",
-                          "text_key": "in.(" + ",".join(hashes) + ")", "limit": str(len(hashes))}
+                          "text_key": query_keys, "limit": str(len(hashes))}
         lookups.append(params)
-        return httpx.Response(200, json=[{"question_text": stored_scene + older_ending}])
+        older = stored_scene + older_ending
+        rows = [{"question_text": older}] if _text_key(_normal(older)) in hashes else []
+        return httpx.Response(200, json=rows)
 
     async def rpc(name, payload, *, timeout):
         if name == "deep_insight_issue_grounded":

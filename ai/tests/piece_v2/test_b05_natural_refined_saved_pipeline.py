@@ -637,13 +637,15 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             validate_piece_model_preservation(meaning, plan, packed_artifact, allow_bound_editorial=True)
 
 
-def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(natural_refined_db, monkeypatch):
+@pytest.mark.parametrize('focus_stop', ['。', ''], ids=['punctuated', 'unpunctuated'])
+def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(
+        natural_refined_db, monkeypatch, focus_stop):
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
     from piece_v2_preview_service import _model_source_request
 
     earlier = '紙の飾りは一人で仕上げるのが好きだと思っていました。'
-    focus = 'どんなときに友人へ仕上げを頼みたくなるのかはまだ分からない。'
+    focus = 'どんなときに友人へ仕上げを頼みたくなるのかはまだ分からない' + focus_stop
     action = '鉛筆を箱に戻した。'
     answer = '仕上げる順を自分で決められたら、友人へ仕上げを頼みたいと思いました。'
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='plus',
@@ -664,7 +666,7 @@ def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(natural
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     writer = [earlier + focus + action, action, answer]
     seen = _provider(monkeypatch, state['case_id'], writer, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    blocks = [earlier, focus + 'たとえば、' + answer, action]
+    blocks = [earlier, focus.removesuffix('。') + '。たとえば、' + answer, action]
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1

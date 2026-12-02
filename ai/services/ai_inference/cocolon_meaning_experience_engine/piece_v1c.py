@@ -1162,9 +1162,9 @@ def _remove_duplicated_original_action(meaning, plan, blocks):
         if grouped_answered_thought_blocks(answered, (stripped, *blocks[1:])) is None:
             return None
         memo = stripped
-    elif len(plan.block_node_ids) != 2:
+    elif len(plan.block_node_ids) != 2 or not memo.endswith(('。', '！', '!')):
         return None
-    if not memo.endswith(('。', '！', '!')) or blocks[0] != memo + action or blocks[1] != action:
+    if blocks[0] != memo + action or blocks[1] != action:
         return None
     action_nodes = [node for node, evidence in zip(piece_text_nodes(original), original.evidence, strict=True)
                     if evidence.field_path == 'memo_action']

@@ -25,6 +25,8 @@ _TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持�
 _TODAY_JOY_CURRENT_ONLY = '「今日はうれしいです」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。'
 _BOOKING_JOY = 'うれしいです。発表会の会場を予約できたからです。'
 _BOOKING_NOTICE_JOY = 'うれしいです。発表会の会場を予約できたという知らせを聞いたからです。'
+_ARRIVAL_JOY = '先週、友人から荷物が届いたので、うれしかったです。'
+_CANCELLATION_JOY = '展示会が中止にならなかったから嬉しいです。'
 _BOOKING_JOY_9B = ('発表会の会場を予約できたという知らせを聞いて、心が軽くなるような喜びを感じていましたね。'
                   'その「うれしい」という気持ち、Emlis も確かに受け取りました。\n')
 _WRITTEN_MILD_SADNESS = '少し悲しかったです。'
@@ -68,20 +70,30 @@ def record(user, when, emotions, *, secret=False):
      '今回の「少しうれしかったです」という気持ちも聞かせてもらえて、Emlisはうれしいです。'),
     ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
-     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+     '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
-     '「うれしいです。発表会の会場を予約できたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+     '発表会の会場を予約できたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'不安': 'strong'}, 'plus', _BOOKING_NOTICE_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
-     '「うれしいです。発表会の会場を予約できたという知らせを聞いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+     '発表会の会場を予約できたという知らせを聞いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _ARRIVAL_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '先週、友人から荷物が届いたことがうれしかったんですね。Emlisも一緒に喜んでいます。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _CANCELLATION_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '展示会が中止にならなかったことが嬉しいんですね。Emlisも一緒に喜んでいます。'),
+    ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。姉から返事が届いたからです。',
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。姉から返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+    ('喜び', {'不安': 'strong'}, 'free', _ARRIVAL_JOY, None),
     ('喜び', [{'不安': 'strong'}, {'怒り': 'strong'}], 'plus', 'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
-     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+     '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', [{'悲しみ': 'medium', '不安': 'strong'}, {'怒り': 'strong'}], 'plus',
      'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では悲しみと強い不安、今回は喜びを選んでいましたね。\n'
-     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+     '待っていた返事が届いたことがうれしいんですね。Emlisも一緒に喜んでいます。'),
     ('喜び', {'悲しみ': 'medium', '不安': 'strong', '怒り': 'strong'}, 'plus',
      'うれしいです。待っていた返事が届いたからです。', None),
     ('喜び', {'怒り': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。', None),
@@ -152,7 +164,10 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     service.paid_question_policy = paid_opening
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     created = run(service.start(user, parent))
-    has_question = paid_opening and tier == 'plus' and memo.count('。') == 1 and memo != '姉から写真が届いた。'
+    has_question = paid_opening and tier == 'plus' and memo in {
+        '今日はうれしいです。', '不安だった。', 'すごく悲しかったです。',
+        _WRITTEN_MILD_SADNESS, '少しうれしかったです。',
+    }
     assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
     assert created['issued_count'] == int(has_question)
     observation = created['current_observation']
