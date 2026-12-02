@@ -1355,6 +1355,8 @@ def test_theme_rejects_only_a_degree_wording_change_in_an_issued_question(previo
 @pytest.mark.parametrize(("previous_body", "repeats"), [
     ("何を決め手にしますか？", True),
     ("何を基準に決めますか？", True),
+    ("何を目安に決めますか？", True),
+    ("決め手は何ですか？", True),
     ("相手と会える日が少ないなら、何を基準に決めますか？", False),
     ("「何を決め手にしますか？」という言い方を使いますか？", False),
 ])

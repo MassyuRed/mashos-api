@@ -207,6 +207,12 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'two_scoped',
         id='two-scoped-counterexamples-compared'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'bounded_scope',
+        id='one-scoped-counterexample-shown-and-one-omitted'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['石膏の模型を買う条件'], 'bounded_plain',
+        id='one-scoped-counterexample-shown-and-unscoped-conflict-omitted'),
     ('手袋が使えても、受付当番が重なった日は、姉は温室の苗の移動を断った。',
      True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], None),
     ('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断りたかった。',
@@ -233,6 +239,12 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
+    bounded = relation_style in ('bounded_scope', 'bounded_plain')
+    omitted = notes[-1] if bounded else ''
+    if relation_style == 'bounded_plain':
+        omitted = '手袋が使えたので、私は温室の苗の移動を断った。'
+    if bounded:
+        notes = (*notes[:-1], '帰宅して窓を閉めた。')
     initial_titles = ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件']
     if relation_style in ('archived_9b', 'archived_wish'):
         notes = ('予備の台車が使えたので、私は受付机の移動を引き受けた。',
@@ -245,18 +257,67 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
     def insert(index):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [str(UUID(int=901 + index + (index == 5))), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
-             notes[index], '', ['生活'], ['平穏'], '[]'])
+             notes[index], omitted if index == 5 else '', ['生活'], ['平穏'], '[]'])
 
     for index in range(4):
         insert(index)
 
+    merge_materials = []
+    if bounded:
+        original_wire = core.semantic_node_local_v4_wire_messages
+        original_merge = core.prepare_semantic_merge
+
+        def force_history(prepared, phase='PLAN', **kwargs):
+            messages = original_wire(prepared, phase, **kwargs)
+            if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                    and omitted in prepared.material_json):
+                return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+            return messages
+
+        def bound_merge(parent, leaves):
+            full = original_merge(parent, leaves)
+            size = len(core.semantic_map_canonical(full.messages()).encode('utf-8'))
+            with monkeypatch.context() as limit:
+                limit.setattr(core, 'SEMANTIC_HISTORY_MERGE_MAX_PROMPT_BYTES', size - 1)
+                bounded = original_merge(parent, leaves)
+            assert len(core.semantic_map_canonical(bounded.messages()).encode('utf-8')) <= size - 1
+            assert counterexample in bounded.material_json and omitted not in bounded.material_json
+            merge_materials.append(json.loads(bounded.material_json)['omitted_ranges'])
+            return bounded
+
+        monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+        monkeypatch.setattr(core, 'prepare_semantic_merge', bound_merge)
+
     def handle(request):
         body = json.loads(request.content)
         kind, phase, packet = bind_reply(body['messages'])
-        assert kind == 'DIRECT'
-        if phase == 'PLAN' and relation_style == 'archived_wish' and len(packet['nodes']) == 5:
+        assert bounded or kind == 'DIRECT'
+        if bounded and kind in ('DIRECT', 'LEAF') and phase == 'PLAN':
+            from analysis_plan_source_choices import restore_view
+
+            shown, _, _ = restore_view(json.loads(body['messages'][1]['content']))
+            excluded = {field['field'] for field in shown['fields'] if field['text'] == omitted}
+            nodes = [node for node in packet['nodes'] if node['units'][0]['evidence'][0]['field'] not in excluded]
+            packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(nodes, 1)]
+        elif (kind, phase) == ('MERGE', 'NODES') and last_as_judgment:
+            codec = wire.response_codec(body['messages'])
+            expanded = codec.decode(packet)
+            material = json.loads(wire.legacy_messages(body['messages'])[1]['content'])
+            target, = (node['node_id'] for node in material['plan']['nodes']
+                       if node['units'][0]['evidence'][0]['quote'] == counterexample)
+            expanded['nodes'][target]['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
+            packet = codec.encode(expanded)
+        elif (kind, phase) == ('MERGE', 'RELATIONS'):
+            codec = wire.response_codec(body['messages'])
+            expanded = codec.decode(packet)
+            expanded['primary_structures'] = [dict(anchors=['n1.u1.e1', 'n2.u1.e1'], scope='across_records',
+                heading='温室の苗の移動を引き受ける条件', decision_factor='手袋の状況',
+                criterion='温室の苗の移動を引き受けるかは、手袋の状況で決めています。',
+                case_reading='手袋が使えたので、温室の苗の移動を引き受けました。手袋が破れていたので、温室の苗の移動を断りました。')]
+            packet = codec.encode(expanded)
+        elif phase == 'PLAN' and relation_style == 'archived_wish' and len(packet['nodes']) == 5:
             packet['nodes'][4]['units'][0]['evidence'][0]['quote'] = '予備の台車が使えても'
-        elif phase == 'NODES' and len(packet['nodes']) == 5:
+        elif (kind, phase) == ('DIRECT', 'NODES') and len(packet['nodes']) == 5:
             node = packet['nodes']['n5']
             if relation_style == 'archived_wish':
                 node['units']['u1']['source_mode'] = 'PERSON_WISH'
@@ -264,7 +325,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                             meaning='業務の重なりという別の条件が優先される選択です。')
             elif last_as_judgment:
                 node['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
-        elif phase == 'RELATIONS':
+        elif (kind, phase) == ('DIRECT', 'RELATIONS'):
             packet['primary_structures'] = []
             if relation_style == 'cited_only' and len(packet['overview']['node_refs']) == 5:
                 packet['primary_structures'] = [dict(anchors=['n1.u1.e1', 'n2.u1.e1', 'n5.u1.e1'],
@@ -327,7 +388,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             saved_answer = await service._rpc('deep_insight_answer',
                 dict(p_user_id=OWNER, p_question_id=question, p_answer_text=counterexample))
             assert saved_answer['question']['answer_text'] == counterexample
-            if relation_style == 'two_scoped':
+            if relation_style == 'two_scoped' or bounded:
                 insert(5)
         else:
             insert(4)
@@ -337,7 +398,7 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         assert [axis['title'] for axis in axes] == expected_titles
         assert axes[-1]['description'] == old_axes[-1]['description']
         edges = got['meta']['edges']
-        distinct_scope = relation_style in ('scoped', 'two_scoped', 'archived_9b', 'archived_wish')
+        distinct_scope = relation_style in ('scoped', 'two_scoped', 'archived_9b', 'archived_wish', 'bounded_scope')
         scope_count = int(distinct_scope) + int(relation_style == 'two_scoped')
         assert ('受付当番' in axes[0]['description']) == distinct_scope
         assert len(edges) == len(expected_titles) + scope_count
@@ -361,6 +422,12 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert len(comparison['roots']) == 2 + scope_count
             assert len(comparison['contrasts']) == 1 + scope_count
             assert any(question in pair['records'] for pair in comparison['contrasts'])
+        if bounded:
+            assert merge_materials and all(len(omissions) == 1 for omissions in merge_materials)
+        if relation_style == 'bounded_scope':
+            assert axes[0]['description'].startswith('この三つの記録を比べると、手袋の状況だけでは、')
+            assert '来客対応' not in got['content_text']
+            assert all('来客対応' not in edge['label'] for edge in edges)
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']
         assert current['report_id'] == got['report_id'] == saved['id']

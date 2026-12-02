@@ -467,6 +467,16 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '封筒を箱に入れた。',
         '途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思いました。', 'ただ、',
         id='negative-answer'),
+    pytest.param(
+        '手紙を書くのは好きだと思っていました。どんなときに手紙を書きたくなるのかはまだ分からない',
+        '',
+        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'たとえば、',
+        id='unpunctuated-focus'),
+    pytest.param(
+        '手紙を書くのは好きだと思っていました。どんなときに手紙を書きたくなるのかはまだ分からない',
+        '物置の扉を閉じた。',
+        '落ち着いて机に向かえる朝なら、手紙を書きたいと思いました。', 'たとえば、',
+        id='unpunctuated-focus-separate-action'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -491,7 +501,9 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     control = handoff.answered_self_understanding
     assert control.question_id == handoff.supplemental.question_id
     action_blocks = (action,) if action else ()
-    assert control.original_sentences == tuple(sentence + '。' for sentence in focus[:-1].split('。')) + action_blocks
+    assert ''.join(control.original_sentences[:len(control.original_sentences) - len(action_blocks)]) == focus
+    if action:
+        assert control.original_sentences[-1] == action
     invalid = replace(handoff, answered_self_understanding=replace(control, question_id=str(uuid4())))
     with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
         piece_model_source_plan(_model_source_request(invalid, {'requested_format': None}))
@@ -506,12 +518,17 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             realize_piece_model_artifact(meaning, plan, body_blocks=(focus, action, f'そのおかげで、{answer}'), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     blocks = [focus, *action_blocks, answer]
+    essay_focus = focus if focus.endswith('。') else focus + '。'
+    composed = [f'{essay_focus}{lead_in}{answer}', *action_blocks]
+    if not focus.endswith('。'):
+        punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(essay_focus, *action_blocks, answer),
+            tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+        assert punctuated.body_blocks == tuple(composed)
     seen = _provider(monkeypatch, state['case_id'], blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    composed = [f'{focus}{lead_in}{answer}', *action_blocks]
     for candidate, allowed in ((tuple(composed), False),
-                               ((f'{focus}{lead_in}{lost_condition}', *action_blocks), True),
-                               ((f'{focus}そのおかげで、{answer}', *action_blocks), True)):
+                               ((f'{essay_focus}{lead_in}{lost_condition}', *action_blocks), True),
+                               ((f'{essay_focus}そのおかげで、{answer}', *action_blocks), True)):
         text = '\n\n'.join(candidate)
         altered = PieceArtifact(candidate, text, sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))

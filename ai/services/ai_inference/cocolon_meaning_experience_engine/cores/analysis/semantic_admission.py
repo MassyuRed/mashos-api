@@ -4399,12 +4399,12 @@ def _unshown_original_choice_outcomes(prepared, material):
     """Read omitted qualified originals solely as contrary choice evidence."""
     if (not prepared.complete_choice_source_json or not material.get('omitted_ranges')
             or prepared.active_source_updates or prepared.map_correction_sources_json):
-        return {}
+        return {}, {}
     omitted = {entry['field'] for entry in material['omitted_ranges']}
     complete = {'fields': [field for field in json.loads(prepared.complete_choice_source_json)['fields']
                            if field['field'] in omitted]}
     sentences = _semantic_display_sentences(complete)
-    outcomes = {}
+    outcomes, scoped_outcomes = {}, {}
     for field in complete['fields']:
         quote = field['text']
         if (choice := _original_complete_choice(field, quote, sentences)) is not None:
@@ -4413,7 +4413,8 @@ def _unshown_original_choice_outcomes(prepared, material):
         elif (concession := _scoped_concession_to_choice(field)) is not None:
             target, condition, plain = concession
             outcomes.setdefault(target, []).append((condition, plain))
-    return outcomes
+            scoped_outcomes.setdefault(target, []).append((condition, plain))
+    return outcomes, scoped_outcomes
 
 
 def _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes):
@@ -4449,7 +4450,7 @@ def _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes):
 
 
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False,
-                                    unshown_outcomes=None):
+                                    unshown_outcomes=None, unshown_scopes=None):
     """Read independent opposite choices from complete original sentences."""
     if prepared.active_source_updates:
         return []
@@ -4538,6 +4539,12 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             previous_outcomes = list(other_outcomes[target])
             for outcome in scoped_outcomes:
                 previous_outcomes.remove(outcome)
+            # An omitted scoped refusal still blocks the original criterion.
+            # A shown refusal proves its limit without citing another refusal
+            # of the same premise and outcome.
+            for outcome in (unshown_scopes or {}).get(target, ()):
+                if outcome in scoped_outcomes:
+                    previous_outcomes.remove(outcome)
             earlier = _matching_original_choice_pairs(list(distinct_cases.values()), godan=godan,
                                                       other_outcomes=previous_outcomes)
             if len(earlier) != 1:
@@ -5692,7 +5699,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
         stage = material.get('history_stage', {}).get('kind')
         merge_witnesses_enabled = not received_plan and merge_source_reading and stage == 'MERGE'
         merge_choice_view = (_semantic_v4_view(prepared) if merge_witnesses_enabled and merge_choice_groups else None)
-        unshown_outcomes = _unshown_original_choice_outcomes(merge_choice_view, material) if merge_choice_view else {}
+        unshown_outcomes, unshown_scopes = (_unshown_original_choice_outcomes(merge_choice_view, material)
+                                           if merge_choice_view else ({}, {}))
         derive_contrast_edges = (not received_plan and (stage is None or (merge_source_reading and stage == 'MERGE'))
             and material.get('primary_structure_reading') == 'karen.v3')
         bindings = [] if derive_contrast_edges else retained_axes
@@ -5741,7 +5749,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if axes and bindings:
                 if merge_witnesses_enabled and merge_choice_groups:
                     _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes, edges,
-                        retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes)
+                        retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes,
+                        unshown_scopes=unshown_scopes)
                 elif stage is None and direct_structure_reading and prepared.recover_witnessed_structures:
                     _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes, existing=axes)
             if not axes and merge_witnesses_enabled:
@@ -5769,7 +5778,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if not axes and merge_witnesses_enabled and merge_choice_groups:
                 view = _semantic_v4_view(prepared)
                 axes = _v3_read_original_choice_groups(view, material, nodes,
-                    edges, retained_axes, godan=True, unshown_outcomes=unshown_outcomes)
+                    edges, retained_axes, godan=True, unshown_outcomes=unshown_outcomes, unshown_scopes=unshown_scopes)
                 if not axes:
                     axes = _v3_read_grouped_merge_choices(view, material, nodes, retained_axes,
                         unshown_outcomes=unshown_outcomes)

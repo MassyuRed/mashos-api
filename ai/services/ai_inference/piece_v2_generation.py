@@ -228,9 +228,16 @@ def _contains_only_written_label_quotes(text: str, paragraph_break: re.Pattern) 
     return True
 
 
+def _is_unpunctuated_open_focus(text: str) -> bool:
+    from cocolon_meaning_experience_engine.emlis_question import _OPEN_SELF_UNDERSTANDING
+
+    return _OPEN_SELF_UNDERSTANDING.fullmatch(text.lstrip(' \t\u3000')) is not None
+
+
 def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
                bound_complete_clause: bool = False, linked_action_marker: str = '',
-               saved_paragraphs: bool = False, allow_written_labels: bool = False) -> list[str]:
+               saved_paragraphs: bool = False, allow_written_labels: bool = False,
+               unpunctuated_open_focus: str | None = None) -> list[str]:
     # Written labels in saved originals retain their exact spelling. Other
     # quotations continue through the strict delimiter reader. Neither path
     # infers a speaker or turns a quotation into an authored assertion.
@@ -276,7 +283,10 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
         if line[-1] not in '。！？!?':
             tail = re.split(r'[。！？!?]', line)[-1]
             marker = linked_action_marker if tail == line == nonempty[-1] else ''
+            open_focus = (unpunctuated_open_focus is not None
+                          and tail.lstrip(' \t\u3000') == unpunctuated_open_focus)
             if not ((bound_complete_clause and len(nonempty) == 1 and tail == line)
+                    or open_focus
                     or (allow_unpunctuated_account and _is_unpunctuated_account(tail.removeprefix(marker)))):
                 raise unavailable('source_line_mid_sentence')
             complete.append(tail)

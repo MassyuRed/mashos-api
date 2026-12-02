@@ -1708,7 +1708,9 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     from cocolon_meaning_experience_engine.natural_reply_cognition import (
         read_past_self_assessment, source_context_allows_finite_hints,
     )
-    from cocolon_meaning_experience_engine.piece_refined import PieceAnsweredSelfUnderstanding
+    from cocolon_meaning_experience_engine.piece_refined import (
+        PieceAnsweredSelfUnderstanding, saved_open_focus_sentences,
+    )
 
     thread = prepared.thread
     question = thread.control.question_control_context.pending_question
@@ -1718,9 +1720,10 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     original = json.loads(saved._original_json)
     memo = (original['memo'] or '').strip()
     action = (original['memo_action'] or '').strip()
-    if original['emotions'] != ['自己理解'] or not memo.endswith('。'):
+    if original['emotions'] != ['自己理解'] or not memo:
         return None
-    sentences = tuple(memo[:-1].split('。'))
+    written = saved_open_focus_sentences(memo)
+    sentences = tuple(sentence.removesuffix('。') for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
     if (not 1 <= len(sentences) <= 2 or focus is None or wish is None
@@ -1754,7 +1757,6 @@ def _saved_piece_self_understanding(saved, prepared, answer):
                                 and (is_preference or not appraisal.endswith('好きだ')))
         if not (is_established_preference or is_written_appraisal):
             return None
-    written = tuple(sentence + '。' for sentence in sentences)
     if action:
         # The saved question replay accepts this field only as one independent
         # performed action. Preserve its exact source alongside the memo.

@@ -1497,7 +1497,7 @@ def bound_future_concern_source_topics(record):
 
 
 def _saved_field_projection(source, *, bound_complete_clause=False,
-                            original_memo_only=False) -> tuple[tuple[str, int, int], ...]:
+                            original_memo_only=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
     """Map exact stored field strings into a non-narrative text working view.
 
     Offsets in PieceSentenceMeaning are view-relative. EvidenceRef scalar
@@ -1506,7 +1506,7 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
     and committed in the envelope identity, including nulls and metadata.
     """
     from piece_v2_contract import canonical_json_bytes
-    from piece_v2_generation import _sentences
+    from piece_v2_generation import _is_unpunctuated_open_focus, _sentences
     try:
         payload = source.saved_original_json
         if type(payload) is not bytes:
@@ -1547,6 +1547,12 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         if len(spans) != 2 or bound_complete_clause:
             raise unavailable('piece_memo_selection_invalid')
         spans = spans[:1]
+    open_focus = None
+    if record['emotions'] == ['自己理解'] and record['memo']:
+        last_line = SAVED_PIECE_PARAGRAPH_BREAK.split(record['memo'].rstrip())[-1]
+        tail = re.split(r'[。！？!?]', last_line)[-1].lstrip(' \t\u3000')
+        if _is_unpunctuated_open_focus(tail):
+            open_focus = tail
     marker = saved_action_link_marker(*parts) if len(spans) == 2 else None
     for index, (key, start, end) in enumerate(spans):
         # An explicitly linked earlier field must independently prove its
@@ -1555,8 +1561,9 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
                    allow_unpunctuated_account=index == len(spans) - 1 or marker is not None,
                    bound_complete_clause=bound_complete_clause and key == 'memo',
                    linked_action_marker=(marker or '') if key == 'memo_action' else '',
-                   saved_paragraphs=True, allow_written_labels=True)
-    return tuple(spans)
+                   saved_paragraphs=True, allow_written_labels=True,
+                   unpunctuated_open_focus=open_focus if key == 'memo' else None)
+    return tuple(spans), open_focus
 
 
 def _validated_self_insight_mode(tags: list, details: list) -> bool:
@@ -1760,21 +1767,22 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
         raise unavailable('source_role_or_stage_not_yet_supported')
     if original_memo_only and source.saved_original_json is None:
         raise unavailable('piece_memo_selection_invalid')
-    fields = (_saved_field_projection(source, bound_complete_clause=bound_complete_clause,
-                                     original_memo_only=original_memo_only)
-              if source.saved_original_json is not None
-              else (('original_text', 0, len(source.original_text)),))
+    saved_source = source.saved_original_json is not None
+    if saved_source:
+        fields, open_focus = _saved_field_projection(source, bound_complete_clause=bound_complete_clause,
+                                                     original_memo_only=original_memo_only)
+    else:
+        fields, open_focus = (('original_text', 0, len(source.original_text)),), None
     text = source.original_text[:fields[-1][2]]
     check_existing_detectors(text)
     marker = None
     if len(fields) == 2:
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
         marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
-    saved_source = source.saved_original_json is not None
     sentences = _sentences(text, allow_unpunctuated_account=saved_source,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                            saved_paragraphs=saved_source or supplemental_paragraphs,
-                           allow_written_labels=saved_source)
+                           allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
     if bound_complete_clause and len(sentences) != 1:
         if not saved_source or tuple(sentences) != tuple(
                 bound_future_concern_source_topics(json.loads(source.saved_original_json))):

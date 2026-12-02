@@ -92,7 +92,10 @@ _THEME_COORDINATED_ANSWERS = re.compile(
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
-_THEME_CRITERION_ENDINGS = ("何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか")
+_THEME_CRITERION_ENDINGS = (
+    "何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか",
+    "何を目安に決めますか", "決め手は何ですか",
+)
 _THEME_WORDING_ALIASES = (
     (re.compile("|".join(_THEME_DEGREE_ALIASES)), _THEME_DEGREE_ALIASES),
     (re.compile("(?:" + "|".join(_THEME_CRITERION_ENDINGS) + r")\Z"), _THEME_CRITERION_ENDINGS),

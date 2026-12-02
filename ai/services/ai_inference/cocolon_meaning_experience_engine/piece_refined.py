@@ -817,6 +817,12 @@ def validate_feeling_circumstance_body(meaning, blocks):
     return True
 
 
+def saved_open_focus_sentences(memo: str) -> tuple[str, ...]:
+    """Keep the exact original stops, including an omitted final stop."""
+    *complete, tail = memo.split('。')
+    return tuple(sentence + '。' for sentence in complete) + ((tail,) if tail else ())
+
+
 def answered_self_understanding_paragraphs(meaning):
     """Keep the author's uncertainty and the related conditional answer together."""
     if (type(meaning) is not PieceRefinedMeaning
@@ -832,8 +838,8 @@ def answered_self_understanding_paragraphs(meaning):
     answer = source.supplemental.answer_text_private.strip()
     conditional = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer)
     action_blocks = (action,) if action else ()
-    memo_sentences = tuple(sentence + '。' for sentence in memo[:-1].split('。'))
-    if (not memo.endswith('。') or conditional is None
+    memo_sentences = saved_open_focus_sentences(memo)
+    if (not memo_sentences or conditional is None
             or source.answered_self_understanding.original_sentences != memo_sentences + action_blocks):
         return None
     original_blocks = (memo, *action_blocks, answer)
@@ -844,10 +850,13 @@ def answered_self_understanding_paragraphs(meaning):
     lead_in = 'ただ、' if negative else 'たとえば、'
     linked_answer = lead_in + answer
     # A separate action remains separate and contributes no reason or timing.
-    paragraphs = (memo + linked_answer, *action_blocks)
+    focus = memo if memo.endswith('。') else memo + '。'
+    paragraphs = (focus + linked_answer, *action_blocks)
     # Previously issued drafts may still need a visual-only review. Accept
     # their exact existing wording without selecting it for a new Piece.
-    stored_paragraphs = (paragraphs, (memo + 'たとえば、' + answer, *action_blocks)) if negative else (paragraphs,)
+    stored_paragraphs = (paragraphs,)
+    if negative and memo.endswith('。'):
+        stored_paragraphs += ((memo + 'たとえば、' + answer, *action_blocks),)
     return original_blocks, stored_paragraphs, linked_answer
 
 

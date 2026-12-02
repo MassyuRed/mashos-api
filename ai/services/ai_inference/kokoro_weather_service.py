@@ -679,7 +679,7 @@ def _recorded_emotion_selection(row):
 
 
 async def build_emlis_kokoro_comparison(user_id, before, *, current_record, history_start_utc, source_id=None,
-                                       previous_day_id=None, saved_version=None):
+                                       previous_day_id=None, saved_version=None, additional_reply_labels=None):
     """Compare recorded selections, without using any memo."""
     as_of = before.astimezone(JST)
     current = _recorded_emotion_selection(current_record)
@@ -706,6 +706,13 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
             or _recorded_emotion_selection(anchor) != current):
         return None
     rows = _live_weather_rows(fetched, start, before, before)
+    if source_id is None and additional_reply_labels:
+        relevant = []
+        for row in rows:
+            selected = _recorded_emotion_selection(row)
+            if current.keys() & selected.keys() or (len(selected) == 1 and selected.keys() <= additional_reply_labels):
+                relevant.append(row)
+        rows = relevant
     if not rows:
         return None
 

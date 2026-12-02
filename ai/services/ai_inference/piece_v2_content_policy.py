@@ -868,7 +868,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
                     tier=tier, requested_format=None)
         raise unavailable('piece_semantic_request_binding')
     from piece_v2_contract import validate_piece_text_binding
-    from piece_v2_generation import _FOCUS, _is_unpunctuated_account
+    from piece_v2_generation import _FOCUS, _is_unpunctuated_account, _is_unpunctuated_open_focus
     from piece_v2_expression import _SELF_TOPIC, _WISH_END
     from cocolon_meaning_experience_engine.piece_source import (
         PieceSourceMeaning, _direct_transitive_expression, _PERSON_NAME_LEFT_BOUNDARY,
@@ -1215,7 +1215,8 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
         if (covered != block and block.startswith(covered)
                 and duties[final_id] == 'KEEP_COMPLETE_SOURCE_CONTEXT'
                 and ((meaning.saved_snapshot is not None
-                      and _is_unpunctuated_account(final_source))
+                      and (_is_unpunctuated_account(final_source)
+                           or _is_unpunctuated_open_focus(final_source)))
                      or (type(meaning) is PieceSupplementalMeaning and meaning.bound_complete_clause)
                      or supplemental_complete_self_account(meaning))):
             # A source-bound paragraph may end in its complete action line
@@ -1257,6 +1258,9 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
                 if type(meaning) is PieceSupplementalMeaning and meaning.bound_complete_clause:
                     replacement_statement = (not node.value.endswith(('。', '！', '!'))
                         and visible == node.value + '。')
+                if (not replacement_statement and meaning.saved_snapshot is not None
+                        and visible == node.value + '。'):
+                    replacement_statement = _is_unpunctuated_open_focus(node.value)
                 if (re.fullmatch(anchor(node.value), visible) is None
                         and not replacement_statement
                         and not same_written_calm_register(node.value, visible)

@@ -386,6 +386,9 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
     return version, plain_selection
 
 
+_KOKORO_JOY_CONTRAST = frozenset({'悲しみ', '不安'})
+
+
 def _kokoro_reply_memo(original):
     from cocolon_meaning_experience_engine.emlis_question import standalone_feeling_match
 
@@ -420,7 +423,7 @@ def _kokoro_selection_reply(comparison, observation, memo):
     quote = f'「{memo}」'
     if now == earlier == '喜び' and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
-    elif now == '喜び' and earlier in {'悲しみ', '不安'}:
+    elif now == '喜び' and earlier in _KOKORO_JOY_CONTRAST:
         if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
@@ -773,10 +776,16 @@ class EmlisThreadService:
         history_start = None if viewing_history and source_id else history_material_window_utc(
             snapshot['tier'], now)['start_utc']
         exact_day = {'previous_day_id': previous_day_id, 'saved_version': saved_version} if previous_day_id else {}
+        # The existing two-sentence reception pairs a written reason for joy
+        # with a prior sadness or anxiety selection. Other selections alone
+        # must not displace that comparison or add a stray line to the reply.
+        selection_scope = ({'additional_reply_labels': _KOKORO_JOY_CONTRAST}
+                           if selection_reply_memo and '。' in selection_reply_memo
+                           and original.get('emotions') == ['喜び'] else {})
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(
                 user_id, before, current_record=original, history_start_utc=history_start,
-                source_id=source_id, **exact_day),
+                source_id=source_id, **exact_day, **selection_scope),
                 timeout=_KOKORO_READ_TIMEOUT)
         except (TimeoutError, ValueError, RuntimeError, httpx.TransportError):
             return None

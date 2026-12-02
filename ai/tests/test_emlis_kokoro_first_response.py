@@ -44,6 +44,11 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'不安': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。',
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+    ('喜び', [{'不安': 'strong'}, {'怒り': 'strong'}], 'plus', 'うれしいです。待っていた返事が届いたからです。',
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「うれしいです。待っていた返事が届いたからです」と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'),
+    ('喜び', {'怒り': 'strong'}, 'plus', 'うれしいです。待っていた返事が届いたからです。', None),
+    ('喜び', {}, 'plus', 'うれしいです。待っていた返事が届いたからです。', None),
     ('喜び', {'悲しみ': 'strong'}, 'plus', '姉から写真が届いた。', None),
     ('喜び', {'悲しみ': 'strong'}, 'free', '今日はうれしいです。', None),
 ])
@@ -54,7 +59,9 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     user, parent, service, calls = natural_case
     before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
     selection = {**record(user, before, {label: 'strong' if label == '悲しみ' else 'medium'}), 'id': parent}
-    previous = record(user, before - timedelta(days=1), earlier)
+    earlier_selections = earlier if isinstance(earlier, list) else [earlier]
+    previous = [record(user, before - timedelta(days=1) + timedelta(minutes=index), selected)
+                for index, selected in enumerate(earlier_selections) if selected]
     fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
     replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
     replay_model_final = paid_opening and tier == 'plus' and memo == 'うれしいです。待っていた返事が届いたからです。'
@@ -82,7 +89,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
         assert user_id == user and current_id == parent and now == before
-        return [selection, previous] if earlier and not previous['is_secret'] else [selection]
+        return [selection, *(row for row in previous if not row['is_secret']
+                             and (record_id is None or record_id == row['id']))]
 
     monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
     service.natural_reply_source = provider
@@ -102,14 +110,16 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         assert observation['text'] == expected
     else:
         assert observation['text'].split('\n\n')[0] == fallback
-        if has_question:
+        if has_question or memo == 'うれしいです。待っていた返事が届いたからです。':
             assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,
                                   kokoro_comparison_source=kokoro.build_emlis_kokoro_comparison)
     assert run(restarted.get(user, parent))['current_observation'] == observation
-    previous['is_secret'] = True
+    if previous:
+        previous[0]['is_secret'] = True
     assert run(restarted.get(user, parent))['current_observation']['text'] == fallback
     assert len(calls) == 1
+    assert all(row['id'] not in calls[0].material_json for row in previous)
 
 
 @pytest.mark.parametrize(('previous', 'current', 'hours', 'paragraph'), [
