@@ -2171,6 +2171,8 @@ def test_theme_keeps_learning_candidate_discovery_and_selection_distinct(angle, 
      "朝に体を動かす時間を日常に組み込むために、まず何をしますか？"),
     ("これからのこと", "first_step", "priority",
      "一人で試せる始め方から、最初の一歩を選ぶ基準は何ですか？"),
+    ("仕事・学び", "collaboration", "first_action",
+     "役割分担を話し合う際に二人の希望が重なったら、最初に話題にするのは何ですか？"),
 ])
 def test_theme_preserves_a_qualifier_that_makes_a_repeated_opening_a_different_condition(theme, scene, angle, draft):
     result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene, angle))

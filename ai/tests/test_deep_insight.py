@@ -1883,6 +1883,8 @@ def test_deep_insight_migration_in_isolated_postgres():
 
 
 @pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised", "needs_repair"), [
+    ("仕事・学び", "collaboration", "first_action", "共同作業で役割を分けるとき",
+     "役割分担を話し合う際、最初に話題にするのは何ですか？", "まず何から話し合いますか？", False),
     ("これからのこと", "new_role", "cue", "今後どんな役割を引き受けてみたいか考えるとき",
      "役割を引き受ける前に、どんな事実を確認しておきますか？",
      "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？", False),
