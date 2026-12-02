@@ -767,6 +767,116 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
     asyncio.run(generate_and_read())
 
 
+@pytest.mark.parametrize('variant', ['recorded', 'other_actor', 'wish', 'different_premise'])
+def test_plus_history_keeps_a_written_past_contrast_in_one_of_three_structures(choice_sql_source, monkeypatch, variant):
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    notes = ('予算が残っていたので、私は木の筆立てを買った。',
+             '予算が残っていなかったので、私は木の筆立てを買わなかった。',
+             '荷物が収まったので、私は布の通園袋を選んだ。',
+             '荷物が収まらなかったので、私は布の通園袋を選ばなかった。',
+             '試着室が使えたので、私は雨靴を買った。',
+             '試着室が閉鎖されていたので、私は雨靴を買わなかった。')
+    contrast = '試着室が使えたけれど、持ち帰る荷物が増えた日は、私は雨靴を買わなかった。'
+    if variant != 'recorded':
+        changes = {'other_actor': ('私は', '兄は'), 'wish': ('買わなかった', '買いたくなかった'),
+                   'different_premise': ('使えたけれど', '広く見えたけれど')}
+        contrast = contrast.replace(*changes[variant])
+
+    def insert(index, note):
+        result = db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
+            [str(UUID(int=1201 + index)), OWNER, f'2026-11-{index + 11:02d}T01:00:00',
+             note, '', ['生活'], ['平穏'], '[]'])
+        assert 'code' not in result, result
+
+    original_wire = core.semantic_node_local_v4_wire_messages
+
+    def force_history(prepared, phase='PLAN', **kwargs):
+        messages = original_wire(prepared, phase, **kwargs)
+        if (phase == 'NODES' and type(prepared) is core.AnalysisSemanticMapInput
+                and not prepared.request_ref.startswith('analysis-semantic-stage:') and contrast in prepared.material_json):
+            return [*messages, dict(role='user', content='x' * model_source.SEMANTIC_MAX_PROMPT_BYTES)]
+        return messages
+
+    seen = []
+
+    def reply(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, authored = bind_reply(messages)
+        seen.append((kind, phase))
+        if (kind, phase) == ('DIRECT', 'RELATIONS'):
+            authored['primary_structures'] = []
+        if (kind, phase) == ('MERGE', 'RELATIONS'):
+            codec = wire.response_codec(messages)
+            expanded = codec.decode(authored)
+            expanded['primary_structures'] = []
+            authored = codec.encode(expanded)
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(authored)))]))
+
+    async def previous_proof(path, *, params, timeout):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+            'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+            [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(core, 'semantic_node_local_v4_wire_messages', force_history)
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('supabase_client.sb_get', previous_proof)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    def view(report):
+        return service.map_response_for_renderer(report, 'semantic.v3')
+
+    async def check():
+        for index, note in enumerate(notes):
+            insert(index, note)
+        initial = view(await service.ensure_map(OWNER, model_source=source))
+        old_axes = initial['meta']['overview']['primary_structures']
+        assert [axis['title'] for axis in old_axes] == ['木の筆立てを買う条件', '布の通園袋を選ぶ条件', '雨靴を買う条件']
+        monthly = view(await service.ensure_map(OWNER, monthly=True, ensure=False))
+        assert monthly['report_id'] == initial['report_id']
+        sql_script(db, '20261129123200_analysis_withhold_copied_self_report.sql')
+        sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
+        insert(6, contrast)
+
+        seen.clear()
+        updated = view(await service.ensure_map(OWNER, model_source=source))
+        assert updated['refreshed'] and updated['report_id'] != initial['report_id']
+        assert seen.count(('LEAF', 'PLAN')) == 2 and seen[-1] == ('MERGE', 'RELATIONS')
+        axes = updated['meta']['overview']['primary_structures']
+        assert axes[:2] == old_axes[:2] and len(axes) == 3
+        edges = updated['meta']['edges']
+        if variant == 'recorded':
+            assert axes[2]['description'].startswith('この三つの記録を比べると、試着室の状況だけでは、')
+            assert '試着室が使えたけれど、持ち帰る荷物が増えた日は、雨靴を買いませんでした。' in axes[2]['description']
+            assert len(axes[2]['node_refs']) == 3 and len(edges) == 4
+            edge, = (edge for edge in edges if '荷物が増えた日' in edge['label'])
+            assert '試着室が使えたけれど' in edge['label'] and edge['relation_kind'] == 'CONTEXT_CONTRAST'
+            assert {edge['from_ref'], edge['to_ref']} <= set(axes[2]['node_refs'])
+        else:
+            assert axes[2] == old_axes[2] and len(edges) == 3
+        current = view(await service.ensure_map(OWNER, ensure=False))
+        detail = view(await get_detail(user_id=OWNER, family='self_structure', report_id=updated['report_id']))['item']
+        assert updated['report_id'] == current['report_id'] == detail['id']
+        assert updated['content_text'] == current['content_text'] == detail['content_text']
+        assert updated['meta'] == current['meta'] == detail['content_json']['watashiMap']
+        assert view(await service.ensure_map(OWNER, monthly=True, ensure=False)) == monthly
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
                                     'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth',
                                     'grouped_same_condition', 'authored_judgments', 'authored_judgments_other_actor'])

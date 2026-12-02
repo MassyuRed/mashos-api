@@ -1749,6 +1749,7 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
     rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?)[、，]?'
+    r'(?:私は[、，]?)?'
     rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
     r'(?P<ending>と思いました|と思った|です)[。．.]?')
 _SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
@@ -3079,6 +3080,9 @@ _SELF_UNDERSTANDING_SEPARATE_ACTION = re.compile(
     r'(?P<time>(?:今朝|昼|夕方|夜|朝|午前|午後|休憩中)に|帰宅して)?'
     r'(?P<object>[一-鿿々ァ-ヺー]{1,20}(?:の[一-鿿々ァ-ヺー]{1,20})?)を'
     rf'(?P<verb>{"|".join(_SELF_UNDERSTANDING_ACTION_FORMS)})[。．.]?')
+_SELF_UNDERSTANDING_GENERALIZED_PREFERENCES = re.compile(
+    r'(?:\A|(?<=[。！？]))[ \t\r\n]*[^。！？、，\r\n]{2,64}ことも[、，]'
+    r'[^。！？、，\r\n]{2,64}ことも[、，]どちらも(?:大切|大事)にしていることだと感じました。\Z')
 
 
 def _separate_self_understanding_action(material):
@@ -3095,7 +3099,7 @@ def _separate_self_understanding_action(material):
 
 
 def preserve_self_understanding_separate_action(reply, request):
-    """Restore a written conditional insight when narration invents a cause from the action field."""
+    """Keep a conditional insight within the scope of the person's words."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if reply.model != QWEN_9B_NATURAL_ALIAS:
@@ -3107,8 +3111,28 @@ def preserve_self_understanding_separate_action(reply, request):
             or any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback'))):
         return reply
     witness = _written_self_understanding_change(memo)
+    visible = _top_level_text(reply.text)
+    if witness is None or visible is None:
+        return reply
+
+    topic, separator, prior_view = witness['before'].partition('は')
+    condition, after = witness.group('condition', 'after')
+    if separator and prior_view.endswith('好きだ') and after.endswith('のも好きだ'):
+        draft = (f'{topic}について、{prior_view.removesuffix("だ")}だったのが、'
+                 f'{condition}では{after}と分かったんですね。')
+        ending = _SELF_UNDERSTANDING_GENERALIZED_PREFERENCES.search(visible)
+        if visible.startswith(draft) and ending is not None:
+            between = reply.text[len(draft):ending.start()].strip()
+            observed = (f'{witness["before"]}と思っていたけれど、{witness["now"] or ""}'
+                        f'{condition}なら、{after}と分かったんですね。')
+            shared = after.removesuffix('のも好きだ')
+            text = observed + f'{shared}時間も楽しめるといいですね。'
+            if between:
+                text += '\n\n' + between
+            return replace(reply, text=text)
+
     action = _separate_self_understanding_action(material)
-    if witness is None or action is None:
+    if action is None:
         return reply
     present, past = _SELF_UNDERSTANDING_ACTION_FORMS[action['verb']]
     time = re.escape(action['time'] or '')
@@ -3116,8 +3140,7 @@ def preserve_self_understanding_separate_action(reply, request):
     causal = re.compile(
         rf'{occurrence}(?:{present}という(?:具体的な)?(?:行動|こと)|{past}(?:こと)?)'
         r'(?:を通じて|をきっかけに|がきっかけで|ことで)[、，]?[^。！？\r\n]{0,96}(?:気づ|気付|分か)')
-    visible = _top_level_text(reply.text)
-    if visible is None or causal.search(visible) is None:
+    if causal.search(visible) is None:
         return reply
     return replace(reply, text=_receive_written_self_understanding_change(witness))
 

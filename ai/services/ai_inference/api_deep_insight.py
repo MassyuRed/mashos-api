@@ -290,9 +290,11 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
         except (HTTPException, httpx.HTTPError, RuntimeError, ValueError):
             raise HTTPException(503, "deep_insight_question_unavailable") from None
         if not lease.acquired:
-            _, result = await _issue_state(owner, command.lane)
+            state, result = await _issue_state(owner, command.lane)
             if result is not None:
                 return _Attempt(result.status, result)
+            if command.lane == "theme" and state.day.isoformat() != day:
+                return _Attempt("theme_day_changed_before_generation", QuestionResult(status="no_question"))
             raise HTTPException(503, "deep_insight_question_unavailable", headers={"Retry-After": "3"})
 
     release_in_background = False
@@ -303,7 +305,8 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 release_in_background = result.status == "existing"
                 return _Attempt(result.status, result)
             if state.day.isoformat() != day:
-                return _Attempt("source_changed", QuestionResult(status="no_question"))
+                disposition = "theme_day_changed_before_generation" if command.lane == "theme" else "source_changed"
+                return _Attempt(disposition, QuestionResult(status="no_question"))
 
             run = await _generate_issue_candidate(owner, command, material, prepared, sources, deadline)
             if (allow_theme_alternate and command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
@@ -458,19 +461,23 @@ async def _issue_question(owner, command, deadline, *, expected_map_version=None
     if not _map_source_matches(material, expected_map_version):
         return _Attempt("stale_map", QuestionResult(status="no_question"))
     outcome = await _try_issue(owner, command, day, guard, material, deadline)
-    if outcome.disposition != "source_changed_or_duplicate":
+    rollover_before_generation = outcome.disposition == "theme_day_changed_before_generation"
+    if outcome.disposition != "source_changed_or_duplicate" and not rollover_before_generation:
         return outcome
 
-    # Re-read eligibility and the lane's own material after a conflicting write.
+    # Re-read eligibility and the lane's material after a conflicting write
+    # or after the unused theme generation slot rolls over at midnight.
     refreshed_state, previous = await _issue_state(owner, command.lane)
     if previous is not None:
         return _Attempt(previous.status, previous)
-    if refreshed_state.day != state.day:
+    if not rollover_before_generation and refreshed_state.day != state.day:
         return _Attempt("source_changed", outcome.result)
 
     refreshed_guard, refreshed_material = await _candidate_context(owner, command)
     if not _map_source_matches(refreshed_material, expected_map_version):
         return _Attempt("stale_map", QuestionResult(status="no_question"))
+    if rollover_before_generation:
+        return await _try_issue(owner, command, refreshed_state.day.isoformat(), refreshed_guard, refreshed_material, deadline)
     if refreshed_guard == guard:
         if outcome.theme_collision_candidate is None:
             return outcome

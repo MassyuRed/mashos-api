@@ -507,6 +507,11 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         '物置の扉を閉じた。',
         '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'たとえば、',
         id='conditional-naraba'),
+    pytest.param(
+        'ミシンで小物を作るのは好きだと思っていました。どんなときに友人へ手伝いを頼みたくなるのかはまだ分からない。',
+        '物置の扉を閉じた。',
+        '縫う順番を先に決められる日なら、私は、友人へ手伝いを頼みたいと思いました。', 'たとえば、',
+        id='self-subject-after-condition'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
                                                                                focus, action, answer, lead_in):
@@ -554,6 +559,11 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     if 'ならば、' in answer:
         changed = answer.replace('ならば、', 'なら、', 1)
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, *action_blocks, changed), tier='plus',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    if 'なら、私は、' in answer:
+        changed = answer.replace('なら、私は、', 'なら、友人は、', 1)
         with pytest.raises(PieceContractError):
             realize_piece_model_artifact(meaning, plan, body_blocks=(*writer_memo, *action_blocks, changed), tier='plus',
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)

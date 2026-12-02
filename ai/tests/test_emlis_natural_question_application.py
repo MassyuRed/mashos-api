@@ -807,6 +807,9 @@ def test_plus_self_understanding_keeps_a_walk_condition_as_a_wish(
     ('途中で役目を交代できない日ならば、花壇の手入れに加わりたくないと思いました。',
      '途中で役目を交代できない日ならば、花壇の手入れに加わりたくないと思ったことも、'
      'Emlisは大切に受け止めています。'),
+    ('途中で役目を交代できない日なら、私は花壇の手入れに加わりたくないと思いました。',
+     '途中で役目を交代できない日なら、花壇の手入れに加わりたくないと思ったことも、'
+     'Emlisは大切に受け止めています。'),
 ])
 def test_plus_self_understanding_answer_changes_the_reception_itself(
         natural_questions, qdb, monkeypatch, written, expected):
@@ -843,7 +846,8 @@ def test_plus_self_understanding_answer_changes_the_reception_itself(
 
 
 @pytest.mark.parametrize('case',
-    ['captured', 'other_action', 'quoted', 'written_link', 'separate', 'pottery', 'pottery_linked'])
+    ['captured', 'other_action', 'quoted', 'written_link', 'separate', 'pottery', 'pottery_linked',
+     'reading_aloud_actual', 'reading_aloud_grounded'])
 def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
         natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
@@ -870,6 +874,22 @@ def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
         raw = '「昼に靴を拭くという行動を通じて気づいた」と人が言った場面があったんですね。'
     elif case == 'separate':
         raw = '片づけ方の好みが、道具の置き場所によって違うと分かったんですね。昼に靴も拭いたのですね。'
+    elif case.startswith('reading_aloud'):
+        before = '読み聞かせの選書は一人で考えるのが好きだ'
+        condition = '初めて行く会'
+        after = '会の人と選ぶのも好きだ'
+        history = '前は読み聞かせの選書をどの会でも一人で考える方が好きだと思っていました。'
+        action = '昼に自転車の空気を入れました。'
+        if case == 'reading_aloud_actual':
+            raw = ('読み聞かせの選書について、一人で考えるのが好きだったのが、'
+                   '初めて行く会では会の人と選ぶのも好きだと分かったんですね。\n'
+                   '自転車の空気入れも昼間に済ませましたね。\n'
+                   '一人で考えることも、人と選ぶことも、どちらも大切にしていることだと感じました。')
+        else:
+            raw = ('一人で考えるのが好きだと思っていた読み聞かせの本選び。'
+                   '初めて行く会なら、会の人と選ぶのも好きだと分かったんですね。'
+                   'その会でほかの方と本を選ぶ時間も楽しめるといいですね。\n\n'
+                   '自転車の空気入れも昼間に済ませましたね。')
 
     elif case.startswith('pottery'):
         before = '陶芸の釉薬は一人で選ぶ方が好きだ'
@@ -920,6 +940,10 @@ def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
         assert result['current_observation']['text'] == (
             f'{before}と思っていたけれど、{condition}なら、{after}と分かったんですね。'
             '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
+    elif case == 'reading_aloud_actual':
+        assert result['current_observation']['text'] == (
+            f'{before}と思っていたけれど、{condition}なら、{after}と分かったんですね。'
+            '会の人と選ぶ時間も楽しめるといいですね。\n\n自転車の空気入れも昼間に済ませましたね。')
     elif case == 'pottery_linked':
         assert result['current_observation'] is None
     else:

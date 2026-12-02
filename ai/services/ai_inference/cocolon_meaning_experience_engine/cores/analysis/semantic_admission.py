@@ -4209,7 +4209,7 @@ _COMPARED_CHOICE_FORMS = (
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _CONCESSIVE_CHOICE = re.compile(
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
-    r'(?:ても|たとしても)[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
+    r'(?:ても|たとしても|たけれど(?:も)?)[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
     r'(?P<action>[^、，,。．.\r\n]+)[。．.]?')
 
 
@@ -4310,7 +4310,7 @@ def _original_complete_choice(field, quote, sentences):
 
 
 def _written_concessive_choice(field):
-    """Read the written scope and the action without asserting the conceded premise."""
+    """Read a completed choice with its written scope and concession."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
     source = field['source_role'], field['field_path']
@@ -4386,8 +4386,7 @@ def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
         new_edges.append(first)
     scopes = []
     for scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ in scoped_cases:
-        # The premise was matched as a concession. Keep the person's form
-        # when describing it, without turning it into a recorded occurrence.
+        # Preserve whether the person stated a past fact or granted a premise.
         premise = re.split('[、，,]', quote, maxsplit=1)[0]
         scopes.append(scope)
         scenes.append(f'{premise}、{scope}、{target}を{ending}。')

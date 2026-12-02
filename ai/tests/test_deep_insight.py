@@ -251,6 +251,79 @@ def test_plus_can_revisit_theme_during_cooldown_and_read_preexisting_records(api
     assert [name for name, _ in calls] == ["deep_insight_state"] * 4
 
 
+@pytest.mark.parametrize(("old_slot_busy", "available"), [(False, True), (True, True), (False, False)])
+def test_plus_theme_uses_the_fresh_issue_day_when_midnight_passes_before_generation(
+        api_harness, monkeypatch, old_slot_busy, available):
+    from cocolon_meaning_experience_engine.deep_insight_question import _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE
+
+    client, state, _, _, context = api_harness
+    today, tomorrow = "2026-11-21", "2026-11-22"
+    state.update(day=today, can_use_records=False, theme_available_today=True)
+    theme = "これからのこと"
+    storage, prepare = api.sb_post_rpc, api.prepare_question_material
+    old_slot, new_slot = (api.build_lock_key(namespace="deep-insight", user_id=OWNER, report_type="theme",
+        period_start=day, period_end="theme-slot") for day in (today, tomorrow))
+    acquired, released, stages, writes = [], [], [], []
+
+    async def acquire(*, lock_key, ttl_seconds):
+        acquired.append(lock_key)
+        if lock_key == old_slot:
+            state.update(day=tomorrow, theme_available_today=available)
+            context["theme_guard"] = "after-midnight-guard"
+            return SimpleNamespace(acquired=not old_slot_busy, lock_key=lock_key, owner_id="test-lease")
+        else:
+            assert lock_key == new_slot and released == ([] if old_slot_busy else [old_slot])
+        return SimpleNamespace(acquired=True, lock_key=lock_key, owner_id="test-lease")
+
+    async def release(*, lock_key, owner_id):
+        assert owner_id == "test-lease"
+        released.append(lock_key)
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        return prepare(material, lane=lane, theme=theme, excluded_theme_keys=excluded_theme_keys,
+            choose_theme=lambda options: next(item for item in options if item[0] in ("change_habits", "change")))
+
+    async def provider(system, payload):
+        assert acquired == [old_slot, new_slot] and state['day'] == tomorrow
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            stages.append("write")
+            return '{"question":"残したい習慣について、暮らしにどんな変化があれば、やり方を見直しますか？"}'
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        stages.append("review")
+        return '{"verdict":"accept"}'
+
+    async def rpc(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            writes.append(payload)
+            assert payload["p_day"] == tomorrow and payload["p_material_guard"] == "after-midnight-guard"
+            question = {**Q, "lane": "theme", "theme": theme, "issued_on": tomorrow,
+                        "question_text": payload["p_question_text"]}
+            state.update(theme=question, theme_available_today=False)
+            return httpx.Response(200, json={"status": "issued", "question": question})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_question_id"] == QUESTION
+            return httpx.Response(200, json=state["theme"])
+        return await storage(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", provider)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "try_acquire_lock", acquire)
+    monkeypatch.setattr(api, "release_lock", release)
+
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert response.status_code == 200
+    if not available:
+        assert response.json()["status"] == "daily_limit"
+        assert acquired == [old_slot] and not stages and not writes
+        return
+    assert response.json()["status"] == "issued"
+    question = response.json()["question"]
+    assert question["issued_on"] == tomorrow
+    assert stages == ["write", "review"] and len(writes) == 1
+    assert client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH).json() == question
+
+
 @pytest.mark.parametrize(("match", "alternate_repeats"), [
     ("literal", False), ("literal", True),
     ("semantic", False), ("semantic", True), ("unconfirmed", False),

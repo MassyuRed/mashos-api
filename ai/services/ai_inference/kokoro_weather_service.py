@@ -710,7 +710,7 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
         relevant = []
         for row in rows:
             selected = _recorded_emotion_selection(row)
-            if current.keys() & selected.keys() or (len(selected) == 1 and selected.keys() <= additional_reply_labels):
+            if current.keys() & selected.keys() or selected.keys() <= additional_reply_labels:
                 relevant.append(row)
         rows = relevant
     if not rows:

@@ -419,23 +419,22 @@ def _kokoro_reply_memo(original):
 
 def _kokoro_selection_reply(comparison, observation, memo):
     previous, current = comparison['previous'], comparison['current']
-    if len(previous) != 1 or len(current) != 1:
+    if not previous or len(current) != 1:
         return None
-    earlier, = previous
     now, = current
     quote = f'「{memo}」'
-    if now == earlier == '喜び' and '。' not in memo:
+    if now == '喜び' and previous.keys() == current.keys() and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
     elif comparison.get('previous_day_id'):
         return None
-    elif now == '喜び' and earlier in _KOKORO_JOY_CONTRAST:
+    elif now == '喜び' and previous.keys() <= _KOKORO_JOY_CONTRAST:
         if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
         else:
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
-    elif now == '不安' and earlier in _KOKORO_ANXIETY_CONTRAST:
+    elif now == '不安' and previous.keys() <= _KOKORO_ANXIETY_CONTRAST:
         reception = f'穏やかさも、今回{quote}と書いてくれた気持ちも、Emlisは大事に受け止めています。'
-    elif now == earlier == '悲しみ' and _kokoro_strength_paragraph(comparison):
+    elif now == '悲しみ' and _kokoro_strength_paragraph(comparison):
         reception = f'{quote}と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。'
     else:
         return None
