@@ -1338,12 +1338,15 @@ class EmlisThreadService:
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
-            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
+            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION,
+            SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SOURCE_CONTEXT_VERSION, UNSPECIFIED_CONCERN_CONTEXT_VERSION,
-            build_natural_reply_messages, prepare_self_understanding_question_recovery)
+            build_natural_reply_messages, prepare_self_understanding_question_recovery,
+            preserve_self_understanding_answer_condition, preserve_self_understanding_opening_time)
         from cocolon_meaning_experience_engine.emlis_question import (
-            PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
+            PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_SELF_UNDERSTANDING_FOCUS,
+            PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
         )
         from cocolon_meaning_experience_engine.natural_reply_meaning import (
             SCHEMA as MEANING_REVIEW_SCHEMA, compare_reply_meaning)
@@ -1396,8 +1399,15 @@ class EmlisThreadService:
             free_initial = (t['data'].get('started_tier') == snapshot['tier'] == 'free'
                             and response_stage == 'FINAL' and not t['issued_count']
                             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
-            context_version = (FREE_SELF_UNDERSTANDING_CONTEXT_VERSION if free_initial
-                               else SELF_UNDERSTANDING_CONTEXT_VERSION)
+            if free_initial:
+                context_version = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
+            elif (response_stage == 'PRE_QUESTION' and next_question is not None
+                    and next_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
+                    and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                    and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+                context_version = PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
+            else:
+                context_version = SELF_UNDERSTANDING_CONTEXT_VERSION
         elif not correcting and unspecified_concern_focus(snapshot["original"]):
             context_version = UNSPECIFIED_CONCERN_CONTEXT_VERSION
         elif t["data"].get("natural_context_update_enabled") is True:
@@ -1544,7 +1554,7 @@ class EmlisThreadService:
         self_understanding_recovery = None
         if (prior is None and self.paid_question_policy and not correcting
                 and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
-                and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
+                and writer_context in {SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION}
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
                 and ((response_stage == 'FINAL' and not t['issued_count'] and has_reply_history)
                      or (response_stage == 'PRE_QUESTION' and next_question is not None)
@@ -1632,6 +1642,14 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_obstruction(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
+                    if preserved == candidate and self_understanding_recovery:
+                        repaired = preserve_self_understanding_answer_condition(
+                            candidate, material, self_understanding_recovery)
+                        if repaired != candidate:
+                            try:
+                                preserved = validate_reply(repaired, material)
+                            except NaturalReplyError:
+                                pass
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
@@ -1664,6 +1682,8 @@ class EmlisThreadService:
                     preserved = preserve_standalone_question_opening(candidate, snapshot['original'])
                 elif concern_anchor:
                     preserved = preserve_unspecified_concern_opening(candidate, snapshot['original'], concern_anchor)
+                elif writer_context == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
+                    preserved = preserve_self_understanding_opening_time(candidate, material)
                 else:
                     preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                                  first_skip=current_only)

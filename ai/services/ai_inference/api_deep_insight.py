@@ -24,7 +24,7 @@ from emlis_thread_config import MAX_ANSWER_CHARS, natural_reply_provider_setting
 from generation_lock import build_lock_key, release_lock, try_acquire_lock
 from piece_v2_runtime_control import piece_feature_flags_for_app
 from response_microcache import get_or_compute
-from supabase_client import sb_post_rpc
+from supabase_client import sb_get, sb_post_rpc
 
 
 logger = logging.getLogger(__name__)
@@ -125,6 +125,7 @@ class _Attempt:
     error: tuple[int, str, dict[str, str] | None] | None = None
     rejection_stage: QuestionRejectionStage | None = None
     plan_rejection_reason: QuestionPlanRejectionReason | None = None
+    theme_collision_candidate: tuple[str, str] | None = None
 
 
 class AnswerCommand(BaseModel):
@@ -270,7 +271,7 @@ def _release_question_lock_in_background(lease) -> None:
     task.add_done_callback(_PENDING_LOCK_RELEASES.discard)
 
 
-async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline):
+async def _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline, *, allow_theme_alternate):
     # Foreground and background callers share each owner's daily lane slot.
     lock_key = build_lock_key(namespace="deep-insight", user_id=owner, report_type=command.lane,
                               period_start=day, period_end=f"{command.lane}-slot")
@@ -296,7 +297,7 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 return _Attempt("source_changed", QuestionResult(status="no_question"))
 
             run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
-            if (command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
+            if (allow_theme_alternate and command.lane == "theme" and run.candidate is None and run.rejection_stage == "duplicate"
                     and prepared["question_key"] is not None):
                 # Another position can still ask for a different answer.
                 # Keep the same slot, deadline and history for one other position.
@@ -330,7 +331,12 @@ async def _issue_from_material(owner, command, day, guard, material, prepared, s
                 raise
             result = confirmed
         release_in_background = result.status in ("issued", "existing") and result.question is not None
-        return _Attempt("source_changed_or_duplicate" if result.status == "no_question" else result.status, result)
+        if result.status == "no_question":
+            collision = None
+            if allow_theme_alternate and command.lane == "theme" and prepared["question_key"] == candidate.question_key:
+                collision = candidate.question_key, candidate.text_key
+            return _Attempt("source_changed_or_duplicate", result, theme_collision_candidate=collision)
+        return _Attempt(result.status, result)
     finally:
         if release_in_background:
             _release_question_lock_in_background(lease)
@@ -355,21 +361,28 @@ async def _candidate_context(owner, command):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
 
 
-async def _try_issue(owner, command, day, guard, material, deadline):
+async def _try_issue(owner, command, day, guard, material, deadline, *, excluded_theme_key=None):
+    selection = {} if excluded_theme_key is None else {"excluded_theme_keys": (excluded_theme_key,)}
     try:
-        prepared, sources = prepare_question_material(material, lane=command.lane, theme=command.theme)
+        prepared, sources = prepare_question_material(material, lane=command.lane, theme=command.theme, **selection)
     except (ValueError, KeyError, TypeError):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
     if command.lane == "records" and not sources:
         return _Attempt("no_material", QuestionResult(status="no_question"))
+    if excluded_theme_key is not None and prepared["question_key"] is None:
+        return _Attempt("rejected", QuestionResult(status="no_question"), rejection_stage="duplicate")
 
+    scope = guard + ":" + (command.theme or "")
+    if excluded_theme_key is not None:
+        scope += ":" + excluded_theme_key
     cache_key = build_lock_key(namespace="deep-insight-v2", user_id=owner, report_type=command.lane,
-                               period_start=day, period_end=guard + ":" + (command.theme or ""))
+                               period_start=day, period_end=scope)
 
     async def attempt():
         try:
             async with asyncio.timeout_at(deadline + _ISSUE_CONFIRMATION_SECONDS):
-                return await _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline)
+                return await _issue_from_material(owner, command, day, guard, material, prepared, sources, deadline,
+                    allow_theme_alternate=excluded_theme_key is None)
         except TimeoutError:
             return _Attempt("unavailable", error=(503, "deep_insight_question_unavailable", None))
         except HTTPException as exc:
@@ -386,6 +399,21 @@ def _map_source_matches(material, expected_version):
         return True
     reference = material.get("map") if isinstance(material, dict) else None
     return isinstance(reference, dict) and reference.get("source_version") == expected_version
+
+
+async def _confirmed_question_text_collision(owner, text_key, deadline):
+    """Check the storage uniqueness boundary without loading another theme's text."""
+    try:
+        async with asyncio.timeout_at(deadline), asyncio.timeout(_STORAGE_RPC_SECONDS):
+            response = await sb_get("/rest/v1/deep_insight_questions", params={
+                "select": "id", "user_id": f"eq.{owner}", "text_key": f"eq.{text_key}", "limit": "1",
+            }, timeout=_STORAGE_RPC_SECONDS, read_retry_count=0)
+            if response.status_code != 200:
+                return False
+            rows = response.json()
+            return isinstance(rows, list) and len(rows) == 1 and UUID(rows[0]["id"]).int != 0
+    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return False
 
 
 async def _issue_question(owner, command, deadline, *, expected_map_version=None):
@@ -412,7 +440,13 @@ async def _issue_question(owner, command, deadline, *, expected_map_version=None
     if not _map_source_matches(refreshed_material, expected_map_version):
         return _Attempt("stale_map", QuestionResult(status="no_question"))
     if refreshed_guard == guard:
-        return outcome
+        if outcome.theme_collision_candidate is None:
+            return outcome
+        tried_key, text_key = outcome.theme_collision_candidate
+        if not await _confirmed_question_text_collision(owner, text_key, deadline):
+            return outcome
+        return await _try_issue(owner, command, day, refreshed_guard, refreshed_material, deadline,
+            excluded_theme_key=tried_key)
     return await _try_issue(owner, command, day, refreshed_guard, refreshed_material, deadline)
 
 

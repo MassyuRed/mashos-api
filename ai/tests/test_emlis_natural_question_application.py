@@ -133,14 +133,18 @@ def test_home_self_understanding_only_asks_about_an_explicit_open_focus(
 
 
 @pytest.mark.parametrize('action', ['answer', 'skip'])
+@pytest.mark.parametrize('use_production_model', [False, True])
 @pytest.mark.parametrize(('memo', 'memo_action'), [
     (_SELF_UNDERSTANDING_OPEN, ''),
     (_SELF_UNDERSTANDING_OPEN, '水槽のふたを閉じた。'),
     ('机に「散歩」と題した本があります。' + _SELF_UNDERSTANDING_OPEN, ''),
 ])
 def test_home_self_understanding_question_preserves_its_answer_or_skip(
-        natural_questions, qdb, monkeypatch, action, memo, memo_action):
-    from cocolon_meaning_experience_engine.natural_reply import SELF_UNDERSTANDING_CONTEXT_VERSION
+        natural_questions, qdb, monkeypatch, action, memo, memo_action, use_production_model):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION, QWEN_9B_NATURAL_ALIAS,
+        SELF_UNDERSTANDING_CONTEXT_VERSION,
+    )
 
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
@@ -158,10 +162,19 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
         text = response if content['current_answers'] else '引き受けたいと思う相手について、今も考えているんですね。'
         return NaturalReply(text, 'synthetic-9b', material.source_prefix_ref)
 
+    if use_production_model:
+        provider.model = QWEN_9B_NATURAL_ALIAS
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     opened = run(owner.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER'
     assert [past['input_id'] for past in calls[0]['past_user_records']] == [past_id]
+    assert writer_calls[0]['source_context_version'] == (PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
+        if use_production_model else SELF_UNDERSTANDING_CONTEXT_VERSION)
+    if use_production_model:
+        current, = writer_calls[0]['records']
+        assert current['scope'] == 'CURRENT_INPUT'
+        assert 'どんな相手だと引き受けたくなるかはまだ分からない。' in json.dumps(current, ensure_ascii=False)
+        assert '以前は頼られること' not in json.dumps(writer_calls[0], ensure_ascii=False)
     question_id = opened['pending_question']['question_id']
     if action == 'skip':
         completed = run(owner.action(user, opened['thread_id'], action='skip',
@@ -175,6 +188,8 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
         assert completed['current_observation']['text'] == response
         assert calls[1]['current_answers'][0]['ai_question_context'] == _SELF_UNDERSTANDING_QUESTION
         assert calls[1]['current_answers'][0]['text'] == answer_text
+        assert [past['input_id'] for past in calls[1]['past_user_records']] == [past_id]
+        assert [record['scope'] for record in writer_calls[1]['records']] == ['CURRENT_INPUT', 'PAST_RECORD']
         record = writer_calls[1]['records'][0]
         supplements = [*record['active_fields'], *record.get('unresolved_sources', [])]
         assert any(row['source_role'] == 'SUPPLEMENTAL_ANSWER'
@@ -190,8 +205,8 @@ def test_home_self_understanding_question_preserves_its_answer_or_skip(
     assert reopened['current_observation'] == completed['current_observation']
     assert reopened['timeline'] == completed['timeline']
     assert len(calls) == 2
-    assert all(call['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
-               and 'emotion_details' not in call['records'][0]['metadata'] for call in writer_calls)
+    assert writer_calls[1]['source_context_version'] == SELF_UNDERSTANDING_CONTEXT_VERSION
+    assert all('emotion_details' not in call['records'][0]['metadata'] for call in writer_calls)
 
 
 def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natural_questions, qdb, monkeypatch):
@@ -267,7 +282,7 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
     owner = _active_application_owner(monkeypatch, source, 'paid')
     result = run(owner.start(user, parent))
-    assert history in messages[0][-1]['content']
+    assert (history in messages[0][-1]['content']) is first
     if not first:
         assert result['state'] == 'AWAITING_ANSWER'
         assert result['pending_question']['text'] == '「どんなときに手伝いたくなるのか」について、思い当たる場面があれば聞かせてもらえますか？'
@@ -275,6 +290,7 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         opened = result
         result = run(answer(owner, user, opened, authored_answer))
         assert result['answer_saved'] and authored_answer in messages[-1][-1]['content']
+        assert history in messages[-1][-1]['content']
         assert [row['question_id'] for row in result['timeline'] if row['kind'] == 'ANSWER'] == [question]
         replay = run(answer(owner, user, opened, authored_answer))
         assert replay['current_observation'] == result['current_observation']
@@ -382,6 +398,98 @@ def test_plus_self_understanding_real_9b_opening_keeps_the_only_issued_question(
         observed + 'どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。')
     assert [row['question_id'] for row in finished['timeline'] if row['kind'] == 'ANSWER'] == [
         opened['pending_question']['question_id']]
+    assert run(owner.get(user, parent)) == finished
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize(('preference', 'focus', 'raw', 'accepted'), [
+    ('手伝うのは好きだ', 'どんなときに手伝いたくなるのか',
+     '手伝うのは好きだと思っていらっしゃるのですね。ただ、具体的にどんなときに手伝いたくなるのかはまだ分からないとのこと、Emlis もその感覚を尊重します。',
+     '手伝うのは好きだと思っていたんですね。ただ、具体的にどんなときに手伝いたくなるのかはまだ分からないとのこと、Emlis もその感覚を尊重します。'),
+    ('庭の手入れは一人でするのが好きだ', 'どんなときに家族を誘いたくなるのか',
+     '庭の手入れを一人でやるのが好きだとおっしゃる中、家族を誘いたくなるタイミングはまだ分からないとのこと、Emlis もその感覚を尊重します。',
+     '庭の手入れは一人でするのが好きだと思っていた一方で、家族を誘いたくなるタイミングはまだ分からないとのこと、Emlis もその感覚を尊重します。'),
+    ('古本市では一人で棚を見るのが好きだ', 'どんなときに友人を誘いたくなるのか',
+     '古本市で一人で棚を見るのが好きだとおっしゃるのですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。',
+     '古本市では一人で棚を見るのが好きだと思っていたんですね。\n友人を誘いたくなるタイミングについては、まだ分からないとのことでした。'),
+    ('庭の手入れは一人でするのが好きだ', 'どんなときに家族を誘いたくなるのか',
+     '庭の手入れは一人でするのが好きだと思っていたんですね。家族を誘う条件はまだ分からないんですね。',
+     '庭の手入れは一人でするのが好きだと思っていたんですね。家族を誘う条件はまだ分からないんですね。'),
+    ('庭の手入れは一人でするのが好きだ', 'どんなときに家族を誘いたくなるのか',
+     '庭の手入れは家族とするのが好きだとおっしゃるのですね。家族を誘う条件はまだ分からないんですね。',
+     '庭の手入れは家族とするのが好きだとおっしゃるのですね。家族を誘う条件はまだ分からないんですね。'),
+])
+def test_plus_self_understanding_preserves_written_past_preference(
+        natural_questions, qdb, monkeypatch, preference, focus, raw, accepted):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert opened['current_observation']['text'] == accepted
+    assert run(owner.get(user, parent)) == opened
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize('invented_change', [False, True])
+def test_plus_self_understanding_real_answer_keeps_a_condition_without_inventing_change(
+        natural_questions, qdb, monkeypatch, invented_change):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    memo = '庭の手入れは一人でするのが好きだと思っていました。どんなときに家族を誘いたくなるのかはまだ分からない。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    past_id = insert_past(qdb, user, '前は庭の草取りをいつも一人でするのが好きだと思っていました。')
+    for input_id in (parent, past_id):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                      [input_id, ['自己理解'], details])
+    authored_answer = '私は、作業を終える時間を先に決められる日なら、家族と一緒に手入れをしたいと思いました。'
+    grounded = '作業を終える時間を先に決められる日なら、家族と一緒に手入れをしたいと思ったんですね。'
+    if invented_change:
+        raw = ('庭の手入れという同じことでも、前と今のあなたの気持ちに少し変化が見えましたね。'
+               '以前は「一人でするのが好きだ」と感じていたのに、今回は「作業を終える時間を先に決められる日なら、家族と一緒にしたい」と思えるようになった。'
+               'その「自分のペースで終わらせられる」という条件が、一人の好きだった作業を誰かと共有したいという気持ちに変える鍵だったのですね。\n\n'
+               'Emlis には、あなたが「一人でも良い」という安心感と、「誰かと一緒にしたい」という温かさを、どちらも大切にしながら見つけている姿が伝わってきました。'
+               'その具体的な気づきを聞いて、あなたのことをもう少し知れたことを、Emlis はとても嬉しく思います。')
+    else:
+        raw = grounded
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        text = raw if len(requests) > 1 else '家族を誘いたくなるときについては、まだ分からないんですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    finished = run(answer(owner, user, opened, authored_answer))
+    assert finished['state'] == 'COMPLETED' and finished['answer_saved'] and finished['issued_count'] == 1
+    expected = grounded + ('どんなときにそう思うかを聞けて、Emlisはあなたのことを少し知れました。'
+                           if invented_change else '')
+    assert finished['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == finished
     assert len(requests) == 2
 

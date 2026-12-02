@@ -344,6 +344,84 @@ def test_plus_theme_tries_one_other_position_after_repeating_a_saved_question(
         assert writes[0]["p_material_guard"] == context["theme_guard"]
 
 
+@pytest.mark.parametrize(("lookup", "second_saved"), [
+    ("confirmed", True), ("confirmed", False), ("missing", False), ("unavailable", False),
+])
+def test_plus_theme_tries_one_other_position_after_older_question_blocks_the_write(
+        api_harness, monkeypatch, lookup, second_saved):
+    from cocolon_meaning_experience_engine.deep_insight_question import (
+        _THEME_READ_SYSTEM_MESSAGE, _THEME_WRITE_SYSTEM_MESSAGE, _theme_position_key,
+    )
+
+    client, state, _, _, context = api_harness
+    state.update(can_use_records=False, theme_available_today=True)
+    theme = "日々の過ごし方"
+    questions = (
+        "用事の間に少しだけ空き時間ができたとき、ひと休みするか小さな用事を済ませるか、何が決め手になりますか？",
+        "外出の予定が天気で変わりそうなとき、天気がどう変わると、出かける時刻をずらしますか？",
+    )
+    prepare = api.prepare_question_material
+    saved_rpc = api.sb_post_rpc
+    drafts, writes, confirmations = [], [], []
+    tried_key = _theme_position_key(theme, "between_tasks", "priority")
+    alternate_key = _theme_position_key(theme, "weather", "change")
+
+    def prepare_theme(material, *, lane, theme, excluded_theme_keys=()):
+        assert material == {"questions": []}
+        if excluded_theme_keys:
+            assert excluded_theme_keys == (tried_key,)
+        plan = ("weather", "change") if excluded_theme_keys else ("between_tasks", "priority")
+        def choose(options):
+            return next(option for option in options if option[0] in plan)
+        return prepare(material, lane=lane, theme=theme, choose_theme=choose,
+                       excluded_theme_keys=excluded_theme_keys)
+
+    async def generate(system, payload):
+        if system.startswith(_THEME_WRITE_SYSTEM_MESSAGE):
+            question = questions[len(drafts)]
+            drafts.append(question)
+            return json.dumps({"question": question.split("、", 1)[1]}, ensure_ascii=False)
+        assert system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+        assert payload["body"] in drafts[-1]
+        return '{"verdict":"accept"}'
+
+    async def rpc(name, payload, *, timeout):
+        if name != "deep_insight_issue_grounded":
+            return await saved_rpc(name, payload, timeout=timeout)
+        writes.append(payload)
+        if len(writes) == 1 or not second_saved:
+            return httpx.Response(200, json={"status": "no_question", "question": None})
+        question = {**Q, "lane": "theme", "theme": theme, "question_text": payload["p_question_text"]}
+        state.update(theme=question, theme_available_today=False)
+        return httpx.Response(200, json={"status": "issued", "question": question})
+
+    async def get(path, *, params, timeout, read_retry_count):
+        assert path == "/rest/v1/deep_insight_questions" and read_retry_count == 0
+        assert params == {"select": "id", "user_id": f"eq.{OWNER}",
+                          "text_key": f"eq.{writes[0]['p_text_key']}", "limit": "1"}
+        assert timeout == api._STORAGE_RPC_SECONDS
+        confirmations.append(params)
+        if lookup == "unavailable":
+            return httpx.Response(503)
+        return httpx.Response(200, json=[{"id": QUESTION}] if lookup == "confirmed" else [])
+
+    monkeypatch.setattr(api, "prepare_question_material", prepare_theme)
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", rpc)
+    monkeypatch.setattr(api, "sb_get", get, raising=False)
+
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": theme})
+    assert response.status_code == 200 and len(confirmations) == 1
+    assert [row["p_question_key"] for row in writes] == ([tried_key, alternate_key] if lookup == "confirmed" else [tried_key])
+    assert [row["p_question_text"] for row in writes] == drafts
+    assert all(row["p_theme"] == theme and row["p_material_guard"] == context["theme_guard"] for row in writes)
+    if second_saved:
+        assert response.json()["status"] == "issued"
+        assert response.json()["question"]["question_text"] == questions[1]
+    else:
+        assert response.json()["status"] == "no_question" and response.json()["question"] is None
+
+
 def test_theme_notification_is_explicit_private_opt_in(api_harness):
     client, _, calls, _, _ = api_harness
     path = "/deep-insight/theme-notification"
