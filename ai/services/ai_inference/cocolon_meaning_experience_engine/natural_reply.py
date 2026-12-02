@@ -1844,6 +1844,12 @@ _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS = re.compile(
 _SELF_UNDERSTANDING_COPIED_APPRAISAL = re.compile(
     r'[ \t\r\n]+Emlis[ \t]*は[、，]?[ \t]*あなたが[^。！？\r\n]{1,50}(?:愛情|愛着)と[、，]?'
     r'[^。！？\r\n]{1,55}まだ(?:うまく)?整理(?:して|できて)いないことを受け取(?:りました|っています)。')
+_SELF_UNDERSTANDING_FORCED_WAIT = re.compile(
+    r'[ \t\r\n]*(?P<partner>[^。！？「」『』、，\r\n]{1,20})とそうしたくなるきっかけはまだ分からないとのこと[、，]'
+    r'[ \t]*Emlis[ \t]*も[、，]?その条件が明確になるまで待つしかないようです。')
+_SELF_UNDERSTANDING_COPIED_PROGRESS = re.compile(
+    r'[ \t\r\n]+Emlis[ \t]*も[、，]?その「分からない」状態が[、，]'
+    r'あなたが自分自身の好みをさらに深く理解するための大切な時間だと感じています。')
 _SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE = re.compile(
     r'(?P<object>[^はがを。！？、，\s]{1,32})は(?P<activity>一人で[^はが。！？、，\s]{1,48})方が好きだ')
 _SELF_UNDERSTANDING_LIST_ENDINGS = {'つ': 'ったり', 'ぶ': 'んだり'}
@@ -1945,6 +1951,13 @@ def preserve_self_understanding_opening_time(reply, material):
     grounded_opening = f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。'
     context_version = json.loads(material.writer_material_json or '{}').get('source_context_version')
 
+    can_receive_openly = context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION and not action_text.strip()
+
+    def receive_openly():
+        return replace(reply, text=(
+            f'{prior}と思っていたんですね。'
+            f'「{target_focus[0]}」と、そこまで聞かせてもらえて、Emlisはうれしいです。'))
+
     def comparison_text(text):
         # These inflections can leave the topic unchanged. The complete
         # remaining wording must still match the authored appraisal.
@@ -1954,6 +1967,9 @@ def preserve_self_understanding_opening_time(reply, material):
 
     action = initial_plain_action({'memo_action': action_text})
     copied = (source['current'].get('memo') or '').strip()
+    if (can_receive_openly and reply.text.startswith(copied)
+            and _SELF_UNDERSTANDING_COPIED_PROGRESS.fullmatch(reply.text[len(copied):])):
+        return receive_openly()
     added = visible.removeprefix(copied)
     copied_appraisal = ((not action_text.strip() or action is not None) and added != visible and visible == reply.text
             and not re.search(r'愛情|愛着|整理', copied)
@@ -2016,6 +2032,11 @@ def preserve_self_understanding_opening_time(reply, material):
         return reply
 
     same_view = comparison_text(prior) == comparison_text(opening['view'])
+    if can_receive_openly and same_view and visible == reply.text:
+        waiting = _SELF_UNDERSTANDING_FORCED_WAIT.fullmatch(visible[opening.end():])
+        if waiting is not None and target_focus['activity'].startswith(waiting['partner'] + 'と'):
+            return receive_openly()
+
     if action_object:
         action_prefix = rf'{re.escape(action_object)}を[^。！？\r\n]{{1,44}}(?:[、，]|。)[ \t\r\n]*'
         if (focus in visible and read_past_self_assessment(opening['view'] + 'と思っていた') is not None
@@ -3880,6 +3901,40 @@ def _remove_repeated_initial_reception(text, written):
     return text
 
 
+_INITIAL_PAST_JOY_CURRENT_LONELINESS = re.compile(
+    r"(?P<past>昔は|以前は|あの頃は)[、，]?(?P<earlier>[^。！？、，\r\n]{2,90})"
+    r"のが(?P<joy>うれしかった|嬉しかった)(?:です)?。"
+    r"\s*今は[、，]?(?P<current>[^。！？、，\r\n]{2,70})ことが寂しい(?:です)?。?"
+)
+
+
+def _preserve_past_joy_and_current_loneliness(reply, original):
+    """Keep both authored feelings at their written times."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if ((original.get('memo_action') or '').strip()
+            or set(original.get('emotions', ())) not in ({'悲しみ'}, {'喜び', '悲しみ'})):
+        return reply
+    source = _INITIAL_PAST_JOY_CURRENT_LONELINESS.fullmatch((original.get('memo') or '').strip())
+    if source is None:
+        return reply
+    earlier, current = source.group('earlier', 'current')
+    if (not source_context_allows_finite_hints(earlier, current)
+            or _WRITER_RELATIVE_REASON.search(earlier) or _WRITER_RELATIVE_REASON.search(current)):
+        return reply
+    past_joy = f"{earlier}のが{source['joy']}んですね。"
+    conflation = (
+        re.escape(past_joy)
+        + rf"今も[、，]?その(?:うれしさ|嬉しさ|喜び)と[、，]?{re.escape(current)}(?:ことの)?寂しさ"
+          r"の両方を感じているんですね。\s*"
+          r"Emlis[ \t]*も[、，]?(?:その二つ|その両方)の気持ちを受け止めています。"
+    )
+    if re.fullmatch(conflation, reply.text) is None:
+        return reply
+    reception = f"今は、{current}ことが寂しいと聞いて、その気持ちもEmlisは心に留めています。"
+    return replace(reply, text=f"{source['past']}、{past_joy}{reception}")
+
+
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -3954,7 +4009,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     original = material['current']
     records = material.get('past_user_records', ())
     if free_reception and not records:
-        received = _receive_initial_reported_relief(reply, original)
+        received = _preserve_past_joy_and_current_loneliness(reply, original)
+        if received == reply:
+            received = _receive_initial_reported_relief(reply, original)
         if received == reply:
             received = _receive_initial_self_understanding(reply, original)
         if received == reply:

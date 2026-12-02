@@ -3940,3 +3940,55 @@ def test_initial_notice_reception_preserves_the_normal_writer_and_admitted_recor
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert bool(receipts) == accepted
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ("time_shift", "another_scene", "both_now", "already_separate"))
+def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    earlier = "部活の帰りに友人と笑い合えた"
+    current = "もう集まれない"
+    past = "昔は"
+    joy = "うれしかった"
+    if case == "another_scene":
+        earlier = "草野球で仲間と声を掛け合えた"
+        current = "引っ越しで同じチームに通えなくなった"
+        past = "あの頃は"
+        joy = "嬉しかった"
+    memo = f"{past}、{earlier}のが{joy}。今は、{current}ことが寂しい。"
+    conflated = (f"{earlier}のが{joy}んですね。今も、そのうれしさと、"
+                 f"{current}寂しさの両方を感じているんですね。"
+                 "Emlisも、その二つの気持ちを受け止めています。")
+    if case == "another_scene":
+        conflated = (f"{earlier}のが{joy}んですね。今も、その喜びと{current}ことの寂しさ"
+                     "の両方を感じているんですね。\nEmlis もその両方の気持ちを受け止めています。")
+    separate = (f"{past}、{earlier}のが{joy}んですね。"
+                f"今は、{current}ことが寂しいと聞いて、その気持ちもEmlisは心に留めています。")
+    if case == "both_now":
+        # Here the writer explicitly confirms that joy is still present.
+        memo += "今も、そのうれしさは残っている。"
+    reply_text = separate if case == "already_separate" else conflated
+    expected = conflated if case == "both_now" else separate
+    user, parent, _, _ = natural_case
+    emotions = ["喜び", "悲しみ"]
+    details = json.dumps([dict(type=emotion, strength="medium") for emotion in emotions])
+    assert "code" not in qdb.query(
+        "update public.emotions set memo=$2, memo_action='', emotions=$3, emotion_details=$4 where id=$1",
+        [parent, memo, emotions, details],
+    )
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": reply_text}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint="https://model.invalid/v1/chat/completions", model=QWEN_9B_NATURAL_ALIAS,
+        api_key="synthetic-only", transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, "paid")
+    saved = run(owner.start(user, parent))
+    assert saved["state"] == "COMPLETED" and saved["issued_count"] == 0
+    assert saved["current_observation"]["text"] == expected
+    assert run(owner.get(user, parent)) == saved and len(calls) == 1

@@ -335,6 +335,8 @@ class MyProfileLatestEnsureResponse(CumulativeMapMetadata):
     skip_reason: Optional[str] = Field(default=None, description="optional no-save reason")
     refresh_status: Optional[Literal['queued', 'running', 'failed']] = Field(default=None,
         description="Background refresh state or queue failure; null when no refresh is pending")
+    refresh_failure_reason: Optional[Literal['analysis_semantic_history_capacity_exceeded']] = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 class MyProfileLatestStatusResponse(BaseModel):
@@ -347,6 +349,8 @@ class MyProfileLatestStatusResponse(BaseModel):
     skip_reason: Optional[str] = Field(default=None, description="optional no-data reason")
     refresh_status: Optional[Literal['queued', 'running', 'failed']] = Field(default=None,
         description="Background refresh state or queue failure; this status read never enqueues")
+    refresh_failure_reason: Optional[Literal['analysis_semantic_history_capacity_exceeded']] = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ----------------------------
@@ -1513,7 +1517,8 @@ def register_self_structure_routes(app: FastAPI) -> None:
         from analysis_observed_service import observed_enabled
         if observed_enabled():
             from analysis_cumulative_service import (
-                INSUFFICIENT_MAP_INPUT, NO_ACCEPTED_MAP_STRUCTURE, ensure_map, map_refresh_status,
+                INSUFFICIENT_MAP_INPUT, MAP_HISTORY_CAPACITY_EXCEEDED, NO_ACCEPTED_MAP_STRUCTURE,
+                ensure_map, map_refresh_status,
                 map_response_for_renderer, request_map_refresh)
             if background:
                 result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1', paid_only=True)
@@ -1523,7 +1528,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 try:
                     if ensure and (force or not disproven):
                         refresh_status = await request_map_refresh(uid, force=force, trigger='manual' if force else 'map_view')
-                        if refresh_status == 'failed' and result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE:
+                        if refresh_status == 'failed':
                             refresh_status = await map_refresh_status(uid, include_analysis_outcome=True) or refresh_status
                     else:
                         refresh_status = await map_refresh_status(uid, include_analysis_outcome=True)
@@ -1536,6 +1541,9 @@ def register_self_structure_routes(app: FastAPI) -> None:
                             refresh_status = 'failed'
                         else:
                             refresh_status = 'failed'
+                    elif refresh_status == MAP_HISTORY_CAPACITY_EXCEEDED:
+                        result['refresh_failure_reason'] = refresh_status
+                        refresh_status = 'failed'
                     if refresh_status is not None or (not disproven and result['skip_reason'] != NO_ACCEPTED_MAP_STRUCTURE):
                         result['refresh_status'] = refresh_status
                 except Exception:

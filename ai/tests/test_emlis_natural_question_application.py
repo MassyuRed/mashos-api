@@ -4555,3 +4555,56 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
     assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == result
     assert len(calls) == (2 if label == 'plus-paper-decoration-answer' else 1)
+
+
+@pytest.mark.parametrize("case", ("actual_wait", "actual_progress", "grounded"))
+def test_plus_open_uncertainty_does_not_require_progress_or_waiting(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    prior = "古い写真を一人で整理するのは好きだ"
+    focus = "どんなときに友人と古い写真を整理したくなるのか"
+    previous = "古い写真を整理する時は、全部自分で進めるのが好きだと思っていました。"
+    if case == "actual_progress":
+        prior = "苗の植え替えは一人でするのが好きだ"
+        focus = "どんなときに友人に苗の植え替えを頼みたくなるのか"
+        previous = None
+    uncertainty = f"{focus}はまだ分からない"
+    memo = f"{prior}と思っていました。{uncertainty}。"
+    # The two initial replies came from the same authorized 9B job.
+    raw = ("古い写真を一人で整理するのが好きだとおっしゃるのですね。"
+           "友人とそうしたくなるきっかけはまだ分からないとのこと、"
+           "Emlis もその条件が明確になるまで待つしかないようです。\n")
+    expected = (f"{prior}と思っていたんですね。"
+                f"「{uncertainty}」と、そこまで聞かせてもらえて、Emlisはうれしいです。")
+    if case == "actual_progress":
+        raw = (memo + '\nEmlis も、その「分からない」状態が、'
+               'あなたが自分自身の好みをさらに深く理解するための大切な時間だと感じています。\n')
+    if case == "grounded":
+        raw = expected = (f"{prior}と思っていたんですね。"
+                          f"{focus}はまだ分からない、というところもEmlisに伝わりました。")
+    user, parent, _, _ = natural_questions(tier="plus", memo=memo)
+    material = [parent]
+    if previous:
+        material.append(insert_past(qdb, user, previous))
+    for input_id in material:
+        assert "code" not in qdb.query(
+            "update public.emotions set emotions=$2,emotion_details=$3 where id=$1",
+            [input_id, ["自己理解"], json.dumps([dict(type="自己理解", strength="medium")])],
+        )
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"model": QWEN_9B_NATURAL_ALIAS, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": raw}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint="https://model.invalid/v1/chat/completions", model=QWEN_9B_NATURAL_ALIAS,
+        api_key="synthetic-only", transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, "paid")
+    saved = run(owner.start(user, parent))
+    assert saved["state"] == "AWAITING_ANSWER" and saved["issued_count"] == 1
+    assert saved["pending_question"]["text"] == f"「{focus}」について、思い当たる場面があれば聞かせてもらえますか？"
+    assert saved["current_observation"]["text"] == expected
+    assert run(owner.get(user, parent)) == saved and len(calls) == 1

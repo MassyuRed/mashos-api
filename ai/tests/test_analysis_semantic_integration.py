@@ -673,6 +673,59 @@ def test_background_map_reports_known_content_outcome_separately_from_technical_
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('withheld', [False, True])
+def test_paid_map_capacity_reason_tracks_the_owned_failed_refresh(monkeypatch, withheld):
+    import api_self_structure as routes
+
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
+    monkeypatch.setattr(routes, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={
+        'items': [], 'subscription_tier': 'plus', 'withheld': withheld}))
+    job = dict(status='failed', job_type='myprofile_latest_refresh_v1', last_error=service.MAP_HISTORY_CAPACITY_EXCEEDED)
+
+    async def read_job(path, *, params, **kwargs):
+        assert path == '/rest/v1/astor_jobs'
+        assert params['user_id'] == 'eq.' + OWNER and params['job_key'] == 'eq.myprofile_latest_refresh:' + OWNER
+        return httpx.Response(200, json=[job])
+
+    async def reserve(**kwargs):
+        job['status'] = 'queued'
+
+    monkeypatch.setattr('supabase_client.sb_get', read_job)
+    enqueue = AsyncMock(side_effect=reserve)
+    monkeypatch.setattr('astor_job_queue.enqueue_job', enqueue)
+    app = FastAPI()
+    routes.register_self_structure_routes(app)
+
+    async def scenario():
+        paths = ['/self-structure/latest?background=true', '/self-structure/latest?background=true&ensure=false',
+                 '/self-structure/latest/status']
+        headers = {'Authorization': 'Bearer synthetic', 'X-Watashi-Map-Renderer': 'semantic.v1'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://synthetic') as client:
+            for path in paths:
+                failed = await client.get(path, headers=headers)
+                assert failed.status_code == 200, failed.text
+                assert failed.json()['refresh_status'] == 'failed'
+                assert failed.json()['refresh_failure_reason'] == service.MAP_HISTORY_CAPACITY_EXCEEDED
+            enqueue.assert_not_awaited()
+
+            assert await service.request_map_refresh(OWNER, trigger='emotion_history_delete') == 'queued'
+            for path in paths:
+                updated = await client.get(path, headers=headers)
+                assert updated.status_code == 200 and updated.json()['refresh_status'] == 'queued'
+                assert 'refresh_failure_reason' not in updated.json()
+            enqueue.assert_awaited_once()
+
+            job['status'] = 'failed'
+            manual = await client.get('/self-structure/latest?background=true&force=true', headers=headers)
+            assert manual.status_code == 200 and manual.json()['refresh_status'] == 'queued'
+            assert 'refresh_failure_reason' not in manual.json()
+            assert enqueue.await_args.kwargs['payload']['force'] is True
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('status_path', [False, True])
 def test_background_saved_read_guard_failure_is_not_downgraded_to_queue_failure(monkeypatch, status_path):
     import api_self_structure as latest

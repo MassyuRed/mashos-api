@@ -1584,15 +1584,17 @@ async def map_status(user_id, *, retained_read=False):
         skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'
         if disproven:
             skip_reason = INSUFFICIENT_MAP_INPUT
+    capacity_exceeded = refresh_status == MAP_HISTORY_CAPACITY_EXCEEDED
     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
         refresh_status = 'failed' if row is None else None
-    elif analysis_unavailable and refresh_status is None:
+    elif capacity_exceeded or (analysis_unavailable and refresh_status is None):
         refresh_status = 'failed'
     return dict(version_key=row['content_json']['watashiMap']['projection_of'] if row else None,
         generated_at=row['generated_at'] if row else None, saved_report_mode='standard' if row else None,
         has_visible_content=bool(row), skip_reason=skip_reason,
         refresh_status=refresh_status,
-        map_subscription_tier=result.get('subscription_tier', 'free'))
+        map_subscription_tier=result.get('subscription_tier', 'free'),
+        **({'refresh_failure_reason': MAP_HISTORY_CAPACITY_EXCEEDED} if capacity_exceeded else {}))
 
 
 def _map_refresh_queue_enabled():
@@ -1623,8 +1625,8 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
             status = row.get('status')
             if status == 'failed':
                 reason = row.get('last_error')
-                if include_analysis_outcome and reason == NO_ACCEPTED_MAP_STRUCTURE:
-                    return NO_ACCEPTED_MAP_STRUCTURE
+                if include_analysis_outcome and reason in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
+                    return reason
                 if for_automatic_refresh and reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                     return None
             if status in {'queued', 'running', 'failed'}:
