@@ -1230,8 +1230,16 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
         if ''.join(sentences) != block or len(sentences) != len(group):
             reject()
         previous_id, previous_author = None, None
+        exact_source_block = (_model_register
+            and block == original[spans[group[0]].source_start:spans[group[-1]].source_end])
         for node_id, visible in zip(group, sentences, strict=True):
             node, operation = source_nodes[node_id], duties[node_id]
+            if exact_source_block and previous_id is not None:
+                # Source spans omit separators between statements. Ignore the
+                # exact written gap in comparison without changing the body.
+                gap = original[spans[previous_id].source_end:spans[node_id].source_start]
+                if gap.isspace():
+                    visible = visible.removeprefix(gap)
             if (node_id in scopes and _scoped_finite_self_person_action(node.value) is not None
                     and operation != 'KEEP_COMPLETE_SOURCE_CONTEXT'):
                 reject()

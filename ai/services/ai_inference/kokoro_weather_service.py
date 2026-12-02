@@ -7,17 +7,16 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from cocolon_meaning_experience_engine.emotion_observation import (
+    EMOTION_KEYS, KEY_TO_JP, STRENGTH_SCORE, EmotionObservation,
+    admit_emotion_observation, normalize_observed_emotions,
+)
 from supabase_client import sb_get
 
 logger = logging.getLogger("kokoro_weather_service")
 JST = timezone(timedelta(hours=9))
 DAY = timedelta(days=1)
 COMPARISON_RECENT_LIMIT = 33
-
-EMOTION_KEYS: Tuple[str, ...] = ("joy", "sadness", "anxiety", "anger", "calm")
-KEY_TO_JP = {"joy": "喜び", "sadness": "悲しみ", "anxiety": "不安", "anger": "怒り", "calm": "平穏"}
-JP_TO_KEY = {v: k for k, v in KEY_TO_JP.items()}
-STRENGTH_SCORE = {"weak": 1, "medium": 2, "strong": 3}
 
 LABEL_CURRENT_WEATHER = "今のこころグラフ"
 EMPTY_TITLE = "今日はまだ観測がありません"
@@ -164,37 +163,12 @@ def with_previous_available(current_weather: Dict[str, Any], previous_available:
     return out
 
 
-def _map_emotion_key(value: Any) -> Optional[str]:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    if raw in JP_TO_KEY:
-        return JP_TO_KEY[raw]
-    if raw in EMOTION_KEYS:
-        return raw
-    return None
-
-
-def _row_emotion_selection(row: Dict[str, Any]) -> Dict[str, str]:
-    selected: Dict[str, str] = {}
-    details = row.get("emotion_details")
-    if not isinstance(details, list):
-        return selected
-    for item in details:
-        if not isinstance(item, dict):
-            continue
-        key = _map_emotion_key(item.get("type") or item.get("emotion") or item.get("key"))
-        if not key:
-            continue
-        strength = str(item.get("strength") or item.get("level") or "").strip().lower()
-        if STRENGTH_SCORE.get(strength, 0) > STRENGTH_SCORE.get(selected.get(key, ""), 0):
-            selected[key] = strength
-    return selected
+def _emotion_weights(selections: tuple[tuple[str, str], ...]) -> Dict[str, int]:
+    return dict.fromkeys(EMOTION_KEYS, 0) | {key: STRENGTH_SCORE[strength] for key, strength in selections}
 
 
 def _row_emotion_weights(row: Dict[str, Any]) -> Dict[str, int]:
-    selected = _row_emotion_selection(row)
-    return {key: STRENGTH_SCORE.get(selected.get(key, ""), 0) for key in EMOTION_KEYS}
+    return _emotion_weights(normalize_observed_emotions(row.get("emotion_details")))
 
 
 def _dominant_key_from_weights(weights: Dict[str, int]) -> Optional[str]:
@@ -509,8 +483,11 @@ def _live_export_period(selected_range: Tuple[date, date], now_utc: datetime,
     return datetime.combine(first, datetime.min.time(), JST), datetime.combine(last + DAY, datetime.min.time(), JST)
 
 
-def _live_aggregate(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    weights = {key: sum(_row_emotion_weights(row)[key] for row in rows) for key in EMOTION_KEYS}
+def _live_aggregate(rows: List[EmotionObservation]) -> Dict[str, Any]:
+    weights = dict.fromkeys(EMOTION_KEYS, 0)
+    for observation in rows:
+        for key, strength in observation.selections:
+            weights[key] += STRENGTH_SCORE[strength]
     total = sum(weights.values())
     # Largest remainders keep the displayed five shares at exactly 100 percent.
     shares = {key: weights[key] * 100 // total if total else 0 for key in EMOTION_KEYS}
@@ -529,34 +506,39 @@ def _live_aggregate(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _live_weather_rows(rows, read_start, end, now):
-    usable = []
+def _live_weather_observations(rows: List[Dict[str, Any]]) -> List[EmotionObservation]:
+    observations = []
     for row in rows:
         if not isinstance(row, dict) or row.get("is_secret") is not False:
             continue
-        created = _parse_iso_utc(row.get("created_at"))
-        if created is not None and read_start <= created < end and created <= now:
-            if sum(_row_emotion_weights(row).values()):
-                usable.append(row)
-    return sorted(usable, key=lambda row: (_parse_iso_utc(row["created_at"]), str(row.get("id", ""))))
+        observation = admit_emotion_observation(row.get("user_id"), row.get("id"),
+            _parse_iso_utc(row.get("created_at")), row.get("emotion_details"))
+        if observation is not None:
+            observations.append(observation)
+    return sorted(observations, key=lambda row: (row.recorded_at, row.record_id))
 
 
-def _live_weather_revision(rows):
+def _observations_in_window(observations: List[EmotionObservation], start, end, now):
+    return [row for row in observations if start <= row.recorded_at < end
+            and row.recorded_at <= now]
+
+
+def _live_weather_revision(rows: List[EmotionObservation]) -> str:
     # Use the displayed timestamp and normalized strengths. Notes, statuses
     # that change as time elapses, and self-understanding rows do not enter.
     observed = [
-        (str(row.get("id") or ""), _iso_z(_parse_iso_utc(row["created_at"])), _row_emotion_weights(row))
+        (row.record_id, _iso_z(row.recorded_at), _emotion_weights(row.selections))
         for row in rows
     ]
     return hashlib.sha256(json.dumps(observed, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 
-def _live_weather_export_record(row: Dict[str, Any]) -> Dict[str, Any]:
+def _live_weather_export_record(row: EmotionObservation) -> Dict[str, Any]:
     return {
-        "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
+        "created_at": _iso_jst(row.recorded_at),
         "emotions": [
             {"key": key, "weight": STRENGTH_SCORE[strength], "strength": strength}
-            for key, strength in _row_emotion_selection(row).items()
+            for key, strength in row.selections
         ],
     }
 
@@ -575,16 +557,16 @@ def build_live_kokoro_weather_from_rows(
     read_start = max(start.astimezone(timezone.utc), history_start_utc) if history_start_utc else start.astimezone(timezone.utc)
     if read_start >= end or read_start > now:
         raise PermissionError("outside history retention")
-    usable = _live_weather_rows(rows, read_start, end, now)
+    usable = _observations_in_window(_live_weather_observations(rows), read_start, end, now)
     summary = _live_aggregate(usable)
-    summary["recorded_days"] = len({_parse_iso_utc(row["created_at"]).astimezone(JST).date() for row in usable})
+    summary["recorded_days"] = len({row.recorded_at.astimezone(JST).date() for row in usable})
     days = []
     day = start
     # Current month ends at today. A week retains its seven labelled day slots.
     display_end = min(end, datetime.combine(now.astimezone(JST).date() + DAY, datetime.min.time(), JST)) if period == "month" else end
     while day < display_end:
         next_day = day + DAY
-        day_rows = [row for row in usable if day <= _parse_iso_utc(row["created_at"]) < next_day]
+        day_rows = [row for row in usable if day <= row.recorded_at < next_day]
         item = dict(_live_aggregate(day_rows), date=day.date().isoformat())
         if next_day <= read_start:
             item["status"] = "outside_history"
@@ -600,15 +582,16 @@ def build_live_kokoro_weather_from_rows(
         for key, label, hour_start, hour_end in BUCKET_DEFS:
             bucket_start = start + timedelta(hours=hour_start)
             bucket_end = start + timedelta(hours=hour_end)
-            bucket_rows = [row for row in usable if bucket_start <= _parse_iso_utc(row["created_at"]) < bucket_end]
+            bucket_rows = [row for row in usable if bucket_start <= row.recorded_at < bucket_end]
             item = dict(_live_aggregate(bucket_rows), key=key, label=label, hours=f"{hour_start}:00–{hour_end}:00")
             if bucket_start > now:
                 item["status"] = "future"
             elif bucket_end <= read_start:
                 item["status"] = "outside_history"
             item["records"] = [{
-                "created_at": _iso_jst(_parse_iso_utc(row["created_at"])),
-                "emotions": [{"key": emotion, "weight": weight} for emotion, weight in _row_emotion_weights(row).items() if weight],
+                "created_at": _iso_jst(row.recorded_at),
+                "emotions": [{"key": emotion, "weight": weight}
+                             for emotion, weight in _emotion_weights(row.selections).items() if weight],
             } for row in bucket_rows]
             buckets.append(item)
     return {
@@ -673,8 +656,8 @@ async def _fetch_live_weather_rows(user_id, read_start, end, now, *, record_id=N
     return rows
 
 
-def _recorded_emotion_selection(row):
-    selected = _row_emotion_selection(row)
+def _recorded_emotion_selection(selections: tuple[tuple[str, str], ...]) -> Dict[str, str]:
+    selected = dict(selections)
     return {KEY_TO_JP[key]: selected[key] for key in EMOTION_KEYS if key in selected}
 
 
@@ -682,7 +665,7 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
                                        previous_day_id=None, saved_version=None, additional_reply_labels=None):
     """Compare recorded selections, without using any memo."""
     as_of = before.astimezone(JST)
-    current = _recorded_emotion_selection(current_record)
+    current = _recorded_emotion_selection(normalize_observed_emotions(current_record.get("emotion_details")))
     start = datetime.combine(as_of.date() - DAY, datetime.min.time(), JST)
     if history_start_utc is not None:
         start = max(start, history_start_utc)
@@ -700,16 +683,16 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
         fetched = await _fetch_live_weather_rows(user_id, start, before, before, current_id=current_id)
     # The ordinary thread snapshot does not carry is_secret. Confirm the
     # anchor's current visibility and selection in the same owner-scoped read.
-    anchor = next((row for row in fetched if row.get('id') == current_id), None)
-    if (anchor is None or anchor.get('is_secret') is not False
-            or _parse_iso_utc(anchor.get('created_at')) != before
-            or _recorded_emotion_selection(anchor) != current):
+    observations = [row for row in _live_weather_observations(fetched) if row.owner_scope == user_id]
+    anchor = next((row for row in observations if row.record_id == current_id), None)
+    if (anchor is None or anchor.recorded_at != before
+            or _recorded_emotion_selection(anchor.selections) != current):
         return None
-    rows = _live_weather_rows(fetched, start, before, before)
+    rows = _observations_in_window(observations, start, before, before)
     if source_id is None and additional_reply_labels:
         relevant = []
         for row in rows:
-            selected = _recorded_emotion_selection(row)
+            selected = _recorded_emotion_selection(row.selections)
             if current.keys() & selected.keys() or selected.keys() <= additional_reply_labels:
                 relevant.append(row)
         rows = relevant
@@ -718,25 +701,25 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
 
     # Reopen the actual evidence used by a saved response. Another eligible
     # recording may select a different comparison for a new response only.
-    earlier = next((row for row in rows if row["id"] == source_id), None) if source_id else rows[-1]
+    earlier = next((row for row in rows if row.record_id == source_id), None) if source_id else rows[-1]
     if earlier is None:
         return None
     if not source_id:
         # A repeated selection can be witnessed even when another emotion
         # was selected in a more recent record on the comparison's JST date.
-        earlier_day = _parse_iso_utc(earlier["created_at"]).astimezone(JST).date()
+        earlier_day = earlier.recorded_at.astimezone(JST).date()
         for row in reversed(rows):
-            if _parse_iso_utc(row["created_at"]).astimezone(JST).date() != earlier_day:
+            if row.recorded_at.astimezone(JST).date() != earlier_day:
                 break
-            if set(current).intersection(_recorded_emotion_selection(row)):
+            if set(current).intersection(_recorded_emotion_selection(row.selections)):
                 earlier = row
                 break
-    previous_at = _parse_iso_utc(earlier["created_at"]).astimezone(JST)
-    previous = _recorded_emotion_selection(earlier)
+    previous_at = earlier.recorded_at.astimezone(JST)
+    previous = _recorded_emotion_selection(earlier.selections)
     same_day = previous_at.date() == as_of.date()
     version = "emlis.kokoro.comparison.v1"
     evidence = [version, user_id, (current_id, as_of.isoformat(), current),
-                (earlier["id"], previous_at.isoformat(), previous)]
+                (earlier.record_id, previous_at.isoformat(), previous)]
     repeat = {}
     if same_day and (source_id is None or previous_day_id is not None):
         legacy_version = 'emlis.kokoro.comparison.v4'
@@ -746,27 +729,27 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
         matching_labels = legacy_labels if saved_version == legacy_version else current.keys()
         yesterday = as_of.date() - DAY
         for row in reversed(rows):
-            if previous_day_id is not None and row['id'] != previous_day_id:
+            if previous_day_id is not None and row.record_id != previous_day_id:
                 continue
-            at = _parse_iso_utc(row['created_at']).astimezone(JST)
+            at = row.recorded_at.astimezone(JST)
             if at.date() != yesterday:
                 continue
-            selected = _recorded_emotion_selection(row)
+            selected = _recorded_emotion_selection(row.selections)
             labels = [label for label in current if label in matching_labels and label in selected]
             if labels:
                 version = (legacy_version if all(label in legacy_labels for label in labels)
                            else 'emlis.kokoro.comparison.v5')
                 evidence[0] = version
-                evidence.append((row['id'], at.isoformat(), selected))
+                evidence.append((row.record_id, at.isoformat(), selected))
                 repeat = {
-                    'previous_day_id': row['id'], 'repeated_labels': labels,
+                    'previous_day_id': row.record_id, 'repeated_labels': labels,
                     'previous_day_selection': {label: selected[label] for label in labels},
                 }
                 break
     if previous_day_id is not None and not repeat:
         return None
     revision = hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"version": version, "revision": revision, "source_id": earlier["id"],
+    return {"version": version, "revision": revision, "source_id": earlier.record_id,
             "same_day": same_day, "previous": previous, "current": current, **repeat}
 
 
@@ -780,9 +763,10 @@ async def build_live_kokoro_weather_revisions(
     # are selected. Reuse one bounded scan and skip every chart projection.
     rows = await _fetch_live_weather_rows(user_id, max(start, history_start_utc or start),
                                          max(end for _, end in bounds.values()), now)
+    observations = _live_weather_observations(rows)
     revisions = {}
     for period, (start, end) in bounds.items():
-        usable = _live_weather_rows(rows, max(start, history_start_utc or start), end, now)
+        usable = _observations_in_window(observations, max(start, history_start_utc or start), end, now)
         revisions[period] = {"start_date": start.date().isoformat(),
                              "revision": _live_weather_revision(usable), "has_records": bool(usable)}
     return {"version": "kokoro.weather.revisions.v1", "read_at": _iso_jst(now), "periods": revisions}

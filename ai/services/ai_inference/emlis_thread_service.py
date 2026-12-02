@@ -21,7 +21,7 @@ import httpx
 
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
-from kokoro_weather_service import STRENGTH_SCORE
+from cocolon_meaning_experience_engine.emotion_observation import STRENGTH_SCORE
 from publish_governance import history_material_window_utc, parse_iso_utc, timestamp_in_history_material_window
 from cocolon_meaning_experience_engine import MeaningExperienceEngine
 from cocolon_meaning_experience_engine.contracts import GenerationRequest, EngineStatus, ExecutionMode

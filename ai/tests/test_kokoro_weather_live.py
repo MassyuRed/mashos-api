@@ -127,7 +127,8 @@ def test_chart_counts_one_strength_per_emotion_per_record(details, weight, stren
         assert result["summary"]["emotion_weights"]["anxiety"] == 2
     records = build([duplicate, another])["time_buckets"][1]["records"]
     assert records[0]["emotions"] == [{"key": "joy", "weight": weight}]
-    assert weather._recorded_emotion_selection(duplicate) == {"喜び": strength}
+    exported = build([duplicate, another], include_records=True)["items"][0]["records"]
+    assert exported[0]["emotions"] == [{"key": "joy", "weight": weight, "strength": strength}]
 
 
 def test_today_bands_are_JST_and_future_slots_are_separate_from_missing():
@@ -213,6 +214,52 @@ async def test_bad_or_failed_later_page_never_returns_partial_success(monkeypatc
     monkeypatch.setattr(weather, "sb_get", AsyncMock(side_effect=responses))
     with pytest.raises(RuntimeError):
         await weather.build_live_kokoro_weather("owner", now_utc=NOW)
+
+
+@pytest.mark.asyncio
+async def test_chart_and_emlis_share_the_recorded_selection_and_its_visibility(monkeypatch):
+    prior = dict(row("2026-11-08T09:00:00+09:00", id="prior"), memo="Private",
+                 emotion_details=[{"type": "喜び", "strength": "weak"},
+                                  {"key": "joy", "level": "strong"}])
+    current = row("2026-11-08T21:40:00+09:00", ("喜び", "medium"), id="current")
+    calls = []
+
+    async def get(path, *, params, timeout):
+        assert path == "/rest/v1/emotions" and params["user_id"] == "eq.owner"
+        assert "memo" not in params["select"] and "is_secret.eq.false" in params["and"]
+        calls.append(params)
+        return httpx.Response(200, json=[] if "id.gt." in params["and"] else [
+            record for record in (prior, current) if not record["is_secret"]])
+
+    monkeypatch.setattr(weather, "sb_get", get)
+
+    async def observe():
+        graph = await weather.build_live_kokoro_weather("owner", now_utc=NOW, include_records=True)
+        compare = await weather.build_emlis_kokoro_comparison(
+            "owner", NOW, current_record=current, history_start_utc=None, source_id=prior["id"])
+        return graph, compare
+
+    original, previous = await observe()
+    assert original["items"][0]["records"][0] == {
+        "created_at": prior["created_at"],
+        "emotions": [{"key": "joy", "weight": 3, "strength": "strong"}],
+    }
+    assert previous["source_id"] == prior["id"]
+    assert previous["previous"] == {"喜び": "strong"} and previous["current"] == {"喜び": "medium"}
+    assert calls[-1]["id"] == "in.(prior,current)"
+
+    prior["memo"] = "Changed private note"
+    assert (await observe()) == (original, previous)
+    prior["emotion_details"][1]["level"] = "medium"
+    changed, updated = await observe()
+    assert changed["revision"] != original["revision"] and updated["revision"] != previous["revision"]
+    assert changed["items"][0]["records"][0]["emotions"] == [{"key": "joy", "weight": 2, "strength": "medium"}]
+    assert updated["previous"] == {"喜び": "medium"}
+
+    prior["is_secret"] = True
+    visible, comparison = await observe()
+    assert visible["summary"]["input_count"] == 1 and visible["revision"] != changed["revision"]
+    assert comparison is None
 
 
 @pytest.mark.asyncio

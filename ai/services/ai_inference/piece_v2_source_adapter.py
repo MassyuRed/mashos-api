@@ -1724,7 +1724,9 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     if original['emotions'] != ['自己理解'] or not memo:
         return None
     written = saved_open_focus_sentences(memo)
-    sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS) for sentence in written)
+    # Home binds the clauses without surrounding separators or whitespace.
+    # Keep the written sentences for the Piece, including their exact spacing.
+    sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS).strip() for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
     # The attached answer shares the focus paragraph. Only a separate action takes another paragraph.

@@ -450,6 +450,15 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '',
      'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'たとえば、'),
+    pytest.param(
+        '紙を折って飾りを作るのは好きだと思っていました。 どんなときに友人へ飾り付けを頼みたくなるのかはまだ分からない。',
+        '', '材料を用意できたら、友人へ飾り付けを頼みたいと思いました。', 'たとえば、',
+        id='space-after-stop'),
+    pytest.param(
+        '音を録るのは好きだと思っていました。　どんなときに友人に録音を頼みたくなるのかはまだ分からない。',
+        '物置の扉を閉じた。',
+        '録り終える時刻を先に決められる日ならば、友人に録音を頼みたいと思いました。', 'たとえば、',
+        id='ideographic-space-after-stop'),
     ('どんなときに散歩に出たくなるのかはまだ分からない。',
      '',
      '帰る時間を自分で決められる朝なら、散歩に出たいと思いました。', 'たとえば、'),
@@ -644,7 +653,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             rejected = receive_piece_model_candidate(model_request, raw_output=changed, **options)
             assert rejected.status == 'INVALID_FORMAT' and rejected.raw_output == changed
 
-    if grouped:
+    if grouped or '。 ' in focus or '。\u3000' in focus:
         import api_piece_v2
         import piece_v2_owner_service
         from piece_v2_runtime_control import create_piece_preview_application
@@ -675,6 +684,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
         assert detail.status_code == export.status_code == 200
         assert detail.json() == export.json() == result['detail']
 
+    if grouped:
         from ai.tools.serve_emlis_natural_reply import piece_output_schema
 
         writer = seen[0]['prepared']['control']

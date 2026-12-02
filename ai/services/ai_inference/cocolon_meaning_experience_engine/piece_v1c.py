@@ -298,7 +298,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
     has_calendar_time_context = False
     text_nodes = piece_text_nodes(meaning)
     keep_answered_self_understanding = (answered_self_understanding is not None
-        and answered_self_understanding.original_sentences == tuple(node.value for node in text_nodes))
+        and tuple(sentence.strip() for sentence in answered_self_understanding.original_sentences)
+        == tuple(node.value for node in text_nodes))
     # At the saved field boundary, the conjunction refers to the preceding
     # thought. Other demonstratives still need an independent source binding.
     linked_action_start, linked_marker_width = -1, 0
