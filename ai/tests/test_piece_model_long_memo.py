@@ -1,0 +1,83 @@
+"""Keep one authored thought from a long saved record through normal admission."""
+from dataclasses import replace
+import json
+
+import pytest
+
+from cocolon_meaning_experience_engine.piece_semantic_admission import (
+    PIECE_FIELD_SLOTS_FORMAT, PieceModelInputV1, piece_model_source_plan,
+    prepare_piece_model_request, receive_piece_model_candidate,
+)
+from cocolon_meaning_experience_engine.piece_source import validate_piece_saved_fields
+from cocolon_meaning_experience_engine.piece_v1c import (
+    MODEL_MEMO_SELECTION_PROFILE, PieceGenerationRequest,
+)
+from piece_model_source import build_piece_model_messages
+from piece_v2_contract import PieceContractError, canonical_json_bytes
+from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
+
+
+FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし、予定より少し前に実際に返ってきました。'
+         '祖母から受け継いだことだけで返事を決めたわけではありません。'
+         '自分の次の約束に使える時間が分かったことを、貸した理由として残しました。')
+BACKGROUND = '展示の写真を机に置きました。\n' * 45
+ACTION = '会で頼まれた資料を机に置きました。\n' * 39
+PROFILE = MODEL_MEMO_SELECTION_PROFILE
+
+
+def saved_request(*, focus=FOCUS, tier='free'):
+    memo = BACKGROUND + focus + '\u2029' + BACKGROUND.rstrip()
+    original = dict(id='record', created_at='2026-12-03T01:00:00Z', memo=memo,
+                    memo_action=ACTION, category=[], emotions=['平穏'],
+                    emotion_details=[dict(type='平穏', strength='medium')])
+    source = PieceSourceSnapshot('owner', 'record', 'emlis.current_input_bundle.v1',
+        memo + '\n\n' + ACTION, saved_original_json=canonical_json_bytes(original))
+    return PieceGenerationRequest('piece-offline-candidate', source, source.owner_id,
+        source.saved_input_id, source.source_version, tier)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(tier):
+    request = saved_request(tier=tier)
+    prepared = prepare_piece_model_request(request, realization_profile=PROFILE)
+    meaning, _ = piece_model_source_plan(request, realization_profile=PROFILE)
+    full_record = json.loads(request.source.saved_original_json)
+    assert prepared.payload()['sources'][0]['original'] == full_record
+    assert meaning.envelope.raw_utf8.decode('utf-8') == request.source.original_text
+    assert meaning.saved_snapshot == request.source
+    assert meaning.long_memo_span == (len(BACKGROUND), len(BACKGROUND) + len(FOCUS))
+    with pytest.raises(PieceContractError, match='PIECE_CONTENT_UNAVAILABLE'):
+        validate_piece_saved_fields(replace(meaning, long_memo_span=(0, len(FOCUS))))
+    for node, evidence in zip(meaning.graph.nodes, meaning.evidence, strict=True):
+        assert evidence.field_path == 'memo'
+        assert full_record['memo'][evidence.scalar_start:evidence.scalar_end] == node.value
+        assert meaning.envelope.raw_utf8[evidence.utf8_start:evidence.utf8_end].decode() == node.value
+
+    wire_json = build_piece_model_messages(prepared, include_authoring_constraints=True,
+        source_request=request)[1]['content']
+    control = json.loads(wire_json)['control']
+    assert control['field_slots']['memo_0']['literal'] == FOCUS
+    assert '展示の写真' not in wire_json and '会で頼まれた資料' not in wire_json
+    assert len(control['content_selection']['field_slots']['memo_0']['selected']) == 3
+
+    def generate(body):
+        receipt = receive_piece_model_candidate(prepared,
+            raw_output=json.dumps({'field_blocks': {'memo_0': body}}, ensure_ascii=False),
+            finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+            realization_profile=PROFILE)
+        return generate_piece_candidate(request.source, authenticated_owner_id='owner', tier=tier,
+            model_candidate=PieceModelInputV1(prepared, receipt))
+
+    assert generate(FOCUS)['piece_text'] == FOCUS
+    with pytest.raises(PieceContractError, match='PIECE_CONTENT_UNAVAILABLE'):
+        generate(FOCUS.replace('実際に返ってきました', '実際には返ってきませんでした'))
+
+
+@pytest.mark.parametrize('focus', [
+    FOCUS + '\n私は散歩の時間を大切にしたい。',
+    '相手が話しました。「\n' + FOCUS + '\n」',
+    FOCUS + '確認しました。' * 4,
+])
+def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
+    with pytest.raises(ValueError, match='piece_model_block_partition'):
+        prepare_piece_model_request(saved_request(focus=focus), realization_profile=PROFILE)

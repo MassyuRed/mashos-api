@@ -309,7 +309,7 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
 
 def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner_id: str,
                              tier: str = 'free', requested_format: str | None = None,
-                             model_candidate=None) -> dict:
+                             model_candidate=None, layout_fit_max_characters: int | None = None) -> dict:
     """Existing disabled B8 entry, now consuming CMEE's Piece artifact directly.
 
     Owner equality is a binding check, NOT authentication. B5 must still obtain
@@ -341,7 +341,8 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
         expected_owner_id=authenticated_owner_id,
         expected_saved_input_id=original.saved_input_id,
         expected_source_version=original.source_version,
-        tier=tier, requested_format=requested_format)
+        tier=tier, requested_format=requested_format,
+        layout_fit_max_characters=layout_fit_max_characters)
     outcome = (MeaningExperienceEngine().generate(request, semantic_input=model_candidate)
                if model_candidate is not None else MeaningExperienceEngine().generate(request))
     if not isinstance(outcome, PieceEngineOutcome):

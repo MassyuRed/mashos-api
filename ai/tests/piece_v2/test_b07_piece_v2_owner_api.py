@@ -85,6 +85,10 @@ def _memory_rows(rows, params):
         rows = [r for r in rows if 'background_style' not in r['visual_recipe']['theme']]
     if 'and' in params:
         filters = {
+            ('or(visual_recipe->>aspect_ratio.eq.4:5,'
+             'visual_recipe->branding->>branding_mode.neq.required_small)'):
+                lambda r: (r['visual_recipe']['aspect_ratio'] == '4:5'
+                           or r['visual_recipe']['branding']['branding_mode'] != 'required_small'),
             'or(visual_recipe->theme->>background_style.is.null,visual_recipe->theme->>background_style.eq.gradient)':
                 lambda r: r['visual_recipe']['theme'].get('background_style') in (None, 'gradient'),
             'or(visual_recipe->theme->>background_style.is.null,visual_recipe->theme->>background_style.neq.floral_pattern)':
@@ -391,6 +395,11 @@ def _native_connect(state, database):
                 'visual_recipe->branding->>branding_mode.eq.required_small)')
             where.append("not (visual_recipe->'theme'->>'theme_id'='quiet_night' and "
                 "visual_recipe->'branding'->>'branding_mode'='required_small')")
+        if 'and' in params:
+            assert params['and'] == ('(or(visual_recipe->>aspect_ratio.eq.4:5,'
+                                     'visual_recipe->branding->>branding_mode.neq.required_small))')
+            where.append("(visual_recipe->>'aspect_ratio'='4:5' OR "
+                         "visual_recipe->'branding'->>'branding_mode'<>'required_small')")
         if 'id' in params:
             where.append('id=%s'); values.append(params['id'][3:])
         else:
@@ -730,6 +739,24 @@ def test_free_dark_recipe_compatibility_filters_before_keyset_without_hiding_pai
         else:
             _error(response, 404, 'PIECE_NOT_FOUND')
     assert state['rows'] == before
+
+
+def test_tall_free_card_is_readable_only_by_clients_that_support_it(harness):
+    from piece_v2_contract import canonical_sha256_hex
+    from piece_v2_visual import build_visual_recipe
+
+    call, state = harness
+    old = _row(stamp='2026-10-01T00:00:00+00:00')
+    tall = _row(stamp='2026-10-02T00:00:00+00:00')
+    recipe = build_visual_recipe('short_essay', language=tall['content_payload']['language'],
+                                 tier='free', fixed_image_format=True)
+    tall.update(visual_recipe=recipe, visual_recipe_hash=canonical_sha256_hex(recipe))
+    state['rows'] = [tall, old]
+    assert [row['piece_id'] for row in call(query={'limit': '1'}).json()['items']] == [old['id']]
+    _error(call(tall['id'] + '/export'), 404, 'PIECE_NOT_FOUND')
+    headers = {'Authorization': 'Bearer synthetic-owner', 'X-Piece-Image-Policy': '2'}
+    assert [row['piece_id'] for row in call(query={'limit': '1'}, headers=headers).json()['items']] == [tall['id']]
+    _detail(call(tall['id'] + '/export', headers=headers).json(), tall)
 
 
 def test_old_client_never_receives_new_free_dark_recipe_if_backend_ignores_filter(harness):

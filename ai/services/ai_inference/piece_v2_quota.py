@@ -77,6 +77,7 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
                                     visual_text_size: bool = False, visual_background_style: bool = False,
                                     visual_decorations: bool = False, visual_custom_colors: bool = False,
                                     visual_body_layout: bool = False, visual_plus_editor: bool = False,
+                                    fixed_image_format: bool = False,
                                     format_type: str | None = None) -> dict:
     """PCE-6 plan display only; eligible formats remain the artifact's list.
 
@@ -88,7 +89,8 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
     """
     if type(server_tier) is not str or server_tier not in SAVE_LIMITS:
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
-    from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, BODY_LAYOUT_OPTIONS, DECORATED_BACKGROUND_STYLES,
+    from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, BODY_LAYOUT_OPTIONS, CURRENT_ASPECT_RATIO,
+                                CURRENT_PLUS_TEXT_SIZES, CURRENT_TEXT_SIZES, DECORATED_BACKGROUND_STYLES,
                                 EDITOR_THEME_IDS, FONT_STYLE_IDS, FRAME_STYLES, LEGACY_THEME_IDS,
                                 PLUS_BACKGROUND_STYLES, PLUS_TEXT_ALIGNMENTS, PLUS_TEXT_SIZES, PLUS_THEME_IDS,
                                 TEXT_ALIGNMENTS, TEXT_COLOR_IDS, TEXT_SIZES, THEME_IDS)
@@ -113,7 +115,12 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
         capabilities['text_alignments'] = [] if server_tier == 'free' else list(
             PLUS_TEXT_ALIGNMENTS if plus_editor else TEXT_ALIGNMENTS)
     if visual_text_size:
-        capabilities['text_sizes'] = [] if server_tier == 'free' else list(PLUS_TEXT_SIZES if plus_editor else TEXT_SIZES)
+        sizes = PLUS_TEXT_SIZES if plus_editor else TEXT_SIZES
+        if fixed_image_format:
+            sizes = CURRENT_PLUS_TEXT_SIZES if plus_editor else CURRENT_TEXT_SIZES
+        capabilities['text_sizes'] = [] if server_tier == 'free' else list(sizes)
+    if fixed_image_format:
+        capabilities['aspect_ratios'] = [CURRENT_ASPECT_RATIO]
     if visual_background_style or visual_decorations:
         backgrounds = (*BACKGROUND_STYLES, *DECORATED_BACKGROUND_STYLES) if visual_decorations else BACKGROUND_STYLES
         capabilities['background_styles'] = (list(PLUS_BACKGROUND_STYLES) if plus_editor else

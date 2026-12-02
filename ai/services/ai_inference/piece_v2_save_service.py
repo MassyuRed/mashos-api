@@ -170,7 +170,8 @@ class PieceSaveService:
             recipe = row['visual_recipe']
             try:
                 allowed = build_selected_visual_recipe(fmt, tier=tier, language=row['content_payload']['language'],
-                    selection=selection, visual_plus_editor=visual_plus_editor and capable_renderer and tier == 'plus')
+                    selection=selection, visual_plus_editor=visual_plus_editor and capable_renderer and tier == 'plus',
+                    stored_aspect_ratio=recipe['aspect_ratio'])
                 if allowed != recipe:
                     _fail('PIECE_VISUAL_SELECTION_NOT_ALLOWED')
             except PieceContractError:

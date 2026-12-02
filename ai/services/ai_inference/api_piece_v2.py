@@ -625,6 +625,10 @@ def _visual_plus_editor(request: Request) -> bool:
     return _palette_version(request) >= 11
 
 
+def _fixed_image_format(request: Request) -> bool:
+    return request.headers.getlist('x-piece-image-policy') == ['2']
+
+
 def _owner_visual_options(request: Request) -> dict:
     version = _palette_version(request)
     return {'theme_ids': None if version >= 4 else THEME_IDS if version >= 2 else LEGACY_THEME_IDS,
@@ -632,7 +636,7 @@ def _owner_visual_options(request: Request) -> dict:
             'visual_alignment': version >= 5, 'visual_text_size': version >= 6,
             'visual_background_style': version >= 7, 'visual_decorations': version >= 8,
             'visual_custom_colors': version >= 9, 'visual_body_layout': version >= 10,
-            'visual_plus_editor': version >= 11}
+            'visual_plus_editor': version >= 11, 'fixed_image_format': _fixed_image_format(request)}
 
 
 @router.get('/{piece_id}/appearance')
@@ -678,20 +682,23 @@ async def owner_saved_appearance(piece_id: str, request: Request) -> JSONRespons
         tier = (await read_piece_quota(authenticated_user_id=owner,
             post_rpc=features.wrap(sb_post_rpc)))['subscription_tier']
         renderer_capable = item['renderer_version'] in EXPANDED_PALETTE_RENDERERS
+        fixed_image_format = options['fixed_image_format']
         visual_options = {key: enabled and renderer_capable for key, enabled in options.items()
-                          if key not in {'theme_ids', 'subscriber_customization'}}
+                          if key not in {'theme_ids', 'subscriber_customization', 'fixed_image_format'}}
         visual_options['expanded_palette'] = _expanded_palette(request) and renderer_capable
         if not editing:
             return _response({'piece_id': item['piece_id'], 'row_version': item['row_version'],
                 'plan_capabilities': project_piece_plan_capabilities(server_tier=tier,
                     subscriber_customization=_subscriber_customization(request) and renderer_capable,
+                    fixed_image_format=fixed_image_format,
                     format_type=item['format_type'], **visual_options)})
 
         require_piece_visual_selection(selection, **visual_options)
         try:
             recipe = build_selected_visual_recipe(item['format_type'], tier=tier,
                 language=item['content_payload']['language'], selection=selection,
-                visual_plus_editor=visual_options['visual_plus_editor'] and tier == 'plus')
+                visual_plus_editor=visual_options['visual_plus_editor'] and tier == 'plus',
+                fixed_image_format=fixed_image_format)
         except PieceContractError:
             raise PieceContractError('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
         target_hash = canonical_sha256_hex(recipe)
@@ -742,9 +749,18 @@ def _preview_public_response(result: object) -> dict:
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE') from None
 
 
+def _layout_fit_enabled(request: Request) -> bool:
+    from piece_model_source import application_piece_layout_fit_supported
+
+    # Exact response readers in released clients have to opt in explicitly.
+    return (request.headers.getlist('x-piece-layout-fit') == ['1']
+            and request.headers.getlist('x-piece-image-policy') == ['2']
+            and application_piece_layout_fit_supported())
+
+
 @router.post('/preview')
 async def create_preview(request: Request) -> JSONResponse:
-    """Original-only first issuance and same-key replay via the existing B5.
+    """Issue or replay an owned draft, including a measured layout revision.
 
     Server feature state is checked after authentication, before the service,
     immediately before RPC dispatch, and before returning a candidate. A stop
@@ -767,6 +783,9 @@ async def create_preview(request: Request) -> JSONResponse:
         except (ValueError, UnicodeError):
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
         value = _request_snapshot(raw)
+        layout_fit_enabled = _layout_fit_enabled(request)
+        if 'fit' in value and not layout_fit_enabled:
+            raise PieceContractError('PIECE_REQUEST_INVALID')
         ttl, runtime_renderer = _preview_runtime(request)
         renderer, allowed_renderers = _renderer_preferences(request)
         expanded_palette = _expanded_palette(request)
@@ -778,6 +797,7 @@ async def create_preview(request: Request) -> JSONResponse:
         colors = _visual_custom_colors(request)
         body_layout = _visual_body_layout(request)
         plus_editor = _visual_plus_editor(request)
+        fixed_image_format = _fixed_image_format(request)
         def require_current_preview():
             features.require()
             if (_preview_runtime(request) != (ttl, runtime_renderer)
@@ -786,7 +806,8 @@ async def create_preview(request: Request) -> JSONResponse:
                     or _visual_editor(request) != editor or _visual_alignment(request) != alignment
                     or _visual_text_size(request) != text_size or _visual_background_style(request) != background
                     or _visual_decorations(request) != decorations or _visual_custom_colors(request) != colors
-                    or _visual_body_layout(request) != body_layout or _visual_plus_editor(request) != plus_editor):
+                    or _visual_body_layout(request) != body_layout or _visual_plus_editor(request) != plus_editor
+                    or _fixed_image_format(request) != fixed_image_format):
                 raise PieceContractError('PIECE_CONFLICT')
         capable_renderer = renderer in EXPANDED_PALETTE_RENDERERS
         selection = value['visual_selection']
@@ -807,7 +828,7 @@ async def create_preview(request: Request) -> JSONResponse:
             quota = await read_piece_quota(authenticated_user_id=owner,
                 post_rpc=features.wrap(sb_post_rpc))
             tier = quota['subscription_tier']
-            if editor and capable_renderer:
+            if editor and capable_renderer and not fixed_image_format:
                 try:
                     build_selected_visual_recipe('short_essay', tier=tier, language='ja', selection=selection,
                                                  visual_plus_editor=plus_editor and tier == 'plus')
@@ -823,6 +844,7 @@ async def create_preview(request: Request) -> JSONResponse:
             authenticated_owner_id=owner,
             require_current=require_current_preview,
             visual_plus_editor=plus_editor and capable_renderer,
+            fixed_image_format=fixed_image_format,
             rpc=features.wrap(_preview_rpc))
         features.require()
         public = _preview_public_response(result)
@@ -844,7 +866,10 @@ async def create_preview(request: Request) -> JSONResponse:
             visual_text_size=text_size and capable_renderer, visual_background_style=background and capable_renderer,
             visual_decorations=decorations and capable_renderer, visual_custom_colors=colors and capable_renderer,
             visual_body_layout=body_layout and capable_renderer, visual_plus_editor=plus_editor and capable_renderer,
+            fixed_image_format=fixed_image_format,
             format_type=public['format_type']))
+        if layout_fit_enabled and public['visual_recipe']['aspect_ratio'] == '9:16':
+            public['layout_fit_supported'] = True
         return _response(public)
     except Exception as exc:
         # Cancellation (BaseException) deliberately propagates unchanged.
@@ -888,12 +913,14 @@ async def mutate_preview_visual(preview_id: str, request: Request) -> JSONRespon
         colors = _visual_custom_colors(request)
         body_layout = _visual_body_layout(request)
         plus_editor = _visual_plus_editor(request)
+        fixed_image_format = _fixed_image_format(request)
         result = await features.wrap(PiecePreviewService().mutate_original_visual)(
             request.headers['authorization'], authenticated_user_id=owner,
             preview_id=preview_id, request=value, expanded_palette=expanded_palette, visual_editor=editor,
             visual_alignment=alignment, visual_text_size=text_size, visual_background_style=background,
             visual_decorations=decorations, visual_custom_colors=colors, visual_body_layout=body_layout,
             visual_plus_editor=plus_editor,
+            fixed_image_format=fixed_image_format,
             allowed_renderers=_renderer_preferences(request)[1],
             expected_subscription_tier=quota['subscription_tier'],
             load_record=features.wrap(_load_owned_preview_for_replay),
@@ -918,7 +945,10 @@ async def mutate_preview_visual(preview_id: str, request: Request) -> JSONRespon
             visual_text_size=text_size and capable_renderer, visual_background_style=background and capable_renderer,
             visual_decorations=decorations and capable_renderer, visual_custom_colors=colors and capable_renderer,
             visual_body_layout=body_layout and capable_renderer, visual_plus_editor=plus_editor and capable_renderer,
+            fixed_image_format=fixed_image_format,
             format_type=public['format_type']))
+        if _layout_fit_enabled(request) and public['visual_recipe']['aspect_ratio'] == '9:16':
+            public['layout_fit_supported'] = True
         return _response(public)
     except Exception as exc:
         return features.failure(exc, _PREVIEW_STATUS)

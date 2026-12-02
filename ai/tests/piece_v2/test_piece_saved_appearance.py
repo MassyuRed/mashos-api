@@ -12,7 +12,9 @@ import piece_v2_owner_service as owner_service
 import supabase_client
 from piece_v2_contract import canonical_sha256_hex
 from piece_v2_runtime_control import create_piece_preview_application
-from test_cmee_piece_request_saved_pipeline import _run_saved_request, saved_piece_db
+from test_cmee_piece_request_saved_pipeline import (
+    _finish_saved_request, _prepare_saved_request, _run_saved_request, saved_piece_db,
+)
 
 
 RENDERER = 'piece.rn_bitmap_renderer.ios.v2'
@@ -33,11 +35,23 @@ def db(saved_piece_db):
     migrate(saved_piece_db, '20261121095000_piece_v2_public_feed.sql')
     migrate(saved_piece_db, '20261201042411_piece_saved_appearance.sql')
     migrate(saved_piece_db, '20261201085812_piece_v2_plus_image_editor.sql')
+    migrate(saved_piece_db, '20261202213723_piece_v2_tall_free_image.sql')
     assert 'code' not in saved_piece_db.query('''
         CREATE TABLE IF NOT EXISTS public.myprofile_links
         (viewer_user_id uuid, owner_user_id uuid)''')
     assert 'code' not in saved_piece_db.query('ALTER TABLE public.emotions ADD COLUMN IF NOT EXISTS is_secret boolean DEFAULT false')
     return saved_piece_db
+
+
+def test_tall_free_recipe_reaches_preview_replay_save_and_owner_read(db, monkeypatch):
+    stamp = db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
+    record = dict(id='tall-free', created_at=stamp, memo='余裕がある日は、ゆっくり本を読みたいです。',
+                  memo_action='', category=['生活'], emotions=['平穏'],
+                  emotion_details=[dict(type='平穏', strength='medium')])
+    state = _prepare_saved_request(db, monkeypatch, record, tier='free')
+    saved = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    assert saved['detail']['visual_recipe']['aspect_ratio'] == '9:16'
+    assert saved['detail']['visual_recipe']['branding']['branding_mode'] == 'required_small'
 
 
 @pytest.mark.parametrize(('publish_first', 'plus_editor'), [(False, False), (True, False), (False, True)])

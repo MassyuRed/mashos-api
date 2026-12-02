@@ -462,9 +462,10 @@ def test_completed_acquisition_is_shared_until_the_first_issuance_acknowledgemen
         receipt = object(); calls = {'model': 0, 'rpc': 0, 'prepare': 0}
         async def source(prepared): calls['model'] += 1; return receipt
         async def load_record(*args): return None  # No committed row yet.
-        def prepare(handoff, value, model_input):
+        def prepare(handoff, value, model_input, **visual_policy):
             calls['prepare'] += 1
             assert handoff == adapter.handoff and model_input.receipt is receipt
+            assert not any(visual_policy.values())
             return preview.PreparedPiecePreview(adapter.handoff, b'{}')
         async def rpc(name, args):
             assert name == 'piece_issue_preview_v2'

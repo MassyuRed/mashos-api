@@ -1700,7 +1700,7 @@ _REPORTED_QUESTION_QUOTE = re.compile(
     r'(?P<quote>「[^「」『』\r\n]+」|『[^「」『』\r\n]+』)'
     r'(?P<attribution>という(?:言葉|ひと言|一言|声|問い|質問)'
     r'|(?:と|って)[、，]?(?:聞(?:い|かれ)|訊(?:い|かれ)|尋ね(?:た|られ)|言(?:っ|われ)|声をかけ))')
-_INDIRECT_SELF_UNDERSTANDING_QUESTION = re.compile(
+_INDIRECT_QUESTION_ENDING = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t\u3000]*[^。！？\r\n]{0,100}'
     r'(?:(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
     r'[、，][ \t]*もう少し(?:詳しく)?(?:知りたい|教えてほしい)です。'
@@ -1758,9 +1758,12 @@ def _has_unbound_question_marker(text, writer):
     return bool(positions)
 
 
-def _recovers_refined_self_understanding(request, writer):
-    return (request.self_understanding_question_recovery is not None
-            and writer.get('response_purpose', {}).get('stage') == 'REFINED')
+def _checks_indirect_question(request, writer, *, check_pre_question=False):
+    stage = writer.get('response_purpose', {}).get('stage')
+    if check_pre_question and stage == 'PRE_QUESTION':
+        return (request.pre_question_standalone_feeling or request.pre_question_concern_anchor is not None
+                or request.self_understanding_question_recovery is not None)
+    return stage == 'REFINED' and request.self_understanding_question_recovery is not None
 
 
 def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, include_indirect=False):
@@ -1778,7 +1781,7 @@ def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, 
     def is_question(sentence):
         surface = sentence.group().strip()
         return (surface.endswith(('?', '？')) or bool(_QUESTION_ENDING.search(surface))
-                or (include_indirect and bool(_INDIRECT_SELF_UNDERSTANDING_QUESTION.fullmatch(surface))))
+                or (include_indirect and bool(_INDIRECT_QUESTION_ENDING.fullmatch(surface))))
 
     # A source-bound replacement never publishes the model's own clauses.
     # A question between complete statements is therefore recoverable too.
@@ -4642,7 +4645,7 @@ def _validate_bound_answer_follow(text, scene):
         raise _NaturalReplyValidationError('bound_answer_follow_experience')
 
 
-def validate_reply(reply, request, *, check_initial_availability=False):
+def validate_reply(reply, request, *, check_initial_availability=False, check_pre_question=False):
     if (type(reply) is not NaturalReply or reply.schema_version != ARTIFACT_SCHEMA
             or reply.source_prefix_ref != request.source_prefix_ref
             or not isinstance(reply.model, str) or not reply.model.strip()):
@@ -4666,8 +4669,8 @@ def validate_reply(reply, request, *, check_initial_availability=False):
             raise _NaturalReplyValidationError("empty_reply")
         if addressed != reply.text:
             reply = replace(reply, text=addressed)
-    if (_recovers_refined_self_understanding(request, writer)
-            and _has_unpunctuated_question(reply.text, ending=_INDIRECT_SELF_UNDERSTANDING_QUESTION)):
+    if (_checks_indirect_question(request, writer, check_pre_question=check_pre_question)
+            and _has_unpunctuated_question(reply.text, ending=_INDIRECT_QUESTION_ENDING)):
         raise _NaturalReplyValidationError('question_ending')
     context_version = writer.get('source_context_version')
     if context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
@@ -4966,7 +4969,9 @@ class SelfHostedNaturalReplySource:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
             reply = NaturalReply(text, self.model, request.source_prefix_ref)
             try:
-                return validate_reply(reply, request)
+                # Apply the new opening check before storing a receipt. A
+                # persisted receipt can still resume without a provider call.
+                return validate_reply(reply, request, check_pre_question=True)
             except _NaturalReplyValidationError as exc:
                 if (exc.reason not in {'question_marker', 'question_ending'}
                         or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling
@@ -4974,10 +4979,10 @@ class SelfHostedNaturalReplySource:
                     raise
                 opening = _recover_reply_before_question(text, request.pre_question_concern_anchor,
                     source_reply=request.self_understanding_question_recovery,
-                    include_indirect=_recovers_refined_self_understanding(request, writer))
+                    include_indirect=_checks_indirect_question(request, writer, check_pre_question=True))
                 if opening is None:
                     raise
-                return validate_reply(replace(reply, text=opening), request)
+                return validate_reply(replace(reply, text=opening), request, check_pre_question=True)
         except _NaturalReplyValidationError as exc:
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',
                            stage, status, exc.reason)

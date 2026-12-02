@@ -1925,6 +1925,10 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
      'どんなことがあったのですか。', True),
     ('plus', '「今日は少し悲しかったです」と聞きました。Emlisはその気持ちを大切に受け止めています。',
      '\nどんなことがあったのですか？', True),
+    ('plus', '「今日は少し悲しかったです」と聞きました。Emlisはその気持ちを大切に受け止めています。',
+     'よければ、どんな時だったか聞かせてください。', True),
+    ('plus', '「今日は少し悲しかったです」と聞きました。Emlisはその気持ちを大切に受け止めています。',
+     'よければ、どんな時だったか聞かせてください。思い当たることを教えてください。', False),
     ('plus', '「今日はとても悲しかったです」と聞きました。', 'どんなことがあったのですか。', False),
     ('plus', '', 'どんなことがあったのですか。', False),
     ('plus', 'どんなことがあったのですか。「今日は少し悲しかったです」と聞きました。', '', False),
@@ -4442,6 +4446,47 @@ def test_receipt_and_meaning_checkpoint_survive_final_save_failure_without_secon
     saved = run(service.store.read(user, input_id=parent))
     assert saved['thread']['current_meaning_event_id'] == checkpoint_id
     assert len([e for e in saved['events'] if e['kind'] == 'MEANING_UPDATE']) == 1
+
+
+def test_plus_pre_question_can_resume_a_previous_provider_receipt(natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier='plus', memo='今日は少し悲しかったです。')
+    qdb.query("update public.emotions set emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+              [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
+    body = ('「今日は少し悲しかったです」と聞きました。Emlisはその気持ちを大切に受け止めています。'
+            'よければ、どんな時だったか聞かせてください。')
+    calls = []
+
+    async def previous_provider(material):
+        calls.append(material.source_prefix_ref)
+        return NaturalReply(body, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    previous_provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, previous_provider, 'paid')
+    failed_once = False
+
+    async def interrupt_final_save(name, payload, **kwargs):
+        nonlocal failed_once
+        if not failed_once and any(e['kind'] == 'OBSERVATION' for e in payload.get('p_events', [])):
+            failed_once = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', interrupt_final_save)
+    failed = run(owner.start(user, parent))
+    assert failed_once and failed['state'] == 'RESPONSE_FAILED' and failed['can_retry']
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in saved['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == body
+
+    resumed = run(owner.action(user, failed['thread_id'], action='retry_response',
+                               expected_revision=failed['revision'], idempotency_key='retry',
+                               operation_id=failed['operation_id']))
+    assert resumed['state'] == 'AWAITING_ANSWER' and resumed['issued_count'] == 1
+    assert resumed['current_observation']['text'] == body
+    assert run(owner.get(user, parent)) == resumed and len(calls) == 1
 
 
 def test_saved_answer_can_resume_when_interrupted_before_provider_acquisition(natural_questions, monkeypatch):

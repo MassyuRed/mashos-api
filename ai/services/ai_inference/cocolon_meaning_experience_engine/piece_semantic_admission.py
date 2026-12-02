@@ -112,6 +112,19 @@ def _piece_model_uses_memo_only(source, profile):
         return True
 
 
+def _piece_model_long_memo_span(source, profile):
+    from .piece_source import long_piece_memo_span
+    from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_generation import PieceSourceSnapshot
+
+    if (profile == MODEL_MEMO_SELECTION_PROFILE and type(source) is PieceSourceSnapshot
+            and source.saved_original_json is not None):
+        record = json.loads(source.saved_original_json)
+        if type(record) is dict and type(record.get('memo')) is str:
+            return long_piece_memo_span(record['memo'])
+    return None
+
+
 def prepare_piece_model_request(request, *, realization_profile=None):
     from .piece_v1c import PieceGenerationRequest, MODEL_MEMO_SELECTION_PROFILE, MODEL_REALIZATION_PROFILES
     from .piece_refined import PieceRefinedSourceSnapshot, PieceCorrectedSourceSnapshot
@@ -137,12 +150,21 @@ def prepare_piece_model_request(request, *, realization_profile=None):
             'piece_model_realization_profile')
     if realization_profile is None and request.requested_format not in (None, 'short_essay'):
         raise PieceSemanticUnsupported('piece_model_format_not_supported')
+    long_memo_span = _piece_model_long_memo_span(request.source, realization_profile)
     material = piece_model_material(request.source, expected_owner_id=request.expected_owner_id,
-        tier=request.tier, original_memo_only=_piece_model_uses_memo_only(request.source, realization_profile),
-        allow_answered_thought_group=realization_profile == MODEL_MEMO_SELECTION_PROFILE)
+        tier=request.tier, original_memo_only=(long_memo_span is None and
+            _piece_model_uses_memo_only(request.source, realization_profile)),
+        allow_answered_thought_group=realization_profile == MODEL_MEMO_SELECTION_PROFILE,
+        long_memo_span=long_memo_span)
+    if long_memo_span is not None:
+        piece_model_source_plan(request, realization_profile=realization_profile)
     if realization_profile is not None:
         material['control']['realization_profile'] = realization_profile
         material['control']['requested_format'] = request.requested_format
+    if request.layout_fit_max_characters is not None:
+        maximum = request.layout_fit_max_characters
+        require(type(maximum) is int and 0 < maximum <= 1024, 'piece_model_layout_fit_budget')
+        material['control']['layout_fit_max_characters'] = maximum
     return _prepare(material)
 
 
@@ -263,10 +285,13 @@ def piece_model_source_plan(request, *, realization_profile=None):
     if type(request.source) in (PieceRefinedSourceSnapshot, PieceCorrectedSourceSnapshot, PieceDeepInsightSourceSnapshot):
         meaning = build_refined_meaning(request)
         return meaning, _plans(meaning)
+    long_memo_span = _piece_model_long_memo_span(request.source, realization_profile)
     meaning = build_piece_source_meaning(request.source, expected_owner_id=request.expected_owner_id,
         expected_saved_input_id=request.expected_saved_input_id,
         expected_source_version=request.expected_source_version,
-        original_memo_only=_piece_model_uses_memo_only(request.source, realization_profile))
+        original_memo_only=(long_memo_span is None and
+            _piece_model_uses_memo_only(request.source, realization_profile)),
+        select_long_memo=long_memo_span is not None)
     return meaning, compile_piece_artifact_plan(meaning)
 
 

@@ -165,7 +165,8 @@ def _corrected_piece_model_material(source, *, expected_owner_id, tier):
 
 
 def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
-                         original_memo_only: bool = False, allow_answered_thought_group: bool = False) -> dict:
+                         original_memo_only: bool = False, allow_answered_thought_group: bool = False,
+                         long_memo_span: tuple[int, int] | None = None) -> dict:
     """Source-only material for one explicitly selected Piece model attempt.
 
     Keep legacy piece_material bytes/IDs unchanged. This projection does not
@@ -306,7 +307,13 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                         groups[-1].append([start, end])
                     partition.extend(dict(source_id=item['source_id'], field_path=field,
                                           scalar_ranges=group) for group in groups)
-    for item in (() if active_update else sources):
+    if long_memo_span is not None:
+        if refined or deep_insight:
+            raise ValueError('piece_long_memo_scope')
+        start, end = long_memo_span
+        partition.append(dict(source_id=original.saved_input_id, field_path='memo',
+                              scalar_start=start, scalar_end=end))
+    for item in (() if active_update or long_memo_span is not None else sources):
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue
@@ -341,7 +348,9 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         'authorship': 'USER_OWNED_COCOLON_SHAPED',
         'source_selections_are_not_written_propositions': True,
     })
-    if original_memo_only:
+    if long_memo_span is not None:
+        material['control']['long_memo_selection'] = True
+    elif original_memo_only:
         material['control']['original_memo_only'] = True
     if grouped_thought:
         material['control']['grouped_answered_thought'] = True

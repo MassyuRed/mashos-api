@@ -85,6 +85,7 @@ class PieceGenerationRequest:
     core_id: str = 'piece'
     product_job: str = 'EXPRESS_AND_SHARE'
     execution_mode: str = ExecutionMode.OFFLINE_CANDIDATE.value
+    layout_fit_max_characters: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

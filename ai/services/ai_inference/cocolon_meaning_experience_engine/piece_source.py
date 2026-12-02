@@ -135,12 +135,65 @@ class PieceSourceMeaning:
     selection_contexts: tuple[MeaningNode, ...] = ()
     bound_complete_clause: bool = False
     original_memo_only: bool = False
+    long_memo_span: tuple[int, int] | None = None
 
 
 # A pasted Unicode line/paragraph separator delimits a written paragraph
 # just as CR or LF does. Match the original strings to keep exact offsets.
 SAVED_PIECE_PARAGRAPH_SEPARATORS = '\r\n\u2028\u2029'
 SAVED_PIECE_PARAGRAPH_BREAK = re.compile(f'[{SAVED_PIECE_PARAGRAPH_SEPARATORS}]')
+
+
+def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
+    """Read a distinct author-written focus from an oversized thought field.
+
+    A complete paragraph keeps the writer's account, condition and caveats
+    together. It may be selected only when the writer has marked a unique
+    focus and it fits the existing Piece text envelope.
+    """
+    from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
+    from piece_v2_content_policy import ENVELOPES
+    from piece_v2_generation import _sentences
+
+    if not memo or len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]:
+        return None
+    # Quotes can assign the reason or wish to a different speaker. The
+    # normal Piece reader already owns admissible short quotations.
+    quotes, balanced = _body_primary_quote_spans(memo)
+    if not balanced or any(character in memo for character in '『』"“”'):
+        return None
+    focus = None
+    for paragraph in re.finditer(r'[^\r\n\u2028\u2029]+', memo):
+        literal = paragraph.group()
+        start, end = paragraph.span()
+        if any(start < quote_end + 1 and quote_start - 1 < end for quote_start, quote_end in quotes):
+            continue
+        sentences = (part.strip() for part in re.findall(r'[^。！？!?]+[。！!]', literal))
+        if not any(_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
+                   for sentence in sentences):
+            continue
+        if focus is not None:
+            return None
+        focus = paragraph
+    if focus is None:
+        return None
+    literal = focus.group()
+    try:
+        _validate_text_envelope(literal, [literal], 'short_essay')
+        _sentences(literal, saved_paragraphs=True, allow_written_labels=True)
+    except PieceContractError:
+        return None
+    return focus.span()
+
+
+_WRITTEN_DECISION_REASON = re.compile(
+    r'[^。！？!?]+(?:した|なかった|いた|[いん]だ|った|[一-龯]た)'
+    r'理由として(?:残しました|記録しました|書きました|残した|記録した|書いた)[。！!]')
+
+
+def _personal_focus_sentence(sentence: str) -> bool:
+    return bool(_EVALUATIVE_FOCUS.fullmatch(sentence) or _EVALUATIVE_FINITE.fullmatch(sentence)
+                or _direct_transitive_expression(sentence))
 
 
 def saved_action_link_marker(memo: str, action: str) -> str | None:
@@ -1497,7 +1550,8 @@ def bound_future_concern_source_topics(record):
 
 
 def _saved_field_projection(source, *, bound_complete_clause=False,
-                            original_memo_only=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
+                            original_memo_only=False,
+                            select_long_memo=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
     """Map exact stored field strings into a non-narrative text working view.
 
     Offsets in PieceSentenceMeaning are view-relative. EvidenceRef scalar
@@ -1543,6 +1597,10 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         cursor += len(text)
     if not parts or source.original_text != '\n\n'.join(parts):
         raise unavailable('saved_original_projection_mismatch')
+    if select_long_memo:
+        # The selected paragraph is parsed separately against this complete
+        # bound record. The original fields still own all evidence offsets.
+        return tuple(spans), None
     if original_memo_only:
         if len(spans) != 2 or bound_complete_clause:
             raise unavailable('piece_memo_selection_invalid')
@@ -1736,7 +1794,8 @@ def validate_piece_saved_fields(meaning: PieceSourceMeaning) -> None:
         expected_saved_input_id=source.saved_input_id,
         expected_source_version=source.source_version,
         bound_complete_clause=meaning.bound_complete_clause,
-        original_memo_only=meaning.original_memo_only)
+        original_memo_only=meaning.original_memo_only,
+        select_long_memo=meaning.long_memo_span is not None)
     if expected != meaning:
         raise unavailable('piece_saved_field_binding')
 
@@ -1745,7 +1804,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                expected_saved_input_id: str,
                                expected_source_version: str, bound_complete_clause: bool = False,
                                original_memo_only: bool = False,
-                               supplemental_paragraphs: bool = False) -> PieceSourceMeaning:
+                               supplemental_paragraphs: bool = False,
+                               select_long_memo: bool = False) -> PieceSourceMeaning:
     # Import the established internal snapshot/grammar owner, not its output
     # compiler. Its complete-sentence admission is retained without a raw fallback.
     from piece_v2_generation import PieceSourceSnapshot, _sentences
@@ -1768,18 +1828,30 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     if original_memo_only and source.saved_original_json is None:
         raise unavailable('piece_memo_selection_invalid')
     saved_source = source.saved_original_json is not None
+    if select_long_memo and (not saved_source or bound_complete_clause or supplemental_paragraphs):
+        raise unavailable('piece_long_memo_scope')
     if saved_source:
         fields, open_focus = _saved_field_projection(source, bound_complete_clause=bound_complete_clause,
-                                                     original_memo_only=original_memo_only)
+            original_memo_only=original_memo_only, select_long_memo=select_long_memo)
     else:
         fields, open_focus = (('original_text', 0, len(source.original_text)),), None
     text = source.original_text[:fields[-1][2]]
     check_existing_detectors(text)
+    long_memo_span = None
+    reading_start, reading_text = 0, text
+    if select_long_memo:
+        memo = next((text[start:end] for key, start, end in fields if key == 'memo'), None)
+        long_memo_span = long_piece_memo_span(memo)
+        if long_memo_span is None:
+            raise unavailable('piece_long_memo_scope')
+        reading_start, reading_end = long_memo_span
+        reading_text = text[reading_start:reading_end]
+        original_memo_only = len(fields) == 2
     marker = None
-    if len(fields) == 2:
+    if len(fields) == 2 and not select_long_memo:
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
         marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
-    sentences = _sentences(text, allow_unpunctuated_account=saved_source,
+    sentences = _sentences(reading_text, allow_unpunctuated_account=saved_source,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                            saved_paragraphs=saved_source or supplemental_paragraphs,
                            allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
@@ -1789,7 +1861,9 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
             raise unavailable('piece_feeling_circumstance_source_binding')
     for sentence in sentences:
         _validate_self_predicate_body(sentence)
-    aliases = _role_bindings(text)
+    aliases = tuple(replace(binding, source_start=reading_start + binding.source_start,
+                            source_end=reading_start + binding.source_end)
+                    for binding in _role_bindings(reading_text))
     role_by_position = _piece_editorial_roles(
         sentences, InputEvidenceRef(kind='saved_input', ref_id=source.saved_input_id))
     # Provisional role classification may omit duplicate summaries. It is
@@ -1812,7 +1886,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
         label_contract_id='NOT_APPLICABLE', label_contract_digest='',
         raw_utf8=raw, raw_sha256=_digest(text))
     nodes, edges, evidence, meanings, resolutions = [], [], [], [], []
-    cursor = 0
+    cursor = reading_start
     for index, sentence in enumerate(sentences):
         start = text.find(sentence, cursor)
         end = start + len(sentence)
@@ -1871,6 +1945,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
         [envelope_id, 'piece.nominal_reference.v1',
          [(r.antecedent_node_id, r.reference_node_id, r.nominal_head,
            r.antecedent_scalar_span, r.reference_scalar_span) for r in references]])
+    if long_memo_span is not None:
+        graph_seed = json.dumps([graph_seed, 'piece.long_memo_span.v1', long_memo_span])
     if evaluations:
         graph_seed = json.dumps([graph_seed, 'piece.personal_evaluation.v1',
                                  [asdict(frame) for frame in evaluations]], ensure_ascii=False)
@@ -1895,4 +1971,4 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                               references, evaluations, scopes,
                               source if source.saved_original_json is not None else None,
                               selections, selection_evidence, selection_nodes, bound_complete_clause,
-                              original_memo_only)
+                              original_memo_only, long_memo_span)

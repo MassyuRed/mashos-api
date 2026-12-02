@@ -77,8 +77,10 @@ FONT_STYLE_IDS = ('system_readable', 'serif_readable')
 TEXT_COLOR_IDS = ('neutral_ink',)
 TEXT_ALIGNMENTS = ('left', 'center')
 PLUS_TEXT_ALIGNMENTS = (*TEXT_ALIGNMENTS, 'right')
-TEXT_SIZES = ('small', 'standard', 'large')
-PLUS_TEXT_SIZES = ('small_expanded', 'standard', 'large_expanded')
+CURRENT_TEXT_SIZES = ('small', 'standard')
+CURRENT_PLUS_TEXT_SIZES = ('small_expanded', 'standard')
+TEXT_SIZES = (*CURRENT_TEXT_SIZES, 'large')
+PLUS_TEXT_SIZES = (*CURRENT_PLUS_TEXT_SIZES, 'large_expanded')
 EXPANDED_TEXT_SIZES = ('small_expanded', 'large_expanded')
 BODY_LAYOUT_OPTIONS = {
     'line_spacing': ('compact', 'default', 'relaxed'),
@@ -105,7 +107,8 @@ LINE_HEIGHT = {
 }
 PARAGRAPH_SPACING = {'compact': 0.30, 'default': 0.65, 'relaxed': 0.95}
 CONTENT_MARGIN_ADJUSTMENTS = {'narrow': -24, 'default': 0, 'wide': 24}
-CANVASES = {'4:5': (1080, 1350, 96, 72), '9:16': (1080, 1920, 108, 84)}
+CURRENT_ASPECT_RATIO = '9:16'
+CANVASES = {'4:5': (1080, 1350, 96, 72), CURRENT_ASPECT_RATIO: (1080, 1920, 108, 84)}
 _HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 
 
@@ -153,13 +156,15 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
                         text_color: str | None = None, background_color: str | None = None,
                         line_spacing: str | None = None, paragraph_spacing: str | None = None,
                         content_margin: str | None = None, text_position: str | None = None,
-                        visual_plus_editor: bool = False) -> dict:
+                        visual_plus_editor: bool = False, fixed_image_format: bool = False,
+                        stored_aspect_ratio: str | None = None) -> dict:
     if tier not in ('free', 'plus', 'premium') or format_type not in TEMPLATES:
         raise invalid()
     if language not in ('ja', 'en', 'mixed'):
         raise invalid()
     theme = 'soft_paper' if theme is None else theme
-    aspect_ratio = '4:5' if aspect_ratio is None else aspect_ratio
+    default_ratio = CURRENT_ASPECT_RATIO if fixed_image_format else stored_aspect_ratio or '4:5'
+    aspect_ratio = default_ratio if aspect_ratio is None else aspect_ratio
     default_mark = 'required_small' if tier == 'free' else 'required_subtle'
     branding = default_mark if branding is None else branding
     font_style_id = FONT_STYLE_IDS[0] if font_style_id is None else font_style_id
@@ -171,6 +176,10 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
     else:
         backgrounds = PLUS_BACKGROUND_STYLES if paid_editor else ()
     sizes = (*TEXT_SIZES, *EXPANDED_TEXT_SIZES) if paid_editor else TEXT_SIZES
+    if fixed_image_format:
+        if aspect_ratio != default_ratio:
+            raise invalid()
+        sizes = CURRENT_PLUS_TEXT_SIZES if paid_editor else CURRENT_TEXT_SIZES
     alignments = PLUS_TEXT_ALIGNMENTS if paid_editor else TEXT_ALIGNMENTS
     for color in (text_color, background_color):
         if color is not None and (tier != 'premium' or type(color) is not str or not _HEX_COLOR.fullmatch(color)):
@@ -187,7 +196,7 @@ def build_visual_recipe(format_type: str, *, tier: str = 'free', language: str =
             or tier != 'premium' and (not paid_editor and font_style_id != FONT_STYLE_IDS[0]
                                       or text_color_id is not None)
             or tier == 'free' and theme not in LEGACY_THEME_IDS
-            or tier == 'free' and aspect_ratio != '4:5'
+            or tier == 'free' and not fixed_image_format and aspect_ratio not in ('4:5', stored_aspect_ratio)
             or branding not in ((default_mark,) if tier == 'free' else (default_mark, 'off'))):
         raise invalid()
     font_style = {'font_style_id': font_style_id, 'font_style_version': 1}
@@ -257,7 +266,8 @@ def visual_selection_from_recipe(recipe: Mapping) -> dict:
 
 
 def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
-                                 selection: Mapping, visual_plus_editor: bool = False) -> dict:
+                                 selection: Mapping, visual_plus_editor: bool = False,
+                                 fixed_image_format: bool = False, stored_aspect_ratio: str | None = None) -> dict:
     return build_visual_recipe(format_type, tier=tier, language=language,
         theme=selection['theme_id'], aspect_ratio=selection['aspect_ratio'],
         branding=selection['branding_mode'], font_style_id=selection.get('font_style_id'),
@@ -267,7 +277,8 @@ def build_selected_visual_recipe(format_type: str, *, tier: str, language: str,
         text_color=selection.get('text_color'), background_color=selection.get('background_color'),
         line_spacing=selection.get('line_spacing'), paragraph_spacing=selection.get('paragraph_spacing'),
         content_margin=selection.get('content_margin'), text_position=selection.get('text_position'),
-        visual_plus_editor=visual_plus_editor)
+        visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format,
+        stored_aspect_ratio=stored_aspect_ratio)
 
 
 def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
@@ -281,7 +292,8 @@ def validate_visual_recipe(recipe: Mapping, *, format_type: str, language: str,
         mark = recipe['branding']['branding_mode']
         implied_tier = 'free' if mark == 'required_small' else 'premium'
         expected = build_selected_visual_recipe(format_type, tier=implied_tier, language=language,
-            selection=visual_selection_from_recipe(recipe), visual_plus_editor=True)
+            selection=visual_selection_from_recipe(recipe), visual_plus_editor=True,
+            stored_aspect_ratio=recipe['aspect_ratio'])
         # bool is not an integer version. Canonical bytes/hash alone would not
         # compensate for Python's True == 1 when comparing nested mappings.
         for key, v in (('template', 'template_version'), ('theme', 'theme_version'),

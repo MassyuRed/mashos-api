@@ -164,7 +164,7 @@ def load_legacy_piece_detail(db, owner, piece_id, params):
 
 
 def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
-                          defer_image_quota=False, preview_key='ar04-preview'):
+                          defer_image_quota=False, preview_key='ar04-preview', fixed_image_format=False):
     """Resume the same qualified source through preview/save/owner reread.
 
     All source and lineage checks happen before candidate acquisition. The
@@ -240,7 +240,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
     issue = dict(idempotency_key=preview_key, ttl_seconds=600,
                  renderer_version='piece.rn_bitmap_renderer.ios.v2',
                  allowed_renderers=('piece.rn_bitmap_renderer.ios.v2',),
-                 expected_subscription_tier=tier, load_record=load_preview, rpc=rpc)
+                 expected_subscription_tier=tier, load_record=load_preview, rpc=rpc,
+                 fixed_image_format=fixed_image_format)
     first = asyncio.run(preview.issue_original('Bearer ' + token, request, **issue))
     assert counts['piece_author'] == counts['piece_review'] == counts['preview_rpc'] == 1
     if visual_selection is not None:

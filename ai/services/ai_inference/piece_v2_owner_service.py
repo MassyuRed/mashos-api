@@ -158,7 +158,7 @@ _TEXT_SIZE_KEY = 'visual_recipe->font_style->>text_size'
 def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customization: bool,
                    visual_editor: bool, visual_alignment: bool, visual_text_size: bool,
                    visual_background_style: bool, visual_decorations: bool, visual_custom_colors: bool,
-                   visual_body_layout: bool, visual_plus_editor: bool) -> dict:
+                   visual_body_layout: bool, visual_plus_editor: bool, fixed_image_format: bool) -> dict:
     filters = {} if theme_ids is None else {
         'visual_recipe->theme->>theme_id': 'in.(' + ','.join(theme_ids) + ')'}
     if not subscriber_customization:
@@ -173,6 +173,9 @@ def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customizatio
     if not visual_text_size:
         filters[_TEXT_SIZE_KEY] = 'is.null'
     conditions = []
+    if not fixed_image_format:
+        conditions.append('or(visual_recipe->>aspect_ratio.eq.4:5,'
+                          'visual_recipe->branding->>branding_mode.neq.required_small)')
     if not visual_background_style:
         filters[_BACKGROUND_STYLE_KEY] = 'is.null'
     elif not visual_decorations:
@@ -204,7 +207,10 @@ def _visual_filter(theme_ids: tuple[str, ...] | None, *, subscriber_customizatio
 def _visual_compatible(recipe: dict, *, subscriber_customization: bool, visual_editor: bool,
                        visual_alignment: bool, visual_text_size: bool, visual_background_style: bool,
                        visual_decorations: bool, visual_custom_colors: bool,
-                       visual_body_layout: bool, visual_plus_editor: bool) -> bool:
+                       visual_body_layout: bool, visual_plus_editor: bool, fixed_image_format: bool) -> bool:
+    if (not fixed_image_format and recipe['aspect_ratio'] != '4:5'
+            and recipe['branding']['branding_mode'] == 'required_small'):
+        return False
     if not visual_editor:
         selection = visual_selection_from_recipe(recipe)
         if (selection['theme_id'] not in THEME_IDS or 'font_style_id' in selection
@@ -251,7 +257,7 @@ class PieceOwnerService:
                      visual_alignment: bool = True, visual_text_size: bool = True,
                      visual_background_style: bool = True, visual_decorations: bool = True,
                      visual_custom_colors: bool = False, visual_body_layout: bool = False,
-                     visual_plus_editor: bool = False) -> dict:
+                     visual_plus_editor: bool = False, fixed_image_format: bool = True) -> dict:
         try:
             owner = _uuid(authenticated_user_id, 'PIECE_AUTH_REQUIRED')
             raw = piece_id[6:] if isinstance(piece_id, str) and piece_id.startswith('piece:') else piece_id
@@ -263,7 +269,8 @@ class PieceOwnerService:
                                  visual_editor=visual_editor, visual_alignment=visual_alignment,
                                  visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                  visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor)})
+                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor,
+                                 fixed_image_format=fixed_image_format)})
             if type(rows) is not list or len(rows) > 1:
                 _fail()
             if not rows or type(rows[0]) is not dict or rows[0].get('id') != pid:
@@ -275,7 +282,8 @@ class PieceOwnerService:
                                       visual_editor=visual_editor, visual_alignment=visual_alignment,
                                       visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                       visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                      visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor):
+                                      visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor,
+                                      fixed_image_format=fixed_image_format):
                 _fail('PIECE_NOT_FOUND')
             return item
         except PieceContractError as exc:
@@ -290,7 +298,7 @@ class PieceOwnerService:
                       visual_alignment: bool = True, visual_text_size: bool = True,
                       visual_background_style: bool = True, visual_decorations: bool = True,
                       visual_custom_colors: bool = False, visual_body_layout: bool = False,
-                      visual_plus_editor: bool = False) -> dict:
+                      visual_plus_editor: bool = False, fixed_image_format: bool = True) -> dict:
         try:
             owner = _uuid(authenticated_user_id, 'PIECE_AUTH_REQUIRED')
             size, boundary = _history_request(owner, limit, cursor, posted_only=posted_only)
@@ -301,7 +309,8 @@ class PieceOwnerService:
                                  visual_editor=visual_editor, visual_alignment=visual_alignment,
                                  visual_text_size=visual_text_size, visual_background_style=visual_background_style,
                                  visual_decorations=visual_decorations, visual_custom_colors=visual_custom_colors,
-                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor)}
+                                 visual_body_layout=visual_body_layout, visual_plus_editor=visual_plus_editor,
+                                 fixed_image_format=fixed_image_format)}
             if posted_only:
                 params['visibility_scope'] = 'eq.public'
             if boundary is not None:
@@ -325,7 +334,8 @@ class PieceOwnerService:
                                               visual_decorations=visual_decorations,
                                               visual_custom_colors=visual_custom_colors,
                                               visual_body_layout=visual_body_layout,
-                                              visual_plus_editor=visual_plus_editor):
+                                              visual_plus_editor=visual_plus_editor,
+                                              fixed_image_format=fixed_image_format):
                         _fail()
                     current = _boundary(row)
                     if previous is not None and current >= previous:

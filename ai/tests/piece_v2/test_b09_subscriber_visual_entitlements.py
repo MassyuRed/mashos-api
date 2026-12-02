@@ -73,3 +73,30 @@ def test_editor_capabilities_add_only_paid_backgrounds_and_premium_typography(ti
     assert caps['theme_ids'] == list(LEGACY_THEME_IDS if tier == 'free' else EDITOR_THEME_IDS)
     assert caps['font_style_ids'] == (['system_readable', 'serif_readable'] if tier == 'premium' else [])
     assert caps['text_color_ids'] == (['neutral_ink'] if tier == 'premium' else [])
+
+
+@pytest.mark.parametrize(('tier', 'plus_editor', 'sizes'), [
+    ('free', False, []),
+    ('plus', False, ['small', 'standard']),
+    ('plus', True, ['small_expanded', 'standard']),
+    ('premium', False, ['small', 'standard']),
+])
+def test_fixed_image_format_allows_only_tall_and_supported_sizes(tier, plus_editor, sizes):
+    caps = project_piece_plan_capabilities(server_tier=tier, visual_editor=True,
+        visual_text_size=True, visual_plus_editor=plus_editor, fixed_image_format=True)
+    assert caps['aspect_ratios'] == ['9:16']
+    assert caps['text_sizes'] == sizes
+    options = dict(tier=tier, visual_plus_editor=plus_editor, fixed_image_format=True)
+    recipe = build_visual_recipe('short_essay', **options)
+    assert recipe['aspect_ratio'] == '9:16'
+    assert 'text_size' not in recipe['font_style']
+    assert validate_visual_recipe(recipe, format_type='short_essay', language='ja',
+                                  expected_hash=canonical_sha256_hex(recipe)) == recipe
+    with pytest.raises(PieceContractError):
+        build_visual_recipe('short_essay', aspect_ratio='4:5', **options)
+    for text_size in ('small', 'standard', 'large', 'small_expanded', 'large_expanded'):
+        if text_size in sizes:
+            build_visual_recipe('short_essay', text_size=text_size, **options)
+        else:
+            with pytest.raises(PieceContractError):
+                build_visual_recipe('short_essay', text_size=text_size, **options)
