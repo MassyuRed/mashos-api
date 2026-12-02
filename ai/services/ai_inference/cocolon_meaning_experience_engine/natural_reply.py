@@ -1803,6 +1803,8 @@ _SELF_UNDERSTANDING_WRITTEN_REASON = re.compile(
     r'(?:気持ち|意欲|欲求)を(?:呼び起こ|引き出|生)')
 _SELF_UNDERSTANDING_ASSERTED_WISH = re.compile(
     r'(?:たい|たくない)という(?:お?気持ち|意欲)が(?:あること|あるんですね|あります)')
+_SELF_UNDERSTANDING_UNWRITTEN_PROGRESS = re.compile(
+    r'実際に行動に移したいという(?:明確な|強い)意欲|(?:とても)?大きな前進')
 _SELF_UNDERSTANDING_COPIED_APPRAISAL = re.compile(
     r'[ \t\r\n]+Emlis[ \t]*は[、，]?[ \t]*あなたが[^。！？\r\n]{1,50}(?:愛情|愛着)と[、，]?'
     r'[^。！？\r\n]{1,55}まだ(?:うまく)?整理(?:して|できて)いないことを受け取(?:りました|っています)。')
@@ -1886,6 +1888,7 @@ def preserve_self_understanding_opening_time(reply, material):
     prior, = priors
     focus = target_focus['focus']
     grounded_opening = f'{prior}と思っていたけれど、{focus}はまだ分からないんですね。'
+    context_version = json.loads(material.writer_material_json or '{}').get('source_context_version')
 
     def comparison_text(text):
         # These inflections can leave the topic unchanged. The complete
@@ -1897,16 +1900,22 @@ def preserve_self_understanding_opening_time(reply, material):
     action = initial_plain_action({'memo_action': action_text})
     copied = (source['current'].get('memo') or '').strip()
     added = visible.removeprefix(copied)
-    if ((not action_text.strip() or action is not None) and added != visible and visible == reply.text
+    copied_appraisal = ((not action_text.strip() or action is not None) and added != visible and visible == reply.text
             and not re.search(r'愛情|愛着|整理', copied)
             and (action is None or action[1]['target'] not in added)
-            and _SELF_UNDERSTANDING_COPIED_APPRAISAL.fullmatch(added)):
-        writer = json.loads(material.writer_material_json or '{}')
-        if writer.get('source_context_version') == FREE_SELF_UNDERSTANDING_CONTEXT_VERSION:
-            return replace(reply, text=(
-                f'{prior}と思っていたんですね。'
-                f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。'))
+            and _SELF_UNDERSTANDING_COPIED_APPRAISAL.fullmatch(added))
+    linked_action = (action and action[1]['target'] not in copied
+                     and re.search(r'その(?:中|流れ)で[、，][^。！？\r\n]*' + re.escape(action[0]), visible))
+    if context_version == FREE_SELF_UNDERSTANDING_CONTEXT_VERSION and (copied_appraisal or linked_action):
+        return replace(reply, text=(
+            f'{prior}と思っていたんですね。'
+            f'{focus}、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。'))
+    if copied_appraisal:
         return replace(reply, text=f'{prior}と思っていたんですね。{focus}は、まだ分からないんですね。')
+    if (context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION and not action_text.strip()
+            and target_focus['activity'] in visible
+            and re.search(r'まだ\s*Emlis\s*も\s*分からない', visible)):
+        return replace(reply, text=grounded_opening)
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None
@@ -1989,6 +1998,13 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
         return reply
+    original = source['current']
+    authored = '\n'.join((original.get('memo') or '', original.get('memo_action') or '', answer['text']))
+    if (not source['past_user_records']
+            and (written['wish'] in visible or written['condition'] + written['connector'] in reply.text)
+            and _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(visible)
+            and not _SELF_UNDERSTANDING_UNWRITTEN_PROGRESS.search(authored)):
+        return replace(reply, text=grounded_answer)
     if not source['past_user_records']:
         condition = written['condition']
         shorter = re.sub(r'先に|事前に|あらかじめ', '', condition, count=1)
@@ -2334,7 +2350,8 @@ _HISTORY_INFERRED_APPRAISAL = re.compile(
 _HISTORY_INFERRED_CHECK_MOTIVE = re.compile(
     r'喜びの裏には[^。！？\r\n]{2,120}あなたの心が働いていた|'
     r'褒められたこと自体は同じでも[^。！？\r\n]{2,100}あなたの内面を映し出している|'
-    r'不安や確認への欲求が[^。！？\r\n]{2,60}感情を覆い隠している')
+    r'不安や確認への欲求が[^。！？\r\n]{2,60}感情を覆い隠している|'
+    r'不安(?:や[^。！？\r\n]{1,24})?が[^。！？\r\n]{0,24}(?:優先されて|強く出て|心を覆って)')
 _CURRENT_PRAISE_POSITIVE_FEELING = re.compile(
     r'(?:\A|(?<=[。！？]))[ \t\r\n]*(?:今回は?|今日は?)[、，]?[ \t]*'
     r'褒められたこと(?:で|自体(?:が|は))[、，]?[ \t]*'
@@ -2769,10 +2786,10 @@ _INITIAL_WEAK_STRENGTH_READOUT = re.compile(
 _INITIAL_UNCERTAIN_RESTATEMENT = re.compile(
     r"\s*(?:わけ|かどうか|かもしれ|かも知れ|可能性|よう|そう|らしい|と(?:思|聞|言|感じ))")
 _INITIAL_ACTION_PREDICATES = {'見た': '見る', '開けた': '開ける', '閉じた': '閉じる',
-                              '戻した': '戻す', '置いた': '置く', '入れた': '入れる'}
+                              '戻した': '戻す', '置いた': '置く', '入れた': '入れる', '畳んだ': '畳む'}
 _INITIAL_ACTION_CONTEXT_NOUN = r"(?:[一-鿿々]{1,16}|[ァ-ヺー]{1,16})"
 _INITIAL_PHYSICAL_TARGET = (
-    r"(?:赤い|青い|白い|黒い)?(?:時計|鉛筆|ペン|紙|箱|封筒|ノート|鍵|窓|戸|ドア|扉|ふた|蓋)")
+    r"(?:赤い|青い|白い|黒い)?(?:時計|鉛筆|ペン|紙|箱|封筒|ノート|鍵|窓|戸|ドア|扉|ふた|蓋|傘)")
 _INITIAL_PLAIN_ACTION = re.compile(
     rf"(?P<target>(?:{_INITIAL_ACTION_CONTEXT_NOUN}の)?{_INITIAL_PHYSICAL_TARGET}を"
     rf"(?:{_INITIAL_ACTION_CONTEXT_NOUN}に)?)(?P<verb>{'|'.join(_INITIAL_ACTION_PREDICATES)})")

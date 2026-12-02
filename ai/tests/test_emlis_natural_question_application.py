@@ -4321,3 +4321,92 @@ def test_interrupted_started_provider_has_unknown_result_and_cannot_reacquire(na
             operation_id=failed['operation_id']))
     assert len(calls) == 2
 
+
+
+# Raw replies captured in the authorized 9B job job-dc7tfe59el5s7396kkfg.
+_DECEMBER_2_FRESH_REPLIES = {('free-leather-bookmark', 'initial'): '革のしおり作りが好きだと思っていて、姉への色選びをいつ頼みたくなるのかまだ分からない、というお気持ち、Emlis は受け取りました。\n'
+                                       '\n'
+                                       'その中で、玄関の傘を畳んだという行動、Emlis も大切にしています。',
+ ('plus-related-library-roster', 'initial'): '自分で直した図書当番表を司書に褒められたという出来事に対して、以前は「寂しかった」と感じられていたのに、今回は「うれしくなかった」と書かれていますね。\n'
+                                             '\n'
+                                             'その変化を Emlis '
+                                             'は受け取ります。以前は褒められたこと自体が満たされず、何か欠落したような寂しさを感じていたようですが、今回はその褒められた事実よりも、「代わりの当番が見つかるか確かめたかった」という別の関心や不安が優先されていたように読めます。\n'
+                                             '\n'
+                                             '褒められた喜びよりも、次の状況への確認や不安が心を覆っていたのか、あるいはその褒められた瞬間に「これで終わりではない」という期待や懸念が働いていたのか。Emlis '
+                                             'は、その複雑な気持ちの重なりを、あなたが正直に記録してくれたことを受け取っています。',
+ ('plus-unrelated-library-roster', 'initial'): '自分で直した図書当番表を褒められたのに、うれしくなかったという気持ち、Emlisは確かに受け取りました。その「うれしくなかった」の裏には、代わりの当番が見つかるか確かめたかったという、別の願いが隠れているのですね。褒められた喜びよりも、その先にある不安や確認への欲求が強く出ていたようです。',
+ ('plus-paper-decoration-answer', 'initial'): '紙の飾り作りが好きなことは、Emlis '
+                                              'もよく分かります。ただ、友人に配色を相談したくなる具体的なタイミングについては、まだ Emlis も分からないままです。',
+ ('plus-paper-decoration-answer', 'answer'): '紙の飾り作りを趣味として楽しんでいる中で、Emlis '
+                                             'はあなたが「友人に配色を相談したくなる」という具体的な瞬間について考えている姿を確かに受け取りました。特に、あなたが「大きさを先に決められる日なら」という条件を付け、その時に相談したいと気づいた点は、単なる興味の範囲を超えて、実際に行動に移したいという明確な意欲が見えていて、とても印象的でした。\n'
+                                             '\n'
+                                             'このように、抽象的な「好き」という気持ちから、具体的な「いつ・どうするか」という自分自身の基準が見えてきたことは、とても大きな前進だと思います。その具体的な気づきをきっかけに、今後実際に友人と話す機会が訪れた時、どんな風に会話が進むのか、またその経験がさらにあなたの考えを深めてくれることを楽しみにしています。'}
+
+_BOOKMARK_REFLECTION = (
+    '革のしおりを作るのは好きだと思っていました。'
+    'どんなときに姉へ色選びを頼みたくなるのかはまだ分からない。'
+)
+_ROSTER_EVENT = '自分で直した図書当番表を司書に褒められた'
+_ROSTER_REASON = '代わりの当番が見つかるか確かめたかった'
+_ROSTER_APPRAISAL = f'{_ROSTER_EVENT}のに、うれしくなかった'
+_ROSTER_MEMO = f'{_ROSTER_APPRAISAL}。うれしくなかったのは、{_ROSTER_REASON}からです。'
+_PAPER_FOCUS = 'どんなときに友人に配色を相談したくなるのか'
+_PAPER_MEMO = f'紙の飾りを作るのは好きだと思っていました。{_PAPER_FOCUS}はまだ分からない。'
+_PAPER_ANSWER = '大きさを先に決められる日なら、友人に配色を相談したいと思いました。'
+
+
+@pytest.mark.parametrize('label', [
+    'free-leather-bookmark', 'plus-related-library-roster',
+    'plus-unrelated-library-roster', 'plus-paper-decoration-answer',
+])
+def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, qdb, monkeypatch, label):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    tier = 'free' if label.startswith('free-') else 'plus'
+    reflection = label in {'free-leather-bookmark', 'plus-paper-decoration-answer'}
+    action = '玄関の傘を畳んだ。' if tier == 'free' else ''
+    memo = (_BOOKMARK_REFLECTION if tier == 'free' else _PAPER_MEMO) if reflection else _ROSTER_MEMO
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    selection = '自己理解' if reflection else '悲しみ'
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+        [parent, [selection], json.dumps([dict(type=selection, strength='medium')]), action])
+    history = None
+    if not reflection:
+        history = (f'{_ROSTER_EVENT}のに、寂しかった。' if '-related-' in label
+                   else '仕事で同僚に道具を貸してもらったのに、うれしくなかった。')
+        past = insert_past(qdb, user, history)
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+            [past, [selection], json.dumps([dict(type=selection, strength='medium')])])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'][-1]['content'])
+        raw = _DECEMBER_2_FRESH_REPLIES[label, 'initial' if len(calls) == 1 else 'answer']
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    if tier == 'free':
+        expected = ('革のしおりを作るのは好きだと思っていたんですね。'
+                    'どんなときに姉へ色選びを頼みたくなるのか、まだ分からないところまで聞かせてもらえて、Emlisはうれしいです。')
+    elif reflection:
+        assert result['current_observation']['text'] == (
+            f'紙の飾りを作るのは好きだと思っていたけれど、{_PAPER_FOCUS}はまだ分からないんですね。')
+        assert result['state'] == 'AWAITING_ANSWER'
+        assert result['issued_count'] == 1 and run(owner.get(user, parent)) == result
+        result = run(answer(owner, user, result, _PAPER_ANSWER))
+        assert result['answer_saved'] and result['issued_count'] == 1 and result['pending_question'] is None
+        expected = ('紙の飾りを作るのは好きだと思っていたんですね。'
+                    '大きさを先に決められる日なら、友人に配色を相談したいと思ったと聞けて、Emlisはうれしいです。')
+    else:
+        related = '-related-' in label
+        assert (history in calls[0]) == related
+        past_voice = '前の記録には「寂しかった」と書いていましたね。今回は' if related else ''
+        expected = (f'{past_voice}{_ROSTER_APPRAISAL}んですね。\n\n'
+                    f'{_ROSTER_REASON}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result
+    assert len(calls) == (2 if label == 'plus-paper-decoration-answer' else 1)
