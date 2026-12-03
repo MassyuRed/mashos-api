@@ -1446,6 +1446,7 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
     'same_condition', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite', 'split_reason',
     'arrival_same_positive', 'arrival_same_negative', 'arrival_opposite', 'arrival_counterexample', 'arrival_timing',
     'pickup_same_positive', 'pickup_same_negative', 'pickup_opposite', 'pickup_different_status',
+    'reason_after_choice', 'reason_after_other_actor', 'reason_after_hypothetical', 'reason_after_same_status',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view
@@ -1467,6 +1468,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         'pickup_opposite': ('店頭受取の対象だった', '店頭受取の対象ではありませんでした'),
         'pickup_different_status': ('店頭受取の対象だった', '取り寄せ商品でした'),
     }
+    trailing_reason = variant.startswith('reason_after_')
     thought = ''
     if variant == 'other_actor':
         second = second.replace('私は', '姉は')
@@ -1486,6 +1488,15 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         first_condition, second_condition = condition_variants[variant]
         first = f'交換部品が{first_condition}ので、私は手回し時計を買った。'
         second = f'交換部品が{second_condition}ので、私は手回し時計を買わなかった。'
+    elif trailing_reason:
+        first = '私は手回し時計を買いました。交換部品が店頭受取の対象だったからです。'
+        second = '私は手回し時計を買いませんでした。交換部品が店頭受取の対象ではなかったからです。'
+        if variant == 'reason_after_other_actor':
+            second = second.replace('私は', '姉は')
+        elif variant == 'reason_after_hypothetical':
+            second = second.replace('交換部品', '仮に交換部品')
+        elif variant == 'reason_after_same_status':
+            second = second.replace('対象ではなかった', '対象でした')
     records = [('', first), (thought, second)]
     if variant == 'counterexample_polite':
         records.append(('', '交換部品がありましたので、私は手回し時計を買わなかった。'))
@@ -1512,7 +1523,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         elif phase == 'RELATIONS':
             packet['primary_structures'] = [] if variant in (
                 'fallback', 'past_reason', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite',
-            ) or variant in condition_variants else [dict(
+            ) or variant in condition_variants or trailing_reason else [dict(
                 scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
                 heading='時計を選ぶときの交換部品', decision_factor='交換部品',
                 criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
@@ -1540,7 +1551,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
         if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
-                           'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status'):
+                           'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
+                           'reason_after_choice'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1567,8 +1579,10 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
             assert condition in axis['description']
         if variant == 'arrival_opposite':
             assert '交換部品が届いたかどうか' in fresh['content_text']
-        if variant == 'pickup_opposite':
+        if variant in ('pickup_opposite', 'reason_after_choice'):
             assert '交換部品が店頭受取の対象だったかどうか' in fresh['content_text']
+        if variant == 'reason_after_choice':
+            condition = '交換部品が店頭受取の対象ではなかった'
         assert condition in edge['label']
 
     asyncio.run(generate_and_read())

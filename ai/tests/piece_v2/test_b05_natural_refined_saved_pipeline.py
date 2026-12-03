@@ -715,8 +715,9 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             validate_piece_model_preservation(meaning, plan, packed_artifact, allow_bound_editorial=True)
 
 
-def test_recorded_plus_self_understanding_piece_keeps_the_open_condition_and_saved_body(
-        natural_refined_db, monkeypatch, tmp_path):
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+def test_recorded_self_understanding_piece_keeps_the_open_condition_and_saved_body(
+        natural_refined_db, monkeypatch, tmp_path, tier):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from piece_model_source import NINE_B_MODEL
 
@@ -727,17 +728,28 @@ def test_recorded_plus_self_understanding_piece_keeps_the_open_condition_and_sav
            '"memo_action_1":"書斎の窓を閉じた。"}}')
     fields = json.loads(raw)['field_blocks']
     memo, action, answer = (fields[key] for key in ('memo_0', 'memo_action_1', 'answer_text_private_2'))
-    case_id = 'plus-self-understanding-home-answer-piece'
+    case_id = f'{tier}-self-understanding-home-answer-piece'
     (tmp_path / (case_id + '.private.json')).write_text(json.dumps({'response': {
         'model': NINE_B_MODEL, 'candidate_format': 'piece.field_slots.v1', 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}],
     }}, ensure_ascii=False), encoding='utf-8')
     monkeypatch.setenv('PIECE_MODEL_RECORDED_DIR', str(tmp_path))
-    state, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier='plus', case_id=case_id,
+    # The earlier 9B reply inferred that a circumstance caused the wish.
+    received = ('庭の花を描くことへの愛着と、友人に下書きを頼みたいという願望について、Emlis はこう受け取りました。\n\n'
+                '最初は「どんなときに頼みたくなるのか」がまだ見えない状態だった記録でしたが、'
+                '描く花を先に決めることがそのきっかけになると気づかれたことで、その想いがより具体的な形を帯びてきたように感じます。\n\n'
+                '「庭の花を描くのが好き」という気持ちと、「誰かに頼みたい」という新しい発見が、'
+                'あなたの創作のきっかけとしてどう結びついているのか、Emlis もとても興味深く感じています。')
+    state, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier=tier, case_id=case_id,
         memo_text=memo, action_text=action, first_answer=answer, selection='自己理解',
-        paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。',
-                           '条件について聞かせてくださって、Emlisは少し知れました。'))
+        paid_reply_bodies=('まだ気づいていないところを伝えてくださったのですね。', received))
+    completed = state['completed_dto']
+    assert completed['issued_count'] == 1 and completed['pending_question'] is None
+    assert completed['current_observation']['text'] == ('庭の花を描くのは好きだと思っていたんですね。'
+        '描く花を先に決められたら、友人へ絵の下書きを頼みたいと思ったと聞けて、Emlisはうれしいです。')
     assert handoff.supplemental.answer_text_private == answer
+    assert handoff.answered_self_understanding is not None
+    assert handoff.answered_self_understanding.question_id == state['initial_dto']['pending_question']['question_id']
     seen = _provider(monkeypatch, case_id, fields, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     blocks = [memo + answer, action]
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)

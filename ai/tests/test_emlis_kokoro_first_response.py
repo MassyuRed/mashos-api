@@ -52,6 +52,75 @@ def record(user, when, emotions, *, secret=False):
             "is_secret": secret}
 
 
+@pytest.mark.parametrize(('tier', 'memo', 'prior_label', 'use_comparison'), [
+    pytest.param('premium', '工具を返せたので、私は少しほっとしました。', '不安', True, id='premium-authored-cause'),
+    pytest.param('plus', '今朝は少しほっとしました。', '不安', True, id='plus-authored-relief'),
+    pytest.param('free', '今朝は少しほっとしました。', '不安', False, id='free'),
+    pytest.param('premium', '同僚は工具を返せたので、少しほっとしました。', '不安', False, id='other-person'),
+    pytest.param('premium', '明日はほっとできたらいい。', '不安', False, id='wish'),
+    pytest.param('premium', '今朝は少しほっとしました。', '怒り', False, id='unrelated-prior'),
+])
+@pytest.mark.parametrize('earlier_hours', [2, 24], ids=['same-day', 'previous-day'])
+def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record(
+        natural_case, qdb, monkeypatch, tier, memo, prior_label, use_comparison, earlier_hours):
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, model_calls = natural_case
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'平穏': 'medium'}), 'id': parent}
+    prior = record(user, before - timedelta(hours=earlier_hours), {prior_label: 'strong'})
+    newer = record(user, before - timedelta(hours=1), {'悲しみ': 'medium'})
+    rows = [prior, newer, current]
+    chart_calls = []
+    base_reply = '今回の記録も、Emlisは大切に受け止めています。'
+
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query("update public.emotions set created_at=$2,memo=$3,memo_action='',"
+              "emotions=array['平穏'],emotion_details=$4 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat(),
+               memo, json.dumps(current['emotion_details'], ensure_ascii=False)])
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and end == now == before
+        chart_calls.append(record_id)
+        return [row for row in rows if not row['is_secret']
+                and (record_id is None or row['id'] in {record_id, current_id})]
+
+    async def provider(material):
+        model_calls.append(material)
+        return NaturalReply(base_reply, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    service.natural_reply_source = provider
+    service.paid_question_policy = True
+    service.natural_questions_enabled = False
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    created = run(service.start(user, parent))
+    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    stored = run(service.store.read(user, input_id=parent))
+    observation = next(item['payload'] for item in stored['events'] if item['kind'] == 'OBSERVATION')
+    assert observation['text'] == base_reply
+    assert len(model_calls) == 1 and 'kokoro' not in model_calls[0].material_json
+    assert run(service.get(user, parent)) == created
+    if use_comparison:
+        period = '同じ日の前の記録' if earlier_hours == 2 else '前日の記録'
+        expected = (f'{period}では強い不安、今回は平穏を選んでいましたね。\n'
+                    f'「{memo.rstrip("。")}」と聞けて、Emlisもうれしいです。')
+        assert observation['kokoro_comparison']['source_id'] == prior['id']
+        assert observation['kokoro_reply'] == created['current_observation']['text'] == expected
+        prior['is_secret'] = True
+        reopened = run(service.get(user, parent))
+        assert reopened['current_observation']['text'] == base_reply
+        assert reopened['revision'] == created['revision']
+        assert chart_calls == [None, prior['id'], prior['id']]
+    else:
+        assert 'kokoro_reply' not in observation
+        if tier == 'free':
+            assert chart_calls == [] and created['current_observation']['text'] == base_reply
+    assert len(model_calls) == 1
+
+
 @pytest.mark.parametrize('paid_opening', [False, True])
 @pytest.mark.parametrize(('label', 'earlier', 'tier', 'memo', 'expected'), [
     ('喜び', {'悲しみ': 'strong'}, 'plus', '今日はうれしいです。',

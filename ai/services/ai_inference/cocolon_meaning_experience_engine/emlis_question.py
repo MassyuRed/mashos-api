@@ -66,7 +66,7 @@ PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
 PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
 _OPEN_SELF_UNDERSTANDING = re.compile(
     r'(?:今は[、，,]?[ \t　]*)?(?:自分は[、，,][ \t　]*)?'
-    r'(?P<focus>どんな(?:相手だと|人だと|(?:時|とき|場面|状況)(?:に|なら|だと))'
+    r'(?P<focus>(?:どんな|どういう|どのような)(?:(?:相手|人)(?:だと|なら)|(?:時|とき|場面|状況)(?:に|なら|だと))'
     r'(?P<activity>[^はが、，,。．.!！?？\s]{1,36}?)(?:たくなる|たいと思う)(?:の)?か)'
     r'(?:は|が)?[、，,]?[ \t　]*(?:自分でも)?まだ(?:よく|はっきり)?'
     r'(?:分からない|わからない|分かりません|わかりません)(?:です)?'

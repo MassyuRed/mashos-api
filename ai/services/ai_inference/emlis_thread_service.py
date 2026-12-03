@@ -391,6 +391,14 @@ def _kokoro_comparison_paragraph(comparison, saved_version):
 
 _KOKORO_JOY_CONTRAST = frozenset({'悲しみ', '不安'})
 _KOKORO_ANXIETY_CONTRAST = frozenset({'平穏'})
+_KOKORO_RELIEF_CONTRAST = frozenset({'不安'})
+_KOKORO_RELIEF_SPEAKER = r'(?:私|わたし|僕|ぼく)は[、，,]?[ \t\u3000]*'
+_KOKORO_WRITTEN_RELIEF = re.compile(
+    r'(?:(?:今日|きょう|今朝)(?:は|[、，,])?[ \t\u3000]*)?'
+    rf'(?:{_KOKORO_RELIEF_SPEAKER}|[^。．.!！?？「」『』\r\n]{{2,60}}(?:ので|から)[、，,][ \t\u3000]*'
+    rf'{_KOKORO_RELIEF_SPEAKER})?'
+    r'(?:(?:少し|ちょっと|やっと)[ \t\u3000]*)?'
+    r'(?:ほっと(?:した|しました)|安心(?:した|しました)|気が楽に(?:なった|なりました))')
 _KOKORO_JOY_FEELING = r'(?P<feeling>(?:うれし|嬉し)(?:い|かった))(?:(?:ん|の)?です)?'
 _KOKORO_JOY_REASON = r'(?P<reason>[^。！？!?「」『』\r\n]{2,100}?)'
 _KOKORO_JOY_REASON_FORMS = (
@@ -419,9 +427,12 @@ def _kokoro_reply_memo(original):
 
     memo = original.get('memo') or ''
     action = original.get('memo_action') or ''
+    plain_memo = memo.strip().rstrip('。．.')
+    if (not action.strip() and original.get('emotions') == ['平穏']
+            and _KOKORO_WRITTEN_RELIEF.fullmatch(plain_memo)):
+        return plain_memo
     feeling = standalone_feeling_match(memo, action)
     if feeling is None and not action.strip() and original.get('emotions') == ['喜び']:
-        plain_memo = memo.strip().rstrip('。．.')
         if _kokoro_written_joy_reason(plain_memo):
             return plain_memo
         opening, _, reason = memo.strip().rstrip('。').partition('。')
@@ -456,6 +467,8 @@ def _kokoro_selection_reply(comparison, observation, memo):
         reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
     elif now == '喜び' and repeated and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
+    elif now == '平穏' and previous.keys() == _KOKORO_RELIEF_CONTRAST and _KOKORO_WRITTEN_RELIEF.fullmatch(memo):
+        reception = f'{quote}と聞けて、Emlisもうれしいです。'
     elif comparison.get('previous_day_id'):
         return None
     elif now == '喜び' and joy_contrast:
@@ -830,6 +843,8 @@ class EmlisThreadService:
             selection_scope['additional_reply_labels'] = _KOKORO_ANXIETY_CONTRAST
         elif selection_reply_memo and original.get('emotions') == ['喜び']:
             selection_scope['additional_reply_labels'] = _KOKORO_JOY_CONTRAST
+        elif selection_reply_memo and original.get('emotions') == ['平穏']:
+            selection_scope['additional_reply_labels'] = _KOKORO_RELIEF_CONTRAST
         try:
             comparison = await asyncio.wait_for(self.kokoro_comparison_source(
                 user_id, before, current_record=original, history_start_utc=history_start,
@@ -909,7 +924,8 @@ class EmlisThreadService:
                         self.natural_questions_enabled and receive_questions),
                     allow_current_feeling_question=True)
                 if (self.paid_question_policy and self.response_profile == NATURAL_REPLY_PROFILE
-                        and snapshot['tier'] == 'plus' and snapshot['original'].get('emotions') == ['自己理解']):
+                        and snapshot['tier'] in {'plus', 'premium'}
+                        and snapshot['original'].get('emotions') == ['自己理解']):
                     t['data']['natural_self_understanding_questions'] = True
                     t['data']['natural_self_understanding_independent_action'] = True
                 if self.natural_context_update_enabled and (
@@ -1478,6 +1494,7 @@ class EmlisThreadService:
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_bound_received_answer_reception,
             preserve_distinct_initial_history_occasions,
+            preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
             preserve_received_contrast_pairs, preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
@@ -1548,9 +1565,17 @@ class EmlisThreadService:
         received = self._natural_receipt(snapshot, "NATURAL_REPLY_RECEIVED")
         started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
         prior = received or started
+        thread_request = _request(snapshot)
+        premium_self_understanding = (
+            t['data'].get('started_tier') == snapshot['tier'] == 'premium'
+            and t['data'].get('natural_self_understanding_questions') is True
+            and ((next_question is not None and next_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS)
+                 or any(question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS for question in
+                        thread_request.emlis_thread.question_control_context.issued_questions)))
         if prior is not None:
             context_version = prior["payload"].get("writer_context_version")
-        elif (not correcting and self.paid_question_policy and snapshot['tier'] in {'free', 'plus'}
+        elif (not correcting and self.paid_question_policy
+              and (snapshot['tier'] in {'free', 'plus'} or premium_self_understanding)
               and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE
               and snapshot['original'].get('emotions') == ['自己理解']):
             free_initial = (t['data'].get('started_tier') == snapshot['tier'] == 'free'
@@ -1560,7 +1585,8 @@ class EmlisThreadService:
                 context_version = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
             elif (response_stage == 'PRE_QUESTION' and next_question is not None
                     and next_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
-                    and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                    and (t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                         or (premium_self_understanding and not snapshot['context']['history']))
                     and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
                 context_version = PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
             else:
@@ -1612,7 +1638,6 @@ class EmlisThreadService:
             and self.paid_question_policy and response_stage == 'REFINED'
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
-        thread_request = _request(snapshot)
         material, safety = prepare_natural_reply(thread_request, response_stage=response_stage,
             bind_writer_context=context_version is not None,
             self_understanding_context_version=(context_version
@@ -1709,7 +1734,7 @@ class EmlisThreadService:
         )
         self_understanding_recovery = None
         if (prior is None and self.paid_question_policy and not correcting
-                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and (t['data'].get('started_tier') == snapshot['tier'] == 'plus' or premium_self_understanding)
                 and writer_context in {SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION}
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
                 and ((response_stage == 'FINAL' and not t['issued_count'] and has_reply_history)
@@ -1806,6 +1831,7 @@ class EmlisThreadService:
                 preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'premium':
                     preserved = preserve_bound_received_answer_reception(preserved, material)
+                    preserved = preserve_distinct_received_answer_occasions(preserved, material, prepared_meaning)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
@@ -1813,14 +1839,14 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_obstruction(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
-                    if preserved == candidate and self_understanding_recovery:
-                        repaired = preserve_self_understanding_answer_condition(
-                            candidate, material, self_understanding_recovery)
-                        if repaired != candidate:
-                            try:
-                                preserved = validate_reply(repaired, material)
-                            except NaturalReplyError:
-                                pass
+                if preserved == candidate and self_understanding_recovery:
+                    repaired = preserve_self_understanding_answer_condition(
+                        candidate, material, self_understanding_recovery)
+                    if repaired != candidate:
+                        try:
+                            preserved = validate_reply(repaired, material)
+                        except NaturalReplyError:
+                            pass
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
@@ -1850,7 +1876,7 @@ class EmlisThreadService:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
             elif (t['data'].get('started_tier') == snapshot['tier']
-                    and snapshot['tier'] in {'free', 'plus'} and not history_line
+                    and (snapshot['tier'] in {'free', 'plus'} or premium_self_understanding) and not history_line
                     and (response_stage == 'PRE_QUESTION' or current_only)):
                 if plus_feeling_opening or (
                         current_only and self.paid_question_policy and snapshot['tier'] == 'plus'
@@ -1865,7 +1891,8 @@ class EmlisThreadService:
                 else:
                     preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                                  first_skip=current_only)
-                    if (preserved == candidate and current_only and snapshot['tier'] == 'plus'
+                    if (preserved == candidate and current_only
+                            and (snapshot['tier'] == 'plus' or premium_self_understanding)
                             and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
                             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
                         preserved = preserve_self_understanding_opening_time(candidate, material)

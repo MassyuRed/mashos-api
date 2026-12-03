@@ -22,18 +22,28 @@ ANSWERS = ('その時は重かった。', 'その時は怖かった。', 'その
 EVENTS = ('褒められた', '工房の見学に誘われた', '展示の片づけを頼まれた')
 ANSWERED_FIRST = ('「褒められた」場面のことを、「その時は重かった。」と教えてくださったんですね。\n\n'
                   'その重さを、Emlis は確かに受け止めました。')
+ANSWERED_TWO = ('褒められたときは重く、工房の見学に誘われたときは怖かったんですね。'
+                'それぞれの場面で感じたことを、Emlisは大切に受け止めています。')
+ANSWERED_THREE = ('褒められたときは重く、工房の見学に誘われたときは怖く、'
+                  '展示の片づけを頼まれたときは苦しかったんですね。'
+                  'それぞれの場面で感じたことを、Emlisは大切に受け止めています。')
 
 
-@pytest.mark.parametrize('opening', ['original', 'grounded'])
-def test_premium_real_9b_first_answer_keeps_the_persons_meaning_on_reread(
-        natural_questions, qdb, monkeypatch, opening):
+@pytest.mark.parametrize('scenario', ['original', 'grounded', 'written-degree'])
+def test_premium_real_9b_answers_keep_each_authored_occasion_on_reread(
+        natural_questions, qdb, monkeypatch, scenario):
     user, parent, _, _ = natural_questions(tier='premium', memo=MEMO)
     qdb.query("update public.emotions set category=array['生活'], emotions=array['悲しみ'], emotion_details=$2 where id=$1",
               [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
 
     calls = []
     good_follow = 'その重さを、Emlisは小さくせずに受け止めたいです。'
-    replies = RAW if opening == 'original' else (RAW[0], good_follow, *RAW[2:])
+    good_second = ('褒められたときは重く、見学に誘われたときは怖かったんですね。'
+                   '二つの場面がそれぞれどう届いたのか、聞かせてくださってありがとうございます。')
+    good_final = ('展示の片づけを頼まれたときの苦しさもあったんですね。工房の見学に誘われたときの怖さや、'
+                  '褒められたときの重さとあわせて、Emlisは覚えておきたいです。')
+    replies = (RAW[0], good_follow, good_second, good_final) if scenario == 'grounded' else RAW
+    written_answers = (ANSWERS[0], 'その時は少し怖かった。', 'あの時はとても苦しかった。') if scenario == 'written-degree' else ANSWERS
 
     def complete(request):
         calls.append(json.loads(request.content)['messages'])
@@ -49,7 +59,7 @@ def test_premium_real_9b_first_answer_keeps_the_persons_meaning_on_reread(
     assert dto['state'] == 'AWAITING_ANSWER'
     observations = []
     ids = []
-    for index, (event, written) in enumerate(zip(EVENTS, ANSWERS, strict=True), 1):
+    for index, (event, written) in enumerate(zip(EVENTS, written_answers, strict=True), 1):
         question = dto['pending_question']
         assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
         ids.append(question['question_id'])
@@ -62,14 +72,21 @@ def test_premium_real_9b_first_answer_keeps_the_persons_meaning_on_reread(
                 expected_revision=dto['revision'], idempotency_key=f'premium-real-continue-{index}'))
 
     assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 3 and not dto['can_continue']
-    assert [row['question_id'] for row in dto['timeline'] if row['kind'] == 'ANSWER'] == ids
+    assert [(row['question_id'], row['text']) for row in dto['timeline'] if row['kind'] == 'ANSWER'] == list(zip(ids, written_answers, strict=True))
     assert len(calls) == 4
 
-    if opening == 'original':
-        assert observations[0] == ANSWERED_FIRST
+    if scenario != 'grounded':
+        expected = [ANSWERED_FIRST, ANSWERED_TWO, ANSWERED_THREE]
+        if scenario == 'written-degree':
+            expected[1] = ANSWERED_TWO.replace('怖かった', '少し怖かった')
+            expected[2] = ANSWERED_THREE.replace('怖く', '少し怖く').replace('苦しかった', 'とても苦しかった')
+        assert observations == expected
         snapshot = run(owner.store.read(user, input_id=parent))
-        first_answer = [event['payload'] for event in snapshot['events']
-                        if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][1]
-        assert RAW[1].strip() in first_answer['provider_reply_text']
+        saved = [event['payload'] for event in snapshot['events']
+                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][1:]
+        assert [event['reply']['text'] for event in saved] == observations
+        assert [event['provider_reply_text'].removeprefix(ANSWERED_FIRST.split('\n\n')[0] + '\n\n')
+                for event in saved] == [text.strip() for text in RAW[1:]]
     else:
         assert observations[0].endswith(good_follow)
+        assert observations[1:] == [good_second, good_final]

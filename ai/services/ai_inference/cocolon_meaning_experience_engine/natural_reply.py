@@ -4449,6 +4449,11 @@ _BOUND_ANSWER_INVENTED_PROOF = re.compile(
     r'(?:その|あの)(?P<feeling>[^。！？、，\r\n]{1,12}?)こそが[、，]?[ \t]*'
     r'(?:あなた|ご自身)にとっての特別な証(?:なの|なん)ですね。'
     r'(?:\n(?:どうか[、，]?[ \t]*)?その(?P=feeling)を優しく抱きしめていてください。)?\Z')
+_ANSWER_SHARED_EXPECTATION = re.compile(r'(?:どれも|いずれも)[^。！？\r\n]{0,85}はずの出来事')
+_ANSWER_INVENTED_INTENSITY = re.compile(
+    r'押しつぶされた|自分自身を傷つけられる|あなたの中に確かにある何かと深く結びつい')
+_ANSWER_OCCASION_FEELING = re.compile(
+    r'(?:その|あの)(?:時|とき)は[、，, \t]*(?P<feeling>[一-鿿々ぁ-ゖ]{1,16}かった)(?:です)?[。．.]?')
 _DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
     r'(?:そうだった(?:ん|の)です(?:ね)?|教えてくださってありがとうございます'
     r'|お?(?:つら|辛)い思いをされましたね|(?:つら|辛)かった(?:ん|の)ですね)[。．.!！]?')
@@ -4511,6 +4516,71 @@ def preserve_bound_received_answer_reception(reply, request):
         return reply
     try:
         return validate_reply(replace(reply, text=observation + kept), request)
+    except NaturalReplyError:
+        return reply
+
+
+def preserve_distinct_received_answer_occasions(reply, request, prepared):
+    """Use the answered occasions when the draft assigns them an unwritten shared meaning."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import _FEELING
+    from .emlis_question import _FACTUAL_RECEIVED, _NONFACT, _RECEIVED_REACTION
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None or 'はずの出来事' not in reply.text:
+        return reply
+    visible = _top_level_text(reply.text)
+    if not visible or not (_ANSWER_SHARED_EXPECTATION.search(visible) and _ANSWER_INVENTED_INTENSITY.search(visible)):
+        return reply
+    thread = prepared.thread
+    control = thread.control
+    original = thread.original.normalized_current_input
+    memo = original['memo']
+    if (len(thread.answers) not in (2, 3) or control.admitted_history or control.frame_feedback_sources
+            or control.interpretation_corrections or original['memo_action'].strip()
+            or not 0 < len(memo) <= 240 or 'はず' in memo or _ANSWER_INVENTED_INTENSITY.search(memo)
+            or prepared.checkpoint.assessment_status != 'RESOLVED' or prepared.checkpoint.inactive_claim_refs):
+        return reply
+
+    if not memo.endswith('。'):
+        return reply
+    clauses = memo[:-1].split('。')
+    if not len(thread.answers) <= len(clauses) <= 3:
+        return reply
+    events = {}
+    for clause in clauses:
+        clause = clause.strip()
+        reaction = _RECEIVED_REACTION.search(clause)
+        event = clause[:reaction.start()] if reaction else ''
+        if (not reaction or reaction.end() != len(clause) or not _FACTUAL_RECEIVED.search(event)
+                or _NONFACT.search(event) or any(mark in event for mark in '「」『』\n')
+                or re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が|も|には|にも)', event)):
+            return reply
+        events[clause] = event
+    resolver = thread.resolver()
+    by_ref = {row.evidence.evidence_id: resolver.resolve(row.thread_span_id).raw_text
+              for row in resolver.qualified_refs if row.evidence.field_path == 'memo'
+              and row.evidence.source_envelope_id == thread.original.envelope.envelope_id}
+    answered = []
+    for question, answer in zip(control.question_control_context.issued_questions, thread.answers):
+        refs = question.decision.supporting_evidence_refs
+        if (question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
+                or answer.source.question_id != question.question_id or len(refs) != 1):
+            return reply
+        event = events.get(by_ref.get(refs[0]))
+        feeling = _ANSWER_OCCASION_FEELING.fullmatch(answer.source.answer_text_private.strip())
+        if (event is None or question.prompt_private != f'「{event}」は、あなたにはどんな意味として届きましたか。'
+                or not feeling or not _FEELING.fullmatch(feeling['feeling'])):
+            return reply
+        answered.append((event, feeling['feeling']))
+    if len(answered) != len(thread.answers) or len({event for event, _ in answered}) != len(answered):
+        return reply
+
+    earlier = [f'{event}ときは{feeling[:-3]}く、' for event, feeling in answered[:-1]]
+    event, feeling = answered[-1]
+    text = (''.join(earlier) + f'{event}ときは{feeling}んですね。'
+            'それぞれの場面で感じたことを、Emlisは大切に受け止めています。')
+    try:
+        return validate_reply(replace(reply, text=text), request)
     except NaturalReplyError:
         return reply
 

@@ -998,14 +998,14 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
 
 
 @pytest.mark.parametrize('captured', [True, False], ids=['captured', 'current-only'])
-@pytest.mark.parametrize('counteranswer', [False, True], ids=['new-record', 'new-answer'])
+@pytest.mark.parametrize('counter_source', ['new-record', 'new-answer', 'new-record-reason-last'])
 @pytest.mark.parametrize('answer', [
     None,
     '手袋が破れていたので、私は温室の苗の移動を断った。',
     '私は温室の苗の移動を断った。手袋が破れていたからです。',
 ], ids=['original-record', 'answer-reason-first', 'answer-choice-first'])
 def test_last_counterexample_marks_only_current_read_for_the_same_sources(
-        choice_sql_source, monkeypatch, captured, answer, counteranswer):
+        choice_sql_source, monkeypatch, captured, answer, counter_source):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1153,7 +1153,9 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
     assert_current(True)
     assert_detail(monthly=captured)
 
-    contrary_text = '私は温室の苗の移動を断りました。手袋が使えたからです。' if counteranswer else notes[2]
+    counteranswer = counter_source == 'new-answer'
+    contrary_text = ('私は温室の苗の移動を断りました。手袋が使えたからです。'
+                     if counter_source != 'new-record' else notes[2])
     contrary = save_answer(3, contrary_text) if counteranswer else insert(3, contrary_text)
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     with pytest.raises(AnalysisMapContentUnavailable, match=service.NO_ACCEPTED_MAP_STRUCTURE):

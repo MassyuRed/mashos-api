@@ -1715,7 +1715,8 @@ def _saved_piece_self_understanding(saved, prepared, answer):
 
     thread = prepared.thread
     question = thread.control.question_control_context.pending_question
-    if (saved.subscription_tier != 'plus' or question is None or question.question_id != answer.source.question_id
+    if (saved.subscription_tier not in {'plus', 'premium'}
+            or question is None or question.question_id != answer.source.question_id
             or question.decision.target_kind != PERSONAL_SELF_UNDERSTANDING_FOCUS):
         return None
     original = json.loads(saved._original_json)

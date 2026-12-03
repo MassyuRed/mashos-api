@@ -3709,9 +3709,19 @@ def _bound_role_choice(field, quote, *, allow_reported_concession=False):
     return (condition, action, (plain, polite), continuative), reason, role['role']
 
 
-def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allow_role_scope=True):
+def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allow_role_scope=True,
+                  allow_answer_reason=False):
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
+    source = field.get('source_role'), field.get('field_path')
+    if ((source in {('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action')}
+            or allow_answer_reason and source == ('USER_DEEP_INSIGHT_ANSWER', 'memo'))
+            and quote == field['text'] and field.get('fragment_is_complete_field') is not False
+            and (trailing := _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)) is not None):
+        # Bind the explicit second-sentence reason to its completed first-person choice.
+        if _CHOICE_SELF_ACTOR.match(trailing['action']) and source_context_allows_finite_hints(quote):
+            return _read_choice_clauses(*trailing.group('condition', 'action'), causal=True)
+        return None
     if quote not in sentences.get(field['field'], ()):
         # A complete form entry can omit its final punctuation. An excerpt
         # without punctuation still cannot establish a standalone choice.
@@ -3797,10 +3807,10 @@ def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allo
     if (not action_field and source != ('ORIGINAL_INPUT', 'memo')
             and field['source_role'] != 'USER_DEEP_INSIGHT_ANSWER'):
         return None
-    # The action field can supply a reason only when it states its own causal
-    # sentence, with a completed first-person choice in that same field.
+    # The action field must state its own cause and completed first-person choice.
     if action_field and (unit['source_mode'] != 'RECORDED' or unit['unknowns']
-            or quote != field['text'] or not _CHOICE_LINK.search(quote)):
+            or quote != field['text']
+            or not (_CHOICE_LINK.search(quote) or _CHOICE_WITH_TRAILING_REASON.fullmatch(quote))):
         return None
     choice = _bound_choice(field, quote, sentences, allow_written_negative=allow_written_negative,
                            allow_role_scope=allow_role_scope)
@@ -4421,19 +4431,9 @@ def _original_complete_choice(field, quote, sentences, *, allow_completed_answer
                  and field.get('fragment_is_complete_field') is not False)
     if not (is_original or is_answer) or quote != field['text']:
         return None
-    trailing = _CHOICE_WITH_TRAILING_REASON.fullmatch(quote) if is_answer else None
-    if trailing:
-        from ...natural_reply_cognition import source_context_allows_finite_hints
-
-        # Read both clauses from the complete answer. Its original wording
-        # remains the evidence for any resulting comparison.
-        if not source_context_allows_finite_hints(quote) or not _CHOICE_SELF_ACTOR.match(trailing['action']):
-            return None
-        choice = _read_choice_clauses(*trailing.group('condition', 'action'), causal=True)
-    else:
-        if not _CHOICE_LINK.search(quote):
-            return None
-        choice = _bound_choice(field, quote, sentences)
+    if not (_CHOICE_LINK.search(quote) or _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)):
+        return None
+    choice = _bound_choice(field, quote, sentences, allow_answer_reason=is_answer)
     if choice is None:
         return None
     condition, action, forms, continuative = choice
@@ -4702,9 +4702,8 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                              and field.get('fragment_is_complete_field'))
         scoped = concessions.get(field['field']) if quote == field['text'] else None
         case = choices.get(field['field']) if quote == field['text'] else None
-        # The display title may use the written action sentence alone while
-        # the full, already validated answer still supplies the fact and evidence.
-        action_title = (case is not None and field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+        # The display title can use the action sentence while the full source still supplies its reason.
+        action_title = (case is not None
                         and (trailing := _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)) is not None
                         and node['title'] == trailing['action'] + '。' and unit['fact'] == quote
                         and len(node['units']) == 1)
