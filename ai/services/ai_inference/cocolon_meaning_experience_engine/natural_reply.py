@@ -4444,6 +4444,11 @@ _BOUND_ANSWER_SELF_FEELING = re.compile(r'Emlis\s*(?:は|も|が)[^。．.!！\n
 _BOUND_ANSWER_GENERIC = re.compile(
     r'(?:Emlis\s*(?:は|も|が)\s*[、，,]?)?\s*(?:お話し?(?:を)?聞かせてくださってありがとうございます'
     r'|話してくださってありがとうございます|記録を受け取りました|承知しました)[。．.!！]?\Z')
+_BOUND_ANSWER_INVENTED_PROOF = re.compile(
+    r'(?P<occasion>[^。！？\r\n]{2,80}?(?:時|とき|瞬間))の[、，]?[ \t]*'
+    r'(?:その|あの)(?P<feeling>[^。！？、，\r\n]{1,12}?)こそが[、，]?[ \t]*'
+    r'(?:あなた|ご自身)にとっての特別な証(?:なの|なん)ですね。'
+    r'(?:\n(?:どうか[、，]?[ \t]*)?その(?P=feeling)を優しく抱きしめていてください。)?\Z')
 _DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
     r'(?:そうだった(?:ん|の)です(?:ね)?|教えてくださってありがとうございます'
     r'|お?(?:つら|辛)い思いをされましたね|(?:つら|辛)かった(?:ん|の)ですね)[。．.!！]?')
@@ -4475,6 +4480,39 @@ def _can_quote_answer_scene(scene):
 def _bound_answer_observation(scene):
     return (f"「{scene['asked_event']}」場面のことを、"
             f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
+
+
+def preserve_bound_received_answer_reception(reply, request):
+    """Keep a grounded acknowledgement when the follow-up adds a new meaning."""
+    if reply.model != QWEN_9B_NATURAL_ALIAS or '特別な証' not in reply.text:
+        return reply
+    writer = json.loads(request.writer_material_json or '{}')
+    if writer.get('source_context_version') != BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+        return reply
+    scene = writer['focused_answer_scene']
+    material = json.loads(request.material_json)
+    current = material['current']
+    authored = '\n'.join((current.get('memo') or '', current.get('memo_action') or '', scene['current_answer']))
+    if '特別な証' in authored:
+        return reply
+    observation = _bound_answer_observation(scene)
+    follow = reply.text[len(observation):]
+    if not reply.text.startswith(observation):
+        return reply
+    kept, newline, suffix = follow.partition('\n')
+    added = _BOUND_ANSWER_INVENTED_PROOF.fullmatch(suffix)
+    if not newline or added is None:
+        return reply
+    feeling = added['feeling']
+    if (not feeling.endswith('さ')
+            or not scene['current_answer'].rstrip('。．.!！').endswith(feeling[:-1] + 'かった')
+            or not re.fullmatch(rf'{re.escape(scene["asked_event"])}(?:時|とき|瞬間)', added['occasion'])
+            or not re.fullmatch(rf'その{re.escape(feeling)}を[、，]?[ \t]*Emlis[ \t]*は(?:確かに)?受け止めました。', kept)):
+        return reply
+    try:
+        return validate_reply(replace(reply, text=observation + kept), request)
+    except NaturalReplyError:
+        return reply
 
 
 _HABITUAL_VISITOR = re.compile(

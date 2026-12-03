@@ -1476,6 +1476,7 @@ class EmlisThreadService:
             preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
+            preserve_bound_received_answer_reception,
             preserve_distinct_initial_history_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
@@ -1803,6 +1804,8 @@ class EmlisThreadService:
             provider_evidence = {}
             if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
                 preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
+                if t['data'].get('started_tier') == snapshot['tier'] == 'premium':
+                    preserved = preserve_bound_received_answer_reception(preserved, material)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
