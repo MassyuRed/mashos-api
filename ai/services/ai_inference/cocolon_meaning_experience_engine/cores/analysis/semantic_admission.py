@@ -5061,15 +5061,25 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
                 and field['field_path'] == 'memo_action' and len(quote) <= 80
                 and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT') and not unit['unknowns']
                 and all(root['field'] in same_record_fields for root in unit['evidence'])
-                and field['text'].startswith(quote) and field['text'].count(quote) == 1
+                and field['text'].count(quote) == 1
                 and (number, quote) in leaf_quotes and quote in shown_sentences.get(number, ())):
             # The leaf and merge both selected this standalone authored action.
-            # The finite reader still has to prove a completed first-person choice.
+            # Earlier sentences must not cast it as a report, example or supposition.
+            before, _, after = field['text'].partition(quote)
+            preceding = tuple(_semantic_qualification_spans(before))
+            if before.strip() and (not before.rstrip().endswith('。')
+                    or not source_context_allows_finite_hints(*preceding)
+                    or any(re.fullmatch(r'(?:これは|以下は|ここからは).*(?:話|説明|報告|経験|体験|内容|例)(?:です|でした)。',
+                                        sentence) for sentence in preceding)):
+                continue
+            prior = action_sentences.get(number)
+            if prior is not None and field['text'].index(prior['text']) <= len(before):
+                continue
             sentence_field = dict(field, text=quote)
-            following = next(iter(_semantic_qualification_spans(field['text'][len(quote):].lstrip())), '')
+            following = next(iter(_semantic_qualification_spans(after.lstrip())), '')
             if (source_context_allows_finite_hints(following)
                     and _original_complete_choice(sentence_field, quote, shown_sentences) is not None):
-                original_roots.setdefault(number, (quote, node['node_id']))
+                original_roots[number] = (quote, node['node_id'])
                 action_sentences[number] = sentence_field
 
     witnesses, source_nodes, edges, bindings = [], {}, [], []

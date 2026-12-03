@@ -79,7 +79,8 @@ def test_grouped_merge_reads_shelf_height_from_two_completed_choices(variation):
 
 
 @pytest.mark.parametrize('variation', [
-    'written', 'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical', 'admitted-axis',
+    'written', 'earlier-action', 'earlier-hypothetical', 'earlier-report',
+    'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical', 'admitted-axis',
     'admitted-axis-with-edge', 'admitted-axis-unmapped-edge',
 ])
 def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation):
@@ -93,7 +94,10 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
         accepted = accepted.replace('引き受けました', '引き受けたいと思いました')
     qualification = {'withdrawn': '先ほど書いたのは誤りでした。',
                      'hypothetical': 'これは実際に起きたことではなく、次回こうしたいと考えた話です。'}
-    long_action = accepted + '\n' + qualification.get(variation, '') + '\nその日の作業に使った材料も記録しておきました。' * 50
+    preceding = {'earlier-action': '午前中は会場で机を並べました。\n',
+                 'earlier-hypothetical': '以下は次回に向けた仮定です。\n',
+                 'earlier-report': 'これは姉から聞いた話です。\n'}.get(variation, '')
+    long_action = preceding + accepted + '\n' + qualification.get(variation, '') + '\nその日の作業に使った材料も記録しておきました。' * 50
     if variation == 'contradiction':
         long_action += f'\n{condition}ので、私は{target}を引き受けませんでした。'
     fields = [dict(field=i, record=i, field_path='memo_action', text=text, source_role='ORIGINAL_INPUT',
@@ -101,7 +105,8 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
     nodes = [dict(node_id=f'n{i}', node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF',
                   units=[dict(source_mode=mode, unknowns=[], evidence=[dict(field=i, quote=quote)])])
              for i, (quote, mode) in enumerate(((accepted, 'PERSON_JUDGMENT'), (refused, 'RECORDED')), 1)]
-    leaf_roots = [] if variation == 'unselected' else [dict(field=1, quote=accepted, scalar_range=[0, len(accepted)])]
+    start = len(preceding)
+    leaf_roots = [] if variation == 'unselected' else [dict(field=1, quote=accepted, scalar_range=[start, start + len(accepted)])]
     admitted, existing_edges = [], []
     if variation.startswith('admitted-axis'):
         pot_choices = ('棚に置ける高さだったので、私は丸い鉢を選びました。',
@@ -130,7 +135,7 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
     retained = []
     axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained, admitted=admitted,
                                                existing_edges=existing_edges)
-    if variation not in {'written', 'admitted-axis', 'admitted-axis-with-edge'}:
+    if variation not in {'written', 'earlier-action', 'admitted-axis', 'admitted-axis-with-edge'}:
         assert axes == retained == []
         return
 

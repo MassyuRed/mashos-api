@@ -3733,6 +3733,46 @@ def test_plus_current_concern_saves_authored_qualifiers_without_inventing_a_reas
     assert len(sent) == 1
 
 
+
+@pytest.mark.parametrize(('tier', 'memo', 'uses_captured', 'repair'), [
+    ('free', '今日はうれしいです。', True, True),
+    ('free', '今日は少しうれしかったです。', True, True),
+    ('free', '温かい雰囲気の中で一日を過ごせたことがうれしかったです。', True, False),
+    ('free', '今日はうれしいです。', False, False),
+    ('plus', '今日はうれしいです。', True, True),
+], ids=['free-captured', 'free-authored-degree', 'free-authored-day', 'free-grounded', 'plus-captured'])
+def test_standalone_joy_reply_keeps_the_recorded_scope(natural_case, qdb, monkeypatch, tier, memo, uses_captured, repair):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    # Captured Plus reply from job-dc8eof2fngtc738qc3ng; Free uses the same source in replay.
+    captured = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
+                'その喜びが、中程度の強さで穏やかに感じ取れているように読めます。'
+                'Emlis も、そんな温かい一日を過ごされたことを心から嬉しく思います。\n')
+    raw = captured if uses_captured else '今日のうれしさを聞かせてもらえて、Emlisもうれしいです。'
+    expected = (f'「{memo.removesuffix("。")}」と書いてくれたんですね。'
+                'その喜びを聞けて、Emlisもうれしいです。') if repair else raw.strip()
+    user, parent, _, _ = natural_case
+    assert 'code' not in qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    details = json.dumps([dict(type='喜び', strength='medium')])
+    assert 'code' not in qdb.query("update public.emotions set memo=$2,memo_action='',category=array['生活'],"
+        "emotions=array['喜び'],emotion_details=$3 where id=$1", [parent, memo, details])
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == ('AWAITING_ANSWER' if tier == 'plus' else 'COMPLETED')
+    assert opened['issued_count'] == (1 if tier == 'plus' else 0)
+    assert opened['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == opened and len(calls) == 1
+
+
 @pytest.mark.parametrize('memo,emotion,raw,expected_follow', [
     ('今日はちょっと寂しかったです。', '悲しみ',
      'とおっしゃるその弱々しい悲しみを、Emlis は確かに受け止めました。'

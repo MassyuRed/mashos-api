@@ -2338,6 +2338,21 @@ _OPENING_BEHAVIOR_ADVICE = re.compile(
     r'|(?:前を向く|明るく振る舞う)必要はありません)[。！]\s*\Z')
 
 
+def _receive_standalone_joy(reply, original, visible):
+    from .emlis_question import standalone_feeling_match
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or original.get('emotions') != ['喜び']:
+        return reply
+    memo = (original.get('memo') or '').strip()
+    feeling = standalone_feeling_match(memo, original.get('memo_action') or '')
+    if (not feeling or not (feeling['adjective'] or '').startswith(('嬉し', 'うれし'))
+            or not re.search(r'(?:弱い|中程度の|強い)強さで[^。！？]*感じ取れ', visible)
+            or not re.search(r'(?:温かい|穏やかな|素敵な)一日を過ご', visible)):
+        return reply
+    quote = memo.rstrip('。．.')
+    return replace(reply, text=f'「{quote}」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。')
+
+
 def preserve_standalone_question_opening(reply, original):
     """Keep the author's quoted strength and the listening voice in a fresh opening."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -2346,14 +2361,9 @@ def preserve_standalone_question_opening(reply, original):
     visible = _top_level_text(reply.text)
     if visible is None:
         return reply
-    memo = (original.get('memo') or '').strip()
-    feeling = standalone_feeling_match(memo, original.get('memo_action') or '')
-    if (reply.model == QWEN_9B_NATURAL_ALIAS and feeling and original.get('emotions') == ['喜び']
-            and (feeling['adjective'] or '').startswith(('嬉し', 'うれし'))
-            and re.search(r'(?:弱い|中程度の|強い)強さで[^。！？]*感じ取れ', visible)
-            and re.search(r'(?:温かい|穏やかな|素敵な)一日を過ご', visible)):
-        quote = memo.rstrip('。．.')
-        return replace(reply, text=f'「{quote}」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。')
+    received = _receive_standalone_joy(reply, original, visible)
+    if received != reply:
+        return received
     closing = _OPENING_LISTENER_BURDEN.search(visible)
     end = closing.start() if closing else len(reply.text)
     advice = _OPENING_BEHAVIOR_ADVICE.search(reply.text, 0, end)
@@ -4173,6 +4183,11 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         if received != reply:
             return received
     if free_reception and not records:
+        visible = _top_level_text(reply.text)
+        if visible is not None:
+            received = _receive_standalone_joy(reply, original, visible)
+            if received != reply:
+                return received
         received = _preserve_past_joy_and_current_loneliness(reply, original)
         if received == reply:
             received = _receive_initial_self_understanding(reply, original)
