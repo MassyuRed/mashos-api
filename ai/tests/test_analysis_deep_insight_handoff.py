@@ -744,6 +744,7 @@ def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source
     assert evidence['evidence_id'] == saved['meaning_review']['original_assignment_self_report_root']
 
 
+@pytest.mark.parametrize('split', [False, True], ids=['direct', 'split'])
 @pytest.mark.parametrize(('reply', 'has_comparison'), [
     ('作業を分担できなかったので、私は受付を引き受けませんでした。', True),
     ('作業を分担できなかったので、次は受付を引き受けたくないです。', False),
@@ -751,7 +752,7 @@ def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source
     ('仮に作業を分担できなかったので、私は受付を引き受けませんでした。', False),
     ('「作業を分担できなかったので、私は受付を引き受けませんでした。」', False),
 ], ids=['completed', 'wish', 'undecided', 'hypothetical', 'quotation'])
-def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, monkeypatch, reply, has_comparison):
+def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, monkeypatch, reply, has_comparison, split):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
 
@@ -772,14 +773,23 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
         dict(p_user_id=OWNER,p_question_id=QUESTION_ID,p_answer_text=reply)))
     assert saved_answer['question']['answer_text'] == reply
 
+    if split:
+        prepare_history = cumulative.prepare_semantic_history_batches
+
+        def split_history(parent, **kwargs):
+            return prepare_history(parent, split_fitting_parent=True)
+
+        monkeypatch.setattr(cumulative, 'prepare_semantic_history_batches', split_history)
+
     phases = []
+    expected = [(stage, phase) for stage in (('LEAF', 'LEAF', 'MERGE') if split else ('DIRECT',))
+                for phase in ('PLAN', 'NODES', 'RELATIONS')]
 
     def author(request):
         body = json.loads(request.content)
         stage, phase, packet = bind_reply(body['messages'])
-        assert stage == 'DIRECT'
-        phases.append(phase)
-        if phase == 'RELATIONS':
+        phases.append((stage, phase))
+        if stage != 'LEAF' and phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant',
@@ -795,7 +805,7 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
 
     generated = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, model_source=model)), 'semantic.v3')
-    assert phases == ['PLAN', 'NODES', 'RELATIONS']
+    assert phases == expected
     if not has_comparison:
         assert not generated['report_id'] and not generated['has_visible_content']
         assert not run(cumulative.read_maps(OWNER, limit=1))['items']
@@ -823,4 +833,4 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
     evidence, = recorded['evidence_refs']
     assert evidence['field_path'] == 'memo'
     assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
-    assert phases == ['PLAN', 'NODES', 'RELATIONS']
+    assert phases == expected

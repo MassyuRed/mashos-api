@@ -1139,20 +1139,20 @@ class PiecePreviewService:
             except PieceContractError as exc:
                 if fit_base is None or exc.detail not in _FIT_OUTPUT_REJECTIONS:
                     raise
-                # The rejected rewrite can only leave the prior text available
-                # when its saved source and reviewed preview are still current.
-                current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
-                latest = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
-                if current != handoff or latest != fit_base:
-                    raise _error('PIECE_CONFLICT') from None
-                require_current_piece_model_source(selected)
-                if require_current is not None:
-                    require_current()
-                raise _error('PIECE_FORMAT_NOT_ELIGIBLE') from None
+                prepared = None
             if fit_base is not None:
-                artifact = prepared.artifact_payload()
-                if (artifact['format_type'] != fit_base['format_type']
+                artifact = prepared.artifact_payload() if prepared is not None else None
+                if (artifact is None or artifact['format_type'] != fit_base['format_type']
                         or len(artifact['piece_text']) > fit['max_characters']):
+                    # Reuse the prior text only while its saved source and
+                    # reviewed preview are both still current.
+                    current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
+                    latest = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
+                    if current != handoff or latest != fit_base:
+                        raise _error('PIECE_CONFLICT')
+                    require_current_piece_model_source(selected)
+                    if require_current is not None:
+                        require_current()
                     raise _error('PIECE_FORMAT_NOT_ELIGIBLE')
                 if (artifact['visual_recipe_hash'] != fit_base['visual_recipe_hash']
                         or renderer_version != fit_base['renderer_version']):

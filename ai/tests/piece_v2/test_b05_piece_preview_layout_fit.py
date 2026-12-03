@@ -182,6 +182,8 @@ def test_measured_piece_fit_issues_reviewed_new_body_and_replays_without_rewriti
     ('prior_changed_before_model', 'PIECE_CONFLICT'),
     ('prior_changed_during_model', 'PIECE_CONFLICT'),
     ('insufficient_reduction', 'PIECE_FORMAT_NOT_ELIGIBLE'),
+    ('insufficient_reduction_and_prior_changed', 'PIECE_CONFLICT'),
+    ('insufficient_reduction_and_source_gone', 'PIECE_SOURCE_NOT_FOUND'),
     ('changed_meaning', 'PIECE_FORMAT_NOT_ELIGIBLE'),
     ('changed_meaning_and_prior_changed', 'PIECE_CONFLICT'),
     ('changed_meaning_and_source_gone', 'PIECE_SOURCE_NOT_FOUND'),
@@ -207,15 +209,15 @@ def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, co
         advance_revision()
     elif problem == 'prior_changed_during_model':
         fixture.after_fit_model_call = advance_revision
-    elif problem == 'insufficient_reduction':
+    elif problem.startswith('insufficient_reduction'):
         fixture.fitted_body = LONG_BODY
     else:
         fixture.fitted_body = ('家族と話す時間は大切です。。。。。。。'
             if problem.startswith('invalid_envelope') else SHORT_BODY.replace('大切にしたい', '捨てたい'))
-        if problem.endswith('_and_prior_changed'):
-            fixture.after_fit_model_call = advance_revision
-        elif problem.endswith('_and_source_gone'):
-            fixture.after_fit_model_call = remove_source
+    if problem.endswith('_and_prior_changed'):
+        fixture.after_fit_model_call = advance_revision
+    elif problem.endswith('_and_source_gone'):
+        fixture.after_fit_model_call = remove_source
     with pytest.raises(PieceContractError, match=code):
         fixture.issue(FIT_KEY, request_body)
     assert len(fixture.writes) == 1

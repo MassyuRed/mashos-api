@@ -3188,8 +3188,11 @@ def _receive_initial_open_check(reply, request, original):
         if not contrast or not source_context_allows_finite_hints(contrast['choice']):
             return reply
         opening = f'前の記録では、{contrast["choice"]}ね。今回は'
-    return replace(reply, text=(f'{opening}{target}を{action}て、{outcome}か確かめたかったんですね。'
-                                f'{outcome}といいなと、Emlisは思いました。'))
+    if action in {'並べ直し', '並べ替え'} and outcome.endswith(('見つけられる', '見付けられる')):
+        follow = 'その並びが、探すときの手がかりになるといいですね。'
+    else:
+        follow = '実際にどうだったか、分かる機会があるといいですね。'
+    return replace(reply, text=f'{opening}{target}を{action}て、{outcome}か確かめたかったんですね。{follow}')
 
 
 def _receive_initial_self_understanding(reply, original):

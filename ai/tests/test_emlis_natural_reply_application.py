@@ -2910,18 +2910,19 @@ def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, q
     assert run(owner.get(user, parent)) == result and len(calls) == 1
 
 
-@pytest.mark.parametrize(('past', 'related'), [
-    (None, False),
-    ('昨日は花壇の水やりをしました。', False),
-    ('以前は、譜面の順番を自分が弾きやすい形にしていました。', True),
+@pytest.mark.parametrize(('tier', 'past', 'related'), [
+    ('free', '以前は、譜面の順番を自分が弾きやすい形にしていました。', False),
+    ('plus', None, False),
+    ('plus', '昨日は花壇の水やりをしました。', False),
+    ('plus', '以前は、譜面の順番を自分が弾きやすい形にしていました。', True),
 ])
-def test_plus_open_check_keeps_its_purpose_without_inferred_emotional_cause(
-        natural_case, qdb, monkeypatch, past, related):
+def test_open_check_keeps_its_purpose_without_repeating_it_or_inferring_emotional_cause(
+        natural_case, qdb, monkeypatch, tier, past, related):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_case
     memo = '初めて弾く人が次の曲を迷わず見つけられるか確かめたかった。譜面の順番を並べ直しました。'
-    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    assert 'code' not in qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     assert 'code' not in qdb.query(
         "update public.emotions set memo=$2,memo_action='',emotions=array['平穏'],emotion_details=$3 where id=$1",
         [parent, memo, json.dumps([dict(type='平穏', strength='medium')])])
@@ -2943,7 +2944,9 @@ def test_plus_open_check_keeps_its_purpose_without_inferred_emotional_cause(
     assert response['state'] == 'COMPLETED' and response['issued_count'] == 0
     reply = response['current_observation']['text']
     assert '譜面の順番を並べ直して、初めて弾く人が次の曲を迷わず見つけられるか確かめたかったんですね。' in reply
-    assert 'Emlisは思いました。' in reply and '平穏' not in reply and '誰かのために' not in reply
+    assert reply.count('初めて弾く人が次の曲を迷わず見つけられる') == 1
+    assert reply.endswith('その並びが、探すときの手がかりになるといいですね。')
+    assert '平穏' not in reply and '誰かのために' not in reply
     assert ('前の記録では、譜面の順番を自分が弾きやすい形にしていましたね。' in reply) is related
     assert run(service.get(user, parent)) == response
     sent, = requests
