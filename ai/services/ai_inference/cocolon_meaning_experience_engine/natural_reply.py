@@ -5022,6 +5022,65 @@ def preserve_bound_distress_answer(reply, request, prepared):
         return reply
 
 
+
+_REMEMBERED_TIME_WITH_SADNESS = re.compile(
+    r'(?P<memory>(?:前は|以前は)[^。！？「」『』\r\n]{1,75}二人で[^。！？「」『』\r\n]{1,45}(?:て|で)いた)'
+    r'(?:ので|から)[、，,]?(?P<feeling>その時間を思い出して(?:少し|ちょっと|とても)?悲しくなった)'
+    r'(?:んです|のです)?[。．.]')
+
+
+def preserve_bound_invitation_sadness_answer(reply, request, prepared):
+    """Keep the answered invitation and memory on the writer's own occasion."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None:
+        return reply
+    thread = prepared.thread
+    control = thread.control
+    questions = control.question_control_context
+    question = questions.pending_question
+    if (question is None or questions.issued_questions != (question,)
+            or question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING' or len(thread.answers) != 1
+            or control.admitted_history or control.interpretation_corrections or control.frame_feedback_sources):
+        return reply
+    answer, = thread.answers
+    if answer.source.question_id != question.question_id:
+        return reply
+    original = thread.original.normalized_current_input
+    action = original['memo_action'].strip()
+    scene = _WRITTEN_SAD_INVITATION.fullmatch(action)
+    reason = _WRITTEN_SAD_REASON.fullmatch(original['memo'].strip())
+    if not scene or not reason or reason['actor'] not in _WRITTEN_SAD_REASON_OTHER:
+        return reply
+    actor = reason['actor']
+    occasion = scene['occasion']
+    invited = f'{occasion}に誘われた'
+    if question.prompt_private != f'「{invited}」は、あなたにはどんな意味として届きましたか。':
+        return reply
+    resolver = thread.resolver()
+    refs = tuple(resolver.qualified_ref(span.span_id).evidence.evidence_id
+                 for span in thread.original.evidence_spans if span.source_field == 'memo_action'
+                 and span.raw_text == action.rstrip('。．.'))
+    if len(refs) != 1 or question.decision.supporting_evidence_refs != refs:
+        return reply
+    written = answer.source.answer_text_private.strip()
+    answer_text = _REMEMBERED_TIME_WITH_SADNESS.fullmatch(written)
+    if answer_text is None or actor in written or _top_level_text(written) != written:
+        return reply
+    visible = _top_level_text(reply.text)
+    topic = occasion.split('を', 1)[0]
+    if not visible or not any(
+            topic in sentence[0] and re.search(rf'{actor}(?:さん)?が(?:{re.escape(occasion)}に)?誘われた', sentence[0])
+            for sentence in _OPENING_SENTENCE.finditer(visible)):
+        return reply
+    text = (f'{answer_text["memory"]}んですね。{invited}とき、{answer_text["feeling"]}と聞きました。'
+            'そのときのことまで話してくださって、ありがとうございます。')
+    try:
+        return validate_reply(replace(reply, text=text), request)
+    except NaturalReplyError:
+        return reply
+
+
 def preserve_bound_answer_attendance(reply, request, prepared):
     """Follow the reported absence without attributing a change in the relationship."""
     from emlis_ai_grounded_observation_plan import _top_level_text

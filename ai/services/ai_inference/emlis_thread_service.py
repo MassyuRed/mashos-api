@@ -1563,6 +1563,7 @@ class EmlisThreadService:
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
             preserve_bound_answer_attendance, preserve_bound_answer_concern, preserve_bound_answer_frequency,
+            preserve_bound_invitation_sadness_answer,
             preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
@@ -1918,6 +1919,7 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_obstruction(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
+                    preserved = preserve_bound_invitation_sadness_answer(preserved, material, prepared_meaning)
                 if preserved == candidate and self_understanding_recovery:
                     repaired = preserve_self_understanding_answer_condition(
                         candidate, material, self_understanding_recovery)

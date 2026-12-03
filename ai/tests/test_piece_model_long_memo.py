@@ -145,7 +145,7 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
 
 @pytest.fixture(scope='module')
 def saved_piece_visual_db(saved_piece_db):
-    from test_piece_saved_appearance import migrate
+    from piece_v2.test_piece_saved_appearance import migrate
 
     migrate(saved_piece_db, '20261202213723_piece_v2_tall_free_image.sql')
     return saved_piece_db

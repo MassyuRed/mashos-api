@@ -7,7 +7,7 @@ import pytest
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner
-from test_emlis_q2_application import run
+from test_emlis_q2_application import answer, run
 
 
 SCENE = '古い絵本を直す会に誘われたのに、悲しかった。'
@@ -102,3 +102,50 @@ def test_initial_reception_preserves_written_sadness(natural_questions, qdb, mon
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
     assert run(owner.get(user, parent)) == started and len(calls) == 1
+
+
+_ANSWER = ('前は片づけが始まる前に二人で小さな切手箱のふたを開けていたので、'
+           'その時間を思い出して少し悲しくなったんです。')
+_ANSWER_REPLAY = (
+    '妹が誘われた切手の展示会を片付けることについて、悲しく感じたのですね。Emlis は、その悲しみの中に「以前、二人で小さな切手箱のふたを開けていたあの時間」を思い出したことが重なっているのを感じました。\n'
+    '\n'
+    '一緒に過ごしたあの小さな瞬間を懐かしんで、今は遠くにいる友人との距離や、その時の温かさが少し寂しく映っているのかもしれません。そのように、過去の二人の時間と今の状況が混ざり合って、心が重くなっているのですね。'
+)
+_ANSWER_GROUNDED = ('前は片づけが始まる前に二人で小さな切手箱のふたを開けていたんですね。'
+                    '切手の展示を片づける会に誘われたとき、その時間を思い出して少し悲しくなったと聞きました。'
+                    'そのときのことまで話してくださって、ありがとうございます。')
+
+
+@pytest.mark.parametrize(('raw', 'expected'), [
+    (_ANSWER_REPLAY, _ANSWER_GROUNDED),
+    (_ANSWER_GROUNDED, _ANSWER_GROUNDED),
+], ids=('fresh-9b', 'already-grounded'))
+def test_plus_answer_keeps_the_invitation_and_the_writers_memory(natural_questions, qdb, monkeypatch, raw, expected):
+    user, parent, _, _ = natural_questions(tier='plus', memo=_NEW_OTHER)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2,category=$3,emotions=$4,emotion_details=$5 where id=$1',
+        [parent, _NEW_SCENE, ['生活'], ['悲しみ'], json.dumps([dict(type='悲しみ', strength='medium')])])
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        body = _NEW_SEPARATE if len(calls) == 1 else raw
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    started = run(owner.start(user, parent))
+    question = started['pending_question']
+    assert question['text'] == '「切手の展示を片づける会に誘われた」は、あなたにはどんな意味として届きましたか。'
+    closed = run(answer(owner, user, started, _ANSWER))
+    assert closed['state'] == 'COMPLETED' and closed['pending_question'] is None
+    assert closed['issued_count'] == 1 and closed['current_observation']['text'] == expected
+    saved_answer, = (event for event in closed['timeline'] if event['kind'] == 'ANSWER')
+    assert (saved_answer['question_id'], saved_answer['text']) == (question['question_id'], _ANSWER)
+    stored = run(owner.store.read(user, input_id=parent))
+    receipt = [event['payload'] for event in stored['events']
+               if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+    assert run(owner.get(user, parent)) == closed and len(calls) == 2
