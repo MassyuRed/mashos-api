@@ -9,7 +9,6 @@ from hashlib import sha256
 import json
 import logging
 from typing import Literal
-from unicodedata import category
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -27,6 +26,7 @@ from generation_lock import build_lock_key, release_lock, try_acquire_lock
 from piece_v2_runtime_control import piece_feature_flags_for_app
 from response_microcache import get_or_compute
 from supabase_client import sb_get, sb_post_rpc
+from user_text import has_user_text
 
 
 logger = logging.getLogger(__name__)
@@ -139,7 +139,7 @@ class AnswerCommand(BaseModel):
     @field_validator("answer_text")
     @classmethod
     def require_answer(cls, value):
-        if "\x00" in value or not any(not char.isspace() and category(char) != "Cf" for char in value):
+        if not has_user_text(value):
             raise ValueError("deep_insight_answer_required")
         return value
 

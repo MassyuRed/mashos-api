@@ -1898,6 +1898,13 @@ def test_underspecified_feeling_gets_one_bound_question_and_an_event_answer(natu
     assert initial['pending_question']['text'] == 'なにがつらかったんですか？'
     assert initial['body_state'] == 'PRE_QUESTION'
 
+    for invisible in ('\u200b', ' \u2060\u2066\u2069 '):
+        with pytest.raises(ThreadStoreError) as error:
+            run(answer(service, user, initial, invisible))
+        assert error.value.status == 422
+        assert run(service.get(user, parent)) == initial
+        assert len(calls) == 1
+
     final = run(answer(service, user, initial, '会議がうまくできませんでした'))
     assert final['state'] == 'COMPLETED', final
     assert final['body_state'] == 'REFINED' and final['meaning_updated']

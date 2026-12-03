@@ -312,7 +312,8 @@ def test_verified_api_contract_default_off_and_round(case, monkeypatch):
         post=f"/emlis/threads/{initial['thread_id']}/answers"
         body=dict(question_id=initial['pending_question']['question_id'],expected_revision=initial['revision'],
                   idempotency_key='api-answer',answer_text=ANSWER,authored_at='2026-09-11T00:00:00+00:00')
-        for extra in ({'user_id':user},{'plan':'premium'},{'source_prefix_ref':'forged'},{'answer_text':' '}):
+        for extra in ({'user_id':user},{'plan':'premium'},{'source_prefix_ref':'forged'},
+                      {'answer_text':' '},{'answer_text':'\u200b\u2060'}):
             assert client.post(post,json={**body,**extra},headers=headers).status_code==422
         result=client.post(post,json=body,headers=headers)
         assert result.status_code==200 and result.json()['body_state']=='REFINED'

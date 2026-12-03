@@ -624,6 +624,7 @@ def test_initial_free_reception_keeps_separate_action_at_its_written_scope(
 
 _BIRD_TICKET_INSIGHT = '前から、切符に描かれた鳥の絵が好きだったんだと今日ふと気づきました。'
 _BIRD_TICKET_RECEPTION = 'ふと気づいた「切符の鳥の絵」が、あなたにとって前から好きだったものだったんですね。'
+_BIRD_TICKET_TIMED_RECEPTION = '切符に描かれた鳥の絵が前から好きだったと、今日ふと気づいたんですね。'
 _BIRD_TICKET_ACTION = '帰りに封筒を一枚買いました。'
 _BIRD_TICKET_ACTION_CAUSE = 'その気持ちから、帰りに封筒を一枚買ったという行動も、とても自然で素敵に感じます。'
 _BIRD_TICKET_FOLLOW = 'Emlis も、あなたがそんな小さな発見や、その後の行動を大切に思っているのを感じて、一緒に喜んでいました。'
@@ -667,7 +668,8 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
     qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1", [
         parent, memo, action, ['喜び'], json.dumps([dict(type='喜び', strength='weak')], ensure_ascii=False)])
     raw = opening + continuation + closing
-    expected = opening + (expected_action or continuation) + closing
+    expected_opening = _BIRD_TICKET_TIMED_RECEPTION if memo == _BIRD_TICKET_INSIGHT else opening
+    expected = expected_opening + (expected_action or continuation) + closing
     calls = []
 
     async def provider(material):
@@ -683,7 +685,7 @@ def test_free_initial_reply_preserves_independent_action_without_inventing_a_cau
     assert reread['current_observation'] == generated['current_observation']
     receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
-    assert receipt.get('provider_reply_text') == (raw if expected_action is not None else None)
+    assert receipt.get('provider_reply_text') == (raw if expected != raw else None)
     assert len(calls) == 1
 
 
@@ -807,7 +809,16 @@ def test_free_observation_keeps_authored_feeling_at_its_written_scene(
     (_BIRD_TICKET_INSIGHT, _BIRD_TICKET_ACTION, '喜び',
      _BIRD_TICKET_RECEPTION + 'そのことに気づいて、嬉しくなりました。\n'
      + _BIRD_TICKET_ACTION_CAUSE + '\n' + _BIRD_TICKET_FOLLOW,
-     _BIRD_TICKET_RECEPTION + '\n帰りに封筒を一枚買ったんですね。\nこの気づきを聞かせてもらえて、Emlisもうれしいです。'),
+     _BIRD_TICKET_TIMED_RECEPTION
+     + '\n帰りに封筒を一枚買ったんですね。\nこの気づきを聞かせてもらえて、Emlisもうれしいです。'),
+    ('以前から、便箋に描かれた月の絵が好きだったと昨日改めて気づきました。', '', '喜び',
+     '改めて気づいた「便箋の月の絵」が、あなたにとって好きだったものだったんですね。'
+     '月の絵のお話を聞けて、Emlisもうれしいです。',
+     '便箋に描かれた月の絵が以前から好きだったと、昨日改めて気づいたんですね。'
+     '月の絵のお話を聞けて、Emlisもうれしいです。'),
+    (_BIRD_TICKET_INSIGHT, '', '喜び', _BIRD_TICKET_RECEPTION.replace('鳥', '花'), None),
+    (_BIRD_TICKET_INSIGHT, '', '喜び',
+     _BIRD_TICKET_RECEPTION.replace('ふと気づいた', '今日ふと気づいた'), None),
     ('お店が静かだと気がついた。', '', '喜び',
      '静かなお店だったと気がついたんですね。このことに気がついたことで、少しうれしくなったんですね。'
      'お店のお話を聞かせてもらえて、Emlisもうれしいです。',
@@ -834,7 +845,8 @@ def test_free_observation_keeps_authored_feeling_at_its_written_scene(
         'another-time-and-topic', 'already-grounded-dates', 'different-object', 'reported-preference',
         'different-knower', 'no-earlier-period', 'live-lighthouse', 'different-drawn-object-and-purchase',
         'authored-purchase-purpose', 'different-written-quantity', 'quoted-future', 'already-timed-future', 'different-drawing',
-        'live-ticket', 'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
+        'live-ticket', 'another-depicted-topic', 'different-depicted-topic', 'already-dated-depicted-topic',
+        'new-scene-no-action', 'authored-value', 'authored-joy', 'emlis-own-joy',
         'reported-realization', 'quoted-generation', 'authored-positive-reaction'])
 def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value(
         natural_case, qdb, monkeypatch, memo, action, emotion, raw, expected):
@@ -857,8 +869,11 @@ def test_free_saved_reply_keeps_realization_separate_from_inferred_joy_and_value
     reread = run(owner.get(user, parent))
     assert reread['revision'] == generated['revision']
     assert reread['current_observation'] == generated['current_observation']
-    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert snapshot['original']['memo'] == memo and snapshot['original']['memo_action'] == action
+    receipt = next(event['payload'] for event in snapshot['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == (expected or raw)
     assert receipt.get('provider_reply_text') == (raw if expected is not None else None)
     assert len(calls) == 1
 

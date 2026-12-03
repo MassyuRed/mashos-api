@@ -255,7 +255,7 @@ def test_saved_premium_relation_is_not_reflected_in_lower_plans_or_legacy_render
     monkeypatch.setattr('analysis_observed_service.observed_enabled', lambda: True)
 
     def latest(capability='v1', monthly=False, renderer='semantic.v3'):
-        payload = asyncio.run(service.ensure_map(OWNER, ensure=False, monthly=monthly))
+        payload = asyncio.run(service.ensure_map(OWNER, ensure=False, monthly=monthly, paid_only=True))
         return service.map_response_for_renderer(payload, renderer, capability)
 
     def detail(capability='v1', renderer='semantic.v3'):
@@ -277,10 +277,15 @@ def test_saved_premium_relation_is_not_reflected_in_lower_plans_or_legacy_render
     corrupt = 'extra-private-field'
     assert latest() == latest(None)
     corrupt = None
-    for tier in ('plus', 'free'):
-        assert latest()['report_id'] == rid
-        assert 'structure_relations' not in json.dumps(latest(monthly=True))
-        assert COEXISTENCE not in detail()['content_text']
+    tier = 'plus'
+    assert latest()['report_id'] == rid
+    assert 'structure_relations' not in json.dumps(latest(monthly=True))
+    assert COEXISTENCE not in detail()['content_text']
+    tier = 'free'
+    assert not latest()['has_visible_content'] and not latest(monthly=True)['has_visible_content']
+    with pytest.raises(HTTPException, match=service.WATASHI_MAP_PAID_PLAN_REQUIRED):
+        detail()
+    tier = 'plus'
     corrupt = 'down-tier'
     with pytest.raises(HTTPException, match='analysis_saved_artifact_invalid'):
         latest()
@@ -306,8 +311,9 @@ def test_saved_premium_relation_is_not_reflected_in_lower_plans_or_legacy_render
     for renderer in ('semantic.v1', 'semantic.v2'):
         older = latest(None, renderer=renderer)
         assert older['content_text'] == latest(None, monthly=True, renderer=renderer)['content_text'] == paid['content_text']
-        assert older['meta'] is None and not paid['meta']['nodes']
-        assert 'watashiMap' not in detail(None, renderer)['content_json']
+        assert older['meta']['nodes'] == paid['meta']['nodes']
+        assert older['meta']['overview'] == dict(title=paid['meta']['overview']['title'], summary=older['content_text'])
+        assert detail(None, renderer)['content_json']['watashiMap'] == older['meta']
         tier = 'plus'
         assert COEXISTENCE not in latest(None, renderer=renderer)['content_text']
         tier = 'premium'
@@ -395,6 +401,8 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     import astor_worker as worker
 
     db, rpc, other, originals, snapshot = saved_map_source
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+    snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
     artifact, coverage, _ = _artifact(COEXISTENCE, snapshot, authored_axes=False)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     graph['overview'].pop('primary_structures')
@@ -520,7 +528,7 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     for historical_id, months_ago in ((rid, '1 month'), (next_report['report_id'], '2 months')):
         assert 'code' not in db.query('insert into public.analysis_cumulative_months(user_id,snapshot_month,artifact_id) '
             'values ($1,($2::date-$3::interval)::date,$4)', [OWNER, month, months_ago, historical_id])
-    assert 'code' not in db.query("update public.profiles set subscription_tier='free' where id=$1", [OWNER])
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
     history = asyncio.run(service.map_history(OWNER, limit=1))
     assert [row['id'] for row in history['items']] == [retained['report_id']]
     assert history['has_more'] and history['next_offset'] == 1
@@ -533,7 +541,10 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
     assert asyncio.run(rpc('deep_insight_material', dict(p_user_id=OWNER)))['map'] is None
     after_edit = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False))
     assert (after_edit['report_id'], after_edit['captured_at']) == (retained['report_id'], retained['captured_at'])
-    assert after_edit['map_subscription_tier'] == 'free'
+    assert after_edit['map_subscription_tier'] == 'plus'
+    assert 'code' not in db.query("update public.profiles set subscription_tier='free' where id=$1", [OWNER])
+    assert not asyncio.run(service.map_history(OWNER))['items']
+    assert not asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False, paid_only=True))['has_visible_content']
 
 
 @pytest.mark.parametrize('queue_status,last_error,expected,will_enqueue', [
@@ -553,7 +564,7 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
-    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': []}))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': 'plus'}))
     monkeypatch.setattr('supabase_client.sb_get', get)
     monkeypatch.setattr('astor_job_queue.enqueue_job', enqueue)
 
@@ -686,10 +697,10 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
 
     capability = {'X-Watashi-Map-Retained-Read': 'v1'}
 
-    def latest(headers=None):
+    def latest(headers=None, unavailable=False):
         response = client.get('/self-structure/latest?ensure=false&background=true',
                               headers=capability if headers is None else headers)
-        assert response.status_code == 200, response.text
+        assert response.status_code == (403 if unavailable else 200), response.text
         assert response.headers['cache-control'] == 'private, no-store'
         return response.json()
 
@@ -699,8 +710,10 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
         assert response.headers['cache-control'] == 'private, no-store'
         return response.json()
 
+    assert latest(unavailable=True)['detail'] == service.WATASHI_MAP_PAID_PLAN_REQUIRED
+    assert not status()['has_visible_content']
     saved_views = {}
-    for tier in ('free', 'plus', 'premium'):
+    for tier in ('plus', 'premium'):
         set_tier(tier)
         saved_views[tier] = latest()
         assert saved_views[tier]['report_id'] == rid
@@ -715,7 +728,7 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
     with pytest.raises(HTTPException, match='P0002'):
         asyncio.run(rpc('analysis_if_base_context', dict(p_user_id=OWNER, p_base_ref=artifact.reference)))
 
-    for tier in ('premium', 'plus', 'free', 'premium'):
+    for tier in ('premium', 'plus', 'premium'):
         set_tier(tier)
         retained = latest()
         assert retained == dict(saved_views[tier], reason=service.PREVIOUS_MAP_RETAINED)
@@ -781,7 +794,7 @@ def test_previous_map_survives_an_append_only_while_its_sources_are_unchanged(sa
         where user_id=$1 and artifact_id=$3''', [OWNER, new_rid, rid])
     set_tier('free')
     assert all(row['id'] != rid for row in asyncio.run(service.read_maps(OWNER, history=True))['items'])
-    assert not latest()['has_visible_content']
+    assert latest(unavailable=True)['detail'] == service.WATASHI_MAP_PAID_PLAN_REQUIRED
     assert not status()['has_visible_content']
     set_tier('plus')
     assert latest()['report_id'] == rid
@@ -1233,7 +1246,8 @@ def test_last_counterexample_rejects_a_fresh_author_repeating_the_old_proof(monk
         authored['description'] += '前と同じ条件でも、別の役割が重なった日は断りました。'
     artifact = Artifact(Graph(json.dumps({'primary_structures': [authored]}),
         json.dumps({continuity.REVIEW_KEY: [fresh]}), json.dumps([{'node_ref': f'n{i}'} for i in range(1, 4)])))
-    monkeypatch.setattr(continuity, '_choice_counterevidence', lambda prepared, previous: {0: {'new-opposite'}})
+    monkeypatch.setattr(continuity, '_choice_counterevidence',
+                        lambda prepared, previous, omitted, scopes: ({0: {'new-opposite': {None}}}, {}))
     result = continuity.reconcile_admitted_structure_order(artifact, [axis], [proof], prepared=object())
     if use_counterexample == 'compare':
         assert json.loads(result.graph.overview_json)['primary_structures'] == [authored]

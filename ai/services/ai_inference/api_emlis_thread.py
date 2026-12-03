@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from api_account_visibility import _require_user_id
 from emlis_thread_config import MAX_ANSWER_CHARS, read_enabled, writes_enabled
 from emlis_thread_store import ThreadStoreError
+from user_text import has_user_text
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class ThreadAnswerBody(ThreadOperationBody):
     @field_validator("answer_text")
     @classmethod
     def nonblank(cls, value):
-        if not value.strip():
+        if not has_user_text(value):
             raise ValueError("answer_required")
         return value
 

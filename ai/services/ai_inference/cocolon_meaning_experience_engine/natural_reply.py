@@ -3837,7 +3837,11 @@ def _preserve_preference_and_realization_time(text, original):
     listener = re.match(
         rf'{realization}「{topic}」{preferred}という気持ち[、，]Emlis[ \t]*も'
         r'(?P<reaction>(?:とても|すごく|本当に)?(?:温|暖|あたた)かく感じました。)', text)
-    opening = echoed or listener or re.match(
+    pictured_topic = re.escape(source['topic'].replace('に描かれた', 'の', 1))
+    pictured_preference = re.match(
+        rf'{realization}「{pictured_topic}」が[、，]?あなたにとって'
+        rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})?好きだったものだったんですね。', text)
+    opening = echoed or listener or pictured_preference or re.match(
         rf'{preference}(?:んだと|のだと|ことに|と)[、，]?{realization}んですね。', text)
     if opening is None:
         return text

@@ -37,6 +37,7 @@ from cocolon_meaning_experience_engine.emlis_thread_contracts import (
 )
 from emlis_thread_store import EmlisThreadStore, ThreadStoreError
 from emlis_thread_config import APPLICATION_EXECUTION_MODE, MAX_ANSWER_CHARS, writes_enabled
+from user_text import has_user_text
 
 ATTEMPT_SECONDS = 30
 DTO_SCHEMA = "cocolon.emlis_thread.application.v1"
@@ -1031,7 +1032,7 @@ class EmlisThreadService:
     async def answer(self, user_id, thread_id, *, question_id, expected_revision, idempotency_key,
                      answer_text, authored_at=None, on_answer_saved=None):
         self._require_write()
-        if not isinstance(answer_text, str) or not answer_text.strip() or len(answer_text) > MAX_ANSWER_CHARS:
+        if not isinstance(answer_text, str) or len(answer_text) > MAX_ANSWER_CHARS or not has_user_text(answer_text):
             raise ThreadStoreError("answer_invalid", 422)
         snapshot = await self._hydrate(user_id, await self.store.read(user_id, thread_id=thread_id))
         t = _check(snapshot)
