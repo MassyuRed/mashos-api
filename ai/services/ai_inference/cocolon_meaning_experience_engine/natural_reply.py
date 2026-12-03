@@ -4794,12 +4794,78 @@ _ANSWERED_UPCOMING_APPOINTMENT = re.compile(
     r'[^。！？\r\n]{2,68}約束がありました。?')
 
 
+def _independent_action_contrast_rows(thread, plan, action):
+    from emlis_ai_grounded_human_reception import _source_grounded_received_contrast_rows
+    from emlis_ai_grounded_observation_plan import _source_independent_performed_action
+
+    resolver = thread.resolver()
+    action_nuclei = tuple(n for n in plan.nuclei if 'memo_action' in n.source_fields)
+    if (len(action_nuclei) != 1 or not _source_independent_performed_action(action_nuclei[0], plan.relations)
+            or resolver.resolve(action_nuclei[0].source_span_ids[0]).raw_text != action.removesuffix('。')):
+        return ()
+    indices = {n.nucleus_id: n for n in plan.nuclei if n.source_fields == ('memo',) and len(n.source_span_ids) == 1}
+    pairs = tuple((r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations
+                  if r.type == 'contrast' and r.grounding_kind == 'user_stated_relation'
+                  and r.from_nucleus_id in indices and r.to_nucleus_id in indices)
+    if len(pairs) != 2 or len({n for pair in pairs for n in pair}) != 4:
+        return ()
+    targets, reactions = zip(*pairs, strict=True)
+    rows = _source_grounded_received_contrast_rows(targets, reactions, indices, resolver)
+    if len(rows) != 2 or rows[0][2] == rows[1][2]:
+        return ()
+    refs = []
+    for event_id, reaction_id, *_ in rows:
+        span, = indices[event_id].source_span_ids
+        ref = resolver.qualified_ref(span)
+        if (indices[reaction_id].source_span_ids != (span,)
+                or ref.source_envelope_id != thread.original.envelope.envelope_id):
+            return ()
+        refs.append(ref.evidence.evidence_id)
+    return tuple(zip(rows, refs, strict=True))
+
+
+def preserve_received_opening_with_separate_action(reply, request, thread_request):
+    """Keep an independent work entry separate from two received events."""
+    from emlis_ai_grounded_human_reception import _RECEIVED_EVENT_LINK_TEXT
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import original_meaning_plan
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or 'そしてその結果として' not in reply.text:
+        return reply
+    thread = admit_emlis_thread(thread_request)
+    control = thread.control
+    if thread.answers or control.admitted_history or control.frame_feedback_sources or control.interpretation_corrections:
+        return reply
+    original = thread.original.normalized_current_input
+    memo, action = original['memo'].strip(), original['memo_action'].strip()
+    performed = _ANSWERED_INDEPENDENT_ACTION.fullmatch(action)
+    visible = _top_level_text(reply.text)
+    if (performed is None or not visible or not 0 < len(memo) <= 240
+            or not source_context_allows_finite_hints(memo, action) or '結果' in memo or '結果' in action):
+        return reply
+    witnessed = _independent_action_contrast_rows(thread, original_meaning_plan(thread), action)
+    if not witnessed:
+        return reply
+    events = '|'.join(re.escape(row[2]) for row, _ in witnessed)
+    act = re.escape(performed['object'] + 'を' + performed['verb'])
+    if not re.search(rf'{act}(?:する|す)という具体的な作業をされたこと[、，]?[ \t]*'
+                     rf'そしてその結果として(?:{events})(?:り|こと)', visible):
+        return reply
+    first, second = (event + _RECEIVED_EVENT_LINK_TEXT[link] + '、' + feeling
+                     for (_, _, event, feeling, link), _ in witnessed)
+    past = action.removesuffix('。').removesuffix('しました') + 'した'
+    text = f'{past}んですね。\n\n{first}。{second}ことも、Emlisは受け止めています。'
+    try:
+        return validate_reply(replace(reply, text=text), request)
+    except NaturalReplyError:
+        return reply
+
+
 def preserve_received_answers_with_separate_action(reply, request, prepared, thread_request):
     """Keep a scoped feeling and an authored appointment separate from a performed act."""
-    from emlis_ai_grounded_human_reception import (
-        _RECEIVED_EVENT_LINK_TEXT, _source_grounded_received_contrast_rows,
-    )
-    from emlis_ai_grounded_observation_plan import _source_independent_performed_action, _top_level_text
+    from emlis_ai_grounded_human_reception import _RECEIVED_EVENT_LINK_TEXT
+    from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_answer_update import _FEELING, prepare_emlis_meaning, q3_answer_prefix_control
     from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -4821,10 +4887,12 @@ def preserve_received_answers_with_separate_action(reply, request, prepared, thr
         return reply
     stem = re.escape(first['feeling'].removesuffix('かった'))
     act = re.escape(performed['object'] + 'を' + performed['verb'])
-    if not re.search(rf'{act}(?:する|す|した)(?:作業|こと)(?:そのもの)?(?:は|が)[、，]?[ \t]*'
-                     rf'(?:とても|確かに|少し|やはり)?[ \t]*{stem}'
-                     r'(?:かった(?:です|んですね|と感じておられたようです)'
-                     r'|く感じ(?:たんですね|られたようです))[。．.]', visible):
+    action_attribution = re.search(rf'{act}(?:する|す|した)(?:作業|こと)(?:そのもの)?(?:は|が)[、，]?[ \t]*'
+                                   rf'(?:とても|確かに|少し|やはり)?[ \t]*{stem}'
+                                   r'(?:かった(?:です|んですね|と感じておられたようです)'
+                                   r'|く感じ(?:たんですね|られたようです))[。．.]', visible)
+    grouped_heaviness = first['feeling'] == '重かった' and '重たい' in visible
+    if not (action_attribution or grouped_heaviness):
         return reply
 
     appointment = ''
@@ -4846,35 +4914,20 @@ def preserve_received_answers_with_separate_action(reply, request, prepared, thr
         prefix = q3_answer_prefix_control(control, 1)
         first_meaning = prepare_emlis_meaning(replace(thread_request, emlis_thread=prefix))
 
-    plan = first_meaning.original_plan
-    resolver = first_meaning.thread.resolver()
-    action_nuclei = tuple(n for n in plan.nuclei if 'memo_action' in n.source_fields)
-    if (len(action_nuclei) != 1 or not _source_independent_performed_action(action_nuclei[0], plan.relations)
-            or resolver.resolve(action_nuclei[0].source_span_ids[0]).raw_text != action.removesuffix('。')):
+    witnessed = _independent_action_contrast_rows(first_meaning.thread, first_meaning.original_plan, action)
+    if not witnessed:
         return reply
-    indices = {n.nucleus_id: n for n in plan.nuclei if n.source_fields == ('memo',) and len(n.source_span_ids) == 1}
-    pairs = tuple((r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations
-                  if r.type == 'contrast' and r.grounding_kind == 'user_stated_relation'
-                  and r.from_nucleus_id in indices and r.to_nucleus_id in indices)
-    if len(pairs) != 2 or len({n for pair in pairs for n in pair}) != 4:
-        return reply
-    targets, reactions = zip(*pairs, strict=True)
-    rows = _source_grounded_received_contrast_rows(targets, reactions, indices, resolver)
-    if len(rows) != 2:
-        return reply
+    pairs = tuple(row[:2] for row, _ in witnessed)
     first_target = questions[0].decision.affected_meaning_refs
     if first_target not in pairs:
         return reply
-    rows = (rows[1], rows[0]) if first_target == pairs[1] else rows
-    for question, answer, (event_id, reaction_id, event, _, _) in zip(
-            questions, answers, rows[:len(answers)], strict=True):
-        span, = indices[event_id].source_span_ids
-        ref = resolver.qualified_ref(span)
-        if (indices[reaction_id].source_span_ids != (span,)
-                or ref.source_envelope_id != thread.original.envelope.envelope_id
-                or question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
+    if first_target == pairs[1]:
+        witnessed = witnessed[::-1]
+    for question, answer, ((event_id, reaction_id, event, _, _), evidence_ref) in zip(
+            questions, answers, witnessed[:len(answers)], strict=True):
+        if (question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
                 or question.decision.affected_meaning_refs != (event_id, reaction_id)
-                or question.decision.supporting_evidence_refs != (ref.evidence.evidence_id,)
+                or question.decision.supporting_evidence_refs != (evidence_ref,)
                 or answer.source.question_id != question.question_id
                 or question.prompt_private != f'「{event}」は、あなたにはどんな意味として届きましたか。'):
             return reply
@@ -4890,14 +4943,20 @@ def preserve_received_answers_with_separate_action(reply, request, prepared, thr
     if (item.operation != 'ADD' or item.binding_kind != 'QUESTION_FOCUS'
             or item.temporal_binding.about_time != 'ORIGINAL_OCCASION'
             or item.temporal_binding.anchor_source_ref != thread.original.envelope.envelope_id
-            or item.target_meaning_refs != (rows[0][0],)):
+            or item.target_meaning_refs != (witnessed[0][0][0],)):
         return reply
 
-    (_, _, event, reaction, link), (_, _, other_event, other_reaction, other_link) = rows
+    ((_, _, event, reaction, link), _), ((_, _, other_event, other_reaction, other_link), _) = witnessed
     if not reaction.endswith('かった') or not other_reaction.endswith(('かった', 'だった')):
         return reply
-    if event == other_event or first['feeling'] in memo or first['feeling'] in action:
+    if first['feeling'] in memo or first['feeling'] in action:
         return reply
+    if not action_attribution:
+        quoted = ''.join(rf'「{re.escape(e + _RECEIVED_EVENT_LINK_TEXT[c])}[、，]?{re.escape(f)}」[、，]?[ \t]*'
+                         for e, f, c in ((event, reaction, link), (other_event, other_reaction, other_link)))
+        if ('重たい' in memo or '重たい' in action
+                or not re.search(quoted + r'という[、，]?[ \t]*とても複雑で重たい(?:気持ち|感覚)', reply.text)):
+            return reply
     text = (f'{event}{_RECEIVED_EVENT_LINK_TEXT[link]}、{reaction[:-3]}くて、そのときは{first["feeling"]}んですね。'
             f'{other_event}{_RECEIVED_EVENT_LINK_TEXT[other_link]}、{other_reaction}ことも、Emlisは受け止めています。')
     if appointment:

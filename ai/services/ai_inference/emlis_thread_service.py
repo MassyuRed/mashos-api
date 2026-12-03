@@ -1573,6 +1573,7 @@ class EmlisThreadService:
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
             preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
+            preserve_received_opening_with_separate_action,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1995,6 +1996,12 @@ class EmlisThreadService:
                     else:
                         provider_evidence['provider_reply_text'] = candidate.text
                         candidate = preserved
+            elif (self.paid_question_policy and response_stage == 'PRE_QUESTION' and not history_line
+                    and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
+                preserved = preserve_received_opening_with_separate_action(candidate, material, thread_request)
+                if preserved != candidate:
+                    provider_evidence['provider_reply_text'] = candidate.text
+                    candidate = preserved
             if history_line:
                 provider_evidence['provider_reply_text'] = candidate.text
                 candidate = with_history(candidate)

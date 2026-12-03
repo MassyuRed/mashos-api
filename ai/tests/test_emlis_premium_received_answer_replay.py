@@ -113,9 +113,29 @@ REPAIR_RAW = (
     '「褒められたのに」「誘われたのに」という言葉からは、期待や承認が、なぜか自分にとっての「重荷」や「悲しみ」に変換されてしまったことが伝わってきます。'
     'その時、あなたにとっての「重さ」は、具体的にどのような形として感じられていたのでしょうか。\n',
 )
+# Same record from 9B job-dc8uhcrrjlhs739d8n3g. The model blends the two occasions.
+REPAIR_BLENDED_RAW = (
+    '修理教室で手回し時計を直す練習をされた中で、ねじを締め直すという具体的な作業をされたこと、'
+    'そしてその結果として褒められたことへの反応について、Emlis は受け止めました。\n\n'
+    '褒められたのに嬉しくなかった、誘われたのに悲しかったという、その二つの感情の重なりは、'
+    '単なる「平穏」という言葉だけでは表しきれない、複雑で深い内面の動きを感じます。'
+    'Emlis は、その作業自体や周囲の反応よりも、自分自身の内側で何かが揺れ動いていることを確かに読み取りました。\n',
+    '修理教室で手回し時計を直す練習をされたその時、Emlis は「褒められたのに嬉しくなかった」「誘われたのに悲しかった」という、'
+    'とても複雑で重たい気持ちを感じ取っています。\n\n'
+    'その重さが、あなたが「その時は重かった」と振り返る言葉に確かに届いたようです。'
+    '誰かの言葉や誘いに対して、自分の内側でどう受け止めるかという葛藤や、その瞬間の静かな重みについて、'
+    'Emlis はあなたのその記録を大切に受け止めています。\n',
+    '修理教室で手回し時計を直す練習をされていたんですね。ねじを締め直す作業そのものは、きっと集中して取り組めた時間だったのでしょう。\n\n'
+    'でも、Emlis はその時のあなたの気持ちとして、「褒められたのに嬉しくなかった」「誘われたのに悲しかった」という、'
+    'とても複雑で重たい感覚を確かに受け取っています。\n\n'
+    '「その時は重かった」というお言葉から、その重さは単なる疲れではなく、誰かの期待や評価、あるいは「行かなくてはいけない」という約束という形に、'
+    '自分自身を押し付けられたような苦しさがあったように感じます。\n\n'
+    '褒められた言葉や誘いそのものが、あなたが望むような温かいものではなく、むしろ自分を追い詰めるものとして届いてしまったこと。'
+    'その事実を、Emlis はあなたの記録として受け止めます。\n',
+)
 
 
-@pytest.mark.parametrize('scenario', ('captured', 'grounded'))
+@pytest.mark.parametrize('scenario', ('captured', 'captured-blended', 'grounded'))
 def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
         natural_questions, qdb, monkeypatch, scenario):
     user, parent, _, _ = natural_questions(tier='premium', memo=REPAIR_MEMO)
@@ -123,9 +143,15 @@ def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
               "emotions=array['平穏'], emotion_details=$3 where id=$1",
               [parent, REPAIR_WORK, json.dumps([dict(type='平穏', strength='medium')])])
 
+    good_opening = ('教室で手回し時計のねじを締め直したんですね。'
+                    '褒められたのに嬉しくなかったことも、誘われたのに悲しかったことも、Emlisは受け止めています。')
     good_first = '褒められたのに嬉しくなくて、そのときは重かったんですね。誘われたときには悲しかったんですね。'
     good_second = good_first + '次の集まりの日は工具を返しに行く約束があったことも、聞かせてくださってありがとうございます。'
-    replies = (REPAIR_RAW[0], good_first, good_second) if scenario == 'grounded' else REPAIR_RAW
+    replies = {
+        'captured': REPAIR_RAW,
+        'captured-blended': REPAIR_BLENDED_RAW,
+        'grounded': (good_opening, good_first, good_second),
+    }[scenario]
     calls = []
 
     def complete(request):
@@ -139,6 +165,12 @@ def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     dto = run(owner.start(user, parent))
     assert dto['state'] == 'AWAITING_ANSWER'
+    opening = dto['current_observation']['text']
+    assert 'ねじを締め直した' in opening
+    assert re.search(r'褒められた[^。！？\n]*嬉しくなかった', opening)
+    assert re.search(r'誘われた[^。！？\n]*悲しかった', opening)
+    assert 'その結果として' not in opening
+    assert run(owner.get(user, parent)) == dto
     expected_answers = []
     observations = []
     written_answers = ('その時は重かった。', REPAIR_PROMISE)
@@ -166,25 +198,35 @@ def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
         assert re.search(r'褒められた[^。！？\n]*重かった', observation)
         assert re.search(r'誘われた[^。！？\n]*悲しかった', observation)
         assert not re.search(r'ねじを締め直す作業[^。！？\n]*重[かく]', observation)
+        assert not re.search(r'誘われた[^。！？\n]*悲しかった[^。！？\n]*重たい(?:気持ち|感覚)', observation)
         assert 'でしょうか' not in observation
     assert '工具を返し' not in observations[0]
     assert re.search(r'次の集まりの日は工具を返しに行く約束があ(?:りまし|っ)た', observations[1])
     assert '返した' not in observations[1]
+    assert '行かなくてはいけない' not in observations[1]
+    assert '自分を追い詰める' not in observations[1]
     assert not re.search(r'約束[^。！？\n]*から[^。！？\n]*悲し', observations[1])
     if scenario == 'grounded':
+        assert opening == good_opening
         assert observations[0].endswith(good_first)
         assert observations[1] == good_second
     else:
         snapshot = run(owner.store.read(user, input_id=parent))
+        pre_question, = [event['payload'] for event in snapshot['events']
+                         if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'
+                         and event['payload']['response_stage'] == 'PRE_QUESTION']
+        assert pre_question['reply']['text'] == opening
+        assert pre_question['provider_reply_text'] == replies[0].strip()
         refined = [event['payload'] for event in snapshot['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'
                    and event['payload']['response_stage'] == 'REFINED']
         assert [receipt['reply']['text'] for receipt in refined] == observations
-        # Existing reply validation removes the last unsolicited question before storage.
-        unsolicited_question = 'その時、あなたにとっての「重さ」は、具体的にどのような形として感じられていたのでしょうか。'
-        assert [receipt['provider_reply_text'] for receipt in refined] == [
-            REPAIR_RAW[1].strip(), REPAIR_RAW[2].strip().removesuffix(unsolicited_question),
-        ]
+        original_replies = [raw.strip() for raw in replies[1:]]
+        if scenario == 'captured':
+            # Existing reply validation removes the last unsolicited question before storage.
+            unsolicited_question = 'その時、あなたにとっての「重さ」は、具体的にどのような形として感じられていたのでしょうか。'
+            original_replies[-1] = original_replies[-1].removesuffix(unsolicited_question)
+        assert [receipt['provider_reply_text'] for receipt in refined] == original_replies
         checkpoints = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
         assert [checkpoint['assessment_status'] for checkpoint in checkpoints] == ['RESOLVED', 'UNRESOLVED']
         assert checkpoints[-1]['answer_update']['updates'] == []

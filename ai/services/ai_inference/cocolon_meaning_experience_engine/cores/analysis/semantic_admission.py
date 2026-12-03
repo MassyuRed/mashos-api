@@ -4339,6 +4339,10 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
     """Name the condition the person wrote on both sides of the comparison."""
     if positive == negative:
         return None
+    if godan and positive.endswith('だった'):
+        height = positive.removesuffix('だった')
+        if re.fullmatch(_PLACEMENT_HEIGHT, height) and negative == height + 'ではなかった':
+            return height, f'{height}かどうか'
     for affirmative, opposite in (
         ('る', 'ない'), ('あった', 'なかった'), ('届いた', '届かなかった'),
         ('空いた', '空かなかった'), ('間に合った', '間に合わなかった'), ('だった', 'ではなかった'),
@@ -4359,10 +4363,6 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
         container = fit['container']
         if negative == container + 'に入らなかった':
             return f'{container}に入る', f'{container}に入るかどうか'
-    if godan and positive.endswith('だった'):
-        height = positive.removesuffix('だった')
-        if re.fullmatch(_PLACEMENT_HEIGHT, height) and negative == height + 'ではなかった':
-            return height, f'{height}かどうか'
     return None
 
 
