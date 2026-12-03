@@ -4593,11 +4593,12 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 start, end = match.span('readout')
                 text = text[:start] + text[end:]
     if '中程度' not in current and '中程度' not in history:
-        selected = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
+        medium = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'medium'}
         for match in reversed(tuple(_INITIAL_STRENGTH_READOUT.finditer(_top_level_text(text)))):
-            if match['emotion'] in selected:
+            if match['emotion'] in medium:
                 transition = '' if match['closing'] == 'です。' else 'でも、'
                 text = text[:match.start()] + transition + text[match.end():]
+        selected = set(original.get('emotions', ()))
         for match in reversed(tuple(_INITIAL_SHARED_STRENGTH_READOUT.finditer(_top_level_text(text)))):
             emotions = set(re.split('[とや・]', match['emotions']))
             if len(emotions) > 1 and emotions <= selected:
@@ -4605,7 +4606,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 text = text[:start] + 'が' + text[end:]
         if free_reception and not records:
             for match in reversed(tuple(_INITIAL_SINGLE_STRENGTH_READOUT.finditer(_top_level_text(text)))):
-                if match['emotion'] in selected:
+                if match['emotion'] in medium:
                     start, end = match.span('readout')
                     text = text[:start] + text[end:]
     if free_reception and not records:
@@ -4779,6 +4780,127 @@ def preserve_distinct_received_answer_occasions(reply, request, prepared):
     event, feeling = answered[-1]
     text = (''.join(earlier) + f'{event}ときは{feeling}んですね。'
             'それぞれの場面で感じたことを、Emlisは大切に受け止めています。')
+    try:
+        return validate_reply(replace(reply, text=text), request)
+    except NaturalReplyError:
+        return reply
+
+
+_ANSWERED_INDEPENDENT_ACTION = re.compile(
+    r'(?:[^。、！？\sを]{1,30}で)?(?:[^。、！？\sを]{1,32}の)?'
+    r'(?P<object>[^。、！？\sをの]{1,20})を(?P<verb>[一-鿿々][一-鿿々ぁ-ゖ]{0,14})しました。?')
+_ANSWERED_UPCOMING_APPOINTMENT = re.compile(
+    r'(?:次の[^。、！？\s]{1,28}の日|来週|来月|明日|明後日)(?:は|に)[、，]?[ \t]*'
+    r'[^。！？\r\n]{2,68}約束がありました。?')
+
+
+def preserve_received_answers_with_separate_action(reply, request, prepared, thread_request):
+    """Keep a scoped feeling and an authored appointment separate from a performed act."""
+    from emlis_ai_grounded_human_reception import (
+        _RECEIVED_EVENT_LINK_TEXT, _source_grounded_received_contrast_rows,
+    )
+    from emlis_ai_grounded_observation_plan import _source_independent_performed_action, _top_level_text
+    from .emlis_answer_update import _FEELING, prepare_emlis_meaning, q3_answer_prefix_control
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None:
+        return reply
+    thread = prepared.thread
+    control = thread.control
+    answers = thread.answers
+    original = thread.original.normalized_current_input
+    memo, action = original['memo'].strip(), original['memo_action'].strip()
+    if (len(answers) not in (1, 2) or control.admitted_history or control.frame_feedback_sources
+            or control.interpretation_corrections or prepared.checkpoint.inactive_claim_refs
+            or not 0 < len(memo) <= 240 or not source_context_allows_finite_hints(memo, action)):
+        return reply
+    first = _ANSWER_OCCASION_FEELING.fullmatch(answers[0].source.answer_text_private.strip())
+    performed = _ANSWERED_INDEPENDENT_ACTION.fullmatch(action)
+    visible = _top_level_text(reply.text)
+    if first is None or not _FEELING.fullmatch(first['feeling']) or performed is None or not visible:
+        return reply
+    stem = re.escape(first['feeling'].removesuffix('かった'))
+    act = re.escape(performed['object'] + 'を' + performed['verb'])
+    if not re.search(rf'{act}(?:する|す|した)(?:作業|こと)(?:そのもの)?(?:は|が)[、，]?[ \t]*'
+                     rf'(?:とても|確かに|少し|やはり)?[ \t]*{stem}(?:かった|く感じ)', visible):
+        return reply
+
+    appointment = ''
+    first_meaning = prepared
+    questions = control.question_control_context.issued_questions
+    if len(questions) != len(answers):
+        return reply
+    if len(answers) == 2:
+        appointment = answers[1].source.answer_text_private.strip()
+        checkpoint = prepared.checkpoint
+        update = checkpoint.answer_update
+        if (_ANSWERED_UPCOMING_APPOINTMENT.fullmatch(appointment) is None
+                or not source_context_allows_finite_hints(appointment)
+                or checkpoint.assessment_status != 'UNRESOLVED' or update is None or update.updates
+                or tuple(part.reason_code for part in checkpoint.unresolved_parts) != ('answer_syntax_unsupported',)
+                or update.question_ref != questions[1].question_id
+                or update.answer_source_ref != answers[1].envelope.envelope_id):
+            return reply
+        prefix = q3_answer_prefix_control(control, 1)
+        first_meaning = prepare_emlis_meaning(replace(thread_request, emlis_thread=prefix))
+
+    plan = first_meaning.original_plan
+    resolver = first_meaning.thread.resolver()
+    action_nuclei = tuple(n for n in plan.nuclei if 'memo_action' in n.source_fields)
+    if (len(action_nuclei) != 1 or not _source_independent_performed_action(action_nuclei[0], plan.relations)
+            or resolver.resolve(action_nuclei[0].source_span_ids[0]).raw_text != action.removesuffix('。')):
+        return reply
+    indices = {n.nucleus_id: n for n in plan.nuclei if n.source_fields == ('memo',) and len(n.source_span_ids) == 1}
+    pairs = tuple((r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations
+                  if r.type == 'contrast' and r.grounding_kind == 'user_stated_relation'
+                  and r.from_nucleus_id in indices and r.to_nucleus_id in indices)
+    if len(pairs) != 2 or len({n for pair in pairs for n in pair}) != 4:
+        return reply
+    targets, reactions = zip(*pairs, strict=True)
+    rows = _source_grounded_received_contrast_rows(targets, reactions, indices, resolver)
+    if len(rows) != 2:
+        return reply
+    first_target = questions[0].decision.affected_meaning_refs
+    if first_target not in pairs:
+        return reply
+    rows = (rows[1], rows[0]) if first_target == pairs[1] else rows
+    for question, answer, (event_id, reaction_id, event, _, _) in zip(
+            questions, answers, rows[:len(answers)], strict=True):
+        span, = indices[event_id].source_span_ids
+        ref = resolver.qualified_ref(span)
+        if (indices[reaction_id].source_span_ids != (span,)
+                or ref.source_envelope_id != thread.original.envelope.envelope_id
+                or question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
+                or question.decision.affected_meaning_refs != (event_id, reaction_id)
+                or question.decision.supporting_evidence_refs != (ref.evidence.evidence_id,)
+                or answer.source.question_id != question.question_id
+                or question.prompt_private != f'「{event}」は、あなたにはどんな意味として届きましたか。'):
+            return reply
+
+    checkpoint = first_meaning.checkpoint
+    update = checkpoint.answer_update
+    if (checkpoint.assessment_status != 'RESOLVED' or checkpoint.unresolved_parts
+            or checkpoint.inactive_claim_refs or update is None or len(update.updates) != 1
+            or update.question_ref != questions[0].question_id
+            or update.answer_source_ref != answers[0].envelope.envelope_id):
+        return reply
+    item, = update.updates
+    if (item.operation != 'ADD' or item.binding_kind != 'QUESTION_FOCUS'
+            or item.temporal_binding.about_time != 'ORIGINAL_OCCASION'
+            or item.temporal_binding.anchor_source_ref != thread.original.envelope.envelope_id
+            or item.target_meaning_refs != (rows[0][0],)):
+        return reply
+
+    (_, _, event, reaction, link), (_, _, other_event, other_reaction, other_link) = rows
+    if not reaction.endswith('かった') or not other_reaction.endswith(('かった', 'だった')):
+        return reply
+    if event == other_event or first['feeling'] in memo or first['feeling'] in action:
+        return reply
+    text = (f'{event}{_RECEIVED_EVENT_LINK_TEXT[link]}、{reaction[:-3]}くて、そのときは{first["feeling"]}んですね。'
+            f'{other_event}{_RECEIVED_EVENT_LINK_TEXT[other_link]}、{other_reaction}ことも、Emlisは受け止めています。')
+    if appointment:
+        promise = appointment.removesuffix('。').removesuffix('ありました')
+        text += f'\n\n{promise}あったことも、聞かせてくださってありがとうございます。'
     try:
         return validate_reply(replace(reply, text=text), request)
     except NaturalReplyError:

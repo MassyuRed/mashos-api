@@ -1,5 +1,6 @@
 """Replay the recorded, fictional Premium case from the approved 9B probe."""
 import json
+import re
 
 import httpx
 import pytest
@@ -90,3 +91,97 @@ def test_premium_real_9b_answers_keep_each_authored_occasion_on_reread(
     else:
         assert observations[0].endswith(good_follow)
         assert observations[1:] == [good_second, good_final]
+
+
+# Fictional repair-class record from 9B job-dc8u5letlv9c739f6qlg at f17c839.
+REPAIR_MEMO = '修理教室で手回し時計を直す練習をしました。褒められたのに、嬉しくなかった。誘われたのに、悲しかった。'
+REPAIR_WORK = '教室で手回し時計のねじを締め直しました。'
+REPAIR_PROMISE = '次の集まりの日は工具を返しに行く約束がありました。'
+REPAIR_RAW = (
+    '修理教室で手回し時計を直す練習をされた中で、ねじを締め直すという具体的な作業をされたこと、'
+    'そしてその結果として褒められたり誘われたりする場面があったこと、それらを記録されていますね。\n\n'
+    'その中で、特に「褒められたのに嬉しくなかった」「誘われたのに悲しかった」という、期待とは逆の感情が湧いてきた点に、'
+    'Emlis は強く触れられます。普段の練習や作業への集中が、周囲からの反応によって揺さぶられた様子が伝わってきます。\n\n'
+    'Emlis は、その作業自体に込めた意気込みや、その後の複雑な気持ちの重なりを、そのまま受け止めています。\n',
+    '修理教室で手回し時計を直す練習をされていたんですね。ねじを締め直す作業そのものが、とても重く感じられたようです。\n\n'
+    '褒められたことにも、誘われたことにも、嬉しさや悲しさといった感情が湧いてこなかった。'
+    'その「重さ」が、あなたの心の中に確かにあることを Emlis は受け止めました。\n',
+    '修理教室で手回し時計を直す練習をされていたんですね。'
+    'その時の出来事として、ねじを締め直す作業は確かに重かったと感じておられたようです。\n\n'
+    '褒められたことに対して嬉しくなかった、誘われたことに対して悲しかったという、二つの感情が重なり合っている記録を読みました。'
+    'Emlis は、その「重さ」が、単なる作業の難しさではなく、周囲との関係性や自分の内面にある何かが絡み合っているように受け取れます。\n\n'
+    '「褒められたのに」「誘われたのに」という言葉からは、期待や承認が、なぜか自分にとっての「重荷」や「悲しみ」に変換されてしまったことが伝わってきます。'
+    'その時、あなたにとっての「重さ」は、具体的にどのような形として感じられていたのでしょうか。\n',
+)
+
+
+@pytest.mark.parametrize('scenario', ('captured', 'grounded'))
+def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
+        natural_questions, qdb, monkeypatch, scenario):
+    user, parent, _, _ = natural_questions(tier='premium', memo=REPAIR_MEMO)
+    qdb.query("update public.emotions set memo_action=$2, category=array['生活'], "
+              "emotions=array['平穏'], emotion_details=$3 where id=$1",
+              [parent, REPAIR_WORK, json.dumps([dict(type='平穏', strength='medium')])])
+
+    good_first = '褒められたのに嬉しくなくて、そのときは重かったんですね。誘われたときには悲しかったんですね。'
+    good_second = good_first + '次の集まりの日は工具を返しに行く約束があったことも、聞かせてくださってありがとうございます。'
+    replies = (REPAIR_RAW[0], good_first, good_second) if scenario == 'grounded' else REPAIR_RAW
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': replies[len(calls) - 1]}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='replay-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    dto = run(owner.start(user, parent))
+    assert dto['state'] == 'AWAITING_ANSWER'
+    expected_answers = []
+    observations = []
+    written_answers = ('その時は重かった。', REPAIR_PROMISE)
+    for index, (event, written) in enumerate(zip(('褒められた', '誘われた'), written_answers, strict=True), 1):
+        question = dto['pending_question']
+        assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        expected_answers.append((question['question_id'], written))
+        dto = run(answer(owner, user, dto, written, f'premium-repair-answer-{index}'))
+        observations.append(dto['current_observation']['text'])
+        assert run(owner.get(user, parent)) == dto
+        if index == 1:
+            assert dto['answer_assessment'] == 'RESOLVED' and dto['meaning_updated']
+            assert dto['can_continue'] and not dto['pending_question']
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key='premium-repair-continue'))
+
+    assert dto['state'] == 'COMPLETED'
+    assert dto['issued_count'] == 2 and not dto['can_continue'] and dto['pending_question'] is None
+    assert dto['answer_assessment'] == 'UNRESOLVED' and not dto['meaning_updated']
+    assert [(row['question_id'], row['text']) for row in dto['timeline'] if row['kind'] == 'ANSWER'] == expected_answers
+    assert len(calls) == 3
+
+    for observation in observations:
+        assert re.search(r'褒められた[^。！？\n]*嬉しくな[かく]', observation)
+        assert re.search(r'褒められた[^。！？\n]*重かった', observation)
+        assert re.search(r'誘われた[^。！？\n]*悲しかった', observation)
+        assert not re.search(r'ねじを締め直す作業[^。！？\n]*重[かく]', observation)
+        assert 'でしょうか' not in observation
+    assert '工具を返し' not in observations[0]
+    assert re.search(r'次の集まりの日は工具を返しに行く約束があ(?:りまし|っ)た', observations[1])
+    assert '返した' not in observations[1]
+    assert not re.search(r'約束[^。！？\n]*から[^。！？\n]*悲し', observations[1])
+    if scenario == 'grounded':
+        assert observations[0].endswith(good_first)
+        assert observations[1] == good_second
+    else:
+        snapshot = run(owner.store.read(user, input_id=parent))
+        refined = [event['payload'] for event in snapshot['events']
+                   if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'
+                   and event['payload']['response_stage'] == 'REFINED']
+        assert [receipt['reply']['text'] for receipt in refined] == observations
+        assert [receipt['provider_reply_text'] for receipt in refined] == [raw.strip() for raw in REPAIR_RAW[1:]]
+        checkpoints = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
+        assert [checkpoint['assessment_status'] for checkpoint in checkpoints] == ['RESOLVED', 'UNRESOLVED']
+        assert checkpoints[-1]['answer_update']['updates'] == []
+        assert [part['reason_code'] for part in checkpoints[-1]['unresolved_parts']] == ['answer_syntax_unsupported']

@@ -292,9 +292,13 @@ def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case
     assert all(x not in public for x in ("source_prefix_ref", "material_json", "NATURAL_REPLY", "self-hosted-test-4b"))
 
 
-@pytest.mark.parametrize('variant', ['stored-replay', 'another-pair', 'authored', 'quoted', 'tempered', 'old-receipt'])
+@pytest.mark.parametrize(('variant', 'tier'), [
+    ('stored-replay', 'free'), ('another-pair', 'free'), ('authored', 'free'),
+    ('quoted', 'free'), ('tempered', 'free'), ('old-receipt', 'free'),
+    ('unequal-strengths', 'free'), ('unequal-strengths', 'plus'),
+])
 def test_initial_shared_strength_uses_the_authored_feelings_without_reading_the_scale(
-        natural_case, qdb, monkeypatch, variant):
+        natural_case, qdb, monkeypatch, variant, tier):
     from cocolon_meaning_experience_engine import natural_reply
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
@@ -322,9 +326,11 @@ def test_initial_shared_strength_uses_the_authored_feelings_without_reading_the_
         expected = raw
 
     user, parent, _, _ = natural_case
-    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    strengths = ('weak', 'strong') if variant == 'unequal-strengths' else ('medium', 'medium')
+    qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
     qdb.query("update public.emotions set memo=$2,memo_action='',emotions=$3,emotion_details=$4 where id=$1", [
-        parent, memo, emotions, json.dumps([dict(type=label, strength='medium') for label in emotions])])
+        parent, memo, emotions, json.dumps([dict(type=label, strength=strength)
+                                           for label, strength in zip(emotions, strengths, strict=True)])])
     sent = []
 
     def transport(request):
@@ -335,7 +341,7 @@ def test_initial_shared_strength_uses_the_authored_feelings_without_reading_the_
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=variant == 'unequal-strengths')
 
     async def rpc(name, payload, **kwargs):
         if any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
