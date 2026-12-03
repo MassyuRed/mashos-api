@@ -43,6 +43,16 @@ _FACTOR_PATTERN = r'[\w・ ]{2,32}'
 _FACTOR = re.compile(_FACTOR_PATTERN)
 _OPTION = r'(?P<option>[\w・ ]{2,40})'
 _OBSERVED_OUTCOME_LINK = r'(?:、実際に|ました。(?:実際に)?)'
+_SELF = ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ', '自分')
+_OPTION_TIME_TOPIC = re.compile(r'^(?:今回|当時|当日|今日|昨日|[こそ]の(?:日|時))[はも]')
+_OPTION_SUBJECT = re.compile(
+    rf'(?P<actor>{"|".join(_SELF)}|みんな|誰か|あなた|'
+    r'[\w・]+?(?:さん|ちゃん|くん|さま)|'
+    r'(?:あの|この|その)?[一-鿿々ァ-ヺー]+(?:の[一-鿿々ァ-ヺー]+)*)'
+    r'(?P<particle>は|が(?!けの)|も)(?P<rest>.+)')
+_OPTION_RELATIVE_CLAUSE = re.compile(
+    r'[\w・ ]*?(?:[ぁ-ゖ]た|[いん]だ|ある|いる|する|くる|[えけげせぜてでねへべぺめれ]る)'
+    r'[一-鿿々ァ-ヺー][\w・ ]*')
 
 
 def _original_field(fields, span):
@@ -62,19 +72,28 @@ def _independent_grounding(fields, axis, excluded_records):
                  and source['record'] not in excluded_records), None)
 
 
+def _keeps_author_as_chooser(option):
+    subject = _OPTION_SUBJECT.fullmatch(_OPTION_TIME_TOPIC.sub('', option, count=1))
+    if subject is None or subject['actor'] in _SELF:
+        return True
+    # 「相手が提示した案」 names who proposed the option within its noun
+    # phrase. 「相手は短い案を選んだ」 changes the chooser of the sentence.
+    return subject['particle'] == 'が' and _OPTION_RELATIVE_CLAUSE.fullmatch(subject['rest']) is not None
+
+
 def _match_choice(text, first=None, second=None):
     first_factor = rf'(?P<first>{re.escape(first) if first is not None else _FACTOR_PATTERN})'
     second_factor = rf'(?P<second>{re.escape(second) if second is not None else _FACTOR_PATTERN})'
     coexistence = re.fullmatch(
         rf'私は、{first_factor}と{second_factor}を両立できると判断して、'
         rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=first)と(?P=second)を両立できました)。', text)
-    if coexistence:
+    if coexistence and _keeps_author_as_chooser(coexistence['option']):
         return 'COEXISTENCE', coexistence
 
     established_priority = re.fullmatch(
         rf'私は、{second_factor}より{first_factor}を優先して、{_OPTION}を選び'
         rf'(?:ました|{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=second)を確保できませんでした))。', text)
-    if established_priority:
+    if established_priority and _keeps_author_as_chooser(established_priority['option']):
         return 'PRIORITY', established_priority
 
     # The first structure is the one favored, regardless of its written order.
@@ -87,9 +106,7 @@ def _match_choice(text, first=None, second=None):
     for factors in compared:
         for choice in choices:
             priority = re.fullmatch(rf'私は、?{factors}優先し(?:て)?、{choice}。', text)
-            # These forms require a single unqualified nominal option. A subject
-            # or topic in the final clause can change who made the decision.
-            if priority and not re.search('[はが]', priority['option']):
+            if priority and _keeps_author_as_chooser(priority['option']):
                 return 'PRIORITY', priority
     return None, None
 

@@ -1949,6 +1949,32 @@ def _receive_individual_preferences(reply, visible, priors, focus):
         + f'「{focus[0]}」と、そこまでEmlisに聞かせてくださってありがとうございます。'))
 
 
+def _receive_self_understanding_place_opening(reply, prior, focus, opening):
+    """Restore a past preference when the draft shortens the same open focus."""
+    preference = re.fullmatch(r'(?P<place>[^はが]{2,64})は(?P<appraisal>(?:いつも)?好きだ)', prior)
+    activity = focus['activity']
+    place, particle, action = activity.rpartition('で')
+    prefix = focus['focus'].partition(activity)[0]
+    if (preference is None or not (place and particle and action) or not prefix.endswith('場面なら')
+            or opening['view'] not in {prior, f'{preference["place"]}が{preference["appraisal"]}'}
+            or not (preference['place'] == place or preference['place'].endswith(f'の{place}'))):
+        return reply
+    opening_view = re.escape(prefix.removesuffix('なら') + 'で' + action)
+    uncertainty = rf'{opening_view}たくなる(?:の)?か[、，]?[ \t]*まだ分からない'
+    if opening['ending'] == '中、':
+        closing = (rf'{uncertainty}とのこと[、，]?[ \t]*Emlis[ \t]*もその感覚を'
+                   r'(?:共有します|大切に受け止めました)。')
+    else:
+        closing = (rf'その中で[、，]{uncertainty}という点[、，][ \t]*'
+                   r'Emlis[ \t]*はそれが「好き」という気持ちとどう結びついているのか[、，]'
+                   r'大切に受け止めました。')
+    if re.fullmatch(closing, reply.text[opening.end():].strip()) is None:
+        return reply
+    return replace(reply, text=(f'{prior}と思っていたんですね。'
+        f'{activity}たくなるのがどんな場面か、まだ分からないところまで、'
+        'Emlisに聞かせてくださってありがとうございます。'))
+
+
 def preserve_self_understanding_opening_time(reply, material):
     """Keep the prior view and the open focus on the terms the person wrote."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -2078,6 +2104,12 @@ def preserve_self_understanding_opening_time(reply, material):
             return replace(reply, text=grounded_opening)
         return reply
 
+    if (context_version in {FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION}
+            and not action_text.strip() and not source['past_user_records']):
+        received = _receive_self_understanding_place_opening(reply, prior, target_focus, opening)
+        if received != reply:
+            return received
+
     same_view = comparison_text(prior) == comparison_text(opening['view'])
     if can_receive_openly and same_view and visible == reply.text:
         closing = visible[opening.end():]
@@ -2205,7 +2237,7 @@ def preserve_self_understanding_after_skip(reply, material):
     if ((source['current'].get('memo_action') or '').strip()
             or source['current_answers'] or source['past_user_records']):
         return reply
-    written = _written_self_understanding_open_record(source)
+    written = _written_self_understanding_open_views(source)
     if written is None:
         open_views = _written_self_understanding_open_views(source, allow_paragraphs=True)
         if open_views is None or len(open_views[0]) < 2:
@@ -2218,6 +2250,8 @@ def preserve_self_understanding_after_skip(reply, material):
             return reply
         return replace(reply, text=(_past_individual_preference_sentence(priors)
             + f'{focus["focus"]}はまだ分からないということも、Emlisに伝わりました。'))
+    (prior,), authored = written
+    focus = authored['focus']
     personal_appraisal = 'とても温かいお気持ち' in visible and 'とても純粋な部分' in visible
     # A copy of the whole record still needs to be received in the listener's
     # voice when the single added sentence gives the unanswered wish a direction.
@@ -2225,9 +2259,19 @@ def preserve_self_understanding_after_skip(reply, material):
     added = visible.removeprefix(copied)
     copied_with_asserted_wish = (added != visible and re.fullmatch(r'[^。！？\r\n]+。', added)
                                 and _SELF_UNDERSTANDING_ASSERTED_WISH.search(added))
-    if not personal_appraisal and not copied_with_asserted_wish:
+    substituted_topic = False
+    if re.match(r'(?:どんな|どういう|どのような)場面なら', focus):
+        activity = authored['activity']
+        place, separator, short_activity = activity.rpartition('で')
+        activities = [activity]
+        if separator and place in prior and place in visible:
+            activities.append(short_activity)
+        names = '|'.join(map(re.escape, activities))
+        substituted_topic = re.search(
+            rf'「(?:どんな|どういう|どのような)話題なら(?:{names})たくなる(?:の)?か」'
+            r'[はが]?[、，]?\s*まだ(?:見つけられていない|分からない)', reply.text)
+    if not personal_appraisal and not copied_with_asserted_wish and not substituted_topic:
         return reply
-    prior, focus = written
     return replace(reply, text=f'{prior}と思っていたんですね。'
         f'{focus}はまだ分からないということも、Emlisに伝わりました。')
 
@@ -2259,8 +2303,12 @@ def _receive_reported_self_understanding_wish(text, source, question):
         return None
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{authored[1]}はまだ分からない')
     wish_stem = report['wish'].removesuffix('たくない').removesuffix('たい')
+    # In this already attributed condition, the topic to start with is not
+    # another speaker's report. Keep the report's original wording below.
+    topic = re.fullmatch(r'([^はが]+)の話から始め(?:る|られる)', report['condition'])
+    condition_scope = topic[1] if topic else report['condition']
     if (focus is None or focus['activity'] != wish_stem
-            or not source_context_allows_finite_hints(report['condition'], wish_stem)):
+            or not source_context_allows_finite_hints(condition_scope, wish_stem)):
         return None
     speaker = _SELF_UNDERSTANDING_REPORT_SPEAKER[report['speaker']]
     return (f'{report["condition"]}{report["connector"]}、{report["wish"]}と、{speaker}が話したんですね。'
@@ -2659,6 +2707,29 @@ _CURRENT_PRAISE_POSITIVE_FEELING = re.compile(
     r'褒められたこと(?:で|自体(?:が|は))[、，]?[ \t]*'
     r'(?:(?:少し)?(?:嬉|うれ)しかった|(?:嬉|うれ)しい気持ちになった|喜べた)'
     r'(?:ん|の)ですね。')
+_HISTORY_RELATIVE_DAY_NAMES = {
+    '今日': 0, 'きょう': 0, '本日': 0,
+    '昨日': 1, 'きのう': 1, '前日': 1,
+    '一昨日': 2, 'おととい': 2, '前々日': 2,
+}
+_HISTORY_KANJI_DAY_NUMBERS = '一二三四五六七八九十'
+_HISTORY_DAYS_AGO = rf'(?:[0-9０-９]{{1,2}}|[{_HISTORY_KANJI_DAY_NUMBERS}])日前'
+_HISTORY_WEEK_AGO = r'[一1１]週間前'
+
+
+def _history_relative_day_matches(label, current_day, earlier_day):
+    days = (current_day - earlier_day).days
+    if label in _HISTORY_RELATIVE_DAY_NAMES:
+        return days == _HISTORY_RELATIVE_DAY_NAMES[label]
+    if label == '先週':
+        weekday = current_day.weekday()
+        return weekday < days <= weekday + 7
+    if label == '先月':
+        return (current_day.year - earlier_day.year) * 12 + current_day.month - earlier_day.month == 1
+    if label.endswith('週間前'):
+        return days == 7
+    number = label.removesuffix('日前')
+    return days == (int(number) if number.isdecimal() else _HISTORY_KANJI_DAY_NUMBERS.index(number) + 1)
 
 
 def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
@@ -2670,26 +2741,25 @@ def _preserve_initial_history_record_day(reply, records, past_feeling, visible):
     past_at = parse_iso_utc(past_record['metadata'].get('created_at'))
     if current_at is None or past_at is None or past_at >= current_at:
         return reply
-    days = (current_at.astimezone(JST).date() - past_at.astimezone(JST).date()).days
-    today = {'今日', 'きょう', '本日'}
+    current_day = current_at.astimezone(JST).date()
+    earlier_day = past_at.astimezone(JST).date()
     current_mentions_feeling = any(past_feeling in field['text'] for field in current_record['active_fields'])
+    day_labels = '|'.join(_HISTORY_RELATIVE_DAY_NAMES)
     phrasing = re.compile(
-        r'(?<![一-鿿々])(?P<lead>(?P<day>一昨日|おととい|前々日|昨日|きのう|前日|今日|きょう|本日)'
+        rf'(?<![0-9０-９一-鿿々])(?P<lead>(?P<day>{day_labels}|先週|先月|{_HISTORY_DAYS_AGO}|{_HISTORY_WEEK_AGO})'
         r'(?:の記録(?P<particle>では|には|で|に)|は))'
         rf'「{re.escape(past_feeling)}」(?:と(?:記録|書|残)|という記録)')
+    days = (current_day - earlier_day).days
     period = {0: '同じ日の前の記録', 1: '前日の記録', 2: '一昨日の記録'}.get(days, '前の記録')
     text = reply.text
     for match in reversed(tuple(phrasing.finditer(reply.text))):
         start, end = match.span('lead')
         day = match['day']
-        if day in today:
-            # An appraisal written in both records may refer to this one.
-            if current_mentions_feeling:
-                continue
-            claimed_days = 0
-        else:
-            claimed_days = 2 if day in {'一昨日', 'おととい', '前々日'} else 1
-        if days == claimed_days or visible[start:end] != match['lead']:
+        # If both records contain the appraisal, a date outside the well-known
+        # past-day labels may refer to an occasion described in the current record.
+        if (current_mentions_feeling and not _HISTORY_RELATIVE_DAY_NAMES.get(day)
+                or visible[start:end] != match['lead']
+                or _history_relative_day_matches(day, current_day, earlier_day)):
             continue
         particle = match['particle'] or 'では'
         text = text[:start] + period + particle + text[end:]

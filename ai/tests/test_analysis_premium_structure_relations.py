@@ -36,6 +36,8 @@ FACTOR_FIRST = '私は提出期限を手伝いの時間より優先し、後日�
 REVERSE_FACTOR_FIRST = '私は、手伝いの時間を提出期限より優先して、午後の連絡にした。'
 FACTOR_FIRST_OUTCOME = FACTOR_FIRST + '実際に手伝いの時間を確保できませんでした。'
 OTHER_CHOSE = '私は提出期限を手伝いの時間より優先し、相手が後日の連絡を選びました。'
+OTHER_CHOSE_AFTER_PRIORITY = PRIORITY.replace('取引先への連絡を断る方法', '妹は短い案')
+OTHER_CHOSE_AFTER_COEXISTENCE = COEXISTENCE.replace('資料確認', '担当者は短い案')
 UNRELATED = '提出期限を確認し、手伝いの時間に伝票を見ました。'
 ADDED_RESULT = '資料の確認が期限内に終わりました。'
 NOTES = ('提出期限に余裕があったので、私は資料の確認を引き受けた。',
@@ -115,8 +117,18 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
     (PRIORITY, 'PRIORITY', 0, 1, '手伝いの時間を確保できませんでした'),
     (PRIORITY.replace('取引先への連絡を断る方法', '相手が提示した案'),
      'PRIORITY', 0, 1, '手伝いの時間を確保できませんでした'),
+    (COEXISTENCE.replace('資料確認', '同僚が書いた案'),
+     'COEXISTENCE', 0, 1, '提出期限と手伝いの時間を両立できました'),
+    (COEXISTENCE.replace('資料確認', '今回は二人がけの席'),
+     'COEXISTENCE', 0, 1, '提出期限と手伝いの時間を両立できました'),
+    (OTHER_CHOSE_AFTER_PRIORITY, None, None, None, None),
+    (OTHER_CHOSE_AFTER_COEXISTENCE, None, None, None, None),
+    (PRIORITY.replace('取引先への連絡を断る方法', '同僚が取引先への連絡'), None, None, None, None),
+    (PRIORITY.replace('取引先への連絡を断る方法', '今回は妹は短い案'), None, None, None, None),
+    (PRIORITY.replace('取引先への連絡を断る方法', '相手は提示した案'), None, None, None, None),
     (REVERSE, 'PRIORITY', 1, 0, None),
     (FACTOR_FIRST, 'PRIORITY', 0, 1, None),
+    (FACTOR_FIRST.replace('後日の連絡', '相手が提示した案'), 'PRIORITY', 0, 1, None),
     (FACTOR_FIRST.replace('にしました', 'を選びました'), 'PRIORITY', 0, 1, None),
     (REVERSE_FACTOR_FIRST, 'PRIORITY', 1, 0, None),
     (FACTOR_FIRST.replace('にしました', 'にして、実際に手伝いの時間を確保できませんでした'),
@@ -158,6 +170,8 @@ def test_private_review_uses_both_admitted_axes_and_exact_actual_choice(action, 
     (FACTOR_FIRST_OUTCOME, 'PRIORITY', '手伝いの時間を確保できませんでした'),
     (FACTOR_FIRST_OUTCOME.replace('手伝いの時間を確保できませんでした。', '手伝いの時間を確保できません。'), None, None),
     (SEPARATE_COEXISTENCE, 'COEXISTENCE', '提出期限と手伝いの時間を両立できました'),
+    (OTHER_CHOSE_AFTER_PRIORITY.replace('を選び、実際に', 'を選びました。'), None, None),
+    (OTHER_CHOSE_AFTER_COEXISTENCE.replace('を選び、実際に', 'を選びました。'), None, None),
     (SEPARATE_PRIORITY.replace('。手伝いの時間', '。実際に手伝いの時間', 1),
      'PRIORITY', '手伝いの時間を確保できませんでした'),
     (SEPARATE_COEXISTENCE.replace('両立できました。', '両立できると思いました。'), None, None),
@@ -195,6 +209,7 @@ def test_premium_does_not_pair_an_outcome_outside_the_admitted_quotes(action):
     (REVERSE, ('PRIORITY', 1, 0)),
     (FACTOR_FIRST, ('PRIORITY', 0, 1)),
     (OTHER_CHOSE, None),
+    (OTHER_CHOSE_AFTER_PRIORITY, None),
     (UNRELATED, None),
 ])
 def test_missing_authored_axes_can_use_two_distinct_complete_choice_comparisons(action, expected):
@@ -603,6 +618,8 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     (FACTOR_FIRST, 'PRIORITY'),
     (FACTOR_FIRST_OUTCOME, 'PRIORITY'),
     (OTHER_CHOSE, None),
+    (OTHER_CHOSE_AFTER_PRIORITY, None),
+    (OTHER_CHOSE_AFTER_COEXISTENCE, None),
 ])
 def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source, monkeypatch, action, kind):
     db, rpc, other, originals, snapshot = saved_map_source

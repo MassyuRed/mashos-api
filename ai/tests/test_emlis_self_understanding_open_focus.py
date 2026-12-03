@@ -1,9 +1,14 @@
 """The home question keeps the author's exact wording for an open self-understanding focus."""
 import json
 
+import httpx
 import pytest
 
-from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+from cocolon_meaning_experience_engine.natural_reply import (
+    NaturalReply,
+    QWEN_9B_NATURAL_ALIAS,
+    SelfHostedNaturalReplySource,
+)
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner
 from test_emlis_q2_application import answer, run
@@ -65,3 +70,69 @@ def test_open_self_understanding_preserves_written_focus(natural_questions, qdb,
     assert any(event['kind'] == 'ANSWER' and event['text'] == received for event in completed['timeline'])
     assert run(service.get(user, input_id)) == completed
     assert len(seen) == 2
+
+
+_BOOK_CLUB_FOCUS = 'どんな場面なら読書会で話したくなるのか'
+_BOOK_CLUB_QUESTION = f'「{_BOOK_CLUB_FOCUS}」について、思い当たる場面があれば聞かせてもらえますか？'
+_BOOK_CLUB_REPORTED_WISH = '友人は、手元のしおりの話から始められるなら読書会で話したいと言いました。'
+# Exactly the synthetic opening and answer captured by Render job job-dc8tg8m7bikc73dnvu40.
+_BOOK_CLUB_9B_OPENING = (
+    '夕方の読書会がいつも好きだとおっしゃる中、どんな場面で話したくなるかまだ分からないとのこと、'
+    'Emlis もその感覚を共有します。\n'
+)
+_BOOK_CLUB_9B_ANSWER = (
+    '夕方の読書会で、友人が「手元のしおりの話から始められるなら話したい」と言ってくれたこと、'
+    'その瞬間にあなたが「どんな場面で話したくなるのか」という自分の基準が見えてきたこと、'
+    'Emlis はとても大切に受け取りました。\n\n'
+    '以前は「どんな場面なら」という問いに対して、まだ自分自身で答えが見つからなかったけれど、'
+    '友人の言葉を通じて「手元のしおり」という具体的なきっかけがあるなら、自分も話したくなるのだと気づけたんですね。'
+    'その小さな発見が、読書会という場でのあなたの気持ちに新しい光を当てたように感じます。\n\n'
+    '「手元のしおり」から始まる会話、それはあなたが準備しているものや、すでに持っている想いから自然に生まれる話なのかもしれません。'
+    'その具体的な「しおり」や、そこから始まるかもしれない会話のイメージについて、もう少し教えていただけますか？\n'
+)
+
+
+@pytest.mark.parametrize(('reported', 'wish'), [
+    pytest.param(_BOOK_CLUB_REPORTED_WISH, '話したい', id='direct-topic'),
+    pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('話したい', '話したくない'), '話したくない', id='negative-wish'),
+    pytest.param(f'「{_BOOK_CLUB_REPORTED_WISH}」と本に書いてありました。', None, id='quoted-report'),
+    pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('友人は、', '姉は、友人が'), None, id='nested-speaker'),
+    pytest.param(_BOOK_CLUB_REPORTED_WISH + '今のは取り消します。', None, id='retracted-report'),
+    pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('と言いました', 'と言ったそうです'), None, id='hearsay'),
+    pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('読書会で話したい', '司会を引き受けたい'), None, id='unrelated-wish'),
+])
+def test_reading_club_recovery_keeps_the_same_authored_speaker(natural_questions, qdb, monkeypatch,
+                                                            reported, wish):
+    memo = f'夕方の読書会はいつも好きだと思っていました。私は、{_BOOK_CLUB_FOCUS}、まだ分かりません。'
+    user, input_id, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query(
+        'update public.emotions set category=$2,emotions=$3,emotion_details=$4 where id=$1',
+        [input_id, ['生活'], ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    calls = []
+
+    async def complete(request):
+        calls.append(json.loads(request.content))
+        text = _BOOK_CLUB_9B_OPENING if len(calls) == 1 else _BOOK_CLUB_9B_ANSWER
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://example.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
+    service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    initial = run(service.start(user, input_id))
+    assert initial['pending_question']['text'] == _BOOK_CLUB_QUESTION
+    question_id = initial['pending_question']['question_id']
+    finished = run(answer(service, user, initial, reported))
+    assert finished['issued_count'] == 1 and finished['pending_question'] is None and not finished['can_continue']
+    saved_answer, = [entry for entry in finished['timeline'] if entry['kind'] == 'ANSWER']
+    assert saved_answer['question_id'] == question_id and saved_answer['text'] == reported
+    assert run(service.get(user, input_id)) == finished
+    assert run(answer(service, user, initial, reported))['current_observation'] == finished['current_observation']
+    assert len(calls) == 2
+    if wish is None:
+        assert finished['state'] == 'RESPONSE_FAILED' and finished['current_observation'] is None
+        return
+    assert finished['state'] == 'COMPLETED'
+    assert finished['current_observation']['text'] == (
+        f'手元のしおりの話から始められるなら、読書会で{wish}と、ご友人が話したんですね。'
+        f'{_BOOK_CLUB_FOCUS}を考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')

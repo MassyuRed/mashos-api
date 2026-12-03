@@ -552,6 +552,63 @@ def test_plus_self_understanding_preserves_written_past_preference(
     assert [record['scope'] for record in json.loads(requests[0]['messages'][-1]['content'])['records']] == ['CURRENT_INPUT']
 
 
+@pytest.mark.parametrize('tier,case', [
+    ('free', 'captured'), ('plus', 'captured'), ('premium', 'captured'),
+    ('plus', 'already-grounded'), ('plus', 'different-topic'), ('free', 'separate-action'),
+])
+def test_self_understanding_reading_group_keeps_prior_view_and_open_focus(
+        natural_questions, qdb, monkeypatch, tier, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    prior = '夕方の読書会はいつも好きだ'
+    focus = 'どんな場面なら読書会で話したくなるのか'
+    memo = f'{prior}と思っていました。私は、{focus}、まだ分かりません。'
+    # Verbatim initial responses from the approved 12/4 comparison.
+    raw = {
+        'free': ('夕方の読書会がいつも好きだと思っていらっしゃるんですね。その中で、どんな場面で話したくなるのか'
+                 'まだ分からないという点、Emlis はそれが「好き」という気持ちとどう結びついているのか、大切に受け止めました。\n'),
+        'plus': ('夕方の読書会がいつも好きだとおっしゃる中、どんな場面で話したくなるかまだ分からないとのこと、'
+                 'Emlis もその感覚を共有します。\n'),
+        'premium': ('夕方の読書会がいつも好きだとおっしゃる中、どんな場面で話したくなるかまだ分からないとのこと、'
+                    'Emlis もその感覚を大切に受け止めました。\n'),
+    }[tier]
+    expected = (f'{prior}と思っていたんですね。'
+                '読書会で話したくなるのがどんな場面か、まだ分からないところまで、'
+                'Emlisに聞かせてくださってありがとうございます。')
+    action = ''
+    if case == 'already-grounded':
+        raw = expected = f'{prior}と思っていたんですね。読書会で話したくなる場面は、まだ分からないんですね。'
+    elif case == 'different-topic':
+        raw = expected = raw.strip().replace('夕方の読書会', '夕方の演奏会')
+    elif case == 'separate-action':
+        action = '机の引き出しを閉めました。'
+        raw = expected = raw.strip()
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3,memo_action=$4 where id=$1',
+        [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')]), action])
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['state'] == ('COMPLETED' if tier == 'free' else 'AWAITING_ANSWER')
+    if tier == 'free':
+        assert result['issued_count'] == 0 and result['pending_question'] is None
+    else:
+        assert result['issued_count'] == 1
+        assert result['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(('preference', 'focus', 'action', 'history', 'raw', 'reply_kind'), [
     ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか', '玄関の窓を閉じた。',
      '前は店の案内を書くのなら、どんな日でも好きだと思っていました。',
@@ -1162,6 +1219,54 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
     for key in ('state', 'revision', 'current_observation', 'timeline', 'answer_saved', 'pending_question'):
         assert replay[key] == skipped[key]
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize('substitutes_topic', [True, False])
+def test_premium_self_understanding_first_skip_keeps_the_authored_scene(
+        natural_questions, qdb, monkeypatch, substitutes_topic):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    preference = '夕方の読書会はいつも好きだ'
+    focus = 'どんな場面なら読書会で話したくなるのか'
+    memo = f'{preference}と思っていました。私は、{focus}、まだ分かりません。'
+    user, parent, _, _ = natural_questions(tier='premium', memo=memo)
+    details = json.dumps([dict(type='自己理解', strength='medium')])
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                  [parent, ['自己理解'], details])
+    # Exact response from the approved fictional December 4 9B job.
+    raw = ('夕方の読書会という、いつも好きだったその場面で、あなたが「どんな話題なら話したくなるのか」'
+           'まだ見つけられていないことに、Emlis は気づきました。\n\n'
+           'これまで「読書会＝楽しい時間」という感覚だけで過ごしてきたけれど、実は「自分は何について語りたがっているのか」'
+           'という問いが、静かに湧き上がってきたんですね。その「まだ分かりません」という言葉の奥に、自分自身をより深く探ろうとする、'
+           'とても誠実な姿勢が感じられます。\n\n'
+           'この「分からない」という状態が、新しい自分への扉を開く入り口になっているのかもしれません。'
+           'Emlis も、あなたがその答えを見つけるまでの過程を、一緒に見つめていけたらと思います。')
+    expected = f'{preference}と思っていたんですね。{focus}はまだ分からないということも、Emlisに伝わりました。'
+    if not substitutes_topic:
+        raw = (f'{preference}と思っていたんですね。'
+               f'「{focus}」はまだ分からないと、Emlisに聞かせてくれたんですね。')
+        expected = raw
+    requests = []
+
+    def complete(request):
+        messages = json.loads(request.content)['messages']
+        requests.append(json.loads(messages[-1]['content']))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant',
+                'content': raw if len(requests) > 1 else f'{focus}はまだ分からないんですね。'}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['issued_count'] == 1 and focus in opened['pending_question']['text']
+    question_id = opened['pending_question']['question_id']
+    skipped = run(owner.action(user, opened['thread_id'], action='skip', expected_revision=opened['revision'],
+                               idempotency_key='skip-authored-scene', question_id=question_id))
+    assert skipped['state'] == 'COMPLETED' and skipped['issued_count'] == 1
+    assert not skipped['answer_saved'] and skipped['pending_question'] is None
+    assert skipped['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == skipped and len(requests) == 2
 
 
 @pytest.mark.parametrize('wording', ['direct', 'captured_indirect'])
@@ -2966,6 +3071,17 @@ def test_new_plus_reply_only_uses_strictly_earlier_related_records(
     ('10 minutes', '今日の記録に', 'also-written', '今日の記録に'),
     ('5 days', 'きょうは', 'none', '前の記録では'),
     ('2 days', '本日の記録には', 'none', '一昨日の記録には'),
+    ('3 minutes', '三日前の記録には', 'none', '同じ日の前の記録には'),
+    ('3 days', '３日前の記録では', 'none', '３日前の記録では'),
+    ('10 minutes', '一週間前は', 'none', '前日の記録では'),
+    ('7 days', '一週間前の記録では', 'none', '一週間前の記録では'),
+    ('3 minutes', '先週の記録で', 'first', '同じ日の前の記録で'),
+    ('7 days', '先週の記録では', 'none', '先週の記録では'),
+    ('3 minutes', '先月の記録では', 'none', '同じ日の前の記録では'),
+    ('1 month', '先月の記録では', 'none', '先月の記録では'),
+    ('5 days', '三日前の記録に', 'none', '前の記録に'),
+    ('3 minutes', '三日前の記録には', 'also-written', '三日前の記録には'),
+    ('3 minutes', '3日前の記録には', 'revoked', '同じ日の前の記録には'),
 ])
 def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
         natural_questions, qdb, monkeypatch, past_offset, lead, quote, period):
@@ -3006,6 +3122,13 @@ def test_plus_history_uses_the_record_day_in_jst_and_keeps_the_follow(
     assert run(owner.get(user, parent)) == saved
     writer, = calls
     assert writer['history_followup']['以前に別の記録に書かれた気持ち'] == '悲しかった'
+    if quote == 'revoked':
+        assert 'code' not in qdb.query('delete from public.emotions where id=$1', [prior])
+        after = run(owner.get(user, parent))
+        assert after['body_state'] == 'CONTEXT_CHANGED'
+        assert after['current_observation'] is None
+        assert not any(item['kind'] == 'OBSERVATION' for item in after['timeline'])
+        assert len(calls) == 1
 
 
 @pytest.mark.parametrize('case', [
