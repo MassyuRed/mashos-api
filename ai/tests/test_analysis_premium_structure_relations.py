@@ -998,12 +998,14 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
 
 
 @pytest.mark.parametrize('captured', [True, False], ids=['captured', 'current-only'])
+@pytest.mark.parametrize('counteranswer', [False, True], ids=['new-record', 'new-answer'])
 @pytest.mark.parametrize('answer', [
     None,
     '手袋が破れていたので、私は温室の苗の移動を断った。',
     '私は温室の苗の移動を断った。手袋が破れていたからです。',
 ], ids=['original-record', 'answer-reason-first', 'answer-choice-first'])
-def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch, captured, answer):
+def test_last_counterexample_marks_only_current_read_for_the_same_sources(
+        choice_sql_source, monkeypatch, captured, answer, counteranswer):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1032,20 +1034,21 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
             [ref, OWNER, f'2026-11-{index + 11:02d}T01:00:00', text, '', ['生活'], ['平穏'], '[]'])
         return ref
 
-    original_refs = [insert(0, notes[0])]
-    if answer is None:
-        original_refs.append(insert(1, notes[1]))
-    else:
-        question_id = str(UUID(int=992))
+    def save_answer(index, body):
+        question_id = str(UUID(int=991 + index))
         issued = db.query('''insert into public.deep_insight_questions
-            (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
-            values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,$4,$5)''',
-            [question_id, OWNER, '苗の移動を引き受けるか決めたとき、何を確かめましたか？', 'theme-key', 'theme-text'])
+            (id,user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key)
+            values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date-$6::integer,
+                now()-make_interval(days=>$6::integer),$4,$5)''',
+            [question_id, OWNER, '苗の移動を引き受けるか決めたとき、何を確かめましたか？' if index == 1
+             else '苗の移動を断った場面で何を考えましたか？', f'theme-key-{index}', f'theme-text-{index}', 3 - index])
         assert 'code' not in issued, issued
         saved_answer = asyncio.run(service._rpc('deep_insight_answer',
-            dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=answer)))
-        assert saved_answer['question']['answer_text'] == answer
-        original_refs.append(question_id)
+            dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=body)))
+        assert saved_answer['question']['answer_text'] == body
+        return question_id
+
+    original_refs = [insert(0, notes[0]), insert(1, notes[1]) if answer is None else save_answer(1, answer)]
 
     offline = False
     def handle(request):
@@ -1150,7 +1153,8 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     assert_current(True)
     assert_detail(monthly=captured)
 
-    contrary = insert(3, notes[2])
+    contrary_text = '私は温室の苗の移動を断りました。手袋が使えたからです。' if counteranswer else notes[2]
+    contrary = save_answer(3, contrary_text) if counteranswer else insert(3, contrary_text)
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     with pytest.raises(AnalysisMapContentUnavailable, match=service.NO_ACCEPTED_MAP_STRUCTURE):
         asyncio.run(refresh_myprofile_latest_report(user_id=OWNER, trigger='emotion_submit'))
@@ -1194,13 +1198,14 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     assert db.query(sql, stale, 'service_role')['rows'] == [{'recorded': False}]
     assert db.query(sql, stale, 'authenticated')['code'] == '42501'
 
-    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2',
-                                 ['次は温室の苗の移動を断りたい。', contrary])
+    edit_contrary = ('update public.deep_insight_questions set answer_text=$1 where id=$2' if counteranswer
+                     else 'update public.emotions set memo=$1 where id=$2')
+    assert 'code' not in db.query(edit_contrary, ['次は温室の苗の移動を断りたい。', contrary])
     assert_current(True)
     assert_detail(monthly=captured)
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
 
-    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [notes[2], contrary])
+    assert 'code' not in db.query(edit_contrary, [contrary_text, contrary])
     assert_current(False)
     insert(5, '棚に空きがあったので、私は石膏の模型を買った。')
     insert(6, '棚に空きがなかったので、私は石膏の模型を買わなかった。')
