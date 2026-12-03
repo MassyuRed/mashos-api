@@ -4822,7 +4822,9 @@ def preserve_received_answers_with_separate_action(reply, request, prepared, thr
     stem = re.escape(first['feeling'].removesuffix('かった'))
     act = re.escape(performed['object'] + 'を' + performed['verb'])
     if not re.search(rf'{act}(?:する|す|した)(?:作業|こと)(?:そのもの)?(?:は|が)[、，]?[ \t]*'
-                     rf'(?:とても|確かに|少し|やはり)?[ \t]*{stem}(?:かった|く感じ)', visible):
+                     rf'(?:とても|確かに|少し|やはり)?[ \t]*{stem}'
+                     r'(?:かった(?:です|んですね|と感じておられたようです)'
+                     r'|く感じ(?:たんですね|られたようです))[。．.]', visible):
         return reply
 
     appointment = ''

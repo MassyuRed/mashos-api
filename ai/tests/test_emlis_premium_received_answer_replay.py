@@ -180,7 +180,11 @@ def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'
                    and event['payload']['response_stage'] == 'REFINED']
         assert [receipt['reply']['text'] for receipt in refined] == observations
-        assert [receipt['provider_reply_text'] for receipt in refined] == [raw.strip() for raw in REPAIR_RAW[1:]]
+        # Existing reply validation removes the last unsolicited question before storage.
+        unsolicited_question = 'その時、あなたにとっての「重さ」は、具体的にどのような形として感じられていたのでしょうか。'
+        assert [receipt['provider_reply_text'] for receipt in refined] == [
+            REPAIR_RAW[1].strip(), REPAIR_RAW[2].strip().removesuffix(unsolicited_question),
+        ]
         checkpoints = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
         assert [checkpoint['assessment_status'] for checkpoint in checkpoints] == ['RESOLVED', 'UNRESOLVED']
         assert checkpoints[-1]['answer_update']['updates'] == []
