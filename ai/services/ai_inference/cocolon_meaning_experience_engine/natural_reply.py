@@ -2471,6 +2471,52 @@ def preserve_unspecified_concern_opening(reply, original, anchor):
     return replace(reply, text=text) if text != reply.text else reply
 
 
+
+_WRITTEN_SAD_INVITATION = re.compile(
+    r'(?P<occasion>[^はが「」『』。！？、，\r\n]{2,60})に誘われたのに[、，,]?'
+    r'(?P<feeling>(?:少し|ちょっと)?悲しかった)[。．.]')
+_WRITTEN_SAD_REASON = re.compile(
+    r'(?:(?P<actor>私|わたし|僕|ぼく|自分|妹|姉|兄|弟)が)?悲しかった(?:のは|理由は)[、，,]?'
+    r'(?P<reason>[^「」『』。！？\r\n]{1,100})(?P<link>から|ため)(?:です|でした)[。．.]')
+_WRITTEN_SAD_REASON_OTHER = {'妹', '姉', '兄', '弟'}
+_EMOTION_SUPPRESSION = re.compile(r'(?:気持ち|感情)に(?:蓋|ふた)を')
+_UNSUPPORTED_SADNESS = re.compile(r'(?:気持ち|感情)に(?:蓋|ふた)をしてしま[^。！？\r\n]*とても(?:辛|つら)かった')
+
+
+def _receive_written_invitation_sadness(reply, original, *, before_question=False):
+    """Keep the invitation and the explicitly attributed reason for sadness."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip()
+    scene = _WRITTEN_SAD_INVITATION.fullmatch(action)
+    reason = _WRITTEN_SAD_REASON.fullmatch(memo)
+    if not scene or not reason or original.get('emotions') != ['悲しみ']:
+        return reply
+    visible = _top_level_text(reply.text)
+    if not visible:
+        return reply
+    actor = reason['actor']
+    cause = reason['reason']
+    link = reason['link']
+    invitation = f'{scene["occasion"]}に誘われたとき'
+    if before_question:
+        # The thought assigns the reason to the sibling. The action field
+        # does not assign the invitation to them.
+        if (actor not in _WRITTEN_SAD_REASON_OTHER or actor in scene['occasion']
+                or not re.search(rf'{actor}(?:さん)?が{re.escape(scene["occasion"])}の誘い', visible)):
+            return reply
+        text = (f'{actor}さんが悲しかったのは、{cause}{link}だったんですね。'
+                f'{invitation}、ご自身も{scene["feeling"]}んですね。')
+    else:
+        if (actor in _WRITTEN_SAD_REASON_OTHER or _EMOTION_SUPPRESSION.search(memo)
+                or scene['occasion'] + 'に誘われた' not in visible or not _UNSUPPORTED_SADNESS.search(visible)):
+            return reply
+        text = (f'{invitation}、{scene["feeling"]}のは、{cause}{link}なんですね。'
+                'お誘いを受けたときの気持ちを、理由まで聞かせてくださってありがとうございます。')
+    return replace(reply, text=text)
+
+
 def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
     """Keep source-owned pairs separate and omit unsupported combined labels."""
     from emlis_ai_grounded_human_reception import (
@@ -2482,10 +2528,16 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
     material = json.loads(request.material_json)
     original = material['current']
     memo = (original.get('memo') or '').strip()
-    if (reply.model != QWEN_9B_NATURAL_ALIAS or not 0 < len(memo) <= 240
-            or (original.get('memo_action') or '').strip() or '自己理解' in original.get('emotions', ())
+    if (reply.model != QWEN_9B_NATURAL_ALIAS
             or any(material.get(key) for key in ('current_answers', 'past_user_records',
                                                  'user_frame_feedback', 'interpretation_corrections'))):
+        return reply
+    if not first_skip:
+        received = _receive_written_invitation_sadness(reply, original, before_question=True)
+        if received != reply:
+            return received
+    if (not 0 < len(memo) <= 240 or (original.get('memo_action') or '').strip()
+            or '自己理解' in original.get('emotions', ())):
         return reply
     listed_ending = 'そんな複雑な気持ち、Emlis は受け止めました。'
     separately_listed = not first_skip and reply.text.endswith(listed_ending)
@@ -4275,6 +4327,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         if received != reply:
             return received
     if free_reception and not records:
+        received = _receive_written_invitation_sadness(reply, original)
+        if received != reply:
+            return received
         visible = _top_level_text(reply.text)
         if visible is not None:
             received = _receive_standalone_joy(reply, original, visible)

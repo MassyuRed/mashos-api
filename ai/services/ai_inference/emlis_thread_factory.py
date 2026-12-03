@@ -31,6 +31,7 @@ def application_thread_service():
             source = None
     context_update_mode = os.getenv("COCOLON_EMLIS_CONTEXT_UPDATE")
     from emlis_ai_context_service import _resolve_display_name_for_user
+    from emlis_watashi_map_context import read_emlis_watashi_map_context
     return EmlisThreadService(runtime_profile=Q3_PROFILE, enforce_application_policy=True,
                               paid_question_policy=True,
                               natural_reply_source=source, response_profile=profile or None,
@@ -38,6 +39,7 @@ def application_thread_service():
                               natural_context_update_enabled=context_update_mode in {"true", "paid"},
                               natural_context_update_paid_only=context_update_mode == "paid",
                               kokoro_comparison_source=build_emlis_kokoro_comparison,
+                              watashi_map_source=read_emlis_watashi_map_context,
                               initial_observation_follow_enabled=
                                   os.getenv("COCOLON_EMLIS_INITIAL_OBSERVATION_FOLLOW") == "true")
 

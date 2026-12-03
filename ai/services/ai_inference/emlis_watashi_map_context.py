@@ -1,0 +1,180 @@
+"""Use a saved map's still-visible choice evidence in a Premium reception."""
+from __future__ import annotations
+
+import asyncio
+from hashlib import sha256
+from uuid import UUID
+
+from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
+    _choice_condition_key, _matching_original_choice_pairs, _original_complete_choice,
+    _semantic_display_sentences,
+)
+from cocolon_meaning_experience_engine.emlis_thread_source import identity
+from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
+from publish_governance import parse_iso_utc
+from supabase_client import sb_get
+
+_FIELDS = ('memo', 'memo_action')
+
+
+def _written_choice(record, field_name):
+    quote = (record.get(field_name) or '').strip()
+    if not quote or len(quote) > 180:
+        return None
+    field = dict(field=field_name, source_role='ORIGINAL_INPUT', field_path=field_name, text=quote)
+    parsed = _original_complete_choice(field, quote, _semantic_display_sentences({'fields': [field]}))
+    if parsed is None:
+        return None
+    target, choice, action, ending = parsed
+    return target, quote, choice, action, ending
+
+
+def _current_choice(original):
+    if not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
+        return None
+    choices = {_written_choice(original, field) for field in _FIELDS} - {None}
+    return next(iter(choices)) if len(choices) == 1 else None
+
+
+def _candidate_axis(projection, target):
+    from analysis_cumulative_service import _plan_structures
+
+    if projection['wire_kind'] != 'watashi.map.v3':
+        return None
+    nodes = {node['node_ref'] for node in projection['nodes']
+             if node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'}
+    edges = [{edge['from_ref'], edge['to_ref']} for edge in projection['edges']
+             if edge['relation_kind'] == 'CONTEXT_CONTRAST']
+    axes = [axis for axis in _plan_structures(projection) or ()
+            if axis['scope'] == 'across_records' and axis['title'].startswith(target + 'を')
+            and len(axis['node_refs']) == 2 and set(axis['node_refs']) <= nodes
+            and set(axis['node_refs']) in edges]
+    return axes[0] if len(axes) == 1 else None
+
+
+def _witnesses(saved, axis):
+    if not saved or not isinstance(saved.get('nodes'), list):
+        return None
+    by_node = {node['node_ref']: node for node in saved['nodes'] if node['node_ref'] in axis['node_refs']}
+    if set(by_node) != set(axis['node_refs']):
+        return None
+    witnesses = []
+    for node_ref in axis['node_refs']:
+        node = by_node[node_ref]
+        if len(node['record_refs']) != 1 or len(node['evidence_refs']) != 1:
+            return None
+        record, = node['record_refs']
+        evidence, = node['evidence_refs']
+        if str(UUID(record)) != record or evidence['field_path'] not in _FIELDS:
+            return None
+        witnesses.append((record, evidence))
+    return witnesses if witnesses[0][0] != witnesses[1][0] else None
+
+
+async def _visible_records(owner, ids):
+    reply = await sb_get('/rest/v1/emotions', params={
+        'select': 'id,user_id,created_at,memo,memo_action,is_secret',
+        'id': f'in.({",".join(ids)})', 'user_id': 'eq.' + owner,
+        'is_secret': 'eq.false', 'limit': str(len(ids)),
+    }, read_retry_count=0, timeout=0.9)
+    if reply.status_code != 200:
+        return {}
+    rows = reply.json()
+    if not isinstance(rows, list) or len(rows) != len(ids):
+        return {}
+    records = {row['id']: row for row in rows if row['user_id'] == owner and row['is_secret'] is False}
+    return records if records.keys() == set(ids) else {}
+
+
+def _records_guard(records):
+    sources = [(rid, row['created_at'], row.get('memo') or '', row.get('memo_action') or '')
+               for rid, row in sorted(records.items())]
+    return identity('emlis-watashi-map-choices', sources)
+
+
+def _eligible_report(result, before):
+    if (result['subscription_tier'] != 'premium' or result.get('prior_disproven')
+            or len(result['items']) != 1):
+        return None
+    report, = result['items']
+    generated = parse_iso_utc(report['generated_at'])
+    end = parse_iso_utc(report['period_end'])
+    return report if generated is not None and end is not None and end <= generated < before else None
+
+
+def _matching_reception(current, witnesses, records, generated):
+    target, _, current_choice, current_action, _ = current
+    current_condition = _choice_condition_key(current_choice[0])
+    cases = []
+    for rid, ref in witnesses:
+        row = records[rid]
+        recorded = parse_iso_utc(row['created_at'])
+        field = row.get(ref['field_path']) or ''
+        # Require the exact original field the map used for this choice.
+        if (recorded is None or recorded >= generated
+                or (ref['scalar_start'], ref['scalar_end']) != (0, len(field))
+                or ref['literal_sha256'] != sha256(field.encode('utf-8')).hexdigest()):
+            return None
+        written = _written_choice(row, ref['field_path'])
+        if written is None or written[0] != target:
+            return None
+        _, quote, choice, action, ending = written
+        cases.append((rid, None, quote, choice, action, ending))
+    if (not _matching_original_choice_pairs(cases, godan=True)
+            or not any(_choice_condition_key(case[3][0]) == current_condition and case[4] == current_action
+                       for case in cases)):
+        return None
+    return (f'今回の「{current_choice[0]}」という理由は、前に{target}を{current_action}ときの記録にもありましたね。'
+            '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
+
+
+async def read_emlis_watashi_map_context(owner, original, *, binding=None):
+    """Compose a reception or revalidate only its saved map and visible witnesses."""
+    from analysis_cumulative_service import _saved_branch_review, read_maps
+
+    before = parse_iso_utc(original['created_at'])
+    if before is None:
+        return None
+    rid = str(UUID(original['id']))
+    # Submitting an original changes the live cumulative guard. The retained
+    # read checks the earlier saved map against its exact remaining cohort.
+    if binding is not None:
+        ids = tuple(str(UUID(value)) for value in binding['witness_ids'])
+        if len(set(ids)) != 2 or rid in ids:
+            return None
+        result, records = await asyncio.gather(
+            read_maps(owner, retained=True, retained_latest_only=True, metadata_only=True),
+            _visible_records(owner, (*ids, rid)))
+        report = _eligible_report(result, before)
+        if (report and records and report['id'] == binding['report_id']
+                and report['generated_at'] == binding['generated_at']
+                and _records_guard(records) == binding['records_guard']):
+            return binding
+        return None
+    current = _current_choice(original)
+    if current is None:
+        return None
+    result = await read_maps(owner, retained=True, retained_latest_only=True)
+    report = _eligible_report(result, before)
+    if report is None:
+        return None
+    projection = report['content_json']['watashiMap']
+    axis = _candidate_axis(projection, current[0])
+    if axis is None:
+        return None
+    saved = await _saved_branch_review(owner, report, projection, ('nodes:private_evidence->graph->nodes',))
+    witnesses = _witnesses(saved, axis)
+    if not witnesses:
+        return None
+    ids = tuple(record for record, _ in witnesses)
+    if rid in ids:
+        return None
+    records = await _visible_records(owner, (*ids, rid))
+    if (not records or parse_iso_utc(records[rid]['created_at']) != before
+            or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
+        return None
+    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']))
+    if line:
+        return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],
+            'witness_ids': list(ids), 'records_guard': _records_guard(records)}}
+    return None

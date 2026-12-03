@@ -157,10 +157,11 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
 
     if not memo or len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]:
         return None
-    # A quoted paragraph is not a candidate for the author's own focus.
-    # Both Japanese quote styles can appear elsewhere in a long record.
-    quotes, balanced = _body_primary_quote_spans(memo, include_double_corner=True)
-    if not balanced or any(character in memo for character in '"“”'):
+    # Skip paragraphs intersecting a quotation, including quoted lines in
+    # material pasted from another app. Keep the original evidence offsets.
+    quotes, balanced = _body_primary_quote_spans(memo,
+        include_double_corner=True, include_western_double=True)
+    if not balanced:
         return None
     focal_paragraphs = []
     written_choices = []

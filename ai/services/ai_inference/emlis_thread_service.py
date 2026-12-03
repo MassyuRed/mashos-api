@@ -18,6 +18,7 @@ from enum import Enum
 from uuid import uuid4
 
 import httpx
+from fastapi import HTTPException
 
 from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
 from emlis_ai_user_address_service import display_name_call, repair_emlis_reply_address
@@ -47,6 +48,7 @@ NATURAL_REPLY_PROFILE = "natural_reply.v1"
 NATURAL_QUESTION_POLICY = "native_bound_question.v1"
 _KOKORO_REPLY_TIERS = {'plus', 'premium'}
 _KOKORO_READ_TIMEOUT = 0.75
+_WATASHI_MAP_READ_TIMEOUT = 2.0
 _KOKORO_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v2'
 _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v3'
 _KOKORO_NEW_SELECTION_STRENGTH_VERSION = 'emlis.kokoro.comparison.v6'
@@ -487,19 +489,27 @@ def _kokoro_selection_reply(comparison, observation, memo):
     return f'{observation}\n{reception}'
 
 
-def _observation_text(snapshot, payload, *, include_kokoro=False):
+def _observation_text(snapshot, payload, *, include_recipient_context=False):
     artifact = payload.get("artifact", {})
     if artifact.get("history_line") and not _context_current(snapshot, payload.get("context_guards", [])):
         return f"見えたこと：\n{artifact['observation']}\n\nEmlisから：\n{artifact['reception']}"
     if artifact.get("schema_version") == ARTIFACT_SCHEMA:
         text = repair_emlis_reply_address(payload["text"], leading_only=True)
+        if not include_recipient_context:
+            return text
+        sections = [text]
+        watashi_map = payload.get('watashi_map_reception')
+        if (snapshot['tier'] == 'premium' and watashi_map
+                and watashi_map['binding'] == snapshot.get('watashi_map_binding')):
+            sections.append(watashi_map['text'])
         comparison = payload.get('kokoro_comparison')
-        if (include_kokoro and snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
+        if (snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
                 and comparison == snapshot.get('kokoro_comparison')):
             if payload.get('kokoro_reply'):
-                return payload['kokoro_reply']
-            return f"{text}\n\n{comparison['text']}"
-        return text
+                sections[0] = payload['kokoro_reply']
+            else:
+                sections.append(comparison['text'])
+        return '\n\n'.join(sections)
     return payload["text"]
 
 
@@ -624,7 +634,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
                 # A natural reply cannot be split into current/past sections.
                 # Do not leak a stale paid/deleted source through the timeline.
                 continue
-            timeline.append({**common, "text": _observation_text(snapshot, p, include_kokoro=True), "stage": p["stage"],
+            timeline.append({**common, "text": _observation_text(snapshot, p, include_recipient_context=True), "stage": p["stage"],
                 "is_current": bool(current and current["id"] == event["id"]),
                 **({"is_disputed": True} if event["id"] in disputed else {})})
         elif event["kind"] == "QUESTION":
@@ -646,7 +656,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         "state": state, "original": original, "timeline": timeline, "can_write": can_write,
         "pending_question": q if state == "AWAITING_ANSWER" else None,
         "current_observation": {"event_id": current["id"],
-            "text": _observation_text(snapshot, current["payload"], include_kokoro=True)} if current else None,
+            "text": _observation_text(snapshot, current["payload"], include_recipient_context=True)} if current else None,
         "body_state": body_state, "answer_saved": bool(t.get("latest_answer_event_id")),
         "answer_assessment": d.get("answer_assessment", "NOT_APPLICABLE"),
         "meaning_updated": d.get("meaning_updated", False),
@@ -681,7 +691,7 @@ class EmlisThreadService:
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
                  natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
-                 kokoro_comparison_source=None):
+                 kokoro_comparison_source=None, watashi_map_source=None):
         if runtime_profile not in {RUNTIME_PROFILE, Q3_PROFILE}:
             raise ValueError("unsupported_thread_profile")
         if natural_reply_source is not None:
@@ -694,6 +704,7 @@ class EmlisThreadService:
         self.natural_reply_source = natural_reply_source
         self.recipient_display_name_source = recipient_display_name_source
         self.kokoro_comparison_source = kokoro_comparison_source
+        self.watashi_map_source = watashi_map_source
         if (type(natural_questions_enabled) is not bool or type(natural_context_update_enabled) is not bool
                 or type(natural_context_update_paid_only) is not bool):
             raise ValueError("natural_question_setting_invalid")
@@ -780,11 +791,18 @@ class EmlisThreadService:
     async def _hydrate(self, user_id, snapshot, *, fresh=False, viewing_history=False):
         snapshot = copy.deepcopy(snapshot)
         snapshot.pop('kokoro_comparison', None)
+        snapshot.pop('watashi_map_binding', None)
         t = snapshot.get("thread")
         if viewing_history and t is None or (t["data"].get("runtime_profile") if t else self.runtime_profile) != Q3_PROFILE:
             return snapshot
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
         if profile == NATURAL_REPLY_PROFILE:
+            if snapshot['tier'] == 'premium':
+                saved_map = next((event['payload']['watashi_map_reception'] for event in snapshot['events']
+                    if event['kind'] == 'OBSERVATION' and event['payload'].get('watashi_map_reception')), None)
+                if saved_map:
+                    snapshot['watashi_map_binding'] = await self._read_watashi_map(
+                        user_id, snapshot, binding=saved_map['binding'])
             guards = None if fresh or t is None else t['data'].get('context_guards', [])
             context = snapshot.get('context') if viewing_history else None
             comparison = next((e['payload']['kokoro_comparison'] for e in snapshot['events']
@@ -823,6 +841,16 @@ class EmlisThreadService:
             if profile == NATURAL_REPLY_PROFILE and 'frame_target_dependencies' in context:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
+
+    async def _read_watashi_map(self, user_id, snapshot, *, binding=None):
+        if self.watashi_map_source is None or snapshot['tier'] != 'premium':
+            return None
+        try:
+            return await asyncio.wait_for(self.watashi_map_source(user_id, snapshot['original'], binding=binding),
+                                          timeout=_WATASHI_MAP_READ_TIMEOUT)
+        except (TimeoutError, HTTPException, httpx.TransportError, ValueError, KeyError, TypeError,
+                AttributeError, RuntimeError):
+            return None
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
                                       previous_day_id=None, viewing_history=False, selection_reply_memo=None):
@@ -889,8 +917,8 @@ class EmlisThreadService:
         self._require_thread_write({"thread": next_state})
         result = await self.store.commit(user_id, snapshot, next_state, events, **kwargs)
         carried = {"context": snapshot["context"]} if "context" in snapshot else {}
-        if result['tier'] == snapshot['tier'] and 'kokoro_comparison' in snapshot:
-            carried['kokoro_comparison'] = snapshot['kokoro_comparison']
+        if result['tier'] == snapshot['tier']:
+            carried.update({key: snapshot[key] for key in ('kokoro_comparison', 'watashi_map_binding') if key in snapshot})
         return {**result, **carried}
 
 
@@ -1748,12 +1776,17 @@ class EmlisThreadService:
         premium_question_recovery = (prior is None and self.paid_question_policy and not correcting
             and t['data'].get('started_tier') == snapshot['tier'] == 'premium'
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
+        plus_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
+            and t['data'].get('started_tier') == snapshot['tier'] == 'plus' and response_stage == 'REFINED'
+            and t['issued_count'] == 1 and t.get('latest_answer_event_id')
+            and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
             recover_trailing_question=((plus_initial_reply and not has_reply_history)
-                or (prior is None and plus_question_opening and next_question is not None)),
+                or (prior is None and plus_question_opening and next_question is not None)
+                or plus_answer_question_recovery),
             self_understanding_question_recovery=self_understanding_recovery,
             recover_question_in_final_reply=(premium_question_recovery or (prior is None and response_stage == 'FINAL'
                 and (plus_initial_reply or current_only)
@@ -1973,6 +2006,13 @@ class EmlisThreadService:
                         comparison = None
                     else:
                         snapshot['kokoro_comparison'] = comparison
+        watashi_map = None
+        if (not correcting and not current_only and t['issued_count'] == 0
+                and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
+            deadline = parse_iso_utc(t['processing_deadline_at'])
+            now = max(_now(snapshot), datetime.now(timezone.utc))
+            if (deadline - now).total_seconds() > 2 * _WATASHI_MAP_READ_TIMEOUT + 3:
+                watashi_map = await self._read_watashi_map(user_id, snapshot)
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
@@ -1980,6 +2020,7 @@ class EmlisThreadService:
             **({'first_skip_current_only': True} if current_only else {}),
             **({'kokoro_comparison': comparison} if comparison else {}),
             **({'kokoro_reply': kokoro_reply} if kokoro_reply else {}),
+            **({'watashi_map_reception': watashi_map} if watashi_map else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
                          "model": candidate.model, "analysis_state": analysis_state,
                          **({'analysis_material': analysis_material,
@@ -2164,5 +2205,8 @@ class EmlisThreadService:
                 raise ValueError("invalid_pause_receipt")
             saved = await self.store.commit(user_id, snapshot, t, events, finishing_attempt=attempt)
             return self._dto(saved)
-        return self._dto(await self._commit(user_id, snapshot, t, events, finishing_attempt=attempt))
+        saved = await self._commit(user_id, snapshot, t, events, finishing_attempt=attempt)
+        if observation and (watashi_map := observation['payload'].get('watashi_map_reception')):
+            saved['watashi_map_binding'] = await self._read_watashi_map(user_id, saved, binding=watashi_map['binding'])
+        return self._dto(saved)
 

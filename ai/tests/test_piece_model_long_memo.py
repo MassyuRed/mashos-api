@@ -20,7 +20,9 @@ from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
 from piece_v2_preview_service import PiecePreviewService
 from piece_v2_safety_review import review_prepared_original
 from piece_v2_source_adapter import PieceSavedHandoff, _saved_original
-from test_cmee_piece_request_saved_pipeline import saved_piece_db, _run_saved_request
+from test_cmee_piece_request_saved_pipeline import (
+    _finish_saved_request, _prepare_saved_request, saved_piece_db,
+)
 
 
 FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし、予定より少し前に実際に返ってきました。'
@@ -36,6 +38,8 @@ WRITTEN_REFUSAL_WISH = '僕が今回の記録に残したいのは、返却日�
 WRITTEN_OPEN_CHOICE = ('わたしが今回の記録に残しておきたいことは、翌月も集まりに参加するかはまだ決めていないことです。'
                        '前の会では、帰る時間だけ先に確かめました。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
+WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
+WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
 BACKGROUND = '展示の写真を机に置きました。\n' * 45
 ACTION = '会で頼まれた資料を机に置きました。\n' * 39
 PROFILE = MODEL_MEMO_SELECTION_PROFILE
@@ -63,6 +67,10 @@ def saved_request(*, focus=FOCUS, tier='free'):
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
     (OTHER_WRITER_QUOTE + '\n' + WRITTEN_CHOICE, WRITTEN_CHOICE,
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
+    pytest.param(WESTERN_TITLE + '\n' + WRITTEN_CHOICE, WRITTEN_CHOICE,
+                 WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2, id='outside-western-title'),
+    pytest.param(WESTERN_WRITER_QUOTE + '\n' + WRITTEN_CHOICE, WRITTEN_CHOICE,
+                 WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2, id='outside-western-quote'),
     pytest.param(FOCUS + '\n' + WRITTEN_WISH, WRITTEN_WISH,
                  WRITTEN_WISH.replace('引き受けたいこと', '引き受けたこと'), 2, id='later-wish'),
     pytest.param(FOCUS + '\n' + WRITTEN_REFUSAL_WISH, WRITTEN_REFUSAL_WISH,
@@ -101,6 +109,7 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
     if selected == WRITTEN_CHOICE:
         assert '自分の次の約束' not in wire_json
         assert '月明かりの庭' not in wire_json and 'ページ数を確かめた' not in wire_json
+        assert '川沿いの地図' not in wire_json
     assert len(control['content_selection']['field_slots']['memo_0']['selected']) == sentence_count
 
     def candidate_input(body):
@@ -125,12 +134,14 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
     assert asyncio.run(review_prepared_original(preview)) == 'ready'
 
 
-@pytest.mark.parametrize('tier,focus', [
-    pytest.param('free', WRITTEN_WISH, id='free-wish'),
-    pytest.param('plus', WRITTEN_OPEN_CHOICE, id='plus-open-choice'),
+@pytest.mark.parametrize('tier,focus,outside,fixed_image_format', [
+    pytest.param('free', WRITTEN_WISH, FOCUS, False, id='free-wish'),
+    pytest.param('plus', WRITTEN_OPEN_CHOICE, FOCUS, False, id='plus-open-choice'),
+    pytest.param('plus', WRITTEN_OPEN_CHOICE, WESTERN_WRITER_QUOTE, True, id='plus-outside-western-quote'),
+    pytest.param('premium', WRITTEN_WISH, WESTERN_TITLE, True, id='premium-outside-western-title'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
-        saved_piece_db, monkeypatch, tier, focus):
+        saved_piece_db, monkeypatch, tier, focus, outside, fixed_image_format):
     import piece_model_source as model
 
     seen = []
@@ -153,13 +164,15 @@ def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         EMLIS_NATURAL_REPLY_API_KEY='synthetic-existing-piece-key-32').items():
         monkeypatch.setenv(key, value)
 
-    record = json.loads(saved_request(focus=FOCUS + '\n' + focus, tier=tier).source.saved_original_json)
+    record = json.loads(saved_request(focus=outside + '\n' + focus, tier=tier).source.saved_original_json)
     record['category'] = ['生活']
     record['created_at'] = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state, fixed_image_format=fixed_image_format)
     assert seen == [focus]
     assert result['detail']['piece_text'] == focus
     assert result['detail']['content_payload']['body_blocks'] == [focus]
+    assert result['detail']['visual_recipe']['aspect_ratio'] == ('9:16' if fixed_image_format else '4:5')
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
 
 
@@ -180,6 +193,12 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
     '友人の日記にこうありました。「\n' + WRITTEN_CHOICE + '\n」',
     '友人の日記にこうありました。『\n' + WRITTEN_CHOICE + '\n』',
     '開いたままの引用です。『\n' + WRITTEN_CHOICE,
+    '友人の日記にこうありました。"\n' + WRITTEN_CHOICE + '\n"',
+    '開いたままの引用です。“\n' + WRITTEN_CHOICE,
+    '混ざった引用です。"\n' + WRITTEN_CHOICE + '\n”',
+    '交差した引用です。"「\n' + WRITTEN_CHOICE + '\n"」',
+    '友人には“未定”と伝えました。' + WRITTEN_CHOICE,
+    r'曖昧な引用です。\"' + '\n' + WRITTEN_CHOICE + '\n"',
     '私が今日の記録に残したいのは、　それだったことです。',
     '私が今回の記録に残したいことは、それを引き受けたいことです。',
     WRITTEN_CHOICE + '日付を確認しました。' * 5,
