@@ -62,8 +62,10 @@ async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(sa
         assert QUESTION not in prepared.messages_json and UNRELATED_ANSWER not in prepared.messages_json
         assert set(field['purpose'] for field in material['fields']) == {'BRANCH_INTENT', 'CONSTRAINT'}
         proposal = packet(prepared)
-        proposal['scenarios'][0]['required_conditions'][0].update(
-            text='相手が話し終えた後に、こちらが最後まで話せる時間を確保できること。')
+        scenario = proposal['scenarios'][0]
+        scenario['required_conditions'].append(dict(condition_id='reflection-time',
+            text='相手が話し終えた後に、こちらが最後まで話せる時間を確保できること。', source_refs=[]))
+        scenario['edges'][0]['condition_refs'].append('reflection-time')
         return response(prepared, proposal)
 
     model = AsyncMock(side_effect=propose)
@@ -74,7 +76,7 @@ async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(sa
     lookup.assert_awaited_once_with(dict(p_user_id=OWNER, p_question_id=RELEVANT_ID))
     model.assert_awaited_once()
     assert created['projection']['scenarios'][0]['required_conditions'] == [
-        '相手が話し終えた後に、こちらが最後まで話せる時間を確保できること。']
+        body['constraint_texts'][0], '相手が話し終えた後に、こちらが最後まで話せる時間を確保できること。']
     assert RELEVANT_ANSWER not in json.dumps(rpc.rows['scenario_set'][0]['storage']['session_sources'], ensure_ascii=False)
     assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
 

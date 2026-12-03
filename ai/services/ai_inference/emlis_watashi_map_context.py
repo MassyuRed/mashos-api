@@ -6,7 +6,8 @@ from hashlib import sha256
 from uuid import UUID
 
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-    _choice_condition_key, _matching_original_choice_pairs, _original_complete_choice,
+    _CHOICE_ACTION, _CHOICE_SELF_ACTOR, _choice_condition_key, _matching_original_choice_pairs,
+    _original_complete_choice,
     _semantic_display_sentences,
 )
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
@@ -34,6 +35,43 @@ def _current_choice(original):
         return None
     choices = {_written_choice(original, field) for field in _FIELDS} - {None}
     return next(iter(choices)) if len(choices) == 1 else None
+
+
+def _choice_key(choice):
+    return choice[0], _choice_condition_key(choice[2][0]), choice[3]
+
+
+def _answered_choice(original, answers):
+    """A new reason can clarify an already written action, without changing it."""
+    if not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
+        return None
+    current = _written_choice({'memo': answers[-1]}, 'memo')
+    if current is None:
+        return None
+    target, _, details, _, _ = current
+    key = _choice_key(current)
+    original_choices = [choice for field in _FIELDS if (choice := _written_choice(original, field)) is not None]
+    if any(choice[0] == target and _choice_key(choice) != key for choice in original_choices):
+        return None
+    for earlier in answers[:-1]:
+        if target in earlier:
+            earlier_choice = _written_choice({'memo': earlier}, 'memo')
+            if earlier_choice is None or _choice_key(earlier_choice) != key:
+                return None
+    # An explicit, completed choice in the original can gain its reason from
+    # the answer. A bare mention of the same object does not bind the two.
+    written_fields = [dict(field=field, text=original.get(field) or '') for field in _FIELDS]
+    standalone = _semantic_display_sentences({'fields': written_fields}, include_unpunctuated=True)
+    actions = {bare[len(target) + 1:] for sentences in standalone.values() for sentence in sentences
+               if _CHOICE_SELF_ACTOR.match(sentence)
+               and (bare := _CHOICE_SELF_ACTOR.sub('', sentence.rstrip('。．.'), count=1)).startswith(target + 'を')}
+    supported = set(details[2])
+    completed = {form for _, *forms in _CHOICE_ACTION for form in forms}
+    if actions & (completed - supported):
+        return None
+    if actions & supported or any(_choice_key(choice) == key for choice in original_choices):
+        return current
+    return None
 
 
 def _candidate_axis(projection, target):
@@ -102,7 +140,7 @@ def _eligible_report(result, before):
     return report if generated is not None and end is not None and end <= generated < before else None
 
 
-def _matching_reception(current, witnesses, records, generated):
+def _matching_reception(current, witnesses, records, generated, *, answered=False):
     target, _, current_choice, current_action, _ = current
     current_condition = _choice_condition_key(current_choice[0])
     cases = []
@@ -124,11 +162,14 @@ def _matching_reception(current, witnesses, records, generated):
             or not any(_choice_condition_key(case[3][0]) == current_condition and case[4] == current_action
                        for case in cases)):
         return None
+    if answered:
+        return (f'「{current_choice[0]}」と答えてくれて、今回の理由がEmlisにも伝わりました。'
+                f'前に{target}を{current_action}ときの記録にも、同じ条件が選ぶ理由として残っていましたね。')
     return (f'今回の「{current_choice[0]}」という理由は、前に{target}を{current_action}ときの記録にもありましたね。'
             '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
 
 
-async def read_emlis_watashi_map_context(owner, original, *, binding=None):
+async def read_emlis_watashi_map_context(owner, original, *, binding=None, answers=()):
     """Compose a reception or revalidate only its saved map and visible witnesses."""
     from analysis_cumulative_service import _saved_branch_review, read_maps
 
@@ -151,7 +192,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None):
                 and _records_guard(records) == binding['records_guard']):
             return binding
         return None
-    current = _current_choice(original)
+    current = _answered_choice(original, answers) if answers else _current_choice(original)
     if current is None:
         return None
     result = await read_maps(owner, retained=True, retained_latest_only=True)
@@ -173,7 +214,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None):
     if (not records or parse_iso_utc(records[rid]['created_at']) != before
             or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
         return None
-    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']))
+    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']), answered=bool(answers))
     if line:
         return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],
             'witness_ids': list(ids), 'records_guard': _records_guard(records)}}

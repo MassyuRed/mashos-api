@@ -206,3 +206,128 @@ def test_saved_map_reception_is_revoked_without_regeneration(mapped_thread, monk
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
     assert len(calls) == 1
     assert requests.count('/rest/v1/analysis_observed_artifacts') == 1
+
+
+ANSWER_MAP_LINE = (f'「{POSITIVE}」と答えてくれて、今回の理由がEmlisにも伝わりました。'
+                   f'前に{TARGET}を買ったときの記録にも、同じ条件が選ぶ理由として残っていましたね。')
+
+
+@pytest.mark.parametrize('variant', ['matches-new-reason', 'matches-original', 'contradicts-choice',
+    'changes-reason', 'different-subject', 'third-person', 'edited', 'deleted', 'private', 'replaced', 'other-owner'])
+def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread, monkeypatch, variant):
+    db, owner, current, earlier, later, report, insert, service, calls, _ = mapped_thread
+    service.natural_questions_enabled = True
+    action = f'私は{TARGET}を買いました。'
+    answer_text = f'{POSITIVE}ので、私は{TARGET}を買いました。'
+    if variant in {'matches-original', 'changes-reason'}:
+        action = f'{POSITIVE}ので、私は{TARGET}を買った。'
+    if variant == 'contradicts-choice':
+        answer_text = f'{NEGATIVE}ので、私は{TARGET}を買いませんでした。'
+    if variant == 'changes-reason':
+        answer_text = answer_text.replace(POSITIVE, '棚に入った')
+    if variant == 'different-subject':
+        answer_text = answer_text.replace(TARGET, '修理の工具')
+    if variant == 'third-person':
+        answer_text = answer_text.replace('私は', '姉は')
+    insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。', action, '平穏')
+    opened = run(service.start(owner, current))
+    assert opened['state'] == 'AWAITING_ANSWER', opened
+    question = opened['pending_question']
+    finished = run(service.answer(owner, opened['thread_id'], question_id=question['question_id'],
+        expected_revision=opened['revision'], idempotency_key='map-answer', answer_text=answer_text))
+    assert finished['state'] == 'COMPLETED', finished
+    assert finished['answer_saved'] and finished['issued_count'] == 1 and not finished['pending_question']
+    assert run(service.get(owner, current)) == finished
+    observation = finished['current_observation']
+    stored = run(service.store.read(owner, input_id=current))
+    payload = next(event['payload'] for event in stored['events'] if event['id'] == observation['event_id'])
+    [saved_answer] = (event for event in finished['timeline'] if event['kind'] == 'ANSWER')
+    assert saved_answer['question_id'] == question['question_id']
+    assert saved_answer['text'] == answer_text
+    assert len(calls) == 2
+    [writer_answer] = calls[-1]['current_answers']
+    assert writer_answer['question_id'] == question['question_id'] and writer_answer['text'] == answer_text
+    assert ANSWER_MAP_LINE not in json.dumps(calls, ensure_ascii=False)
+    assert report not in json.dumps(finished, ensure_ascii=False)
+    if variant in {'contradicts-choice', 'changes-reason', 'different-subject', 'third-person'}:
+        assert 'watashi_map_reception' not in payload
+        assert '同じ条件が選ぶ理由として残っていましたね' not in observation['text']
+        return
+
+    assert ANSWER_MAP_LINE in observation['text'], payload
+    assert payload['text'] == BODY
+    assert payload['kokoro_comparison']['source_id'] == later
+    assert '不安' in observation['text'] and '平穏' in observation['text']
+    [answer_ref] = payload['watashi_map_reception']['answer_refs']
+    assert answer_ref[:2] == [saved_answer['event_id'], question['question_id']]
+    prior = next(row for row in calls[-1]['past_user_records'] if row['input_id'] == earlier)
+    assert prior['original']['memo'] == HISTORY
+
+    if variant in {'matches-new-reason', 'matches-original'}:
+        replayed = run(service.answer(owner, opened['thread_id'], question_id=question['question_id'],
+            expected_revision=opened['revision'], idempotency_key='map-answer', answer_text=answer_text))
+        assert replayed['current_observation'] == observation and len(calls) == 2
+        return
+    if variant == 'edited':
+        assert 'code' not in db.query("update public.emotions set memo_action='手を洗った。' where id=$1", [earlier])
+    elif variant == 'deleted':
+        assert 'code' not in db.query('delete from public.emotions where id=$1', [earlier])
+    elif variant == 'private':
+        assert 'code' not in db.query('update public.emotions set is_secret=true where id=$1', [earlier])
+    elif variant == 'replaced':
+        assert _save_map(owner, monkeypatch) != report
+    else:
+        stranger = str(uuid4())
+        assert 'code' not in db.query('insert into auth.users values ($1)', [stranger])
+        assert 'code' not in db.query('update public.emotions set user_id=$2 where id=$1', [earlier, stranger])
+    reopened = run(service.get(owner, current))
+    assert reopened['revision'] == finished['revision']
+    assert ANSWER_MAP_LINE not in json.dumps(reopened, ensure_ascii=False)
+    assert len(calls) == 2
+    if variant in {'private', 'replaced'}:
+        assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
+
+
+def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(mapped_thread):
+    _, owner, current, _, _, _, insert, service, calls, _ = mapped_thread
+    service.natural_questions_enabled = True
+    memo = HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。'
+    insert(current, '0 seconds', memo, f'私は{TARGET}を買いました。', '平穏')
+    opened = run(service.start(owner, current))
+    question_one = opened['pending_question']['question_id']
+    thread = opened['thread_id']
+    first_text = 'その時は重かった。'
+    first = run(service.answer(owner, thread, question_id=question_one, expected_revision=opened['revision'],
+        idempotency_key='map-first', answer_text=first_text))
+    assert first['state'] == 'AWAITING_CONTINUE', first
+    assert ANSWER_MAP_LINE not in first['current_observation']['text']
+    continued = run(service.action(owner, thread, action='continue', expected_revision=first['revision'],
+        idempotency_key='map-continue'))
+    question_two = continued['pending_question']['question_id']
+    assert question_one != question_two
+    second_text = f'{POSITIVE}ので、私は{TARGET}を買いました。'
+    finished = run(service.answer(owner, thread, question_id=question_two, expected_revision=continued['revision'],
+        idempotency_key='map-second', answer_text=second_text))
+    assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 2
+    text = finished['current_observation']['text']
+    assert ANSWER_MAP_LINE in text
+    assert run(service.get(owner, current)) == finished
+    saved_pairs = [(item['question_id'], item['text']) for item in finished['timeline'] if item['kind'] == 'ANSWER']
+    assert saved_pairs == [(question_one, first_text), (question_two, second_text)]
+    assert len(calls) == 3
+
+
+def test_premium_first_unanswered_skip_uses_the_original_reply_path(mapped_thread):
+    _, owner, current, _, _, _, insert, service, calls, _ = mapped_thread
+    service.natural_questions_enabled = True
+    insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。',
+        f'{POSITIVE}ので、私は{TARGET}を買いました。', '平穏')
+    opened = run(service.start(owner, current))
+    assert opened['state'] == 'AWAITING_ANSWER'
+    skipped = run(service.action(owner, opened['thread_id'], action='skip',
+        question_id=opened['pending_question']['question_id'], expected_revision=opened['revision'],
+        idempotency_key='first-skip'))
+    assert skipped['state'] == 'COMPLETED' and not skipped['answer_saved']
+    assert skipped['current_observation']['text'] == BODY
+    assert run(service.get(owner, current)) == skipped
+    assert len(calls) == 2

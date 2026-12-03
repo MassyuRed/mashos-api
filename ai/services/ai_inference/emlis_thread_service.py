@@ -500,6 +500,40 @@ def _kokoro_selection_reply(comparison, observation, memo):
     return f'{observation}\n{reception}'
 
 
+def _watashi_map_answer_refs(snapshot, through_answer_id):
+    """Bind a reply to the issued question and authored answer it received."""
+    thread = snapshot['thread']
+    questions = {}
+    refs = []
+    for event in snapshot['events']:
+        if event['kind'] == 'QUESTION':
+            questions[event['question_id']] = event['round_index']
+        if event['kind'] != 'ANSWER':
+            continue
+        source = event['payload']['source']
+        answer_id, question_id = event['id'], event['question_id']
+        round_index = event['round_index']
+        if (questions.get(question_id) != round_index or source['round_index'] != round_index
+                or source['answer_id'] != answer_id or source['question_id'] != question_id
+                or source['thread_id'] != thread['id']
+                or source['original_source_ref'] != thread['data']['original_source_ref']):
+            return None
+        refs.append([answer_id, question_id, identity('emlis-watashi-map-answer', source)])
+        if answer_id == through_answer_id:
+            return refs
+    return None
+
+
+def _show_watashi_map(snapshot, payload, reception):
+    if (snapshot['tier'] != 'premium' or not reception
+            or reception['binding'] != snapshot.get('watashi_map_binding')):
+        return False
+    refs = reception.get('answer_refs')
+    if payload['stage'] == 'REFINED':
+        return bool(refs and refs == _watashi_map_answer_refs(snapshot, refs[-1][0]))
+    return payload['stage'] == 'INITIAL' and refs is None
+
+
 def _observation_text(snapshot, payload, *, include_recipient_context=False):
     artifact = payload.get("artifact", {})
     if artifact.get("history_line") and not _context_current(snapshot, payload.get("context_guards", [])):
@@ -510,8 +544,7 @@ def _observation_text(snapshot, payload, *, include_recipient_context=False):
             return text
         sections = [text]
         watashi_map = payload.get('watashi_map_reception')
-        if (snapshot['tier'] == 'premium' and watashi_map
-                and watashi_map['binding'] == snapshot.get('watashi_map_binding')):
+        if _show_watashi_map(snapshot, payload, watashi_map):
             sections.append(watashi_map['text'])
         comparison = payload.get('kokoro_comparison')
         if (snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
@@ -809,7 +842,7 @@ class EmlisThreadService:
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
         if profile == NATURAL_REPLY_PROFILE:
             if snapshot['tier'] == 'premium':
-                saved_map = next((event['payload']['watashi_map_reception'] for event in snapshot['events']
+                saved_map = next((event['payload']['watashi_map_reception'] for event in reversed(snapshot['events'])
                     if event['kind'] == 'OBSERVATION' and event['payload'].get('watashi_map_reception')), None)
                 if saved_map:
                     snapshot['watashi_map_binding'] = await self._read_watashi_map(
@@ -853,12 +886,14 @@ class EmlisThreadService:
                 t['data']['frame_target_dependencies'] = context['frame_target_dependencies']
         return snapshot
 
-    async def _read_watashi_map(self, user_id, snapshot, *, binding=None):
+    async def _read_watashi_map(self, user_id, snapshot, *, binding=None, answers=()):
         if self.watashi_map_source is None or snapshot['tier'] != 'premium':
             return None
         try:
-            return await asyncio.wait_for(self.watashi_map_source(user_id, snapshot['original'], binding=binding),
-                                          timeout=_WATASHI_MAP_READ_TIMEOUT)
+            kwargs = {'answers': answers} if answers else {}
+            return await asyncio.wait_for(
+                self.watashi_map_source(user_id, snapshot['original'], binding=binding, **kwargs),
+                timeout=_WATASHI_MAP_READ_TIMEOUT)
         except (TimeoutError, HTTPException, httpx.TransportError, ValueError, KeyError, TypeError,
                 AttributeError, RuntimeError):
             return None
@@ -2018,12 +2053,26 @@ class EmlisThreadService:
                     else:
                         snapshot['kokoro_comparison'] = comparison
         watashi_map = None
-        if (not correcting and not current_only and t['issued_count'] == 0
+        answered_id = t.get('latest_answer_event_id')
+        if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
-            if (deadline - now).total_seconds() > 2 * _WATASHI_MAP_READ_TIMEOUT + 3:
-                watashi_map = await self._read_watashi_map(user_id, snapshot)
+            context_budget = 2 * _WATASHI_MAP_READ_TIMEOUT + (_KOKORO_READ_TIMEOUT if answered_id else 0)
+            if (deadline - now).total_seconds() > context_budget + 3:
+                if not answered_id:
+                    watashi_map = await self._read_watashi_map(user_id, snapshot)
+                elif answer_refs := _watashi_map_answer_refs(snapshot, answered_id):
+                    answers = tuple(answer.answer_text_private for answer in thread_request.emlis_thread.answers)
+                    watashi_map = await self._read_watashi_map(user_id, snapshot, answers=answers)
+                    if watashi_map:
+                        watashi_map['answer_refs'] = answer_refs
+                        comparison = snapshot.get('kokoro_comparison')
+                        if comparison is None and not any(event['payload'].get('kokoro_comparison')
+                                for event in snapshot['events'] if event['kind'] == 'OBSERVATION'):
+                            comparison = await self._read_kokoro_comparison(user_id, snapshot)
+                            if comparison:
+                                snapshot['kokoro_comparison'] = comparison
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),

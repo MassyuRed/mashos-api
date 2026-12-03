@@ -1446,6 +1446,8 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
     'same_condition', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite', 'split_reason',
     'arrival_same_positive', 'arrival_same_negative', 'arrival_opposite', 'arrival_counterexample', 'arrival_timing',
     'pickup_same_positive', 'pickup_same_negative', 'pickup_opposite', 'pickup_different_status',
+    'availability_same_positive', 'availability_same_negative', 'availability_opposite',
+    'availability_counterexample', 'availability_timing', 'deadline_same_positive', 'deadline_opposite',
     'reason_after_choice', 'reason_after_other_actor', 'reason_after_hypothetical', 'reason_after_same_status',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
@@ -1467,7 +1469,16 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         'pickup_same_negative': ('店頭受取の対象ではなかった', '店頭受取の対象ではありませんでした'),
         'pickup_opposite': ('店頭受取の対象だった', '店頭受取の対象ではありませんでした'),
         'pickup_different_status': ('店頭受取の対象だった', '取り寄せ商品でした'),
+        'availability_same_positive': ('空いた', '空きました'),
+        'availability_same_negative': ('空かなかった', '空きませんでした'),
+        'availability_opposite': ('空いた', '空きませんでした'),
+        'availability_counterexample': ('空いた', '空きませんでした'),
+        'availability_timing': ('空いた', 'ようやく空きました'),
+        'deadline_same_positive': ('間に合った', '間に合いました'),
+        'deadline_opposite': ('間に合った', '間に合いませんでした'),
     }
+    subject = {'availability': '会場', 'deadline': '応募'}.get(variant.partition('_')[0], '交換部品')
+    item = '手回し時計' if subject == '交換部品' else '入場券'
     trailing_reason = variant.startswith('reason_after_')
     thought = ''
     if variant == 'other_actor':
@@ -1486,8 +1497,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         first = '交換部品があるか確かめるため、私は手回し時計を買った。'
     elif variant in condition_variants:
         first_condition, second_condition = condition_variants[variant]
-        first = f'交換部品が{first_condition}ので、私は手回し時計を買った。'
-        second = f'交換部品が{second_condition}ので、私は手回し時計を買わなかった。'
+        first = f'{subject}が{first_condition}ので、私は{item}を買った。'
+        second = f'{subject}が{second_condition}ので、私は{item}を買わなかった。'
     elif trailing_reason:
         first = '私は手回し時計を買いました。交換部品が店頭受取の対象だったからです。'
         second = '私は手回し時計を買いませんでした。交換部品が店頭受取の対象ではなかったからです。'
@@ -1502,6 +1513,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         records.append(('', '交換部品がありましたので、私は手回し時計を買わなかった。'))
     elif variant == 'arrival_counterexample':
         records.append(('', '交換部品が届きましたので、私は手回し時計を買わなかった。'))
+    elif variant == 'availability_counterexample':
+        records.append(('', '会場が空きましたので、私は入場券を買わなかった。'))
     for index, (memo, action) in enumerate(records, 1):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [str(UUID(int=900 + index)), OWNER, f'2026-11-{index + 10}T01:00:00',
@@ -1552,7 +1565,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
         if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
                            'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
-                           'reason_after_choice'):
+                           'availability_opposite', 'availability_timing', 'deadline_opposite', 'reason_after_choice'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1567,18 +1580,20 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert fresh['meta'] == latest['meta'] == monthly['meta'] == detail['content_json']['watashiMap']
         assert notify.await_count == 1 and phases == ['PLAN', 'NODES', 'RELATIONS']
         (axis,) = fresh['meta']['overview']['primary_structures']
-        assert '交換部品' in axis['description'] and '手回し時計を買いませんでした' in axis['description']
+        assert subject in axis['description'] and f'{item}を買いませんでした' in axis['description']
         assert '工具' not in axis['description']
         (edge,) = fresh['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
         condition = '交換部品がありませんでした' if variant == 'different_condition_polite' else '交換部品がなかった'
         if variant in condition_variants:
             first_condition, second_condition = condition_variants[variant]
-            condition = f'交換部品が{second_condition}'
-            assert f'交換部品が{first_condition}' in edge['label']
+            condition = f'{subject}が{second_condition}'
+            assert f'{subject}が{first_condition}' in edge['label']
             assert condition in axis['description']
         if variant == 'arrival_opposite':
             assert '交換部品が届いたかどうか' in fresh['content_text']
+        if variant in ('availability_opposite', 'deadline_opposite'):
+            assert f'{subject}が{first_condition}かどうか' in fresh['content_text']
         if variant in ('pickup_opposite', 'reason_after_choice'):
             assert '交換部品が店頭受取の対象だったかどうか' in fresh['content_text']
         if variant == 'reason_after_choice':
