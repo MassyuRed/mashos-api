@@ -3047,7 +3047,9 @@ _INITIAL_VERIFICATION_REAL_REPLIES = {
 
 
 @pytest.mark.parametrize('case', ['free-current', 'plus-related', 'plus-current', 'other-topic', 'grounded',
-                                 'quoted-motive', 'independent-action', 'different-feeling'])
+                                 'quoted-motive', 'independent-action', 'different-feeling',
+                                 'free-action-named', 'plus-action-linked', 'plus-related-action-named',
+                                 'free-action-other-feeling', 'free-action-other-actor', 'free-action-extra-scene'])
 def test_initial_verification_receives_the_authored_reason_without_an_inner_motive(
         natural_questions, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
@@ -3057,9 +3059,11 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
     if case == 'other-topic':
         event = '自分で直した振込用紙を同僚に褒められた'
         reason = '初めて使う方も金額を書けるか確認したかった'
-    tier = 'free' if case == 'free-current' else 'plus'
+    tier = 'free' if case.startswith('free-') else 'plus'
+    related = case in {'plus-related', 'plus-related-action-named'}
+    reason_in_action = '-action-' in case
     memo = f'{event}のに、嬉しくなかった。嬉しくなかったのは、{reason}からです。'
-    raw = _INITIAL_VERIFICATION_REAL_REPLIES['plus-related' if case == 'plus-related' else 'free-current']
+    raw = _INITIAL_VERIFICATION_REAL_REPLIES['plus-related' if related else 'free-current']
     if case == 'other-topic':
         raw = raw.replace('自分で描き直した避難経路図を係長に褒められた', event).replace(
             '夜でも出口が分かるか確かめたかった', reason)
@@ -3069,13 +3073,28 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
         raw = f'「{raw}」と誰かが言ったという話を聞きました。'
     elif case == 'different-feeling':
         memo = memo.replace('嬉しくなかったのは、', '寂しかったのは、')
+    if reason_in_action:
+        memo, action = memo.split('。', 1)
+        memo += '。'
+        if case == 'plus-action-linked':
+            action = action.replace('嬉しくなかったのは、', 'その理由は、')
+        elif case in {'free-action-named', 'plus-related-action-named'}:
+            action = action.replace('嬉しくなかったのは、', '嬉しくなかった理由は、')
+        elif case == 'free-action-other-feeling':
+            action = action.replace('嬉しくなかったのは、', '寂しかったのは、')
+        elif case == 'free-action-other-actor':
+            action = '妹が' + action
+        else:
+            memo += '別の話ですが、蛍光灯を交換してから外に出ました。'
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
     assert 'code' not in qdb.query("update public.emotions set category=array['生活'],"
         "emotions=array['悲しみ'],emotion_details=$2 where id=$1",
         [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
     if case == 'independent-action':
         assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, '窓を閉じた。'])
-    if case == 'plus-related':
+    elif reason_in_action:
+        assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    if related:
         prior = insert_past(qdb, user, f'{event}のに、寂しかった。')
         assert 'code' not in qdb.query("update public.emotions set category=array['生活'],"
             "emotions=array['悲しみ'],emotion_details=$2 where id=$1",
@@ -3097,10 +3116,11 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert run(owner.get(user, parent)) == saved
     writer, = calls
-    assert ('history_followup' in writer) == (case == 'plus-related')
+    assert ('history_followup' in writer) == related
     expected = raw
-    if case in {'free-current', 'plus-related', 'plus-current', 'other-topic'}:
-        past = '前の記録には「寂しかった」と書いていましたね。今回は' if case == 'plus-related' else ''
+    if case in {'free-current', 'plus-related', 'plus-current', 'other-topic',
+                'free-action-named', 'plus-action-linked', 'plus-related-action-named'}:
+        past = '前の記録には「寂しかった」と書いていましたね。今回は' if related else ''
         expected = (f'{past}{event}のに、嬉しくなかったんですね。\n\n'
                     f'{reason}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
     assert saved['current_observation']['text'] == expected

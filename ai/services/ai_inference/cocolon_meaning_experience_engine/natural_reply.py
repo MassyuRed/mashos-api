@@ -2540,16 +2540,18 @@ def _preserve_history_open_verification(reply, request, writer, material, visibl
             or _CURRENT_PRAISE_POSITIVE_FEELING.search(visible)):
         return reply
     original = material['current']
-    if (original.get('memo_action') or '').strip():
-        return reply
+    action = (original.get('memo_action') or '').strip()
     appraisal, stop, verification = (original.get('memo') or '').strip().partition('。')
+    # An explicit reason can follow a single appraisal in the other field.
+    if action and (not linked_reason or verification.strip()):
+        return reply
     current = _HISTORY_PRAISE_APPRAISAL.fullmatch(appraisal)
     if linked_reason and current:
         verification = _history_authored_reason(original, current['event'], current['feeling']) or ''
     else:
         verification = verification.removesuffix('。')
     records = writer.get('records', ())
-    if (not stop or not _HISTORY_OPEN_VERIFICATION.fullmatch(verification) or not current
+    if (not (stop or action) or not _HISTORY_OPEN_VERIFICATION.fullmatch(verification) or not current
             or not re.fullmatch(_NEGATIVE_PRAISE_FEELING, current['feeling'])
             or len(records) not in {1, 2}
             or (_HISTORY_INFERRED_CHECK_MOTIVE.search(appraisal + verification) if linked_reason else
@@ -2586,7 +2588,7 @@ def _history_authored_reason(original, event, feeling):
                 rf'{re.escape(event)}(?:のに|けれども?|けど)[、，,]?[ \t]*{re.escape(feeling)}', appraisal):
             return None
     # Accept another wording only when it identifies this record's feeling.
-    linked = re.fullmatch(rf'{re.escape(feeling)}のは' + _HISTORY_REASON_CLAUSE, action.strip())
+    linked = re.fullmatch(rf'{re.escape(feeling)}(?:のは|理由は)' + _HISTORY_REASON_CLAUSE, action.strip())
     return linked['reason'] if linked else None
 
 

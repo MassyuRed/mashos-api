@@ -581,7 +581,7 @@ def _body_sentence_spans(line_text: str) -> tuple[tuple[int, int], ...]:
     return tuple(spans)
 
 
-def _body_primary_quote_spans(text):
+def _body_primary_quote_spans(text, *, include_double_corner=False):
     """Return primary quote ranges with strict nested delimiter matching."""
     stack, ranges = [], []
     pairs = {"」": "「", "』": "『"}
@@ -592,7 +592,7 @@ def _body_primary_quote_spans(text):
             if not stack or stack[-1][0] != pairs[character]:
                 return (), False
             opener, start = stack.pop()
-            if opener == "「":
+            if opener == "「" or include_double_corner:
                 ranges.append((start + 1, i))
     # Keep the historical witness order for nonnested quotes. Nested ranges
     # are source quotations, not additional authored sentences or claims.

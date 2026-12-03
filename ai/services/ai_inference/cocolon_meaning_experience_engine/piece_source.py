@@ -157,10 +157,10 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
 
     if not memo or len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]:
         return None
-    # Quotes can assign the reason or wish to a different speaker. The
-    # normal Piece reader already owns admissible short quotations.
-    quotes, balanced = _body_primary_quote_spans(memo)
-    if not balanced or any(character in memo for character in '『』"“”'):
+    # A quoted paragraph is not a candidate for the author's own focus.
+    # Both Japanese quote styles can appear elsewhere in a long record.
+    quotes, balanced = _body_primary_quote_spans(memo, include_double_corner=True)
+    if not balanced or any(character in memo for character in '"“”'):
         return None
     focal_paragraphs = []
     written_choices = []
