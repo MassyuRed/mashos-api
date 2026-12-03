@@ -2009,6 +2009,7 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
 @pytest.mark.parametrize(('repeat', 'commit_fault'), [
     pytest.param(False, None, id='two_distinct_conditions'),
     pytest.param(True, None, id='same_condition_repeated'),
+    pytest.param('self_subject', None, id='same_condition_self_subject_spelling'),
     pytest.param(False, 'lost_ack', id='committed_map_ack_lost'),
     pytest.param(False, 'not_committed', id='map_commit_never_completed'),
 ])
@@ -2039,6 +2040,8 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
             notes[4], notes[5],
             '入口の時刻が決まったので、私は見学券を買いました。',
         )
+        if repeat == 'self_subject':
+            notes = (*notes[:-1], notes[-1].replace('私は', 'わたしは、'))
         target, first_condition = '見学券', '入口の時刻が決ま'
         authored_heading = '入口の時刻と見学券'
     members = source_snapshot(len(notes) + 1)['members']

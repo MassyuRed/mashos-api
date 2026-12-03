@@ -2140,6 +2140,13 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     original = source['current']
     authored = '\n'.join((original.get('memo') or '', original.get('memo_action') or '', answer['text']))
     condition = written['condition']
+    wish = written['wish']
+    if wish.endswith('したい') and not source['past_user_records']:
+        # A wish under a condition does not witness that the action happened.
+        completed = re.escape(wish.removesuffix('したい')) + r'(?:した(?![いく]|かった)|しました|できた|できました)'
+        if (re.search(completed + r'(?:んですね|のですね|と聞いて[、，])', visible)
+                and not re.search(completed, authored)):
+            return replace(reply, text=grounded_answer)
     potential_stem = condition.removesuffix('られ')
     if (not source['past_user_records'] and written['connector'] == 'たら' and potential_stem != condition
             and not _SELF_UNDERSTANDING_WRITTEN_REASON.search(authored)

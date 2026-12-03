@@ -4857,6 +4857,47 @@ def test_december_2_fresh_9b_replies_keep_the_authored_scope(natural_questions, 
     assert len(calls) == (2 if paper else 1)
 
 
+
+@pytest.mark.parametrize('case', ['completed-scene', 'completed-followup', 'already-fulfilled', 'grounded'])
+def test_plus_conditional_wish_does_not_become_a_completed_action(natural_questions, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    user, parent, _, _ = natural_questions(tier='plus', memo=_PAPER_MEMO)
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+        [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    written = _PAPER_ANSWER
+    reception = '大きさを先に決められる日なら、友人に配色を相談したいと思ったんですね。'
+    completed = '友人に配色を相談できたと聞いて、Emlisもうれしいです。'
+    raw = reception + completed
+    expected = ('紙の飾りを作るのは好きだと思っていたんですね。'
+                '大きさを先に決められる日なら、友人に配色を相談したいと思ったと聞けて、Emlisはうれしいです。')
+    if case == 'completed-scene':
+        raw = '大きさを先に決められた日に、友人に配色を相談したんですね。相談できたことを聞いて、Emlisもうれしいです。'
+    elif case == 'already-fulfilled':
+        written += '実際に昨日は友人に配色を相談しました。'
+        expected = raw
+    elif case == 'grounded':
+        raw = expected = reception + '相談したくなるときのことを聞けて、Emlisはうれしいです。'
+    calls = []
+
+    def complete(request):
+        calls.append(request)
+        body = _PAPER_GROUNDED if len(calls) == 1 else raw
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    result = run(answer(owner, user, opened, written))
+    assert result['state'] == 'COMPLETED' and result['answer_saved']
+    assert result['issued_count'] == 1 and result['pending_question'] is None
+    assert result['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == result and len(calls) == 2
+
+
 @pytest.mark.parametrize("case", (
     "actual_wait", "actual_progress", "actual_repetition", "actual_music",
     "grounded", "grounded_moss", "grounded_music",

@@ -4682,11 +4682,15 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for target, cases in groups.items():
         distinct_cases = {}
         for case in cases.values():
-            # Preserve the full written scope when recognizing a repeat.
+            # The chooser is already proved to be the author. Ignore only
+            # spelling of that subject and plain versus polite endings.
+            quote = case[2].rstrip('。．. \t')
+            link_end = _CHOICE_LINK.search(quote).end()
+            action = _CHOICE_SELF_ACTOR.sub('', quote[link_end:].lstrip('、，, \t'), count=1)
+            if action.endswith(case[5]):
+                action = action.removesuffix(case[5]) + case[4]
+            key = (quote[:link_end], action)
             # Prefer the witness already used in an authored comparison.
-            key = case[2].rstrip('。．. \t')
-            if key.endswith(case[5]):
-                key = key.removesuffix(case[5]) + case[4]
             chosen = distinct_cases.setdefault(key, case)
             if case[0] in existing_refs and chosen[0] not in existing_refs:
                 distinct_cases[key] = case
