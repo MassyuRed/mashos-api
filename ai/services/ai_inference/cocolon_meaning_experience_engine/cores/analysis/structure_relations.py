@@ -71,22 +71,11 @@ def _match_choice(text, first=None, second=None):
     if coexistence:
         return 'COEXISTENCE', coexistence
 
-    # The first structure is the one favored, regardless of its written order.
-    compared = (rf'{second_factor}より{first_factor}を', rf'{first_factor}を{second_factor}より')
-    outcome = r'(?P<outcome>(?P=second)を確保でき(?:ませんでした|なかった))'
-    choices = (
-        rf'{_OPTION}(?P<choice>を選びました|を選んだ|にしました|にした)(?:。(?:実際に)?{outcome})?',
-        rf'{_OPTION}(?P<choice>を選び|にして)、実際に{outcome}',
-    )
-    for factors in compared:
-        for choice in choices:
-            priority = re.fullmatch(rf'私は、?{factors}優先し(?:て)?、{choice}。', text)
-            if priority:
-                # For 「にした」, a second subject or topic can change who made the decision.
-                if priority['choice'].startswith('にし') and re.search('[はが]', priority['option']):
-                    continue
-                return 'PRIORITY', priority
-    return None, None
+    # For priority, the first structure is the one favored in this choice.
+    priority = re.fullmatch(
+        rf'私は、{second_factor}より{first_factor}を優先して、{_OPTION}を選び'
+        rf'(?:ました|{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=second)を確保できませんでした))。', text)
+    return ('PRIORITY', priority) if priority else (None, None)
 
 
 def written_structure_factors(text):
@@ -236,6 +225,6 @@ def safe_structure_relations(value, axis_count):
                 or not all(type(relation[k]) is int and 0 <= relation[k] < axis_count
                            for k in ('first_index', 'second_index'))
                 or type(relation['description']) is not str or not 1 <= len(relation['description']) <= 240
-                or not re.fullmatch(r'私は、?[\w・ 、。]+。', relation['description'])):
+                or not re.fullmatch(r'私は、[\w・ 、。]+。', relation['description'])):
             return []
     return value

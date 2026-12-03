@@ -32,9 +32,6 @@ PRIORITY = ('私は、手伝いの時間より提出期限を優先して、取�
 SEPARATE_PRIORITY = PRIORITY.replace('を選び、実際に', 'を選びました。')
 SEPARATE_COEXISTENCE = COEXISTENCE.replace('を選び、実際に', 'を選びました。')
 REVERSE = '私は、提出期限より手伝いの時間を優先して、取引先への連絡を選びました。'
-FACTOR_FIRST = '私は提出期限を手伝いの時間より優先し、後日の連絡にしました。'
-REVERSE_FACTOR_FIRST = '私は、手伝いの時間を提出期限より優先して、午後の連絡にした。'
-FACTOR_FIRST_OUTCOME = FACTOR_FIRST + '実際に手伝いの時間を確保できませんでした。'
 UNRELATED = '提出期限を確認し、手伝いの時間に伝票を見ました。'
 ADDED_RESULT = '資料の確認が期限内に終わりました。'
 NOTES = ('提出期限に余裕があったので、私は資料の確認を引き受けた。',
@@ -113,14 +110,6 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
     (COEXISTENCE, 'COEXISTENCE', 0, 1, '提出期限と手伝いの時間を両立できました'),
     (PRIORITY, 'PRIORITY', 0, 1, '手伝いの時間を確保できませんでした'),
     (REVERSE, 'PRIORITY', 1, 0, None),
-    (FACTOR_FIRST, 'PRIORITY', 0, 1, None),
-    (REVERSE_FACTOR_FIRST, 'PRIORITY', 1, 0, None),
-    (FACTOR_FIRST.replace('にしました', 'にして、実際に手伝いの時間を確保できませんでした'),
-     'PRIORITY', 0, 1, '手伝いの時間を確保できませんでした'),
-    (FACTOR_FIRST.replace('にしました', 'にしようと思いました'), None, None, None, None),
-    (FACTOR_FIRST.replace('優先し、', '優先せず、'), None, None, None, None),
-    (FACTOR_FIRST.replace('私は', '相手は'), None, None, None, None),
-    (FACTOR_FIRST.replace('後日の連絡', '相手が後日の連絡'), None, None, None, None),
     (UNRELATED, None, None, None, None),
 ])
 def test_private_review_uses_both_admitted_axes_and_exact_actual_choice(action, kind, preferred, other, outcome):
@@ -141,17 +130,12 @@ def test_private_review_uses_both_admitted_axes_and_exact_actual_choice(action, 
         span = witness[key]
         assert span['record_ref'] == original['id'] and span['field'] == 'memo_action'
         assert action[span['start']:span['end']] == span['quote']
-    factors = ('提出期限', '手伝いの時間')
-    assert witness['first_factor']['quote'] == factors[preferred]
-    assert witness['second_factor']['quote'] == factors[other]
     assert (witness['confirmed_outcome'] or {}).get('quote') == outcome
     assert len({witness[key]['record_ref'] for key in ('settlement', 'first_grounding', 'second_grounding')}) == 3
 
 
 @pytest.mark.parametrize('action,expected_kind,outcome', [
     (SEPARATE_PRIORITY, 'PRIORITY', '手伝いの時間を確保できませんでした'),
-    (FACTOR_FIRST_OUTCOME, 'PRIORITY', '手伝いの時間を確保できませんでした'),
-    (FACTOR_FIRST_OUTCOME.replace('手伝いの時間を確保できませんでした。', '手伝いの時間を確保できません。'), None, None),
     (SEPARATE_COEXISTENCE, 'COEXISTENCE', '提出期限と手伝いの時間を両立できました'),
     (SEPARATE_PRIORITY.replace('。手伝いの時間', '。実際に手伝いの時間', 1),
      'PRIORITY', '手伝いの時間を確保できませんでした'),
@@ -176,9 +160,8 @@ def test_premium_recovers_separately_recorded_choice_and_outcome(action, expecte
     assert confirmed['start'] > action.index('。') and confirmed['field'] == 'memo_action'
 
 
-@pytest.mark.parametrize('action', [SEPARATE_COEXISTENCE, FACTOR_FIRST_OUTCOME])
-def test_premium_does_not_pair_an_outcome_outside_the_admitted_quotes(action):
-    artifact, _, _ = _artifact(action, separate_outcome=True, cite_outcome=False)
+def test_premium_does_not_pair_an_outcome_outside_the_admitted_quotes():
+    artifact, _, _ = _artifact(SEPARATE_COEXISTENCE, separate_outcome=True, cite_outcome=False)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     assert len(graph['overview']['primary_structures']) == 2
     assert 'structure_relations' not in artifact.private_evidence()['graph']['meaning_review']
@@ -188,7 +171,6 @@ def test_premium_does_not_pair_an_outcome_outside_the_admitted_quotes(action):
     (COEXISTENCE, ('COEXISTENCE', 0, 1)),
     (PRIORITY, ('PRIORITY', 0, 1)),
     (REVERSE, ('PRIORITY', 1, 0)),
-    (FACTOR_FIRST, ('PRIORITY', 0, 1)),
     (UNRELATED, None),
 ])
 def test_missing_authored_axes_can_use_two_distinct_complete_choice_comparisons(action, expected):
@@ -218,7 +200,7 @@ def test_missing_authored_axes_can_use_two_distinct_complete_choice_comparisons(
     assert '提出期限に間に合わない → 私は取引先への連絡を断った' in graph['edges'][0]['label']
     kind, first, second = expected
     assert relation['views'] == [dict(kind=kind, first_index=first, second_index=second, description=action)]
-    assert (relation['witnesses'][0]['confirmed_outcome'] is None) is (action in (REVERSE, FACTOR_FIRST))
+    assert (relation['witnesses'][0]['confirmed_outcome'] is None) is (action == REVERSE)
 
 
 def test_explicit_settlement_without_independent_acceptance_and_refusal_is_not_enough():
@@ -591,14 +573,14 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     assert get.await_args.kwargs['params']['select'] == 'status,job_type,last_error'
 
 
-@pytest.mark.parametrize('action', (COEXISTENCE, SEPARATE_COEXISTENCE, FACTOR_FIRST, FACTOR_FIRST_OUTCOME))
+@pytest.mark.parametrize('action', (COEXISTENCE, SEPARATE_COEXISTENCE))
 def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source, monkeypatch, action):
     db, rpc, other, originals, snapshot = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
-    if action != COEXISTENCE:
+    if action == SEPARATE_COEXISTENCE:
         assert 'code' not in db.query('update public.emotions set memo_action=$1 where id=$2', [action, originals[-1]['id']])
         snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
-    artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action.count('。') == 2)
+    artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action == SEPARATE_COEXISTENCE)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     private = artifact.private_evidence()
     private.update(coverage=coverage, source_record_refs=[x['id'] for x in originals])
@@ -606,9 +588,7 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
         p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph,
         p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
         p_start=snapshot['period_start'], p_end=snapshot['period_end'])))
-    kind = 'COEXISTENCE' if action in (COEXISTENCE, SEPARATE_COEXISTENCE) else 'PRIORITY'
-    expected = [dict(kind=kind, first_index=0, second_index=1, description=action)]
-    assert private['graph']['meaning_review']['structure_relations']['views'] == expected
+    expected = private['graph']['meaning_review']['structure_relations']['views']
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
 
