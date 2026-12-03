@@ -199,6 +199,53 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('result', ('valid', 'inverted', 'omitted'))
+async def test_route_preserves_the_persons_conditions_before_saving(setup, result):
+    base, rpc = setup
+    cutoff = '家の予定があるので、18時を過ぎてからは連絡しない。'
+    cost = '費用が発生する場合は、手数料5％までに収めたい。'
+    possible = '夕方の予定より先に連絡できる場合。'
+    body = dict(request_body(base), branch_intent_text='手伝える範囲を、先に相手へ伝えておきたい。',
+                constraint_texts=[cutoff, cost])
+
+    def model_result(prepared):
+        value = packet(prepared)
+        for index, scenario in enumerate(value['scenarios']):
+            scenario['nodes'][1]['text'] = ('昼休みに伝えられる範囲を短い文にして送る。',
+                                             '午後の休憩で短く電話して伝える。')[index]
+        scenario = value['scenarios'][1]
+        if result == 'inverted':
+            scenario['required_conditions'][0]['text'] = '18時を過ぎてから連絡する。'
+        elif result == 'omitted':
+            scenario['required_conditions'].pop(0)
+            scenario['edges'][0]['condition_refs'].remove('c1')
+        else:
+            scenario['required_conditions'].append(dict(condition_id='before', text=possible, source_refs=[]))
+            scenario['edges'][0]['condition_refs'].append('before')
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    if result != 'valid':
+        with pytest.raises(HTTPException, match='analysis_if_generation_unavailable') as exc:
+            await service.create_scenario_set(OWNER, body, model_source=model)
+        assert exc.value.status_code == 422
+        assert not rpc.rows['scenario_set']
+        assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
+    else:
+        created = await service.create_scenario_set(OWNER, body, model_source=model)
+        first, second = created['projection']['scenarios']
+        assert first['required_conditions'] == [cutoff, cost]
+        assert second['required_conditions'] == [cutoff, cost, possible]
+        assert second['edges'][0]['visible_condition_labels'] == [cutoff, cost, possible]
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=second['scenario_ref'], user_note='予定の前に無理なく伝えられるか考えたい。',
+            idempotency_key='save-route-before-evening'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('choices', (duplicate_action_packet, duplicate_two_step_packet))
 async def test_duplicate_action_clarification_reuses_response_without_committing_artifact(setup, choices):
     base, rpc = setup

@@ -950,6 +950,7 @@ def _realize_model_set(prepared, response, packet):
     request, seed = prepared.request, _load(prepared.base_seed_json)
     sources, anchors = seed['sources'], {a['node_ref']: a for a in seed['anchors']}
     source_refs = {i: _source_ref(source) for i, source in enumerate(sources, 1)}
+    constraint_refs = set(seed['constraint_refs'])
     suffix = commitment([prepared.request_ref, response.raw_sha256])[7:]
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
     scenarios, graphs, shown, route_keys = [], [], [], []
@@ -972,14 +973,23 @@ def _realize_model_set(prepared, response, packet):
                  'analysis_if_model_packet_invalid')
         digest = commitment([set_id, proposal['scenario_id']])[7:]
         scenario_ref, graph_id = 'analysis-if-scenario:' + digest + '@1', 'hypothetical:' + digest
-        condition_ids, conditions = set(), []
+        condition_ids, bound_constraints, conditions = set(), set(), []
         for condition in proposal['required_conditions']:
             _require(_keys(condition, 'condition_id text source_refs')
                      and _text(condition['condition_id'], 100) and condition['condition_id'] not in condition_ids,
                      'analysis_if_model_packet_invalid')
             condition_ids.add(condition['condition_id'])
-            _model_source_numbers(condition['source_refs'], source_refs)
-            conditions.append(_model_surface(condition['text']))
+            refs = _model_source_numbers(condition['source_refs'], source_refs)
+            text = condition['text']
+            if constraint_refs.intersection(refs):
+                _require(len(refs) == 1 and refs[0] not in bound_constraints
+                         and text == sources[condition['source_refs'][0] - 1]['text'],
+                         'analysis_if_model_constraint_unbound')
+                bound_constraints.add(refs[0])
+            else:
+                text = _model_surface(text)
+            conditions.append(text)
+        _require(bound_constraints == constraint_refs, 'analysis_if_model_constraint_unbound')
         nodes, visible_nodes, node_ids, origins = [], [], set(), set()
         for node in proposal['nodes']:
             _require(_keys(node, 'node_id step_kind origin text anchor_ref source_refs unknown_reasons')
@@ -1000,7 +1010,8 @@ def _realize_model_set(prepared, response, packet):
             else:
                 _require(node['anchor_ref'] is None, 'analysis_if_model_anchor_unbound')
             if node['origin'] == 'USER_CHOICE':
-                _require(len(refs) == 1 and text == sources[node['source_refs'][0] - 1]['text'],
+                _require(len(refs) == 1 and refs[0] not in constraint_refs
+                         and text == sources[node['source_refs'][0] - 1]['text'],
                          'analysis_if_model_choice_unbound')
             if node['origin'] == 'UNKNOWN':
                 _require(not refs and bool(node['unknown_reasons']), 'analysis_if_model_packet_invalid')

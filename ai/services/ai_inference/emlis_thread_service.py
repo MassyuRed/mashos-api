@@ -395,9 +395,15 @@ _KOKORO_JOY_CONTRAST = frozenset({'悲しみ', '不安'})
 _KOKORO_ANXIETY_CONTRAST = frozenset({'平穏'})
 _KOKORO_RELIEF_CONTRAST = frozenset({'不安'})
 _KOKORO_RELIEF_SPEAKER = r'(?:私|わたし|僕|ぼく)は[、，,]?[ \t\u3000]*'
+_KOKORO_COMPLETED_RELIEF_CAUSE = (
+    r'[^はがも。．.!！?？「」『』\r\n、，,]{0,50}?(?:話せ|相談でき|説明でき|確認でき|聞け|伝えられ)'
+    r'(?:て|た(?:ので|から))[、，,]?[ \t\u3000]*')
+_KOKORO_NONCURRENT_RELIEF_TIME = re.compile(
+    r'昨日|きのう|おととい|一昨日|先日|先週|先月|以前|前回|当時|明日|あした|来週|来月')
 _KOKORO_WRITTEN_RELIEF = re.compile(
     r'(?:(?:今日|きょう|今朝)(?:は|[、，,])?[ \t\u3000]*)?'
-    rf'(?:{_KOKORO_RELIEF_SPEAKER}|[^。．.!！?？「」『』\r\n]{{2,60}}(?:ので|から)[、，,][ \t\u3000]*'
+    rf'(?:(?:{_KOKORO_RELIEF_SPEAKER})?(?P<completed_cause>{_KOKORO_COMPLETED_RELIEF_CAUSE})'
+    rf'|(?:[^。．.!！?？「」『』\r\n]{{2,60}}(?:ので|から)[、，,][ \t\u3000]*)?'
     rf'{_KOKORO_RELIEF_SPEAKER})?'
     r'(?:(?:少し|ちょっと|やっと)[ \t\u3000]*)?'
     r'(?:ほっと(?:した|しました)|安心(?:した|しました)|気が楽に(?:なった|なりました))')
@@ -424,6 +430,11 @@ def _kokoro_written_joy_reason(memo):
     return None
 
 
+def _kokoro_written_relief(memo):
+    match = _KOKORO_WRITTEN_RELIEF.fullmatch(memo)
+    return match is not None and not _KOKORO_NONCURRENT_RELIEF_TIME.search(match['completed_cause'] or '')
+
+
 def _kokoro_reply_memo(original):
     from cocolon_meaning_experience_engine.emlis_question import standalone_feeling_match
 
@@ -431,7 +442,7 @@ def _kokoro_reply_memo(original):
     action = original.get('memo_action') or ''
     plain_memo = memo.strip().rstrip('。．.')
     if (not action.strip() and original.get('emotions') == ['平穏']
-            and _KOKORO_WRITTEN_RELIEF.fullmatch(plain_memo)):
+            and _kokoro_written_relief(plain_memo)):
         return plain_memo
     feeling = standalone_feeling_match(memo, action)
     if feeling is None and not action.strip() and original.get('emotions') == ['喜び']:
@@ -469,7 +480,7 @@ def _kokoro_selection_reply(comparison, observation, memo):
         reception = f'{reason}ことが{feeling}んですね。Emlisも一緒に喜んでいます。'
     elif now == '喜び' and repeated and '。' not in memo:
         reception = f'今回の{quote}という気持ちも聞かせてもらえて、Emlisはうれしいです。'
-    elif now == '平穏' and previous.keys() == _KOKORO_RELIEF_CONTRAST and _KOKORO_WRITTEN_RELIEF.fullmatch(memo):
+    elif now == '平穏' and previous.keys() == _KOKORO_RELIEF_CONTRAST and _kokoro_written_relief(memo):
         reception = f'{quote}と聞けて、Emlisもうれしいです。'
     elif comparison.get('previous_day_id'):
         return None

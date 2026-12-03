@@ -59,6 +59,14 @@ def record(user, when, emotions, *, secret=False):
     pytest.param('premium', '同僚は工具を返せたので、少しほっとしました。', '不安', False, id='other-person'),
     pytest.param('premium', '明日はほっとできたらいい。', '不安', False, id='wish'),
     pytest.param('premium', '今朝は少しほっとしました。', '怒り', False, id='unrelated-prior'),
+    pytest.param('plus', '職員と話せてほっとしました。', '不安', True, id='firsthand-conversation'),
+    pytest.param('plus', '説明できたので、少しほっとしました。', '不安', True, id='firsthand-explanation'),
+    pytest.param('plus', '私は手順を確認できて、ほっとしました。', '不安', True, id='explicit-author-conversation'),
+    pytest.param('plus', '友人は職員と話せてほっとしました。', '不安', False, id='other-speaker-conversation'),
+    pytest.param('plus', '友人も職員と話せてほっとしました。', '不安', False, id='other-speaker-also'),
+    pytest.param('plus', '「職員と話せてほっとしました。」と友人が言いました。', '不安', False, id='quoted-conversation'),
+    pytest.param('plus', '明日話せてほっとできたらいい。', '不安', False, id='wished-conversation'),
+    pytest.param('plus', '昨日職員と話せてほっとしました。', '不安', False, id='previous-occasion-conversation'),
 ])
 @pytest.mark.parametrize('earlier_hours', [2, 24], ids=['same-day', 'previous-day'])
 def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record(

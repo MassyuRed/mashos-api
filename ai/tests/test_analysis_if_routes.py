@@ -42,6 +42,9 @@ def request(*, count=1, branch='n1', legacy=False):
 def packet(prepared, count=None):
     materials = json.loads(prepared.messages()[1]['content'])
     anchor = materials['anchors'][0]
+    constraints = [field for field in materials['fields'] if field['purpose'] == 'CONSTRAINT']
+    conditions = [dict(condition_id=f'c{i}', text=field['text'], source_refs=[field['field']])
+                  for i, field in enumerate(constraints, 1)]
     scenarios = []
     for i in range(count or prepared.request.requested_candidate_count):
         scenarios.append(dict(scenario_id='s' + str(i + 1), label=f'選択肢{i + 1}を仮に考える',
@@ -53,9 +56,10 @@ def packet(prepared, count=None):
                 dict(node_id='after', step_kind='UNKNOWN_AFTERMATH', origin='UNKNOWN',
                     text='その後の相手の反応は分かりません。', anchor_ref=None,
                     source_refs=[], unknown_reasons=['AFTERMATH_NOT_OBSERVED'])],
-            edges=[dict(edge_id='e1', **{'from': 'anchor', 'to': 'choice'}, condition_refs=['c1']),
+            edges=[dict(edge_id='e1', **{'from': 'anchor', 'to': 'choice'},
+                        condition_refs=[item['condition_id'] for item in conditions]),
                    dict(edge_id='e2', **{'from': 'choice', 'to': 'after'}, condition_refs=[])],
-            required_conditions=[dict(condition_id='c1', text='相手の話が終わった場面を仮定する。', source_refs=[2])],
+            required_conditions=deepcopy(conditions),
             frictions=['意見を言葉にする際、言いづらさがあるかもしれません。'],
             unmodelled_factors=['相手の反応や、その後の状況は分かりません。']))
     return dict(schema_version=if_route.IF_MODEL_SCHEMA, scenarios=scenarios, clarification=None)
@@ -224,7 +228,27 @@ def test_same_action_with_different_required_conditions_keeps_both_routes():
     scenarios = restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios']
     assert len(scenarios) == 2
     assert scenarios[1]['required_conditions'] == [
-        '相手の話が終わった場面を仮定する。', '自分に発言の順番が回ってきた場合に限る。']
+        prepared.request.constraints[0].text, '自分に発言の順番が回ってきた場合に限る。']
+
+
+@pytest.mark.parametrize('change', ('rebound', 'combined', 'duplicated', 'as_choice'))
+def test_authored_route_constraint_cannot_change_its_source_or_become_a_choice(change):
+    prepared = if_route.prepare_if_model_request(request(count=2))
+    value = packet(prepared)
+    scenario = value['scenarios'][1]
+    condition = scenario['required_conditions'][0]
+    if change == 'rebound':
+        condition['source_refs'] = [1]
+    elif change == 'combined':
+        condition['source_refs'] = [1, 2]
+    elif change == 'duplicated':
+        scenario['required_conditions'].append({**condition, 'condition_id': 'duplicate'})
+    else:
+        scenario['nodes'][1].update(origin='USER_CHOICE', text=condition['text'], source_refs=[2])
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    expected = 'choice' if change == 'as_choice' else 'constraint'
+    assert outcome.status is EngineStatus.REJECTED and outcome.artifact is None
+    assert outcome.reason_codes == (f'analysis_if_model_{expected}_unbound',)
 
 
 @pytest.mark.parametrize('difference', ('action_order', 'second_action', 'condition_placement'))

@@ -25,6 +25,7 @@ from .deep_insight_theme import (
 )
 from .deep_insight_theme_intents import THEME_SCENE_ANGLE_TARGETS
 from .emlis_thread_source import identity
+from .natural_reply_cognition import source_context_allows_finite_hints
 
 
 _FOCUSES = frozenset({"REASON", "CONDITION", "VALUE", "CHANGE", "RELATIONSHIP", "PREFERENCE", "MEANING"})
@@ -162,6 +163,9 @@ _PENDING_ACTION = re.compile(
     r"(?:作業|対応|準備|用事|仕事|勉強)[^、,]*(?:が残って|は残って)"
 )
 _REASON_FINISH = re.compile(r"(?:から|ため|ので)(?:です|だ|でした)?[。！？!?]?\Z")
+_AUTHORED_REASON_SUBJECT = re.compile(r"\s*(?:私|わたし|僕|ぼく)[はが][、,，\s]*")
+_NEXT_STATED_REASON = re.compile(
+    r"\s*。\s*その理由は[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)\s*。?\s*")
 _PAST_PREMISE = re.compile(
     r"(?:仕事を(?:やめた|辞めた)|別れた|断った|諦めた|退職した|押しつけられた)"
     r"(?=の|とき|時|理由|という|わけ)"
@@ -685,6 +689,15 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
+    if anchor.source.field in {"thought", "action"} and not suffix.strip():
+        sentence = prefix + anchor.quote
+        subject = _AUTHORED_REASON_SUBJECT.match(sentence)
+        following = _NEXT_STATED_REASON.fullmatch(text[anchor.end:])
+        # The plan must name the whole preceding thought or action, with only
+        # an explicit first-person subject optionally outside its citation.
+        if (subject and len(prefix) <= subject.end() and following
+                and source_context_allows_finite_hints(sentence, following["cause"])):
+            return True
     # A reason-only follow-up has no new target when this feeling is already
     # written as part of the preceding event in the same sentence.
     start, end = len(prefix), len(prefix) + len(anchor.quote)

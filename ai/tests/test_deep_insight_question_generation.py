@@ -384,6 +384,40 @@ def test_records_can_ask_about_a_new_condition_in_the_same_scene():
     assert result.candidate.text == f"「{quote}」と書いていましたが、{question}"
 
 
+@pytest.mark.parametrize("field,actor,closing", [
+    ("thought", "私は、", "からです。"),
+    ("action", "わたしは、", "ためです。"),
+])
+def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_choice(field, actor, closing):
+    choice = "植木鉢をひと回り大きいものに替えました"
+    text = f"{actor}{choice}。その理由は、鉢底で根が詰まっていた{closing}"
+    original = material(source(text) if field == "thought" else source(None, action=text))
+    result, calls = run(original, ask(source=f"r1.{field}", quote=choice))
+    assert result.plan_rejection_reason == "known_reason" and result.candidate is None
+    assert [system for system, _ in calls] == [PLAN_SYSTEM_MESSAGE]
+
+
+@pytest.mark.parametrize("tail", [
+    "「その理由は、鉢底で根が詰まっていたからです」と妹が話しました。",
+    "その理由は、鉢底で根が詰まっていたからです。という説明は撤回しました。",
+    "友人は別の鉢を調べました。その理由は、鉢底で根が詰まっていたからです。",
+    "その理由は、根が詰まっていたかもしれないからです。",
+])
+def test_records_leave_uncertain_or_unbound_explanations_open(tail):
+    choice = "植木鉢をひと回り大きいものに替えました"
+    original = material(source(f"私は、{choice}。{tail}"))
+    result, _ = run(original, ask(quote=choice))
+    assert result.candidate.text == f"「{choice}」と書いていましたが、{BODY}"
+
+
+def test_records_can_confirm_a_new_condition_even_after_the_written_reason():
+    choice = "植木鉢をひと回り大きいものに替えました"
+    original = material(source(f"私は、{choice}。その理由は、鉢底で根が詰まっていたからです。"))
+    body = "根が詰まっていない鉢なら、どんなときに大きさを見直しますか？"
+    result, _ = run(original, ask(focus="CONDITION", quote=choice, ask="別の条件で見直す基準"), body)
+    assert result.candidate.text == f"「{choice}」と書いていましたが、{body}"
+
+
 def test_record_is_not_retained_if_its_dismissal_cannot_fit(monkeypatch):
     plain, _ = prepare_question_material(material(source()), lane="records", theme=None)
     cap = len(json.dumps(plain, ensure_ascii=False, separators=(",", ":")).encode())

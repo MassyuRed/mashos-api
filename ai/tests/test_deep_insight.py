@@ -1679,6 +1679,26 @@ def test_no_merit_is_reused_for_same_material_but_rechecked_after_edit(api_harne
     assert len([row for row in calls if row[0] == "4B"]) == 2
 
 
+def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness):
+    client, _, calls, answers, context = api_harness
+    choice = "植木鉢をひと回り大きいものに替えました"
+    context["value"] = material(records=[{**RECORD,
+        "thought": f"私は、{choice}。\nその理由は、鉢底で根が詰まっていたからです。"}])
+    context["guard"] = "recorded-reason-1"
+    answers[PLAN_SYSTEM_MESSAGE] = {**REFLECTION_PLAN, "quote": choice, "ask": "鉢を替えた理由"}
+    request = {"lane": "records"}
+    response = client.post("/deep-insight/questions", headers=AUTH, json=request)
+    assert response.status_code == 200 and response.json()["status"] == "no_question"
+    assert [row[1] for row in calls if row[0] == "4B"] == [PLAN_SYSTEM_MESSAGE]
+    assert not any(row[0] == "deep_insight_issue_grounded" for row in calls)
+
+    context["value"] = material(records=[{**RECORD, "thought": f"私は、{choice}。"}])
+    context["guard"] = "recorded-reason-2"
+    response = client.post("/deep-insight/questions", headers=AUTH, json=request)
+    assert response.status_code == 200 and response.json()["status"] == "issued"
+    assert response.json()["question"]["question_text"] == f"「{choice}」と書いていましたが、どんな理由からですか？"
+
+
 @pytest.mark.parametrize(("stage", "generation_count"), [
     ("plan", 1), ("writer", 2), ("duplicate", 2), ("reader", 3),
 ])

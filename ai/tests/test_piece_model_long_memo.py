@@ -37,6 +37,10 @@ WRITTEN_WISH = ('私が記録に残したいのは、会の終了時刻を先に
 WRITTEN_REFUSAL_WISH = '僕が今回の記録に残したいのは、返却日を決めるまでは工具を貸したくないことです。'
 WRITTEN_OPEN_CHOICE = ('わたしが今回の記録に残しておきたいことは、翌月も集まりに参加するかはまだ決めていないことです。'
                        '前の会では、帰る時間だけ先に確かめました。')
+WRITTEN_PLAN = ('私が今日の記録に残したいのは、帰る時間が分かれば次の会で受付を引き受けるつもりでいることです。'
+                '前の会では時間を聞いただけです。')
+WRITTEN_NEGATIVE_PLAN = ('私が今回の記録に残しておきたいのは、返却日が決まるまでは本を貸さないつもりだということです。'
+                         '返却日をまだ聞いていません。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
 WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
@@ -77,6 +81,11 @@ def saved_request(*, focus=FOCUS, tier='free'):
                  WRITTEN_REFUSAL_WISH.replace('貸したくない', '貸したい'), 1, id='later-negative-wish'),
     pytest.param(FOCUS + '\n' + WRITTEN_OPEN_CHOICE, WRITTEN_OPEN_CHOICE,
                  WRITTEN_OPEN_CHOICE.replace('決めていない', '決めた'), 2, id='later-open-choice'),
+    pytest.param(FOCUS + '\n' + WRITTEN_PLAN, WRITTEN_PLAN,
+                 WRITTEN_PLAN.replace('引き受けるつもりでいる', '引き受けた'), 2, id='conditional-plan'),
+    pytest.param(FOCUS + '\n' + WRITTEN_NEGATIVE_PLAN, WRITTEN_NEGATIVE_PLAN,
+                 WRITTEN_NEGATIVE_PLAN.replace('貸さないつもりだという', '貸さなかった'),
+                 2, id='conditional-negative-plan'),
     pytest.param(WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ決めていない', 'ことを決めた'),
@@ -134,14 +143,25 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
     assert asyncio.run(review_prepared_original(preview)) == 'ready'
 
 
+@pytest.fixture(scope='module')
+def saved_piece_visual_db(saved_piece_db):
+    from test_piece_saved_appearance import migrate
+
+    migrate(saved_piece_db, '20261202213723_piece_v2_tall_free_image.sql')
+    return saved_piece_db
+
+
 @pytest.mark.parametrize('tier,focus,outside,fixed_image_format', [
     pytest.param('free', WRITTEN_WISH, FOCUS, False, id='free-wish'),
     pytest.param('plus', WRITTEN_OPEN_CHOICE, FOCUS, False, id='plus-open-choice'),
     pytest.param('plus', WRITTEN_OPEN_CHOICE, WESTERN_WRITER_QUOTE, True, id='plus-outside-western-quote'),
     pytest.param('premium', WRITTEN_WISH, WESTERN_TITLE, True, id='premium-outside-western-title'),
+    pytest.param('free', WRITTEN_PLAN, FOCUS, True, id='free-conditional-plan'),
+    pytest.param('plus', WRITTEN_NEGATIVE_PLAN, FOCUS, True, id='plus-conditional-negative-plan'),
+    pytest.param('premium', WRITTEN_PLAN, FOCUS, True, id='premium-conditional-plan'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
-        saved_piece_db, monkeypatch, tier, focus, outside, fixed_image_format):
+        saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):
     import piece_model_source as model
 
     seen = []
@@ -166,9 +186,9 @@ def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
 
     record = json.loads(saved_request(focus=outside + '\n' + focus, tier=tier).source.saved_original_json)
     record['category'] = ['生活']
-    record['created_at'] = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
-    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-    result = _finish_saved_request(saved_piece_db, monkeypatch, state, fixed_image_format=fixed_image_format)
+    record['created_at'] = saved_piece_visual_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
+    state = _prepare_saved_request(saved_piece_visual_db, monkeypatch, record, tier=tier)
+    result = _finish_saved_request(saved_piece_visual_db, monkeypatch, state, fixed_image_format=fixed_image_format)
     assert seen == [focus]
     assert result['detail']['piece_text'] == focus
     assert result['detail']['content_payload']['body_blocks'] == [focus]
@@ -190,6 +210,9 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
 @pytest.mark.parametrize('unclear', [
     WRITTEN_CHOICE + '\n' + SECOND_WRITTEN_CHOICE,
     WRITTEN_CHOICE + '\n' + WRITTEN_OPEN_CHOICE,
+    WRITTEN_CHOICE + '\n' + WRITTEN_PLAN,
+    WRITTEN_PLAN + '\n' + WRITTEN_NEGATIVE_PLAN,
+    '友人の日記にこうありました。『\n' + WRITTEN_PLAN + '\n』',
     '友人の日記にこうありました。「\n' + WRITTEN_CHOICE + '\n」',
     '友人の日記にこうありました。『\n' + WRITTEN_CHOICE + '\n』',
     '開いたままの引用です。『\n' + WRITTEN_CHOICE,
