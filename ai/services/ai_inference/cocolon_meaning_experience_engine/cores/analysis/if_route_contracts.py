@@ -38,6 +38,7 @@ class AnalysisIfRouteRequest:
     core_id: str = 'analysis'
     product_job: str = 'MAP_AND_EXPLORE'
     operation: str = 'ANALYSIS_IF_ROUTE'
+    reflection_answers_json: str = ''
 
 
 @dataclass(frozen=True, slots=True, repr=False)

@@ -628,7 +628,9 @@ def old_instruction_prepared(prepared, instruction_version='legacy'):
         'person_alternatives':_IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES,
         'unknown_order':_IF_MODEL_INSTRUCTION_UNKNOWN_ORDER,
         'person_options':_IF_MODEL_INSTRUCTION_PERSON_OPTIONS, 'fixed_person':_IF_MODEL_INSTRUCTION_FIXED_PERSON, 'standard':_IF_MODEL_INSTRUCTION_STANDARD}[instruction_version])
-    ref='analysis-if-request:'+commitment([asdict(prepared.request),json.loads(prepared.base_seed_json),messages])[7:]
+    old_request = asdict(prepared.request)
+    old_request.pop('reflection_answers_json')
+    ref='analysis-if-request:'+commitment([old_request,json.loads(prepared.base_seed_json),messages])[7:]
     return replace(prepared,request_ref=ref,messages_json=json.dumps(messages,ensure_ascii=False,sort_keys=True,separators=(',',':')))
 
 

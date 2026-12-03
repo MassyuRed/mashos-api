@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -140,7 +140,7 @@ def _outcome(outcome):
 
 
 def _freeze_prepared(prepared):
-    return dict(request=asdict(prepared.request),request_ref=prepared.request_ref,
+    return dict(request=_pure().if_request_binding(prepared.request),request_ref=prepared.request_ref,
         messages_json=prepared.messages_json,base_seed_json=prepared.base_seed_json)
 
 
@@ -182,6 +182,17 @@ async def create_scenario_set(owner, request, *, model_source=None):
             from cocolon_meaning_experience_engine.cores.analysis.if_route_contracts import AnalysisIfRouteOutcome
             if isinstance(prepared, AnalysisIfRouteOutcome):
                 return _outcome(prepared)
+            record_ids = _pure().selected_reflection_record_ids(prepared)
+            if record_ids:
+                answers = await asyncio.gather(*(store.reflection_answer(owner, record_id) for record_id in record_ids))
+                reflections = {record_id: answer for record_id, answer in zip(record_ids, answers) if answer is not None}
+                if reflections:
+                    prepared = _pure().prepare_if_model_request(replace(prepared.request,
+                        reflection_answers_json=_json(reflections)))
+                    if isinstance(prepared, AnalysisIfRouteOutcome):
+                        if 'analysis_if_reflection_unbound' in prepared.reason_codes:
+                            raise HTTPException(409, 'analysis_if_reflection_source_changed')
+                        return _outcome(prepared)
             operation = await store.reserve(owner,key_hash,request_hash,
                 base_ref=request['base_observed_map_ref'],guard=base['base_source_guard'],material=_freeze_prepared(prepared))
         if operation['state']=='RESERVED' and operation['call_token'] is None:

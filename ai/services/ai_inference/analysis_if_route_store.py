@@ -24,6 +24,15 @@ async def base_context(owner, base_ref):
     return await _rpc('analysis_if_base_context', dict(p_user_id=owner_id(owner), p_base_ref=base_ref))
 
 
+async def reflection_answer(owner, record_id):
+    record_id = artifact_id(record_id)
+    row = await _rpc('deep_insight_question_by_id', dict(p_user_id=owner_id(owner), p_question_id=record_id))
+    if (type(row) is not dict or row.get('id') != record_id or row.get('lane') not in ('records', 'theme')
+            or not row.get('answered_at') or type(row.get('answer_text')) is not str):
+        raise HTTPException(409, 'analysis_if_reflection_source_changed')
+    return row['answer_text'] if row['lane'] == 'records' else None
+
+
 async def read(owner, kind, *, identity=None, limit=60, offset=0, key_hash=None, request_hash=None, scenario_set_ref=None):
     if kind not in {'scenario_set', 'saved_intent'}:
         raise HTTPException(400, 'analysis_if_kind_invalid')
