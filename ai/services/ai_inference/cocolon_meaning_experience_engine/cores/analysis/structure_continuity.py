@@ -10,6 +10,7 @@ POOL_KEY = 'admitted_structure_candidates'
 ADDITIONAL_SCOPES_KEY = 'additional_scoped_choice_roots'
 SCOPED_CHOICE_BRANCHES_KEY = 'scoped_choice_branches'
 SCOPED_CHOICE_OVERFLOW_KEY = 'scoped_choice_overflow'
+SCOPED_CHOICE_ITEMS_KEY = 'scoped_choice_additional_items'
 
 
 def selected_scoped_choice_branches(entries, axes, edges):
@@ -42,6 +43,23 @@ def selected_scoped_choice_overflow(entries, axes, nodes, edges):
                 and frozenset((source, target)) not in contrasts):
             selected.append(entry)
             used.add(target)
+    return selected
+
+
+def selected_scoped_choice_items(entries, axes, edges):
+    """Save page-only witnessed choices with the comparison that survives."""
+    axis_refs = {tuple(axis['node_refs']) for axis in axes}
+    contrasts = {frozenset((edge['from_ref'], edge['to_ref'])) for edge in edges
+                 if edge['relation_kind'] == 'CONTEXT_CONTRAST'}
+    selected, records = [], set()
+    for entry in entries:
+        axis, source, record = tuple(entry['axis_node_refs']), entry['from_ref'], entry['record_ref']
+        if (axis in axis_refs and source in axis and record not in records
+                and any(frozenset((source, other)) in contrasts for other in axis)):
+            selected.append(dict(entry, to_ref=f'b{len(selected) + 1}'))
+            records.add(record)
+            if len(selected) == 24:
+                break
     return selected
 
 
@@ -110,10 +128,13 @@ def witnessed_axes(prepared, nodes, bindings, axes, *, additional_scopes=None):
             witness['choice_group'] = key
         if self_report := raw.get('witnessed_grouped_self_report'):
             witness['self_report_root'] = _semantic_map_evidence(prepared, self_report)[1]['evidence_id']
-        if additional_scopes is not None and (extra := raw.get('additional_scoped_choice_anchors')):
-            proved_additional_scopes.append(dict(compared_roots=witness['roots'], additional_roots=[
+        if additional_scopes is not None:
+            additional_roots = [
                 _semantic_map_evidence(prepared, dict(field=origins[key][2]['field'], quote=origins[key][3]))[1]['evidence_id']
-                for key in extra]))
+                for key in raw.get('additional_scoped_choice_anchors', ())]
+            additional_roots.extend(item['evidence']['evidence_id'] for item in raw.get(SCOPED_CHOICE_ITEMS_KEY, ()))
+            if additional_roots:
+                proved_additional_scopes.append(dict(compared_roots=witness['roots'], additional_roots=additional_roots))
         witnesses.append(witness)
     if additional_scopes is not None:
         additional_scopes.extend(proved_additional_scopes)
@@ -411,6 +432,10 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
             overflow, shown, json.loads(graph.nodes_json), json.loads(graph.edges_json))
         if selected_overflow:
             review[SCOPED_CHOICE_OVERFLOW_KEY] = selected_overflow
+    if (items := review.pop(SCOPED_CHOICE_ITEMS_KEY, None)) and not grouped:
+        selected_items = selected_scoped_choice_items(items, shown, json.loads(graph.edges_json))
+        if selected_items:
+            review[SCOPED_CHOICE_ITEMS_KEY] = selected_items
     if relations := review.get('structure_relations'):
         order = {fresh: new for new, (fresh, _) in enumerate(selected)}
         views, witnesses = [], []

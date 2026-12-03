@@ -1480,6 +1480,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_retained_read: Optional[str] = Header(default=None, alias="X-Watashi-Map-Retained-Read"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
+        map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
         ensure: bool = Query(
             default=True,
             description="If true, regenerate when stale/missing",
@@ -1524,7 +1525,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 map_response_for_renderer, request_map_refresh)
             branch_view = dict(include_branches=map_renderer == 'semantic.v3')
             if branch_view['include_branches'] and map_continuation == 'v1':
-                branch_view['include_overflow'] = True
+                branch_view['include_overflow'] = 'items.v1' if map_continuation_items == 'v1' else True
             if background:
                 result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1', paid_only=True,
                                           **branch_view)
@@ -1853,6 +1854,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
+        map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
     ) -> SelfStructureMonthlyEnsureResponse:
         """Ensure the current month's distributed MyProfile monthly report exists.
 
@@ -1888,7 +1890,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             from analysis_cumulative_service import capture_saved_monthly_map, map_response_for_renderer
             branch_view = dict(include_branches=map_renderer == 'semantic.v3')
             if branch_view['include_branches'] and map_continuation == 'v1':
-                branch_view['include_overflow'] = True
+                branch_view['include_overflow'] = 'items.v1' if map_continuation_items == 'v1' else True
             result = await capture_saved_monthly_map(uid, **branch_view)
             require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'

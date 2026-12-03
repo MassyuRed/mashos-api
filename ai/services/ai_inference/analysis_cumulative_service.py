@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import date
 from functools import partial
+from hashlib import sha256
 import inspect
 import json
 import os
@@ -32,7 +33,9 @@ MODEL_SOURCE_TIMEOUT_SECONDS = 60.0
 MAP_BRANCH_PAGE_SIZE = 8
 MAP_BRANCH_MAX_ITEMS = 24
 _MAP_OVERFLOW_PATH = 'private_evidence->graph->meaning_review->scoped_choice_overflow'
+_MAP_ITEMS_PATH = 'private_evidence->graph->meaning_review->scoped_choice_additional_items'
 _MAP_BRANCHES_SELECT = 'branches:private_evidence->graph->meaning_review->scoped_choice_branches'
+_MAP_ITEM_KEYS = {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}
 
 if TYPE_CHECKING:
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisModelQuotedParentUnitsInput
@@ -352,29 +355,39 @@ def _overflow_at_limit(projection):
     return len(projection['edges']) == 48
 
 
-def _valid_overflow_item(item, owner_by_anchor, blocked, nodes, contrasts):
+def _valid_overflow_item(item, owner_by_anchor, blocked, nodes, contrasts, *, page_only=False):
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _semantic_map_text
 
-    if type(item) is not dict or set(item) != {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}:
+    keys = _MAP_ITEM_KEYS | {'record_ref', 'evidence'} if page_only else _MAP_ITEM_KEYS
+    if type(item) is not dict or set(item) != keys:
         return False
     origin, target = item['from_ref'], item['to_ref']
     if (type(origin) is not str or type(target) is not str
-            or not re.fullmatch(r'n[1-9][0-9]*', target)
+            or not re.fullmatch(r'b[1-9][0-9]*' if page_only else r'n[1-9][0-9]*', target)
             or target in blocked or not owner_by_anchor.get(origin)):
         return False
     source = nodes[origin]
     destination = nodes.get(target)
     if source['perspective'] != 'SELF' or source['node_kind'] != 'CHOICE_OUTPUT':
         return False
-    if (destination is None or destination['perspective'] != 'SELF' or destination['node_kind'] != 'CHOICE_OUTPUT'
-            or destination['title'] != item['title']):
-        return False
     refs = item['axis_node_refs']
-    return (type(refs) is list and tuple(refs) == owner_by_anchor[origin]
+    common = (type(refs) is list and tuple(refs) == owner_by_anchor[origin]
         and any(frozenset((origin, other)) in contrasts for other in refs)
         and frozenset((origin, target)) not in contrasts
         and all(_semantic_map_text(item[key], limit) and not _RAW_MAP_DETAIL.search(item[key])
                 for key, limit in (('title', 80), ('label', 80), ('description', 360))))
+    if not common:
+        return False
+    if page_only:
+        evidence = item['evidence']
+        return (destination is None and type(item['record_ref']) is str and bool(item['record_ref'])
+            and item['title'] == item['description'] and type(evidence) is dict
+            and isinstance(evidence.get('evidence_id'), str)
+            and evidence['evidence_id'].startswith('analysis-evidence:')
+            and evidence.get('field_path') in ('memo', 'memo_action')
+            and evidence.get('literal_sha256') == sha256(item['description'].encode('utf-8')).hexdigest())
+    return (destination is not None and destination['perspective'] == 'SELF'
+        and destination['node_kind'] == 'CHOICE_OUTPUT' and destination['title'] == item['title'])
 
 
 def _saved_overflow_scope(projection, owner_by_anchor, all_roots, branch_edges):
@@ -392,9 +405,12 @@ async def _saved_branch_display(owner, row, projection, *, include_overflow):
     roots, all_roots = _saved_branch_scope(projection, axes)
     candidates = _saved_branch_candidates(projection, roots, all_roots)
     check_overflow = include_overflow and _overflow_at_limit(projection) and bool(roots)
-    if not candidates and not check_overflow:
+    check_items = include_overflow == 'items.v1' and len(projection['nodes']) == 12 and bool(roots)
+    if not candidates and not check_overflow and not check_items:
         return (), False
     fields = [f'first_overflow:{_MAP_OVERFLOW_PATH}->0'] if check_overflow else []
+    if check_items:
+        fields.append(f'first_item:{_MAP_ITEMS_PATH}->0')
     if candidates:
         fields.append(_MAP_BRANCHES_SELECT)
     try:
@@ -405,8 +421,9 @@ async def _saved_branch_display(owner, row, projection, *, include_overflow):
     if not saved:
         return (), False
     branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
-    return branch_edges, check_overflow and _valid_overflow_item(
-        saved.get('first_overflow'), *_saved_overflow_scope(projection, roots, all_roots, branch_edges))
+    scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
+    return branch_edges, (check_overflow and _valid_overflow_item(saved.get('first_overflow'), *scope)
+        or check_items and _valid_overflow_item(saved.get('first_item'), *scope, page_only=True))
 
 
 def map_projection_for_plan(projection, tier, *, branch_edges=()):
@@ -568,7 +585,7 @@ async def read_watashi_map_report(user_id, report_id, *, month=None, include_bra
     return (items[0] if items else None), tier, result['matched']
 
 
-async def map_overflow_branches(user_id, report_id, *, month=None, offset=0):
+async def map_overflow_branches(user_id, report_id, *, month=None, offset=0, include_items=False):
     owner, report_id = _owner(user_id), _owner(report_id)
     if not observed.observed_enabled():
         require_watashi_map_plan(await legacy_watashi_map_tier(owner))
@@ -580,7 +597,9 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0):
     page = dict(status='ok', report_id=report_id, projection_of=projection['projection_of'],
                 items=[], offset=offset, next_offset=None)
     axes = _plan_structures(projection)
-    if not axes or not _overflow_at_limit(projection) or offset >= MAP_BRANCH_MAX_ITEMS:
+    check_overflow = _overflow_at_limit(projection)
+    check_items = include_items and len(projection['nodes']) == 12
+    if not axes or not (check_overflow or check_items) or offset >= MAP_BRANCH_MAX_ITEMS:
         return page
     roots, all_roots = _saved_branch_scope(projection, axes)
     if not roots:
@@ -588,7 +607,8 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0):
     candidates = _saved_branch_candidates(projection, roots, all_roots)
     indexes = range(offset, offset + MAP_BRANCH_PAGE_SIZE + 1)
     keys = [f'overflow{index}' for index in indexes]
-    fields = [f'{key}:{_MAP_OVERFLOW_PATH}->{index}' for key, index in zip(keys, indexes)]
+    fields = ([f'page_items:{_MAP_ITEMS_PATH}'] + ([f'page_choices:{_MAP_OVERFLOW_PATH}'] if check_overflow else [])
+        if check_items else [f'{key}:{_MAP_OVERFLOW_PATH}->{index}' for key, index in zip(keys, indexes)])
     if candidates:
         fields.append(_MAP_BRANCHES_SELECT)
     try:
@@ -599,6 +619,20 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0):
         raise HTTPException(404, 'analysis_report_unavailable')
     branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
     scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
+    if check_items:
+        choices, additional = saved.get('page_choices'), saved.get('page_items')
+        choices = [] if choices is None else choices
+        additional = [] if additional is None else additional
+        for collection, page_only in ((choices, False), (additional, True)):
+            if (type(collection) is not list or len(collection) > MAP_BRANCH_MAX_ITEMS
+                    or not all(_valid_overflow_item(item, *scope, page_only=page_only) for item in collection)
+                    or len({item['to_ref'] for item in collection}) != len(collection)):
+                raise HTTPException(503, 'analysis_saved_artifact_invalid')
+        items = (choices + additional)[:MAP_BRANCH_MAX_ITEMS][offset:offset + MAP_BRANCH_PAGE_SIZE + 1]
+        page['items'] = [{key: item[key] for key in _MAP_ITEM_KEYS} for item in items[:MAP_BRANCH_PAGE_SIZE]]
+        if len(items) > MAP_BRANCH_PAGE_SIZE:
+            page['next_offset'] = offset + MAP_BRANCH_PAGE_SIZE
+        return page
     values = [saved.get(key) for key in keys]
     items = [value for value in values if value is not None]
     if (values[:len(items)] != items or offset + len(items) > MAP_BRANCH_MAX_ITEMS

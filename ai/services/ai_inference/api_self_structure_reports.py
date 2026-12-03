@@ -85,12 +85,13 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
+        map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
     ) -> SelfStructureReportDetailResponse:
         """Current owner for Self Structure report detail."""
         me = await _require_user_id(authorization)
         branch_view = dict(include_branches=map_renderer == 'semantic.v3')
         if branch_view['include_branches'] and map_continuation == 'v1':
-            branch_view['include_overflow'] = True
+            branch_view['include_overflow'] = 'items.v1' if map_continuation_items == 'v1' else True
         payload = await get_detail(
             user_id=me,
             family="self_structure",
@@ -110,11 +111,14 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         offset: int = Query(default=0, ge=0, le=MAP_BRANCH_MAX_ITEMS),
         month: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
+        map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
+        map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
     ):
         me = await _require_user_id(authorization)
         from analysis_cumulative_service import map_overflow_branches
         response.headers['Cache-Control'] = 'private, no-store'
-        return await map_overflow_branches(me, report_id, month=month, offset=offset)
+        include_items = map_continuation == 'v1' and map_continuation_items == 'v1'
+        return await map_overflow_branches(me, report_id, month=month, offset=offset, include_items=include_items)
 
     @app.get("/self-structure/reports/{report_id}/evidence")
     async def get_map_evidence(

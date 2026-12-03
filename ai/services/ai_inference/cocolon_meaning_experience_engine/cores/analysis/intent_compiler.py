@@ -4760,8 +4760,9 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                     for roots, _, _ in cases]
             overview['primary_structures'] = axes
             from .structure_continuity import (ADDITIONAL_SCOPES_KEY, POOL_KEY, REVIEW_KEY,
-                SCOPED_CHOICE_BRANCHES_KEY, SCOPED_CHOICE_OVERFLOW_KEY, grouped_choice_root_paths,
-                selected_scoped_choice_branches, selected_scoped_choice_overflow, witnessed_axes)
+                SCOPED_CHOICE_BRANCHES_KEY, SCOPED_CHOICE_ITEMS_KEY, SCOPED_CHOICE_OVERFLOW_KEY,
+                grouped_choice_root_paths, selected_scoped_choice_branches, selected_scoped_choice_items,
+                selected_scoped_choice_overflow, witnessed_axes)
             additional_scopes = []
             if grouped:
                 if grouped_proof:
@@ -4789,6 +4790,11 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                 if selected := selected_scoped_choice_overflow(overflow, axes, json.loads(graph.nodes_json),
                                                               json.loads(graph.edges_json)):
                     review[SCOPED_CHOICE_OVERFLOW_KEY] = selected
+                items = (dict(entry, axis_node_refs=visible['node_refs'])
+                         for visible, raw in retained_axes if visible in axes
+                         for entry in raw.get(SCOPED_CHOICE_ITEMS_KEY, ()))
+                if selected := selected_scoped_choice_items(items, axes, json.loads(graph.edges_json)):
+                    review[SCOPED_CHOICE_ITEMS_KEY] = selected
             recovered = [raw['anchors'] for visible, raw in retained_axes
                          if raw.get('witnessed_choice_fallback') and visible in axes]
             if recovered:

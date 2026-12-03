@@ -4466,15 +4466,36 @@ def _concessive_contrast(first, second, sentences):
     return False
 
 
-def _v3_scoped_choice_comparison(accepted, target, scoped_case):
-    scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ = scoped_case
+def _v3_scoped_choice_caption(accepted, quote, scope, plain):
     # The premise can be a past fact or a condition granted for comparison.
     premise = re.split('[、，,]', quote, maxsplit=1)[0]
+    return premise, f'{accepted[3][0]}場面：{accepted[4]}／{premise}、{scope}{plain}'
+
+
+def _v3_scoped_choice_comparison(accepted, target, scoped_case):
+    scoped_ref, scoped_anchor, quote, (_, _, scope, plain, ending), _ = scoped_case
+    premise, label = _v3_scoped_choice_caption(accepted, quote, scope, plain)
     edge = {'from': accepted[0], 'to': scoped_ref,
             'from_unit': accepted[1].rsplit('.', 1)[0], 'to_unit': scoped_anchor.rsplit('.', 1)[0],
-            'relation_kind': 'CONTEXT_CONTRAST',
-            'label': f'{accepted[3][0]}場面：{accepted[4]}／{premise}、{scope}{plain}'}
+            'relation_kind': 'CONTEXT_CONTRAST', 'label': label}
     return scope, f'{premise}、{scope}、{target}を{ending}。', edge
+
+
+def _v3_unselected_scoped_choice_fields(prepared, material, nodes):
+    """Read complete original fields only after the v24 plan fills its twelve slots."""
+    if (type(prepared) is not AnalysisSemanticMapInput
+            or prepared.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            or len(nodes) != 12 or prepared.active_source_updates or prepared.map_correction_sources_json):
+        return {}
+    selected = {field['record'] for _, _, field, _ in _primary_structure_origins(material, nodes).values()}
+    originals = {}
+    for field in material['fields']:
+        if (field['record'] in selected or field['source_role'] != 'ORIGINAL_INPUT'
+                or not field.get('fragment_is_complete_field', True)):
+            continue
+        if (choice := _written_concessive_choice(field)) is not None:
+            originals.setdefault(choice[0], {}).setdefault(field['record'], (field, choice))
+    return originals
 
 
 def _v3_scoped_choice_axis(target, pair, scoped_cases, edges):
@@ -4637,6 +4658,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         groups.setdefault(target, {}).setdefault(field['record'], (
             node['node_id'], anchor, quote, choice, plain, ending))
     axes, graph_edges, exact_meanings, continuation_edges = [], [], {}, []
+    unselected_fields = _v3_unselected_scoped_choice_fields(prepared, material, nodes)
     existing_refs = {ref for axis in existing for ref in axis['node_refs']}
     existing_titles = {_primary_structure_text_key(axis['title']) for axis in existing}
     for target, cases in groups.items():
@@ -4658,8 +4680,10 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 continue
             scoped_cases = tuple(by_record.values())
             scoped_outcomes = [(case[3][1] + 'た', case[3][3]) for case in scoped_cases]
+            unselected = tuple(unselected_fields.get(target, {}).values()) if len(scoped_cases) >= 2 else ()
+            extra_outcomes = [(choice[1] + 'た', choice[3]) for _, choice in unselected]
             previous_outcomes = list(other_outcomes[target])
-            for outcome in scoped_outcomes:
+            for outcome in (*scoped_outcomes, *extra_outcomes):
                 previous_outcomes.remove(outcome)
             # An omitted scoped refusal still blocks the original criterion.
             # A shown refusal proves its limit without citing another refusal
@@ -4677,7 +4701,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             accepted_condition = _original_choice_condition(accepted[2])
             if (not all(condition == accepted_condition and any(accepted[4] == positive and outcome in negatives
                             for positive, negatives, _ in _COMPARED_CHOICE_FORMS)
-                        for condition, outcome in scoped_outcomes)
+                        for condition, outcome in (*scoped_outcomes, *extra_outcomes))
                     or {accepted[0], refused[0], *(case[0] for case in scoped_cases)}.intersection(
                         existing_refs | exact_meanings.keys())):
                 continue
@@ -4692,6 +4716,22 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 additional = [case for case in scoped_cases if case not in shown]
                 if additional:
                     bound['additional_scoped_choice_anchors'] = [case[1] for case in additional]
+                item_sources = []
+                for field, (_, _, scope, plain, _) in unselected:
+                    quote = field['text']
+                    _, label = _v3_scoped_choice_caption(accepted, quote, scope, plain)
+                    if not _semantic_map_text(label, 80) or not _semantic_map_text(quote, 80):
+                        continue
+                    try:
+                        _semantic_v14_visible_text(prepared, (label, quote), (accepted[2], quote))
+                    except AnalysisSemanticMapError:
+                        continue
+                    record, source = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
+                    if type(record) is str:
+                        item_sources.append(dict(from_ref=accepted[0], title=quote, label=label,
+                                                 description=quote, record_ref=record, evidence=source))
+                if item_sources:
+                    bound['scoped_choice_additional_items'] = item_sources
                 for case in additional:
                     _, _, contrast = _v3_scoped_choice_comparison(accepted, target, case)
                     if _semantic_map_text(contrast['label'], 80):

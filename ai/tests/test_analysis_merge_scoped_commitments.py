@@ -999,6 +999,127 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
     asyncio.run(check())
 
 
+def test_paid_map_reads_twenty_fifth_scene_without_expanding_twelve_slot_plan(choice_sql_source, monkeypatch):
+    from fastapi import FastAPI
+    from api_self_structure_reports import register_self_structure_report_routes
+
+    db = choice_sql_source
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    core_scenes = (
+        '手袋が使えたので、私は温室の苗の移動を引き受けた。',
+        '手袋が破れていたので、私は温室の苗の移動を断った。',
+        '棚に空きがあったので、私は石膏の模型を買った',
+        '棚に空きがなかったので、私は石膏の模型を買わなかった',
+        '手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        '手袋が使えても、来客対応を頼まれた日は、私は温室の苗の移動を断った。',
+    )
+    filler = tuple(f'温室で{tool}を棚に戻した。' for tool in ('鉢', '箒', '名札', '支柱', '温度計', '作業着'))
+    scopes = ('通院の時間が早まった', '撮影の予定が入った', '電話当番を頼まれた', '授業が延びた',
+              '電車が止まった', '休憩が短くなった', '雨が降り始めた', '配達が遅れた', '花壇の当番が延びた',
+              '受付の仕事が増えた', '相談の時間が決まった', '閉館が早まった', '買い物が長引いた',
+              '会議がずれた', '清掃を頼まれた', '家族を迎えに行った', '荷物が届いた', '引き継ぎが延びた', '交代が遅れた')
+    additional = tuple(f'手袋が使えても、{scope}日は、私は温室の苗の移動を断った。' for scope in scopes)
+    controls = ('手袋が使えても、通院の時間が変わった日は、姉は温室の苗の移動を断った。',
+                '手袋が使えても、職場に早く着いた日は、私は温室の苗の移動を断りたかった。')
+    plan_notes = core_scenes + filler
+    for index, note in enumerate(plan_notes + additional + controls, 1):
+        inserted = db.query('''insert into public.emotions values
+            ($1,$2,(now() at time zone 'UTC') - interval '3 days' + $3::integer * interval '1 hour', $4, '', $5, $6, '[]')''',
+            [str(UUID(int=2000 + index)), OWNER, index, note, ['生活'], ['平穏']])
+        assert 'code' not in inserted, inserted
+
+    staged = []
+
+    def reply(request):
+        body = json.loads(request.content)
+        messages = body['messages']
+        kind, phase, packet = bind_reply(messages)
+        if phase == 'PLAN':
+            from analysis_plan_source_choices import restore_view
+
+            codec = wire.response_codec(messages) if wire.is_compact(messages) else None
+            expanded = codec.decode(packet) if codec else packet
+            plain = wire.legacy_messages(messages) if codec else messages
+            _, choices, _ = restore_view(json.loads(plain[1]['content']))
+            cues = {(field, quote): cue for (field, cue), quote in choices.items()}
+            nodes = expanded['nodes'][:12]
+            for node, quote in zip(nodes, plan_notes, strict=True):
+                root = node['units'][0]['evidence'][0]
+                root['quote'] = cues.get((root['field'], quote), quote)
+            expanded['nodes'] = [dict(node, node_id=f'n{index}') for index, node in enumerate(nodes, 1)]
+            packet = codec.encode(expanded) if codec else expanded
+            staged.append((kind, len(nodes)))
+        if phase == 'RELATIONS':
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    async def saved_proof(path, *, params, **options):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        result = db.query("select id::text, user_id::text, source_profile, private_evidence->>'projection_of' as projection_of, "
+            "private_evidence#>'{graph,meaning_review,scoped_choice_additional_items}' as page_items "
+            "from public.analysis_observed_artifacts where id=$1 and user_id=$2",
+            [params['id'].removeprefix('eq.'), OWNER])
+        assert 'code' not in result, result
+        for row in result['rows']:
+            row['first_item'] = (row['page_items'] or [None])[0]
+        return httpx.Response(200, json=result['rows'])
+
+    source = model_source.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=model_source.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(model_source, 'application_analysis_model_source', lambda: source)
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('supabase_client.sb_get', saved_proof)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+    monkeypatch.setattr('api_self_structure_reports._require_user_id', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    register_self_structure_report_routes(app)
+
+    async def check():
+        report = await service.ensure_map(OWNER, model_source=source)
+        assert staged[-1][1] == 12
+        assert report['report_id'], (staged, report)
+        path = '/self-structure/reports/' + report['report_id']
+        older = {'X-Watashi-Map-Renderer': 'semantic.v3', 'X-Watashi-Map-Continuation': 'v1'}
+        extended = {**older, 'X-Watashi-Map-Continuation-Items': 'v1'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
+            narrow = await client.get(path, headers=older)
+            assert narrow.status_code == 200, narrow.text
+            assert 'map_has_overflow' not in narrow.json()
+            standard = await client.get(path + '/branches', headers=older)
+            assert standard.status_code == 200 and standard.json()['items'] == []
+            grown = await client.get(path, headers=extended)
+            assert grown.status_code == 200, grown.text
+            assert grown.json() == {**narrow.json(), 'map_has_overflow': True}
+            graph = grown.json()['item']['content_json']['watashiMap']
+            items = []
+            for offset, next_offset in ((0, 8), (8, 16), (16, None)):
+                response = await client.get(path + f'/branches?offset={offset}', headers=extended)
+                assert response.status_code == 200 and response.headers['Cache-Control'] == 'private, no-store', response.text
+                page = response.json()
+                assert page['projection_of'] == graph['projection_of'] and page['report_id'] == report['report_id']
+                assert page['next_offset'] == next_offset
+                items.extend(page['items'])
+            assert len(graph['nodes']) == 6 and len(graph['nodes']) + len(items) == 25
+            assert {item['description'] for item in items} == set(additional)
+            assert all(set(item) == {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}
+                       and item['from_ref'] in graph['overview']['primary_structures'][0]['node_refs'] for item in items)
+            first, = (row for row in (await saved_proof('/rest/v1/analysis_observed_artifacts', params={
+                'user_id': 'eq.' + OWNER, 'id': 'eq.' + report['report_id']})).json())
+            assert len({row['evidence']['evidence_id'] for row in first['page_items']}) == 19
+            removed = db.query('delete from public.emotions where user_id=$1 and id=$2',
+                               [OWNER, first['page_items'][-1]['record_ref']])
+            assert 'code' not in removed, removed
+            stale = await client.get(path + '/branches?offset=16', headers=extended)
+            assert stale.status_code == 404, stale.text
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize('variant', ['written', 'other_actor', 'wish', 'other_premise', 'other_target'])
 def test_plus_map_updates_two_independent_choices_from_written_scopes(choice_sql_source, monkeypatch, variant):
     from report_artifact_read_service import get_detail
