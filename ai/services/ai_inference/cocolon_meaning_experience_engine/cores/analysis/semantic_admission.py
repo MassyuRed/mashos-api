@@ -4689,7 +4689,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             if reading is not None:
                 visible, bound, added, quotes, meanings = reading
                 _semantic_v14_visible_text(prepared, (visible['title'], visible['description']), quotes)
-                additional = [case for case in scoped_cases if case not in shown and case[-1] is None]
+                additional = [case for case in scoped_cases if case not in shown]
                 if additional:
                     bound['additional_scoped_choice_anchors'] = [case[1] for case in additional]
                 for case in additional:
@@ -4700,7 +4700,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                         except AnalysisSemanticMapError:
                             continue
                         continuation_edges.append((bound, contrast, case[2]))
-                for *_, completed in shown:
+                for *_, completed in (*shown, *additional):
                     if completed is not None:
                         unit, = completed['units']
                         unit['source_mode'] = 'RECORDED'

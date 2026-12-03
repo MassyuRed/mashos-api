@@ -550,6 +550,12 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'third_scope_at_edge_limit',
         id='third-qualified-refusal-at-the-saved-edge-limit'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'extra_answer',
+        id='extra-deep-insight-answer-keeps-a-completed-choice'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'extra_wish',
+        id='extra-deep-insight-answer-excludes-a-wish'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['石膏の模型を買う条件'], 'third_conflict',
         id='third-unscoped-refusal-still-excludes-the-structure'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
@@ -590,11 +596,15 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
-    edge_limit = relation_style == 'third_scope_at_edge_limit'
+    extra_answer = relation_style in ('extra_answer', 'extra_wish')
+    edge_limit = relation_style == 'third_scope_at_edge_limit' or extra_answer
+    expects_overflow = edge_limit and relation_style != 'extra_wish'
     three_cases = relation_style in ('third_scope', 'third_conflict') or edge_limit
     compare_third_condition = relation_style == 'third_written_condition' and not last_as_judgment
     two_scopes = three_cases or relation_style in ('two_scoped', 'two_scoped_rephrasing')
     third_refusal = '手袋が使えても、通院の時間が早まった日は、私は温室の苗の移動を引き受けなかった。'
+    if relation_style == 'extra_wish':
+        third_refusal = '手袋が使えても、通院の時間が早まった日は、私は温室の苗の移動を断りたかった。'
     if relation_style == 'third_conflict':
         third_refusal = '手袋が使えたので、私は温室の苗の移動を引き受けなかった。'
     if relation_style in ('two_scoped_rephrasing', 'bounded_scoped_rephrasing'):
@@ -680,6 +690,13 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             packet = codec.encode(expanded)
         elif phase == 'PLAN' and relation_style == 'archived_wish' and len(packet['nodes']) == 5:
             packet['nodes'][4]['units'][0]['evidence'][0]['quote'] = '予備の台車が使えても'
+        elif extra_answer and phase == 'NODES' and len(packet['nodes']) == 11:
+            material = json.loads(body['messages'][1]['content'])
+            target, = (node['node_id'] for node in material['plan']['nodes']
+                       if node['units'][0]['evidence'][0]['quote'] == third_refusal)
+            node = packet['nodes'][target]
+            node['units']['u1']['source_mode'] = 'PERSON_WISH'
+            node.update(node_kind='SELF_POSITION', title=third_refusal, meaning='')
         elif (kind, phase) == ('DIRECT', 'NODES') and len(packet['nodes']) == 5:
             node = packet['nodes']['n5']
             if relation_style == 'archived_wish':
@@ -690,10 +707,11 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                 node['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
         elif (kind, phase) == ('DIRECT', 'RELATIONS'):
             packet['primary_structures'] = []
-            if edge_limit and len(packet['overview']['node_refs']) == 10:
+            if edge_limit and len(packet['overview']['node_refs']) == (11 if extra_answer else 10):
                 material = json.loads(body['messages'][1]['content'])
                 selections = [(node['node_id'], node['units'][0]['evidence'][0]['quote'])
-                              for node in material['candidate_nodes']]
+                              for node in material['candidate_nodes']
+                              if not extra_answer or node['units'][0]['evidence'][0]['quote'] != third_refusal]
                 # The usual four grounded choice edges fill the remaining slots.
                 packet['edges'] = [dict(
                     **{'from': left, 'to': right}, from_unit=left + '.u1', to_unit=right + '.u1',
@@ -798,13 +816,27 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             if three_cases:
                 four_scenes = view(await service.ensure_map(OWNER, model_source=source))
                 assert 'この四つの記録' in four_scenes['content_text']
-                added = db.query('''insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')''',
-                                 [str(UUID(int=908)), OWNER, third_refusal, ['生活'], ['平穏']])
-                assert 'code' not in added, added
+                if extra_answer:
+                    followup = str(UUID(int=908))
+                    inserted = db.query('''insert into public.deep_insight_questions
+                        (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+                        values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date - 1,$4,$5)''',
+                        [followup, OWNER, '予定が変わった日は、どんな選択をしましたか？', 'followup-key', 'followup-text'])
+                    assert 'code' not in inserted, inserted
+                    saved_followup = await service._rpc('deep_insight_answer',
+                        dict(p_user_id=OWNER, p_question_id=followup, p_answer_text=third_refusal))
+                    assert saved_followup['question']['answer_text'] == third_refusal
+                else:
+                    added = db.query('''insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')''',
+                                     [str(UUID(int=908)), OWNER, third_refusal, ['生活'], ['平穏']])
+                    assert 'code' not in added, added
                 if edge_limit:
-                    for index, filler in enumerate(('温室の苗の鉢を並べ直し、動線を確かめた。',
-                                                   '翌日は温室の苗を棚に並べ、水やりした。',
-                                                   '移動の準備で苗の札を付け、温室を閉めた。'), 909):
+                    fillers = ('温室の苗の鉢を並べ直し、動線を確かめた。',
+                               '翌日は温室の苗を棚に並べ、水やりした。',
+                               '移動の準備で苗の札を付け、温室を閉めた。')
+                    if extra_answer:
+                        fillers = (*fillers, '温室の苗の周りに敷いたシートを交換し、片づけた。')
+                    for index, filler in enumerate(fillers, 909):
                         added = db.query("insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')",
                                          [str(UUID(int=index)), OWNER, filler, ['生活'], ['平穏']])
                         assert 'code' not in added, added
@@ -893,8 +925,9 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             else:
                 assert SCOPED_CHOICE_BRANCHES_KEY not in saved_graph['meaning_review']
                 assert all('通院' not in edge['label'] for edge in projection['edges'])
-            if edge_limit:
+            if expects_overflow:
                 assert len(projection['edges']) == 48
+                assert got['content_text'] == four_scenes['content_text']
                 assert '通院' not in got['content_text']
                 overflow, = saved_graph['meaning_review'][SCOPED_CHOICE_OVERFLOW_KEY]
                 node, = (node for node in projection['nodes'] if node['title'] == overflow['title'])
@@ -902,6 +935,9 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                 assert overflow['axis_node_refs'] == axes[0]['node_refs']
                 assert overflow['from_ref'] == axes[0]['node_refs'][0] and overflow['to_ref'] == node['node_ref']
                 assert overflow['description'] == third_refusal and '通院の時間が早まった日は' in overflow['label']
+                if extra_answer:
+                    private_node, = (entry for entry in saved_graph['nodes'] if entry['node_ref'] == node['node_ref'])
+                    assert private_node['record_refs'] == [followup]
             else:
                 assert SCOPED_CHOICE_OVERFLOW_KEY not in saved_graph['meaning_review']
         current = view(await service.ensure_map(OWNER, ensure=False))
@@ -930,13 +966,14 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                         'X-Watashi-Map-Renderer': 'semantic.v3', 'X-Watashi-Map-Continuation': 'v1'})
                     assert continuation.status_code == 200, continuation.text
                     assert 'map_has_overflow' not in response.json()
-                    assert continuation.json() == {**response.json(), 'map_has_overflow': True}
+                    expected_flag = {'map_has_overflow': True} if expects_overflow else {}
+                    assert continuation.json() == {**response.json(), **expected_flag}
                     page = await client.get(path + '/branches?offset=0')
                     assert page.status_code == 200, page.text
                     assert page.headers['Cache-Control'] == 'private, no-store'
                     assert page.json() == {
                         'status': 'ok', 'report_id': got['report_id'], 'projection_of': projection['projection_of'],
-                        'items': [overflow], 'offset': 0, 'next_offset': None,
+                        'items': [overflow] if expects_overflow else [], 'offset': 0, 'next_offset': None,
                     }
             assert response.status_code == 200, response.text
             assert response.headers['Cache-Control'] == 'private, no-store'
