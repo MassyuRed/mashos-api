@@ -299,6 +299,22 @@ def test_unbound_claims_rank_guarantee_and_graph_mutations_are_rejected(change):
     assert result.status is EngineStatus.REJECTED and result.artifact is None
 
 
+@pytest.mark.parametrize('transitions', [
+    [('anchor', 'after')],
+    [('after', 'choice'), ('choice', 'anchor')],
+    [('anchor', 'choice'), ('anchor', 'after')],
+])
+def test_model_route_needs_a_path_from_the_branch_through_the_choice_to_an_unknown_result(transitions):
+    prepared = if_route.prepare_if_model_request(request())
+    value = packet(prepared)
+    value['scenarios'][0]['edges'] = [
+        {'edge_id': f'e{index}', 'from': start, 'to': end, 'condition_refs': []}
+        for index, (start, end) in enumerate(transitions)
+    ]
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.REJECTED and outcome.artifact is None
+
+
 @pytest.mark.parametrize('change', [
     lambda r: replace(r, request_ref='wrong'),
     lambda r: replace(r, messages_sha256='0' * 64),

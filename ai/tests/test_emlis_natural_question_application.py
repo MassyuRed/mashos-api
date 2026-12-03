@@ -609,6 +609,39 @@ def test_self_understanding_reading_group_keeps_prior_view_and_open_focus(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('tier, draft', [
+    ('plus', '夏祭りの飾りつけが好きだということ、Emlis も存じます。'
+             'ただ、受付を手伝いたくなる具体的な場面については、まだ Emlis も分かりませんでした。\n'),
+    ('premium', '夏祭りの飾りつけが好きだということ、Emlis も存じ上げております。\n'
+                'ただ、夏祭りの受付を手伝いたくなる具体的な場面については、まだ Emlis も分かりませんでした。\n'),
+])
+def test_self_understanding_festival_opening_keeps_whose_uncertainty_it_is(
+        natural_questions, qdb, monkeypatch, tier, draft):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    prior = '町内の夏祭りでは会場の飾りつけが好きだ'
+    focus = 'どんな場面なら夏祭りの受付を手伝いたくなるのか'
+    memo = f'{prior}と思っていました。私は、{focus}、まだ分かりません。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+        [parent, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+
+    def complete(request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['issued_count'] == 1
+    assert result['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert result['current_observation']['text'] == (
+        f'{prior}と思っていたんですね。'
+        '夏祭りの受付を手伝いたくなるのがどんな場面か、まだ分からないところまで、Emlisに聞かせてくださってありがとうございます。')
+    assert run(owner.get(user, parent)) == result
+
+
 @pytest.mark.parametrize(('preference', 'focus', 'action', 'history', 'raw', 'reply_kind'), [
     ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか', '玄関の窓を閉じた。',
      '前は店の案内を書くのなら、どんな日でも好きだと思っていました。',

@@ -2035,6 +2035,19 @@ def preserve_self_understanding_opening_time(reply, material):
     if (can_receive_openly and target_focus['activity'] in visible
             and re.search(r'まだ\s*Emlis\s*も\s*分からない', visible)):
         return receive_openly()
+    if can_receive_openly and not source['past_user_records'] and visible == reply.text:
+        activity = target_focus['activity']
+        short_activity = activity.partition('の')[2] or activity
+        activity_forms = '|'.join(re.escape(form) for form in (activity, short_activity))
+        appraisal = re.escape(prior.rsplit('の', 1)[-1])
+        assistant_uncertainty = re.fullmatch(
+            rf'[^。！？\r\n]*{appraisal}ということ[、，]\s*Emlis\s*も(?:存じます|存じ上げております)。\s*'
+            rf'ただ[、，](?:{activity_forms})たくなる(?:具体的な)?場面については[、，]\s*'
+            r'まだ\s*Emlis\s*も分かりませんでした。', visible)
+        if assistant_uncertainty:
+            return replace(reply, text=(f'{prior}と思っていたんですね。'
+                f'{activity}たくなるのがどんな場面か、まだ分からないところまで、'
+                'Emlisに聞かせてくださってありがとうございます。'))
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None

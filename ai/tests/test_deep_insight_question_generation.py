@@ -1067,6 +1067,12 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
      "誰にどの方法で伝えますか？",
      "伝え方を決めるとき、何を重視しますか？"),
     ("人間関係", "contact_channel", "priority",
+     "誰にどんな方法で伝えますか？",
+     "伝え方の決め手は何ですか？"),
+    ("人間関係", "contact_channel", "priority",
+     "どのような手段で、誰に伝えますか？",
+     "伝え方の決め手は何ですか？"),
+    ("人間関係", "contact_channel", "priority",
      "いつ、どの手段で伝えますか？",
      "伝え方を決めるとき、何を重視しますか？"),
     ("人間関係", "contact_channel", "priority",
@@ -1094,7 +1100,9 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "誰にいつ相談するかを決めるとき、何を重視しますか？",
     "誰といつも話しているかを思い浮かべて、最初に何を伝えますか？",
     "誰にどの方法で伝えるかを決めるとき、何を重視しますか？",
+    "誰にどんな方法で伝えるかを決めるとき、何を重視しますか？",
     "大切な話は、どの方法で伝えますか？",
+    "大切な話は、どんな方法で伝えますか？",
     "いつまでに伝えるかを決めるとき、何を重視しますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):

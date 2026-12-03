@@ -101,7 +101,7 @@ _THEME_COORDINATED_ANSWERS = re.compile(
 # A single verb can ask for separate answers, such as the recipient and the way to contact them.
 _THEME_QUESTION_ARGUMENT = (
     r"(?:誰(?:に(?:対して)?|[とが])|何[をとが]|どこ[でにへ]|"
-    r"いつ(?!も|でも|か|の間にか)(?:までに)?|どの(?:方法|手段)で)"
+    r"いつ(?!も|でも|か|の間にか)(?:までに)?|(?:どの(?:ような)?|どんな)(?:方法|手段)で)"
 )
 _THEME_COORDINATED_ARGUMENTS = re.compile(
     rf"{_THEME_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_THEME_QUESTION_ARGUMENT}"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 import re
@@ -961,6 +962,27 @@ def _action_route_key(proposal):
     return step_keys, frozenset(conditions.values()), transitions
 
 
+def _require_directed_scenario(nodes, edges):
+    origins = {node['node_id']: node['origin'] for node in nodes}
+    predecessors = {node_id: set() for node_id in origins}
+    continues = set()
+    for edge in edges:
+        start, end = edge['from_node_ref'], edge['to_node_ref']
+        _require(not (origins[start] == 'OBSERVED_ANCHOR' and origins[end] == 'UNKNOWN'),
+                 'analysis_if_model_packet_invalid')
+        predecessors[end].add(start)
+        continues.add(start)
+    # In an acyclic route every step must lead from an anchor to an unknown outcome.
+    for node_id, origin in origins.items():
+        _require(bool(predecessors[node_id]) == (origin != 'OBSERVED_ANCHOR')
+                 and (node_id in continues) == (origin != 'UNKNOWN'),
+                 'analysis_if_model_packet_invalid')
+    try:
+        TopologicalSorter(predecessors).prepare()
+    except CycleError:
+        raise AnalysisIfRouteError('analysis_if_model_packet_invalid') from None
+
+
 def _realize_model_set(prepared, response, packet):
     request, seed = prepared.request, _load(prepared.base_seed_json)
     sources, anchors = seed['sources'], {a['node_ref']: a for a in seed['anchors']}
@@ -1067,6 +1089,7 @@ def _realize_model_set(prepared, response, packet):
             by_condition = {row['condition_id']: row['text'] for row in proposal['required_conditions']}
             visible_edges.append(dict(edge_ref=edge['edge_id'], from_ref=edge['from'], to_ref=edge['to'],
                 visible_condition_labels=[by_condition[ref] for ref in edge['condition_refs']]))
+        _require_directed_scenario(nodes, edges)
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
         graph = dict(scenario_graph_id=graph_id, scenario_graph_version=1,
