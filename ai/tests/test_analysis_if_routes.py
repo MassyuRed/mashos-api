@@ -72,6 +72,18 @@ def duplicate_action_packet(prepared):
     return value
 
 
+def duplicate_two_step_packet(prepared):
+    value = duplicate_action_packet(prepared)
+    for index, scenario in enumerate(value['scenarios'][:2]):
+        original = scenario['nodes'][1]
+        follow_up = f'confirm-{index}'
+        scenario['nodes'].insert(2, {**original, 'node_id': follow_up,
+            'text': '相手にどこが気になったか一つだけ確かめる。'})
+        scenario['edges'][1]['to'] = follow_up
+        scenario['edges'].append(dict(edge_id='e3', **{'from': follow_up, 'to': 'after'}, condition_refs=[]))
+    return value
+
+
 def response(prepared, value=None):
     raw = json.dumps(packet(prepared) if value is None else value, ensure_ascii=False,
                      sort_keys=True, separators=(',', ':'))
@@ -213,6 +225,26 @@ def test_same_action_with_different_required_conditions_keeps_both_routes():
     assert len(scenarios) == 2
     assert scenarios[1]['required_conditions'] == [
         '相手の話が終わった場面を仮定する。', '自分に発言の順番が回ってきた場合に限る。']
+
+
+@pytest.mark.parametrize('difference', ('action_order', 'second_action', 'condition_placement'))
+def test_two_step_routes_can_differ_by_order_action_or_condition_placement(difference):
+    prepared = if_route.prepare_if_model_request(request(count=2))
+    value = duplicate_two_step_packet(prepared)
+    second = value['scenarios'][1]
+    first_step, next_step = second['nodes'][1:3]
+    if difference == 'action_order':
+        first_step['text'], next_step['text'] = next_step['text'], first_step['text']
+    elif difference == 'second_action':
+        next_step['text'] = '質問は控え、相手が話し終えるのを待つ。'
+    else:
+        second['edges'][0]['condition_refs'] = []
+        second['edges'][1]['condition_refs'] = ['c1']
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.GENERATED, outcome.reason_codes
+    artifact = outcome.artifact
+    restored = if_route.from_storage(artifact.to_storage(), authenticated_owner_scope=OWNER)
+    assert restored.safe_projection(authenticated_owner_scope=OWNER) == artifact.safe_projection(authenticated_owner_scope=OWNER)
 
 
 def test_duplicate_action_does_not_mask_invalid_scenario():

@@ -1017,6 +1017,12 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     ("人間関係", "contact_channel", "priority",
      "誰に相談して、何を聞きますか？",
      "相談相手を選ぶとき、何を重視しますか？"),
+    ("人間関係", "asking_help", "priority",
+     "誰に、いつ相談しますか？",
+     "人に相談するかどうかは、何を目安に決めますか？"),
+    ("自分の価値観", "money", "priority",
+     "何をどこで買いますか？",
+     "買うものの優先順位は、何を目安に決めますか？"),
 ])
 def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
     selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -1033,6 +1039,8 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "誰かに声をかけて、何を確かめますか？",
     "何を伝えるか相談して、何を判断の手がかりにしますか？",
     "どうしても気になることだけを伝えて、いつ相手の反応を確かめますか？",
+    "誰にいつ相談するかを決めるとき、何を重視しますか？",
+    "誰といつも話しているかを思い浮かべて、最初に何を伝えますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))

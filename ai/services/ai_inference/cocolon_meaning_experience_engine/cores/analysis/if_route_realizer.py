@@ -924,20 +924,26 @@ def admit_if_model_response(prepared, response):
         return AnalysisIfRouteOutcome(EngineStatus.REJECTED, ('analysis_if_model_packet_invalid',))
 
 
-def _single_action_route_key(proposal):
-    """Compare one-action routes while retaining the anchors and condition placement."""
+def _action_route_key(proposal):
+    """Compare the written steps, observed anchors and condition-bearing transitions."""
     actions = [node for node in proposal['nodes']
                if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}]
     unknowns = [node for node in proposal['nodes'] if node['origin'] == 'UNKNOWN']
-    if len(actions) != 1 or len(unknowns) != 1:
+    if not actions or len(unknowns) != 1:
         return None
     endpoints = {node['node_id']: (node['origin'], node['anchor_ref']) for node in proposal['nodes']}
+    for node in actions:
+        authored_refs = tuple(node['source_refs']) if node['origin'] == 'USER_CHOICE' else ()
+        endpoints[node['node_id']] = (node['origin'], node['text'].rstrip('。．.'), authored_refs)
+    step_keys = frozenset(endpoints.values())
+    # Repeated indistinguishable steps cannot be paired safely across graphs.
+    if len(actions) > 1 and len(step_keys) != len(endpoints):
+        return None
     conditions = {row['condition_id']: (row['text'], tuple(sorted(row['source_refs'])))
                   for row in proposal['required_conditions']}
     transitions = frozenset((endpoints[edge['from']], endpoints[edge['to']],
         frozenset(conditions[ref] for ref in edge['condition_refs'])) for edge in proposal['edges'])
-    return (actions[0]['text'].rstrip('。．.'), frozenset(endpoints.values()),
-            frozenset(conditions.values()), transitions)
+    return step_keys, frozenset(conditions.values()), transitions
 
 
 def _realize_model_set(prepared, response, packet):
@@ -1036,7 +1042,7 @@ def _realize_model_set(prepared, response, packet):
         shown.append(dict(scenario_ref=scenario_ref, branch_point_ref=request.branch_point_id, visible_label=label,
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
-        route_key = _single_action_route_key(proposal)
+        route_key = _action_route_key(proposal)
         if route_key is not None:
             route_keys.append(route_key)
     if len(route_keys) != len(set(route_keys)):

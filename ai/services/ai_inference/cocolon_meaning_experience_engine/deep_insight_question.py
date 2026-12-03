@@ -97,6 +97,12 @@ _THEME_COORDINATED_ANSWERS = re.compile(
     r"か(?:と[、,，\s]*(?:その)?理由[をも]|[、,，\s]+(?:その)?理由も)"
     r"(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
 )
+# A single verb can still ask for separate answers, such as a person and a time.
+_THEME_QUESTION_ARGUMENT = r"(?:誰[にとが]|何[をとが]|どこ[でにへ]|いつ(?!も|でも|か|の間にか))"
+_THEME_COORDINATED_ARGUMENTS = re.compile(
+    rf"{_THEME_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_THEME_QUESTION_ARGUMENT}"
+    rf"(?:(?!か(?:どうか|[をがはでにと]|決め|考え|迷))[^、,，。！？!?])+{_THEME_QUESTION_END.pattern}"
+)
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
 _THEME_CRITERION_ENDINGS = (
@@ -1374,7 +1380,7 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
             or _THEME_EMBEDDED_POLAR_QUESTION.search(body) or _THEME_ADVICE_QUESTION.search(body)
             or _THEME_REPEATED_CRITERION.search(body)
             or _THEME_BROKEN_CRITERION.search(body) or _THEME_LIMIT_AND_RESULT.search(body)
-            or _THEME_COORDINATED_ANSWERS.search(body)
+            or _THEME_COORDINATED_ANSWERS.search(body) or _THEME_COORDINATED_ARGUMENTS.search(body)
             or _normal(scene) in _normal(body)):
         return None, "surface"
     if angle_id == "cue" and _THEME_CUE_METHOD_OR_ESTIMATE.search(body):

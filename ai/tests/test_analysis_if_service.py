@@ -17,7 +17,7 @@ from analysis_if_model_source import SelfHostedAnalysisIfModelSource
 from analysis_observed_service import private_storage_evidence
 import analysis_cumulative_service as cumulative
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_if_routes import duplicate_action_packet, packet, response
+from test_analysis_if_routes import duplicate_action_packet, duplicate_two_step_packet, packet, response
 
 
 def base_fixture():
@@ -199,10 +199,11 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
 
 
 @pytest.mark.asyncio
-async def test_duplicate_action_clarification_reuses_response_without_committing_artifact(setup):
+@pytest.mark.parametrize('choices', (duplicate_action_packet, duplicate_two_step_packet))
+async def test_duplicate_action_clarification_reuses_response_without_committing_artifact(setup, choices):
     base, rpc = setup
     body = request_body(base)
-    model = AsyncMock(side_effect=lambda prepared: response(prepared, duplicate_action_packet(prepared)))
+    model = AsyncMock(side_effect=lambda prepared: response(prepared, choices(prepared)))
     pending = await service.create_scenario_set(OWNER, body, model_source=model)
     assert pending['status'] == 'QUESTION_PENDING'
     assert pending['artifact'] is None and pending['reason_codes'] == ['analysis_if_choices_required']

@@ -520,21 +520,21 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision, prompt)
 
 
-def _action_states_received_reaction_reason(region, event, action):
-    """Read the opening reason for the single reaction in the thought field."""
+def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True):
+    """Read an opening reason whose wording binds it to the recorded reaction."""
     reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
     if not reaction:
         return False
-    sentence_end = re.search(r'[。．.]', action)
+    sentence_end = re.search(r'[。．.]', reason_text)
     if sentence_end:
-        tail = action[sentence_end.end():].lstrip()
+        tail = reason_text[sentence_end.end():].lstrip()
         if (re.match(r'(?:と(?:[、，,い言話書答聞]|の)|って|[」』])', tail)
                 or _REASON_ATTRIBUTED_ELSEWHERE.match(tail)):
             return False
-        action = action[:sentence_end.end()]
-    if _LINKED_PERSONAL_REASON.fullmatch(action):
+        reason_text = reason_text[:sentence_end.end()]
+    if allow_linked and _LINKED_PERSONAL_REASON.fullmatch(reason_text):
         return True
-    reason = _NAMED_PERSONAL_REASON.fullmatch(action)
+    reason = _NAMED_PERSONAL_REASON.fullmatch(reason_text)
     if not reason:
         return False
     reaction_stem = _FEELING_ALIASES.get(reaction['stem'], reaction['stem'])
@@ -678,14 +678,22 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         region = " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
         if _PERSONAL_MEANING.search(region):
             continue
-        # The action field can continue the only scene in the thought field.
+        # The two fields can describe the same reaction. A reason before the
+        # scene must name the feeling rather than refer back with "その理由".
         # Keep already issued questions canonical when validating an answer.
-        if (q3 and respect_control and not thread.answers and nucleus.source_fields == ("memo",)
-                and region.strip().rstrip("。．.") == texts[0].strip().rstrip("。．.")
-                and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
-                     or _action_states_received_reaction_reason(
-                         region.strip().rstrip("。．."), event, texts[1].strip()))):
-            continue
+        check_new_reason = q3 and respect_control and not thread.answers
+        reaction_region = region.strip().rstrip("。．.")
+        if check_new_reason:
+            if (nucleus.source_fields == ("memo",)
+                    and reaction_region == texts[0].strip().rstrip("。．.")
+                    and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
+                         or _states_received_reaction_reason(reaction_region, event, texts[1].strip()))):
+                continue
+            if (nucleus.source_fields == ("memo_action",)
+                    and reaction_region == texts[1].strip().rstrip("。．.")
+                    and _states_received_reaction_reason(reaction_region, event, texts[0].strip(),
+                                                         allow_linked=False)):
+                continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
         # occasions cannot suppress it merely by sharing an input field.
@@ -693,10 +701,15 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         last = max(i for i, s in enumerate(source_spans) if s.span_id in nucleus.source_span_ids)
         if last + 1 < len(source_spans):
             following = source_spans[last + 1]
-            if (following.source_field in nucleus.source_fields
-                    and _PERSONAL_MEANING.search(following.raw_text)
-                    and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
-                continue
+            if following.source_field in nucleus.source_fields:
+                if (_PERSONAL_MEANING.search(following.raw_text)
+                        and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
+                    continue
+                source = original.normalized_current_input[following.source_field]
+                if (check_new_reason
+                        and source[:following.start_index].strip().rstrip("。．.") == reaction_region
+                        and _states_received_reaction_reason(reaction_region, event, source[following.start_index:])):
+                    continue
         target = identity("emlis-target", original.envelope.envelope_id,
                           nucleus.nucleus_id, "personal_received_meaning")
         if (respect_control or q3) and target in control.asked_target_refs:
