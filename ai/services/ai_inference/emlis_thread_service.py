@@ -905,7 +905,8 @@ class EmlisThreadService:
             return None
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
-                                      previous_day_id=None, viewing_history=False, selection_reply_memo=None):
+                                      previous_day_id=None, viewing_history=False, selection_reply_memo=None,
+                                      matching_only=False):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -919,7 +920,9 @@ class EmlisThreadService:
         # Keep the prior selections that can inform the existing reception.
         # The chart reader also retains repeated selections of the current label.
         selection_scope = {}
-        if selection_reply_memo and original.get('emotions') == ['不安']:
+        if matching_only:
+            selection_scope['additional_reply_labels'] = frozenset()
+        elif selection_reply_memo and original.get('emotions') == ['不安']:
             selection_scope['additional_reply_labels'] = _KOKORO_ANXIETY_CONTRAST
         elif selection_reply_memo and original.get('emotions') == ['喜び']:
             selection_scope['additional_reply_labels'] = _KOKORO_JOY_CONTRAST
@@ -2078,22 +2081,24 @@ class EmlisThreadService:
                         snapshot['kokoro_comparison'] = comparison
         watashi_map = None
         answered_id = t.get('latest_answer_event_id')
-        if (response_stage == 'REFINED' and answered_id and not correcting and not current_only
-                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'):
-            # Carry the revalidated comparison from the opening without replacing the answer's reply.
+        same_paid_tier = t['data'].get('started_tier') == snapshot['tier'] and snapshot['tier'] in _KOKORO_REPLY_TIERS
+        if (answered_id and not correcting and not current_only and same_paid_tier
+                and (response_stage == 'REFINED' or snapshot['tier'] == 'premium')):
+            # Keep the reply to the person's answer. If the opening had no comparison,
+            # Plus can still use an earlier recording of the same emotion.
             comparison = snapshot.get('kokoro_comparison')
+            deadline = parse_iso_utc(t['processing_deadline_at'])
+            now = max(_now(snapshot), datetime.now(timezone.utc))
+            if (comparison is None and (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3
+                    and not any(event['payload'].get('kokoro_comparison')
+                                for event in snapshot['events'] if event['kind'] == 'OBSERVATION')):
+                comparison = await self._read_kokoro_comparison(
+                    user_id, snapshot, matching_only=snapshot['tier'] == 'plus')
+                if comparison:
+                    snapshot['kokoro_comparison'] = comparison
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
             deadline = parse_iso_utc(t['processing_deadline_at'])
-            if answered_id:
-                comparison = snapshot.get('kokoro_comparison')
-                now = max(_now(snapshot), datetime.now(timezone.utc))
-                if (comparison is None and (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3
-                        and not any(event['payload'].get('kokoro_comparison')
-                                    for event in snapshot['events'] if event['kind'] == 'OBSERVATION')):
-                    comparison = await self._read_kokoro_comparison(user_id, snapshot)
-                    if comparison:
-                        snapshot['kokoro_comparison'] = comparison
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > 2 * _WATASHI_MAP_READ_TIMEOUT + 3:
                 if not answered_id:

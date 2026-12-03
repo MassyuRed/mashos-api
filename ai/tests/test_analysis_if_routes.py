@@ -198,11 +198,14 @@ def test_identical_action_with_different_titles_requires_clarification(count):
     assert outcome.clarification_request['answer_source_role'] == 'SIMULATION_SESSION_MATERIAL'
 
 
-def test_presentation_changes_do_not_make_one_action_two_routes():
+@pytest.mark.parametrize('omit_comma', [False, True])
+def test_presentation_changes_do_not_make_one_action_two_routes(omit_comma):
     prepared = if_route.prepare_if_model_request(request(count=2))
     value = duplicate_action_packet(prepared)
     second = value['scenarios'][1]
     second['nodes'][1]['text'] = second['nodes'][1]['text'].removesuffix('。')
+    if omit_comma:
+        second['nodes'][1]['text'] = second['nodes'][1]['text'].replace('、', '', 1)
     second['nodes'][1]['node_id'] = 'a_different_node_id'
     second['edges'][0]['to'] = second['edges'][1]['from'] = 'a_different_node_id'
     second['edges'][0]['condition_refs'] = ['a_different_condition_id']

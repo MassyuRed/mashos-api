@@ -689,7 +689,7 @@ async def build_emlis_kokoro_comparison(user_id, before, *, current_record, hist
             or _recorded_emotion_selection(anchor.selections) != current):
         return None
     rows = _observations_in_window(observations, start, before, before)
-    if source_id is None and additional_reply_labels:
+    if source_id is None and additional_reply_labels is not None:
         relevant = []
         for row in rows:
             selected = _recorded_emotion_selection(row.selections)

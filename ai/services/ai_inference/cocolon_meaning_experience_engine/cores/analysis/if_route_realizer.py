@@ -949,8 +949,11 @@ def _action_route_key(proposal):
         return None
     endpoints = {node['node_id']: (node['origin'], node['anchor_ref']) for node in proposal['nodes']}
     for node in actions:
-        authored_refs = tuple(node['source_refs']) if node['origin'] == 'USER_CHOICE' else ()
-        endpoints[node['node_id']] = (node['origin'], node['text'].rstrip('。．.'), authored_refs)
+        # The graph retains who wrote each choice. Identical steps still
+        # describe the same route if the model copied the person's wording.
+        # A comma after a number can delimit a list, so keep it there.
+        text = re.sub(r'(?<!\d)、[ \u3000]*', '', node['text'])
+        endpoints[node['node_id']] = ('ACTION', text.rstrip('。．.'))
     # Repeated indistinguishable steps cannot be paired safely across graphs.
     action_keys = {endpoints[node['node_id']] for node in actions}
     if len(action_keys) != len(actions):

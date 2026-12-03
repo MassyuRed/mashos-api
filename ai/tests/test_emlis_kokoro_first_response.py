@@ -15,7 +15,8 @@ import emlis_thread_service
 import kokoro_weather_service as kokoro
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE, NATURAL_REPLY_PROFILE
 from test_emlis_natural_reply_application import BODY, _piece_adapter, natural_case
-from test_emlis_q2_application import run
+from test_emlis_natural_question_application import natural_questions
+from test_emlis_q2_application import answer, run
 from test_emlis_q3_application import qdb
 
 
@@ -437,6 +438,49 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
         witness['is_secret'] = True
         assert run(service.get(user, parent))['current_observation']['text'] == answer_reply
         witness['is_secret'] = False
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('action', ['answer', 'skip'])
+def test_plus_uses_a_repeated_emotion_after_an_answer_when_the_opening_had_no_comparison(
+        natural_questions, qdb, monkeypatch, action):
+    user, parent, service, calls = natural_questions(tier='plus', memo='褒められたのに、嬉しくなかった。')
+    before = (datetime.now(kokoro.JST) - timedelta(days=1)).replace(hour=13, minute=0, second=0, microsecond=0)
+    current = {**record(user, before, {'不安': 'medium'}), 'id': parent}
+    related = record(user, before - timedelta(hours=2), {'不安': 'strong'})
+    unrelated = record(user, before - timedelta(minutes=10), {'怒り': 'strong'})
+    qdb.query("update public.emotions set created_at=$2 where id=$1",
+              [parent, before.astimezone(timezone.utc).replace(tzinfo=None).isoformat()])
+
+    async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
+        assert user_id == user and current_id == parent and end == before
+        return [row for row in (current, related, unrelated)
+                if not row['is_secret'] and (record_id is None or row['id'] in {parent, record_id})]
+
+    monkeypatch.setattr(kokoro, '_fetch_live_weather_rows', fetch)
+    service.paid_question_policy = True
+    service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
+    opened = run(service.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER'
+    assert '前の記録' not in opened['current_observation']['text']
+    if action == 'skip':
+        skipped = run(service.action(user, opened['thread_id'], action='skip',
+            expected_revision=opened['revision'], idempotency_key='skip-with-older-selection',
+            question_id=opened['pending_question']['question_id']))
+        assert skipped['state'] == 'COMPLETED'
+        assert '前の記録' not in skipped['current_observation']['text']
+        assert run(service.get(user, parent)) == skipped
+        return
+    final = run(answer(service, user, opened, 'その時は重かった。'))
+    body = 'その時は重かったのですね。'
+    assert final['state'] == 'COMPLETED' and final['issued_count'] == 1
+    assert final['current_observation']['text'] == (
+        body + '\n\n同じ日の前の記録にも不安があり、今回はそのときより弱く記録していましたね。')
+    assert run(service.get(user, parent)) == final
+    related['is_secret'] = True
+    reopened = run(service.get(user, parent))
+    assert reopened['revision'] == final['revision']
+    assert reopened['current_observation'] == {**final['current_observation'], 'text': body}
     assert len(calls) == 2
 
 
