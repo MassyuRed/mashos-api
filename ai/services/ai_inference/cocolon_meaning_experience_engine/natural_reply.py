@@ -2347,8 +2347,8 @@ _OPENING_BEHAVIOR_ADVICE = re.compile(
 
 _OPENING_PAST_FEELING_CONTINUATION = re.compile(
     r'(?<=[。！？])(?P<space>[ \t\r\n]*)その(?P<quote> +)という(?:感覚|気持ち)が[、，][ \t]*'
-    r'(?:あなたの今の心に|(?:今も|いまも)あなたの心に)残っていることを[ \t]*'
-    r'Emlis[ \t]*は受け取りました。\Z')
+    r'(?:あなたの今の心に|(?:今も|いまも)あなたの心に)残っている'
+    r'(?:ことを[ \t]*Emlis[ \t]*は受け取りました|ことが伝わってきます)。')
 
 
 def _receive_standalone_past_feeling(text, original):
@@ -2369,8 +2369,12 @@ def _receive_standalone_past_feeling(text, original):
     if not any(quote == f'{opening}{excerpt}{closing}'
                for opening, closing in _DIRECT_FEELING_QUOTE_MARKS for excerpt in excerpts):
         return text
+    following = text[claim.end():]
+    if re.match(r'\s*Emlis[ \t]*[はも]', following):
+        # Keep the observation and its existing follow without rephrasing the same feeling again.
+        return text[:claim.start()] + following
     return (text[:claim.end('space')]
-            + f'{quote}と伝えてくださったことを、Emlisは受け取りました。')
+            + f'{quote}と伝えてくださったことを、Emlisは受け取りました。' + following)
 
 
 def _receive_standalone_joy(reply, original, visible):
@@ -2420,7 +2424,7 @@ def preserve_standalone_feeling_reception(reply, original):
                     reception = ('と伝えてくださったことを、Emlisは大切に受け止めています' if claim['echo']
                                  else f"Emlisはその{claim['feeling']}を受け止めています")
                     text = text[:claim.start()] + reception + text[claim.end():]
-    if reply.model == QWEN_9B_NATURAL_ALIAS and '残っていることを' in text:
+    if reply.model == QWEN_9B_NATURAL_ALIAS and '残っていること' in text:
         text = _receive_standalone_past_feeling(text, original)
     return replace(reply, text=text) if text != reply.text else reply
 
@@ -4446,16 +4450,20 @@ _DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
 _SELECTED_FEELING_JOINED_TO_DISTRESS = re.compile(
     r'[、，](?P<label>喜び|悲しみ|怒り|不安|平穏)を感じて[、，]?(?=(?:つら|辛)かった)')
 _ANSWERED_ATTENDANCE_NOTICE = re.compile(
-    r'(?P<event>(?:[^。！？、，\r\nがはと]{1,30}を(?:見|読み|聞き)ながら)?(?:いつも|毎回|普段は)一緒に'
-    r'(?P<activity>[一-鿿々ぁ-んァ-ヺー]{1,18})をしていた(?:人|方|友人|相手)(?:が|は)[、，]?[ \t]*'
-    r'(?:今日|明日|今週|来週|今月|来月|今回|次回)は(?:来られ|参加でき|出席でき|顔を出せ)ない)'
+    r'(?P<event>(?:[^。！？、，\r\nがはと]{1,30}を(?:見|読み|聞き)ながら)?(?:いつも|毎回|普段は)'
+    r'(?:一緒に(?P<activity>[一-鿿々ぁ-んァ-ヺー]{1,18})をしていた'
+    r'|(?P<sign>[^。！？、，\r\nがはとにを]{0,23}札)を一緒に裏返していた)'
+    r'(?:人|方|友人|相手)(?:が|は)[、，]?[ \t]*(?:今日|明日|今週|来週|今月|来月|今回|次回)は'
+    r'(?:[一-鿿々ァ-ヺー]{1,16}に)?(?:来られ|参加でき|出席でき|顔を出せ)ない)'
     r'と(?:聞いた|知らされた)(?:からです|のです)?[。．.]?')
 _ANSWER_RELATIONSHIP_DISTANCE = re.compile(r'距離(?:が|を|の|は)|[疎そ]遠|関係(?:が|の|は)')
 _INFERRED_ANSWER_DISTANCE = re.compile(
-    r'(?:(?:普段|ふだん)は一緒に[^。！？、，\r\n]{1,34}をしていた)?'
+    r'(?:(?:(?:普段|ふだん)は一緒に[^。！？、，\r\n]{1,34}をしていた)?'
     r'(?:その(?:人|方)|相手)との距離が[、，]?[ \t]*(?:一時的に|少し)?'
     r'(?:空く|空いてしまう|開く|開いてしまう|離れてしまう)ことへの[寂淋]しさを[、，]?[ \t]*'
-    r'Emlis[ \t]*は(?:確かに)?受け取りました[。．.]')
+    r'Emlis[ \t]*は(?:確かに)?受け取りました'
+    r'|Emlis[ \t]*には[、，]?[ \t]*あなたが[^。！？\r\n]{1,58}(?:築いた|育てた)特別な関係が[、，]?'
+    r'[^。！？\r\n]{1,52}(?:揺らぐ|揺れる)(?:様子|こと)が伝わってきます)[。．.]')
 
 
 def _can_quote_answer_scene(scene):
@@ -4872,11 +4880,12 @@ def preserve_bound_answer_attendance(reply, request, prepared):
     if visible is None:
         return reply
     sentences = tuple(_OPENING_SENTENCE.finditer(visible))
-    for previous, follow in zip(sentences, sentences[1:]):
+    report_prefixes = (notice['event'] + 'と聞', notice['event'] + 'と知ら')
+    for index, follow in enumerate(sentences):
         inferred = _INFERRED_ANSWER_DISTANCE.fullmatch(follow.group().strip())
-        prior = previous.group()
-        if (inferred is None or notice['event'] not in prior
-                or not ('と聞' in prior or 'と知ら' in prior)):
+        if inferred is None or not any(
+                prefix in previous.group() for previous in sentences[max(0, index - 2):index]
+                for prefix in report_prefixes):
             continue
         # Keep the reported event and feeling in the author's observation. The
         # follow is Emlis's hope about the exact activity the person named.
@@ -4884,7 +4893,9 @@ def preserve_bound_answer_attendance(reply, request, prepared):
         end = follow.start() + len(follow.group().rstrip())
         if reply.text[start:end] != inferred.group():
             continue
-        wish = f'また一緒に{notice["activity"]}をする時間が持てるといいなと、Emlisは思いました。'
+        activity = (f'一緒に{notice["activity"]}をする' if notice['activity']
+                    else f'{notice["sign"]}を一緒に裏返す')
+        wish = f'また{activity}時間が持てるといいなと、Emlisは思いました。'
         try:
             return validate_reply(replace(reply, text=reply.text[:start] + wish + reply.text[end:]), request)
         except NaturalReplyError:

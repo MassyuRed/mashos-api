@@ -4668,8 +4668,9 @@ def test_receipt_and_meaning_checkpoint_survive_final_save_failure_without_secon
 
 
 
+@pytest.mark.parametrize('live_opening', ['closing-continuation', 'mid-reply-continuation'])
 def test_plus_standalone_past_feeling_preserves_temporal_scope_on_reread(
-        natural_questions, qdb, monkeypatch):
+        natural_questions, qdb, monkeypatch, live_opening):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
     )
@@ -4680,6 +4681,10 @@ def test_plus_standalone_past_feeling_preserves_temporal_scope_on_reread(
     opening = '少し寂しい気持ちを抱えていたんですね。'
     # Captured from the authorized 9B check using an invented record.
     raw = (opening + 'その「少し寂しかった」という感覚が、あなたの今の心に残っていることを Emlis は受け取りました。')
+    following = ''
+    if live_opening == 'mid-reply-continuation':
+        following = 'Emlis も、そんな静かな寂しさを共有できる場所として、あなたのそばにいます。'
+        raw = opening + 'その「少し寂しかった」という感覚が、あなたの今の心に残っていることが伝わってきます。' + following
     written = '編み図を見ながらいつも一緒に片づけをしていた人が、今月は来られないと聞いたからです。'
     observation = ('編み図を見ながらいつも一緒に片づけをしていた人が、今月は来られないと聞いたこと、'
                    'それが少し寂しさにつながったんですね。')
@@ -4698,7 +4703,7 @@ def test_plus_standalone_past_feeling_preserves_temporal_scope_on_reread(
         model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
-    expected = opening + '「少し寂しかった」と伝えてくださったことを、Emlisは受け取りました。'
+    expected = opening + (following or '「少し寂しかった」と伝えてくださったことを、Emlisは受け取りました。')
     assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
     assert started['current_observation']['text'] == expected
     assert started['pending_question']['text'] == 'なにが寂しかったんですか？'
@@ -4758,6 +4763,51 @@ def test_plus_answer_keeps_the_report_and_the_persons_live_or_saved_words(
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == completed and len(calls) == 2
+
+
+@pytest.mark.parametrize('scenario', ['captured', 'authored-relation', 'other-companion'])
+def test_plus_refined_receives_a_report_without_inventing_a_change_in_the_relationship(
+        natural_questions, qdb, monkeypatch, scenario):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    user, parent, _, _ = natural_questions(tier='plus', memo='少し寂しかったです。')
+    qdb.query("update public.emotions set emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+              [parent, json.dumps([dict(type='悲しみ', strength='weak')])])
+    event = 'いつも閉館の札を一緒に裏返していた人が、今週は受付に来られない'
+    if scenario == 'other-companion':
+        event = '姉と' + event
+    written = event + 'と聞いたからです。'
+    if scenario == 'authored-relation':
+        written = event + 'と聞いて、その人との特別な関係が静かに揺らぐ気がしたからです。'
+    # The authorized 9B run recorded this complete reply for the invented input.
+    observation = event + 'と聞いたそうですね。その事実を知って、少し寂しさを感じたのですね。'
+    added = ('Emlis には、あなたが普段からその人の存在を大切に思い、閉館の時刻を共有する中で築いた特別な関係が、'
+             'その人が来られないという知らせによって、静かに揺らぐ様子が伝わってきます。')
+    raw = observation + '\n\n' + added
+    expected = raw if scenario != 'captured' else (
+        observation + '\n\nまた閉館の札を一緒に裏返す時間が持てるといいなと、Emlisは思いました。')
+    calls = []
+
+    def complete(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant',
+             'content': '少し寂しかったんですね。' if len(calls) == 1 else raw + '\n'}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['state'] == 'AWAITING_ANSWER' and started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    completed = run(answer(owner, user, started, written))
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == completed and len(calls) == 2
+    saved = run(owner.store.read(user, input_id=parent))
+    receipt = [event['payload'] for event in saved['events']
+               if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if scenario == 'captured' else None)
 
 
 
