@@ -945,16 +945,18 @@ def _action_route_key(proposal):
     actions = [node for node in proposal['nodes']
                if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}]
     unknowns = [node for node in proposal['nodes'] if node['origin'] == 'UNKNOWN']
-    if not actions or len(unknowns) != 1:
+    if not actions or not unknowns:
         return None
     endpoints = {node['node_id']: (node['origin'], node['anchor_ref']) for node in proposal['nodes']}
     for node in actions:
         authored_refs = tuple(node['source_refs']) if node['origin'] == 'USER_CHOICE' else ()
         endpoints[node['node_id']] = (node['origin'], node['text'].rstrip('。．.'), authored_refs)
-    step_keys = frozenset(endpoints.values())
     # Repeated indistinguishable steps cannot be paired safely across graphs.
-    if len(actions) > 1 and len(step_keys) != len(endpoints):
+    action_keys = {endpoints[node['node_id']] for node in actions}
+    if len(action_keys) != len(actions):
         return None
+    # All terminal unknowns share one endpoint for comparison. The original outcomes stay in the graph.
+    step_keys = frozenset(endpoints.values())
     conditions = {row['condition_id']: (row['text'], tuple(sorted(row['source_refs'])))
                   for row in proposal['required_conditions']}
     transitions = frozenset((endpoints[edge['from']], endpoints[edge['to']],

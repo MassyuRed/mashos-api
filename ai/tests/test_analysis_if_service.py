@@ -384,6 +384,48 @@ async def test_duplicate_action_clarification_reuses_response_without_committing
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('difference', ('single_step', 'two_steps', 'different_action'))
+async def test_extra_unknown_outcomes_do_not_make_the_same_actions_a_distinct_route(setup, difference):
+    base, rpc = setup
+    outcome_text = '相手が話す時間を取れるかは分かりません。'
+    body = request_body(base)
+
+    def model_result(prepared):
+        choices = duplicate_action_packet if difference == 'single_step' else duplicate_two_step_packet
+        value = choices(prepared)
+        route = value['scenarios'][1]
+        after = route['nodes'][-1]
+        last_transition = route['edges'][-1]
+        route['nodes'].append({**after, 'node_id': 'other-result', 'text': outcome_text,
+            'unknown_reasons': ['AVAILABILITY_NOT_CONFIRMED']})
+        route['edges'].append({**last_transition, 'edge_id': 'other-transition', 'to': 'other-result'})
+        if difference == 'different_action':
+            route['nodes'][2]['text'] = '相手の話を聞き、確認したいことをメモにまとめる。'
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    result = await service.create_scenario_set(OWNER, body, model_source=model)
+    if difference == 'different_action':
+        assert result['status'] == 'GENERATED'
+        selected = result['projection']['scenarios'][1]
+        assert [node['visible_label'] for node in selected['nodes'] if node['origin'] == 'UNKNOWN'] == [
+            'その後の相手の反応は分かりません。', outcome_text]
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=result['scenario_set_ref'],
+            selected_scenario_ref=selected['scenario_ref'], user_note='確認したいことを後で考えるために残します。',
+            idempotency_key='save-with-two-unknowns'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', result['id']))['projection'] == result['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+        assert rpc.rows['saved_intent'][0]['storage']['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+    else:
+        assert result['status'] == 'QUESTION_PENDING'
+        assert result['artifact'] is None and result['reason_codes'] == ['analysis_if_choices_required']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == result
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failures, expected', [
     ([(503, 'analysis_storage_unavailable')], None),
     ([(503, 'analysis_storage_unavailable'), (503, 'analysis_storage_unavailable')], 503),

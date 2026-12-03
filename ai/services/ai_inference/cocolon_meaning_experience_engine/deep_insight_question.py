@@ -86,11 +86,12 @@ _QUESTION_LIMIT_AND_RESULT = re.compile(
     r"(?:どこまで|どの程度|どの範囲|いくつまで|何分(?:くらい)?まで)[^、,]{1,65}"
     r"(?:し|して)[、,][ \t]*(?:その)?結果(?:を|は)どう(?:評価|判断|確かめ)"
 )
+_QUESTION_TIME_OR_PLACE = r"(?:いつ(?!も|でも|か|の間にか)(?:までに)?|どこ[でにへ])"
 # A verb ending or an explicit request for a choice and its reason can
 # coordinate two answers under one question mark.
 _COORDINATED_QUESTION_ANSWERS = re.compile(
     r"(?:何を|何から|何と|(?:何件|いくつ)(?!か|も)|誰に|どれを|どちら|どの|どんな|"
-    r"どう(?!か|いう|しても))"
+    rf"どう(?!か|いう|しても)|{_QUESTION_TIME_OR_PLACE})"
     r"(?:(?!か(?:どうか|[はがをでにと]|伝え|相談|尋ね))[^、,，。！？!?]){0,55}"
     r"(?:選び|選んで|(?:決め|優先し|手をつけ|入れ|始め|進め|切り出し|伝え|相談し|尋ね|声をかけ)て?)[、,，]"
     rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
@@ -100,8 +101,8 @@ _COORDINATED_QUESTION_ANSWERS = re.compile(
 )
 # A single verb can ask for separate answers, such as the recipient and the way to contact them.
 _QUESTION_ARGUMENT = (
-    r"(?:誰(?:に(?:対して)?|[とが])|何[をとが]|どこ[でにへ]|"
-    r"いつ(?!も|でも|か|の間にか)(?:までに)?|どうやって|どのように|"
+    rf"(?:誰(?:に(?:対して)?|[とが])|何[をとが]|{_QUESTION_TIME_OR_PLACE}|"
+    r"どうやって|どのように|"
     r"(?:どの(?:ような)?|どんな)(?:方法|手段)で)"
 )
 _COORDINATED_QUESTION_ARGUMENTS = re.compile(

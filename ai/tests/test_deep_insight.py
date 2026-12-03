@@ -1706,10 +1706,13 @@ def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_
 
 
 @pytest.mark.parametrize("rewrite_succeeds", [True, False])
-def test_records_issue_and_reread_only_a_single_answer_target(api_harness, monkeypatch, rewrite_succeeds):
+@pytest.mark.parametrize("combined", [
+    "発表するとき、誰に、いつ話す順番を確認してもらいますか？",
+    "いつ話を切り出し、誰に順番の確認を頼みますか？",
+], ids=["same-verb", "timing-then-recipient"])
+def test_records_issue_and_reread_only_a_single_answer_target(api_harness, monkeypatch, rewrite_succeeds, combined):
     client, _, _, _, context = api_harness
     quote = "発表前に話す順番を何度も確認した"
-    combined = "発表するとき、誰に、いつ話す順番を確認してもらいますか？"
     single = "話す順番を誰かに確認してもらうのは、どんなときですか？"
     ask = "話す順番を人に確認してもらう条件"
     context["value"] = material(records=[{**RECORD, "thought": f"{quote}。"}])
@@ -2126,6 +2129,12 @@ def test_deep_insight_migration_in_isolated_postgres():
     ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
      "どのように、いつ伝えますか？",
      "伝え方の決め手は何ですか？", True),
+    pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "いつ話を切り出し、どこで伝えますか？",
+     "伝え方の決め手は何ですか？", True, id="timing-then-location"),
+    pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "どこで相手に相談し、いつ伝えますか？",
+     "伝え方の決め手は何ですか？", True, id="location-then-timing"),
     ("自分の価値観", "money", "priority", "使いたいことがいくつかあり、予算が限られているとき",
      "何をどこで買いますか？",
      "買うものの優先順位は、何を目安に決めますか？", True),

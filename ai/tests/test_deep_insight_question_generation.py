@@ -1110,6 +1110,8 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "大切な話は、どの方法で伝えますか？",
     "大切な話は、どんな方法で伝えますか？",
     "いつまでに伝えるかを決めるとき、何を重視しますか？",
+    "いつ話を切り出すかを考え、何を目安に決めますか？",
+    "どこで相談するかを考え、何を目安に決めますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
