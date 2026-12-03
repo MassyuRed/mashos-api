@@ -1106,6 +1106,7 @@ class PiecePreviewService:
                 if require_current is not None:
                     require_current()
             model_input = None
+            model_unavailable = False
             if selected is not None:
                 from cocolon_meaning_experience_engine.piece_semantic_admission import PieceModelInputV1
                 from piece_model_source import require_current_piece_model_source
@@ -1122,7 +1123,8 @@ class PiecePreviewService:
                 finally:
                     set_metric('piece_preview_model_wait_ms', round((perf_counter() - started) * 1000, 2))
                 require_current_piece_model_source(selected)
-                if getattr(receipt, 'status', None) in _MODEL_UNAVAILABLE:
+                model_unavailable = getattr(receipt, 'status', None) in _MODEL_UNAVAILABLE
+                if model_unavailable and fit_base is None:
                     raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
                 if require_current is not None:
                     require_current()
@@ -1132,8 +1134,9 @@ class PiecePreviewService:
             try:
                 started = perf_counter()
                 try:
-                    prepared = self._assemble_original(handoff, value, model_input,
-                        visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format)
+                    prepared = None if model_unavailable else self._assemble_original(
+                        handoff, value, model_input, visual_plus_editor=visual_plus_editor,
+                        fixed_image_format=fixed_image_format)
                 finally:
                     set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
             except PieceContractError as exc:

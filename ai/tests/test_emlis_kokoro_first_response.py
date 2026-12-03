@@ -32,6 +32,8 @@ _CANCELLATION_JOY = '展示会が中止にならなかったから嬉しいで�
 _BOOKING_JOY_9B = ('発表会の会場を予約できたという知らせを聞いて、心が軽くなるような喜びを感じていましたね。'
                   'その「うれしい」という気持ち、Emlis も確かに受け取りました。\n')
 _WRITTEN_MILD_SADNESS = '少し悲しかったです。'
+_UNDATED_PAST_JOY = '少しうれしかったです。'
+_TODAY_PAST_JOY = '今日は少しうれしかったです。'
 _PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
                                  '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
 
@@ -47,6 +49,12 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'悲しみ': 'strong'}, 'plus', '今日はうれしいです。',
      '前日の記録では強い悲しみ、今回は喜びを選んでいましたね。\n'
      '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _UNDATED_PAST_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「少しうれしかったです」と書いてくれたその喜びを聞けて、Emlisもうれしいです。'),
+    ('喜び', {'不安': 'strong'}, 'plus', _TODAY_PAST_JOY,
+     '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+     '「今日は少しうれしかったです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
     ('喜び', {'悲しみ': 'strong', '不安': 'medium'}, 'plus', '今日はうれしいです。',
      '前日の記録では強い悲しみと不安、今回は喜びを選んでいましたね。\n'
      '「今日はうれしいです」と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'),
@@ -183,7 +191,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     created = run(service.start(user, parent))
     has_question = paid_opening and tier == 'plus' and memo in {
         '今日はうれしいです。', '不安だった。', 'すごく悲しかったです。',
-        _WRITTEN_MILD_SADNESS, '少しうれしかったです。',
+        _WRITTEN_MILD_SADNESS, _UNDATED_PAST_JOY, _TODAY_PAST_JOY,
     }
     assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
     assert created['issued_count'] == int(has_question)

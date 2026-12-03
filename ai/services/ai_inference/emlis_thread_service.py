@@ -459,8 +459,10 @@ def _kokoro_selection_reply(comparison, observation, memo):
     elif now == '喜び' and joy_contrast:
         if '。' in memo:
             reception = f'{quote}と、喜びの理由も聞かせてくれて、Emlisもうれしいです。'
-        else:
+        elif memo.startswith(('今日', 'きょう')):
             reception = f'{quote}と、今日の喜びも聞かせてもらえて、Emlisもうれしいです。'
+        else:
+            reception = f'{quote}と書いてくれたその喜びを聞けて、Emlisもうれしいです。'
     elif now == '不安' and previous.keys() <= _KOKORO_ANXIETY_CONTRAST:
         reception = f'穏やかさも、今回{quote}と書いてくれた気持ちも、Emlisは大事に受け止めています。'
     elif now == '悲しみ' and _kokoro_strength_paragraph(comparison):

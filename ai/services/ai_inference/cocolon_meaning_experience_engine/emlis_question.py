@@ -521,8 +521,10 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
 
 
 def _action_states_received_reaction_reason(region, event, action):
-    """A reason in the other field can explicitly name this event's feeling."""
+    """Read the opening reason for the single reaction in the thought field."""
     reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
+    if not reaction:
+        return False
     sentence_end = re.search(r'[。．.]', action)
     if sentence_end:
         tail = action[sentence_end.end():].lstrip()
@@ -530,8 +532,10 @@ def _action_states_received_reaction_reason(region, event, action):
                 or _REASON_ATTRIBUTED_ELSEWHERE.match(tail)):
             return False
         action = action[:sentence_end.end()]
+    if _LINKED_PERSONAL_REASON.fullmatch(action):
+        return True
     reason = _NAMED_PERSONAL_REASON.fullmatch(action)
-    if not reaction or not reason:
+    if not reason:
         return False
     reaction_stem = _FEELING_ALIASES.get(reaction['stem'], reaction['stem'])
     reason_stem = _FEELING_ALIASES.get(reason['stem'], reason['stem'])

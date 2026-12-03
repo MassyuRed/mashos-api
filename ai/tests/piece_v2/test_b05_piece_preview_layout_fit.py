@@ -41,6 +41,7 @@ class PreviewFixture:
         self.service = PiecePreviewService(source_adapter=self.adapter, model_source=self.model)
         self.original_body = original_body
         self.fitted_body = SHORT_BODY
+        self.fit_finish_reason = 'stop'
         self.model_calls = []
         self.writes = []
         self.rows = {}
@@ -56,12 +57,13 @@ class PreviewFixture:
                 self.after_fit_model_call()
         self.model_calls.append(budget)
         body = self.original_body if budget is None else self.fitted_body
+        finish_reason = 'stop' if budget is None else self.fit_finish_reason
         profile = control.get('realization_profile')
         if profile is not None:
             return receive_piece_model_candidate(prepared, raw_output=json.dumps({'field_blocks': {'memo_0': body}}),
-                finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
+                finish_reason=finish_reason, candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
         return receive_piece_model_candidate(prepared, raw_output=json.dumps({'body_blocks': [body]}),
-                                             finish_reason='stop')
+                                             finish_reason=finish_reason)
 
     async def load_record(self, owner, preview_id):
         assert owner == OWNER
@@ -190,6 +192,10 @@ def test_measured_piece_fit_issues_reviewed_new_body_and_replays_without_rewriti
     ('invalid_envelope', 'PIECE_FORMAT_NOT_ELIGIBLE'),
     ('invalid_envelope_and_prior_changed', 'PIECE_CONFLICT'),
     ('invalid_envelope_and_source_gone', 'PIECE_SOURCE_NOT_FOUND'),
+    ('fit_timeout', 'PIECE_FORMAT_NOT_ELIGIBLE'),
+    ('fit_timeout_and_prior_changed', 'PIECE_CONFLICT'),
+    ('fit_timeout_and_source_gone', 'PIECE_SOURCE_NOT_FOUND'),
+    ('fit_token_limit', 'PIECE_FORMAT_NOT_ELIGIBLE'),
 ])
 def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, code):
     fixture = PreviewFixture()
@@ -211,6 +217,10 @@ def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, co
         fixture.after_fit_model_call = advance_revision
     elif problem.startswith('insufficient_reduction'):
         fixture.fitted_body = LONG_BODY
+    elif problem.startswith('fit_timeout'):
+        fixture.fit_finish_reason = 'timeout'
+    elif problem == 'fit_token_limit':
+        fixture.fit_finish_reason = 'length'
     else:
         fixture.fitted_body = ('家族と話す時間は大切です。。。。。。。'
             if problem.startswith('invalid_envelope') else SHORT_BODY.replace('大切にしたい', '捨てたい'))
@@ -224,6 +234,8 @@ def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, co
     assert row['piece_text'] == original['piece_text'] == LONG_BODY
     assert row['piece_text_hash'] == original['piece_text_hash']
     assert len(fixture.model_calls) == (1 if problem == 'prior_changed_before_model' else 2)
+    if code == 'PIECE_FORMAT_NOT_ELIGIBLE':
+        assert fixture.original() == dict(original, idempotency_replayed=True)
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
