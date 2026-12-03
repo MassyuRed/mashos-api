@@ -1445,6 +1445,7 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
     'authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'other_actor',
     'same_condition', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite', 'split_reason',
     'arrival_same_positive', 'arrival_same_negative', 'arrival_opposite', 'arrival_counterexample', 'arrival_timing',
+    'pickup_same_positive', 'pickup_same_negative', 'pickup_opposite', 'pickup_different_status',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view
@@ -1455,12 +1456,16 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
     assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
     first = '交換部品があったので、私は手回し時計を買った。'
     second = '交換部品がなかったので、私は手回し時計を買わなかった。'
-    arrival_conditions = {
+    condition_variants = {
         'arrival_same_positive': ('届いた', '届きました'),
         'arrival_same_negative': ('届かなかった', '届きませんでした'),
         'arrival_opposite': ('届いた', '届きませんでした'),
         'arrival_counterexample': ('届いた', '届きませんでした'),
         'arrival_timing': ('届いた', '遅れて届きました'),
+        'pickup_same_positive': ('店頭受取の対象だった', '店頭受取の対象でした'),
+        'pickup_same_negative': ('店頭受取の対象ではなかった', '店頭受取の対象ではありませんでした'),
+        'pickup_opposite': ('店頭受取の対象だった', '店頭受取の対象ではありませんでした'),
+        'pickup_different_status': ('店頭受取の対象だった', '取り寄せ商品でした'),
     }
     thought = ''
     if variant == 'other_actor':
@@ -1477,8 +1482,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         first, second = (line.replace('ので、', 'ため、') for line in (first, second))
     elif variant == 'future_purpose':
         first = '交換部品があるか確かめるため、私は手回し時計を買った。'
-    elif variant in arrival_conditions:
-        first_condition, second_condition = arrival_conditions[variant]
+    elif variant in condition_variants:
+        first_condition, second_condition = condition_variants[variant]
         first = f'交換部品が{first_condition}ので、私は手回し時計を買った。'
         second = f'交換部品が{second_condition}ので、私は手回し時計を買わなかった。'
     records = [('', first), (thought, second)]
@@ -1507,7 +1512,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         elif phase == 'RELATIONS':
             packet['primary_structures'] = [] if variant in (
                 'fallback', 'past_reason', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite',
-            ) or variant in arrival_conditions else [dict(
+            ) or variant in condition_variants else [dict(
                 scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
                 heading='時計を選ぶときの交換部品', decision_factor='交換部品',
                 criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
@@ -1535,7 +1540,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
         if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
-                           'arrival_opposite', 'arrival_timing'):
+                           'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1555,13 +1560,15 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         (edge,) = fresh['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
         condition = '交換部品がありませんでした' if variant == 'different_condition_polite' else '交換部品がなかった'
-        if variant in arrival_conditions:
-            first_condition, second_condition = arrival_conditions[variant]
+        if variant in condition_variants:
+            first_condition, second_condition = condition_variants[variant]
             condition = f'交換部品が{second_condition}'
             assert f'交換部品が{first_condition}' in edge['label']
             assert condition in axis['description']
         if variant == 'arrival_opposite':
             assert '交換部品が届いたかどうか' in fresh['content_text']
+        if variant == 'pickup_opposite':
+            assert '交換部品が店頭受取の対象だったかどうか' in fresh['content_text']
         assert condition in edge['label']
 
     asyncio.run(generate_and_read())

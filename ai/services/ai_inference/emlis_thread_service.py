@@ -788,6 +788,17 @@ class EmlisThreadService:
                 snapshot['kokoro_comparison'] = comparison
             elif context is None:
                 context = await self.store.related_context(user_id, snapshot['original']['id'], context_guards=guards)
+            if guards is None and self.paid_question_policy and snapshot['tier'] in {'plus', 'premium'}:
+                # The related query's UUID tie-breaker orders rows but does
+                # not establish an earlier occasion. Pin only prior records.
+                history = context['history']
+                current_at = parse_iso_utc(snapshot['original']['created_at'])
+                earlier_guards = [row['guard'] for row in history
+                    if (recorded_at := parse_iso_utc(row['original']['created_at'])) is not None
+                    and current_at is not None and recorded_at < current_at]
+                if len(earlier_guards) != len(history):
+                    context = await self.store.related_context(
+                        user_id, snapshot['original']['id'], context_guards=earlier_guards)
         else:
             context = snapshot.get('context') if viewing_history else None
             if context is None:
@@ -873,18 +884,6 @@ class EmlisThreadService:
         snapshot = await self._hydrate(user_id, await self.store.read(user_id, input_id=input_id))
         if _check(snapshot):
             return self._dto(snapshot)
-        if (self.runtime_profile == Q3_PROFILE and self.response_profile == NATURAL_REPLY_PROFILE
-                and self.paid_question_policy and snapshot['tier'] == 'plus'):
-            # The related query's UUID tie-breaker orders rows but does not
-            # establish an earlier occasion. Only pin strictly prior records.
-            history = snapshot['context']['history']
-            current_at = parse_iso_utc(snapshot['original']['created_at'])
-            earlier_guards = [row['guard'] for row in history
-                if (recorded_at := parse_iso_utc(row['original']['created_at'])) is not None
-                and current_at is not None and recorded_at < current_at]
-            if len(earlier_guards) != len(history):
-                snapshot['context'] = await self.store.related_context(
-                    user_id, input_id, context_guards=earlier_guards)
         t = {"id": str(uuid4()), "state": "INITIALIZING", "issued_count": 0,
             "started_question_limit": 3 if self.runtime_profile == Q3_PROFILE and (
                 snapshot["tier"] == "premium" or self.response_profile == NATURAL_REPLY_PROFILE) else 1,
@@ -1473,7 +1472,8 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
-            preserve_bound_answer_concern, preserve_bound_answer_frequency, preserve_bound_answer_obstruction,
+            preserve_bound_answer_attendance, preserve_bound_answer_concern, preserve_bound_answer_frequency,
+            preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_distinct_initial_history_occasions,
@@ -1717,6 +1717,11 @@ class EmlisThreadService:
             self_understanding_recovery = prepare_self_understanding_question_recovery(
                 material, pending_question=next_question if response_stage == 'PRE_QUESTION' else None,
                 prepared_answer=prepared_meaning, first_skip=current_only)
+        # Premium can keep a refined body after Stop. Check it at acquisition,
+        # when the only allowed question is the separately issued one.
+        premium_question_recovery = (prior is None and self.paid_question_policy and not correcting
+            and t['data'].get('started_tier') == snapshot['tier'] == 'premium'
+            and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
@@ -1724,12 +1729,12 @@ class EmlisThreadService:
             recover_trailing_question=((plus_initial_reply and not has_reply_history)
                 or (prior is None and plus_question_opening and next_question is not None)),
             self_understanding_question_recovery=self_understanding_recovery,
-            recover_question_in_final_reply=(prior is None and response_stage == 'FINAL'
+            recover_question_in_final_reply=(premium_question_recovery or (prior is None and response_stage == 'FINAL'
                 and (plus_initial_reply or current_only)
                 and self.paid_question_policy and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
                 and (snapshot['original'].get('emotions') != ['自己理解']
                      or (current_only and self_understanding_recovery is not None))
-                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
         if current_only:
@@ -1804,6 +1809,7 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_obstruction(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
+                    preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
                     if preserved == candidate and self_understanding_recovery:
                         repaired = preserve_self_understanding_answer_condition(
                             candidate, material, self_understanding_recovery)

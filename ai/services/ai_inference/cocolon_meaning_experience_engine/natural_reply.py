@@ -4445,6 +4445,17 @@ _DISTRESS_WITHOUT_CIRCUMSTANCE = re.compile(
     r'|お?(?:つら|辛)い思いをされましたね|(?:つら|辛)かった(?:ん|の)ですね)[。．.!！]?')
 _SELECTED_FEELING_JOINED_TO_DISTRESS = re.compile(
     r'[、，](?P<label>喜び|悲しみ|怒り|不安|平穏)を感じて[、，]?(?=(?:つら|辛)かった)')
+_ANSWERED_ATTENDANCE_NOTICE = re.compile(
+    r'(?P<event>(?:[^。！？、，\r\nがはと]{1,30}を(?:見|読み|聞き)ながら)?(?:いつも|毎回|普段は)一緒に'
+    r'(?P<activity>[一-鿿々ぁ-んァ-ヺー]{1,18})をしていた(?:人|方|友人|相手)(?:が|は)[、，]?[ \t]*'
+    r'(?:今日|明日|今週|来週|今月|来月|今回|次回)は(?:来られ|参加でき|出席でき|顔を出せ)ない)'
+    r'と(?:聞いた|知らされた)(?:からです|のです)?[。．.]?')
+_ANSWER_RELATIONSHIP_DISTANCE = re.compile(r'距離(?:が|を|の|は)|[疎そ]遠|関係(?:が|の|は)')
+_INFERRED_ANSWER_DISTANCE = re.compile(
+    r'(?:(?:普段|ふだん)は一緒に[^。！？、，\r\n]{1,34}をしていた)?'
+    r'(?:その(?:人|方)|相手)との距離が[、，]?[ \t]*(?:一時的に|少し)?'
+    r'(?:空く|空いてしまう|開く|開いてしまう|離れてしまう)ことへの[寂淋]しさを[、，]?[ \t]*'
+    r'Emlis[ \t]*は(?:確かに)?受け取りました[。．.]')
 
 
 def _can_quote_answer_scene(scene):
@@ -4826,6 +4837,59 @@ def preserve_bound_distress_answer(reply, request, prepared):
         return validate_reply(repaired, request)
     except NaturalReplyError:
         return reply
+
+
+def preserve_bound_answer_attendance(reply, request, prepared):
+    """Follow the reported absence without attributing a change in the relationship."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import PERSONAL_FEELING_CIRCUMSTANCE
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if (reply.model != QWEN_9B_NATURAL_ALIAS or prepared is None
+            or not _INFERRED_ANSWER_DISTANCE.search(reply.text)):
+        return reply
+    thread = prepared.thread
+    question = thread.control.question_control_context.pending_question
+    if (question is None or question.decision.target_kind != PERSONAL_FEELING_CIRCUMSTANCE
+            or len(thread.answers) != 1):
+        return reply
+    answer, = thread.answers
+    if answer.source.question_id != question.question_id:
+        return reply
+    source = answer.source.answer_text_private
+    notice = _ANSWERED_ATTENDANCE_NOTICE.fullmatch(source.strip())
+    if notice is None or not source_context_allows_finite_hints(notice['event']):
+        return reply
+    material = json.loads(request.material_json)
+    writer = json.loads(request.writer_material_json or '{}')
+    written = (source, *(material['current'].get(field) or '' for field in ('memo', 'memo_action')))
+    if (material.get('interpretation_corrections') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1
+            or any(_ANSWER_RELATIONSHIP_DISTANCE.search(text) for text in written)):
+        return reply
+
+    visible = _top_level_text(reply.text)
+    if visible is None:
+        return reply
+    sentences = tuple(_OPENING_SENTENCE.finditer(visible))
+    for previous, follow in zip(sentences, sentences[1:]):
+        inferred = _INFERRED_ANSWER_DISTANCE.fullmatch(follow.group().strip())
+        prior = previous.group()
+        if (inferred is None or notice['event'] not in prior
+                or not ('と聞' in prior or 'と知ら' in prior)):
+            continue
+        # Keep the reported event and feeling in the author's observation. The
+        # follow is Emlis's hope about the exact activity the person named.
+        start = follow.start() + len(follow.group()) - len(follow.group().lstrip())
+        end = follow.start() + len(follow.group().rstrip())
+        if reply.text[start:end] != inferred.group():
+            continue
+        wish = f'また一緒に{notice["activity"]}をする時間が持てるといいなと、Emlisは思いました。'
+        try:
+            return validate_reply(replace(reply, text=reply.text[:start] + wish + reply.text[end:]), request)
+        except NaturalReplyError:
+            return reply
+    return reply
 
 
 def _validate_bound_answer_follow(text, scene):

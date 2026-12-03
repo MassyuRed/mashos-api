@@ -4313,9 +4313,12 @@ def _choice_condition_key(condition):
     for polite, plain in (
         ('がありました', 'があった'), ('がありませんでした', 'がなかった'),
         ('届きました', '届いた'), ('届きませんでした', '届かなかった'),
+        ('ではありませんでした', 'ではなかった'),
     ):
         if condition.endswith(polite):
             return condition.removesuffix(polite) + plain
+    if condition.endswith('でした') and not condition.endswith('ませんでした'):
+        return condition.removesuffix('でした') + 'だった'
     return condition
 
 
@@ -4324,7 +4327,8 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
     if positive == negative:
         return None
     for affirmative, opposite in (
-        ('る', 'ない'), ('あった', 'なかった'), ('届いた', '届かなかった'), ('た', 'なかった'),
+        ('る', 'ない'), ('あった', 'なかった'), ('届いた', '届かなかった'), ('だった', 'ではなかった'),
+        ('た', 'なかった'),
     ):
         if positive.endswith(affirmative) and negative == positive.removesuffix(affirmative) + opposite:
             return positive, f'{positive}かどうか'

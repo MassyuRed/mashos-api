@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import json
 
+import httpx
 import pytest
 
 from cocolon_meaning_experience_engine.piece_semantic_admission import (
@@ -19,6 +20,7 @@ from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
 from piece_v2_preview_service import PiecePreviewService
 from piece_v2_safety_review import review_prepared_original
 from piece_v2_source_adapter import PieceSavedHandoff, _saved_original
+from test_cmee_piece_request_saved_pipeline import saved_piece_db, _run_saved_request
 
 
 FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし、予定より少し前に実際に返ってきました。'
@@ -28,6 +30,11 @@ WRITTEN_CHOICE = ('私が今日の記録に残したいのは、仕事の後に�
                   '前から知っている相手だから貸したわけではありません。')
 OTHER_THOUGHTS = ('私は散歩の時間を大切にしたい。', '私は手書きの地図が好きです。')
 SECOND_WRITTEN_CHOICE = 'わたしが記録に残しておきたいのは、渡す前にページ数を確かめたことです。'
+WRITTEN_WISH = ('私が記録に残したいのは、会の終了時刻を先に確かめてから案内の係を引き受けたいことです。'
+                '案内の係を引き受けたわけではありません。')
+WRITTEN_REFUSAL_WISH = '僕が今回の記録に残したいのは、返却日を決めるまでは工具を貸したくないことです。'
+WRITTEN_OPEN_CHOICE = ('わたしが今回の記録に残しておきたいことは、翌月も集まりに参加するかはまだ決めていないことです。'
+                       '前の会では、帰る時間だけ先に確かめました。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 BACKGROUND = '展示の写真を机に置きました。\n' * 45
 ACTION = '会で頼まれた資料を机に置きました。\n' * 39
@@ -56,6 +63,16 @@ def saved_request(*, focus=FOCUS, tier='free'):
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
     (OTHER_WRITER_QUOTE + '\n' + WRITTEN_CHOICE, WRITTEN_CHOICE,
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
+    pytest.param(FOCUS + '\n' + WRITTEN_WISH, WRITTEN_WISH,
+                 WRITTEN_WISH.replace('引き受けたいこと', '引き受けたこと'), 2, id='later-wish'),
+    pytest.param(FOCUS + '\n' + WRITTEN_REFUSAL_WISH, WRITTEN_REFUSAL_WISH,
+                 WRITTEN_REFUSAL_WISH.replace('貸したくない', '貸したい'), 1, id='later-negative-wish'),
+    pytest.param(FOCUS + '\n' + WRITTEN_OPEN_CHOICE, WRITTEN_OPEN_CHOICE,
+                 WRITTEN_OPEN_CHOICE.replace('決めていない', '決めた'), 2, id='later-open-choice'),
+    pytest.param(WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
+                 WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
+                 WRITTEN_OPEN_CHOICE.replace('かはまだ決めていない', 'ことを決めた'),
+                 2, id='open-choice-with-pause'),
 ])
 def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
         tier, written, selected, tampered, sentence_count):
@@ -108,6 +125,44 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
     assert asyncio.run(review_prepared_original(preview)) == 'ready'
 
 
+@pytest.mark.parametrize('tier,focus', [
+    pytest.param('free', WRITTEN_WISH, id='free-wish'),
+    pytest.param('plus', WRITTEN_OPEN_CHOICE, id='plus-open-choice'),
+])
+def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
+        saved_piece_db, monkeypatch, tier, focus):
+    import piece_model_source as model
+
+    seen = []
+
+    def receive(request):
+        payload = json.loads(request.content)
+        wire = json.loads(payload['messages'][1]['content'])
+        literal = wire['control']['field_slots']['memo_0']['literal']
+        seen.append(literal)
+        return httpx.Response(200, json=dict(model=payload['model'], candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(
+                dict(field_blocks=dict(memo_0=literal)), ensure_ascii=False)))]))
+
+    source_type = model.SharedPieceModelSource
+    monkeypatch.setattr(model, 'SharedPieceModelSource',
+        lambda **kwargs: source_type(**kwargs, transport=httpx.MockTransport(receive)))
+    for key, value in dict(PIECE_MODEL_SOURCE=model.CMEE_9B_SELECTOR,
+        EMLIS_NATURAL_REPLY_ENDPOINT='https://synthetic-piece.invalid/v1/chat/completions',
+        EMLIS_NATURAL_REPLY_MODEL=model.NINE_B_MODEL,
+        EMLIS_NATURAL_REPLY_API_KEY='synthetic-existing-piece-key-32').items():
+        monkeypatch.setenv(key, value)
+
+    record = json.loads(saved_request(focus=FOCUS + '\n' + focus, tier=tier).source.saved_original_json)
+    record['category'] = ['生活']
+    record['created_at'] = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert seen == [focus]
+    assert result['detail']['piece_text'] == focus
+    assert result['detail']['content_payload']['body_blocks'] == [focus]
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+
+
 @pytest.mark.parametrize('focus', [
     FOCUS + '\n私は散歩の時間を大切にしたい。',
     '\n'.join((FOCUS, WRITTEN_CHOICE, SECOND_WRITTEN_CHOICE)),
@@ -121,10 +176,12 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
 
 @pytest.mark.parametrize('unclear', [
     WRITTEN_CHOICE + '\n' + SECOND_WRITTEN_CHOICE,
+    WRITTEN_CHOICE + '\n' + WRITTEN_OPEN_CHOICE,
     '友人の日記にこうありました。「\n' + WRITTEN_CHOICE + '\n」',
     '友人の日記にこうありました。『\n' + WRITTEN_CHOICE + '\n』',
     '開いたままの引用です。『\n' + WRITTEN_CHOICE,
     '私が今日の記録に残したいのは、　それだったことです。',
+    '私が今回の記録に残したいことは、それを引き受けたいことです。',
     WRITTEN_CHOICE + '日付を確認しました。' * 5,
 ])
 def test_long_saved_memo_requires_one_complete_choice_in_the_writers_own_words(unclear):
