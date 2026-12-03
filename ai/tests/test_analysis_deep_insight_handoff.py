@@ -742,3 +742,85 @@ def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source
     evidence, = insight['evidence_refs']
     assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
     assert evidence['evidence_id'] == saved['meaning_review']['original_assignment_self_report_root']
+
+
+@pytest.mark.parametrize(('reply', 'has_comparison'), [
+    ('作業を分担できなかったので、私は受付を引き受けませんでした。', True),
+    ('作業を分担できなかったので、次は受付を引き受けたくないです。', False),
+    ('作業を分担できなかったので、受付を引き受けるかはまだ決めていません。', False),
+    ('仮に作業を分担できなかったので、私は受付を引き受けませんでした。', False),
+    ('「作業を分担できなかったので、私は受付を引き受けませんでした。」', False),
+], ids=['completed', 'wish', 'undecided', 'hypothetical', 'quotation'])
+def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, monkeypatch, reply, has_comparison):
+    from test_analysis_v24_direct_capacity_recovery import bind_reply
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    accepted = '作業を分担できたので、私は受付を引き受けました。'
+    question = '受付を引き受けるか判断したとき、何を確かめましたか？'
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+    original = source_snapshot(1)['members'][0]['original']
+    assert 'code' not in db.query('''insert into public.emotions values
+        ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['生活'],array['平穏'],'[]')''',
+        [original['id'], OWNER, accepted])
+    assert 'code' not in db.query('''insert into public.deep_insight_questions
+        (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+        values($1,$2,'theme','仕事・学び',$3,(now() at time zone 'Asia/Tokyo')::date,'direct-key','direct-text')''',
+        [QUESTION_ID, OWNER, question])
+    saved_answer = run(cumulative._rpc('deep_insight_answer',
+        dict(p_user_id=OWNER,p_question_id=QUESTION_ID,p_answer_text=reply)))
+    assert saved_answer['question']['answer_text'] == reply
+
+    phases = []
+
+    def author(request):
+        body = json.loads(request.content)
+        stage, phase, packet = bind_reply(body['messages'])
+        assert stage == 'DIRECT'
+        phases.append(phase)
+        if phase == 'RELATIONS':
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant',
+                content=json.dumps(packet, ensure_ascii=False)))]))
+
+    model = model_sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://isolated.invalid/chat/completions',
+        model=model_sources.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        transport=httpx.MockTransport(author), semantic_prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    for key, value in (('COCOLON_ANALYSIS_OBSERVED_MODE', 'development'),
+                        ('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1'),
+                        ('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    generated = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, model_source=model)), 'semantic.v3')
+    assert phases == ['PLAN', 'NODES', 'RELATIONS']
+    if not has_comparison:
+        assert not generated['report_id'] and not generated['has_visible_content']
+        assert not run(cumulative.read_maps(OWNER, limit=1))['items']
+        return
+
+    report = generated['report_id']
+    axis, = generated['meta']['overview']['primary_structures']
+    edge, = generated['meta']['edges']
+    assert axis['scope'] == 'across_records'
+    assert '作業を分担できなかったので、受付を引き受けませんでした。' in axis['description']
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+    assert {edge['from_ref'], edge['to_ref']} == set(axis['node_refs'])
+    assert '引き受けませんでした' in edge['label']
+    assert question not in generated['content_text']
+    current = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, ensure=False)), 'semantic.v3')
+    detail = cumulative.map_response_for_renderer(run(get_detail(user_id=OWNER,
+        family='self_structure', report_id=report)), 'semantic.v3')['item']
+    assert current['report_id'] == detail['id'] == report
+    assert current['content_text'] == detail['content_text'] == generated['content_text']
+    assert current['meta'] == detail['content_json']['watashiMap'] == generated['meta']
+    saved, = db.query("select private_evidence->'graph' as graph from public.analysis_observed_artifacts "
+                      'where id=$1 and user_id=$2', [report, OWNER])['rows']
+    recorded, = [node for node in saved['graph']['nodes'] if node['node_ref'] == edge['to_ref']]
+    assert recorded['record_refs'] == [QUESTION_ID]
+    evidence, = recorded['evidence_refs']
+    assert evidence['field_path'] == 'memo'
+    assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
+    assert phases == ['PLAN', 'NODES', 'RELATIONS']

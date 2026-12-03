@@ -60,7 +60,9 @@ _LAYOUT_FIT_FIELDS = frozenset({
 })
 _COMMITMENT = re.compile(r'sha256:[0-9a-f]{64}')
 _FORMAT_FAILURES = frozenset({'tier_invalid', 'format_choice_not_admitted', 'format_not_eligible'})
-_FIT_MEANING_REJECTION = 'piece_model_meaning_unassessed_or_changed'
+_FIT_OUTPUT_REJECTIONS = frozenset({
+    'piece_model_meaning_unassessed_or_changed', 'content_envelope',
+})
 _SAFETY_FAILURES = frozenset({
     'existing_safety_detector', 'hidden_control', 'malformed_unicode', 'credential_like_material',
 })
@@ -494,7 +496,7 @@ class PiecePreviewService:
             code = ('PIECE_FORMAT_NOT_ELIGIBLE' if exc.detail in _FORMAT_FAILURES else
                     'PIECE_SAFETY_UNAVAILABLE' if exc.detail in _SAFETY_FAILURES else
                     'PIECE_SOURCE_NOT_ELIGIBLE')
-            detail = exc.detail if fit is not None and exc.detail == _FIT_MEANING_REJECTION else None
+            detail = exc.detail if fit is not None and exc.detail in _FIT_OUTPUT_REJECTIONS else None
             raise PieceContractError(code, detail) from None
         payload = candidate['content_payload']
         try:
@@ -1135,7 +1137,7 @@ class PiecePreviewService:
                 finally:
                     set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
             except PieceContractError as exc:
-                if fit_base is None or exc.detail != _FIT_MEANING_REJECTION:
+                if fit_base is None or exc.detail not in _FIT_OUTPUT_REJECTIONS:
                     raise
                 # The rejected rewrite can only leave the prior text available
                 # when its saved source and reviewed preview are still current.

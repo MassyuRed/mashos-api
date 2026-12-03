@@ -4371,11 +4371,13 @@ def _original_choice_condition(quote):
     return _CHOICE_SELF_TOPIC.sub('', condition, count=1).strip()
 
 
-def _original_complete_choice(field, quote, sentences):
+def _original_complete_choice(field, quote, sentences, *, allow_direct_answer=False):
     """Identify an explicit completed first-person choice about one object."""
-    if (field['source_role'] != 'ORIGINAL_INPUT'
-            or field['field_path'] not in ('memo', 'memo_action')
-            or quote != field['text'] or not _CHOICE_LINK.search(quote)):
+    source = field['source_role'], field['field_path']
+    is_original = source in {('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action')}
+    is_answer = (allow_direct_answer and source == ('USER_DEEP_INSIGHT_ANSWER', 'memo')
+                 and field.get('fragment_is_complete_field') is not False)
+    if (not (is_original or is_answer) or quote != field['text'] or not _CHOICE_LINK.search(quote)):
         return None
     choice = _bound_choice(field, quote, sentences)
     if choice is None:
@@ -4600,7 +4602,7 @@ def _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes):
 
 
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False,
-                                    unshown_outcomes=None, unshown_scopes=None):
+                                    unshown_outcomes=None, unshown_scopes=None, direct_answers=False):
     """Read independent opposite choices from complete original sentences."""
     if prepared.active_source_updates:
         return []
@@ -4615,13 +4617,16 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     sentences = _semantic_display_sentences(material)
     choices, groups, concessions, scoped_groups = {}, {}, {}, {}
     other_outcomes = {target: list(outcomes) for target, outcomes in (unshown_outcomes or {}).items()}
+    answer_records = {record['record'] for record in material.get('records', ())
+                      if direct_answers and record.get('deep_insight_question')}
     # A full original sentence can disprove a comparison even if the model
     # did not select or classify it as a structural witness.
     for field in material['fields']:
         if field['record'] in corrected_records:
             continue
         quote = field['text']
-        case = _original_complete_choice(field, quote, sentences)
+        case = _original_complete_choice(field, quote, sentences,
+                                         allow_direct_answer=field['record'] in answer_records)
         if case is not None:
             choices[field['field']] = case
             target, _, plain, _ = case
@@ -6292,7 +6297,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 if not axes and stage is None:
                     axes = _v3_read_original_assignment_contrast(prepared, material, nodes, retained_axes)
                 if not axes and stage is None:
-                    axes = _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes)
+                    axes = _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes,
+                                                           direct_answers=True)
             if not axes and merge_witnesses_enabled and merge_choice_groups:
                 view = _semantic_v4_view(prepared)
                 had_relations = bool(edges)
