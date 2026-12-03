@@ -35,6 +35,17 @@ _COMPLETE_PERSONAL_REASON = (
     r"[、，,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)(?:(?:です|でした)[。．.]?|[。．.])"
 )
 _LINKED_PERSONAL_REASON = re.compile(rf"(?:その理由は|そう感じたのは){_COMPLETE_PERSONAL_REASON}")
+
+_REASON_ATTRIBUTED_ELSEWHERE = re.compile(
+    r"(?:(?:ただ|ただし|でも)[、，,]\s*)?"
+    r"(?:これは(?:(?:私|わたし|自分)ではなく[、，,]?\s*)?"
+    r"(?:妹|姉|兄|弟|父|母|祖父|祖母|友人|同僚|上司)"
+    r"(?:の理由(?:です|でした|で[、，,]\s*(?:私|わたし|自分)の理由は(?:まだ)?(?:分かりません|わかりません))"
+    r"|が自分(?:自身)?の[^。！？「」『』\r\n]{1,36}?"
+    r"(?:話した|答えた|書いた)理由(?:です|でした))"
+    r"|(?:その|この)理由は(?:私|わたし|自分)には当てはまり(?:ませんでした|ません))"
+    r"(?=[。．.、，,]|$)"
+)
 _NAMED_FEELING = (
     r"(?P<stem>嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|楽し|重|しんど)"
     r"(?P<ending>くなかった|くない|かった|い)"
@@ -515,7 +526,8 @@ def _action_states_received_reaction_reason(region, event, action):
     sentence_end = re.search(r'[。．.]', action)
     if sentence_end:
         tail = action[sentence_end.end():].lstrip()
-        if re.match(r'(?:と(?:[、，,い言話書答聞]|の)|って|[」』])', tail):
+        if (re.match(r'(?:と(?:[、，,い言話書答聞]|の)|って|[」』])', tail)
+                or _REASON_ATTRIBUTED_ELSEWHERE.match(tail)):
             return False
         action = action[:sentence_end.end()]
     reason = _NAMED_PERSONAL_REASON.fullmatch(action)

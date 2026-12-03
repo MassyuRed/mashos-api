@@ -33,6 +33,8 @@ _THEME_QUESTION_WORD = re.compile(
     r"何から|誰から|何(?!か)|どんな|どの|どう(?!か)|どちら|どれ|どこ|"
     r"いつ(?!も|でも|か(?!ら)|の間にか)|いくつ|いくら|誰(?!か)"
 )
+# In an opening such as どんな反応をしても, the question word means "any".
+_THEME_CONCESSIVE_PREFIX = re.compile(r"^[^、,，]+(?:ても|でも)[、,，]\s*")
 _THEME_QUESTION_END = re.compile(r"(?:ます|です|でしょう|ません)か[？?]\Z")
 _THEME_UNMARKED_QUESTION_END = re.compile(r"(?:ます|です|でしょう|ません)か。?\Z")
 _THEME_QUOTED_QUESTION = re.compile(r"「([^「」\r\n]+)」")
@@ -1360,7 +1362,8 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
             body = _THEME_REPEATED_CHOICE.sub("", body)
         body = _THEME_REDUNDANT_LIMIT.sub(r"\1\2\3", body)
         body = body.replace("を取りかかる", "に取りかかる")
-    if (body is None or len(body) < 7 or not _THEME_QUESTION_WORD.search(body) or not _THEME_QUESTION_END.search(body)
+    if (body is None or len(body) < 7 or not _THEME_QUESTION_END.search(body)
+            or not _THEME_QUESTION_WORD.search(_THEME_CONCESSIVE_PREFIX.sub("", body))
             or _THEME_UNBOUND_CHANGE.fullmatch(body) or _THEME_ASSISTANT_NAME.search(body)
             or (not decision_in_scene and _THEME_UNBOUND_DECISION.fullmatch(body))
             or _THEME_EMBEDDED_POLAR_QUESTION.search(body) or _THEME_ADVICE_QUESTION.search(body)

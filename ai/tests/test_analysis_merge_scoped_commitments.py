@@ -335,14 +335,21 @@ def test_grouped_merge_keeps_an_exact_completed_loan_from_a_long_original(varian
 
 
 @pytest.mark.parametrize('variant', [
-    'written', 'other_actor', 'reported_speaker', 'wish', 'plan', 'ordinary_record',
+    'written', 'direct_realization', 'unpunctuated_realization', 'denied_realization',
+    'other_actor', 'reported_speaker', 'wish', 'plan', 'ordinary_record',
     'partial_field', 'different_condition', 'different_choice_factor', 'competing_reflection',
 ])
 def test_grouped_merge_links_only_own_complete_lending_reflection(variant):
     accepted = '返す時刻を夕方までと決められたので、私は映写機の貸し出しを引き受けました。'
     refused = '返す時刻が決まらなかったので、私は映写機の貸し出しを引き受けませんでした。'
     reflection = '大切な物でも、返す時刻を自分で確認できると、わたしは安心して貸せることに気づいた。'
-    if variant == 'other_actor':
+    if variant == 'direct_realization':
+        reflection = reflection.replace('ことに気づいた。', 'と気づきました。')
+    elif variant == 'unpunctuated_realization':
+        reflection = reflection.removesuffix('。')
+    elif variant == 'denied_realization':
+        reflection = reflection.replace('ことに気づいた。', 'とは気づきませんでした。')
+    elif variant == 'other_actor':
         reflection = reflection.replace('わたしは', '母は')
     elif variant == 'reported_speaker':
         reflection = f'先輩が「{reflection}」と話した。'
@@ -371,13 +378,13 @@ def test_grouped_merge_links_only_own_complete_lending_reflection(variant):
     _, proof = group['bindings'][0]
     assert proof['anchors'] == ['n1.u1.e1', 'n2.u1.e1']
     assert group['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'
-    if variant != 'written':
+    if variant not in {'written', 'direct_realization', 'unpunctuated_realization'}:
         assert reflection not in axis['description'] and axis['node_refs'] == ['n1', 'n2']
         assert 'witnessed_grouped_self_report' not in proof and len(group['edges']) == 1
         return
 
     assert axis['node_refs'] == ['n1', 'n2', 'n3']
-    assert f'2026年10月2日の記録では、自己理解として「{reflection[:-1]}」' in axis['description']
+    assert f'2026年10月2日の記録では、自己理解として「{reflection.removesuffix("。")}」' in axis['description']
     supported = group['nodes'][2]
     assert supported['node_kind'] == 'SELF_POSITION'
     root = dict(field=3, quote=reflection)
@@ -2340,11 +2347,7 @@ def receipt(phase, messages, packet):
     return result
 
 
-@pytest.fixture(scope='module')
-def merged_history():
-    snapshot = source_snapshot(2, tier='premium')
-    for member, thought, action in zip(snapshot['members'], THOUGHTS, (ACCEPTED, DIVIDED), strict=True):
-        member['original'].update(memo=thought, memo_action=action)
+def _merge_snapshot(snapshot):
     parent = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
     leaves = []
@@ -2364,10 +2367,18 @@ def merged_history():
     return core.prepare_semantic_merge(parent, tuple(leaves))
 
 
+@pytest.fixture(scope='module')
+def merged_history():
+    snapshot = source_snapshot(2, tier='premium')
+    for member, thought, action in zip(snapshot['members'], THOUGHTS, (ACCEPTED, DIVIDED), strict=True):
+        member['original'].update(memo=thought, memo_action=action)
+    return _merge_snapshot(snapshot)
+
+
 def merge_artifact(stage, *, source_reading, primary_structures=(), choice_groups=True):
     material = json.loads(stage.material_json)
     raw_plan = packet(stage, [[[(f['field'], f['text'])] for f in material['fields'] if f['record'] == i]
-                              for i in (1, 2)])
+                              for i in dict.fromkeys(field['record'] for field in material['fields'])])
     plan = core.admit_semantic_node_local_v4_plan_response(stage, raw_plan, merge_anchors=True,
         merge_action_sources=True, context_sources=True, distinct_context_sources=True,
         speaker_context_sources=True, attributed_context_sources=True)
@@ -2386,6 +2397,28 @@ def merge_artifact(stage, *, source_reading, primary_structures=(), choice_group
         phases=[receipt('PLAN', plan_messages, wire.response_codec(plan_messages).encode(raw_plan)),
                 receipt('NODES', node_messages, physical_nodes),
                 receipt('RELATIONS', rel_messages, wire.response_codec(rel_messages).encode(raw_rel))])
+
+
+def test_history_merge_keeps_self_understanding_with_the_already_recovered_choice():
+    reflection = '大切な物でも、返す時刻を自分で確認できると、わたしは安心して貸せると気づきました。'
+    notes = ('返す時刻を夕方までと決められたので、私は映写機の貸し出しを引き受けました。',
+             '返す時刻が決まらなかったので、私は映写機の貸し出しを引き受けませんでした。',
+             reflection)
+    snapshot = source_snapshot(len(notes), tier='plus')
+    for member, note in zip(snapshot['members'], notes, strict=True):
+        member['original'].update(memo=note, memo_action='')
+    snapshot['members'][-1]['original']['emotions'] = ['自己理解']
+    stage = _merge_snapshot(snapshot)
+    artifact = merge_artifact(stage, source_reading=True)
+    result = core.build_semantic_stage(stage, response(stage, artifact))
+    public = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    graph, description = service.map_projection_for_plan(public, 'plus')
+    axis, = graph['overview']['primary_structures']
+    assert len(axis['node_refs']) == 3
+    assert reflection.removesuffix('。') in description
+    assert {edge['relation_kind'] for edge in graph['edges']} == {'CONTEXT_CONTRAST', 'SHARED_MEANING'}
+    insight, = [node for node in graph['nodes'] if node['node_kind'] == 'SELF_POSITION']
+    assert reflection.removesuffix('。') in insight['explanation']
 
 
 def test_current_history_merge_recovers_a_grounded_comparison_without_changing_old_receipts(merged_history):

@@ -1978,6 +1978,9 @@ def test_deep_insight_migration_in_isolated_postgres():
 
 
 @pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised", "needs_repair"), [
+    ("人間関係", "listening", "change", "相手が話を聞いてほしそうなとき",
+     "相手がどんな反応をしても、自分の考えを伝えることはありますか？",
+     "相手のどんな反応をきっかけに、自分の考えも伝えようと思いますか？", True),
     ("これからのこと", "postpone", "priority", "やりたいことを今始めるか少し先にするか迷ったとき",
      "今始めるか少し待つかは、何を決め手にしますか？", "何を決め手にしますか？", False),
     ("仕事・学び", "new_method", "boundary", "仕事や勉強で新しいやり方を初めて試すとき",

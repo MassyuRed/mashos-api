@@ -2062,6 +2062,16 @@ def test_theme_allows_asking_where_to_start_without_treating_it_as_a_yes_no_ques
     assert calls[1][0] == _THEME_READ_SYSTEM_MESSAGE
 
 
+def test_theme_keeps_open_answer_after_a_concessive_clause():
+    draft = "相手がどんな反応をしても、自分の考えを伝えたくなるのはどんなときですか？"
+    result, calls = theme_run(
+        "人間関係", draft, choose_theme=select_theme_angle("listening", "change"),
+    )
+    assert len(calls) == 2
+    assert calls[1][1]["body"] == draft
+    assert result.candidate.text == f"{calls[1][1]['scene']}、{draft}"
+
+
 def test_theme_reader_checks_the_corrected_particle_in_the_displayed_question():
     raw = "複数のことを取りかかるなら、いくつくらいまで無理なく始められますか？"
     result, calls = theme_run(

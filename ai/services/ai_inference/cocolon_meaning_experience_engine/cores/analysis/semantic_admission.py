@@ -4940,7 +4940,7 @@ def _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindi
 _LOAN_TIME_SELF_REPORT = re.compile(
     r'(?:(?:大事な|大切な)?(?:道具|物|もの)でも[、，])?'
     r'返(?:してもらう|す)時刻を自分で(?:確かめられる|確認できる)と[、，]'
-    r'(?:私|わたし)は(?:気持ちよく|安心して)貸せることに気づ(?:いた|きました)。')
+    r'(?:私|わたし)は(?:気持ちよく|安心して)貸せる(?:ことに|と)気づ(?:いた|きました)。?')
 
 
 def _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, bindings, source_nodes):
@@ -5148,7 +5148,9 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
     visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
         for axis in exact]
     if retained is not None:
-        retained.extend((axis, dict(witnessed_grouped_merge_choices=group)) for axis in visible)
+        retained.extend((axis, dict(witnessed_grouped_merge_choices=group,
+            witnessed_grouped_self_report=proof.get('witnessed_grouped_self_report')))
+            for axis, (_, proof) in zip(visible, bindings[:len(visible)], strict=True))
     return visible
 
 
@@ -6320,7 +6322,14 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     grouped = []
                     proposed = _v3_read_grouped_merge_choices(view, material, nodes, grouped,
                         unshown_outcomes=unshown_outcomes)
-                    if len(proposed) > len(axes) and all(axis in proposed for axis in axes):
+                    retained_with_reflection = [axis for axis in axes
+                        if any(proof.get('witnessed_grouped_self_report')
+                            and candidate['node_refs'][:-1] == axis['node_refs']
+                            and candidate['description'].startswith(axis['description'])
+                            and dict(candidate, node_refs=axis['node_refs'], description=axis['description']) == axis
+                            for candidate, proof in grouped)]
+                    if ((len(proposed) > len(axes) or retained_with_reflection)
+                            and all(axis in proposed or axis in retained_with_reflection for axis in axes)):
                         axes, recovered = proposed, grouped
                         grouped_merge_choices = True
                 if retained_axes is not None:
