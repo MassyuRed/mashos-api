@@ -860,13 +860,29 @@ def admit_if_model_response(prepared, response):
         return AnalysisIfRouteOutcome(EngineStatus.REJECTED, ('analysis_if_model_packet_invalid',))
 
 
+def _single_action_route_key(proposal):
+    """Compare one-action routes while retaining the anchors and condition placement."""
+    actions = [node for node in proposal['nodes']
+               if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}]
+    unknowns = [node for node in proposal['nodes'] if node['origin'] == 'UNKNOWN']
+    if len(actions) != 1 or len(unknowns) != 1:
+        return None
+    endpoints = {node['node_id']: (node['origin'], node['anchor_ref']) for node in proposal['nodes']}
+    conditions = {row['condition_id']: (row['text'], tuple(sorted(row['source_refs'])))
+                  for row in proposal['required_conditions']}
+    transitions = frozenset((endpoints[edge['from']], endpoints[edge['to']],
+        frozenset(conditions[ref] for ref in edge['condition_refs'])) for edge in proposal['edges'])
+    return (actions[0]['text'].rstrip('。．.'), frozenset(endpoints.values()),
+            frozenset(conditions.values()), transitions)
+
+
 def _realize_model_set(prepared, response, packet):
     request, seed = prepared.request, _load(prepared.base_seed_json)
     sources, anchors = seed['sources'], {a['node_ref']: a for a in seed['anchors']}
     source_refs = {i: _source_ref(source) for i, source in enumerate(sources, 1)}
     suffix = commitment([prepared.request_ref, response.raw_sha256])[7:]
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
-    scenarios, graphs, shown = [], [], []
+    scenarios, graphs, shown, route_keys = [], [], [], []
     ids, labels = set(), set()
     for proposal in packet['scenarios']:
         _require(_keys(proposal, 'scenario_id label nodes edges required_conditions frictions unmodelled_factors'),
@@ -956,6 +972,11 @@ def _realize_model_set(prepared, response, packet):
         shown.append(dict(scenario_ref=scenario_ref, branch_point_ref=request.branch_point_id, visible_label=label,
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
+        route_key = _single_action_route_key(proposal)
+        if route_key is not None:
+            route_keys.append(route_key)
+    if len(route_keys) != len(set(route_keys)):
+        return _pending(request, 'analysis_if_choices_required', 'ほかに比べてみたい進め方はありますか？')
     primary = dict(kind=IF_KIND, wire_kind='watashi.if-route-set.v1', candidate_set_id=set_id,
         base_observed_map_ref=request.base_observed_map_ref, base_route_ref=request.base_route_ref,
         scenarios=scenarios, display_order=[scenario['scenario_artifact_ref'] for scenario in scenarios],

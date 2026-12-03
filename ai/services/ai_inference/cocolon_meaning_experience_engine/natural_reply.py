@@ -2345,6 +2345,34 @@ _OPENING_BEHAVIOR_ADVICE = re.compile(
     r'|(?:前を向く|明るく振る舞う)必要はありません)[。！]\s*\Z')
 
 
+_OPENING_PAST_FEELING_CONTINUATION = re.compile(
+    r'(?<=[。！？])(?P<space>[ \t\r\n]*)その(?P<quote> +)という(?:感覚|気持ち)が[、，][ \t]*'
+    r'(?:あなたの今の心に|(?:今も|いまも)あなたの心に)残っていることを[ \t]*'
+    r'Emlis[ \t]*は受け取りました。\Z')
+
+
+def _receive_standalone_past_feeling(text, original):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import standalone_feeling_match
+
+    claim = _OPENING_PAST_FEELING_CONTINUATION.search(_top_level_text(text) or '')
+    if claim is None:
+        return text
+    authored = standalone_feeling_match(original.get('memo') or '', original.get('memo_action') or '')
+    if authored is None or authored.string.startswith(('今も', 'いまも')):
+        return text
+    if not (authored['past'] or (authored['adjective'] or '').endswith('かった')):
+        return text
+    end = authored.end('past' if authored['past'] else 'adjective')
+    excerpts = (authored.string[:end], authored.string.rstrip('。．.!！'))
+    quote = text[claim.start('quote'):claim.end('quote')]
+    if not any(quote == f'{opening}{excerpt}{closing}'
+               for opening, closing in _DIRECT_FEELING_QUOTE_MARKS for excerpt in excerpts):
+        return text
+    return (text[:claim.end('space')]
+            + f'{quote}と伝えてくださったことを、Emlisは受け取りました。')
+
+
 def _receive_standalone_joy(reply, original, visible):
     from .emlis_question import standalone_feeling_match
 
@@ -2392,6 +2420,8 @@ def preserve_standalone_feeling_reception(reply, original):
                     reception = ('と伝えてくださったことを、Emlisは大切に受け止めています' if claim['echo']
                                  else f"Emlisはその{claim['feeling']}を受け止めています")
                     text = text[:claim.start()] + reception + text[claim.end():]
+    if reply.model == QWEN_9B_NATURAL_ALIAS and '残っていることを' in text:
+        text = _receive_standalone_past_feeling(text, original)
     return replace(reply, text=text) if text != reply.text else reply
 
 

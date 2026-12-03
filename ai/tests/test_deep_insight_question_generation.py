@@ -1008,6 +1008,15 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     ("仕事・学び", "feedback", "priority",
      "どこを先に直すか、その理由も教えていただけますか？",
      "先に直す箇所は、何を手がかりに選びますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "どんな言葉で話を切り出し、何を相手に伝えますか？",
+     "最初に伝えることは、何を目安に決めますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "どう切り出して、相手の反応をいつ確かめますか？",
+     "話を切り出す時機は、何を目安に決めますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "誰に相談して、何を聞きますか？",
+     "相談相手を選ぶとき、何を重視しますか？"),
 ])
 def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
     selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -1020,8 +1029,12 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "どちらの方法で伝えるか、何を目安に決めますか？",
     "どちらの方法で伝えるかを考え、何を目安に決めますか？",
     "どちらの方法で伝えるかを考えて、何を目安に決めますか？",
+    "どう伝えるかを考え、何を基準にしますか？",
+    "誰かに声をかけて、何を確かめますか？",
+    "何を伝えるか相談して、何を判断の手がかりにしますか？",
+    "どうしても気になることだけを伝えて、いつ相手の反応を確かめますか？",
 ])
-def test_theme_keeps_an_indirect_selection_when_only_the_basis_is_asked(body):
+def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
     assert len(calls) == 2
     assert calls[1][1]["body"] == body

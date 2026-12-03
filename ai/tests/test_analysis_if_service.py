@@ -17,7 +17,7 @@ from analysis_if_model_source import SelfHostedAnalysisIfModelSource
 from analysis_observed_service import private_storage_evidence
 import analysis_cumulative_service as cumulative
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_if_routes import packet, response
+from test_analysis_if_routes import duplicate_action_packet, packet, response
 
 
 def base_fixture():
@@ -196,6 +196,20 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
     assert model.await_count == 1
     public = json.dumps([created,saved])
     assert 'private_evidence' not in public and 'session_sources' not in public and 'model_receipt' not in public
+
+
+@pytest.mark.asyncio
+async def test_duplicate_action_clarification_reuses_response_without_committing_artifact(setup):
+    base, rpc = setup
+    body = request_body(base)
+    model = AsyncMock(side_effect=lambda prepared: response(prepared, duplicate_action_packet(prepared)))
+    pending = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert pending['status'] == 'QUESTION_PENDING'
+    assert pending['artifact'] is None and pending['reason_codes'] == ['analysis_if_choices_required']
+    assert await service.create_scenario_set(OWNER, body, model_source=model) == pending
+    model.assert_awaited_once()
+    assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+    assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
 
 
 @pytest.mark.asyncio

@@ -4667,6 +4667,73 @@ def test_receipt_and_meaning_checkpoint_survive_final_save_failure_without_secon
     assert len([e for e in saved['events'] if e['kind'] == 'MEANING_UPDATE']) == 1
 
 
+
+def test_plus_standalone_past_feeling_preserves_temporal_scope_on_reread(
+        natural_questions, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+    )
+
+    user, parent, _, _ = natural_questions(tier='plus', memo='少し寂しかったです。')
+    qdb.query("update public.emotions set emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+              [parent, json.dumps([dict(type='悲しみ', strength='weak')])])
+    opening = '少し寂しい気持ちを抱えていたんですね。'
+    # Captured from the authorized 9B check using an invented record.
+    raw = (opening + 'その「少し寂しかった」という感覚が、あなたの今の心に残っていることを Emlis は受け取りました。')
+    written = '編み図を見ながらいつも一緒に片づけをしていた人が、今月は来られないと聞いたからです。'
+    refined = 'いつも一緒に片づけをしていた方が、今月は来られないと聞いて少し寂しかったんですね。'
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS,
+            'choices': [{'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': raw if len(requests) == 1 else refined}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    expected = opening + '「少し寂しかった」と伝えてくださったことを、Emlisは受け取りました。'
+    assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
+    assert started['current_observation']['text'] == expected
+    assert started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    assert run(owner.get(user, parent)) == started
+
+    completed = run(answer(owner, user, started, written))
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['current_observation']['text'] == refined
+    assert run(owner.get(user, parent)) == completed
+    assert len(requests) == 2
+
+    saved = run(owner.store.read(user, input_id=parent))
+    initial, final = [event['payload'] for event in saved['events']
+                      if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert initial['reply']['text'] == expected and initial['provider_reply_text'] == raw
+    assert final['reply']['text'] == refined and 'provider_reply_text' not in final
+
+
+
+@pytest.mark.parametrize(('memo', 'action', 'quote', 'grouped'), [
+    ('少し寂しかったです。', '', 'とても寂しかった', False),
+    ('少し寂しいです。', '', '少し寂しい', False),
+    ('今も少し寂しかったです。', '', '今も少し寂しかった', False),
+    ('少し寂しかったです。', '今の状態を書き直しました。', '少し寂しかった', False),
+    ('少し寂しかったです。', '', '少し寂しかった', True),
+])
+def test_past_feeling_repair_requires_ungrouped_claim_and_exact_authored_past(
+        memo, action, quote, grouped):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_standalone_feeling_reception,
+    )
+
+    claim = f'その「{quote}」という感覚が、あなたの今の心に残っていることを Emlis は受け取りました。'
+    if grouped:
+        claim = f'（{claim}）'
+    reply = NaturalReply(f'お聞きしました。{claim}', QWEN_9B_NATURAL_ALIAS, 'prefix')
+    assert preserve_standalone_feeling_reception(reply, {'memo': memo, 'memo_action': action}) == reply
+
+
 def test_plus_pre_question_can_resume_a_previous_provider_receipt(natural_questions, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 

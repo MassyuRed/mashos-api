@@ -61,6 +61,17 @@ def packet(prepared, count=None):
     return dict(schema_version=if_route.IF_MODEL_SCHEMA, scenarios=scenarios, clarification=None)
 
 
+def duplicate_action_packet(prepared):
+    value = packet(prepared)
+    first, second = value['scenarios'][:2]
+    action = '相手の話が終わってから、席にいる人に口頭で意見を一言伝える。'
+    first.update(label='口頭で一言添える')
+    first['nodes'][1].update(text=action)
+    second.update(label='その場で意見を伝える')
+    second['nodes'][1].update(text=action)
+    return value
+
+
 def response(prepared, value=None):
     raw = json.dumps(packet(prepared) if value is None else value, ensure_ascii=False,
                      sort_keys=True, separators=(',', ':'))
@@ -158,6 +169,58 @@ def test_candidate_shortfall_or_clarification_returns_question_without_empty_gra
                  clarification=dict(reason_code='ALTERNATIVES_UNCLEAR', prompt='どの点を変えて考えたいですか？'))
     result = if_route.admit_if_model_response(prepared, response(prepared, value))
     assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+@pytest.mark.parametrize('count', [2, 3])
+def test_identical_action_with_different_titles_requires_clarification(count):
+    prepared = if_route.prepare_if_model_request(request(count=count))
+    value = duplicate_action_packet(prepared)
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.QUESTION_PENDING
+    assert outcome.artifact is None
+    assert outcome.reason_codes == ('analysis_if_choices_required',)
+    assert outcome.clarification_request['answer_source_role'] == 'SIMULATION_SESSION_MATERIAL'
+
+
+def test_presentation_changes_do_not_make_one_action_two_routes():
+    prepared = if_route.prepare_if_model_request(request(count=2))
+    value = duplicate_action_packet(prepared)
+    second = value['scenarios'][1]
+    second['nodes'][1]['text'] = second['nodes'][1]['text'].removesuffix('。')
+    second['nodes'][1]['node_id'] = 'a_different_node_id'
+    second['edges'][0]['to'] = second['edges'][1]['from'] = 'a_different_node_id'
+    second['edges'][0]['condition_refs'] = ['a_different_condition_id']
+    second['required_conditions'][0]['condition_id'] = 'a_different_condition_id'
+    second['nodes'][2]['text'] = 'その場にいる人が意見をどう受け止めるかは分かりません。'
+    second['frictions'] = ['口頭で短くまとめる負担があるかもしれません。']
+    second['unmodelled_factors'] = ['その場にいる人の都合は分かりません。']
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.QUESTION_PENDING and outcome.artifact is None
+
+
+def test_same_action_with_different_required_conditions_keeps_both_routes():
+    prepared = if_route.prepare_if_model_request(request(count=2))
+    value = duplicate_action_packet(prepared)
+    second = value['scenarios'][1]
+    second['required_conditions'].append(dict(condition_id='c2',
+        text='自分に発言の順番が回ってきた場合に限る。', source_refs=[]))
+    second['edges'][0]['condition_refs'].append('c2')
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.GENERATED, outcome.reason_codes
+    stored = outcome.artifact.to_storage()
+    restored = if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+    scenarios = restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios']
+    assert len(scenarios) == 2
+    assert scenarios[1]['required_conditions'] == [
+        '相手の話が終わった場面を仮定する。', '自分に発言の順番が回ってきた場合に限る。']
+
+
+def test_duplicate_action_does_not_mask_invalid_scenario():
+    prepared = if_route.prepare_if_model_request(request(count=3))
+    value = duplicate_action_packet(prepared)
+    value['scenarios'][2]['edges'][0]['to'] = 'missing'
+    outcome = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert outcome.status is EngineStatus.REJECTED and outcome.artifact is None
 
 
 @pytest.mark.parametrize('change', [

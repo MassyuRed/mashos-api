@@ -88,9 +88,10 @@ _THEME_LIMIT_AND_RESULT = re.compile(
 # A verb ending or an explicit request for a choice and its reason can
 # coordinate two answers under one question mark.
 _THEME_COORDINATED_ANSWERS = re.compile(
-    r"(?:何を|何から|(?:何件|いくつ)(?!か|も)|どれを|どちら|どの|どんな)"
-    r"(?:(?!か(?:どうか|[はがをでにと]))[^、,，。！？!?]){0,55}"
-    r"(?:選び|選んで|(?:決め|優先し|手をつけ|入れ|始め|進め)て?)[、,，]"
+    r"(?:何を|何から|何と|(?:何件|いくつ)(?!か|も)|誰に|どれを|どちら|どの|どんな|"
+    r"どう(?!か|いう|しても))"
+    r"(?:(?!か(?:どうか|[はがをでにと]|伝え|相談|尋ね))[^、,，。！？!?]){0,55}"
+    r"(?:選び|選んで|(?:決め|優先し|手をつけ|入れ|始め|進め|切り出し|伝え|相談し|尋ね|声をかけ)て?)[、,，]"
     rf"[^、,，。！？!?]{{0,30}}(?:{_THEME_QUESTION_WORD.pattern}|なぜ|どうして)"
     rf"|(?:{_THEME_QUESTION_WORD.pattern})[^、,，。！？!?]{{1,55}}"
     r"か(?:と[、,，\s]*(?:その)?理由[をも]|[、,，\s]+(?:その)?理由も)"
@@ -126,7 +127,7 @@ _THEME_WORDING_ALIASES = (
      _THEME_CRITERION_ENDINGS),
 )
 _PREMISE_MARKERS = re.compile(r"はず|に違いない|ということですよね|させられた|診断|性格タイプ")
-_REASON_QUESTION = re.compile(r"なぜ|どうして|理由(?:は|から|で|を|が)|どういう理由")
+_REASON_QUESTION = re.compile(r"なぜ|どうして(?!も)|理由(?:は|から|で|を|が)|どういう理由")
 _RECORD_REASON_BODY = re.compile(
     r"(?:どうして|なぜ)(?:そうした)?(?:の)?(?:ですか|でしょうか)|"
     r"(?:どんな|どういう|どのような)理由(?:から(?:ですか|でしょうか)|"
