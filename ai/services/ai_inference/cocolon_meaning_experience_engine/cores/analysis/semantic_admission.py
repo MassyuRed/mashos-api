@@ -6117,12 +6117,23 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     axes = _v3_read_original_choice_groups(prepared, material, nodes, edges, retained_axes)
             if not axes and merge_witnesses_enabled and merge_choice_groups:
                 view = _semantic_v4_view(prepared)
+                had_relations = bool(edges)
+                recovered = []
                 axes = _v3_read_original_choice_groups(view, material, nodes,
-                    edges, retained_axes, godan=True, unshown_outcomes=unshown_outcomes, unshown_scopes=unshown_scopes)
-                if not axes:
-                    axes = _v3_read_grouped_merge_choices(view, material, nodes, retained_axes,
+                    edges, recovered, godan=True, unshown_outcomes=unshown_outcomes, unshown_scopes=unshown_scopes)
+                # A simple visible comparison must not hide an independent
+                # completed choice the model combined with its own record.
+                simple = (not had_relations and len(axes) < 3 and len(edges) == len(axes)
+                          and all(len(axis['node_refs']) == 2 for axis in axes))
+                if not axes or simple:
+                    grouped = []
+                    proposed = _v3_read_grouped_merge_choices(view, material, nodes, grouped,
                         unshown_outcomes=unshown_outcomes)
-                    grouped_merge_choices = bool(axes)
+                    if len(proposed) > len(axes) and all(axis in proposed for axis in axes):
+                        axes, recovered = proposed, grouped
+                        grouped_merge_choices = True
+                if retained_axes is not None:
+                    retained_axes.extend(recovered)
             if binding_error is not None and not axes:
                 raise binding_error
             derived = None if grouped_merge_choices else _v3_source_contrast_edge(material, nodes, axes, edges)

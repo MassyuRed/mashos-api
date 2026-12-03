@@ -1532,6 +1532,7 @@ def test_plus_bounded_merge_recovers_an_original_choice_for_a_shown_scope(choice
 
 
 @pytest.mark.parametrize('variant', ['all', 'other_actor', 'authored', 'authored_other_actor', 'grouped',
+                                    'grouped_partial',
                                     'grouped_other_actor', 'grouped_tied_fourth', 'grouped_stronger_fourth',
                                     'grouped_same_condition', 'authored_judgments', 'authored_judgments_other_actor'])
 def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_sql_source, monkeypatch, variant):
@@ -1599,6 +1600,8 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
             canonical = codec.decode(packet)
             # A model may read a definite written decision as a judgement.
             for node in canonical['nodes'].values():
+                if variant == 'grouped_partial' and node['title'] in CHOICE_RECORDS[:2]:
+                    continue
                 for unit in node['units'].values():
                     unit['source_mode'] = 'PERSON_JUDGMENT'
             packet = codec.encode(canonical)
