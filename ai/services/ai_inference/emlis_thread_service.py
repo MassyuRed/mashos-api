@@ -1474,7 +1474,7 @@ class EmlisThreadService:
             preserve_distinct_initial_history_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
-            preserve_received_contrast_pairs, preserve_self_understanding_separate_action, preserve_standalone_question_opening,
+            preserve_received_contrast_pairs, preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
@@ -1838,8 +1838,12 @@ class EmlisThreadService:
             elif (t['data'].get('started_tier') == snapshot['tier']
                     and snapshot['tier'] in {'free', 'plus'} and not history_line
                     and (response_stage == 'PRE_QUESTION' or current_only)):
-                if plus_feeling_opening:
-                    preserved = preserve_standalone_question_opening(candidate, snapshot['original'])
+                if plus_feeling_opening or (
+                        current_only and self.paid_question_policy and snapshot['tier'] == 'plus'
+                        and candidate.model == QWEN_9B_NATURAL_ALIAS
+                        and any(question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE for question in
+                                thread_request.emlis_thread.question_control_context.issued_questions)):
+                    preserved = preserve_standalone_feeling_reception(candidate, snapshot['original'])
                 elif concern_anchor:
                     preserved = preserve_unspecified_concern_opening(candidate, snapshot['original'], concern_anchor)
                 elif writer_context == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:

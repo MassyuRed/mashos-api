@@ -4682,14 +4682,14 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
     for target, cases in groups.items():
         distinct_cases = {}
         for case in cases.values():
-            # The chooser is already proved to be the author. Ignore only
-            # spelling of that subject and plain versus polite endings.
+            # Compare the written condition and the author's completed action.
+            # Different causal conjunctions can connect the same two clauses.
             quote = case[2].rstrip('。．. \t')
-            link_end = _CHOICE_LINK.search(quote).end()
+            link_start, link_end = _CHOICE_LINK.search(quote).span()
             action = _CHOICE_SELF_ACTOR.sub('', quote[link_end:].lstrip('、，, \t'), count=1)
             if action.endswith(case[5]):
                 action = action.removesuffix(case[5]) + case[4]
-            key = (quote[:link_end], action)
+            key = (quote[:link_start], action)
             # Prefer the witness already used in an authored comparison.
             chosen = distinct_cases.setdefault(key, case)
             if case[0] in existing_refs and chosen[0] not in existing_refs:

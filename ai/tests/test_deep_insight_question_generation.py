@@ -1005,6 +1005,9 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     ("自分の価値観", "money", "priority",
      "どの使い道を優先して、いくらまで使いますか？",
      "どの使い道を優先するか、何を目安に決めますか？"),
+    ("仕事・学び", "feedback", "priority",
+     "どこを先に直すか、その理由も教えていただけますか？",
+     "先に直す箇所は、何を手がかりに選びますか？"),
 ])
 def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
     selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -1020,6 +1023,14 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
 ])
 def test_theme_keeps_an_indirect_selection_when_only_the_basis_is_asked(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
+    assert len(calls) == 2
+    assert calls[1][1]["body"] == body
+    assert selected.candidate.text.endswith(body)
+
+
+def test_theme_keeps_the_single_criterion_for_choosing_which_feedback_to_address_first():
+    body = "どこを先に直すか、何を基準に決めますか？"
+    selected, calls = theme_run("仕事・学び", body, choose_theme=select_theme_angle("feedback", "priority"))
     assert len(calls) == 2
     assert calls[1][1]["body"] == body
     assert selected.candidate.text.endswith(body)

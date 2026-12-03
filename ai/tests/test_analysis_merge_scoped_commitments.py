@@ -2010,6 +2010,7 @@ def test_plus_history_merge_preserves_complete_choice_contrasts_on_read(choice_s
     pytest.param(False, None, id='two_distinct_conditions'),
     pytest.param(True, None, id='same_condition_repeated'),
     pytest.param('self_subject', None, id='same_condition_self_subject_spelling'),
+    pytest.param('conjunction', None, id='same_condition_causal_conjunction'),
     pytest.param(False, 'lost_ack', id='committed_map_ack_lost'),
     pytest.param(False, 'not_committed', id='map_commit_never_completed'),
 ])
@@ -2042,6 +2043,8 @@ def test_plus_history_merge_enriches_the_existing_choice_with_another_proven_com
         )
         if repeat == 'self_subject':
             notes = (*notes[:-1], notes[-1].replace('私は', 'わたしは、'))
+        elif repeat == 'conjunction':
+            notes = (*notes[:-1], notes[-1].replace('ので、', 'から、'))
         target, first_condition = '見学券', '入口の時刻が決ま'
         authored_heading = '入口の時刻と見学券'
     members = source_snapshot(len(notes) + 1)['members']

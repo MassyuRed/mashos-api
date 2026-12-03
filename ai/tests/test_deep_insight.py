@@ -1978,6 +1978,9 @@ def test_deep_insight_migration_in_isolated_postgres():
 
 
 @pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised", "needs_repair"), [
+    ("仕事・学び", "feedback", "priority", "取り組んだことに改善点を指摘されたとき",
+     "どこを先に直すかと、その理由も聞かせてもらえますか？",
+     "先に直す箇所は、何を手がかりに選びますか？", True),
     ("人間関係", "listening", "change", "相手が話を聞いてほしそうなとき",
      "相手がどんな反応をしても、自分の考えを伝えることはありますか？",
      "相手のどんな反応をきっかけに、自分の考えも伝えようと思いますか？", True),

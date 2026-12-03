@@ -3553,6 +3553,52 @@ def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
     assert (receipt.get('writer_context_version') == FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION) is uses_closing_turn
 
 
+@pytest.mark.parametrize('case', ['captured-opening', 'unwritten-advice', 'grounded'])
+def test_plus_feeling_reception_after_first_skip(natural_case, qdb, monkeypatch, case):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    memo = '今日はちょっと寂しかったです。'
+    # Recorded festival opening; use that same draft to exercise the skip save path.
+    captured = ('「今日はちょっと寂しかったです」とおっしゃるその弱々しい悲しみを、Emlis は確かに受け止めました。'
+                'あなたのその言葉が、Emlis にも少しだけ寂しさを感じさせてしまいました。')
+    opening = '「今日はちょっと寂しかったです」とおっしゃるその悲しみを、Emlis は確かに受け止めました。'
+    grounded = '今日はちょっと寂しかったんですね。聞かせてくださったその気持ちを、Emlisは大事に受け止めています。'
+    raw = captured if case == 'captured-opening' else grounded
+    if case == 'unwritten-advice':
+        raw += '今は無理に前を向かなくていいですよ。'
+    expected = opening if case == 'captured-opening' else grounded
+    user, parent, _, _ = natural_case
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    assert 'code' not in qdb.query("update public.emotions set memo=$2,memo_action='',"
+        "emotions=array['悲しみ'],emotion_details=$3 where id=$1",
+        [parent, memo, json.dumps([dict(type='悲しみ', strength='weak')])])
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        body = captured if len(calls) == 1 else raw
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
+    service = _active_application_owner(monkeypatch, provider, 'paid')
+    opened = run(service.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['current_observation']['text'] == opening
+    skip = dict(action='skip', question_id=opened['pending_question']['question_id'],
+                expected_revision=opened['revision'], idempotency_key='skip-feeling-reception')
+    skipped = run(service.action(user, opened['thread_id'], **skip))
+    assert skipped['state'] == 'COMPLETED' and skipped['issued_count'] == 1
+    assert skipped['pending_question'] is None and not skipped['answer_saved']
+    assert skipped['current_observation']['text'] == expected
+    assert skipped['current_observation']['event_id'] != opened['current_observation']['event_id']
+    assert run(service.get(user, parent)) == skipped
+    replay = run(service.action(user, opened['thread_id'], **skip))
+    assert replay['current_observation'] == skipped['current_observation']
+    assert replay['pending_question'] is None and replay['issued_count'] == 1 and len(calls) == 2
+
+
 def test_first_skipped_distress_excludes_past_negation():
     from cocolon_meaning_experience_engine.natural_reply import _BARE_PAST_DISTRESS
 

@@ -2360,8 +2360,8 @@ def _receive_standalone_joy(reply, original, visible):
     return replace(reply, text=f'「{quote}」と書いてくれたんですね。その喜びを聞けて、Emlisもうれしいです。')
 
 
-def preserve_standalone_question_opening(reply, original):
-    """Keep the author's quoted strength and the listening voice in a fresh opening."""
+def preserve_standalone_feeling_reception(reply, original):
+    """Keep the person's expressed strength and Emlis's listening voice."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_question import standalone_feeling_match
 
