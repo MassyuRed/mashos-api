@@ -17,6 +17,11 @@ RECORDED_REPLY = ('告知カードの案を褒められたけれど、そのと�
                   'また、帰りにポストへ封筒を入れたという出来事についても記録しました。')
 EXPECTED = ('告知カードの案を褒められたけれど、あのときは嬉しくなかったんですね。'
             'そのときの気持ちも、Emlisは大事に受け止めています。')
+WORKSHOP_MEMO = '工房で手順を工夫したところを褒められたのに、嬉しくなかった。'
+RETURN_ACTION = '帰りに図書館へ本を一冊返しました。'
+RETURN_RECEPTION = ('工房での手順の工夫を褒められたのに、嬉しくなかったという気持ち、Emlis は受け止めました。'
+                    'その複雑な感覚を、Emlis も大切に思います。')
+RETURN_RECEIPT = 'また、帰りに図書館へ本を一冊返したという行動も、Emlis は知りました。'
 
 
 def test_f03_free_reply_retains_the_written_contrast_and_is_saved(natural_case, qdb):
@@ -38,6 +43,44 @@ def test_f03_free_reply_retains_the_written_contrast_and_is_saved(natural_case, 
                    if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt['provider_reply_text'] == RECORDED_REPLY
     assert receipt['reply']['text'] == EXPECTED and len(calls) == 1
+
+
+def test_free_keeps_the_real_9b_reception_without_the_return_receipt(natural_case, qdb):
+    user, parent, service, calls = natural_case
+    qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [
+        parent, WORKSHOP_MEMO, RETURN_ACTION])
+    raw = RETURN_RECEPTION + RETURN_RECEIPT
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    service.natural_reply_source = provider
+    service.initial_observation_follow_enabled = True
+    first = run(service.start(user, parent))
+    assert first['state'] == 'COMPLETED' and first['issued_count'] == 0
+    assert first['current_observation']['text'] == RETURN_RECEPTION
+    assert run(service.get(user, parent)) == first
+    stored = run(service.store.read(user, input_id=parent))
+    assert stored['original']['memo_action'] == RETURN_ACTION
+    receipt = next(e['payload'] for e in stored['events']
+                   if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['provider_reply_text'] == raw
+    assert receipt['reply']['text'] == RETURN_RECEPTION and len(calls) == 1
+
+
+@pytest.mark.parametrize('memo,action,tail,free', [
+    (WORKSHOP_MEMO.replace('工房', '図書館'), RETURN_ACTION, RETURN_RECEIPT, True),
+    (WORKSHOP_MEMO, RETURN_ACTION + '返せて安心しました。', RETURN_RECEIPT, True),
+    (WORKSHOP_MEMO, RETURN_ACTION.replace('返しました', '返すつもりです'), RETURN_RECEIPT, True),
+    (WORKSHOP_MEMO, RETURN_ACTION, RETURN_RECEIPT + '本を返せてよかったですね。', True),
+    (WORKSHOP_MEMO, RETURN_ACTION, RETURN_RECEIPT, False),
+])
+def test_return_receipt_omission_preserves_related_or_meaningful_text(memo, action, tail, free):
+    current = dict(memo=memo, memo_action=action, emotions=['悲しみ'])
+    material = NaturalReplyInput('return-receipt-source', json.dumps(dict(current=current), ensure_ascii=False))
+    reply = NaturalReply(RETURN_RECEPTION + tail, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+    assert preserve_initial_request_and_time(reply, material, free_reception=free) == reply
 
 
 @pytest.mark.parametrize(('feeling', 'claim', 'prior_feeling', 'changed'), [

@@ -3520,6 +3520,38 @@ def _receive_initial_praise_contrast(reply, original):
     return reply
 
 
+_INITIAL_SEPARATE_RETURN = re.compile(
+    r'帰り(?:道)?に(?P<place>[一-鿿々ぁ-ゖァ-ヺー]{2,22}?)(?:へ|に)'
+    r'(?P<object>[一-鿿々ぁ-ゖァ-ヺー]{1,16})を'
+    r'(?:[一二三四五六七八九十0-9０-９]+(?:冊|点|本|枚|個))?返し(?:まし)?た')
+
+
+def _omit_initial_return_receipt(reply, original):
+    """Leave a grounded reply in place when a last sentence only files a separate action."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    appraisal = _HISTORY_PRAISE_APPRAISAL.fullmatch(memo)
+    returned = _INITIAL_SEPARATE_RETURN.fullmatch(action)
+    if (appraisal is None or not re.fullmatch(_NEGATIVE_PRAISE_FEELING, appraisal['feeling'])
+            or returned is None or any(part in memo for part in ('帰り', returned['place'], returned['object']))
+            or not _bounded_structural_action_endpoint(action)
+            or not source_context_allows_finite_hints(memo, action)):
+        return reply
+    visible = _top_level_text(reply.text) or ''
+    forms = '|'.join(map(re.escape, _separate_action_forms(action)))
+    receipt = re.search(rf'(?<=。)\s*また、(?:{forms})という行動も、Emlis[ \t]*は知りました。\Z', visible)
+    if receipt is None or receipt[0] != reply.text[receipt.start():]:
+        return reply
+    kept = visible[:receipt.start()]
+    if (appraisal['feeling'] not in kept or '褒められた' not in kept
+            or not re.search(r'Emlis[ \t]*(?:は|も)[^。！？\r\n]*(?:受け止め|大切に思)', kept)):
+        return reply
+    return replace(reply, text=reply.text[:receipt.start()])
+
+
 def _receive_initial_public_calm_effect(reply, original):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -4515,6 +4547,8 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             received = _receive_initial_self_understanding(reply, original)
         if received == reply:
             received = _receive_initial_praise_contrast(reply, original)
+        if received == reply:
+            received = _omit_initial_return_receipt(reply, original)
         if received == reply:
             received = _receive_initial_public_calm_effect(reply, original)
         if received != reply:
