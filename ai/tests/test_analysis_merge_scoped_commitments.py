@@ -646,6 +646,8 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
 @pytest.mark.parametrize(('counterexample', 'answer', 'expected_titles', 'relation_style'), [
     ('手袋が使えたので、私は温室の苗の移動を引き受けなかった',
      False, ['石膏の模型を買う条件'], None),
+    pytest.param('手袋がありましたので、私は温室の苗の移動を引き受けなかった。',
+        False, ['石膏の模型を買う条件'], 'polite_counterexample', id='same-availability-written-politely'),
     ('私は、手袋が使えたので、温室の苗の移動を引き受けなかった。',
      False, ['石膏の模型を買う条件'], None),
     ('手袋が使えたので、姉は温室の苗の移動を引き受けなかった。',
@@ -718,6 +720,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
+    if relation_style == 'polite_counterexample':
+        notes = (notes[0].replace('使えた', 'あった'), notes[1].replace('破れていた', 'なかった'), *notes[2:])
     extra_answer = relation_style in ('extra_answer', 'extra_wish')
     edge_limit = relation_style == 'third_scope_at_edge_limit' or extra_answer
     expects_overflow = edge_limit and relation_style != 'extra_wish'
@@ -1438,7 +1442,8 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
 
 
 @pytest.mark.parametrize('variant', [
-    'authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'other_actor', 'same_condition', 'split_reason',
+    'authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'other_actor',
+    'same_condition', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite', 'split_reason',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view
@@ -1454,13 +1459,20 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         second = second.replace('私は', '姉は')
     elif variant == 'same_condition':
         second = second.replace('交換部品がなかった', '交換部品があった')
+    elif variant == 'same_condition_polite':
+        second = second.replace('交換部品がなかった', '交換部品がありました')
+    elif variant == 'different_condition_polite':
+        second = second.replace('交換部品がなかった', '交換部品がありませんでした')
     elif variant == 'split_reason':
         thought, second = '交換部品がなかった。', '私は手回し時計を買わなかった。'
     elif variant == 'past_reason':
         first, second = (line.replace('ので、', 'ため、') for line in (first, second))
     elif variant == 'future_purpose':
         first = '交換部品があるか確かめるため、私は手回し時計を買った。'
-    for index, (memo, action) in enumerate((('', first), (thought, second)), 1):
+    records = [('', first), (thought, second)]
+    if variant == 'counterexample_polite':
+        records.append(('', '交換部品がありましたので、私は手回し時計を買わなかった。'))
+    for index, (memo, action) in enumerate(records, 1):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [str(UUID(int=900 + index)), OWNER, f'2026-11-{index + 10}T01:00:00',
              memo, action, ['生活'], ['平穏'], '[]'])
@@ -1479,7 +1491,9 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
                       if field['field_path'] == 'memo_action']
             packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(chosen, 1)]
         elif phase == 'RELATIONS':
-            packet['primary_structures'] = [] if variant in ('fallback', 'past_reason') else [dict(
+            packet['primary_structures'] = [] if variant in (
+                'fallback', 'past_reason', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite',
+            ) else [dict(
                 scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
                 heading='時計を選ぶときの交換部品', decision_factor='交換部品',
                 criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
@@ -1506,8 +1520,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
 
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
-        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object'):
-            assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
+        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite'):
+            assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
             return
@@ -1525,7 +1539,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert '工具' not in axis['description']
         (edge,) = fresh['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
-        assert '交換部品がなかった' in edge['label']
+        condition = '交換部品がありませんでした' if variant == 'different_condition_polite' else '交換部品がなかった'
+        assert condition in edge['label']
 
     asyncio.run(generate_and_read())
 

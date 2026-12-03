@@ -3632,7 +3632,7 @@ _UNSTATED_CALM_DAY_ENDING = re.compile(
     r'Emlis[ \t]*[はも][ \t]*(?:心から)?嬉しく思います。')
 
 
-def _preserve_action_without_inferred_manner(tail, visible, action):
+def _preserve_action_without_inferred_manner(tail, visible, action, *, perception_wish):
     inflection = re.search(r'([いきぎしちびみり])ました\Z', action)
     if inflection is None:
         return tail
@@ -3647,10 +3647,12 @@ def _preserve_action_without_inferred_manner(tail, visible, action):
     ending = _UNSTATED_CALM_DAY_ENDING.match(visible, end)
     if ending is not None and tail[end:ending.end()] == ending[0]:
         end = ending.end()
+        if perception_wish and not tail[end:].strip():
+            return f'{perception_wish}\n\n{action}ね。'
     return tail[:described.start('claim')] + action + 'ね。' + tail[end:]
 
 
-def _preserve_action_apart_from_day_calm(tail, original, source):
+def _preserve_action_apart_from_day_calm(tail, original, source, *, perception_wish=''):
     """Keep the confirmed action without extending a perceived calm to the day."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -3668,7 +3670,7 @@ def _preserve_action_apart_from_day_calm(tail, original, source):
     visible = _top_level_text(tail) or ''
     match = joined.search(visible)
     if match is None:
-        return _preserve_action_without_inferred_manner(tail, visible, action)
+        return _preserve_action_without_inferred_manner(tail, visible, action, perception_wish=perception_wish)
     if tail[match.start('claim'):match.end()] != match['claim']:
         return tail
     retained = actions[match['action']]
@@ -3712,7 +3714,10 @@ def _preserve_recognized_earlier_reaction(text, original):
         opening = (f"{source[0][:source.end('occurrence')]}、{source['earlier']}{warmth['reference']}を"
                    f"{source['condition']}と{source['state']}こと{particle}"
                    f"{source['manner'] or ''}{warmth['knowing']}んですね。")
-        return opening + _preserve_action_apart_from_day_calm(text[warmth.end():], original, source)
+        perceived_object = f"{source['object'].rsplit('の', 1)[-1]}の{source['perceived']}"
+        wish = _PERCEPTION_WISH[source['condition']].format(object=perceived_object)
+        return opening + _preserve_action_apart_from_day_calm(
+            text[warmth.end():], original, source, perception_wish=wish)
     knowing += 'んですね。'
     recognition = re.match(
         rf'(?P<lead>{lead}){_REALIZATION_MANNER}?「(?P<reference>{reference})(?:が|で)'

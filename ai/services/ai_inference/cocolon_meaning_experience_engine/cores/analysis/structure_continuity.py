@@ -104,9 +104,12 @@ def witnessed_axes(prepared, nodes, bindings, axes, *, additional_scopes=None):
                         roots=sorted((roots[left], roots[right])), different_choices=False))
                     continue
                 selected = origins[keys[left]], origins[keys[right]]
-                pair = next(_choice_pairs(selected, sentences, allow_same_action=True), None)
+                witnessed = exact_pairs is not None and [keys[left], keys[right]] in exact_pairs
+                # The grouped comparison already validated the complete answer
+                # and, for MERGE, its matching full leaf evidence.
+                pair = next(_choice_pairs(selected, sentences, allow_same_action=True,
+                                          allow_completed_answer=witnessed), None)
                 if exact_pairs is not None:
-                    witnessed = [keys[left], keys[right]] in exact_pairs
                     concession = witnessed and pair is None and _concessive_contrast(*selected, sentences)
                     if pair is None and not concession:
                         continue
@@ -206,7 +209,8 @@ def _reproves(new, old, *, require_compared_expansion=True):
 def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope_roots):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
-        _COMPARED_CHOICE_FORMS, _bound_role_choice, _original_choice_condition, _original_complete_choice,
+        _COMPARED_CHOICE_FORMS, _bound_role_choice, _choice_condition_key, _original_choice_condition,
+        _original_complete_choice,
         _primary_structure_text_key, _scoped_choice_outcome_key, _scoped_concession_to_choice,
         _semantic_display_sentences, _semantic_map_evidence,
     )
@@ -247,7 +251,7 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
                 outcome = choice[2][0]
             else:
                 target, _, outcome, _ = case
-                condition = _original_choice_condition(quote)
+                condition = _choice_condition_key(_original_choice_condition(quote))
             choices_by_root[root['evidence_id']] = target, condition, outcome
         records_by_outcome.setdefault((target, condition, outcome), set()).add((record, corroboration))
 

@@ -747,11 +747,15 @@ def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source
 @pytest.mark.parametrize('split', [False, True], ids=['direct', 'split'])
 @pytest.mark.parametrize(('reply', 'has_comparison'), [
     ('作業を分担できなかったので、私は受付を引き受けませんでした。', True),
+    ('私は受付を引き受けませんでした。作業を分担できなかったからです。', True),
+    ('姉は受付を引き受けませんでした。作業を分担できなかったからです。', False),
+    ('私は受付を引き受けませんでした。仮に作業を分担できなかったからです。', False),
     ('作業を分担できなかったので、次は受付を引き受けたくないです。', False),
     ('作業を分担できなかったので、受付を引き受けるかはまだ決めていません。', False),
     ('仮に作業を分担できなかったので、私は受付を引き受けませんでした。', False),
     ('「作業を分担できなかったので、私は受付を引き受けませんでした。」', False),
-], ids=['completed', 'wish', 'undecided', 'hypothetical', 'quotation'])
+], ids=['completed', 'reason-after-choice', 'later-reason-other-actor', 'later-reason-hypothetical',
+        'wish', 'undecided', 'hypothetical', 'quotation'])
 def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, monkeypatch, reply, has_comparison, split):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
@@ -833,4 +837,9 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
     evidence, = recorded['evidence_refs']
     assert evidence['field_path'] == 'memo'
     assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
+    proof, = saved['graph']['meaning_review'][REVIEW_KEY]
+    comparison, = proof['contrasts']
+    assert comparison['different_choices'] is True
+    assert set(comparison['records']) == {original['id'], QUESTION_ID}
+    assert comparison['roots'] == proof['roots'] and evidence['evidence_id'] in comparison['roots']
     assert phases == expected

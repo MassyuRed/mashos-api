@@ -1245,13 +1245,28 @@ _WIND_CHIME_AUTHORED_LINK = (
 
 @pytest.mark.parametrize(('memo', 'action', 'raw', 'expected'), [
     (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION, _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION + _UNSTATED_CALM_DAY,
-     _WIND_CHIME_GROUNDED_OPENING + '昼休みに小さな工具箱を拭きましたね。'),
+     _WIND_CHIME_GROUNDED_OPENING + 'その風鈴の音がまたふと耳に届くといいなと、Emlisは思いました。'
+     '\n\n昼休みに小さな工具箱を拭きましたね。'),
     ('昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたと分かりました。',
      '夕食後に布巾を洗いました。',
      '昨日の玄関の近くで見えたランプの光、その淡い光を見て「安心していたんだ」と分かったこと、'
      'あたたかい気持ちに包まれますね。夕食後に布巾を洗うという、丁寧なひと手間も、その穏やかな気持ちと重なっていました。',
      '昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたことが分かったんですね。'
      '夕食後に布巾を洗いましたね。'),
+    ('昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたと分かりました。',
+     '夕食後に布巾を洗いました。',
+     '昨日の玄関の近くで見えたランプの光、その淡い光を見て「安心していたんだ」と分かったこと、'
+     'あたたかい気持ちに包まれますね。夕食後に布巾を洗うという、丁寧なひと手間も、その穏やかな気持ちと重なっていました。'
+     + _UNSTATED_CALM_DAY,
+     '昨日、玄関の近くのランプの光を見て、前からその淡い光を見ると安心していたことが分かったんですね。'
+     'そのランプの光がまたふと目に留まるといいなと、Emlisは思いました。\n\n夕食後に布巾を洗いましたね。'),
+    (_WIND_CHIME_MEMO + 'その日は一日中穏やかに過ごせました。', _WIND_CHIME_ACTION,
+     _WIND_CHIME_GROUNDED_OPENING + _UNSTATED_CALM_DAY, None),
+    (_WIND_CHIME_MEMO, _WIND_CHIME_ACTION,
+     _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION + _UNSTATED_CALM_DAY
+     + 'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。',
+     _WIND_CHIME_GROUNDED_OPENING + '昼休みに小さな工具箱を拭きましたね。'
+     'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。'),
     (_WIND_CHIME_MEMO, '温かい気持ちで' + _WIND_CHIME_ACTION,
      _WIND_CHIME_GROUNDED_OPENING + '温かい気持ちで昼休みに小さな工具箱を拭いたんですね。', None),
     (_WIND_CHIME_MEMO, '風鈴の音でほっとしながら、昼休みに小さな工具箱を丁寧に拭きました。',
@@ -1269,7 +1284,8 @@ _WIND_CHIME_AUTHORED_LINK = (
      _WIND_CHIME_OPENING + _WIND_CHIME_JOINED_ACTION + 'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。',
      _WIND_CHIME_GROUNDED_OPENING + '昼休みに小さな工具箱を拭きましたね。'
      'その短い音のお話を聞かせていただけて、Emlisも嬉しいです。'),
-], ids=['live-wind-chime', 'light-and-independent-action', 'authored-warmth', 'authored-action-link',
+], ids=['live-wind-chime', 'light-and-independent-action', 'light-with-inferred-day', 'authored-day',
+        'already-listens', 'authored-warmth', 'authored-action-link',
         'different-place', 'different-action', 'quoted-evaluation', 'distinct-listener-follow'])
 def test_free_recognition_preserves_a_specific_reaction_without_extending_it_to_the_day(
         memo, action, raw, expected, natural_case, qdb, monkeypatch):

@@ -3625,6 +3625,9 @@ _PRIMARY_STRUCTURE_STRONG_CLAIM = re.compile(
     r'唯一の基準|唯一.{0,8}判断|最も重要|もっとも重要|いつでも最優先|常に最優先|決定的な要因|強制|奪われ'
     r'|(?:問題|支障)(?:が|は)?(?:ない|なかった)|(?:確認|考慮)(?:せず|しなかった|の有無)')
 _CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,])|(?<=た)ため(?=[、，,])')
+_CHOICE_WITH_TRAILING_REASON = re.compile(
+    r'(?P<action>[^。．.!！?？\r\n]+)。[ \t　]*'
+    r'(?P<condition>[^。．.!！?？、，,\r\n]+?)(?:から|ため)です。?')
 _CHOICE_TIME_CONDITION = re.compile(
     r'(?<=[ぁ-ゖ])(?:日|とき|時)には')
 _CHOICE_SELF_ACTOR = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*')
@@ -3708,7 +3711,6 @@ def _bound_role_choice(field, quote, *, allow_reported_concession=False):
 
 def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allow_role_scope=True):
     from ...natural_reply_cognition import source_context_allows_finite_hints
-    from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES, _proposition
 
     if quote not in sentences.get(field['field'], ()):
         # A complete form entry can omit its final punctuation. An excerpt
@@ -3733,9 +3735,15 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allo
         return None
     condition = _CHOICE_LOCATION.sub('', quote[:link.start()]).strip()
     action = quote[link.end():].strip('、，, \t。．.')
+    return _read_choice_clauses(condition, action, causal=causal_link is not None)
+
+
+def _read_choice_clauses(condition, action, *, causal):
+    from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES, _proposition
+
     if not condition or not action or _CHOICE_LINK.search(action):
         return None
-    if causal_link is None:
+    if not causal:
         # A time clause states the recorded scope. In this bounded reading
         # a following subject marker can only belong to an explicit first person.
         bare_action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
@@ -3760,7 +3768,7 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allo
                 if not action.endswith(form):
                     continue
                 argument = action[:-len(form)]
-                if causal_link is None and argument.endswith('も'):
+                if not causal and argument.endswith('も'):
                     argument = argument[:-1] + 'を'
                 if _CHOICE_ARGUMENT.fullmatch(argument):
                     return condition, action, forms, continuative if forms[0] == positive else ''
@@ -3779,7 +3787,8 @@ def _primary_self_insight_records(material):
             if any(emotion in ('自己理解', 'self_insight') for emotion in (record.get('selected_emotions') or ()))}
 
 
-def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allow_role_scope=True):
+def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allow_role_scope=True,
+                        allow_completed_answer=False):
     node, unit, field, quote = origin
     if node['perspective'] != 'SELF' or unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT'):
         return None
@@ -3797,15 +3806,20 @@ def _choice_from_origin(origin, sentences, *, allow_written_negative=False, allo
                            allow_role_scope=allow_role_scope)
     if action_field and choice and not _CHOICE_SELF_ACTOR.match(choice[1]):
         return None
+    if choice is None and allow_completed_answer and source == ('USER_DEEP_INSIGHT_ANSWER', 'memo'):
+        completed = _original_complete_choice(field, quote, sentences, allow_completed_answer=True)
+        return completed[1] if completed is not None else None
     return choice
 
 
-def _choice_pairs(origins, sentences, *, allow_written_negative=False, allow_same_action=False):
+def _choice_pairs(origins, sentences, *, allow_written_negative=False, allow_same_action=False,
+                  allow_completed_answer=False):
     choices = [(origin[2]['record'], choice) for origin in origins
-               if (choice := _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative)) is not None]
+               if (choice := _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative,
+                                                 allow_completed_answer=allow_completed_answer)) is not None]
     for i, (record, left) in enumerate(choices):
         for other, right in choices[i + 1:]:
-            if (record != other and left[0] != right[0]
+            if (record != other and _choice_condition_key(left[0]) != _choice_condition_key(right[0])
                     and (allow_same_action or left[1] != right[1])):
                 yield left, right
 
@@ -4293,6 +4307,14 @@ def _set_time_contrast(positive, negative):
     return None
 
 
+def _choice_condition_key(condition):
+    # The same past availability can be written in plain or polite Japanese.
+    for polite, plain in (('がありました', 'があった'), ('がありませんでした', 'がなかった')):
+        if condition.endswith(polite):
+            return condition.removesuffix(polite) + plain
+    return condition
+
+
 def _contrasting_choice_conditions(positive, negative, *, godan=False):
     """Name the condition the person wrote on both sides of the comparison."""
     if positive == negative:
@@ -4323,10 +4345,10 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
 def _matching_original_choice_pairs(cases, *, godan=False, other_outcomes=()):
     outcomes_by_condition = {}
     for _, _, _, choice, action, _ in cases:
-        outcomes_by_condition.setdefault(choice[0], set()).add(action)
+        outcomes_by_condition.setdefault(_choice_condition_key(choice[0]), set()).add(action)
     additional_outcomes = {}
     for condition, action in other_outcomes:
-        additional_outcomes.setdefault(condition, set()).add(action)
+        additional_outcomes.setdefault(_choice_condition_key(condition), set()).add(action)
     pairs = []
     for first, second in combinations(cases, 2):
         first, second = sorted((first, second), key=lambda case: not any(
@@ -4336,13 +4358,15 @@ def _matching_original_choice_pairs(cases, *, godan=False, other_outcomes=()):
         if contrast is None or first[0] == second[0]:
             continue
         negative_actions, verb = contrast
-        first_condition, second_condition = first[3][0], second[3][0]
+        first_condition, second_condition = (_choice_condition_key(case[3][0]) for case in (first, second))
+        first_written, second_written = (_choice_condition_key(_original_choice_condition(case[2]))
+                                         for case in (first, second))
         # A separate account of the same condition with the opposite choice
         # leaves this comparison unable to explain what changed the decision.
         if (outcomes_by_condition[first_condition].intersection(negative_actions)
                 or first[4] in outcomes_by_condition[second_condition]
-                or additional_outcomes.get(_original_choice_condition(first[2]), set()).intersection(negative_actions)
-                or first[4] in additional_outcomes.get(_original_choice_condition(second[2]), set())):
+                or additional_outcomes.get(first_written, set()).intersection(negative_actions)
+                or first[4] in additional_outcomes.get(second_written, set())):
             continue
         compared = _contrasting_choice_conditions(first_condition, second_condition, godan=godan)
         if compared:
@@ -4366,8 +4390,16 @@ def _matching_original_choice_pairs(cases, *, godan=False, other_outcomes=()):
     return matching[0] if len(matching) == 1 else ()
 
 
+def _original_choice_parts(quote):
+    trailing = _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)
+    if trailing:
+        return trailing['condition'], trailing['action']
+    link = _CHOICE_LINK.search(quote)
+    return quote[:link.start()], quote[link.end():].rstrip('。．. \t').lstrip('、，, \t')
+
+
 def _original_choice_condition(quote):
-    condition = quote[:_CHOICE_LINK.search(quote).start()]
+    condition, _ = _original_choice_parts(quote)
     return _CHOICE_SELF_TOPIC.sub('', condition, count=1).strip()
 
 
@@ -4377,9 +4409,21 @@ def _original_complete_choice(field, quote, sentences, *, allow_completed_answer
     is_original = source in {('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action')}
     is_answer = (allow_completed_answer and source == ('USER_DEEP_INSIGHT_ANSWER', 'memo')
                  and field.get('fragment_is_complete_field') is not False)
-    if (not (is_original or is_answer) or quote != field['text'] or not _CHOICE_LINK.search(quote)):
+    if not (is_original or is_answer) or quote != field['text']:
         return None
-    choice = _bound_choice(field, quote, sentences)
+    trailing = _CHOICE_WITH_TRAILING_REASON.fullmatch(quote) if is_answer else None
+    if trailing:
+        from ...natural_reply_cognition import source_context_allows_finite_hints
+
+        # Read both clauses from the complete answer. Its original wording
+        # remains the evidence for any resulting comparison.
+        if not source_context_allows_finite_hints(quote) or not _CHOICE_SELF_ACTOR.match(trailing['action']):
+            return None
+        choice = _read_choice_clauses(*trailing.group('condition', 'action'), causal=True)
+    else:
+        if not _CHOICE_LINK.search(quote):
+            return None
+        choice = _bound_choice(field, quote, sentences)
     if choice is None:
         return None
     condition, action, forms, continuative = choice
@@ -4647,6 +4691,13 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         complete_judgment = (supplementing_merge and unit['source_mode'] == 'PERSON_JUDGMENT'
                              and field.get('fragment_is_complete_field'))
         scoped = concessions.get(field['field']) if quote == field['text'] else None
+        case = choices.get(field['field']) if quote == field['text'] else None
+        # The display title may use the written action sentence alone while
+        # the full, already validated answer still supplies the fact and evidence.
+        action_title = (case is not None and field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+                        and (trailing := _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)) is not None
+                        and node['title'] == trailing['action'] + '。' and unit['fact'] == quote
+                        and len(node['units']) == 1)
         # PLAN admission can restore the complete authored field while NODES
         # still calls it a wish. Recover only a fully bound performed choice.
         mislabeled_refusal = (scoped is not None and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -4659,14 +4710,14 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                     and not (complete_judgment or scoped and unit['source_mode'] == 'PERSON_JUDGMENT'))
                 or (field['field_path'] == 'memo_action' and unit['source_mode'] != 'RECORDED')
                 or unit['unknowns'] or len(unit['evidence']) != 1
-                or (node['title'] != quote and (scoped is None or node['title'] not in quote))
+                or (node['title'] != quote and not action_title
+                    and (scoped is None or node['title'] not in quote))
                 or any(other['evidence'] != unit['evidence'] for other in node['units'])):
             continue
         if scoped is not None:
             scoped_groups.setdefault(scoped[0], {}).setdefault(
                 field['record'], (node['node_id'], anchor, quote, scoped, node if mislabeled_refusal else None))
             continue
-        case = choices.get(field['field']) if quote == field['text'] else None
         if case is None:
             continue
         target, choice, plain, ending = case
@@ -4684,12 +4735,11 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         for case in cases.values():
             # Compare the written condition and the author's completed action.
             # Different causal conjunctions can connect the same two clauses.
-            quote = case[2].rstrip('。．. \t')
-            link_start, link_end = _CHOICE_LINK.search(quote).span()
-            action = _CHOICE_SELF_ACTOR.sub('', quote[link_end:].lstrip('、，, \t'), count=1)
+            condition, action = _original_choice_parts(case[2])
+            action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
             if action.endswith(case[5]):
                 action = action.removesuffix(case[5]) + case[4]
-            key = (quote[:link_start], action)
+            key = (_choice_condition_key(condition), action)
             # Prefer the witness already used in an authored comparison.
             chosen = distinct_cases.setdefault(key, case)
             if case[0] in existing_refs and chosen[0] not in existing_refs:
