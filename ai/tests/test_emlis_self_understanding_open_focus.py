@@ -10,7 +10,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     SelfHostedNaturalReplySource,
 )
 from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _active_application_owner, insert_past
 from test_emlis_q2_application import answer, run
 
 
@@ -95,6 +95,8 @@ _BOOK_CLUB_9B_ANSWER = (
 @pytest.mark.parametrize(('reported', 'wish'), [
     pytest.param(_BOOK_CLUB_REPORTED_WISH, '話したい', id='direct-topic'),
     pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('話したい', '話したくない'), '話したくない', id='negative-wish'),
+    pytest.param('友人は「手元のしおりの話から始められるなら、読書会で話したくないです。」と話しました。',
+                 '話したくない', id='quoted-negative-wish'),
     pytest.param(f'「{_BOOK_CLUB_REPORTED_WISH}」と本に書いてありました。', None, id='quoted-report'),
     pytest.param(_BOOK_CLUB_REPORTED_WISH.replace('友人は、', '姉は、友人が'), None, id='nested-speaker'),
     pytest.param(_BOOK_CLUB_REPORTED_WISH + '今のは取り消します。', None, id='retracted-report'),
@@ -163,20 +165,33 @@ _LIBRARY_RECEIVED_ANSWER = (
     f'{_LIBRARY_FOCUS}を考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')
 
 
-@pytest.mark.parametrize('tier, keep_existing_report', [
-    ('free', False), ('plus', False), ('plus', True),
+@pytest.mark.parametrize('tier, report_form', [
+    ('free', 'unquoted'), ('plus', 'unquoted'), ('plus', 'grounded-reply'),
+    ('plus', 'direct-quotation'), ('plus', 'related-history'), ('plus', 'grounded-history'),
 ])
 def test_library_replay_keeps_the_past_view_and_the_friend_as_speaker(
-        natural_questions, qdb, monkeypatch, tier, keep_existing_report):
+        natural_questions, qdb, monkeypatch, tier, report_form):
     memo = f'{_LIBRARY_PRIOR}と思っていました。私は、{_LIBRARY_FOCUS}、まだ分かりません。'
     user, input_id, _, _ = natural_questions(tier=tier, memo=memo)
     assert 'code' not in qdb.query(
         'update public.emotions set category=$2,emotions=$3,emotion_details=$4 where id=$1',
         [input_id, ['生活'], ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    written = _LIBRARY_ANSWER
+    earlier = '図書館の受付で、初めて来た人を案内できるなら手伝いたいと思っていました。'
+    if report_form == 'direct-quotation':
+        written = '友人は「開始前に係を二人で分けられるなら、図書館の受付を手伝いたい」と言いました。'
+    elif report_form in {'related-history', 'grounded-history'}:
+        insert_past(qdb, user, earlier)
+    keep_existing_report = report_form == 'grounded-reply'
     received = '二人で係を分けられるならと、ご友人は話したんですね。' if keep_existing_report else _LIBRARY_RECEIVED_ANSWER
-    drafts = iter([_LIBRARY_OPENINGS[tier], received if keep_existing_report else _LIBRARY_9B_ANSWER])
+    if report_form == 'grounded-history':
+        received = ('前の記録では、初めて来た人を案内できるなら受付を手伝いたいと思っていたんですね。' + received)
+    drafts = iter([_LIBRARY_OPENINGS[tier],
+                   received if keep_existing_report or report_form == 'grounded-history' else _LIBRARY_9B_ANSWER])
+    requests = []
 
     async def complete(request):
+        requests.append(json.loads(request.content))
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(drafts)}}]})
 
@@ -195,9 +210,11 @@ def test_library_replay_keeps_the_past_view_and_the_friend_as_speaker(
 
     assert opened['issued_count'] == 1
     question_id = opened['pending_question']['question_id']
-    finished = run(answer(service, user, opened, _LIBRARY_ANSWER))
+    finished = run(answer(service, user, opened, written))
+    if report_form in {'related-history', 'grounded-history'}:
+        assert earlier in requests[1]['messages'][-1]['content']
     assert finished['state'] == 'COMPLETED' and finished['pending_question'] is None
     saved_answer, = [item for item in finished['timeline'] if item['kind'] == 'ANSWER']
-    assert saved_answer['question_id'] == question_id and saved_answer['text'] == _LIBRARY_ANSWER
+    assert saved_answer['question_id'] == question_id and saved_answer['text'] == written
     assert finished['current_observation']['text'] == received
     assert run(service.get(user, input_id)) == finished

@@ -199,6 +199,59 @@ async def test_normal_model_save_and_reads_keep_identity_without_regeneration(se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('anchors', ('both', 'missing', 'duplicated'))
+async def test_route_from_a_relationship_preserves_both_endpoints(setup, anchors):
+    from test_analysis_semantic_map import build as build_semantic_map, sample
+
+    _, rpc = setup
+    _, artifact, _ = build_semantic_map()
+    snapshot = sample()
+    snapshot['tier'] = 'premium'
+    base = dict(snapshot=snapshot, private=artifact.private_evidence(),
+        projection=artifact.safe_projection(authenticated_owner_scope=OWNER))
+    rpc.base = base
+    body = dict(request_body(base), branch_point_id=base['projection']['edges'][0]['edge_ref'],
+        branch_intent_text='理由を考える時間を残しながら、自分の意見も伝えたい。',
+        constraint_texts=['返事をその場で求めない。'])
+
+    def model_result(prepared):
+        material = json.loads(prepared.messages()[1]['content'])
+        first, second = material['anchors']
+        assert first['node_ref'] != second['node_ref']
+        proposal = packet(prepared)
+        for i, route in enumerate(proposal['scenarios']):
+            route['nodes'][1]['text'] = ('考えた理由を短い手紙で伝える。', '翌日に理由を話す時間を尋ねる。')[i]
+            if i == 1 and anchors == 'missing':
+                continue
+            anchor = first if i == 1 and anchors == 'duplicated' else second
+            route['nodes'].insert(1, {**route['nodes'][0], 'node_id': 'other-anchor',
+                'text': anchor['visible_label'], 'anchor_ref': anchor['node_ref']})
+            route['edges'].insert(1, {**route['edges'][0], 'edge_id': 'other-edge', 'from': 'other-anchor'})
+        return response(prepared, proposal)
+
+    model = AsyncMock(side_effect=model_result)
+    if anchors != 'both':
+        with pytest.raises(HTTPException) as rejected:
+            await service.create_scenario_set(OWNER, body, model_source=model)
+        assert rejected.value.status_code == 422
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
+    else:
+        created = await service.create_scenario_set(OWNER, body, model_source=model)
+        scenarios = created['projection']['scenarios']
+        titles = [node['title'] for node in base['projection']['nodes']]
+        assert all([node['visible_label'] for node in scenario['nodes']
+                    if node['origin'] == 'OBSERVED_ANCHOR'] == titles for scenario in scenarios)
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=scenarios[1]['scenario_ref'], user_note='翌日、話せる時間があるか考えたい。',
+            idempotency_key='save-relationship-route'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+        assert rpc.rows['saved_intent'][0]['storage']['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('result', ('valid', 'inverted', 'omitted'))
 async def test_route_preserves_the_persons_conditions_before_saving(setup, result):
     base, rpc = setup

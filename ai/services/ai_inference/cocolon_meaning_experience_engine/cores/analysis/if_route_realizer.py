@@ -1031,6 +1031,7 @@ def _realize_model_set(prepared, response, packet):
             conditions.append(text)
         _require(bound_constraints == constraint_refs, 'analysis_if_model_constraint_unbound')
         nodes, visible_nodes, node_ids, origins = [], [], set(), set()
+        remaining_anchors = set(anchors)
         authored_choice = None
         action_count = 0
         for node in proposal['nodes']:
@@ -1046,9 +1047,10 @@ def _realize_model_set(prepared, response, packet):
             refs = _model_source_numbers(node['source_refs'], source_refs)
             text = _model_surface(node['text'])
             if node['origin'] == 'OBSERVED_ANCHOR':
-                _require(node['anchor_ref'] in anchors and not refs
+                _require(node['anchor_ref'] in remaining_anchors and not refs
                          and text == anchors[node['anchor_ref']]['visible_label'],
                          'analysis_if_model_anchor_unbound')
+                remaining_anchors.remove(node['anchor_ref'])
             else:
                 _require(node['anchor_ref'] is None, 'analysis_if_model_anchor_unbound')
             if node['origin'] == 'USER_CHOICE':
@@ -1069,6 +1071,7 @@ def _realize_model_set(prepared, response, packet):
             nodes.append(dict(node_id=node['node_id'], step_kind=node['step_kind'], origin=node['origin'],
                               source_refs=refs, unknown_reasons=node['unknown_reasons']))
             visible_nodes.append(dict(node_ref=node['node_id'], origin=node['origin'], visible_label=text))
+        _require(not remaining_anchors, 'analysis_if_model_anchor_unbound')
         _require('OBSERVED_ANCHOR' in origins and 'UNKNOWN' in origins
                  and bool(origins & {'USER_CHOICE', 'SIMULATED_EXTENSION'}), 'analysis_if_model_packet_invalid')
         if authored_choice is not None:

@@ -1831,7 +1831,8 @@ _SELF_UNDERSTANDING_REPORT_SPEAKER = {
 }
 _SELF_UNDERSTANDING_REPORTED_WISH = re.compile(
     rf'(?P<speaker>{"|".join(_SELF_UNDERSTANDING_REPORT_SPEAKER)})[はが][、，]?[ \t　]*'
-    rf'{_SELF_UNDERSTANDING_WISH_CONDITION}{_SELF_UNDERSTANDING_WISH_ACTION}'
+    rf'(?P<quoted>「)?{_SELF_UNDERSTANDING_WISH_CONDITION}{_SELF_UNDERSTANDING_WISH_ACTION}'
+    r'(?(quoted)(?:です)?[。．.]?」)'
     r'と(?:言いました|話しました|話していました)[。．.]?')
 _SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
@@ -2036,16 +2037,17 @@ def preserve_self_understanding_opening_time(reply, material):
             and re.search(r'まだ\s*Emlis\s*も\s*分からない', visible)):
         return receive_openly()
     free_opening = context_version == FREE_SELF_UNDERSTANDING_CONTEXT_VERSION and not action_text.strip()
-    if (can_receive_openly or free_opening) and not source['past_user_records'] and visible == reply.text:
+    if (can_receive_openly or free_opening) and visible == reply.text:
+        no_history = not source['past_user_records']
         activity = target_focus['activity']
         short_activity = activity.partition('の')[2] or activity
         activity_forms = '|'.join(re.escape(form) for form in (activity, short_activity))
         appraisal = prior.rsplit('の', 1)[-1]
-        assistant_uncertainty = can_receive_openly and re.fullmatch(
+        assistant_uncertainty = can_receive_openly and no_history and re.fullmatch(
             rf'[^。！？\r\n]*{re.escape(appraisal)}ということ[、，]\s*Emlis\s*も(?:存じます|存じ上げております)。\s*'
             rf'ただ[、，](?:{activity_forms})たくなる(?:具体的な)?場面については[、，]\s*'
             r'まだ\s*Emlis\s*も分かりませんでした。', visible)
-        flattened_preference = free_opening and appraisal.endswith('好きだ') and re.fullmatch(
+        flattened_preference = free_opening and no_history and appraisal.endswith('好きだ') and re.fullmatch(
             rf'[^。！？\r\n]*{re.escape(appraisal)}ったという気持ち[、，]\s*Emlis\s*は受け取りました。\s*'
             rf'その一方で[、，](?:{activity_forms})たくなる場面はまだ分からないというお気持ちも[、，]\s*'
             r'Emlis\s*は大切にしています。', visible)
@@ -2056,7 +2058,7 @@ def preserve_self_understanding_opening_time(reply, material):
             open_focus = rf'どんな場面なら(?:{activity_forms})たくなる(?:の)?か'
             assistant_uncertainty = assistant_uncertainty or (can_receive_openly and re.fullmatch(
                 rf'ただ[、，]{open_focus}は?[、，]\s*まだ\s*Emlis\s*(?:には|も)分かりませんでした。', closing))
-            flattened_preference = flattened_preference or (free_opening and re.fullmatch(
+            flattened_preference = flattened_preference or (free_opening and no_history and re.fullmatch(
                 rf'その気持ち[、，]\s*Emlis\s*も受け止めました。[ \t\r\n]*一方で[、，]'
                 rf'{open_focus}は?まだ分からないという点も[、，]\s*大切にしていることとして伝わりました。', closing))
         if assistant_uncertainty or flattened_preference:
@@ -2205,9 +2207,18 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
         report = _SELF_UNDERSTANDING_REPORTED_WISH.fullmatch(answer['text'].strip())
-        if (report is not None and not source['past_user_records']
-                and report['wish'] in visible
-                and re.search(r'あなた[がは][^。！？\r\n]{0,80}(?:思い浮かべ|気[づ付]け?|捉えられ)', visible)):
+        if report is None or report['wish'] not in visible:
+            return reply
+        reassigned = r'あなた[がは][^。！？\r\n]{0,80}(?:思い浮かべ|気[づ付]け?|捉えられ)'
+        if source['past_user_records']:
+            # With earlier records, require a direct attribution to this
+            # speaker's current report before replacing an inferred insight.
+            if _HISTORY_AUTHORED_TIME.search(visible) or re.search(r'(?:前|過去)の記録', visible):
+                return reply
+            speakers = (report['speaker'], _SELF_UNDERSTANDING_REPORT_SPEAKER[report['speaker']])
+            names = '|'.join(map(re.escape, speakers))
+            reassigned = rf'\A(?:{names})の言葉から[、，]\s*{reassigned}'
+        if re.search(reassigned, visible):
             return replace(reply, text=grounded_answer)
         return reply
     original = source['current']
