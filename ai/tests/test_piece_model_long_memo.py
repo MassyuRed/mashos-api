@@ -53,6 +53,9 @@ WRITTEN_LABEL_SCHEDULE = ('試作用に「後から開ける」と書きまし�
                           '私が今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。'
                           '会場係から当日の集合場所はまだ聞いていません。')
 WRITTEN_CORNER_LABEL_SCHEDULE = WRITTEN_LABEL_SCHEDULE.replace('「後から開ける」', '『後から開ける』')
+WRITTEN_TOGETHER = (
+    '私が今回の記録に残したいのは、開場時刻が分かれば入口の案内を引き受ける予定だということです。'
+    'わたしが今回の記録に残しておきたいのは、片付けの係を引き受けるかどうかはまだ決めていないことです。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
 WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
@@ -113,6 +116,9 @@ def saved_request(*, focus=FOCUS, tier='free'):
     pytest.param(FOCUS + '\n' + WRITTEN_LABEL_SCHEDULE, WRITTEN_LABEL_SCHEDULE,
                  WRITTEN_LABEL_SCHEDULE.replace('引き受ける予定だという', '引き受けた'),
                  3, id='schedule-with-written-label'),
+    pytest.param(FOCUS + '\n' + WRITTEN_TOGETHER, WRITTEN_TOGETHER,
+                 WRITTEN_TOGETHER.replace('かどうかはまだ決めていない', 'ことを決めた'),
+                 2, id='two-choices-in-one-paragraph'),
     pytest.param(WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ決めていない', 'ことを決めた'),
@@ -195,6 +201,9 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_LABEL_SCHEDULE, FOCUS, True, id='free-schedule-with-written-label'),
     pytest.param('plus', WRITTEN_CORNER_LABEL_SCHEDULE, FOCUS, True, id='plus-schedule-with-written-label'),
     pytest.param('premium', WRITTEN_LABEL_SCHEDULE, FOCUS, True, id='premium-schedule-with-written-label'),
+    pytest.param('free', WRITTEN_TOGETHER, FOCUS, True, id='free-two-choices-in-one-paragraph'),
+    pytest.param('plus', WRITTEN_TOGETHER, FOCUS, True, id='plus-two-choices-in-one-paragraph'),
+    pytest.param('premium', WRITTEN_TOGETHER, FOCUS, True, id='premium-two-choices-in-one-paragraph'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):
@@ -246,6 +255,7 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
 @pytest.mark.parametrize('unclear', [
     WRITTEN_CHOICE + '\n' + SECOND_WRITTEN_CHOICE,
     WRITTEN_CHOICE + '\n' + WRITTEN_OPEN_CHOICE,
+    WRITTEN_TOGETHER.replace('。わたしが', '。\nわたしが'),
     WRITTEN_CHOICE + '\n' + WRITTEN_PLAN,
     WRITTEN_PLAN + '\n' + WRITTEN_NEGATIVE_PLAN,
     WRITTEN_CHOICE + '\n' + WRITTEN_SCHEDULE,

@@ -148,8 +148,8 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     """Read a distinct author-written focus from an oversized thought field.
 
     A complete paragraph keeps the writer's account, condition and caveats
-    together. It may be selected only when the writer has marked a unique
-    focus and it fits the existing Piece text envelope.
+    together. Select one paragraph with an authored focus when it fits the
+    existing Piece text envelope.
     """
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
     from piece_v2_content_policy import ENVELOPES
@@ -180,7 +180,8 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
                 _WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
                 for sentence in sentences):
             focal_paragraphs.append(paragraph)
-        written_choices.extend(paragraph for sentence in sentences if _WRITTEN_MEMO_CHOICE.fullmatch(sentence))
+        if any(_WRITTEN_MEMO_CHOICE.fullmatch(sentence) for sentence in sentences):
+            written_choices.append(paragraph)
     # The author's explicit choice takes priority over other focused sentences.
     # Competing explicit choices cannot fall back to a different paragraph.
     choices = written_choices or focal_paragraphs

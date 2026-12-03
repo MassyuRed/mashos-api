@@ -313,8 +313,14 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
 
 
-@pytest.mark.parametrize('reason_from_answer', [True, False], ids=['reason-in-second-answer', 'reason-in-original'])
-def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(mapped_thread, reason_from_answer):
+@pytest.mark.parametrize('reason_from_answer,second_text,keep_map', [
+    pytest.param(True, f'{POSITIVE}ので、私は{TARGET}を買いました。', True, id='reason-in-second-answer'),
+    pytest.param(False, 'その時は怖かった。', True, id='reason-in-original'),
+    pytest.param(False, 'まだ分かりません。', True, id='second-answer-unknown'),
+    pytest.param(False, f'{NEGATIVE}ので、私は{TARGET}を買いませんでした。', False, id='second-answer-contrary'),
+])
+def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(
+        mapped_thread, reason_from_answer, second_text, keep_map):
     db, owner, current, earlier, _, _, insert, service, calls, _ = mapped_thread
     service.natural_questions_enabled = True
     memo = HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。'
@@ -335,18 +341,24 @@ def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(map
         idempotency_key='map-continue'))
     question_two = continued['pending_question']['question_id']
     assert question_one != question_two
-    second_text = f'{POSITIVE}ので、私は{TARGET}を買いました。' if reason_from_answer else 'その時は怖かった。'
     finished = run(service.answer(owner, thread, question_id=question_two, expected_revision=continued['revision'],
         idempotency_key='map-second', answer_text=second_text))
     assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 2
     text = finished['current_observation']['text']
-    assert (ANSWER_MAP_LINE if reason_from_answer else MAP_LINE) in text
-    if not reason_from_answer:
-        assert ANSWER_MAP_LINE not in text
+    assert (MAP_LINE in text) is (keep_map and not reason_from_answer)
+    assert (ANSWER_MAP_LINE in text) is (keep_map and reason_from_answer)
     assert run(service.get(owner, current)) == finished
     saved_pairs = [(item['question_id'], item['text']) for item in finished['timeline'] if item['kind'] == 'ANSWER']
     assert saved_pairs == [(question_one, first_text), (question_two, second_text)]
-    if not reason_from_answer:
+    if second_text == 'まだ分かりません。':
+        assert not finished['meaning_updated'] and not finished['can_continue'] and not finished['pending_question']
+        snapshot = run(service.store.read(owner, input_id=current))
+        checkpoints = [row['payload'] for row in snapshot['events'] if row['kind'] == 'MEANING_UPDATE']
+        assert checkpoints[-1]['answer_update']['disposition'] == 'NO_MATERIAL_UPDATE'
+        receptions = [row['payload']['watashi_map_reception'] for row in snapshot['events']
+                      if row['kind'] == 'OBSERVATION' and row['payload'].get('watashi_map_reception')]
+        assert [ref[1] for ref in receptions[-1]['answer_refs']] == [question_one, question_two]
+    if keep_map and not reason_from_answer:
         db.query('update public.emotions set is_secret=true where id=$1', [earlier])
         reopened = run(service.get(owner, current))
         assert reopened['revision'] == finished['revision']

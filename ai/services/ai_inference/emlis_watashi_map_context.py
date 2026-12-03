@@ -11,7 +11,7 @@ from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import 
     _semantic_display_sentences,
 )
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
-from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _THEN
+from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _THEN, _UNKNOWN
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 from publish_governance import parse_iso_utc
 from supabase_client import sb_get
@@ -42,8 +42,11 @@ def _choice_key(choice):
     return choice[0], _choice_condition_key(choice[2][0]), choice[3]
 
 
-def _is_standalone_past_feeling(answer):
+def _keeps_original_choice(answer):
     text = answer.strip().rstrip('。．.')
+    # A standalone acknowledgement of uncertainty adds no choice evidence.
+    if _UNKNOWN.fullmatch(text):
+        return True
     time = _THEN.match(text)
     return (time is not None and '本当は' not in text and '実際は' not in text
             and source_context_allows_finite_hints(text) and _FEELING.fullmatch(text[time.end():]) is not None)
@@ -202,7 +205,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         return None
     current = _answered_choice(original, answers) if answers else None
     answered = current is not None
-    if not answered and all(_is_standalone_past_feeling(answer) for answer in answers):
+    if not answered and all(_keeps_original_choice(answer) for answer in answers):
         current = _current_choice(original)
     if current is None:
         return None
