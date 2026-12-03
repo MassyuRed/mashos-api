@@ -259,7 +259,7 @@ async def get_detail(
     observed = family == 'self_structure' and observed_enabled()
     observed_tier = None
     if observed:
-        from analysis_cumulative_service import map_report_for_plan, read_watashi_map_report
+        from analysis_cumulative_service import map_continuation_fields, map_report_for_plan, read_watashi_map_report
         row, observed_tier, matched = await read_watashi_map_report(
             me, rid, month=month, include_branches=include_branches, include_overflow=include_overflow)
         if row is not None:
@@ -267,8 +267,7 @@ async def get_detail(
             result = dict(status='ok', item=item, map_subscription_tier=observed_tier)
             if scoped:
                 result['_map_plan_projected'] = True
-                if row.get('_map_saved_has_overflow'):
-                    result['map_has_overflow'] = True
+                result.update(map_continuation_fields(row))
             return result
         if matched:
             raise HTTPException(404, 'analysis_report_unavailable')

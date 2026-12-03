@@ -78,6 +78,50 @@ def test_grouped_merge_reads_shelf_height_from_two_completed_choices(variation):
     assert len(proof['witnessed_grouped_merge_choices']['edges']) == 1
 
 
+@pytest.mark.parametrize('variation', [
+    'written', 'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical',
+])
+def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation):
+    condition = '作業の終わりに別の人が戸締まりを担当できた'
+    target = '会場の案内札を貼る係'
+    accepted = f'{condition}ので、私は{target}を引き受けました。'
+    refused = f'{condition.removesuffix("た")}なかったので、私は{target}を引き受けませんでした。'
+    if variation == 'other-actor':
+        accepted = accepted.replace('私は', '姉は')
+    if variation == 'wish':
+        accepted = accepted.replace('引き受けました', '引き受けたいと思いました')
+    qualification = {'withdrawn': '先ほど書いたのは誤りでした。',
+                     'hypothetical': 'これは実際に起きたことではなく、次回こうしたいと考えた話です。'}
+    long_action = accepted + '\n' + qualification.get(variation, '') + '\nその日の作業に使った材料も記録しておきました。' * 50
+    if variation == 'contradiction':
+        long_action += f'\n{condition}ので、私は{target}を引き受けませんでした。'
+    fields = [dict(field=i, record=i, field_path='memo_action', text=text, source_role='ORIGINAL_INPUT',
+                   fragment_is_complete_field=True) for i, text in enumerate((long_action, refused), 1)]
+    nodes = [dict(node_id=f'n{i}', node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF',
+                  units=[dict(source_mode=mode, unknowns=[], evidence=[dict(field=i, quote=quote)])])
+             for i, (quote, mode) in enumerate(((accepted, 'PERSON_JUDGMENT'), (refused, 'RECORDED')), 1)]
+    leaf_roots = [] if variation == 'unselected' else [dict(field=1, quote=accepted, scalar_range=[0, len(accepted)])]
+    material = dict(fields=fields, field_manifest=fields, leaf_source_index=leaf_roots)
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained)
+    if variation != 'written':
+        assert axes == retained == []
+        return
+
+    axis, = axes
+    assert f'{target}を引き受ける条件' == axis['title']
+    assert condition + 'かどうか' in axis['criterion']
+    assert '戸締まりを担当できなかったので' in axis['description']
+    assert f'{target}を引き受けませんでした。' in axis['description']
+    group = retained[0][1]['witnessed_grouped_merge_choices']
+    assert [w['units'][0]['evidence'][0]['quote'] for w in group['nodes']] == [accepted, refused]
+    edge, = group['edges']
+    assert edge['relation_kind'] == 'CONTEXT_CONTRAST' and len(edge['label']) <= 80
+    assert material['fields'][0]['text'] == long_action
+
+
 @pytest.mark.parametrize(('positive_condition', 'negative_condition', 'opposite_outcome', 'expected'), [
     ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', False, True),
     ('返す時刻を午後3時までと決められた', '返す時刻が決まらなかった', False, True),

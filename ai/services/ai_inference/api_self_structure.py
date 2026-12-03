@@ -305,6 +305,7 @@ class CumulativeMapMetadata(BaseModel):
     map_subscription_tier: Optional[Literal['free', 'plus', 'premium']] = None
     map_plan_scoped: bool = False
     map_has_overflow: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
+    map_continuation_unconfirmed: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
     snapshot_month: Optional[str] = None
     captured_at: Optional[str] = None
 
@@ -1481,6 +1482,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         map_retained_read: Optional[str] = Header(default=None, alias="X-Watashi-Map-Retained-Read"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
         map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
+        map_continuation_status: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Status"),
         ensure: bool = Query(
             default=True,
             description="If true, regenerate when stale/missing",
@@ -1565,7 +1567,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureLatestEnsureResponse(**map_response_for_renderer(
-                result, map_renderer, map_structure_relations))
+                result, map_renderer, map_structure_relations, map_continuation_status))
 
         # ---- Resolve report_mode (with subscription gating; fail-closed) ----
         effective_report_mode = "standard"
@@ -1855,6 +1857,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
         map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
+        map_continuation_status: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Status"),
     ) -> SelfStructureMonthlyEnsureResponse:
         """Ensure the current month's distributed MyProfile monthly report exists.
 
@@ -1895,7 +1898,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureMonthlyEnsureResponse(**map_response_for_renderer(
-                result, map_renderer, map_structure_relations))
+                result, map_renderer, map_structure_relations, map_continuation_status))
 
         # ---- Resolve report_mode (with subscription gating; fail-closed) ----
         # Spec v2: free users cannot view MyProfile self-structure reports.

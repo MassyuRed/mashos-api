@@ -137,8 +137,11 @@ def _legacy_semantic_projection(projection, saved_text=None):
         accessibility_linear_order=projection['accessibility_linear_order'])
 
 
-def map_response_for_renderer(payload, renderer, structure_relations=None):
+def map_response_for_renderer(payload, renderer, structure_relations=None, continuation_status=None):
     """Compatibility only; no generation, storage rewrite, or evidence change."""
+    if payload.get('map_continuation_unconfirmed') and continuation_status != 'v1':
+        # These clients would otherwise export the base map without its saved branches.
+        raise HTTPException(503, 'analysis_saved_branches_unavailable', headers={'Cache-Control': 'private, no-store'})
     scoped = payload.get('_map_plan_projected', False)
     if scoped:
         payload = deepcopy(payload)
@@ -413,17 +416,28 @@ async def _saved_branch_display(owner, row, projection, *, include_overflow):
         fields.append(f'first_item:{_MAP_ITEMS_PATH}->0')
     if candidates:
         fields.append(_MAP_BRANCHES_SELECT)
+    # None means the paid base report can be shown while export completeness is unconfirmed.
+    unavailable = None if include_overflow else False
     try:
         saved = await _saved_branch_review(owner, row, projection, fields)
     except (HTTPException, httpx.RequestError, ValueError, RuntimeError):
-        # The original paid report is already available.
-        return (), False
-    if not saved:
-        return (), False
+        return (), unavailable
+    if saved is None:
+        return (), unavailable
     branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
     scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
-    return branch_edges, (check_overflow and _valid_overflow_item(saved.get('first_overflow'), *scope)
-        or check_items and _valid_overflow_item(saved.get('first_item'), *scope, page_only=True))
+    has_overflow = False
+    for key, checked in (('first_overflow', check_overflow), ('first_item', check_items)):
+        if not checked:
+            continue
+        if key not in saved:
+            return branch_edges, None
+        item = saved[key]
+        if item is not None:
+            if not _valid_overflow_item(item, *scope, page_only=key == 'first_item'):
+                return branch_edges, None
+            has_overflow = True
+    return branch_edges, has_overflow
 
 
 def map_projection_for_plan(projection, tier, *, branch_edges=()):
@@ -476,9 +490,8 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
 
 def map_report_for_plan(row, tier):
     branch_edges = row.get('_map_saved_branch_edges', ())
-    if '_map_saved_branch_edges' in row or '_map_saved_has_overflow' in row:
-        row = {key: value for key, value in row.items()
-               if key not in {'_map_saved_branch_edges', '_map_saved_has_overflow'}}
+    row = {key: value for key, value in row.items() if key not in {
+        '_map_saved_branch_edges', '_map_saved_has_overflow', '_map_saved_continuation_unconfirmed'}}
     content = row['content_json']
     if 'structure_relations' in content:
         content = dict(content)
@@ -558,7 +571,9 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
                     owner, row, projection, include_overflow=include_overflow)
                 if branches:
                     row = dict(row, _map_saved_branch_edges=branches)
-                if has_overflow:
+                if has_overflow is None:
+                    row = dict(row, _map_saved_continuation_unconfirmed=True)
+                elif has_overflow:
                     row = dict(row, _map_saved_has_overflow=True)
             visible.append(row)
         if include_branches or len(visible) < len(result['items']):
@@ -1186,6 +1201,14 @@ async def has_watashi_map_plan(user_id):
     return watashi_map_plan_allowed(result['subscription_tier'])
 
 
+def map_continuation_fields(row):
+    if row.get('_map_saved_continuation_unconfirmed'):
+        return {'map_continuation_unconfirmed': True}
+    if row.get('_map_saved_has_overflow'):
+        return {'map_has_overflow': True}
+    return {}
+
+
 async def _continue_shared_map(owner, payload, *, include_overflow):
     """Decorate the saved result after sharing the generation with every caller."""
     if not payload.get('_map_plan_projected') or not watashi_map_plan_allowed(payload['map_subscription_tier']):
@@ -1195,17 +1218,17 @@ async def _continue_shared_map(owner, payload, *, include_overflow):
         saved = await read_maps(owner, report_id=report_id, month=payload['snapshot_month'], limit=1,
                                 include_branches=True, include_overflow=include_overflow)
     except (HTTPException, httpx.RequestError):
-        return payload
+        return dict(payload, map_continuation_unconfirmed=True) if include_overflow else payload
     tier = saved['subscription_tier']
     if tier != payload['map_subscription_tier']:
         return _response(None, monthly=bool(payload['snapshot_month']), tier=tier)
-    if not saved['items']:
-        return payload
-    row = saved['items'][0]
-    if row['id'] == report_id and (row.get('_map_saved_branch_edges') or row.get('_map_saved_has_overflow')):
+    row = next(iter(saved['items']), None)
+    if row is None or row['id'] != report_id:
+        return dict(payload, map_continuation_unconfirmed=True) if include_overflow else payload
+    continuation = map_continuation_fields(row)
+    if row.get('_map_saved_branch_edges') or continuation:
         projected, _ = map_report_for_plan(row, tier)
-        return dict(payload, meta=projected['content_json']['watashiMap'],
-                    **({'map_has_overflow': True} if row.get('_map_saved_has_overflow') else {}))
+        return dict(payload, meta=projected['content_json']['watashiMap'], **continuation)
     return payload
 
 
@@ -1799,7 +1822,7 @@ async def _queue_map_update_notification(owner, row):
 
 def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analysis_unavailable=False):
     scoped = False
-    overflow = row and row.get('_map_saved_has_overflow') and watashi_map_plan_allowed(tier)
+    continuation = map_continuation_fields(row) if row and watashi_map_plan_allowed(tier) else {}
     if row:
         row, scoped = map_report_for_plan(row, tier)
     insufficient = row is None and coverage is not None and coverage['source_count'] > 0
@@ -1816,8 +1839,8 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
         **({'_map_plan_projected': True} if scoped else {}))
     if row and row.get('_map_structure_relations'):
         payload['_map_structure_relations'] = row['_map_structure_relations']
-    if scoped and overflow:
-        payload['map_has_overflow'] = True
+    if scoped:
+        payload.update(continuation)
     if analysis_unavailable:
         payload.update(reason=NO_ACCEPTED_MAP_STRUCTURE, refresh_status='failed')
         if not row:

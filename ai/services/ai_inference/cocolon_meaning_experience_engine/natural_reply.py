@@ -3093,6 +3093,11 @@ _INITIAL_REPORTED_RELIEF = re.compile(
     r'[、，]安心しました。(?P<reason>[^。！？「」『』、，\r\n]{2,80}できた)からです。?')
 
 
+_INITIAL_REPORTED_RELIEF_LABEL_RESTATEMENT = re.compile(
+    r'ことで[、，](?:心が|その(?:瞬間|とき|時)に)?'
+    r'(?:平穏な|穏やかな)気持ちにな(?:れ|られ)たのですね。')
+
+
 def _receive_initial_reported_relief(reply, original):
     """Have Emlis respond to the stated reason for relief."""
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -3106,11 +3111,13 @@ def _receive_initial_reported_relief(reply, original):
     if not source_context_allows_finite_hints(reason) or _WRITER_RELATIVE_REASON.search(reason):
         return reply
     restatement = f'{report}、安心されたんですね。'
-    inferred_anxiety = f'{reason}ことで、その不安が和らぎ、平穏な気持ちになられたのですね。'
+    if not reply.text.startswith(restatement + reason):
+        return reply
+    tail = reply.text[len(restatement + reason):]
+    inferred_anxiety = 'ことで、その不安が和らぎ、平穏な気持ちになられたのですね。'
     generic_followup = 'も、そのように丁寧に確認し合えた瞬間が、とても心地よいものだと感じます。'
-    if not reply.text.startswith(restatement) or reply.text[len(restatement):] not in (
-        f'{reason}ことが、その平穏な気持ちにつながったのですね。',
-        f'{reason}ことで、心が平穏な気持ちになれたのですね。',
+    if not _INITIAL_REPORTED_RELIEF_LABEL_RESTATEMENT.fullmatch(tail) and tail not in (
+        'ことが、その平穏な気持ちにつながったのですね。',
         inferred_anxiety,
         f'{inferred_anxiety}Emlis {generic_followup}',
         f'{inferred_anxiety}Emlis{generic_followup}',
@@ -4089,10 +4096,12 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 return received
     original = material['current']
     records = material.get('past_user_records', ())
+    if not records:
+        received = _receive_initial_reported_relief(reply, original)
+        if received != reply:
+            return received
     if free_reception and not records:
         received = _preserve_past_joy_and_current_loneliness(reply, original)
-        if received == reply:
-            received = _receive_initial_reported_relief(reply, original)
         if received == reply:
             received = _receive_initial_self_understanding(reply, original)
         if received == reply:

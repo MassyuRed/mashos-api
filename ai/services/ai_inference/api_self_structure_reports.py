@@ -52,6 +52,7 @@ class SelfStructureReportDetailResponse(BaseModel):
     map_subscription_tier: Optional[Literal['free', 'plus', 'premium']] = None
     map_plan_scoped: bool = False
     map_has_overflow: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
+    map_continuation_unconfirmed: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def register_self_structure_report_routes(app: FastAPI) -> None:
@@ -86,6 +87,7 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
         map_continuation_items: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Items"),
+        map_continuation_status: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation-Status"),
     ) -> SelfStructureReportDetailResponse:
         """Current owner for Self Structure report detail."""
         me = await _require_user_id(authorization)
@@ -102,7 +104,8 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         )
         from analysis_cumulative_service import map_response_for_renderer
         response.headers['Cache-Control'] = 'private, no-store'
-        return SelfStructureReportDetailResponse(**map_response_for_renderer(payload, map_renderer, map_structure_relations))
+        return SelfStructureReportDetailResponse(**map_response_for_renderer(
+            payload, map_renderer, map_structure_relations, map_continuation_status))
 
     @app.get("/self-structure/reports/{report_id}/branches")
     async def get_map_branches(

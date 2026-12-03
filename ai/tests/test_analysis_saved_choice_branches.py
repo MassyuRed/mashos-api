@@ -185,6 +185,55 @@ def test_overflow_opt_in_and_same_saved_report_pages(monkeypatch, overflow_map):
         assert client.get(f'{detail}/branches?offset=25', headers=headers).status_code == 422
 
 
+
+@pytest.mark.parametrize('has_continuation', [False, True])
+def test_initial_overflow_lookup_failure_keeps_base_but_cannot_look_complete(monkeypatch, overflow_map, has_continuation):
+    import api_account_visibility
+    import api_self_structure
+    from api_self_structure_reports import register_self_structure_report_routes
+
+    row, proof, entries = overflow_map
+    select = install_overflow_read(monkeypatch, row, proof, entries if has_continuation else [])
+    healthy_read = select.side_effect
+    select.side_effect = httpx.ReadTimeout('isolated lookup timeout')
+    user = AsyncMock(return_value=OWNER)
+    monkeypatch.setattr(api_account_visibility, '_resolve_user_id_from_token', user)
+    monkeypatch.setattr(api_self_structure, '_resolve_user_id_from_token', user)
+    app = FastAPI()
+    api_self_structure.register_self_structure_routes(app)
+    register_self_structure_report_routes(app)
+    detail = f'/self-structure/reports/{REPORT}'
+    headers = {'Authorization': 'Bearer isolated-token', 'X-Watashi-Map-Renderer': 'semantic.v3',
+               'X-Watashi-Map-Continuation': 'v1', 'X-Watashi-Map-Continuation-Items': 'v1'}
+    status_headers = {**headers, 'X-Watashi-Map-Continuation-Status': 'v1'}
+    with TestClient(app) as client:
+        assert client.get(detail, headers=headers).status_code == 503
+        assert client.get('/self-structure/latest?ensure=false', headers=headers).status_code == 503
+        assert client.get(f'{detail}/branches', headers=status_headers).status_code == 503
+
+        responses = (client.get(detail, params={'month': '2026-11'}, headers=status_headers),
+                     client.get('/self-structure/latest?ensure=false', headers=status_headers),
+                     client.post('/self-structure/monthly/ensure', headers=status_headers, json={'include_secret': True}))
+        for response in responses:
+            assert response.status_code == 200
+            assert response.json()['map_continuation_unconfirmed'] is True
+            assert 'map_has_overflow' not in response.json()
+        map_from_detail = responses[0].json()['item']['content_json']['watashiMap']
+        assert map_from_detail == responses[1].json()['meta'] == responses[2].json()['meta']
+        assert map_from_detail['projection_of'] == proof['projection_of']
+        assert 'n5' not in map_from_detail['accessibility_linear_order']
+
+        select.side_effect = healthy_read
+        # The restored saved graph contains the original in-graph branch as well.
+        for caller in (headers, status_headers):
+            response = client.get(detail, params={'month': '2026-11'}, headers=caller)
+            assert response.status_code == 200
+            saved = response.json()
+            assert 'map_continuation_unconfirmed' not in saved
+            assert saved.get('map_has_overflow', False) is has_continuation
+            assert 'n5' in saved['item']['content_json']['watashiMap']['accessibility_linear_order']
+
+
 def test_overflow_respects_paid_retained_and_owner_guards(monkeypatch, overflow_map):
     row, proof, entries = overflow_map
     select = install_overflow_read(monkeypatch, row, proof, entries, tier='free')

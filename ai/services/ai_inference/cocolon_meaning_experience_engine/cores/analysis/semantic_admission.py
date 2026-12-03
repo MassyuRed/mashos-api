@@ -3991,12 +3991,14 @@ def _v3_source_contrast_edge(material, nodes, axes, edges):
     return _v3_choice_contrast_edge(refs, pair, edges)
 
 
-def _v3_choice_contrast_edge(refs, pair, edges, *, units=None, compact=False):
+def _v3_choice_contrast_edge(refs, pair, edges, *, units=None, compact=False, short_label=None):
     if any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
             and {edge['from'], edge['to']} == set(refs) for edge in edges):
         return None
     arrow = '→' if compact else ' → '
     label = '／'.join(f'{condition}{arrow}{action}' for condition, action, *_ in pair)
+    if short_label is not None and not _semantic_map_text(label, 80):
+        label = short_label
     if not _semantic_map_text(label, 80):
         return None
     left, right = units if units is not None else [ref + '.u1' for ref in refs]
@@ -4792,7 +4794,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             continue
         _semantic_v14_visible_text(prepared, (title, visible['description']), quotes)
         added_edges = []
-        for left, right, *_ in pairs:
+        for left, right, _, _, condition_label in pairs:
             endpoints = {left[0], right[0]}
             if any(edge['relation_kind'] in ('CONTEXT_CONTRAST', 'CRITERION_EXPRESSION')
                    and {edge['from'], edge['to']} == endpoints for edge in edges):
@@ -4803,6 +4805,10 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             if edge is None and godan and _set_time_contrast(left[3][0], right[3][0]):
                 # Keep both written conditions and choices by compacting only the arrow spacing.
                 edge = _v3_choice_contrast_edge([left[0], right[0]], pair, graph_edges, units=units, compact=True)
+            if edge is None and godan:
+                # The body and both endpoints keep the complete written cases.
+                edge = _v3_choice_contrast_edge([left[0], right[0]], pair, graph_edges, units=units,
+                    short_label=f'{condition_label}で{verb}かが分かれた')
             if edge is None:
                 break
             added_edges.append(edge)
@@ -4979,6 +4985,8 @@ def _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, b
 
 def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
     if prepared.map_correction_sources_json or prepared.active_source_updates:
         return []
     record_fields = {}
@@ -4986,6 +4994,9 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
         record_fields.setdefault(field['record'], []).append(field['field'])
     original_roots = {}
     origins = _primary_structure_origins(material, nodes)
+    shown_sentences = _semantic_display_sentences(material)
+    leaf_quotes = {(root['field'], root['quote']) for root in material.get('leaf_source_index', ())}
+    action_sentences = {}
     for node, unit, field, quote in origins.values():
         number = field['field']
         same_record_fields = record_fields[field['record']]
@@ -5000,6 +5011,20 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
                 and field.get('fragment_is_complete_field')
                 and (recorded_action or (field['field_path'] == 'memo' and same_record_fields == [number]))):
             original_roots.setdefault(number, (quote, node['node_id']))
+        elif (node['perspective'] == 'SELF' and field['source_role'] == 'ORIGINAL_INPUT'
+                and field['field_path'] == 'memo_action' and len(quote) <= 80
+                and unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT') and not unit['unknowns']
+                and all(root['field'] in same_record_fields for root in unit['evidence'])
+                and field['text'].startswith(quote) and field['text'].count(quote) == 1
+                and (number, quote) in leaf_quotes and quote in shown_sentences.get(number, ())):
+            # The leaf and merge both selected this standalone authored action.
+            # The finite reader still has to prove a completed first-person choice.
+            sentence_field = dict(field, text=quote)
+            following = next(iter(_semantic_qualification_spans(field['text'][len(quote):].lstrip())), '')
+            if (source_context_allows_finite_hints(following)
+                    and _original_complete_choice(sentence_field, quote, shown_sentences) is not None):
+                original_roots.setdefault(number, (quote, node['node_id']))
+                action_sentences[number] = sentence_field
 
     witnesses, source_nodes, edges, bindings = [], {}, [], []
     for number, (quote, source_node) in sorted(original_roots.items()):
@@ -5011,8 +5036,25 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
         witnesses.append(dict(node_id=ref, node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF', meaning='',
             units=[dict(evidence=[dict(field=number, quote=quote)], source_mode='RECORDED', unknowns=[])]))
         source_nodes[ref] = source_node
-    exact = _v3_read_original_choice_groups(prepared, material, witnesses, edges, bindings, godan=True,
-                                            unshown_outcomes=unshown_outcomes)
+    comparison_material = material
+    comparison_outcomes = unshown_outcomes
+    if action_sentences:
+        comparison_material = dict(material, fields=[action_sentences.get(field['field'], field)
+                                                    for field in material['fields']])
+        comparison_outcomes = {target: list(outcomes) for target, outcomes in (unshown_outcomes or {}).items()}
+        for number, field in action_sentences.items():
+            # The additional text can disprove the contrast even when it was
+            # not selected as one of the visible, leaf-witnessed cases.
+            for sentence in shown_sentences[number] - {field['text']}:
+                sentence_field = dict(field, text=sentence)
+                if (choice := _original_complete_choice(sentence_field, sentence, shown_sentences)) is not None:
+                    target, _, outcome, _ = choice
+                    comparison_outcomes.setdefault(target, []).append((_original_choice_condition(sentence), outcome))
+                elif (concession := _scoped_concession_to_choice(sentence_field)) is not None:
+                    target, condition, outcome = concession
+                    comparison_outcomes.setdefault(target, []).append((condition, outcome))
+    exact = _v3_read_original_choice_groups(prepared, comparison_material, witnesses, edges, bindings, godan=True,
+                                            unshown_outcomes=comparison_outcomes)
     if not exact:
         return []
     _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindings, source_nodes)
