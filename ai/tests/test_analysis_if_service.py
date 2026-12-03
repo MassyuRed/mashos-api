@@ -246,6 +246,76 @@ async def test_route_preserves_the_persons_conditions_before_saving(setup, resul
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('result', ('authored', 'mixed', 'omitted', 'combined', 'renamed', 'duplicated', 'intent'))
+async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup, result):
+    base, rpc = setup
+    written = ['金曜の休憩に焼き窯を見に行く。', '土曜に見に行き、帰りは寄り道しない。']
+    if result == 'mixed':
+        written.pop()
+    body = dict(request_body(base), branch_intent_text='陶芸の展示に無理なく立ち寄りたい。',
+                scenario_choice_texts=written)
+
+    def model_result(prepared):
+        proposed = packet(prepared)
+        first, second = proposed['scenarios']
+        for number, (scenario, text) in enumerate(zip((first, second), written), 3):
+            scenario['label'] = text
+            scenario['nodes'][1].update(origin='USER_CHOICE', text=text, source_refs=[number])
+        if result in {'omitted', 'intent'}:
+            second['label'] = '帰り道に寄り道して会場へ向かう'
+            second['nodes'][1].update(origin='SIMULATED_EXTENSION',
+                text='帰り道に寄り道して会場へ向かう。', source_refs=[1])
+            if result == 'intent':
+                second['nodes'][1].update(origin='USER_CHOICE', text=body['branch_intent_text'])
+        elif result == 'combined':
+            first['nodes'].insert(2, {**second['nodes'][1], 'node_id': 'second-choice'})
+        elif result == 'renamed':
+            second['label'] = '土曜に出かけ、帰り道にも寄り道する'
+        elif result == 'duplicated':
+            second['nodes'][1].update(text=written[0], source_refs=[3])
+        elif result == 'mixed':
+            second['label'] = '展示の担当者に写真を見せてもらう'
+            second['nodes'][1]['text'] = '都合が合えば展示の担当者に写真を見せてもらう。'
+        return response(prepared, proposed)
+
+    model = AsyncMock(side_effect=model_result)
+    if result in {'authored', 'mixed'}:
+        created = await service.create_scenario_set(OWNER, body, model_source=model)
+        shown = created['projection']['scenarios']
+        assert [entry['visible_label'] for entry in shown[:len(written)]] == written
+        assert [entry['nodes'][1]['origin'] for entry in shown] == [
+            'USER_CHOICE', 'USER_CHOICE' if result == 'authored' else 'SIMULATED_EXTENSION']
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=shown[0]['scenario_ref'], user_note='予定を見てから決める。',
+            idempotency_key='save-route-for-pottery'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+        assert saved['selected_scenario_label'] == written[0]
+    else:
+        with pytest.raises(HTTPException, match='analysis_if_generation_unavailable') as exc:
+            await service.create_scenario_set(OWNER, body, model_source=model)
+        assert exc.value.status_code == 422
+        assert not rpc.rows['scenario_set']
+        assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ('too_many', 'duplicate'))
+async def test_authored_choices_that_cannot_be_compared_ask_before_using_the_model(setup, case):
+    base, rpc = setup
+    first = '金曜の休憩に焼き窯を見に行く。'
+    body = dict(request_body(base, count=1 if case == 'too_many' else 2),
+                scenario_choice_texts=[first, '土曜に見に行く。' if case == 'too_many' else first[:-1]])
+    model = AsyncMock(side_effect=lambda prepared: response(prepared))
+    pending = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert pending['status'] == 'QUESTION_PENDING'
+    assert pending['clarification_request']['reason_code'] == 'analysis_if_choices_required'
+    assert not rpc.rows['scenario_set']
+    model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('choices', (duplicate_action_packet, duplicate_two_step_packet))
 async def test_duplicate_action_clarification_reuses_response_without_committing_artifact(setup, choices):
     base, rpc = setup

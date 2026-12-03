@@ -41,6 +41,10 @@ WRITTEN_PLAN = ('私が今日の記録に残したいのは、帰る時間が分
                 '前の会では時間を聞いただけです。')
 WRITTEN_NEGATIVE_PLAN = ('私が今回の記録に残しておきたいのは、返却日が決まるまでは本を貸さないつもりだということです。'
                          '返却日をまだ聞いていません。')
+WRITTEN_SCHEDULE = ('私が今日の記録に残したいのは、閉館時刻を先に確認できれば秋の展示の当番を引き受ける予定でいることです。'
+                    '春の展示では当番を引き受けました。')
+WRITTEN_NEGATIVE_SCHEDULE = ('私は前の会で本を貸しました。'
+                             'わたしが今回の記録に残しておきたいのは、受け取り場所が決まるまでは本を貸さない予定でいることです。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
 WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
@@ -86,6 +90,12 @@ def saved_request(*, focus=FOCUS, tier='free'):
     pytest.param(FOCUS + '\n' + WRITTEN_NEGATIVE_PLAN, WRITTEN_NEGATIVE_PLAN,
                  WRITTEN_NEGATIVE_PLAN.replace('貸さないつもりだという', '貸さなかった'),
                  2, id='conditional-negative-plan'),
+    pytest.param(FOCUS + '\n' + WRITTEN_SCHEDULE, WRITTEN_SCHEDULE,
+                 WRITTEN_SCHEDULE.replace('引き受ける予定でいる', '引き受けた'),
+                 2, id='conditional-schedule'),
+    pytest.param(FOCUS + '\n' + WRITTEN_NEGATIVE_SCHEDULE, WRITTEN_NEGATIVE_SCHEDULE,
+                 WRITTEN_NEGATIVE_SCHEDULE.replace('貸さない予定でいる', '貸す予定でいる'),
+                 2, id='conditional-negative-schedule'),
     pytest.param(WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ決めていない', 'ことを決めた'),
@@ -159,6 +169,9 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_PLAN, FOCUS, True, id='free-conditional-plan'),
     pytest.param('plus', WRITTEN_NEGATIVE_PLAN, FOCUS, True, id='plus-conditional-negative-plan'),
     pytest.param('premium', WRITTEN_PLAN, FOCUS, True, id='premium-conditional-plan'),
+    pytest.param('free', WRITTEN_SCHEDULE, FOCUS, True, id='free-conditional-schedule'),
+    pytest.param('plus', WRITTEN_NEGATIVE_SCHEDULE, FOCUS, True, id='plus-conditional-negative-schedule'),
+    pytest.param('premium', WRITTEN_SCHEDULE, FOCUS, True, id='premium-conditional-schedule'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):
@@ -212,6 +225,9 @@ def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
     WRITTEN_CHOICE + '\n' + WRITTEN_OPEN_CHOICE,
     WRITTEN_CHOICE + '\n' + WRITTEN_PLAN,
     WRITTEN_PLAN + '\n' + WRITTEN_NEGATIVE_PLAN,
+    WRITTEN_CHOICE + '\n' + WRITTEN_SCHEDULE,
+    '友人の日記にこうありました。「\n' + WRITTEN_NEGATIVE_SCHEDULE + '\n」',
+    '私が今回の記録に残したいのは、翌月の会の予定のことです。',
     '友人の日記にこうありました。『\n' + WRITTEN_PLAN + '\n』',
     '友人の日記にこうありました。「\n' + WRITTEN_CHOICE + '\n」',
     '友人の日記にこうありました。『\n' + WRITTEN_CHOICE + '\n』',
