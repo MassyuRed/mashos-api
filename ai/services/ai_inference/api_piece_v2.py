@@ -776,9 +776,9 @@ async def create_preview(request: Request) -> JSONResponse:
         features.require()
         from piece_v2_preview_service import PiecePreviewService, _request_snapshot
         keys = request.headers.getlist('idempotency-key')
-        replay_mode = request.headers.getlist('x-piece-preview-replay-only')
-        if (len(keys) != 1 or not keys[0].strip() or request.query_params
-                or replay_mode not in ([], ['1'])):
+        query = request.query_params.multi_items()
+        if (len(keys) != 1 or not keys[0].strip()
+                or query not in ([], [('replay_only', '1')])):
             raise PieceContractError('PIECE_REQUEST_INVALID')
         try:
             raw = await request.json()
@@ -847,7 +847,7 @@ async def create_preview(request: Request) -> JSONResponse:
             require_current=require_current_preview,
             visual_plus_editor=plus_editor and capable_renderer,
             fixed_image_format=fixed_image_format,
-            **({'replay_only': True} if replay_mode else {}),
+            **({'replay_only': True} if query else {}),
             rpc=features.wrap(_preview_rpc))
         features.require()
         public = _preview_public_response(result)

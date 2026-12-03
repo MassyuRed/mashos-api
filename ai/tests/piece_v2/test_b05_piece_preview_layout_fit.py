@@ -99,7 +99,7 @@ class PreviewFixture:
             expected_visual_recipe_hash=original['visual_recipe_hash'], max_characters=max_characters))
 
 
-@pytest.mark.parametrize('case', ['saved', 'missing', 'malformed_header'])
+@pytest.mark.parametrize('case', ['saved', 'missing', 'malformed_query', 'duplicate_query'])
 @pytest.mark.parametrize('tier', ['free', 'plus'])
 def test_http_replay_only_never_authors_a_replacement_draft(monkeypatch, case, tier):
     import api_piece_v2 as api
@@ -131,10 +131,12 @@ def test_http_replay_only_never_authors_a_replacement_draft(monkeypatch, case, t
 
     async def recover():
         headers = {'Authorization': 'Bearer synthetic', 'Idempotency-Key': ORIGINAL_KEY,
-                   'X-Piece-Image-Policy': '2',
-                   'X-Piece-Preview-Replay-Only': 'true' if case == 'malformed_header' else '1'}
+                   'X-Piece-Image-Policy': '2'}
+        params = [('replay_only', 'true' if case == 'malformed_query' else '1')]
+        if case == 'duplicate_query':
+            params.append(params[0])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
-            return await client.post('/emotion/piece/preview', headers=headers, json=fixture.request)
+            return await client.post('/emotion/piece/preview', headers=headers, params=params, json=fixture.request)
 
     reply = asyncio.run(recover())
     assert reply.headers['cache-control'] == 'no-store'
