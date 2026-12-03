@@ -2,8 +2,11 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from cocolon_meaning_experience_engine.piece_semantic_admission import (
     PIECE_FIELD_SLOTS_FORMAT, receive_piece_model_candidate,
@@ -94,6 +97,57 @@ class PreviewFixture:
         return dict(self.request, fit=dict(preview_id=original['preview_id'],
             expected_preview_revision=original['preview_revision'],
             expected_visual_recipe_hash=original['visual_recipe_hash'], max_characters=max_characters))
+
+
+@pytest.mark.parametrize('case', ['saved', 'missing', 'malformed_header'])
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+def test_http_replay_only_never_authors_a_replacement_draft(monkeypatch, case, tier):
+    import api_piece_v2 as api
+    import piece_v2_preview_service as previews
+    from piece_v2_quota import project_piece_quota
+
+    fixture = PreviewFixture(tier=tier)
+    fixture.request['requested_format'] = None
+    original = fixture.original() if case == 'saved' else None
+    saved = fixture.rows.copy()
+    issue = fixture.service.issue_original
+
+    async def issue_with_saved_rows(authorization, request, **options):
+        return await issue(authorization, request, load_record=fixture.load_record, **options)
+
+    monkeypatch.setattr(fixture.service, 'issue_original', issue_with_saved_rows)
+    monkeypatch.setattr(previews, 'PiecePreviewService', lambda: fixture.service)
+    monkeypatch.setattr(api, '_verify_bearer', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(api, '_preview_rpc', fixture.rpc)
+    monkeypatch.setattr('piece_v2_quota.read_piece_quota', AsyncMock(return_value=project_piece_quota(
+        server_tier=tier, saved_count=0, server_now=datetime.now(timezone.utc))))
+    app = FastAPI()
+    app.state.piece_v2_runtime = {
+        'requested': {'piece_v2_preview_enabled': True},
+        'ready': {'piece_v2_preview_enabled': True},
+    }
+    app.state.piece_preview_runtime = {'ttl_seconds': 300, 'renderer_version': RENDERER}
+    app.include_router(api.router)
+
+    async def recover():
+        headers = {'Authorization': 'Bearer synthetic', 'Idempotency-Key': ORIGINAL_KEY,
+                   'X-Piece-Image-Policy': '2',
+                   'X-Piece-Preview-Replay-Only': 'true' if case == 'malformed_header' else '1'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
+            return await client.post('/emotion/piece/preview', headers=headers, json=fixture.request)
+
+    reply = asyncio.run(recover())
+    assert reply.headers['cache-control'] == 'no-store'
+    if original is not None:
+        assert reply.status_code == 200, reply.text
+        assert all(reply.json()[key] == original[key] for key in (
+            'preview_id', 'preview_revision', 'row_version', 'piece_text', 'piece_text_hash',
+            'content_payload_hash', 'visual_recipe_hash'))
+    else:
+        expected = (404, 'PIECE_NOT_FOUND') if case == 'missing' else (400, 'PIECE_REQUEST_INVALID')
+        assert (reply.status_code, reply.json().get('code')) == expected
+    assert fixture.rows == saved
+    assert len(fixture.model_calls) == len(fixture.writes) == int(original is not None)
 
 
 def test_measured_piece_fit_issues_reviewed_new_body_and_replays_without_rewriting_original():

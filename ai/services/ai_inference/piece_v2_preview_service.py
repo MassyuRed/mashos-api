@@ -990,10 +990,12 @@ class PiecePreviewService:
         require_current: Callable[[], None] | None = None,
         visual_plus_editor: bool = False,
         fixed_image_format: bool = False,
+        replay_only: bool = False,
     ) -> dict:
         """Creation/replay for the explicitly requested saved-source stage.
 
-        A successful initial lookup returning None is the only creation branch.
+        A successful initial lookup returning None can create only on an
+        ordinary request. Replay-only requests must already have a draft.
         Once a row has been seen, every replay error is terminal: a later 404,
         cancellation, expiry or conflict must never fall back to generation.
         A repeat returns the persisted body/recipe without authoring or review.
@@ -1080,6 +1082,8 @@ class PiecePreviewService:
                     idempotency_key=idempotency_key, load_record=load_record,
                     expected_subscription_tier=expected_subscription_tier, allowed_renderers=allowed_renderers,
                     visual_plus_editor=visual_plus_editor)
+            if replay_only:
+                raise _error('PIECE_NOT_FOUND')
             if require_current is not None:
                 require_current()
             if fixed_image_format:
