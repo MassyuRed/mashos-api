@@ -400,6 +400,10 @@ _KOKORO_COMPLETED_RELIEF_CAUSE = (
     r'(?:て|た(?:ので|から))[、，,]?[ \t\u3000]*')
 _KOKORO_NONCURRENT_RELIEF_TIME = re.compile(
     r'昨日|きのう|おととい|一昨日|先日|先週|先月|以前|前回|当時|明日|あした|来週|来月')
+# 「昨日の朝は」 dates the statement, while 「昨日の連絡」 dates its subject.
+_KOKORO_NONCURRENT_RELIEF_OPENING = re.compile(
+    rf'(?:{_KOKORO_RELIEF_SPEAKER})?(?:{_KOKORO_NONCURRENT_RELIEF_TIME.pattern})'
+    r'(?:(?!の)|の(?:朝|昼|夕方|夜|午前|午後)(?=[は、，,]))')
 _KOKORO_WRITTEN_RELIEF = re.compile(
     r'(?:(?:今日|きょう|今朝)(?:は|[、，,])?[ \t\u3000]*)?'
     rf'(?:(?:{_KOKORO_RELIEF_SPEAKER})?(?P<completed_cause>{_KOKORO_COMPLETED_RELIEF_CAUSE})'
@@ -432,7 +436,9 @@ def _kokoro_written_joy_reason(memo):
 
 def _kokoro_written_relief(memo):
     match = _KOKORO_WRITTEN_RELIEF.fullmatch(memo)
-    return match is not None and not _KOKORO_NONCURRENT_RELIEF_TIME.search(match['completed_cause'] or '')
+    return (match is not None
+            and not _KOKORO_NONCURRENT_RELIEF_TIME.search(match['completed_cause'] or '')
+            and not _KOKORO_NONCURRENT_RELIEF_OPENING.match(memo))
 
 
 def _kokoro_reply_memo(original):
@@ -2292,7 +2298,7 @@ class EmlisThreadService:
         saved = await self._commit(user_id, snapshot, t, events, finishing_attempt=attempt)
         if observation and (watashi_map := observation['payload'].get('watashi_map_reception')):
             saved['watashi_map_binding'] = await self._read_watashi_map(user_id, saved, binding=watashi_map['binding'])
-        if (observation and observation['payload']['stage'] == 'REFINED'
+        if (observation
                 and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS
                 and (comparison := observation['payload'].get('kokoro_comparison'))):
             saved['kokoro_comparison'] = await self._read_kokoro_comparison(

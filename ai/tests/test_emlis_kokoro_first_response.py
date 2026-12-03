@@ -44,6 +44,12 @@ _CAPTURED_OTHER_JOY = '先輩は見本帳が見つかったので、うれしか
 _CAPTURED_OTHER_JOY_9B = '先輩が見つけた見本帳で、うれしかったその気持ち、Emlis も確かに受け取りました。'
 _PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
                                  '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
+_DATED_RELIEF_REPLIES = {
+    '昨日は雨が止んだので、私は少しほっとしました。': '昨日、雨が止んで少しほっとしたことを話してくれたんですね。',
+    '私は昨日雨が止んだので、少しほっとしました。': '昨日、雨が止んで少しほっとしたことを話してくれたんですね。',
+    '昨日の朝は雨が止んだので、私は少しほっとしました。': '昨日の朝、雨が止んで少しほっとしたんですね。',
+    '先月は小包が無事に着いたので、私は気が楽になりました。': '先月、小包が無事に着いて気が楽になったんですね。',
+}
 
 
 def record(user, when, emotions, *, secret=False):
@@ -67,6 +73,14 @@ def record(user, when, emotions, *, secret=False):
     pytest.param('plus', '「職員と話せてほっとしました。」と友人が言いました。', '不安', False, id='quoted-conversation'),
     pytest.param('plus', '明日話せてほっとできたらいい。', '不安', False, id='wished-conversation'),
     pytest.param('plus', '昨日職員と話せてほっとしました。', '不安', False, id='previous-occasion-conversation'),
+    pytest.param('plus', '昨日は雨が止んだので、私は少しほっとしました。', '不安', False, id='previous-stated-cause'),
+    pytest.param('plus', '私は昨日雨が止んだので、少しほっとしました。', '不安', False, id='author-leading-stated-cause'),
+    pytest.param('plus', '昨日の朝は雨が止んだので、私は少しほっとしました。', '不安', False, id='previous-morning-stated-cause'),
+    pytest.param('premium', '先月は小包が無事に着いたので、私は気が楽になりました。', '不安', False, id='older-stated-cause'),
+    pytest.param('plus', '今朝は雨が止んだので、私は少しほっとしました。', '不安', True, id='current-stated-cause'),
+    pytest.param('plus', '昨日の連絡を確認できたので、私はほっとしました。', '不安', True, id='dated-topic-stated-cause'),
+    pytest.param('plus', '昨日の朝の連絡を確認できたので、私はほっとしました。', '不安', True,
+                 id='dated-morning-topic-stated-cause'),
 ])
 @pytest.mark.parametrize('earlier_hours', [2, 24], ids=['same-day', 'previous-day'])
 def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record(
@@ -80,7 +94,7 @@ def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record
     newer = record(user, before - timedelta(hours=1), {'悲しみ': 'medium'})
     rows = [prior, newer, current]
     chart_calls = []
-    base_reply = '今回の記録も、Emlisは大切に受け止めています。'
+    base_reply = _DATED_RELIEF_REPLIES.get(memo, '今回の記録も、Emlisは大切に受け止めています。')
 
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     qdb.query("update public.emotions set created_at=$2,memo=$3,memo_action='',"
@@ -121,11 +135,17 @@ def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record
         reopened = run(service.get(user, parent))
         assert reopened['current_observation']['text'] == base_reply
         assert reopened['revision'] == created['revision']
-        assert chart_calls == [None, prior['id'], prior['id']]
+        assert chart_calls == [None, prior['id'], prior['id'], prior['id']]
     else:
         assert 'kokoro_reply' not in observation
+        assert created['current_observation']['text'].startswith(base_reply)
         if tier == 'free':
             assert chart_calls == [] and created['current_observation']['text'] == base_reply
+        if memo in _DATED_RELIEF_REPLIES:
+            comparison = observation['kokoro_comparison']
+            assert comparison['source_id'] == newer['id']
+            assert comparison['text'] == '同じ日の前の記録では悲しみ、今回は平穏を選んでいましたね。'
+            assert created['current_observation']['text'] == f"{base_reply}\n\n{comparison['text']}"
     assert len(model_calls) == 1
 
 

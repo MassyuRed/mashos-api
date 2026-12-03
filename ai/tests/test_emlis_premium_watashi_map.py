@@ -131,7 +131,6 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo):
         params = [owner, end.isoformat(), current]
         clause = ''
         if record_id:
-            assert record_id == later
             clause = ' and (id=$3 or id=$4)'
             params.append(record_id)
         return db.query("select id,user_id,created_at,emotion_details,to_json(emotions) as emotions,is_secret "
@@ -155,7 +154,8 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo):
 
 
 @pytest.mark.parametrize('variant', ['matched', 'opposite-choice', 'different-condition', 'qualified', 'other-person',
-                                     'plus', 'private-before', 'private-on-save', 'after-current'])
+                                     'plus', 'private-before', 'private-on-save', 'graph-private-on-save',
+                                     'graph-edited-on-save', 'after-current'])
 def test_initial_premium_reply_uses_only_the_matching_preexisting_map(mapped_thread, monkeypatch, variant):
     db, owner, current, earlier, later, report, insert, service, calls, requests = mapped_thread
     action = f'{POSITIVE}ので、私は{TARGET}を買った。'
@@ -172,16 +172,28 @@ def test_initial_premium_reply_uses_only_the_matching_preexisting_map(mapped_thr
         db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
     if variant == 'private-before':
         db.query('update public.emotions set is_secret=true where id=$1', [earlier])
+    graph_source = later
+    if variant == 'graph-edited-on-save':
+        graph_source = str(uuid4())
+        insert(graph_source, '0 seconds', '', '', '不安')
     insert(current, '30 seconds' if variant == 'after-current' else '0 seconds', memo, action, '平穏')
-    if variant == 'private-on-save':
+    if variant in {'private-on-save', 'graph-private-on-save', 'graph-edited-on-save'}:
         commit = service.store.commit
+        source, artifact = ((earlier, 'watashi_map_reception') if variant == 'private-on-save'
+                            else (graph_source, 'kokoro_comparison'))
 
-        async def hide_when_saving(user, snapshot, next_state, events, **kwargs):
-            if any(event['payload'].get('watashi_map_reception') for event in events):
-                db.query('update public.emotions set is_secret=true where id=$1', [earlier])
-            return await commit(user, snapshot, next_state, events, **kwargs)
+        async def change_when_saving(user, snapshot, next_state, events, **kwargs):
+            if not any(event['payload'].get(artifact) for event in events):
+                return await commit(user, snapshot, next_state, events, **kwargs)
+            if variant != 'graph-edited-on-save':
+                db.query('update public.emotions set is_secret=true where id=$1', [source])
+            result = await commit(user, snapshot, next_state, events, **kwargs)
+            if variant == 'graph-edited-on-save':
+                details = json.dumps([dict(type='不安', strength='strong')], ensure_ascii=False)
+                db.query('update public.emotions set emotion_details=$2 where id=$1', [source, details])
+            return result
 
-        monkeypatch.setattr(service.store, 'commit', hide_when_saving)
+        monkeypatch.setattr(service.store, 'commit', change_when_saving)
 
     created = run(service.start(owner, current))
     assert created['state'] == 'COMPLETED', created
@@ -198,9 +210,15 @@ def test_initial_premium_reply_uses_only_the_matching_preexisting_map(mapped_thr
         prior = next(record for record in calls[0]['past_user_records'] if record['input_id'] == earlier)
         assert prior['original']['memo'] == HISTORY
         assert report not in json.dumps(created, ensure_ascii=False)
+    elif variant == 'graph-edited-on-save':
+        assert observation['kokoro_comparison']['source_id'] == graph_source
+        assert text == f'{BODY}\n\n{MAP_LINE}'
     else:
         assert MAP_LINE not in text
-        assert ('watashi_map_reception' in observation) == (variant == 'private-on-save')
+        assert ('watashi_map_reception' in observation) == (variant in {'private-on-save', 'graph-private-on-save'})
+        if variant == 'graph-private-on-save':
+            assert observation['kokoro_comparison']['source_id'] == later
+            assert text == BODY
         if variant in {'qualified', 'other-person', 'plus', 'after-current'}:
             assert not requests
     assert run(service.get(owner, current)) == created
