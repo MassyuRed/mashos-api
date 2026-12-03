@@ -384,13 +384,15 @@ def test_records_can_ask_about_a_new_condition_in_the_same_scene():
     assert result.candidate.text == f"「{quote}」と書いていましたが、{question}"
 
 
-@pytest.mark.parametrize("field,actor,closing", [
-    ("thought", "私は、", "からです。"),
-    ("action", "わたしは、", "ためです。"),
+@pytest.mark.parametrize("field,actor,closing,tail", [
+    ("thought", "私は、", "からです。", ""),
+    ("action", "わたしは、", "ためです。", ""),
+    ("thought", "私は、", "からです。", "帰宅後に借りた本を机に置きました。"),
+    ("action", "わたしは、", "ためです", "\n会議の資料を片づけました。"),
 ])
-def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_choice(field, actor, closing):
+def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_choice(field, actor, closing, tail):
     choice = "植木鉢をひと回り大きいものに替えました"
-    text = f"{actor}{choice}。その理由は、鉢底で根が詰まっていた{closing}"
+    text = f"{actor}{choice}。その理由は、鉢底で根が詰まっていた{closing}{tail}"
     original = material(source(text) if field == "thought" else source(None, action=text))
     result, calls = run(original, ask(source=f"r1.{field}", quote=choice))
     assert result.plan_rejection_reason == "known_reason" and result.candidate is None
@@ -402,6 +404,9 @@ def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_
     "その理由は、鉢底で根が詰まっていたからです。という説明は撤回しました。",
     "友人は別の鉢を調べました。その理由は、鉢底で根が詰まっていたからです。",
     "その理由は、根が詰まっていたかもしれないからです。",
+    "その理由は、鉢底で根が詰まっていたからです。掃除をしました。その理由は違っていました。",
+    "その理由は、鉢底で根が詰まっていたからです。実は根が詰まったからではありません。",
+    "その理由は、鉢底で根が詰まっていたからですと兄が言いました。",
 ])
 def test_records_leave_uncertain_or_unbound_explanations_open(tail):
     choice = "植木鉢をひと回り大きいものに替えました"
@@ -412,7 +417,8 @@ def test_records_leave_uncertain_or_unbound_explanations_open(tail):
 
 def test_records_can_confirm_a_new_condition_even_after_the_written_reason():
     choice = "植木鉢をひと回り大きいものに替えました"
-    original = material(source(f"私は、{choice}。その理由は、鉢底で根が詰まっていたからです。"))
+    original = material(source(f"私は、{choice}。その理由は、鉢底で根が詰まっていたからです。"
+                               "午後には図書館へ行きました。"))
     body = "根が詰まっていない鉢なら、どんなときに大きさを見直しますか？"
     result, _ = run(original, ask(focus="CONDITION", quote=choice, ask="別の条件で見直す基準"), body)
     assert result.candidate.text == f"「{choice}」と書いていましたが、{body}"
@@ -1057,6 +1063,18 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
     ("自分の価値観", "money", "priority",
      "何をどこで買いますか？",
      "買うものの優先順位は、何を目安に決めますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "誰にどの方法で伝えますか？",
+     "伝え方を決めるとき、何を重視しますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "いつ、どの手段で伝えますか？",
+     "伝え方を決めるとき、何を重視しますか？"),
+    ("人間関係", "contact_channel", "priority",
+     "いつまでに、どの手段で伝えますか？",
+     "伝え方を決めるとき、何を重視しますか？"),
+    ("人間関係", "asking_help", "priority",
+     "誰に対して、いつ助けを求めますか？",
+     "人に相談するかどうかは、何を目安に決めますか？"),
 ])
 def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, scene, angle, draft, revised):
     selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -1075,6 +1093,9 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "どうしても気になることだけを伝えて、いつ相手の反応を確かめますか？",
     "誰にいつ相談するかを決めるとき、何を重視しますか？",
     "誰といつも話しているかを思い浮かべて、最初に何を伝えますか？",
+    "誰にどの方法で伝えるかを決めるとき、何を重視しますか？",
+    "大切な話は、どの方法で伝えますか？",
+    "いつまでに伝えるかを決めるとき、何を重視しますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))

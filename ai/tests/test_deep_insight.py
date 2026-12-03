@@ -1680,23 +1680,28 @@ def test_no_merit_is_reused_for_same_material_but_rechecked_after_edit(api_harne
 
 
 def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness):
-    client, _, calls, answers, context = api_harness
-    choice = "植木鉢をひと回り大きいものに替えました"
-    context["value"] = material(records=[{**RECORD,
-        "thought": f"私は、{choice}。\nその理由は、鉢底で根が詰まっていたからです。"}])
+    client, state, calls, answers, context = api_harness
+    choice = "図書館の読み聞かせ当番を引き受けました"
+    entry = f"私は、{choice}。"
+    reason = "\nその理由は、翌朝の予定を動かせたからです。"
+    later = "帰宅後に借りた本を机に置きました。"
+    context["value"] = material(records=[{**RECORD, "thought": entry + reason + later}])
     context["guard"] = "recorded-reason-1"
-    answers[PLAN_SYSTEM_MESSAGE] = {**REFLECTION_PLAN, "quote": choice, "ask": "鉢を替えた理由"}
+    answers[PLAN_SYSTEM_MESSAGE] = {**REFLECTION_PLAN, "quote": choice, "ask": "読み聞かせ当番を引き受けた理由"}
     request = {"lane": "records"}
     response = client.post("/deep-insight/questions", headers=AUTH, json=request)
     assert response.status_code == 200 and response.json()["status"] == "no_question"
     assert [row[1] for row in calls if row[0] == "4B"] == [PLAN_SYSTEM_MESSAGE]
     assert not any(row[0] == "deep_insight_issue_grounded" for row in calls)
 
-    context["value"] = material(records=[{**RECORD, "thought": f"私は、{choice}。"}])
+    context["value"] = material(records=[{**RECORD, "thought": entry + later}])
     context["guard"] = "recorded-reason-2"
     response = client.post("/deep-insight/questions", headers=AUTH, json=request)
     assert response.status_code == 200 and response.json()["status"] == "issued"
-    assert response.json()["question"]["question_text"] == f"「{choice}」と書いていましたが、どんな理由からですか？"
+    question = response.json()["question"]
+    assert question["question_text"] == f"「{choice}」と書いていましたが、どんな理由からですか？"
+    state["records"] = question
+    assert client.post("/deep-insight/questions", headers=AUTH, json=request).json()["question"] == question
 
 
 @pytest.mark.parametrize(("stage", "generation_count"), [
@@ -2053,6 +2058,9 @@ def test_deep_insight_migration_in_isolated_postgres():
     ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
      "どちらの伝え方を選んで、いつ相手に伝えますか？",
      "どんなことを決め手に、伝え方を選びますか？", True),
+    ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "誰にどの方法で伝えますか？",
+     "伝え方を決めるとき、何を重視しますか？", True),
     ("自分の価値観", "money", "priority", "使いたいことがいくつかあり、予算が限られているとき",
      "何をどこで買いますか？",
      "買うものの優先順位は、何を目安に決めますか？", True),

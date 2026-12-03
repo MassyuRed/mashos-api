@@ -98,8 +98,11 @@ _THEME_COORDINATED_ANSWERS = re.compile(
     r"か(?:と[、,，\s]*(?:その)?理由[をも]|[、,，\s]+(?:その)?理由も)"
     r"(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
 )
-# A single verb can still ask for separate answers, such as a person and a time.
-_THEME_QUESTION_ARGUMENT = r"(?:誰[にとが]|何[をとが]|どこ[でにへ]|いつ(?!も|でも|か|の間にか))"
+# A single verb can ask for separate answers, such as the recipient and the way to contact them.
+_THEME_QUESTION_ARGUMENT = (
+    r"(?:誰(?:に(?:対して)?|[とが])|何[をとが]|どこ[でにへ]|"
+    r"いつ(?!も|でも|か|の間にか)(?:までに)?|どの(?:方法|手段)で)"
+)
 _THEME_COORDINATED_ARGUMENTS = re.compile(
     rf"{_THEME_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_THEME_QUESTION_ARGUMENT}"
     rf"(?:(?!か(?:どうか|[をがはでにと]|決め|考え|迷))[^、,，。！？!?])+{_THEME_QUESTION_END.pattern}"
@@ -165,7 +168,12 @@ _PENDING_ACTION = re.compile(
 _REASON_FINISH = re.compile(r"(?:から|ため|ので)(?:です|だ|でした)?[。！？!?]?\Z")
 _AUTHORED_REASON_SUBJECT = re.compile(r"\s*(?:私|わたし|僕|ぼく)[はが][、,，\s]*")
 _NEXT_STATED_REASON = re.compile(
-    r"\s*。\s*その理由は[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)\s*。?\s*")
+    r"\s*。\s*その理由は[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)"
+    r"[ \t　]*(?:。|(?=[\r\n]|\Z))")
+_LATER_REASON_QUALIFICATION = re.compile(
+    r"^(?:実は|実際(?:には|は)|本当(?:は|の理由は)|(?:と|って)(?:書|考|伝|知|教))"
+    r"|(?:理由|説明)(?:は|が|を).{0,24}(?:違|改め|変え|直し)"
+    r"|(?:から|ため|理由|説明)で(?:は|も)(?:ない|なかった|ありません)")
 _PAST_PREMISE = re.compile(
     r"(?:仕事を(?:やめた|辞めた)|別れた|断った|諦めた|退職した|押しつけられた)"
     r"(?=の|とき|時|理由|という|わけ)"
@@ -692,12 +700,17 @@ def _stated_reason(anchor):
     if anchor.source.field in {"thought", "action"} and not suffix.strip():
         sentence = prefix + anchor.quote
         subject = _AUTHORED_REASON_SUBJECT.match(sentence)
-        following = _NEXT_STATED_REASON.fullmatch(text[anchor.end:])
+        remainder = text[anchor.end:]
+        following = _NEXT_STATED_REASON.match(remainder)
         # The plan must name the whole preceding thought or action, with only
         # an explicit first-person subject optionally outside its citation.
-        if (subject and len(prefix) <= subject.end() and following
-                and source_context_allows_finite_hints(sentence, following["cause"])):
-            return True
+        if subject and len(prefix) <= subject.end() and following:
+            later_sentences = tuple(
+                clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
+            )
+            if (source_context_allows_finite_hints(sentence, following["cause"], *later_sentences)
+                    and not any(_LATER_REASON_QUALIFICATION.search(clause) for clause in later_sentences)):
+                return True
     # A reason-only follow-up has no new target when this feeling is already
     # written as part of the preceding event in the same sentence.
     start, end = len(prefix), len(prefix) + len(anchor.quote)
