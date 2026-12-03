@@ -43,6 +43,41 @@ CHOICE_RECORDS = (
 )
 
 
+@pytest.mark.parametrize('variation', ['written', 'other-actor', 'wish', 'other-item', 'other-demonstrative', 'other-placement'])
+def test_grouped_merge_reads_shelf_height_from_two_completed_choices(variation):
+    accepted = '棚に並べられる高さだったので、私は丸い鉢を選びました。'
+    refused = '丸い鉢は棚に並べられる高さではなかったので、私はその鉢を選びませんでした。'
+    replacements = {
+        'other-actor': ('私は', '姉は'),
+        'wish': ('選びませんでした', '選びたくありませんでした'),
+        'other-item': ('その鉢を', '四角い鉢を'),
+        'other-demonstrative': ('その鉢を', 'その箱を'),
+        'other-placement': ('棚に', '窓辺に'),
+    }
+    if variation in replacements:
+        refused = refused.replace(*replacements[variation])
+    fields = [dict(field=i, record=i, field_path='memo', text=quote, source_role='ORIGINAL_INPUT',
+                   fragment_is_complete_field=True)
+              for i, quote in enumerate((accepted, refused), 1)]
+    nodes = [dict(node_id=f'n{field["field"]}', node_kind='CHOICE_OUTPUT', title=field['text'],
+        perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+            evidence=[dict(field=field['field'], quote=field['text'])])]) for field in fields]
+    prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
+                               prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    retained = []
+    result = core._v3_read_grouped_merge_choices(prepared, dict(fields=fields, field_manifest=fields), nodes, retained)
+    if variation != 'written':
+        assert result == retained == []
+        return
+    axis, = result
+    assert axis['title'] == '丸い鉢を選ぶ条件'
+    assert '棚に並べられる高さかどうか' in axis['criterion']
+    assert '棚に並べられる高さではなかったので、丸い鉢を選びませんでした。' in axis['description']
+    assert axis['node_refs'] == ['n1', 'n2']
+    _, proof = retained[0]
+    assert len(proof['witnessed_grouped_merge_choices']['edges']) == 1
+
+
 @pytest.mark.parametrize(('positive_condition', 'negative_condition', 'opposite_outcome', 'expected'), [
     ('返す時刻を夕方までと決められた', '返す時刻が決まらなかった', False, True),
     ('返す時刻を午後3時までと決められた', '返す時刻が決まらなかった', False, True),

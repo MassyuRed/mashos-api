@@ -4274,9 +4274,10 @@ _SET_TIME_CONDITION = re.compile(
 _CONTAINER_FIT = re.compile(
     r'(?:[^、，,。．.\r\n]{1,24}で[、，,]\s*)?'
     r'(?P<container>[一-鿿々ぁ-ゖァ-ヺー]{1,24})に入る(?:長さ|大きさ|幅|高さ)だった')
+_PLACEMENT_HEIGHT = r'[一-鿿々ぁ-ゖァ-ヺー]{1,24}に(?:並べられる|置ける)高さ'
 _NAMED_ITEM_NOT_FIT = re.compile(
     r'(?P<item>[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,48})は'
-    r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,24}に入らなかった)')
+    rf'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{{1,24}}に入らなかった|(?P<height>{_PLACEMENT_HEIGHT})ではなかった)')
 _CONCESSIVE_CHOICE = re.compile(
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{1,48}[がを][一-鿿々ぁ-ゖァ-ヺー]{1,24}[えけげせぜてでねへべぺめれ])'
     r'(?:ても|たとしても|たけれど(?:も)?)[、，,]\s*(?P<scope>[一-鿿々ぁ-ゖァ-ヺー]{1,48}た(?:日|とき|時)(?:に)?は)[、，,]?\s*'
@@ -4310,6 +4311,10 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
         container = fit['container']
         if negative == container + 'に入らなかった':
             return f'{container}に入る', f'{container}に入るかどうか'
+    if godan and positive.endswith('だった'):
+        height = positive.removesuffix('だった')
+        if re.fullmatch(_PLACEMENT_HEIGHT, height) and negative == height + 'ではなかった':
+            return height, f'{height}かどうか'
     return None
 
 
@@ -4397,11 +4402,11 @@ def _original_complete_choice(field, quote, sentences):
             # that subject with the choice in the generated comparison line.
             action = topic['speaker'] + action
         choice = condition, action, forms, continuative
-    if plain in ('選んだ', '選ばなかった') and target.startswith('その') and len(target) >= 4:
+    if plain in ('選んだ', '選ばなかった') and target.startswith('その') and len(target) >= 3:
         # Resolve the demonstrative only against the item named in this
-        # causal sentence, where the same item explicitly did not fit.
+        # causal sentence, where the same item did not fit the written condition.
         named = _NAMED_ITEM_NOT_FIT.fullmatch(condition)
-        if named is not None and named['item'].endswith(target[2:]):
+        if named is not None and (len(target) >= 4 or named['height']) and named['item'].endswith(target[2:]):
             target = named['item']
             choice = named['condition'], action, forms, continuative
     return target, choice, plain, ending
