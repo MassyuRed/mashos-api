@@ -34,6 +34,14 @@ _BOOKING_JOY_9B = ('発表会の会場を予約できたという知らせを聞
 _WRITTEN_MILD_SADNESS = '少し悲しかったです。'
 _UNDATED_PAST_JOY = '少しうれしかったです。'
 _TODAY_PAST_JOY = '今日は少しうれしかったです。'
+_OTHER_JOY_REPLIES = {
+    '同僚は道具が直ったので、うれしかった。': '道具が直ってうれしそうだった同僚の話を残したんですね。Emlisは、今回選んだ喜びも受け止めています。',
+    '昨日、彼女は大家と話せたので、うれしかった。': '昨日、大家さんと話せて彼女がうれしかったことを書いてくれたんですね。Emlisは、今回選んだ喜びも受け止めています。',
+    '先輩は見本帳が見つかったので、うれしかった。': '見本帳が見つかったので、先輩はうれしかったんですね。'
+                                 'そのお話も、今回の喜びも、Emlisは大切に受け取っています。',
+}
+_CAPTURED_OTHER_JOY = '先輩は見本帳が見つかったので、うれしかった。'
+_CAPTURED_OTHER_JOY_9B = '先輩が見つけた見本帳で、うれしかったその気持ち、Emlis も確かに受け取りました。'
 _PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
                                  '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
 
@@ -102,6 +110,16 @@ def record(user, when, emotions, *, secret=False):
     ('喜び', {'不安': 'strong'}, 'plus', _ARRIVAL_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '先週、友人から荷物が届いたことがうれしかったんですね。Emlisも一緒に喜んでいます。'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '同僚は道具が直ったので、うれしかった。', None,
+                 id='other-person-joy'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '昨日、彼女は大家と話せたので、うれしかった。', None,
+                 id='other-person-joy-with-time'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', _CAPTURED_OTHER_JOY, None,
+                 id='other-person-joy-real-9b'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '同僚が荷物を運んでくれたので、うれしかった。',
+                 '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+                 '同僚が荷物を運んでくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
+                 id='own-joy-from-colleagues-action'),
     ('喜び', {'不安': 'strong'}, 'plus', _CANCELLATION_JOY,
      '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
      '展示会が中止にならなかったことが嬉しいんですね。Emlisも一緒に喜んでいます。'),
@@ -138,12 +156,15 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     earlier_selections = earlier if isinstance(earlier, list) else [earlier]
     previous = [record(user, before - timedelta(days=1) + timedelta(minutes=index), selected)
                 for index, selected in enumerate(earlier_selections) if selected]
-    fallback = f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。'
+    fallback = _OTHER_JOY_REPLIES.get(
+        memo, f'今回の記録に{label}を残してくれたんですね。Emlisは、その気持ちを受け止めています。')
     replay_model_opening = paid_opening and tier == 'plus' and memo == '今日はうれしいです。'
     replay_model_final = paid_opening and tier == 'plus' and memo in {_REPLY_ARRIVAL_JOY, _STRONGLY_AWAITED_REPLY_JOY}
     replay_booking = paid_opening and tier == 'plus' and memo in {_BOOKING_JOY, _BOOKING_NOTICE_JOY}
     candidate = fallback
     booking_source = None
+    if memo == _CAPTURED_OTHER_JOY:
+        candidate = _CAPTURED_OTHER_JOY_9B
     if replay_model_opening:
         candidate = _TODAY_JOY_9B
         fallback = _TODAY_JOY_CURRENT_ONLY
@@ -175,7 +196,7 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
             return await booking_source(material)
         return NaturalReply(candidate, provider.model, material.source_prefix_ref)
 
-    provider.model = (QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final
+    provider.model = (QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final or memo == _CAPTURED_OTHER_JOY
                       else 'self-hosted-test-9b')
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):
@@ -204,6 +225,12 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
         assert observation['text'] == expected
     else:
         assert observation['text'].split('\n\n')[0] == fallback
+        if memo in _OTHER_JOY_REPLIES:
+            assert event['kokoro_comparison']['text'] == '前日の記録では強い不安、今回は喜びを選んでいましたね。'
+            if memo == _CAPTURED_OTHER_JOY:
+                receipt = next(item['payload'] for item in stored['events']
+                               if item['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+                assert receipt['provider_reply_text'] == _CAPTURED_OTHER_JOY_9B
         if has_question or memo in {'今日はうれしいです。', _REPLY_ARRIVAL_JOY}:
             assert observation['text'] == fallback and 'kokoro_comparison' not in event
     restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE,

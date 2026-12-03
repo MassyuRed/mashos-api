@@ -4308,8 +4308,12 @@ def _set_time_contrast(positive, negative):
 
 
 def _choice_condition_key(condition):
-    # The same past availability can be written in plain or polite Japanese.
-    for polite, plain in (('がありました', 'があった'), ('がありませんでした', 'がなかった')):
+    # Compare supported past predicates across registers without changing the
+    # person's original text, the condition's qualifiers, or its polarity.
+    for polite, plain in (
+        ('がありました', 'があった'), ('がありませんでした', 'がなかった'),
+        ('届きました', '届いた'), ('届きませんでした', '届かなかった'),
+    ):
         if condition.endswith(polite):
             return condition.removesuffix(polite) + plain
     return condition
@@ -4319,7 +4323,9 @@ def _contrasting_choice_conditions(positive, negative, *, godan=False):
     """Name the condition the person wrote on both sides of the comparison."""
     if positive == negative:
         return None
-    for affirmative, opposite in (('る', 'ない'), ('あった', 'なかった'), ('た', 'なかった')):
+    for affirmative, opposite in (
+        ('る', 'ない'), ('あった', 'なかった'), ('届いた', '届かなかった'), ('た', 'なかった'),
+    ):
         if positive.endswith(affirmative) and negative == positive.removesuffix(affirmative) + opposite:
             return positive, f'{positive}かどうか'
     if godan and positive.endswith('った') and len(positive) > 2:

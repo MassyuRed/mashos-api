@@ -2998,6 +2998,11 @@ _REPORTED_JOY_ORIGINAL = re.compile(
 _REPORTED_JOY_ATTRIBUTION = re.compile(
     rf'(?P<speaker>{_REPORTED_JOY_SPEAKER})から[、，](?:あなた|ご自身)[がで]'
     rf'(?P<assessment>{_REPORTED_JOY_CLAUSE})と教えてもらえて[、，](?:嬉|うれ)しかった(?:ん)?ですね。')
+OTHER_JOY_SPEAKER = r'(?:同僚|上司|先輩|後輩|友人|友達|友だち|彼女|彼|相手|家族|夫|妻|息子|娘|子ども|子供)'
+_OTHER_JOY_SOURCE = re.compile(
+    rf'(?P<time>(?:(?:昨日|今朝|今日|先週|先日|その日)[、，])?)(?P<speaker>{OTHER_JOY_SPEAKER})は[、，]?'
+    r'(?P<reason>[^。！？「」『』\r\n]{2,90}?た)(?:ので|から)[、，]'
+    r'(?P<feeling>(?:うれし|嬉し)かった)(?:です)?。?')
 _INITIAL_AUTHORED_CALM = re.compile(r'平穏|穏やか|落ち着|ほっと|ホッと|安堵|安心|安ら|心が静|気持ちが軽')
 _INITIAL_CHOICE_JOY = re.compile(
     r'[^。！？\r\n]{2,50}(?:を|も)頼まれた。自分で範囲を選べるよう(?:最初に|先に)聞いてくれたのが(?:嬉|うれ)しかった。')
@@ -3019,7 +3024,8 @@ _INITIAL_CALM_TIED_TO_EVENT = re.compile(
     r'(?:よう)?(?:です(?:ね)?|なのですね|んですね|のですね)。)\Z')
 _INITIAL_CALM_WHOLE_DAY = re.compile(
     r'(?<=[。！？])[ \t\r\n]*(?P<claim>(?:平穏|穏やか)な気持ちで'
-    r'(?:過ごされた|過ごした|過ごせた)一日だった(?:ようです(?:ね)?|のですね|んですね)。)\s*\Z')
+    r'(?:(?:過ごされた|過ごした|過ごせた)一日だった(?:ようです(?:ね)?|のですね|んですね)'
+    r'|過ごせたことは[、，]?(?:とても)?[良よ]いことだと思います)。)\s*\Z')
 _INITIAL_AUTHORED_DAILY_ATMOSPHERE = re.compile(
     r'静か|しずか|和やか|なごやか|のどか|のんびり|普段|ふだん|いつも|日常|暮らし|毎日|習慣')
 _INITIAL_DAILY_ATMOSPHERE = (
@@ -3942,6 +3948,23 @@ def _receive_initial_reported_joy(opening, original, *, between_records=False):
             'Emlisもうれしいです。')
 
 
+def _receive_other_persons_joy(reply, original):
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    written = _OTHER_JOY_SOURCE.fullmatch(memo)
+    if not written or (original.get('memo_action') or '').strip() or not source_context_allows_finite_hints(memo):
+        return reply
+    speaker = written['speaker']
+    if re.fullmatch(rf'{re.escape(speaker)}が[^。！？「」『』\r\n]{{2,90}}で[、，]'
+                    r'(?:うれし|嬉し)かったその気持ち[、，]Emlis[ \t]*(?:も|は)'
+                    r'(?:確かに)?受け取りました。\s*', reply.text) is None:
+        return reply
+    return replace(reply, text=(
+        f'{written["time"]}{written["reason"]}ので、{speaker}は{written["feeling"]}んですね。'
+        'そのお話も、今回の喜びも、Emlisは大切に受け取っています。'))
+
+
 def _preserve_earlier_relief(text, original, current, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from publish_governance import parse_iso_utc
@@ -4237,6 +4260,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if written is None:
         return reply
     if not records and original.get('emotions') == ['喜び']:
+        received = _receive_other_persons_joy(reply, original)
+        if received != reply:
+            return received
         if not re.search(r'(?:心|気持ち|気分)(?:が|も)軽|ほっと|安心', written):
             visible = _top_level_text(reply.text) or ''
             unwritten_relief = re.search(r'(?:心|気持ち|気分)が軽くなるような(?=喜びを感じ)', visible)

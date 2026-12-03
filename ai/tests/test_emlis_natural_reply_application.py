@@ -1105,6 +1105,33 @@ def test_free_calm_duration_repair_does_not_change_a_reported_quote():
     assert preserve_initial_request_and_time(reply, request, free_reception=True) == reply
 
 
+@pytest.mark.parametrize('authored_calm', [False, True])
+def test_free_calm_selection_does_not_add_an_evaluation_of_the_day(
+        authored_calm, natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '小さな花瓶にすじが入ったけれど、その場では失敗だとは思わなかった。'
+    action = '駅前で封筒を買いました。'
+    if authored_calm:
+        memo += 'その日はずっと穏やかな気持ちでした。'
+    observed = ('小さな花瓶にすじが入ったけれど、その場では失敗だとは思わなかった。'
+                'その気持ち、Emlis も受け止めました。\n駅前で封筒を買ったことも、その日の出来事として記録されていますね。')
+    raw = observed + '\n平穏な気持ちで過ごせたことは、とても良いことだと思います。'
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+              [parent, memo, action, ['平穏'], json.dumps([dict(type='平穏', strength='medium')])])
+
+    async def provider(material):
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    assert saved['current_observation']['text'] == (raw if authored_calm else observed)
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert run(owner.get(user, parent)) == saved
+
+
 @pytest.mark.parametrize('variant', [
     'real-9b-replay', 'another-finding', 'authored-order', 'already-grounded',
     'specific-follow', 'action-already-heard', 'another-actor',

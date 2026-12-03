@@ -28,7 +28,7 @@ from cocolon_meaning_experience_engine.contracts import GenerationRequest, Engin
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
 from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread, identity
 from cocolon_meaning_experience_engine.natural_reply import (
-    ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+    ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, OTHER_JOY_SPEAKER,
 )
 from cocolon_meaning_experience_engine.emlis_thread_contracts import (
     EmlisThreadInputV1, EmlisQuestionControlV1, EmlisClarificationV1,
@@ -398,17 +398,19 @@ _KOKORO_JOY_REASON_FORMS = (
     re.compile(rf'{_KOKORO_JOY_REASON}(?:ので|から)[、，,]?[ \t\u3000]*{_KOKORO_JOY_FEELING}'),
 )
 _KOKORO_WRITER_RELATIVE = re.compile(r'私|わたし|僕|ぼく|俺|おれ|自分|うち|我が|父|母|兄|姉|弟|妹')
+_KOKORO_OTHER_JOY_TOPIC = re.compile(rf'{OTHER_JOY_SPEAKER}(?:は|も)')
 
 
 def _kokoro_written_joy_reason(memo):
     for form in _KOKORO_JOY_REASON_FORMS:
         match = form.fullmatch(memo)
-        if match and not _KOKORO_WRITER_RELATIVE.search(match['reason']):
-            # Use the authored past clause as written. The subject of a
-            # report, a completed action and its time remain distinct.
-            reason = match['reason'].strip()
-            if reason.endswith(('た', 'んだ', 'いだ')) and not reason.endswith(('ました', 'でした')):
-                return reason, match['feeling']
+        if match is None:
+            continue
+        reason = match['reason'].strip()
+        if _KOKORO_WRITER_RELATIVE.search(reason) or _KOKORO_OTHER_JOY_TOPIC.search(reason):
+            continue
+        if reason.endswith(('た', 'んだ', 'いだ')) and not reason.endswith(('ました', 'でした')):
+            return reason, match['feeling']
     return None
 
 

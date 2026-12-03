@@ -1444,6 +1444,7 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
 @pytest.mark.parametrize('variant', [
     'authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'other_actor',
     'same_condition', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite', 'split_reason',
+    'arrival_same_positive', 'arrival_same_negative', 'arrival_opposite', 'arrival_counterexample', 'arrival_timing',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view
@@ -1454,6 +1455,13 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
     assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
     first = '交換部品があったので、私は手回し時計を買った。'
     second = '交換部品がなかったので、私は手回し時計を買わなかった。'
+    arrival_conditions = {
+        'arrival_same_positive': ('届いた', '届きました'),
+        'arrival_same_negative': ('届かなかった', '届きませんでした'),
+        'arrival_opposite': ('届いた', '届きませんでした'),
+        'arrival_counterexample': ('届いた', '届きませんでした'),
+        'arrival_timing': ('届いた', '遅れて届きました'),
+    }
     thought = ''
     if variant == 'other_actor':
         second = second.replace('私は', '姉は')
@@ -1469,9 +1477,15 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         first, second = (line.replace('ので、', 'ため、') for line in (first, second))
     elif variant == 'future_purpose':
         first = '交換部品があるか確かめるため、私は手回し時計を買った。'
+    elif variant in arrival_conditions:
+        first_condition, second_condition = arrival_conditions[variant]
+        first = f'交換部品が{first_condition}ので、私は手回し時計を買った。'
+        second = f'交換部品が{second_condition}ので、私は手回し時計を買わなかった。'
     records = [('', first), (thought, second)]
     if variant == 'counterexample_polite':
         records.append(('', '交換部品がありましたので、私は手回し時計を買わなかった。'))
+    elif variant == 'arrival_counterexample':
+        records.append(('', '交換部品が届きましたので、私は手回し時計を買わなかった。'))
     for index, (memo, action) in enumerate(records, 1):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [str(UUID(int=900 + index)), OWNER, f'2026-11-{index + 10}T01:00:00',
@@ -1493,7 +1507,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         elif phase == 'RELATIONS':
             packet['primary_structures'] = [] if variant in (
                 'fallback', 'past_reason', 'same_condition_polite', 'counterexample_polite', 'different_condition_polite',
-            ) else [dict(
+            ) or variant in arrival_conditions else [dict(
                 scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
                 heading='時計を選ぶときの交換部品', decision_factor='交換部品',
                 criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
@@ -1520,7 +1534,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
 
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
-        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite'):
+        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
+                           'arrival_opposite', 'arrival_timing'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1540,6 +1555,13 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         (edge,) = fresh['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
         condition = '交換部品がありませんでした' if variant == 'different_condition_polite' else '交換部品がなかった'
+        if variant in arrival_conditions:
+            first_condition, second_condition = arrival_conditions[variant]
+            condition = f'交換部品が{second_condition}'
+            assert f'交換部品が{first_condition}' in edge['label']
+            assert condition in axis['description']
+        if variant == 'arrival_opposite':
+            assert '交換部品が届いたかどうか' in fresh['content_text']
         assert condition in edge['label']
 
     asyncio.run(generate_and_read())
