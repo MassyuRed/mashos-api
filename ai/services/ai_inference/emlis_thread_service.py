@@ -1826,6 +1826,9 @@ class EmlisThreadService:
         plus_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
             and t['data'].get('started_tier') == snapshot['tier'] == 'plus' and response_stage == 'REFINED'
             and t['issued_count'] == 1 and t.get('latest_answer_event_id')
+            # Self-understanding uses its own recovery to keep a reported
+            # wish attached to the speaker of the answer.
+            and snapshot['original'].get('emotions') != ['自己理解']
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
             pre_question_concern_anchor=concern_anchor,

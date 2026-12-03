@@ -65,11 +65,11 @@ PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
 PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
 PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
 _OPEN_SELF_UNDERSTANDING = re.compile(
-    r'(?:今は[、，,]?[ \t　]*)?(?:自分は[、，,][ \t　]*)?'
+    r'(?:今は[、，,]?[ \t　]*)?(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?[ \t　]*)?'
     r'(?P<focus>(?:どんな|どういう|どのような)(?:(?:相手|人)(?:だと|なら)|(?:時|とき|場面|状況)(?:に|なら|だと))'
     r'(?P<activity>[^はが、，,。．.!！?？\s]{1,36}?)(?:たくなる|たいと思う)(?:の)?か)'
     r'(?:は|が)?[、，,]?[ \t　]*(?:自分でも)?まだ(?:よく|はっきり)?'
-    r'(?:分からない|わからない|分かりません|わかりません)(?:です)?'
+    r'(?P<uncertainty>分からない|わからない|分かりません|わかりません)(?:です)?'
 )
 _FUTURE_TOPIC = r"(?:先の未来|未来|将来|今後|これから|この先|(?:(?:来[年週月]|次の[週月年])の)?先行き)"
 _UNSPECIFIED_FUTURE = re.compile(
@@ -562,12 +562,17 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
         frame = nucleus.semantic_frame
         if (nucleus.source_fields != (field,) or len(nucleus.source_span_ids) != 1
                 or nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
-                or frame.actor != 'current_user' or frame.modality != 'uncertain'
-                or frame.polarity != 'negative'):
+                or frame.actor != 'current_user' or frame.polarity != 'negative'):
             continue
         span = resolver.resolve(nucleus.source_span_ids[0])
         match = _OPEN_SELF_UNDERSTANDING.fullmatch(span.raw_text)
-        if match is not None:
+        if match is None:
+            continue
+        # A polite negative can be classified as a factual state of not
+        # knowing. The complete source clause still states an open focus.
+        polite_open_focus = (frame.modality == 'fact' and frame.time_scope in {'current_input', 'present'}
+                            and match['uncertainty'].endswith('ません'))
+        if frame.modality == 'uncertain' or polite_open_focus:
             candidates.append((nucleus, span, match))
     if len(candidates) != 1:
         return None

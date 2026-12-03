@@ -254,7 +254,10 @@ def test_home_self_understanding_keeps_an_issued_legacy_question_answerable(natu
     ('bound_answer', True),
     ('bound_answer_no_question', True),
     ('bound_answer_question_only', False),
-    ('bound_answer_reported_wish', False),
+    ('bound_answer_reported_wish', True),
+    ('bound_answer_attributed_report', True),
+    ('bound_answer_hearsay', False),
+    ('bound_answer_unrelated_report', False),
 ])
 def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current_evidence(
         natural_questions, qdb, monkeypatch, case, reply_exists):
@@ -271,8 +274,12 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
     past = insert_past(qdb, user, history)
     qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1', [past, ['自己理解'], details])
     authored_answer = 'できるところを自分で選べる頼み方なら、手伝いたいと思いました。'
-    if case == 'bound_answer_reported_wish':
+    if case in {'bound_answer_reported_wish', 'bound_answer_attributed_report'}:
         authored_answer = '姉は、できるところを自分で選べる頼み方なら手伝いたいと言いました。'
+    elif case == 'bound_answer_hearsay':
+        authored_answer = '姉は、できるところを自分で選べる頼み方なら手伝いたいと言ったそうです。'
+    elif case == 'bound_answer_unrelated_report':
+        authored_answer = '姉は、相手と時間を合わせられるなら相談したいと言いました。'
 
     # Responses from the approved December 1 9B run, with no user records.
     first_raw = ('夜の練習について、一人が好きなことと仲間と練習することのどちらが好きなか、その基準が「曲」によって変わることに気づかれたんですね。'
@@ -295,6 +302,8 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         raw = grounded_answer
     if case == 'bound_answer_question_only':
         raw = 'どんな場面でそう感じるのでしょうか？'
+    if case == 'bound_answer_attributed_report':
+        raw = 'できるところを自分で選べる頼み方なら手伝いたいと、お姉さんが話していたんですね。'
     messages = []
 
     def complete(request):
@@ -316,7 +325,8 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
         result = run(answer(owner, user, opened, authored_answer))
         assert result['answer_saved'] and authored_answer in messages[-1][-1]['content']
         assert history in messages[-1][-1]['content']
-        assert [row['question_id'] for row in result['timeline'] if row['kind'] == 'ANSWER'] == [question]
+        assert [(row['question_id'], row['text']) for row in result['timeline'] if row['kind'] == 'ANSWER'] == [
+            (question, authored_answer)]
         replay = run(answer(owner, user, opened, authored_answer))
         assert replay['current_observation'] == result['current_observation']
     assert result['issued_count'] == (0 if first else 1)
@@ -326,6 +336,11 @@ def test_plus_self_understanding_recovers_real_9b_trailing_question_from_current
                     '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
     elif case == 'bound_answer_no_question':
         expected = grounded_answer
+    elif case == 'bound_answer_attributed_report':
+        expected = raw
+    elif case == 'bound_answer_reported_wish':
+        expected = ('できるところを自分で選べる頼み方なら、手伝いたいと、お姉さんが話したんですね。'
+                    'どんなときに手伝いたくなるのかを考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')
     else:
         expected = ('手伝うのは好きだと思っていたんですね。'
                     'できるところを自分で選べる頼み方なら、手伝いたいと思ったと聞けて、Emlisはうれしいです。')

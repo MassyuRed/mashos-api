@@ -13,6 +13,8 @@ FOCUS = 'どういう相手なら引き受けたくなるのか'
 OPEN = f'{FOCUS}はまだ分からない。'
 FORMAL_FOCUS = 'どのような場面なら友人に相談したくなるか'
 FORMAL_OPEN = f'{FORMAL_FOCUS}はまだ分からない。'
+CONSULT_FOCUS = 'どんな場面なら相談したくなるのか'
+FIRST_PERSON_OPEN = f'私は、{CONSULT_FOCUS}、まだ分かりません。'
 
 
 @pytest.mark.parametrize(('tier', 'memo', 'focus'), [
@@ -22,13 +24,22 @@ FORMAL_OPEN = f'{FORMAL_FOCUS}はまだ分からない。'
     ('plus', f'友人は「{OPEN}」と言いました。', None),
     ('plus', 'どういう相手なら妹が引き受けたくなるのかはまだ分からない。', None),
     ('free', OPEN, None),
-], ids=['everyday', 'formal', 'already-stated', 'quoted', 'other-subject', 'free'])
+    ('plus', FIRST_PERSON_OPEN, CONSULT_FOCUS),
+    ('plus', f'わたしは{CONSULT_FOCUS}はまだ分からない。', CONSULT_FOCUS),
+    ('plus', f'友人は、{CONSULT_FOCUS}、まだ分かりません。', None),
+    ('plus', f'友人は「{FIRST_PERSON_OPEN}」と書いていました。', None),
+    ('plus', f'以前は、{CONSULT_FOCUS}、まだ分かりませんでした。', None),
+    ('plus', FIRST_PERSON_OPEN + '今は時間を自分で決められる日に相談したいと分かります。', None),
+    ('free', FIRST_PERSON_OPEN, None),
+], ids=['everyday', 'formal', 'already-stated', 'quoted', 'other-subject', 'free',
+        'first-person-with-pause', 'first-person-without-pause', 'other-person-with-pause',
+        'quoted-first-person', 'past-uncertainty', 'currently-resolved', 'free-first-person'])
 def test_open_self_understanding_preserves_written_focus(natural_questions, qdb, monkeypatch, tier, memo, focus):
     user, input_id, _, _ = natural_questions(tier=tier, memo=memo)
     assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
         [input_id, ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
     received = ('途中で帰る時間を自分で決められる日なら、友人に相談したいです。'
-                if focus == FORMAL_FOCUS else 'できる範囲を選べる相手なら引き受けたいです。')
+                if focus in (FORMAL_FOCUS, CONSULT_FOCUS) else 'できる範囲を選べる相手なら引き受けたいです。')
     opened = (f'{focus}はまだ分からないんですね。' if focus else '書いてくださったお話を受け取りました。')
     finished = received.removesuffix('です。') + 'んですね。' if focus else opened
     seen = []

@@ -1820,11 +1820,19 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     r'(?:(?:いた(?:けれど|けど)|いましたが)[、，]|いました。)(?P<now>今は[、，]?)?'
     rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
+_SELF_UNDERSTANDING_WISH_CONDITION = rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?|たら)[、，]?'
+_SELF_UNDERSTANDING_WISH_ACTION = r'(?P<wish>[^。．.!！?？、，,はが\r\n]{1,60}?(?:たい|たくない))'
 _SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
-    rf'(?:私は[、，])?(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?|たら)[、，]?'
-    r'(?:私は[、，]?)?'
-    rf'(?P<wish>[^。．.!！?？、，,はが\r\n]{{1,60}}?(?:たい|たくない))'
-    r'(?P<ending>と思いました|と思った|です)[。．.]?')
+    rf'(?:私は[、，])?{_SELF_UNDERSTANDING_WISH_CONDITION}(?:私は[、，]?)?'
+    rf'{_SELF_UNDERSTANDING_WISH_ACTION}(?P<ending>と思いました|と思った|です)[。．.]?')
+_SELF_UNDERSTANDING_REPORT_SPEAKER = {
+    '姉': 'お姉さん', '妹': '妹さん', '兄': 'お兄さん', '弟': '弟さん',
+    '友人': 'ご友人', '同僚': '同僚の方',
+}
+_SELF_UNDERSTANDING_REPORTED_WISH = re.compile(
+    rf'(?P<speaker>{"|".join(_SELF_UNDERSTANDING_REPORT_SPEAKER)})[はが][、，]?[ \t　]*'
+    rf'{_SELF_UNDERSTANDING_WISH_CONDITION}{_SELF_UNDERSTANDING_WISH_ACTION}'
+    r'と(?:言いました|話しました|話していました)[。．.]?')
 _SELF_UNDERSTANDING_VIEW = r'[^。．.!！?？、，,\r\n]{2,104}'
 _SELF_UNDERSTANDING_PRESENT_OPENING = re.compile(
     rf'(?:今も[、，]?)?(?P<view>{_SELF_UNDERSTANDING_VIEW})'
@@ -2239,6 +2247,26 @@ def _receive_written_self_understanding_change(match):
             '前にどう思っていたかも、今回どんな条件に気づいたかも、Emlisに伝わりました。')
 
 
+def _receive_reported_self_understanding_wish(text, source, question):
+    from .emlis_question import _OPEN_SELF_UNDERSTANDING
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    report = _SELF_UNDERSTANDING_REPORTED_WISH.fullmatch(text)
+    if report is None:
+        return None
+    authored = _written_self_understanding_open_record(source)
+    if authored is None or not question.prompt_private.startswith(f'「{authored[1]}」について、'):
+        return None
+    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(f'{authored[1]}はまだ分からない')
+    wish_stem = report['wish'].removesuffix('たくない').removesuffix('たい')
+    if (focus is None or focus['activity'] != wish_stem
+            or not source_context_allows_finite_hints(report['condition'], wish_stem)):
+        return None
+    speaker = _SELF_UNDERSTANDING_REPORT_SPEAKER[report['speaker']]
+    return (f'{report["condition"]}{report["connector"]}、{report["wish"]}と、{speaker}が話したんですね。'
+            f'{focus["focus"]}を考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')
+
+
 def prepare_self_understanding_question_recovery(material, *, pending_question=None, prepared_answer=None,
                                                  first_skip=False):
     """Read explicit source evidence when the writer appends an unissued question."""
@@ -2274,10 +2302,12 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
                 or len(source['current_answers']) != 1):
             return None
         answer, = source['current_answers']
+        if answer['question_id'] != question.question_id:
+            return None
         text = answer['text'].strip()
         match = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(text)
         if match is None:
-            return None
+            return _receive_reported_self_understanding_wish(text, source, question)
         wish_stem = match['wish'].removesuffix('たくない').removesuffix('たい')
         if 'は' in match['condition'] or not source_context_allows_finite_hints(match['condition'], wish_stem):
             return None
