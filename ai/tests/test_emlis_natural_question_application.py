@@ -3767,6 +3767,10 @@ def test_already_written_personal_explanation_is_not_asked_again(natural_questio
     ('そう感じたのは、一緒に回っていた友だちが引っ越したためです。', 0),
     ('寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。', 0),
     ('さびしかったのは、一緒に回っていた友だちが引っ越したためです。', 0),
+    ('寂しかった理由は、いつも一緒に回った祖父が今年は来られないからです。', 0),
+    ('さびしかった理由は、一緒に回っていた友だちが引っ越したためです。', 0),
+    ('嬉しかった理由は、一緒に回っていた友だちとまた会えたからです。', 1),
+    ('妹が寂しかった理由は、いつも一緒に回った祖父が今年は来られないからです。', 1),
     ('寂しくなかったのは、いつも一緒に回った祖父が来るからです。', 1),
     ('悲しかったのは、一緒に回っていた友だちが引っ越したためです。', 1),
     ('妹が寂しかったのは、いつも一緒に回った祖父が来られないからです。', 1),
@@ -3793,9 +3797,10 @@ def test_plus_question_respects_explicit_reason_in_action_field(
     assert len(calls) == 1
 
 
-def test_paid_home_receives_the_written_reason_in_one_saved_reply(natural_questions, qdb, monkeypatch):
+@pytest.mark.parametrize('reason_lead', ('寂しかったのは', '寂しかった理由は'))
+def test_paid_home_receives_the_written_reason_in_one_saved_reply(natural_questions, qdb, monkeypatch, reason_lead):
     memo = '地区の清掃に誘われたのに、寂しかった。'
-    action = '寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。'
+    action = f'{reason_lead}、いつも一緒に回った祖父が今年は来られないからです。'
     body = ('清掃に誘われたとき、いつも一緒に回っていたお祖父さまと今年は回れないことが寂しかったんですね。'
             'お誘いの話から、お祖父さまと一緒に回った時間のこともEmlisに伝わってきました。')
     user, parent, _, calls = natural_questions(tier='plus', memo=memo)
@@ -3818,6 +3823,7 @@ def test_paid_home_receives_the_written_reason_in_one_saved_reply(natural_questi
 @pytest.mark.parametrize(('action', 'reason_pattern'), [
     ('その理由は、去年まで一緒に回った祖父が今年は来られないと気づいたからです。', '_LINKED_PERSONAL_REASON'),
     ('寂しかったのは、いつも一緒に回った祖父が今年は来られないからです。', '_NAMED_PERSONAL_REASON'),
+    ('寂しかった理由は、いつも一緒に回った祖父が今年は来られないからです。', '_NAMED_PERSONAL_REASON'),
 ])
 def test_plus_can_answer_previously_issued_question_with_explicit_reason_in_action_field(
         natural_questions, qdb, monkeypatch, action, reason_pattern):

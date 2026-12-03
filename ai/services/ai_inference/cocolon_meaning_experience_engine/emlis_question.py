@@ -44,7 +44,7 @@ _RECEIVED_REACTION = re.compile(
     rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
 )
 _NAMED_PERSONAL_REASON = re.compile(
-    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_FEELING}のは{_COMPLETE_PERSONAL_REASON}"
+    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_FEELING}(?:のは|理由は){_COMPLETE_PERSONAL_REASON}"
 )
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")

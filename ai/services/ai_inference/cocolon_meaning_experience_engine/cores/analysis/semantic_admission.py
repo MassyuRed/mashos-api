@@ -4962,7 +4962,7 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
         # The classification of the entire combined unit cannot qualify an
         # independently written finite clause. The existing reader verifies it.
         ref = f'n{len(witnesses) + 1}'
-        witnesses.append(dict(node_id=ref, title=quote, perspective='SELF', meaning='',
+        witnesses.append(dict(node_id=ref, node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF', meaning='',
             units=[dict(evidence=[dict(field=number, quote=quote)], source_mode='RECORDED', unknowns=[])]))
         source_nodes[ref] = source_node
     exact = _v3_read_original_choice_groups(prepared, material, witnesses, edges, bindings, godan=True,
