@@ -859,31 +859,30 @@ def answered_self_understanding_paragraphs(meaning):
     memo_paragraphs = _saved_open_focus_paragraphs(memo)
     before, focus = memo_paragraphs[:-1], memo_paragraphs[-1]
     original_blocks = (*memo_paragraphs, *action_blocks, answer)
-    # The source adapter has proved that the answer concerns the same activity.
-    # Join the plain uncertainty to the conditional wish without making it a rule.
+    # Keep the author's open question and later conditional answer as separate
+    # sentences. The source proves a shared subject, but supplies no contrast.
+    completed_focus = complete_open_focus_paragraph(focus)
+    paragraphs = (*before, completed_focus + answer, *action_blocks)
+
+    # Revalidate exact older drafts when their owners change image settings.
     negative = conditional['wish'].endswith('たくない')
     plain_focus = focus.removesuffix('。')
-    completed_focus = complete_open_focus_paragraph(focus)
     join_plain_focus = not negative and plain_focus.endswith(('分からない', 'わからない'))
     if join_plain_focus:
-        visible_focus, lead_in = plain_focus, 'けれど、'
+        previous = plain_focus + 'けれど、' + answer
     else:
-        visible_focus, lead_in = completed_focus, 'ただ、' if negative else 'たとえば、'
-    linked_answer = lead_in + answer
-    # A separate action keeps its paragraph and contributes no reason or timing.
-    paragraphs = (*before, visible_focus + linked_answer, *action_blocks)
-    # A visual-only review can also recognize the exact older draft text.
-    stored_paragraphs = (paragraphs,)
+        previous = completed_focus + ('ただ、' if negative else 'たとえば、') + answer
+    stored_paragraphs = (paragraphs, (*before, previous, *action_blocks))
     if join_plain_focus or (negative and not before and memo.endswith('。')):
         stored_paragraphs += ((*before, completed_focus + 'たとえば、' + answer, *action_blocks),)
-    return original_blocks, stored_paragraphs, len(before), linked_answer
+    return original_blocks, stored_paragraphs, len(before)
 
 
 def grouped_answered_thought_blocks(answered, blocks):
     """Restore the authored boundaries only from the exact packed writer text."""
     if answered is None:
         return None
-    original_blocks, _, focus_index, _ = answered
+    original_blocks, _, focus_index = answered
     if focus_index < 1 or len(original_blocks) != 4:
         return None
     memo_count = focus_index + 1

@@ -1043,7 +1043,7 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         return realized, edits, ('short_essay',)
     answered = answered_self_understanding_paragraphs(meaning)
     if answered is not None:
-        original_blocks, stored_paragraphs, focus_index, linked_answer = answered
+        original_blocks, stored_paragraphs, focus_index = answered
         focus = original_blocks[focus_index]
         punctuated = complete_open_focus_paragraph(focus)
         grouped = grouped_answered_thought_blocks(answered, blocks)
@@ -1055,10 +1055,11 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
             except PieceContractError:
                 if grouped is not None:
                     raise
-                # Keep the admitted text if the connective exceeds the essay limit.
+                # Keep the admitted text if completing the sentence exceeds the essay limit.
                 return blocks, (), ('short_essay',)
             node, = meaning.supplemental.graph.nodes
-            edit = (meaning.supplemental.envelope.source_record_id, node.node_id, focus_index, blocks[-1], linked_answer)
+            edit = (meaning.supplemental.envelope.source_record_id, node.node_id,
+                    focus_index, blocks[-1], paragraphs[focus_index])
             return paragraphs, (edit,), ('short_essay',)
     pairs = refined_meaning_parts(meaning, plan) if type(meaning) is PieceRefinedMeaning else ((meaning, plan),)
     result, edits, offset = [], [], 0

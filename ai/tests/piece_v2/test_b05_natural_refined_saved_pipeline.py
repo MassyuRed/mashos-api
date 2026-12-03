@@ -446,7 +446,7 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
     assert len(calls) == 2 and len(seen) == 1
 
 
-@pytest.mark.parametrize('focus,action,answer,lead_in', [
+@pytest.mark.parametrize('focus,action,answer,previous_lead_in', [
     ('手伝うのは好きだと思っていました。どんなときに手伝いたくなるのかはまだ分からない。',
      '',
      'できるところを自分で選べる頼み方なら、手伝いたいと思いました。', 'けれど、'),
@@ -538,7 +538,7 @@ def test_selected_plus_answer_and_authored_actions_survive_model_copy_between_fi
         id='conditional-tara'),
 ])
 def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piece(natural_refined_db, monkeypatch,
-                                                                               focus, action, answer, lead_in):
+                                                                               focus, action, answer, previous_lead_in):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
     from cocolon_meaning_experience_engine.piece_v1c import (
@@ -604,8 +604,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     blocks = [*writer_memo, *action_blocks, answer]
     essay_focus = focus_block if focus_block.endswith(('。', '！', '!')) else focus_block + '。'
-    composed_focus = focus_block.removesuffix('。') if lead_in == 'けれど、' else essay_focus
-    composed = [*before, f'{composed_focus}{lead_in}{answer}', *action_blocks]
+    composed = [*before, essay_focus + answer, *action_blocks]
     if not grouped and essay_focus != focus_block:
         punctuated = realize_piece_model_artifact(meaning, plan, body_blocks=(*before, essay_focus, *action_blocks, answer),
             tier='plus', requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
@@ -616,15 +615,18 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
     seen = _provider(monkeypatch, wire_case, wire_blocks,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     for candidate, allowed in ((tuple(composed), False),
-                               ((*before, f'{essay_focus}{lead_in}{lost_condition}', *action_blocks), True),
+                               ((*before, essay_focus + lost_condition, *action_blocks), True),
                                ((*before, f'{essay_focus}そのおかげで、{answer}', *action_blocks), True)):
         text = '\n\n'.join(candidate)
         altered = PieceArtifact(candidate, text, sha256(text.encode()).hexdigest(),
                                 'short_essay', ('short_essay',))
         with pytest.raises(PieceContractError):
             validate_piece_model_preservation(meaning, plan, altered, allow_bound_editorial=allowed)
-    if lead_in == 'けれど、' or (lead_in == 'ただ、' and not before and focus.endswith('。')):
-        previous = (*before, f'{essay_focus}たとえば、{answer}', *action_blocks)
+    previous_focus = focus_block.removesuffix('。') if previous_lead_in == 'けれど、' else essay_focus
+    previous_versions = [(*before, previous_focus + previous_lead_in + answer, *action_blocks)]
+    if previous_lead_in == 'けれど、' or (previous_lead_in == 'ただ、' and not before and focus.endswith('。')):
+        previous_versions.append((*before, f'{essay_focus}たとえば、{answer}', *action_blocks))
+    for previous in previous_versions:
         text = '\n\n'.join(previous)
         stored = PieceArtifact(previous, text, sha256(text.encode()).hexdigest(),
                                'short_essay', ('short_essay',))
@@ -678,7 +680,7 @@ def test_plus_answer_to_saved_open_focus_keeps_uncertainty_and_condition_in_piec
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
                 path = '/emotion/piece/' + piece_id
                 headers = {'Authorization': 'Bearer ' + state['token'], 'X-Piece-Palette': '7',
-                           'X-Piece-Decoration-Palette': '8'}
+                           'X-Piece-Decoration-Palette': '8', 'X-Piece-Image-Policy': '2'}
                 return await client.get(path, headers=headers), await client.get(path + '/export', headers=headers)
 
         detail, export = run(read_artifacts())
@@ -737,7 +739,7 @@ def test_recorded_plus_self_understanding_piece_keeps_the_open_condition_and_sav
                            '条件について聞かせてくださって、Emlisは少し知れました。'))
     assert handoff.supplemental.answer_text_private == answer
     seen = _provider(monkeypatch, case_id, fields, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    blocks = [memo.removesuffix('。') + 'けれど、' + answer, action]
+    blocks = [memo + answer, action]
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert len(seen) == 1
@@ -773,7 +775,7 @@ def test_grouped_answered_piece_keeps_one_copy_of_the_independent_action(
                 requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
     writer = [earlier + focus + action, action, answer]
     seen = _provider(monkeypatch, state['case_id'], writer, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    blocks = [earlier, focus.removesuffix('。') + 'けれど、' + answer, action]
+    blocks = [earlier, focus.removesuffix('。') + '。' + answer, action]
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1

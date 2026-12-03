@@ -80,6 +80,7 @@ def test_grouped_merge_reads_shelf_height_from_two_completed_choices(variation):
 
 @pytest.mark.parametrize('variation', [
     'written', 'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical', 'admitted-axis',
+    'admitted-axis-with-edge', 'admitted-axis-unmapped-edge',
 ])
 def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation):
     condition = '作業の終わりに別の人が戸締まりを担当できた'
@@ -101,25 +102,35 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
                   units=[dict(source_mode=mode, unknowns=[], evidence=[dict(field=i, quote=quote)])])
              for i, (quote, mode) in enumerate(((accepted, 'PERSON_JUDGMENT'), (refused, 'RECORDED')), 1)]
     leaf_roots = [] if variation == 'unselected' else [dict(field=1, quote=accepted, scalar_range=[0, len(accepted)])]
-    admitted = []
-    if variation == 'admitted-axis':
+    admitted, existing_edges = [], []
+    if variation.startswith('admitted-axis'):
         pot_choices = ('棚に置ける高さだったので、私は丸い鉢を選びました。',
                        '丸い鉢は棚に置ける高さではなかったので、私はその鉢を選びませんでした。')
         for i, quote in enumerate(pot_choices, 3):
             fields.append(dict(field=i, record=i, field_path='memo', text=quote,
                                source_role='ORIGINAL_INPUT', fragment_is_complete_field=True))
             nodes.append(dict(node_id=f'n{i}', node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF',
-                              units=[dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=i, quote=quote)])]))
+                              units=[dict(source_mode='RECORDED', fact=quote, unknowns=[],
+                                          evidence=[dict(field=i, quote=quote)])]))
         criterion = '二つの場面では、棚に置ける高さかどうかで丸い鉢を選ぶかが分かれました。'
         authored = dict(scope='across_records', title='棚に置ける丸い鉢', criterion=criterion,
                         description=criterion + ''.join(pot_choices), node_refs=['n3', 'n4'])
         admitted.append((authored, dict(anchors=['n3.u1.e1', 'n4.u1.e1'], decision_factor='棚に置ける高さ')))
+        if variation.endswith('-edge'):
+            other_ref = 'n4' if variation == 'admitted-axis-with-edge' else 'n1'
+            existing_edges.append(dict(**{'from': 'n3', 'to': other_ref}, from_unit='n3.u1',
+                to_unit=f'{other_ref}.u1', relation_kind='SHARED_MEANING', label='丸い鉢を選んだ場面の記録を比べる'))
+            if other_ref == 'n1':
+                # The original grouped node had a different semantic kind from
+                # the exact complete choice recovered from that record.
+                nodes[0]['node_kind'] = 'SELF_POSITION'
     material = dict(fields=fields, field_manifest=fields, leaf_source_index=leaf_roots)
     prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
                                prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
     retained = []
-    axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained, admitted=admitted)
-    if variation not in {'written', 'admitted-axis'}:
+    axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained, admitted=admitted,
+                                               existing_edges=existing_edges)
+    if variation not in {'written', 'admitted-axis', 'admitted-axis-with-edge'}:
         assert axes == retained == []
         return
 
@@ -134,6 +145,11 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
     assert [w['units'][0]['evidence'][0]['quote'] for w in group['nodes'][:2]] == [accepted, refused]
     edge, = (edge for edge in group['edges'] if {edge['from'], edge['to']} == {'n1', 'n2'})
     assert edge['relation_kind'] == 'CONTEXT_CONTRAST' and len(edge['label']) <= 80
+    if existing_edges:
+        carried, = [edge for edge in group['edges'] if edge['relation_kind'] == 'SHARED_MEANING']
+        assert carried['from'] == 'n3' and carried['to'] == 'n4'
+        assert carried['label'] == existing_edges[0]['label']
+        assert carried['explanation'] == '\n'.join(pot_choices)
     assert material['fields'][0]['text'] == long_action
 
 

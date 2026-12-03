@@ -4983,7 +4983,42 @@ def _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, b
                       explanation='同じ条件について、この場面の行動と本人が記した気づきがそれぞれ残っています。'))
 
 
-def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None, admitted=()):
+def _remap_grouped_choice_edges(edges, origins, grouped_origins, source_nodes, shown_refs):
+    """Carry an existing relation only when both exact endpoint witnesses survive."""
+    refs_by_source = {}
+    for node, _, field, quote in grouped_origins.values():
+        ref = node['node_id']
+        if ref in shown_refs:
+            kind = node.get('node_kind', 'CHOICE_OUTPUT')
+            key = source_nodes[ref], field['field'], quote, node['perspective'], kind
+            refs_by_source.setdefault(key, set()).add(ref)
+    remapped = []
+    for edge in edges:
+        copy = dict(edge)
+        facts = []
+        for side in ('from', 'to'):
+            unit_ref = edge.get(side + '_unit')
+            origin = origins.get(f'{unit_ref}.e1')
+            if origin is None or len(origin[1]['evidence']) != 1:
+                return None
+            node, unit, field, quote = origin
+            key = edge[side], field['field'], quote, node['perspective'], node['node_kind']
+            refs = refs_by_source.get(key, ())
+            if len(refs) != 1:
+                return None
+            ref, = refs
+            copy[side] = ref
+            copy[side + '_unit'] = ref + '.u1'
+            facts.append(unit['fact'])
+        if copy['from'] == copy['to']:
+            return None
+        copy.setdefault('explanation', '\n'.join(facts))
+        remapped.append(copy)
+    return remapped
+
+
+def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None, admitted=(),
+                                  existing_edges=()):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
@@ -5085,6 +5120,19 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
         exact = [axis for axis, _ in bindings[:3]]
         if len({_primary_structure_text_key(axis['title']) for axis in exact}) != len(exact):
             return []
+        if existing_edges:
+            shown_refs = {ref for axis in exact for ref in axis['node_refs']}
+            carried_edges = _remap_grouped_choice_edges(existing_edges, origins, grouped_origins,
+                                                        source_nodes, shown_refs)
+            if carried_edges is None:
+                return []
+            edge_key = lambda edge: (frozenset((edge['from'], edge['to'])), edge['relation_kind'])
+            keys = {edge_key(edge) for edge in carried_edges}
+            if len(keys) != len(carried_edges):
+                return []
+            edges = carried_edges + [edge for edge in edges if edge_key(edge) not in keys]
+            if len(edges) > 48:
+                return []
     group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
     visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
         for axis in exact]
@@ -6200,9 +6248,15 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             if axes and bindings:
                 if merge_witnesses_enabled and merge_choice_groups:
                     grouped = []
-                    proposed = (_v3_read_grouped_merge_choices(merge_choice_view, material, nodes, grouped,
-                        unshown_outcomes=unshown_outcomes, admitted=bindings)
-                        if not packet['edges'] and len(axes) < 3 else [])
+                    proposed = []
+                    if len(axes) < 3:
+                        try:
+                            proposed = _v3_read_grouped_merge_choices(merge_choice_view, material, nodes, grouped,
+                                unshown_outcomes=unshown_outcomes, admitted=bindings, existing_edges=edges)
+                        except AnalysisSemanticMapError:
+                            # Optional recovery with a model-authored relation must not invalidate it.
+                            if not packet['edges']:
+                                raise
                     if proposed:
                         axes = proposed
                         grouped_merge_choices = True
