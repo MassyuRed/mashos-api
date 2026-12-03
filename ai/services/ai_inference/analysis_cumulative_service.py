@@ -32,6 +32,7 @@ PROFILE = 'cumulative.v1'
 MODEL_SOURCE_TIMEOUT_SECONDS = 60.0
 MAP_BRANCH_PAGE_SIZE = 8
 MAP_BRANCH_MAX_ITEMS = 24
+MAP_BRANCH_COMBINED_MAX_ITEMS = MAP_BRANCH_MAX_ITEMS * 2
 _MAP_OVERFLOW_PATH = 'private_evidence->graph->meaning_review->scoped_choice_overflow'
 _MAP_ITEMS_PATH = 'private_evidence->graph->meaning_review->scoped_choice_additional_items'
 _MAP_BRANCHES_SELECT = 'branches:private_evidence->graph->meaning_review->scoped_choice_branches'
@@ -422,7 +423,7 @@ async def _saved_branch_display(owner, row, projection, *, include_overflow):
         saved = await _saved_branch_review(owner, row, projection, fields)
     except (HTTPException, httpx.RequestError, ValueError, RuntimeError):
         return (), unavailable
-    if saved is None:
+    if saved is None or (candidates and 'branches' not in saved):
         return (), unavailable
     branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
     scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
@@ -614,7 +615,8 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0, inc
     axes = _plan_structures(projection)
     check_overflow = _overflow_at_limit(projection)
     check_items = include_items and len(projection['nodes']) == 12
-    if not axes or not (check_overflow or check_items) or offset >= MAP_BRANCH_MAX_ITEMS:
+    limit = MAP_BRANCH_COMBINED_MAX_ITEMS if check_items and check_overflow else MAP_BRANCH_MAX_ITEMS
+    if not axes or not (check_overflow or check_items) or offset >= limit:
         return page
     roots, all_roots = _saved_branch_scope(projection, axes)
     if not roots:
@@ -632,10 +634,12 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0, inc
         raise HTTPException(503, 'analysis_saved_branches_unavailable') from None
     if saved is None:
         raise HTTPException(404, 'analysis_report_unavailable')
+    if any(field.split(':', 1)[0] not in saved for field in fields):
+        raise HTTPException(503, 'analysis_saved_artifact_invalid')
     branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
     scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
     if check_items:
-        choices, additional = saved.get('page_choices'), saved.get('page_items')
+        choices, additional = (saved['page_choices'] if check_overflow else None), saved['page_items']
         choices = [] if choices is None else choices
         additional = [] if additional is None else additional
         for collection, page_only in ((choices, False), (additional, True)):
@@ -643,12 +647,12 @@ async def map_overflow_branches(user_id, report_id, *, month=None, offset=0, inc
                     or not all(_valid_overflow_item(item, *scope, page_only=page_only) for item in collection)
                     or len({item['to_ref'] for item in collection}) != len(collection)):
                 raise HTTPException(503, 'analysis_saved_artifact_invalid')
-        items = (choices + additional)[:MAP_BRANCH_MAX_ITEMS][offset:offset + MAP_BRANCH_PAGE_SIZE + 1]
+        items = (choices + additional)[offset:offset + MAP_BRANCH_PAGE_SIZE + 1]
         page['items'] = [{key: item[key] for key in _MAP_ITEM_KEYS} for item in items[:MAP_BRANCH_PAGE_SIZE]]
         if len(items) > MAP_BRANCH_PAGE_SIZE:
             page['next_offset'] = offset + MAP_BRANCH_PAGE_SIZE
         return page
-    values = [saved.get(key) for key in keys]
+    values = [saved[key] for key in keys]
     items = [value for value in values if value is not None]
     if (values[:len(items)] != items or offset + len(items) > MAP_BRANCH_MAX_ITEMS
             or not all(_valid_overflow_item(item, *scope) for item in items)

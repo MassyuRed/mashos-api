@@ -10,11 +10,11 @@ rename-safe phase.
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, Header, Path, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 
 from api_account_visibility import _require_user_id
-from analysis_cumulative_service import MAP_BRANCH_MAX_ITEMS
+from analysis_cumulative_service import MAP_BRANCH_COMBINED_MAX_ITEMS, MAP_BRANCH_MAX_ITEMS, MAP_BRANCH_PAGE_SIZE
 from report_artifact_read_service import get_detail, list_history
 
 
@@ -111,7 +111,7 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
     async def get_map_branches(
         response: Response,
         report_id: str = Path(..., min_length=1),
-        offset: int = Query(default=0, ge=0, le=MAP_BRANCH_MAX_ITEMS),
+        offset: int = Query(default=0, ge=0, le=MAP_BRANCH_COMBINED_MAX_ITEMS),
         month: Optional[str] = Query(default=None),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
@@ -121,6 +121,8 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         from analysis_cumulative_service import map_overflow_branches
         response.headers['Cache-Control'] = 'private, no-store'
         include_items = map_continuation == 'v1' and map_continuation_items == 'v1'
+        if offset > MAP_BRANCH_MAX_ITEMS and (not include_items or offset % MAP_BRANCH_PAGE_SIZE):
+            raise HTTPException(422, 'analysis_map_continuation_offset_invalid')
         return await map_overflow_branches(me, report_id, month=month, offset=offset, include_items=include_items)
 
     @app.get("/self-structure/reports/{report_id}/evidence")

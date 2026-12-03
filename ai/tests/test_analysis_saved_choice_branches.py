@@ -1,6 +1,7 @@
 """Paid reads may add only the continuations admitted in that saved artifact."""
 import asyncio
 from copy import deepcopy
+from hashlib import sha256
 from itertools import combinations, islice
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -250,6 +251,69 @@ def test_overflow_respects_paid_retained_and_owner_guards(monkeypatch, overflow_
     select.assert_not_awaited()
     response = asyncio.run(service.map_overflow_branches(OWNER, REPORT))
     assert response['items'] == entries[:8] and response['next_offset'] == 8
+
+
+@pytest.mark.parametrize('missing', [None, 'page_items', 'page_choices', 'branches', 'overflow1'])
+def test_combined_continuations_keep_all_saved_scenes_or_fail_closed(monkeypatch, saved_map, missing):
+    from api_self_structure_reports import register_self_structure_report_routes
+
+    row, proof = saved_map
+    graph = row['content_json']['watashiMap']
+    graph['nodes'].extend(dict(graph['nodes'][0], node_ref=f'n{i}', title=f'場面{i}') for i in range(9, 13))
+    graph['accessibility_linear_order'] = [node['node_ref'] for node in graph['nodes']]
+    used = {frozenset((edge['from_ref'], edge['to_ref'])) for edge in graph['edges']}
+    used.add(frozenset(('n1', 'n9')))
+    pairs = ((left, right) for left, right in combinations(graph['accessibility_linear_order'], 2)
+             if frozenset((left, right)) not in used)
+    graph['edges'].extend(dict(graph['edges'][0], edge_ref=f'e{i}', from_ref=left, to_ref=right,
+                               relation_kind='SHARED_MEANING')
+                          for i, (left, right) in enumerate(islice(pairs, 40), 9))
+    row['content_text'] = service._projection_text(graph)
+    choice = dict(axis_node_refs=['n1', 'n2', 'n3', 'n4'], from_ref='n1', to_ref='n9',
+                  title='場面9', label='別の日の対比', description='場面9では別の選択をしました。')
+    additional = []
+    for i in range(1, 25):
+        title = f'続きの場面{i}'
+        description = f'{title}では別の日と比べて選び方を変えました。'
+        additional.append(dict(choice, to_ref=f'b{i}', title=title, description=description, record_ref=str(UUID(int=i)),
+            evidence=dict(evidence_id=f'analysis-evidence:{i}', field_path='memo_action',
+                          literal_sha256=sha256(description.encode()).hexdigest())))
+    select = install_saved_read(monkeypatch, row, proof)
+
+    async def read_private(path, *, params, **kwargs):
+        selected = dict(proof, first_overflow=choice, first_item=additional[0], page_choices=[choice], page_items=additional)
+        selected.update({f'overflow{i}': choice if i == 0 else None for i in range(9)})
+        if missing:
+            selected.pop(missing)
+        return httpx.Response(200, json=[selected])
+
+    select.side_effect = read_private
+    monkeypatch.setattr('api_self_structure_reports._require_user_id', AsyncMock(return_value=OWNER))
+    app = FastAPI()
+    register_self_structure_report_routes(app)
+    headers = {'X-Watashi-Map-Renderer': 'semantic.v3', 'X-Watashi-Map-Continuation': 'v1',
+               'X-Watashi-Map-Continuation-Status': 'v1'}
+    if missing != 'overflow1':
+        headers['X-Watashi-Map-Continuation-Items'] = 'v1'
+    detail = f'/self-structure/reports/{REPORT}'
+    with TestClient(app) as client:
+        initial = client.get(detail, headers=headers).json()
+        if missing == 'branches':
+            assert initial['map_continuation_unconfirmed'] is True
+        else:
+            assert initial['map_has_overflow'] is True
+        if missing:
+            assert client.get(f'{detail}/branches', headers=headers).status_code == 503
+            return
+        retrieved = []
+        for offset, expected_next in ((0, 8), (8, 16), (16, 24), (24, None)):
+            response = client.get(f'{detail}/branches', headers=headers, params={'offset': offset})
+            assert response.status_code == 200
+            page = response.json()
+            assert page['projection_of'] == proof['projection_of']
+            assert page['next_offset'] == expected_next
+            retrieved.extend(item['to_ref'] for item in page['items'])
+        assert retrieved == ['n9', *(f'b{i}' for i in range(1, 25))]
 
 
 @pytest.mark.parametrize('wrong_entry', ['axis', 'title', 'unattested_node', 'existing_edge', 'private_data', 'gap'])

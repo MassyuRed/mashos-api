@@ -555,7 +555,25 @@ def test_plus_self_understanding_preserves_written_past_preference(
      '庭の花を描くのは好きだと思っていたんですね。'
      'どんなときに友人へ絵の下書きを頼みたくなるのか、まだ分からないところまで話してもらえて、Emlisはうれしいです。'
      '書斎の窓を閉じたことも聞きました。', 'original'),
-], ids=['handwritten-notice', 'garden-sketch', 'already-received'])
+    ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか',
+     '玄関の窓を閉じた。', None,
+     '手書きの案内を作ることを好きだとおっしゃる点、Emlis にはとても温かみのある気持ちに感じました。'
+     'また、その衝動が具体的に芽生えるタイミングについては、まだ分からないとおっしゃっているようですね。', 'received'),
+    ('店の手書きの案内を作るのは好きだ', 'どんなときに案内を書きたくなるのか',
+     '玄関の窓を閉じた。', None,
+     '手書きの案内を作ることを好きだとおっしゃるのですね。'
+     'また、その衝動が湧く具体的なタイミングについてはまだわからないとおっしゃっていました。'
+     'Emlis には、その不確かさも含めて受け止めさせていただきます。', 'received'),
+    ('手書きの案内を作る衝動に任せるのは好きだ', 'どんなときに案内を書きたくなるのか',
+     '玄関の窓を閉じた。', None,
+     '手書きの案内を作る衝動に任せることを好きだとおっしゃるのですね。'
+     'また、その衝動が湧く具体的なタイミングについてはまだわからないとおっしゃっていました。', 'original'),
+    ('手書きで行事の記録を作るのは好きだ', 'どんなときに行事の記録を書きたくなるのか',
+     '玄関の窓を閉じた。', None,
+     '手書きの案内を作ることを好きだとおっしゃるのですね。'
+     'また、その衝動が湧く具体的なタイミングについてはまだわからないとおっしゃっていました。', 'original'),
+], ids=['handwritten-notice', 'garden-sketch', 'already-received', 'captured-before-answer',
+        'captured-before-skip', 'authored-impulse', 'different-preference'])
 def test_plus_self_understanding_opening_does_not_invent_how_an_independent_action_felt(
         natural_questions, qdb, monkeypatch, preference, focus, action, history, raw, reply_kind):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
@@ -1131,8 +1149,9 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize('wording', ['direct', 'captured_indirect'])
 def test_plus_self_understanding_first_skip_recovers_a_writer_question_without_asking_again(
-        natural_questions, qdb, monkeypatch):
+        natural_questions, qdb, monkeypatch, wording):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     preference = '音合わせは一人でするのが好きだ'
@@ -1147,6 +1166,23 @@ def test_plus_self_understanding_first_skip_recovers_a_writer_question_without_a
            '「一人が好きだ」という確かな気持ちと、「いつ誘いたくなるか分からない」という未解決の問いが、この記録の中で静かに並んでいました。\n'
            'Emlis は、その「分からない」が、単なる不足ではなく、これから誰とどう音合わせをするかという新しい可能性の入り口として、大切に受け止めています。\n'
            'その「まだ分からない」部分について、もう少し具体的にどんなイメージが浮かぶのか、教えていただけますか？')
+    if wording == 'captured_indirect':
+        # The first skip in the approved 9B Plus job. The closing asks for
+        # more even without a question mark and invents a present appraisal.
+        preference = '店の手書きの案内を作るのは好きだ'
+        focus = 'どんなときに案内を書きたくなるのか'
+        memo = f'{preference}と思っていました。{focus}はまだ分からない。'
+        assert 'code' not in qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1',
+                                      [parent, memo, '玄関の窓を閉じた。'])
+        raw = ('手書きの案内を作ることを好きだと感じているその気持ち、Emlis は受け取りました。'
+               'その一方で、具体的にどんな時に書きたくなるのかまだ分からないという、'
+               'その「分からない」部分にも、今のあなたの状態として確かにありますね。\n\n'
+               '「店の手書きの案内を作るのは好きだ」という想いがあること、そして'
+               '「どんなときに案内を書きたくなるのかはまだ分からない」という現状を、'
+               'この記録の中で一緒に捉えられたこと。Emlis は、あなたが自分の好みを認めつつも、'
+               'まだその先を明確にしようとしていないその瞬間を大切に受け止めました。\n\n'
+               '「好きだ」という確かな気持ちと、「まだ分からない」という未確定な部分の両方がある、'
+               'そのバランスをどう感じているか、もう少し知りたいです。')
     requests = []
 
     def complete(request):

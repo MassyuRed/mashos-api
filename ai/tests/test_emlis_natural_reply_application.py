@@ -2839,7 +2839,8 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
 @pytest.mark.parametrize('case', ['captured', 'captured_again', 'captured_mixed', 'plus_captured_mixed',
                                  'captured_inferred_anxiety', 'inferred_anxiety_unspaced', 'inferred_anxiety_only',
                                  'another_confirmation', 'another_occasion', 'captured_generic_follow',
-                                 'specific_follow_after_restatement', 'already_responds', 'two_feelings'])
+                                 'specific_follow_after_restatement', 'already_responds', 'two_feelings',
+                                 'plus_classification'])
 def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
@@ -2862,6 +2863,9 @@ def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, q
         raw = f'{report}、安心されたんですね。{reason}ことで、その瞬間に平穏な気持ちになられたのですね。'
     if case == 'another_occasion':
         raw = f'{report}、安心されたんですね。{reason}ことで、そのときに穏やかな気持ちになれたのですね。'
+    if case == 'plus_classification':
+        raw = ('係の人に棚の場所を確認してもらえたことで、あなたが安心したその瞬間を Emlis は感じました。'
+               '一緒に場所を確認できたという事実が、あなたの心の中に「平穏」をもたらしたんですね。')
     if case in {'captured_generic_follow', 'specific_follow_after_restatement'}:
         raw = f'{report}、安心されたんですね。{reason}ことで、心が平穏になったようです。'
         if case == 'captured_generic_follow':
@@ -2883,7 +2887,7 @@ def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, q
         raw += '案内表示が見つけにくいことには、今も不安が残っているんですね。'
         expected = raw
     user, parent, _, _ = natural_case
-    if case == 'plus_captured_mixed':
+    if case in {'plus_captured_mixed', 'plus_classification'}:
         assert 'code' not in qdb.query(
             "update public.profiles set subscription_tier='plus' where id=$1", [user])
     details = json.dumps([dict(type=emotion, strength='medium') for emotion in emotions])
@@ -2904,6 +2908,47 @@ def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, q
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
     assert result['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == result and len(calls) == 1
+
+
+@pytest.mark.parametrize(('past', 'related'), [
+    (None, False),
+    ('昨日は花壇の水やりをしました。', False),
+    ('以前は、譜面の順番を自分が弾きやすい形にしていました。', True),
+])
+def test_plus_open_check_keeps_its_purpose_without_inferred_emotional_cause(
+        natural_case, qdb, monkeypatch, past, related):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '初めて弾く人が次の曲を迷わず見つけられるか確かめたかった。譜面の順番を並べ直しました。'
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    assert 'code' not in qdb.query(
+        "update public.emotions set memo=$2,memo_action='',emotions=array['平穏'],emotion_details=$3 where id=$1",
+        [parent, memo, json.dumps([dict(type='平穏', strength='medium')])])
+    if past:
+        insert_past(qdb, user, past)
+    raw = ('譜面の順番を並べ直すことで、初めて弾く人が次の曲を迷わず見つけられるか確かめたかったんですね。'
+           'その「誰かのために整理したい」という思いが、平穏な気持ちにつながっているんですね。')
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content)['messages'][-1]['content'])
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [{
+            'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
+    service = _active_application_owner(monkeypatch, source, 'paid')
+    response = run(service.start(user, parent))
+    assert response['state'] == 'COMPLETED' and response['issued_count'] == 0
+    reply = response['current_observation']['text']
+    assert '譜面の順番を並べ直して、初めて弾く人が次の曲を迷わず見つけられるか確かめたかったんですね。' in reply
+    assert 'Emlisは思いました。' in reply and '平穏' not in reply and '誰かのために' not in reply
+    assert ('前の記録では、譜面の順番を自分が弾きやすい形にしていましたね。' in reply) is related
+    assert run(service.get(user, parent)) == response
+    sent, = requests
+    if past:
+        assert (past in sent) is related
 
 
 @pytest.mark.parametrize(('history', 'history_in_prompt'), [

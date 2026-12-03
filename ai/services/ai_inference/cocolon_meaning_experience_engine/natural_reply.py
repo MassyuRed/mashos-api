@@ -1703,7 +1703,8 @@ _REPORTED_QUESTION_QUOTE = re.compile(
     r'|(?:と|って)[、，]?(?:聞(?:い|かれ)|訊(?:い|かれ)|尋ね(?:た|られ)|言(?:っ|われ)|声をかけ))')
 _INDIRECT_QUESTION_ENDING = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t\u3000]*[^。！？\r\n]{0,100}'
-    r'(?:(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
+    r'(?:(?:(?:どんな(?:状況|場面|とき|時)|どうすれば)[^。！？\r\n]{1,96}'
+    r'|どう[^。！？\r\n]{1,96}か)'
     r'[、，][ \t]*もう少し(?:詳しく)?(?:知りたい|教えてほしい)です。'
     r'|(?:聞かせて|教えて)(?:ください|もらえたら(?:うれしい|嬉しい)です)(?:[。．.]|(?=[\r\n]|$)))')
 _OPENING_SENTENCE = re.compile(r'[^。．.!！?？\r\n]+(?:[。．.!！?？]|\r?\n|$)')
@@ -1860,6 +1861,12 @@ _SELF_UNDERSTANDING_COPIED_RECEPTION = re.compile(
     r'|「どんなときか分からない」という状態を[、，]条件がまだ見えていない言葉として受け止めました)。')
 _SELF_UNDERSTANDING_INDIVIDUAL_PREFERENCE = re.compile(
     r'(?P<object>[^はがを。！？、，\s]{1,32})は(?P<activity>一人で[^はが。！？、，\s]{1,48})方が好きだ')
+_SELF_UNDERSTANDING_IMPULSE_OPENING = re.compile(
+    rf'(?P<view>{_SELF_UNDERSTANDING_VIEW})とおっしゃる(?:のですね。'
+    r'|点[、，]Emlis[ \t]*にはとても温かみのある気持ちに感じました。)'
+    r'[ \t\r\n]*また[、，]その衝動が(?:具体的に芽生える|湧く具体的な)タイミングについては[、，]?'
+    r'まだ(?:分からない|わからない)とおっしゃって(?:いました|いるようですね)。'
+    r'(?:[ \t\r\n]*Emlis[ \t]*には[、，]その不確かさも含めて受け止めさせていただきます。)?')
 _SELF_UNDERSTANDING_LIST_ENDINGS = {'つ': 'ったり', 'ぶ': 'んだり'}
 
 
@@ -1997,6 +2004,17 @@ def preserve_self_understanding_opening_time(reply, material):
     action_object = action[1]['target'].split('を', 1)[0] if action is not None else None
     if action_object and any(part in source['current']['memo'] for part in action_object.split('の')):
         action_object = None
+
+    if (context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
+            and (not action_text.strip() or action_object) and visible == reply.text
+            and '衝動' not in copied and '衝動' not in action_text
+            and (impulse := _SELF_UNDERSTANDING_IMPULSE_OPENING.fullmatch(visible)) is not None):
+        # Reuse the person's past preference and exact unanswered focus only
+        # when the opening refers to that same preference.
+        preference = comparison_text(prior)
+        shortened = comparison_text(impulse['view'].replace('ことを好きだ', 'ことが好きだ'))
+        if preference == shortened or preference.endswith(f'の{shortened}'):
+            return receive_openly()
 
     if (context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
             and action_object and visible == reply.text):
@@ -3097,6 +3115,15 @@ _INITIAL_REPORTED_RELIEF_LABEL_RESTATEMENT = re.compile(
     r'ことで[、，](?:(?:心が|その(?:瞬間|とき|時)に)?'
     r'(?:平穏な|穏やかな)気持ちにな(?:れ|られ)たのですね。|心が(?:平穏|穏やか)になったようです。)'
     r'(?:Emlis\s*も[、，]そのように誰かと一緒に確認し合える瞬間は[、，]とても心地よいものだと感じます。)?')
+_INITIAL_SHARED_CONFIRMATION = re.compile(r'(?P<object>[^。！？、，]{2,60})を一緒に確認できた')
+_INITIAL_RELIEF_CLASSIFICATION = re.compile(r'[^。！？]+。[^。！？]*心の中に「平穏」をもたらしたんですね。')
+_INITIAL_OPEN_CHECK = re.compile(
+    r'(?P<outcome>[^。！？、，「」『』\r\n]{4,90}(?:れる|できる|分かる))か確かめたかった。'
+    r'(?P<object>[^。！？、，「」『』\r\n]{2,28})を'
+    r'(?P<action>並べ直し|並べ替え|整え|見直し|置き直し)ました。?')
+_INITIAL_OPEN_CHECK_CAUSAL_CLAIM = re.compile(
+    r'温かい意図|思いやる気持ちの表れ|平穏な心境が[^。！？]*(?:ほど|ため)|'
+    r'平穏な気持ちに(?:つなが|繋が)')
 
 
 def _receive_initial_reported_relief(reply, original):
@@ -3112,6 +3139,15 @@ def _receive_initial_reported_relief(reply, original):
     if not source_context_allows_finite_hints(reason) or _WRITER_RELATIVE_REASON.search(reason):
         return reply
     restatement = f'{report}、安心されたんですね。'
+    text = f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。'
+    if _INITIAL_RELIEF_CLASSIFICATION.fullmatch(reply.text):
+        confirmation = _INITIAL_SHARED_CONFIRMATION.fullmatch(reason)
+        speaker = re.split(r'[「『]', report, maxsplit=1)[0].removesuffix('から').removesuffix('に')
+        if confirmation and speaker in reply.text and '安心' in reply.text:
+            target = confirmation['object']
+            if any(phrase in reply.text for phrase in (reason, f'一緒に{target}を確認できた',
+                    f'一緒に{target.rsplit("の", 1)[-1]}を確認できた')):
+                return replace(reply, text=text)
     if not reply.text.startswith(restatement + reason):
         return reply
     tail = reply.text[len(restatement + reason):]
@@ -3124,7 +3160,36 @@ def _receive_initial_reported_relief(reply, original):
         f'{inferred_anxiety}Emlis{generic_followup}',
     ):
         return reply
-    return replace(reply, text=f'{report}て、{reason}から安心したんですね。Emlisもほっとしました。')
+    return replace(reply, text=text)
+
+
+def _receive_initial_open_check(reply, request, original):
+    """Keep the person's verification and its scope when the draft adds a motive."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if (original.get('emotions') != ['平穏'] or (original.get('memo_action') or '').strip()
+            or not _INITIAL_OPEN_CHECK_CAUSAL_CLAIM.search(_top_level_text(reply.text) or '')):
+        return reply
+    authored = _INITIAL_OPEN_CHECK.fullmatch((original.get('memo') or '').strip())
+    if not authored or not source_context_allows_finite_hints(authored['outcome'], authored['object']):
+        return reply
+    target, action, outcome = authored.group('object', 'action', 'outcome')
+    if target not in reply.text:
+        return reply
+    writer = json.loads(request.writer_material_json or '{}')
+    previous = [record for record in writer.get('records', ()) if record['scope'] == 'PAST_RECORD']
+    opening = ''
+    if previous:
+        if len(previous) != 1 or len(previous[0]['active_fields']) != 1:
+            return reply
+        prior = previous[0]['active_fields'][0]['text'].strip()
+        contrast = re.fullmatch(rf'以前は[、，]?(?P<choice>{re.escape(target)}を[^。！？、，\r\n]{{2,45}}していました)。?', prior)
+        if not contrast or not source_context_allows_finite_hints(contrast['choice']):
+            return reply
+        opening = f'前の記録では、{contrast["choice"]}ね。今回は'
+    return replace(reply, text=(f'{opening}{target}を{action}て、{outcome}か確かめたかったんですね。'
+                                f'{outcome}といいなと、Emlisは思いました。'))
 
 
 def _receive_initial_self_understanding(reply, original):
@@ -4097,6 +4162,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 return received
     original = material['current']
     records = material.get('past_user_records', ())
+    received = _receive_initial_open_check(reply, request, original)
+    if received != reply:
+        return received
     if not records:
         received = _receive_initial_reported_relief(reply, original)
         if received != reply:

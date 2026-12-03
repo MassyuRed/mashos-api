@@ -1722,7 +1722,8 @@ class EmlisThreadService:
             recover_question_in_final_reply=(prior is None and response_stage == 'FINAL'
                 and (plus_initial_reply or current_only)
                 and self.paid_question_policy and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
-                and snapshot['original'].get('emotions') != ['自己理解']
+                and (snapshot['original'].get('emotions') != ['自己理解']
+                     or (current_only and self_understanding_recovery is not None))
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
