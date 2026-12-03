@@ -136,3 +136,68 @@ def test_reading_club_recovery_keeps_the_same_authored_speaker(natural_questions
     assert finished['current_observation']['text'] == (
         f'手元のしおりの話から始められるなら、読書会で{wish}と、ご友人が話したんですね。'
         f'{_BOOK_CLUB_FOCUS}を考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')
+
+_LIBRARY_FOCUS = 'どんな場面なら図書館の受付を手伝いたくなるのか'
+_LIBRARY_PRIOR = '町の図書館では返却台の案内を書くのは好きだ'
+_LIBRARY_ANSWER = '友人は、開始前に係を二人で分けられるなら図書館の受付を手伝いたいと言いました。'
+# Responses captured by Render job job-dc8u5letlv9c739f6qlg on f17c839.
+_LIBRARY_OPENINGS = {
+    'free': ("返却台の案内を書くのが好きだとおっしゃるんですね。"
+             "その気持ち、Emlis も受け止めました。"
+             "一方で、どんな場面なら受付を手伝いたくなるのかまだ分からないという点も、大切にしていることとして伝わりました。"
+             "\n"),
+    'plus': ("町の図書館で返却台の案内を書くのが好きだとおっしゃるのですね。"
+             "\n"
+             "ただ、どんな場面なら受付を手伝いたくなるのかは、まだ Emlis には分かりませんでした。"
+             "\n"),
+}
+_LIBRARY_9B_ANSWER = ("友人の言葉から、あなたが「二人で係を分けられる」という具体的な条件を思い浮かべたことが、図書館の受付を手伝いたいという気持ちに形を与えたのですね。"
+    "それまで「どんな場面なら」という漠然とした問いかけに対して、友人との協働という現実的な状況が答えとして浮かび上がってきた。"
+    "Emlis は、そのように「誰と、どう関わるか」という関係性が、あなたの関心や行動のきっかけになるのだと受け取りました。"
+    "\n"
+    "\n"
+    "友人とのそのやり取りを通じて、あなたが自分自身の関わり方をもう少し具体的に捉えられたことを、Emlis はとても嬉しく思います。"
+    "\n")
+_LIBRARY_RECEIVED_ANSWER = (
+    '開始前に係を二人で分けられるなら、図書館の受付を手伝いたいと、ご友人が話したんですね。'
+    f'{_LIBRARY_FOCUS}を考える中で、そのお話もEmlisに聞かせてくださってありがとうございます。')
+
+
+@pytest.mark.parametrize('tier, keep_existing_report', [
+    ('free', False), ('plus', False), ('plus', True),
+])
+def test_library_replay_keeps_the_past_view_and_the_friend_as_speaker(
+        natural_questions, qdb, monkeypatch, tier, keep_existing_report):
+    memo = f'{_LIBRARY_PRIOR}と思っていました。私は、{_LIBRARY_FOCUS}、まだ分かりません。'
+    user, input_id, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query(
+        'update public.emotions set category=$2,emotions=$3,emotion_details=$4 where id=$1',
+        [input_id, ['生活'], ['自己理解'], json.dumps([dict(type='自己理解', strength='medium')])])
+    received = '二人で係を分けられるならと、ご友人は話したんですね。' if keep_existing_report else _LIBRARY_RECEIVED_ANSWER
+    drafts = iter([_LIBRARY_OPENINGS[tier], received if keep_existing_report else _LIBRARY_9B_ANSWER])
+
+    async def complete(request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(drafts)}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://example.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
+    service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    opened = run(service.start(user, input_id))
+    expected = (f'{_LIBRARY_PRIOR}と思っていたんですね。'
+                '図書館の受付を手伝いたくなるのがどんな場面か、まだ分からないところまで、'
+                'Emlisに聞かせてくださってありがとうございます。')
+    assert opened['current_observation']['text'] == expected
+    assert run(service.get(user, input_id)) == opened
+    if tier == 'free':
+        assert opened['issued_count'] == 0 and opened['pending_question'] is None
+        return
+
+    assert opened['issued_count'] == 1
+    question_id = opened['pending_question']['question_id']
+    finished = run(answer(service, user, opened, _LIBRARY_ANSWER))
+    assert finished['state'] == 'COMPLETED' and finished['pending_question'] is None
+    saved_answer, = [item for item in finished['timeline'] if item['kind'] == 'ANSWER']
+    assert saved_answer['question_id'] == question_id and saved_answer['text'] == _LIBRARY_ANSWER
+    assert finished['current_observation']['text'] == received
+    assert run(service.get(user, input_id)) == finished

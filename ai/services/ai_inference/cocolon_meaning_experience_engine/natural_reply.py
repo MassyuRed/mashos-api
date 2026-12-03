@@ -2049,6 +2049,16 @@ def preserve_self_understanding_opening_time(reply, material):
             rf'[^。！？\r\n]*{re.escape(appraisal)}ったという気持ち[、，]\s*Emlis\s*は受け取りました。\s*'
             rf'その一方で[、，](?:{activity_forms})たくなる場面はまだ分からないというお気持ちも[、，]\s*'
             r'Emlis\s*は大切にしています。', visible)
+        current_preference = _SELF_UNDERSTANDING_PRESENT_OPENING.match(visible)
+        if current_preference and comparison_text(current_preference['view']) in {
+                comparison_text(prior), comparison_text(prior.partition('では')[2] or prior)}:
+            closing = visible[current_preference.end():].lstrip()
+            open_focus = rf'どんな場面なら(?:{activity_forms})たくなる(?:の)?か'
+            assistant_uncertainty = assistant_uncertainty or (can_receive_openly and re.fullmatch(
+                rf'ただ[、，]{open_focus}は?[、，]\s*まだ\s*Emlis\s*(?:には|も)分かりませんでした。', closing))
+            flattened_preference = flattened_preference or (free_opening and re.fullmatch(
+                rf'その気持ち[、，]\s*Emlis\s*も受け止めました。[ \t\r\n]*一方で[、，]'
+                rf'{open_focus}は?まだ分からないという点も[、，]\s*大切にしていることとして伝わりました。', closing))
         if assistant_uncertainty or flattened_preference:
             return replace(reply, text=(f'{prior}と思っていたんですね。'
                 f'{activity}たくなるのがどんな場面か、まだ分からないところまで、'
@@ -2194,6 +2204,11 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     answer, = answers
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
+        report = _SELF_UNDERSTANDING_REPORTED_WISH.fullmatch(answer['text'].strip())
+        if (report is not None and not source['past_user_records']
+                and report['wish'] in visible
+                and re.search(r'あなた[がは][^。！？\r\n]{0,80}(?:思い浮かべ|気[づ付]け?|捉えられ)', visible)):
+            return replace(reply, text=grounded_answer)
         return reply
     original = source['current']
     authored = '\n'.join((original.get('memo') or '', original.get('memo_action') or '', answer['text']))
