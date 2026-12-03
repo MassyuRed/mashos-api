@@ -996,6 +996,11 @@ def _realize_model_set(prepared, response, packet):
     intent_ref = seed['intent_ref']
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
+    non_choice_texts = {
+        source['text'].rstrip('。．.') for index, source in enumerate(sources, 1)
+        if source_refs[index] in constraint_refs | {intent_ref}
+    }
+    invalid_ai_choice = False
     suffix = commitment([prepared.request_ref, response.raw_sha256])[7:]
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
     scenarios, graphs, shown, route_keys = [], [], [], []
@@ -1071,6 +1076,9 @@ def _realize_model_set(prepared, response, packet):
                     authored_choice = refs[0]
             if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}:
                 action_count += 1
+            if (node['origin'] == 'SIMULATED_EXTENSION'
+                    and (text.rstrip('。．.') in non_choice_texts or alternatives.intersection(refs))):
+                invalid_ai_choice = True
             if node['origin'] == 'UNKNOWN':
                 _require(not refs and bool(node['unknown_reasons']), 'analysis_if_model_packet_invalid')
             nodes.append(dict(node_id=node['node_id'], step_kind=node['step_kind'], origin=node['origin'],
@@ -1120,6 +1128,9 @@ def _realize_model_set(prepared, response, packet):
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')
+    if invalid_ai_choice:
+        return _pending(request, 'analysis_if_choices_required',
+                        'その条件で試せそうな、別の具体的な進め方はありますか？')
     if len(route_keys) != len(set(route_keys)):
         return _pending(request, 'analysis_if_choices_required', 'ほかに比べてみたい進め方はありますか？')
     primary = dict(kind=IF_KIND, wire_kind='watashi.if-route-set.v1', candidate_set_id=set_id,

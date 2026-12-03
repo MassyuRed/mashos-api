@@ -299,11 +299,12 @@ async def test_route_preserves_the_persons_conditions_before_saving(setup, resul
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('result', ('authored', 'mixed', 'copied', 'omitted', 'combined', 'renamed', 'duplicated', 'intent'))
+@pytest.mark.parametrize('result', ('authored', 'mixed', 'copied', 'copied_intent', 'copied_constraint', 'borrowed_source',
+                                    'omitted', 'combined', 'renamed', 'duplicated', 'intent'))
 async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup, result):
     base, rpc = setup
     written = ['金曜の休憩に焼き窯を見に行く。', '土曜に見に行き、帰りは寄り道しない。']
-    if result in {'mixed', 'copied'}:
+    if result in {'mixed', 'copied', 'copied_intent', 'copied_constraint', 'borrowed_source'}:
         written.pop()
     body = dict(request_body(base), branch_intent_text='陶芸の展示に無理なく立ち寄りたい。',
                 scenario_choice_texts=written)
@@ -332,6 +333,13 @@ async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup,
         elif result == 'copied':
             second['label'] = '休憩中の見学'
             second['nodes'][1]['text'] = written[0]
+        elif result in {'copied_intent', 'copied_constraint'}:
+            second['label'] = '展示の入口から順に見学する'
+            second['nodes'][1]['text'] = (body['branch_intent_text'] if result == 'copied_intent'
+                                         else body['constraint_texts'][0]).removesuffix('。')
+        elif result == 'borrowed_source':
+            second['label'] = '展示の担当者に写真を見せてもらう'
+            second['nodes'][1].update(text='都合が合えば展示の担当者に写真を見せてもらう。', source_refs=[3])
         return response(prepared, proposed)
 
     model = AsyncMock(side_effect=model_result)
@@ -347,7 +355,7 @@ async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup,
         assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
         assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
         assert saved['selected_scenario_label'] == written[0]
-    elif result == 'copied':
+    elif result in {'copied', 'copied_intent', 'copied_constraint', 'borrowed_source'}:
         pending = await service.create_scenario_set(OWNER, body, model_source=model)
         assert pending['status'] == 'QUESTION_PENDING'
         assert pending['artifact'] is None and pending['reason_codes'] == ['analysis_if_choices_required']
