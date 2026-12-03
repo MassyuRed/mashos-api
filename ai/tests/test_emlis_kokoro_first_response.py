@@ -328,6 +328,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 @pytest.mark.parametrize(('period', 'comparison_text'), [
     ('both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
                   '今回と同じ日の前の記録にも喜びを残していましたね。'),
+    ('edited-during-answer', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
+                             '今回と同じ日の前の記録にも喜びを残していましたね。'),
     ('same-day', '同じ日の前の記録にも喜びを残していましたね。'),
     ('unrelated', None),
     ('none', None),
@@ -342,7 +344,8 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
     prior = record(user, before - timedelta(days=1), {'喜び': 'strong'})
     earlier = record(user, before - timedelta(hours=1), {'喜び': 'medium'})
     unrelated = record(user, before - timedelta(minutes=5), {'怒り': 'strong'})
-    related = {'both-days': [prior, earlier], 'same-day': [earlier]}.get(period, [])
+    related = {'both-days': [prior, earlier], 'edited-during-answer': [prior, earlier],
+               'same-day': [earlier]}.get(period, [])
     rows = [current, *related]
     if period != 'none':
         rows.append(unrelated)
@@ -356,11 +359,16 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
 
     current_only = ('発表会の会場を予約できて、うれしいですね。Emlisもうれしいです。'
                     if written_reason else _TODAY_JOY_CURRENT_ONLY)
+    answer_text = '図書館から、探していた本が見つかったと連絡が来たからです。'
+    answer_reply = '探していた本が見つかったと図書館から連絡が来たんですね。Emlisもうれしいです。'
 
     async def provider(material):
         calls.append(material)
-        return NaturalReply(current_only if written_reason else _TODAY_JOY_9B,
-                            provider.model, material.source_prefix_ref)
+        has_answer = bool(json.loads(material.material_json)['current_answers'])
+        if has_answer and period == 'edited-during-answer':
+            prior['is_secret'] = True
+        text = answer_reply if has_answer else (current_only if written_reason else _TODAY_JOY_9B)
+        return NaturalReply(text, provider.model, material.source_prefix_ref)
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None,
                     current_id=None, previous_day_id=None):
@@ -390,6 +398,23 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
         assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
         witness['is_secret'] = False
     assert len(calls) == 1
+    if written_reason:
+        return
+    finished = run(service.answer(user, saved['thread_id'], question_id=saved['pending_question']['question_id'],
+                                  expected_revision=saved['revision'], idempotency_key='reply-with-comparison',
+                                  answer_text=answer_text))
+    expected_answer = (f'{answer_reply}\n\n{comparison_text}' if comparison_text and period != 'edited-during-answer'
+                       else answer_reply)
+    assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 1
+    assert finished['current_observation']['text'] == expected_answer
+    assert run(service.get(user, parent)) == finished
+    if period == 'edited-during-answer':
+        return
+    for witness in related:
+        witness['is_secret'] = True
+        assert run(service.get(user, parent))['current_observation']['text'] == answer_reply
+        witness['is_secret'] = False
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize('opening_question', [False, True])

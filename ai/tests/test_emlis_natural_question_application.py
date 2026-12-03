@@ -610,6 +610,8 @@ def test_self_understanding_reading_group_keeps_prior_view_and_open_focus(
 
 
 @pytest.mark.parametrize('tier, draft', [
+    ('free', '夏祭りの飾りつけが好きだったという気持ち、Emlis は受け取りました。'
+             'その一方で、受付を手伝いたくなる場面はまだ分からないというお気持ちも、Emlis は大切にしています。\n'),
     ('plus', '夏祭りの飾りつけが好きだということ、Emlis も存じます。'
              'ただ、受付を手伝いたくなる具体的な場面については、まだ Emlis も分かりませんでした。\n'),
     ('premium', '夏祭りの飾りつけが好きだということ、Emlis も存じ上げております。\n'
@@ -634,8 +636,11 @@ def test_self_understanding_festival_opening_keeps_whose_uncertainty_it_is(
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
     owner = _active_application_owner(monkeypatch, source, 'paid')
     result = run(owner.start(user, parent))
-    assert result['issued_count'] == 1
-    assert result['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert result['issued_count'] == int(tier != 'free')
+    if tier == 'free':
+        assert result['state'] == 'COMPLETED' and result['pending_question'] is None
+    else:
+        assert result['pending_question']['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     assert result['current_observation']['text'] == (
         f'{prior}と思っていたんですね。'
         '夏祭りの受付を手伝いたくなるのがどんな場面か、まだ分からないところまで、Emlisに聞かせてくださってありがとうございます。')

@@ -384,15 +384,17 @@ def test_records_can_ask_about_a_new_condition_in_the_same_scene():
     assert result.candidate.text == f"「{quote}」と書いていましたが、{question}"
 
 
-@pytest.mark.parametrize("field,actor,closing,tail", [
-    ("thought", "私は、", "からです。", ""),
-    ("action", "わたしは、", "ためです。", ""),
-    ("thought", "私は、", "からです。", "帰宅後に借りた本を机に置きました。"),
-    ("action", "わたしは、", "ためです", "\n会議の資料を片づけました。"),
+@pytest.mark.parametrize("field,actor,opener,closing,tail", [
+    ("thought", "私は、", "その理由は", "からです。", ""),
+    ("action", "わたしは、", "その理由は", "ためです。", ""),
+    ("thought", "私は、", "その理由は", "からです。", "帰宅後に借りた本を机に置きました。"),
+    ("action", "わたしは、", "その理由は", "ためです", "\n会議の資料を片づけました。"),
+    ("thought", "私は、", "なぜなら", "からです。", "帰宅後に借りた本を机に置きました。"),
+    ("action", "わたしは、", "理由は", "ためです", "\n会議の資料を片づけました。"),
 ])
-def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_choice(field, actor, closing, tail):
+def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_choice(field, actor, opener, closing, tail):
     choice = "植木鉢をひと回り大きいものに替えました"
-    text = f"{actor}{choice}。その理由は、鉢底で根が詰まっていた{closing}{tail}"
+    text = f"{actor}{choice}。{opener}、鉢底で根が詰まっていた{closing}{tail}"
     original = material(source(text) if field == "thought" else source(None, action=text))
     result, calls = run(original, ask(source=f"r1.{field}", quote=choice))
     assert result.plan_rejection_reason == "known_reason" and result.candidate is None
@@ -407,6 +409,8 @@ def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_
     "その理由は、鉢底で根が詰まっていたからです。掃除をしました。その理由は違っていました。",
     "その理由は、鉢底で根が詰まっていたからです。実は根が詰まったからではありません。",
     "その理由は、鉢底で根が詰まっていたからですと兄が言いました。",
+    "なぜなら、鉢底で根が詰まっていたからです。その説明は取り消します。",
+    "理由は、鉢底で根が詰まっていたかもしれないからです。",
 ])
 def test_records_leave_uncertain_or_unbound_explanations_open(tail):
     choice = "植木鉢をひと回り大きいものに替えました"

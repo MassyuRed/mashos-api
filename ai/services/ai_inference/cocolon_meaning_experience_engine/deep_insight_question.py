@@ -168,7 +168,7 @@ _PENDING_ACTION = re.compile(
 _REASON_FINISH = re.compile(r"(?:から|ため|ので)(?:です|だ|でした)?[。！？!?]?\Z")
 _AUTHORED_REASON_SUBJECT = re.compile(r"\s*(?:私|わたし|僕|ぼく)[はが][、,，\s]*")
 _NEXT_STATED_REASON = re.compile(
-    r"\s*。\s*その理由は[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)"
+    r"\s*。\s*(?:(?:その)?理由は|なぜなら)[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)"
     r"[ \t　]*(?:。|(?=[\r\n]|\Z))")
 _LATER_REASON_QUALIFICATION = re.compile(
     r"^(?:実は|実際(?:には|は)|本当(?:は|の理由は)|(?:と|って)(?:書|考|伝|知|教))"

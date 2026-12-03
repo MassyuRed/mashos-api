@@ -2035,16 +2035,21 @@ def preserve_self_understanding_opening_time(reply, material):
     if (can_receive_openly and target_focus['activity'] in visible
             and re.search(r'まだ\s*Emlis\s*も\s*分からない', visible)):
         return receive_openly()
-    if can_receive_openly and not source['past_user_records'] and visible == reply.text:
+    free_opening = context_version == FREE_SELF_UNDERSTANDING_CONTEXT_VERSION and not action_text.strip()
+    if (can_receive_openly or free_opening) and not source['past_user_records'] and visible == reply.text:
         activity = target_focus['activity']
         short_activity = activity.partition('の')[2] or activity
         activity_forms = '|'.join(re.escape(form) for form in (activity, short_activity))
-        appraisal = re.escape(prior.rsplit('の', 1)[-1])
-        assistant_uncertainty = re.fullmatch(
-            rf'[^。！？\r\n]*{appraisal}ということ[、，]\s*Emlis\s*も(?:存じます|存じ上げております)。\s*'
+        appraisal = prior.rsplit('の', 1)[-1]
+        assistant_uncertainty = can_receive_openly and re.fullmatch(
+            rf'[^。！？\r\n]*{re.escape(appraisal)}ということ[、，]\s*Emlis\s*も(?:存じます|存じ上げております)。\s*'
             rf'ただ[、，](?:{activity_forms})たくなる(?:具体的な)?場面については[、，]\s*'
             r'まだ\s*Emlis\s*も分かりませんでした。', visible)
-        if assistant_uncertainty:
+        flattened_preference = free_opening and appraisal.endswith('好きだ') and re.fullmatch(
+            rf'[^。！？\r\n]*{re.escape(appraisal)}ったという気持ち[、，]\s*Emlis\s*は受け取りました。\s*'
+            rf'その一方で[、，](?:{activity_forms})たくなる場面はまだ分からないというお気持ちも[、，]\s*'
+            r'Emlis\s*は大切にしています。', visible)
+        if assistant_uncertainty or flattened_preference:
             return replace(reply, text=(f'{prior}と思っていたんですね。'
                 f'{activity}たくなるのがどんな場面か、まだ分からないところまで、'
                 'Emlisに聞かせてくださってありがとうございます。'))

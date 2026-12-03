@@ -2059,6 +2059,10 @@ class EmlisThreadService:
                         snapshot['kokoro_comparison'] = comparison
         watashi_map = None
         answered_id = t.get('latest_answer_event_id')
+        if (response_stage == 'REFINED' and answered_id and not correcting and not current_only
+                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'):
+            # Carry the revalidated comparison from the opening without replacing the answer's reply.
+            comparison = snapshot.get('kokoro_comparison')
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
             deadline = parse_iso_utc(t['processing_deadline_at'])
@@ -2273,5 +2277,11 @@ class EmlisThreadService:
         saved = await self._commit(user_id, snapshot, t, events, finishing_attempt=attempt)
         if observation and (watashi_map := observation['payload'].get('watashi_map_reception')):
             saved['watashi_map_binding'] = await self._read_watashi_map(user_id, saved, binding=watashi_map['binding'])
+        if (observation and observation['payload']['stage'] == 'REFINED'
+                and t['data'].get('started_tier') == 'plus'
+                and (comparison := observation['payload'].get('kokoro_comparison'))):
+            saved['kokoro_comparison'] = await self._read_kokoro_comparison(
+                user_id, saved, source_id=comparison['source_id'], saved_version=comparison.get('version'),
+                previous_day_id=comparison.get('previous_day_id'))
         return self._dto(saved)
 

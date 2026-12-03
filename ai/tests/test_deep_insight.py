@@ -1679,11 +1679,12 @@ def test_no_merit_is_reused_for_same_material_but_rechecked_after_edit(api_harne
     assert len([row for row in calls if row[0] == "4B"]) == 2
 
 
-def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness):
+@pytest.mark.parametrize('opener', ('その理由は', 'なぜなら'))
+def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness, opener):
     client, state, calls, answers, context = api_harness
     choice = "図書館の読み聞かせ当番を引き受けました"
     entry = f"私は、{choice}。"
-    reason = "\nその理由は、翌朝の予定を動かせたからです。"
+    reason = f"\n{opener}、翌朝の予定を動かせたからです。"
     later = "帰宅後に借りた本を机に置きました。"
     context["value"] = material(records=[{**RECORD, "thought": entry + reason + later}])
     context["guard"] = "recorded-reason-1"

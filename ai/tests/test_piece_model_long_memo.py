@@ -45,6 +45,10 @@ WRITTEN_SCHEDULE = ('私が今日の記録に残したいのは、閉館時刻�
                     '春の展示では当番を引き受けました。')
 WRITTEN_NEGATIVE_SCHEDULE = ('私は前の会で本を貸しました。'
                              'わたしが今回の記録に残しておきたいのは、受け取り場所が決まるまでは本を貸さない予定でいることです。')
+WRITTEN_READING_SCHEDULE = ('私が今回の記録に残したいのは、時刻が決まれば読み聞かせ会で入口の案内を引き受ける予定だということです。'
+                            '前の会では開場時刻を聞いただけです。')
+WRITTEN_RETURN_SCHEDULE = ('私が今回の記録に残したいのは、返却日が決まるまでは古い地図を貸さない予定だということです。'
+                           '今日は、まとめて置いてある箱だけ確認しました。')
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
 WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
@@ -96,6 +100,12 @@ def saved_request(*, focus=FOCUS, tier='free'):
     pytest.param(FOCUS + '\n' + WRITTEN_NEGATIVE_SCHEDULE, WRITTEN_NEGATIVE_SCHEDULE,
                  WRITTEN_NEGATIVE_SCHEDULE.replace('貸さない予定でいる', '貸す予定でいる'),
                  2, id='conditional-negative-schedule'),
+    pytest.param(FOCUS + '\n' + WRITTEN_READING_SCHEDULE, WRITTEN_READING_SCHEDULE,
+                 WRITTEN_READING_SCHEDULE.replace('引き受ける予定だという', '引き受けた'),
+                 2, id='reading-schedule-stated'),
+    pytest.param(FOCUS + '\n' + WRITTEN_RETURN_SCHEDULE, WRITTEN_RETURN_SCHEDULE,
+                 WRITTEN_RETURN_SCHEDULE.replace('貸さない予定だという', '貸す予定だという'),
+                 2, id='return-schedule-stated'),
     pytest.param(WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ', 'かどうか、まだ'),
                  WRITTEN_OPEN_CHOICE.replace('かはまだ決めていない', 'ことを決めた'),
@@ -172,6 +182,9 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_SCHEDULE, FOCUS, True, id='free-conditional-schedule'),
     pytest.param('plus', WRITTEN_NEGATIVE_SCHEDULE, FOCUS, True, id='plus-conditional-negative-schedule'),
     pytest.param('premium', WRITTEN_SCHEDULE, FOCUS, True, id='premium-conditional-schedule'),
+    pytest.param('free', WRITTEN_READING_SCHEDULE, FOCUS, True, id='free-reading-schedule-stated'),
+    pytest.param('plus', WRITTEN_RETURN_SCHEDULE, FOCUS, True, id='plus-return-schedule-stated'),
+    pytest.param('premium', WRITTEN_READING_SCHEDULE, FOCUS, True, id='premium-reading-schedule-stated'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):

@@ -288,11 +288,15 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
 
 
-def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(mapped_thread):
-    _, owner, current, _, _, _, insert, service, calls, _ = mapped_thread
+@pytest.mark.parametrize('reason_from_answer', [True, False], ids=['reason-in-second-answer', 'reason-in-original'])
+def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(mapped_thread, reason_from_answer):
+    db, owner, current, earlier, _, _, insert, service, calls, _ = mapped_thread
     service.natural_questions_enabled = True
     memo = HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。'
-    insert(current, '0 seconds', memo, f'私は{TARGET}を買いました。', '平穏')
+    action = f'私は{TARGET}を買いました。'
+    if not reason_from_answer:
+        action = f'{POSITIVE}ので、{action}'
+    insert(current, '0 seconds', memo, action, '平穏')
     opened = run(service.start(owner, current))
     question_one = opened['pending_question']['question_id']
     thread = opened['thread_id']
@@ -301,19 +305,29 @@ def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(map
         idempotency_key='map-first', answer_text=first_text))
     assert first['state'] == 'AWAITING_CONTINUE', first
     assert ANSWER_MAP_LINE not in first['current_observation']['text']
+    assert (MAP_LINE in first['current_observation']['text']) is not reason_from_answer
     continued = run(service.action(owner, thread, action='continue', expected_revision=first['revision'],
         idempotency_key='map-continue'))
     question_two = continued['pending_question']['question_id']
     assert question_one != question_two
-    second_text = f'{POSITIVE}ので、私は{TARGET}を買いました。'
+    second_text = f'{POSITIVE}ので、私は{TARGET}を買いました。' if reason_from_answer else 'その時は怖かった。'
     finished = run(service.answer(owner, thread, question_id=question_two, expected_revision=continued['revision'],
         idempotency_key='map-second', answer_text=second_text))
     assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 2
     text = finished['current_observation']['text']
-    assert ANSWER_MAP_LINE in text
+    assert (ANSWER_MAP_LINE if reason_from_answer else MAP_LINE) in text
+    if not reason_from_answer:
+        assert ANSWER_MAP_LINE not in text
     assert run(service.get(owner, current)) == finished
     saved_pairs = [(item['question_id'], item['text']) for item in finished['timeline'] if item['kind'] == 'ANSWER']
     assert saved_pairs == [(question_one, first_text), (question_two, second_text)]
+    if not reason_from_answer:
+        db.query('update public.emotions set is_secret=true where id=$1', [earlier])
+        reopened = run(service.get(owner, current))
+        assert reopened['revision'] == finished['revision']
+        assert MAP_LINE not in reopened['current_observation']['text']
+        assert [(item['question_id'], item['text']) for item in reopened['timeline']
+                if item['kind'] == 'ANSWER'] == saved_pairs
     assert len(calls) == 3
 
 

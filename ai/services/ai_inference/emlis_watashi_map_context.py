@@ -11,6 +11,7 @@ from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import 
     _semantic_display_sentences,
 )
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
+from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _THEN
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 from publish_governance import parse_iso_utc
 from supabase_client import sb_get
@@ -39,6 +40,13 @@ def _current_choice(original):
 
 def _choice_key(choice):
     return choice[0], _choice_condition_key(choice[2][0]), choice[3]
+
+
+def _is_standalone_past_feeling(answer):
+    text = answer.strip().rstrip('。．.')
+    time = _THEN.match(text)
+    return (time is not None and '本当は' not in text and '実際は' not in text
+            and source_context_allows_finite_hints(text) and _FEELING.fullmatch(text[time.end():]) is not None)
 
 
 def _answered_choice(original, answers):
@@ -192,7 +200,10 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
                 and _records_guard(records) == binding['records_guard']):
             return binding
         return None
-    current = _answered_choice(original, answers) if answers else _current_choice(original)
+    current = _answered_choice(original, answers) if answers else None
+    answered = current is not None
+    if not answered and all(_is_standalone_past_feeling(answer) for answer in answers):
+        current = _current_choice(original)
     if current is None:
         return None
     result = await read_maps(owner, retained=True, retained_latest_only=True)
@@ -214,7 +225,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
     if (not records or parse_iso_utc(records[rid]['created_at']) != before
             or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
         return None
-    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']), answered=bool(answers))
+    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']), answered=answered)
     if line:
         return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],
             'witness_ids': list(ids), 'records_guard': _records_guard(records)}}
