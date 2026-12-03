@@ -3094,8 +3094,9 @@ _INITIAL_REPORTED_RELIEF = re.compile(
 
 
 _INITIAL_REPORTED_RELIEF_LABEL_RESTATEMENT = re.compile(
-    r'ことで[、，](?:心が|その(?:瞬間|とき|時)に)?'
-    r'(?:平穏な|穏やかな)気持ちにな(?:れ|られ)たのですね。')
+    r'ことで[、，](?:(?:心が|その(?:瞬間|とき|時)に)?'
+    r'(?:平穏な|穏やかな)気持ちにな(?:れ|られ)たのですね。|心が(?:平穏|穏やか)になったようです。)'
+    r'(?:Emlis\s*も[、，]そのように誰かと一緒に確認し合える瞬間は[、，]とても心地よいものだと感じます。)?')
 
 
 def _receive_initial_reported_relief(reply, original):

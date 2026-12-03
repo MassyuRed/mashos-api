@@ -2838,7 +2838,8 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
 
 @pytest.mark.parametrize('case', ['captured', 'captured_again', 'captured_mixed', 'plus_captured_mixed',
                                  'captured_inferred_anxiety', 'inferred_anxiety_unspaced', 'inferred_anxiety_only',
-                                 'another_confirmation', 'another_occasion', 'already_responds', 'two_feelings'])
+                                 'another_confirmation', 'another_occasion', 'captured_generic_follow',
+                                 'specific_follow_after_restatement', 'already_responds', 'two_feelings'])
 def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, qdb, monkeypatch, case):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
@@ -2861,6 +2862,13 @@ def test_initial_reply_responds_to_the_written_reason_for_relief(natural_case, q
         raw = f'{report}、安心されたんですね。{reason}ことで、その瞬間に平穏な気持ちになられたのですね。'
     if case == 'another_occasion':
         raw = f'{report}、安心されたんですね。{reason}ことで、そのときに穏やかな気持ちになれたのですね。'
+    if case in {'captured_generic_follow', 'specific_follow_after_restatement'}:
+        raw = f'{report}、安心されたんですね。{reason}ことで、心が平穏になったようです。'
+        if case == 'captured_generic_follow':
+            raw += 'Emlis も、そのように誰かと一緒に確認し合える瞬間は、とても心地よいものだと感じます。'
+        else:
+            raw += '係の人と棚の場所を確かめられたと聞けて、Emlisもほっとしました。'
+            expected = raw
     if inferred_anxiety:
         raw = f'{report}、安心されたんですね。{reason}ことで、その不安が和らぎ、平穏な気持ちになられたのですね。'
         if case != 'inferred_anxiety_only':

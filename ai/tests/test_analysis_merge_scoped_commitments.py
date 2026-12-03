@@ -79,7 +79,7 @@ def test_grouped_merge_reads_shelf_height_from_two_completed_choices(variation):
 
 
 @pytest.mark.parametrize('variation', [
-    'written', 'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical',
+    'written', 'other-actor', 'wish', 'unselected', 'contradiction', 'withdrawn', 'hypothetical', 'admitted-axis',
 ])
 def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation):
     condition = '作業の終わりに別の人が戸締まりを担当できた'
@@ -101,23 +101,38 @@ def test_grouped_merge_keeps_a_completed_action_inside_a_long_original(variation
                   units=[dict(source_mode=mode, unknowns=[], evidence=[dict(field=i, quote=quote)])])
              for i, (quote, mode) in enumerate(((accepted, 'PERSON_JUDGMENT'), (refused, 'RECORDED')), 1)]
     leaf_roots = [] if variation == 'unselected' else [dict(field=1, quote=accepted, scalar_range=[0, len(accepted)])]
+    admitted = []
+    if variation == 'admitted-axis':
+        pot_choices = ('棚に置ける高さだったので、私は丸い鉢を選びました。',
+                       '丸い鉢は棚に置ける高さではなかったので、私はその鉢を選びませんでした。')
+        for i, quote in enumerate(pot_choices, 3):
+            fields.append(dict(field=i, record=i, field_path='memo', text=quote,
+                               source_role='ORIGINAL_INPUT', fragment_is_complete_field=True))
+            nodes.append(dict(node_id=f'n{i}', node_kind='CHOICE_OUTPUT', title=quote, perspective='SELF',
+                              units=[dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=i, quote=quote)])]))
+        criterion = '二つの場面では、棚に置ける高さかどうかで丸い鉢を選ぶかが分かれました。'
+        authored = dict(scope='across_records', title='棚に置ける丸い鉢', criterion=criterion,
+                        description=criterion + ''.join(pot_choices), node_refs=['n3', 'n4'])
+        admitted.append((authored, dict(anchors=['n3.u1.e1', 'n4.u1.e1'], decision_factor='棚に置ける高さ')))
     material = dict(fields=fields, field_manifest=fields, leaf_source_index=leaf_roots)
     prepared = SimpleNamespace(active_source_updates=False, map_correction_sources_json=None,
                                prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
     retained = []
-    axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained)
-    if variation != 'written':
+    axes = core._v3_read_grouped_merge_choices(prepared, material, nodes, retained, admitted=admitted)
+    if variation not in {'written', 'admitted-axis'}:
         assert axes == retained == []
         return
 
+    if admitted:
+        assert axes.pop(0) == authored
     axis, = axes
     assert f'{target}を引き受ける条件' == axis['title']
     assert condition + 'かどうか' in axis['criterion']
     assert '戸締まりを担当できなかったので' in axis['description']
     assert f'{target}を引き受けませんでした。' in axis['description']
     group = retained[0][1]['witnessed_grouped_merge_choices']
-    assert [w['units'][0]['evidence'][0]['quote'] for w in group['nodes']] == [accepted, refused]
-    edge, = group['edges']
+    assert [w['units'][0]['evidence'][0]['quote'] for w in group['nodes'][:2]] == [accepted, refused]
+    edge, = (edge for edge in group['edges'] if {edge['from'], edge['to']} == {'n1', 'n2'})
     assert edge['relation_kind'] == 'CONTEXT_CONTRAST' and len(edge['label']) <= 80
     assert material['fields'][0]['text'] == long_action
 

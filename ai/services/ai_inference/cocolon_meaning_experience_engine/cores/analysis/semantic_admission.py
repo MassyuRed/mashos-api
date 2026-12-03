@@ -4983,7 +4983,7 @@ def _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, b
                       explanation='同じ条件について、この場面の行動と本人が記した気づきがそれぞれ残っています。'))
 
 
-def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None):
+def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unshown_outcomes=None, admitted=()):
     """Recover finite choices when the admitted synthesis grouped their exact roots."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
@@ -5059,6 +5059,32 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
         return []
     _keep_long_loan_example(prepared, material, origins, witnesses, edges, bindings, source_nodes)
     _keep_loan_time_self_report(prepared, material, origins, witnesses, edges, bindings, source_nodes)
+    if admitted:
+        if not action_sentences or len(exact) <= len(admitted):
+            return []
+        # The compiler will rebuild the whole figure from this group. Carry
+        # over an admitted axis only if all its original anchors survive.
+        grouped_origins = _primary_structure_origins(comparison_material, witnesses)
+
+        def anchored_quotes(index, proof):
+            return {(index[anchor][2]['field'], index[anchor][3]) for anchor in proof['anchors']}
+
+        remaining, carried = list(bindings), []
+        for axis, proof in admitted:
+            source_quotes = anchored_quotes(origins, proof)
+            match = [(grouped_axis, grouped_proof) for grouped_axis, grouped_proof in remaining
+                     if grouped_axis['scope'] == axis['scope']
+                     and anchored_quotes(grouped_origins, grouped_proof) == source_quotes]
+            if len(match) != 1:
+                return []
+            ((grouped_axis, grouped_proof),) = match
+            remaining.remove(match[0])
+            preserved = dict(axis, node_refs=grouped_axis['node_refs'])
+            carried.append((preserved, dict(grouped_proof, decision_factor=proof['decision_factor'])))
+        bindings = carried + remaining
+        exact = [axis for axis, _ in bindings[:3]]
+        if len({_primary_structure_text_key(axis['title']) for axis in exact}) != len(exact):
+            return []
     group = dict(nodes=witnesses, edges=edges, bindings=bindings, axes=exact)
     visible = [dict(axis, node_refs=list(dict.fromkeys(source_nodes[ref] for ref in axis['node_refs'])))
         for axis in exact]
@@ -6173,9 +6199,19 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             grouped_merge_choices = False
             if axes and bindings:
                 if merge_witnesses_enabled and merge_choice_groups:
-                    _v3_read_original_choice_groups(_semantic_v4_view(prepared), material, nodes, edges,
-                        retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes,
-                        unshown_scopes=unshown_scopes)
+                    grouped = []
+                    proposed = (_v3_read_grouped_merge_choices(merge_choice_view, material, nodes, grouped,
+                        unshown_outcomes=unshown_outcomes, admitted=bindings)
+                        if not packet['edges'] and len(axes) < 3 else [])
+                    if proposed:
+                        axes = proposed
+                        grouped_merge_choices = True
+                        if retained_axes is not None:
+                            retained_axes.extend(grouped)
+                    else:
+                        _v3_read_original_choice_groups(merge_choice_view, material, nodes, edges,
+                            retained_axes, existing=axes, godan=True, unshown_outcomes=unshown_outcomes,
+                            unshown_scopes=unshown_scopes)
                 elif stage is None and direct_structure_reading:
                     axes.extend(_v3_read_witnessed_role_scope(prepared, material, nodes, edges,
                                                             retained_axes, existing=axes))
