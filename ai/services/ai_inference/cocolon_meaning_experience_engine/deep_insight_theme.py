@@ -584,7 +584,7 @@ THEME_TARGET_FORMS = {
     ("これからのこと", "change_place", "cue"): "候補の場所に行けるとしたら、決める前に現地で何を確かめますか？",
     ("これからのこと", "change_place", "outcome"): "新しい場所で過ごし始めて、毎日にどんな変化があれば、その場所を選んでよかったと思いますか？",
     ("これからのこと", "postpone", "first_action"): "始める時期を考えるために、まず何を整理しますか？",
-    ("これからのこと", "postpone", "priority"): "今始めるか少し待つかは、何を決め手にしますか？",
+    ("これからのこと", "postpone", "priority"): "何を決め手にしますか？",
     ("これからのこと", "postpone", "cue"): "すぐに始められそうか考える前に、周りの状況について何を確かめますか？",
     ("これからのこと", "postpone", "outcome"): "あとからどんなことが分かれば、始めた時期が自分に合っていたと感じますか？",
     ("これからのこと", "support", "first_action"): "協力を相談する前に、まず何から準備しますか？",
@@ -672,6 +672,7 @@ THEME_REPEATED_INTRODUCTIONS = {
     ("日々の過ごし方", "transition", "first_action"): ("仕事や勉強を終えた直後",),
     ("これからのこと", "route_change", "change"): ("目標への向かい方を変えるかどうか",),
     ("これからのこと", "first_step", "priority"): ("いくつかある始め方から",),
+    ("これからのこと", "postpone", "priority"): ("今始めるか少し待つかは", "今始めるか少し先にするかは"),
     ("これからのこと", "trial", "first_action"): ("新しい環境を少し試す最初の行動として",),
     ("これからのこと", "route_change", "first_action"): ("目標の向かい方を変えようか迷ったとき",),
     ("これからのこと", "route_change", "priority"): ("目標の向かい方を変えようか迷ったとき",),
@@ -684,6 +685,7 @@ THEME_DECISION_IN_SCENE = frozenset({
     ("自分の価値観", "ownership", "priority"),
     ("自分の価値観", "public_private", "priority"),
     ("仕事・学び", "experiment", "priority"),
+    ("これからのこと", "postpone", "priority"),
 })
 
 # These pairs ask for different answers when both displayed questions match

@@ -1978,6 +1978,8 @@ def test_deep_insight_migration_in_isolated_postgres():
 
 
 @pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "received", "revised", "needs_repair"), [
+    ("これからのこと", "postpone", "priority", "やりたいことを今始めるか少し先にするか迷ったとき",
+     "今始めるか少し待つかは、何を決め手にしますか？", "何を決め手にしますか？", False),
     ("仕事・学び", "new_method", "boundary", "仕事や勉強で新しいやり方を初めて試すとき",
      "初めて新しいやり方を試す際、作業のどの範囲までそのやり方で進めますか？",
      "作業のどの範囲までそのやり方で進めますか？", False),

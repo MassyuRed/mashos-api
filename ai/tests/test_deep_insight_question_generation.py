@@ -2140,6 +2140,9 @@ def test_theme_reader_checks_the_amount_without_a_redundant_upper_limit(draft, e
     ("これからのこと", "first_step", "priority",
      "いくつかある始め方から、最初の一歩を選ぶ基準は何ですか？",
      "最初の一歩を選ぶ基準は何ですか？"),
+    ("これからのこと", "postpone", "priority",
+     "今始めるか少し待つかは、一緒に取り組む人の予定が分からないとき、何を決め手にしますか？",
+     "一緒に取り組む人の予定が分からないとき、何を決め手にしますか？"),
     ("これからのこと", "change_habits", "change",
      "新しい暮らしの中で、習慣を変えるのはどんなときですか？",
      "新しい暮らしの中で、習慣を変えるのはどんなときですか？"),
@@ -2175,6 +2178,8 @@ def test_theme_keeps_learning_candidate_discovery_and_selection_distinct(angle, 
      "役割分担を話し合う際に二人の希望が重なったら、最初に話題にするのは何ですか？"),
     ("仕事・学び", "new_method", "boundary",
      "使える時間が限られているとき、作業のどの範囲までそのやり方で進めますか？"),
+    ("これからのこと", "postpone", "priority",
+     "今日中に終えたい用事がある中で今始めるか少し待つかは、何を決め手にしますか？"),
 ])
 def test_theme_preserves_a_qualifier_that_makes_a_repeated_opening_a_different_condition(theme, scene, angle, draft):
     result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene, angle))

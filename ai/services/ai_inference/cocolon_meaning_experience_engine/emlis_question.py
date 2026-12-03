@@ -31,7 +31,9 @@ _PERSONAL_MEANING = re.compile(
     r"(?:ようで|と思って)[、,].{0,12}(?:重|寂|悲|怖|嬉|うれ|つら)|"
     r"と思った$"
 )
-_COMPLETE_PERSONAL_REASON = r"[、，,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)です[。．.]?"
+_COMPLETE_PERSONAL_REASON = (
+    r"[、，,\s]*[^「」『』。．.!！?？\r\n]+(?:から|ため)(?:(?:です|でした)[。．.]?|[。．.])"
+)
 _LINKED_PERSONAL_REASON = re.compile(rf"(?:その理由は|そう感じたのは){_COMPLETE_PERSONAL_REASON}")
 _NAMED_FEELING = (
     r"(?P<stem>嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|楽し|重|しんど)"
@@ -510,6 +512,12 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
 def _action_states_received_reaction_reason(region, event, action):
     """A reason in the other field can explicitly name this event's feeling."""
     reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
+    sentence_end = re.search(r'[。．.]', action)
+    if sentence_end:
+        tail = action[sentence_end.end():].lstrip()
+        if re.match(r'(?:と(?:[、，,い言話書答聞]|の)|って|[」』])', tail):
+            return False
+        action = action[:sentence_end.end()]
     reason = _NAMED_PERSONAL_REASON.fullmatch(action)
     if not reaction or not reason:
         return False
