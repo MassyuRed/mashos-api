@@ -1573,7 +1573,7 @@ class EmlisThreadService:
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
             preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
-            preserve_received_opening_with_separate_action,
+            preserve_received_choice_with_history, preserve_received_opening_with_separate_action,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1919,6 +1919,8 @@ class EmlisThreadService:
                     preserved = preserve_distinct_received_answer_occasions(preserved, material, prepared_meaning)
                     preserved = preserve_received_answers_with_separate_action(
                         preserved, material, prepared_meaning, thread_request)
+                    preserved = preserve_received_choice_with_history(
+                        preserved, material, prepared_meaning, thread_request)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
@@ -1999,6 +2001,7 @@ class EmlisThreadService:
             elif (self.paid_question_policy and response_stage == 'PRE_QUESTION' and not history_line
                     and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
                 preserved = preserve_received_opening_with_separate_action(candidate, material, thread_request)
+                preserved = preserve_received_choice_with_history(preserved, material, None, thread_request)
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
@@ -2290,7 +2293,7 @@ class EmlisThreadService:
         if observation and (watashi_map := observation['payload'].get('watashi_map_reception')):
             saved['watashi_map_binding'] = await self._read_watashi_map(user_id, saved, binding=watashi_map['binding'])
         if (observation and observation['payload']['stage'] == 'REFINED'
-                and t['data'].get('started_tier') == 'plus'
+                and t['data'].get('started_tier') in _KOKORO_REPLY_TIERS
                 and (comparison := observation['payload'].get('kokoro_comparison'))):
             saved['kokoro_comparison'] = await self._read_kokoro_comparison(
                 user_id, saved, source_id=comparison['source_id'], saved_version=comparison.get('version'),

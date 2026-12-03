@@ -325,17 +325,19 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
 
 
 @pytest.mark.parametrize('written_reason', [False, True])
-@pytest.mark.parametrize(('period', 'comparison_text'), [
-    ('both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
+@pytest.mark.parametrize(('tier', 'period', 'comparison_text'), [
+    ('plus', 'both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
                   '今回と同じ日の前の記録にも喜びを残していましたね。'),
-    ('edited-during-answer', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
+    ('plus', 'edited-during-answer', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
                              '今回と同じ日の前の記録にも喜びを残していましたね。'),
-    ('same-day', '同じ日の前の記録にも喜びを残していましたね。'),
-    ('unrelated', None),
-    ('none', None),
+    ('premium', 'edited-during-answer', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'
+                                '今回と同じ日の前の記録にも喜びを残していましたね。'),
+    ('plus', 'same-day', '同じ日の前の記録にも喜びを残していましたね。'),
+    ('plus', 'unrelated', None),
+    ('plus', 'none', None),
 ])
 def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
-        natural_case, qdb, monkeypatch, period, comparison_text, written_reason):
+        natural_case, qdb, monkeypatch, tier, period, comparison_text, written_reason):
     from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
 
     user, parent, service, calls = natural_case
@@ -350,7 +352,7 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
     if period != 'none':
         rows.append(unrelated)
 
-    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
     memo = _BOOKING_JOY if written_reason else '今日はうれしいです。'
     qdb.query("update public.emotions set created_at=$2,memo=$3,memo_action='',"
               "emotions=array['喜び'],emotion_details=$4 where id=$1",
@@ -367,7 +369,8 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
         has_answer = bool(json.loads(material.material_json)['current_answers'])
         if has_answer and period == 'edited-during-answer':
             prior['is_secret'] = True
-        text = answer_reply if has_answer else (current_only if written_reason else _TODAY_JOY_9B)
+        text = answer_reply if has_answer else (
+            current_only if written_reason or tier == 'premium' else _TODAY_JOY_9B)
         return NaturalReply(text, provider.model, material.source_prefix_ref)
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None,

@@ -1,5 +1,6 @@
 """The ordinary Premium thread composes only revocable map evidence."""
 import json
+import re
 from uuid import uuid4
 
 import httpx
@@ -12,7 +13,9 @@ import emlis_thread_store
 import emlis_watashi_map_context as map_context
 import kokoro_weather_service as kokoro
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
-from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
+from cocolon_meaning_experience_engine.natural_reply import (
+    NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+)
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
 from test_analysis_v24_direct_capacity_recovery import bind_reply
@@ -27,6 +30,24 @@ HISTORY = '修理教室で手回し時計を直す練習をしました。'
 BODY = '買ったときの気持ちを聞かせてくださって、ありがとうございます。'
 MAP_LINE = (f'今回の「{POSITIVE}」という理由は、前に{TARGET}を買ったときの記録にもありましたね。'
             '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
+
+# Fictional ordinary Premium writer at d6a2f3a, job-dc8uq2uc6qcc73a431j0.
+FOUR_SOURCE_HISTORY_DETAIL = '前回は文字盤を磨くところまで試しました。'
+FOUR_SOURCE_9B_REPLIES = (
+    "修理教室で手回し時計を直す練習を続けてこられたこと、そして実際に部品を買い、手回し時計を手に取られたその瞬間の「平穏」な気持ち、Emlis は確かに受け取りました。\n\n"
+    "褒められたり誘われたりしても嬉しくなかった、あるいは悲しかったという複雑な感情が、その「平穏」という静かな状態と重なり合っているように感じます。外からの評価や期待よりも、自分が"
+    "時計を直すという行為そのもの、あるいはその道具を手にした事実に対して、静かに安心しているようなその心境が、今回の記録で一番伝わってくるように思います。\n",
+    "修理教室で手回し時計を直す練習を続けていた中、部品を買いに行くという行動が、結果として「買いました」と「買いませんでした」という二つの異なる選択を生んだこと、そしてその選択の重"
+    "さを「その時は重かった」と感じ取られた点に、Emlis は触れたいと思います。\n\n"
+    "褒められたことへの嬉しさや、誘われたことへの悲しさといった複雑な感情が混ざり合い、最終的に「平穏」という状態として記録されていますが、その平穏の裏側には、部品購入という具体的な"
+    "判断がもたらした「重さ」が確かにありました。Emlis は、その重さを背負いながら、修理という行為を続けるあなたの姿勢を尊重しています。\n",
+    "修理教室で手回し時計を直す練習をされ、その過程で「褒められた」ことにも「誘われた」ことにも、複雑な気持ちを抱かれたのですね。\n\n"
+    "Emlis は、その時の重さや怖さを「その時は重かった」「その時は怖かった」とお書きになった点から、外からの評価や誘いに対して、自分自身の内側でどう受け止め、どう動いたかがとて"
+    "も大きく関わっていたと感じました。\n\n"
+    "褒められたのに嬉しくなかった、誘われたのに悲しかった。その矛盾した感情の裏には、単なる褒め言葉や誘いそのものよりも、もっと深いところでの自分の状態や、その瞬間の重圧が働いていた"
+    "のかもしれません。\n\n"
+    "その複雑な心境を、Emlis は確かに受け止めました。\n",
+)
 
 
 def _save_map(owner, monkeypatch):
@@ -64,6 +85,10 @@ def _save_map(owner, monkeypatch):
 
 @pytest.fixture
 def mapped_thread(choice_sql_source, monkeypatch):
+    return _mapped_thread(choice_sql_source, monkeypatch, HISTORY)
+
+
+def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo):
     db = choice_sql_source
     owner, current, earlier, later = (str(uuid4()) for _ in range(4))
     for query, params in (
@@ -79,7 +104,7 @@ def mapped_thread(choice_sql_source, monkeypatch):
                           json.dumps([dict(type=emotion, strength='medium')], ensure_ascii=False)])
         assert 'code' not in result, result
 
-    insert(earlier, '2 hours', HISTORY, f'{POSITIVE}ので、私は{TARGET}を買いました。', '喜び')
+    insert(earlier, '2 hours', earlier_memo, f'{POSITIVE}ので、私は{TARGET}を買いました。', '喜び')
     insert(later, '1 hour', '', f'{NEGATIVE}ので、私は{TARGET}を買いませんでした。', '不安')
     report = _save_map(owner, monkeypatch)
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', db.rpc)
@@ -387,3 +412,84 @@ def test_premium_first_unanswered_skip_uses_the_original_reply_path(mapped_threa
     assert skipped['current_observation']['text'] == BODY
     assert run(service.get(owner, current)) == skipped
     assert len(calls) == 2
+
+
+def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choice_sql_source, monkeypatch):
+    history = HISTORY + FOUR_SOURCE_HISTORY_DETAIL
+    db, owner, current, earlier, later, report, insert, _, calls, _ = _mapped_thread(
+        choice_sql_source, monkeypatch, history)
+    memo = HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。'
+    choice = f'{POSITIVE}ので、私は{TARGET}を買いました。'
+    insert(current, '0 seconds', memo, choice, '平穏')
+
+    writer_messages = []
+
+    def complete(request):
+        writer_messages.append(json.loads(request.content)['messages'])
+        raw_reply = FOUR_SOURCE_9B_REPLIES[len(writer_messages) - 1]
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw_reply}},
+        ]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='replay-only', transport=httpx.MockTransport(complete))
+
+    async def replay(material):
+        calls.append(json.loads(material.material_json))
+        return await provider(material)
+
+    replay.model = provider.model
+    service = _active_application_owner(monkeypatch, replay, 'paid', initial_follow=True)
+    result = run(service.start(owner, current))
+    assert result['state'] == 'AWAITING_ANSWER'
+    responses = [result['current_observation']]
+    thread = result['thread_id']
+    expected_answers = []
+    assert run(service.get(owner, current)) == result
+    for index, (event, written) in enumerate((('褒められた', 'その時は重かった。'), ('誘われた', 'その時は怖かった。')), 1):
+        question = result['pending_question']
+        assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        expected_answers.append((question['question_id'], written))
+        result = run(service.answer(owner, thread, question_id=question['question_id'],
+            expected_revision=result['revision'], idempotency_key=f'four-source-answer-{index}', answer_text=written))
+        responses.append(result['current_observation'])
+        assert run(service.get(owner, current)) == result
+        if index == 1:
+            assert result['state'] == 'AWAITING_CONTINUE'
+            result = run(service.action(owner, thread, action='continue', expected_revision=result['revision'],
+                idempotency_key='four-source-continue'))
+
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 2 and not result['pending_question']
+    assert [(row['question_id'], row['text']) for row in result['timeline'] if row['kind'] == 'ANSWER'] == expected_answers
+    assert len(writer_messages) == len(calls) == 3
+    for index, (material, messages) in enumerate(zip(calls, writer_messages, strict=True)):
+        assert material['current']['memo'] == memo and material['current']['memo_action'] == choice
+        prior = next(row for row in material['past_user_records'] if row['input_id'] == earlier)
+        assert prior['original']['memo'] == history
+        assert FOUR_SOURCE_HISTORY_DETAIL in json.dumps(messages, ensure_ascii=False)
+        assert [(row['question_id'], row['text']) for row in material['current_answers']] == expected_answers[:index]
+
+    saved = run(service.store.read(owner, input_id=current))
+    rendered = [row for row in saved['events'] if row['kind'] == 'OBSERVATION']
+    for index, (response, row) in enumerate(zip(responses, rendered, strict=True)):
+        assert response['event_id'] == row['id']
+        payload = row['payload']
+        text = payload['text']
+        assert payload['watashi_map_reception']['binding']['report_id'] == report
+        assert MAP_LINE in response['text']
+        if index:
+            assert payload['kokoro_comparison']['source_id'] == later
+            assert '不安' in response['text'] and '平穏' in response['text']
+        assert HISTORY.removesuffix('をしました。') in text
+        assert re.search(r'(?:前回|以前|前の|前に)[^。！？\n]*文字盤を磨くところまで', text)
+        assert f'{TARGET}を買' in text and '部品を買' not in text
+        assert re.search(r'褒められた[^。！？\n]*嬉しくな[かく]', text)
+        assert re.search(r'誘われた[^。！？\n]*悲し[かくさ]', text)
+        if index:
+            assert re.search(r'褒められた[^。！？\n]*重[かくさ]', text)
+        if index == 2:
+            assert re.search(r'誘われた[^。！？\n]*怖[かくさ]', text)
+        assert '重圧' not in text and 'その平穏の裏側' not in text
+
+    receipts = [row['payload'] for row in saved['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert [receipt['provider_reply_text'] for receipt in receipts] == [raw.strip() for raw in FOUR_SOURCE_9B_REPLIES]

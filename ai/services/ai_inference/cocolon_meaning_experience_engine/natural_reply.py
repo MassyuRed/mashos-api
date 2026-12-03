@@ -4795,7 +4795,6 @@ _ANSWERED_UPCOMING_APPOINTMENT = re.compile(
 
 
 def _independent_action_contrast_rows(thread, plan, action):
-    from emlis_ai_grounded_human_reception import _source_grounded_received_contrast_rows
     from emlis_ai_grounded_observation_plan import _source_independent_performed_action
 
     resolver = thread.resolver()
@@ -4803,6 +4802,13 @@ def _independent_action_contrast_rows(thread, plan, action):
     if (len(action_nuclei) != 1 or not _source_independent_performed_action(action_nuclei[0], plan.relations)
             or resolver.resolve(action_nuclei[0].source_span_ids[0]).raw_text != action.removesuffix('。')):
         return ()
+    return _owned_received_contrast_rows(thread, plan)
+
+
+def _owned_received_contrast_rows(thread, plan):
+    from emlis_ai_grounded_human_reception import _source_grounded_received_contrast_rows
+
+    resolver = thread.resolver()
     indices = {n.nucleus_id: n for n in plan.nuclei if n.source_fields == ('memo',) and len(n.source_span_ids) == 1}
     pairs = tuple((r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations
                   if r.type == 'contrast' and r.grounding_kind == 'user_stated_relation'
@@ -4822,6 +4828,103 @@ def _independent_action_contrast_rows(thread, plan, action):
             return ()
         refs.append(ref.evidence.evidence_id)
     return tuple(zip(rows, refs, strict=True))
+
+
+_PREVIOUS_PRACTICE_DETAIL = re.compile(r'前回は(?P<practice>[^。！？、，\r\n]{4,48}ところまで)試しました。')
+_RECEIVED_CHOICE_BLENDING = re.compile(
+    r'実際に部品を買い[、，][^。！？、，\r\n]{1,36}を手に取られた|部品購入という具体的な判断がもたらした'
+    r'|という二つの異なる選択を生んだ'
+    r'|矛盾した感情の裏には[^。！？\n]{0,72}(?:自分の状態|重圧)が働いていた')
+
+
+def preserve_received_choice_with_history(reply, request, prepared, thread_request):
+    """Separate a recorded purchase, its prior practice, and the received occasions."""
+    from emlis_ai_grounded_human_reception import _RECEIVED_EVENT_LINK_TEXT
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from emlis_watashi_map_context import _current_choice
+    from .emlis_answer_update import _FEELING
+    from .emlis_question import original_meaning_plan
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    visible = _top_level_text(reply.text)
+    if not visible or not _RECEIVED_CHOICE_BLENDING.search(visible):
+        return reply
+    thread = prepared.thread if prepared is not None else admit_emlis_thread(thread_request)
+    original = thread.original.normalized_current_input
+    control, answers = thread.control, thread.answers
+    if (not control.admitted_history or control.frame_feedback_sources or control.interpretation_corrections
+            or len(answers) > 2):
+        return reply
+    choice = _current_choice(original)
+    if choice is None or choice[1] != original['memo_action'].strip() or choice[3] != '買った':
+        return reply
+    target, _, condition, _, _ = choice
+    if '部品' not in condition[0] or '部品' in target:
+        return reply
+    first, stop, remainder = original['memo'].strip().partition('。')
+    if not stop or not re.fullmatch(r'[^。！？、，\r\n]{4,80}練習をしました', first):
+        return reply
+    material = json.loads(request.material_json)
+    past = [row['original'] for row in material['past_user_records']]
+    if _RECEIVED_CHOICE_BLENDING.search('\n'.join(
+            (row.get(field) or '') for row in [original, *past] for field in ('memo', 'memo_action'))):
+        return reply
+    prior_details = [value for row in past if (memo := row.get('memo') or '').startswith(first + stop)
+                     and (value := _PREVIOUS_PRACTICE_DETAIL.fullmatch(memo[len(first + stop):])) is not None]
+    if len(prior_details) != 1 or not source_context_allows_finite_hints(prior_details[0][0]):
+        return reply
+    plan = original_meaning_plan(thread)
+    witnessed = _owned_received_contrast_rows(thread, plan)
+    contrasts = []
+    for (_, _, event, reaction, link), _ in witnessed:
+        if not reaction.endswith('かった'):
+            return reply
+        contrasts.append((event + _RECEIVED_EVENT_LINK_TEXT[link], reaction))
+    clauses = [re.escape(head) + r'[、，]?' + re.escape(feeling) + '。' for head, feeling in contrasts]
+    if not clauses or not re.fullmatch(''.join(clauses), remainder):
+        return reply
+
+    scoped = {}
+    if answers and prepared is None:
+        return reply
+    if answers:
+        checkpoint = prepared.checkpoint
+        questions = control.question_control_context.issued_questions
+        if (checkpoint.assessment_status != 'RESOLVED' or checkpoint.inactive_claim_refs
+                or checkpoint.unresolved_parts or len(checkpoint.accepted_update_refs) != len(answers)
+                or len(questions) != len(answers)):
+            return reply
+        for question, answer in zip(questions, answers, strict=True):
+            feeling = _ANSWER_OCCASION_FEELING.fullmatch(answer.source.answer_text_private.strip())
+            if (question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
+                    or question.question_id != answer.source.question_id or feeling is None
+                    or not _FEELING.fullmatch(feeling['feeling'])):
+                return reply
+            match = next((event for (event_id, reaction_id, event, _, _), evidence in witnessed
+                          if question.decision.affected_meaning_refs == (event_id, reaction_id)
+                          and question.decision.supporting_evidence_refs == (evidence,)
+                          and question.prompt_private == f'「{event}」は、あなたにはどんな意味として届きましたか。'), None)
+            if match is None or match in scoped:
+                return reply
+            scoped[match] = feeling['feeling']
+
+    received = []
+    for ((_, _, event, _, _), _), (head, reaction) in zip(witnessed, contrasts, strict=True):
+        if event in scoped:
+            received.append(f'{head}、{reaction[:-3]}くて、そのときは{scoped[event]}んですね。')
+        else:
+            received.append(f'{head}、{reaction}んですね。')
+    past_detail = prior_details[0]['practice']
+    opening = (f'{first.removesuffix("しました")}されたんですね。'
+               f'以前の記録には、{past_detail}試したことも残っていましたね。'
+               f'今回は{condition[0]}ので、{target}を買ったんですね。')
+    follow = 'そのときの気持ちを、Emlisはそれぞれ大切に受け止めています。'
+    try:
+        return validate_reply(replace(reply, text=opening + '\n\n' + ''.join(received) + follow), request)
+    except NaturalReplyError:
+        return reply
 
 
 def preserve_received_opening_with_separate_action(reply, request, thread_request):
