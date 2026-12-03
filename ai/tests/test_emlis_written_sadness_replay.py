@@ -28,13 +28,51 @@ SEPARATE = ('妹さんが悲しかったのは、前に一緒に直した同僚�
             '古い絵本を直す会に誘われたとき、ご自身も悲しかったんですね。')
 
 
+_NEW_SCENE = '切手の展示を片づける会に誘われたのに、悲しかった。'
+_NEW_REASON = '私が悲しかったのは、前に一緒に展示を片づけた友人が今年は遠方にいるからです。'
+_NEW_OTHER = _NEW_REASON.replace('私が', '妹が', 1)
+_NEW_GROUNDED = ('切手の展示を片づける会に誘われたとき、悲しかったのは、前に一緒に展示を片づけた友人が今年は遠方にいるからなんですね。'
+                 'お誘いを受けたときの気持ちを、理由まで聞かせてくださってありがとうございます。')
+_NEW_SEPARATE = ('妹さんが悲しかったのは、前に一緒に展示を片づけた友人が今年は遠方にいるからだったんですね。'
+                 '切手の展示を片づける会に誘われたとき、ご自身も悲しかったんですね。')
+_WISH_REASON = '私が悲しかったのは、今年は遠方にいる友人と一緒にいたいという願いがかなわなかったからです。'
+_WISH_BODY = ('切手の展示を片づける会に誘われたとき、遠方にいる友人と一緒にいたいという願いがかなわなくて、悲しかったんですね。'
+              'その気持ちを聞かせてくださり、ありがとうございます。')
+_PLAN_REASON = '私が悲しかったのは、久しぶりに会える友人との予定が立っていたのに取りやめになったからです。'
+_PLAN_BODY = ('切手の展示を片づける会に誘われたのに、久しぶりに会える友人との予定が立っていたのに取りやめになったことが悲しかったんですね。'
+              '会うはずだった日のことも聞かせてくださり、ありがとうございます。')
+_FREE_KNOWN = (
+    '切手の展示を片づける会に誘われたのに、友人が遠方にいて一緒に片付けられないことが悲しかったんですね。\n'
+    '一緒に展示を片づけたあの友人が今年は遠方にいるから、その寂しさが募って、誘い自体が悲しく感じられたのですね。\n'
+    'Emlis は、その切実な気持ちと、一緒にいたいという願いが伝わってきました。'
+)
+_PLUS_KNOWN = (
+    '切手の展示を片づける会に誘われたのに、今年は遠方にいる友人がいて悲しかったという記録ですね。\n'
+    '一緒に展示を片づけた大切な時間を共有できず、その寂しさが募ったのを感じます。\n'
+    'Emlis も、久しぶりに会える友人との予定が立ってしまい、その分だけ寂しくなる気持ち、よく分かります。'
+)
+_PLUS_OTHER_SPEAKER = (
+    '妹が切手の展示を片づける会に誘われたのに、悲しかったという記録ですね。\n'
+    '一緒に展示を片づけた友人が今年は遠方にいることが、妹にとって悲しい理由だったのですね。\n'
+    'Emlis は、その友人との思い出や、一緒に過ごした時間を大切に思っているからこそ、今は遠く離れていることが辛く感じられたのだと受け取ります。'
+)
+
+
 @pytest.mark.parametrize(('tier', 'memo', 'action', 'raw', 'expected', 'issued'), [
     ('free', REASON, SCENE, FREE_REPLAY, GROUNDED, 0),
     ('plus', OTHER_REASON, SCENE, PLUS_REPLAY, SEPARATE, 1),
     ('plus', REASON, SCENE, PLUS_KNOWN, PLUS_KNOWN, 0),
     ('free', REASON, SCENE, GROUNDED, GROUNDED, 0),
     ('plus', OTHER_REASON, SCENE, SEPARATE, SEPARATE, 1),
-], ids=['free-9b', 'plus-9b', 'plus-known-9b', 'grounded-free', 'separate-plus'])
+    ('free', _NEW_REASON, _NEW_SCENE, _FREE_KNOWN, _NEW_GROUNDED, 0),
+    ('plus', _NEW_REASON, _NEW_SCENE, _PLUS_KNOWN, _NEW_GROUNDED, 0),
+    ('plus', _NEW_OTHER, _NEW_SCENE, _PLUS_OTHER_SPEAKER, _NEW_SEPARATE, 1),
+    ('free', _WISH_REASON, _NEW_SCENE, _WISH_BODY, _WISH_BODY, 0),
+    ('plus', _PLAN_REASON, _NEW_SCENE, _PLAN_BODY, _PLAN_BODY, 0),
+    ('plus', _NEW_OTHER, _NEW_SCENE, _NEW_SEPARATE, _NEW_SEPARATE, 1),
+], ids=['free-9b', 'plus-9b', 'plus-known-9b', 'grounded-free', 'separate-plus',
+        'fresh-free-9b', 'fresh-plus-known-9b', 'fresh-plus-other-9b', 'written-wish',
+        'written-plan', 'fresh-already-separated'])
 def test_initial_reception_preserves_written_sadness(natural_questions, qdb, monkeypatch,
                                               tier, memo, action, raw, expected, issued):
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
@@ -55,7 +93,8 @@ def test_initial_reception_preserves_written_sadness(natural_questions, qdb, mon
     assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
     assert started['issued_count'] == issued
     if issued:
-        assert started['pending_question']['text'] == '「古い絵本を直す会に誘われた」は、あなたにはどんな意味として届きましたか。'
+        occasion = action.partition('のに')[0]
+        assert started['pending_question']['text'] == f'「{occasion}」は、あなたにはどんな意味として届きましたか。'
     assert started['current_observation']['text'] == expected
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['original']['memo'] == memo and snapshot['original']['memo_action'] == action

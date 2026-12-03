@@ -2481,9 +2481,15 @@ _WRITTEN_SAD_REASON = re.compile(
 _WRITTEN_SAD_REASON_OTHER = {'妹', '姉', '兄', '弟'}
 _EMOTION_SUPPRESSION = re.compile(r'(?:気持ち|感情)に(?:蓋|ふた)を')
 _UNSUPPORTED_SADNESS = re.compile(r'(?:気持ち|感情)に(?:蓋|ふた)をしてしま[^。！？\r\n]*とても(?:辛|つら)かった')
+_UNSUPPORTED_SADNESS_ADDITIONS = (
+    (re.compile(r'寂しさが募(?:っ|る|り)'), re.compile(r'募')),
+    (re.compile(r'切実な気持ち'), re.compile(r'切実')),
+    (re.compile(r'一緒にいたいという願い'), re.compile(r'一緒にい(?:たい|たかった)|一緒に過ごした(?:い|かった)')),
+    (re.compile(r'久しぶりに会える[^。！？\r\n]{1,40}予定が(?:立|決)'), re.compile(r'予定|約束')),
+)
 
 
-def _receive_written_invitation_sadness(reply, original, *, before_question=False):
+def _receive_written_invitation_sadness(reply, original, *, before_question=False, free_reception=False):
     """Keep the invitation and the explicitly attributed reason for sadness."""
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -2504,13 +2510,18 @@ def _receive_written_invitation_sadness(reply, original, *, before_question=Fals
         # The thought assigns the reason to the sibling. The action field
         # does not assign the invitation to them.
         if (actor not in _WRITTEN_SAD_REASON_OTHER or actor in scene['occasion']
-                or not re.search(rf'{actor}(?:さん)?が{re.escape(scene["occasion"])}の誘い', visible)):
+                or not re.search(rf'{actor}(?:さん)?が{re.escape(scene["occasion"])}(?:の誘い|に誘われ)', visible)):
             return reply
         text = (f'{actor}さんが悲しかったのは、{cause}{link}だったんですね。'
                 f'{invitation}、ご自身も{scene["feeling"]}んですね。')
     else:
-        if (actor in _WRITTEN_SAD_REASON_OTHER or _EMOTION_SUPPRESSION.search(memo)
-                or scene['occasion'] + 'に誘われた' not in visible or not _UNSUPPORTED_SADNESS.search(visible)):
+        if actor in _WRITTEN_SAD_REASON_OTHER or scene['occasion'] + 'に誘われた' not in visible:
+            return reply
+        unsupported_suppression = (free_reception and not _EMOTION_SUPPRESSION.search(memo)
+                                   and _UNSUPPORTED_SADNESS.search(visible))
+        if not unsupported_suppression and not any(
+                claim.search(visible) and not source.search(memo)
+                for claim, source in _UNSUPPORTED_SADNESS_ADDITIONS):
             return reply
         text = (f'{invitation}、{scene["feeling"]}のは、{cause}{link}なんですね。'
                 'お誘いを受けたときの気持ちを、理由まで聞かせてくださってありがとうございます。')
@@ -4326,10 +4337,11 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         received = _receive_initial_reported_relief(reply, original)
         if received != reply:
             return received
-    if free_reception and not records:
-        received = _receive_written_invitation_sadness(reply, original)
+    if not records:
+        received = _receive_written_invitation_sadness(reply, original, free_reception=free_reception)
         if received != reply:
             return received
+    if free_reception and not records:
         visible = _top_level_text(reply.text)
         if visible is not None:
             received = _receive_standalone_joy(reply, original, visible)
