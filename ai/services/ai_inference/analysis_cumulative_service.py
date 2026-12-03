@@ -29,6 +29,10 @@ from analysis_observed_service import _checked_projection as _checked_v2_project
 
 PROFILE = 'cumulative.v1'
 MODEL_SOURCE_TIMEOUT_SECONDS = 60.0
+MAP_BRANCH_PAGE_SIZE = 8
+MAP_BRANCH_MAX_ITEMS = 24
+_MAP_OVERFLOW_PATH = 'private_evidence->graph->meaning_review->scoped_choice_overflow'
+_MAP_BRANCHES_SELECT = 'branches:private_evidence->graph->meaning_review->scoped_choice_branches'
 
 if TYPE_CHECKING:
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisModelQuotedParentUnitsInput
@@ -283,20 +287,22 @@ def _map_figure_node(node, *, is_free):
                 unknowns=[item for item in node['unknowns'] if not _RAW_MAP_DETAIL.search(item)])
 
 
-def _saved_branch_candidates(projection, axes):
-    """Index only directed contrasts from an unambiguous, visible core to a surplus item."""
-    if not axes:
-        return {}
-    axis_roots = [frozenset(axis['node_refs']) for axis in axes]
+def _saved_branch_scope(projection, axes):
+    """Find the selected structure for each unambiguous, connected core item."""
+    axis_roots = [tuple(axis['node_refs']) for axis in axes]
     counts = Counter(ref for roots in axis_roots for ref in roots)
     all_roots = {ref for axis in projection['overview']['primary_structures'] for ref in axis['node_refs']}
     owner_by_anchor = {}
     for roots in axis_roots:
         for edge in projection['edges']:
-            if {edge['from_ref'], edge['to_ref']} <= roots:
+            if edge['from_ref'] in roots and edge['to_ref'] in roots:
                 for ref in (edge['from_ref'], edge['to_ref']):
                     if counts[ref] == 1:
                         owner_by_anchor[ref] = roots
+    return owner_by_anchor, all_roots
+
+
+def _saved_branch_candidates(projection, owner_by_anchor, all_roots):
     self_refs = {node['node_ref'] for node in projection['nodes'] if node['perspective'] == 'SELF'}
     return {(edge['from_ref'], edge['to_ref']): (owner_by_anchor[edge['from_ref']], edge['edge_ref'])
             for edge in projection['edges']
@@ -305,34 +311,28 @@ def _saved_branch_candidates(projection, axes):
             and {edge['from_ref'], edge['to_ref']} <= self_refs}
 
 
-async def _saved_branch_edges(owner, row, projection):
-    candidates = _saved_branch_candidates(projection, _plan_structures(projection))
-    if not candidates:
-        return ()
-
+async def _saved_branch_review(owner, row, projection, fields):
     from supabase_client import sb_get
 
-    try:
-        reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
-            'select': 'id,user_id,source_profile,projection_of:private_evidence->>projection_of,'
-                      'branches:private_evidence->graph->meaning_review->scoped_choice_branches',
-            'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner, 'source_profile': 'eq.' + PROFILE,
-            'limit': '1',
-        }, timeout=2.0, read_retry_count=0)
-        if reply.status_code != 200:
-            return ()
-        rows = reply.json()
-    except (httpx.RequestError, ValueError, RuntimeError):
-        # The original paid report is already available. Continuations are optional.
-        return ()
+    reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+        'select': ','.join(('id,user_id,source_profile,projection_of:private_evidence->>projection_of', *fields)),
+        'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner, 'source_profile': 'eq.' + PROFILE,
+        'limit': '1',
+    }, timeout=2.0, read_retry_count=0)
+    if reply.status_code != 200:
+        raise HTTPException(503, 'analysis_saved_branches_unavailable')
+    rows = reply.json()
     if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
-        return ()
+        return None
     saved, = rows
     if (saved.get('id') != row['id'] or saved.get('user_id') != owner
             or saved.get('source_profile') != PROFILE or saved.get('projection_of') != projection['projection_of']):
-        return ()
-    branches = saved.get('branches')
-    if type(branches) is not list or len(branches) > len(projection['edges']):
+        return None
+    return saved
+
+
+def _approved_saved_branch_edges(branches, candidates, edge_count):
+    if type(branches) is not list or len(branches) > edge_count:
         return ()
     approved = {}
     for branch in branches:
@@ -342,10 +342,71 @@ async def _saved_branch_edges(owner, row, projection):
         candidate = candidates.get((branch['from_ref'], branch['to_ref']))
         refs = branch['axis_node_refs']
         if (candidate and type(refs) is list and len(refs) == len(candidate[0])
-                and all(type(ref) is str for ref in refs) and frozenset(refs) == candidate[0]):
+                and all(type(ref) is str for ref in refs) and set(refs) == set(candidate[0])):
             approved[candidate[1]] = branch['to_ref']
     incoming = Counter(approved.values())
     return tuple(edge for edge, destination in approved.items() if incoming[destination] == 1)
+
+
+def _overflow_at_limit(projection):
+    return len(projection['edges']) == 48
+
+
+def _valid_overflow_item(item, owner_by_anchor, blocked, nodes, contrasts):
+    from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _semantic_map_text
+
+    if type(item) is not dict or set(item) != {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}:
+        return False
+    origin, target = item['from_ref'], item['to_ref']
+    if (type(origin) is not str or type(target) is not str
+            or not re.fullmatch(r'n[1-9][0-9]*', target)
+            or target in blocked or not owner_by_anchor.get(origin)):
+        return False
+    source = nodes[origin]
+    destination = nodes.get(target)
+    if source['perspective'] != 'SELF' or source['node_kind'] != 'CHOICE_OUTPUT':
+        return False
+    if (destination is None or destination['perspective'] != 'SELF' or destination['node_kind'] != 'CHOICE_OUTPUT'
+            or destination['title'] != item['title']):
+        return False
+    refs = item['axis_node_refs']
+    return (type(refs) is list and tuple(refs) == owner_by_anchor[origin]
+        and any(frozenset((origin, other)) in contrasts for other in refs)
+        and frozenset((origin, target)) not in contrasts
+        and all(_semantic_map_text(item[key], limit) and not _RAW_MAP_DETAIL.search(item[key])
+                for key, limit in (('title', 80), ('label', 80), ('description', 360))))
+
+
+def _saved_overflow_scope(projection, owner_by_anchor, all_roots, branch_edges):
+    blocked = all_roots | {edge['to_ref'] for edge in projection['edges'] if edge['edge_ref'] in branch_edges}
+    nodes = {node['node_ref']: node for node in projection['nodes']}
+    contrasts = {frozenset((edge['from_ref'], edge['to_ref'])) for edge in projection['edges']
+                 if edge['relation_kind'] == 'CONTEXT_CONTRAST'}
+    return owner_by_anchor, blocked, nodes, contrasts
+
+
+async def _saved_branch_display(owner, row, projection, *, include_overflow):
+    axes = _plan_structures(projection)
+    if not axes:
+        return (), False
+    roots, all_roots = _saved_branch_scope(projection, axes)
+    candidates = _saved_branch_candidates(projection, roots, all_roots)
+    check_overflow = include_overflow and _overflow_at_limit(projection) and bool(roots)
+    if not candidates and not check_overflow:
+        return (), False
+    fields = [f'first_overflow:{_MAP_OVERFLOW_PATH}->0'] if check_overflow else []
+    if candidates:
+        fields.append(_MAP_BRANCHES_SELECT)
+    try:
+        saved = await _saved_branch_review(owner, row, projection, fields)
+    except (HTTPException, httpx.RequestError, ValueError, RuntimeError):
+        # The original paid report is already available.
+        return (), False
+    if not saved:
+        return (), False
+    branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
+    return branch_edges, check_overflow and _valid_overflow_item(
+        saved.get('first_overflow'), *_saved_overflow_scope(projection, roots, all_roots, branch_edges))
 
 
 def map_projection_for_plan(projection, tier, *, branch_edges=()):
@@ -398,9 +459,9 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
 
 def map_report_for_plan(row, tier):
     branch_edges = row.get('_map_saved_branch_edges', ())
-    if '_map_saved_branch_edges' in row:
-        row = dict(row)
-        del row['_map_saved_branch_edges']
+    if '_map_saved_branch_edges' in row or '_map_saved_has_overflow' in row:
+        row = {key: value for key, value in row.items()
+               if key not in {'_map_saved_branch_edges', '_map_saved_has_overflow'}}
     content = row['content_json']
     if 'structure_relations' in content:
         content = dict(content)
@@ -429,7 +490,8 @@ def map_report_for_plan(row, tier):
 
 
 async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=0, month=None,
-                    metadata_only=False, retained=False, retained_latest_only=False, include_branches=False):
+                    metadata_only=False, retained=False, retained_latest_only=False, include_branches=False,
+                    include_overflow=False):
     owner = _owner(user_id)
     if retained:
         result = await _rpc('analysis_cumulative_retained_read', dict(p_user_id=owner,
@@ -475,9 +537,12 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
             if projection.get('overview', {}).get('primary_structures') and _plan_structures(projection) == []:
                 continue
             if include_branches and watashi_map_plan_allowed(result['subscription_tier']):
-                branches = await _saved_branch_edges(owner, row, projection)
+                branches, has_overflow = await _saved_branch_display(
+                    owner, row, projection, include_overflow=include_overflow)
                 if branches:
                     row = dict(row, _map_saved_branch_edges=branches)
+                if has_overflow:
+                    row = dict(row, _map_saved_has_overflow=True)
             visible.append(row)
         if include_branches or len(visible) < len(result['items']):
             if not visible and result['items'] and report_id is None:
@@ -488,13 +553,72 @@ async def read_maps(user_id, *, report_id=None, history=False, limit=60, offset=
         raise HTTPException(503, 'analysis_saved_artifact_invalid') from None
 
 
-async def _retained_map(user_id, tier, *, retained_read, confirmed_no_structure, include_branches=False):
+async def read_watashi_map_report(user_id, report_id, *, month=None, include_branches=False, include_overflow=False):
+    """Use the same current/retained paid artifact selection for all detail views."""
+    branch_view = dict(include_branches=include_branches, include_overflow=include_overflow)
+    result = await read_maps(user_id, report_id=report_id, month=month, limit=1, **branch_view)
+    tier = result['subscription_tier']
+    require_watashi_map_plan(tier)
+    items = result['items']
+    if tier == 'plus' and month is None and result['matched'] and not items:
+        retained = await read_maps(user_id, retained=True, retained_latest_only=True, **branch_view)
+        require_watashi_map_plan(retained['subscription_tier'])
+        if retained['subscription_tier'] == tier and not retained.get('prior_disproven'):
+            items = [row for row in retained['items'] if row['id'] == str(UUID(report_id))]
+    return (items[0] if items else None), tier, result['matched']
+
+
+async def map_overflow_branches(user_id, report_id, *, month=None, offset=0):
+    owner, report_id = _owner(user_id), _owner(report_id)
+    if not observed.observed_enabled():
+        require_watashi_map_plan(await legacy_watashi_map_tier(owner))
+        raise HTTPException(404, 'analysis_report_unavailable')
+    row, _, _ = await read_watashi_map_report(owner, report_id, month=month)
+    if row is None or row['id'] != report_id:
+        raise HTTPException(404, 'analysis_report_unavailable')
+    projection = row['content_json']['watashiMap']
+    page = dict(status='ok', report_id=report_id, projection_of=projection['projection_of'],
+                items=[], offset=offset, next_offset=None)
+    axes = _plan_structures(projection)
+    if not axes or not _overflow_at_limit(projection) or offset >= MAP_BRANCH_MAX_ITEMS:
+        return page
+    roots, all_roots = _saved_branch_scope(projection, axes)
+    if not roots:
+        return page
+    candidates = _saved_branch_candidates(projection, roots, all_roots)
+    indexes = range(offset, offset + MAP_BRANCH_PAGE_SIZE + 1)
+    keys = [f'overflow{index}' for index in indexes]
+    fields = [f'{key}:{_MAP_OVERFLOW_PATH}->{index}' for key, index in zip(keys, indexes)]
+    if candidates:
+        fields.append(_MAP_BRANCHES_SELECT)
+    try:
+        saved = await _saved_branch_review(owner, row, projection, fields)
+    except (httpx.RequestError, ValueError, RuntimeError):
+        raise HTTPException(503, 'analysis_saved_branches_unavailable') from None
+    if saved is None:
+        raise HTTPException(404, 'analysis_report_unavailable')
+    branch_edges = _approved_saved_branch_edges(saved.get('branches'), candidates, len(projection['edges']))
+    scope = _saved_overflow_scope(projection, roots, all_roots, branch_edges)
+    values = [saved.get(key) for key in keys]
+    items = [value for value in values if value is not None]
+    if (values[:len(items)] != items or offset + len(items) > MAP_BRANCH_MAX_ITEMS
+            or not all(_valid_overflow_item(item, *scope) for item in items)
+            or len({item['to_ref'] for item in items}) != len(items)):
+        raise HTTPException(503, 'analysis_saved_artifact_invalid')
+    page['items'] = items[:MAP_BRANCH_PAGE_SIZE]
+    if len(items) > MAP_BRANCH_PAGE_SIZE:
+        page['next_offset'] = offset + MAP_BRANCH_PAGE_SIZE
+    return page
+
+
+async def _retained_map(user_id, tier, *, retained_read, confirmed_no_structure, include_branches=False,
+                        include_overflow=False):
     # Older Premium clients can open an IF from any map they receive as "latest".
     if tier == 'premium' and not retained_read:
         return None
     try:
         previous = await read_maps(user_id, retained=True, retained_latest_only=not retained_read,
-                                  include_branches=include_branches)
+                                  include_branches=include_branches, include_overflow=include_overflow)
     except HTTPException as exc:
         # For Plus, an unavailable retained read cannot establish an empty map.
         # Preserve a structural result already established by the current read.
@@ -1028,14 +1152,14 @@ async def has_watashi_map_plan(user_id):
     return watashi_map_plan_allowed(result['subscription_tier'])
 
 
-async def _continue_shared_map(owner, payload):
+async def _continue_shared_map(owner, payload, *, include_overflow):
     """Decorate the saved result after sharing the generation with every caller."""
     if not payload.get('_map_plan_projected') or not watashi_map_plan_allowed(payload['map_subscription_tier']):
         return payload
     report_id = payload['report_id']
     try:
         saved = await read_maps(owner, report_id=report_id, month=payload['snapshot_month'], limit=1,
-                                include_branches=True)
+                                include_branches=True, include_overflow=include_overflow)
     except (HTTPException, httpx.RequestError):
         return payload
     tier = saved['subscription_tier']
@@ -1044,26 +1168,28 @@ async def _continue_shared_map(owner, payload):
     if not saved['items']:
         return payload
     row = saved['items'][0]
-    if row['id'] == report_id and row.get('_map_saved_branch_edges'):
+    if row['id'] == report_id and (row.get('_map_saved_branch_edges') or row.get('_map_saved_has_overflow')):
         projected, _ = map_report_for_plan(row, tier)
-        return dict(payload, meta=projected['content_json']['watashiMap'])
+        return dict(payload, meta=projected['content_json']['watashiMap'],
+                    **({'map_has_overflow': True} if row.get('_map_saved_has_overflow') else {}))
     return payload
 
 
 async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
-                     retained_read=False, paid_only=False, include_branches=False):
+                     retained_read=False, paid_only=False, include_branches=False, include_overflow=False):
     """Coalesce identical overlapping explicit model updates in this process."""
     owner = _owner(user_id)
     if not ensure:
         current = await _ensure_map(owner, ensure=False, force=force,
-            monthly=monthly, model_source=model_source, paid_only=paid_only, include_branches=include_branches)
+            monthly=monthly, model_source=model_source, paid_only=paid_only,
+            include_branches=include_branches, include_overflow=include_overflow)
         if paid_only and not watashi_map_plan_allowed(current['map_subscription_tier']):
             return current
         if not monthly and not current['has_visible_content']:
             previous = await _retained_map(owner, current['map_subscription_tier'],
                 retained_read=retained_read,
                 confirmed_no_structure=current['skip_reason'] == NO_ACCEPTED_MAP_STRUCTURE,
-                include_branches=include_branches)
+                include_branches=include_branches, include_overflow=include_overflow)
             if previous:
                 if paid_only and not watashi_map_plan_allowed(previous['subscription_tier']):
                     return _response(None, tier=previous['subscription_tier'])
@@ -1077,7 +1203,8 @@ async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_
         model_source = application_analysis_model_source()
     if model_source is None or observed_mode() != 'development':
         return await _ensure_map(owner, ensure=ensure, force=force,
-            monthly=monthly, model_source=model_source, paid_only=paid_only, include_branches=include_branches)
+            monthly=monthly, model_source=model_source, paid_only=paid_only,
+            include_branches=include_branches, include_overflow=include_overflow)
     key = (asyncio.get_running_loop(), owner, id(model_source), force, monthly, paid_only)
     flight = _model_map_flights.get(key)
     if flight is None:
@@ -1097,7 +1224,7 @@ async def ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_
             # Retrieve a late failure even when every caller was cancelled.
             flight.task.add_done_callback(_consume_model_map_completion)
     if include_branches:
-        return await _continue_shared_map(owner, payload)
+        return await _continue_shared_map(owner, payload, include_overflow=include_overflow)
     return payload
 
 
@@ -1352,19 +1479,20 @@ async def _capture_owned_month(owner):
         raise HTTPException(503, 'analysis_storage_unavailable')
 
 
-async def capture_saved_monthly_map(user_id, *, ensure=True, include_branches=False):
+async def capture_saved_monthly_map(user_id, *, ensure=True, include_branches=False, include_overflow=False):
     """Read or capture the owner's saved month-boundary map."""
     from datetime import datetime, timedelta, timezone
 
     owner = _owner(user_id)
     month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
-    result = await read_maps(owner, history=True, month=month, limit=1, include_branches=include_branches)
+    branch_view = dict(include_branches=include_branches, include_overflow=include_overflow)
+    result = await read_maps(owner, history=True, month=month, limit=1, **branch_view)
     if (ensure and observed_mode() == 'development' and not result['items']
             and not result.get('withheld') and watashi_map_plan_allowed(result['subscription_tier'])):
         await _capture_owned_month(owner)
         # Re-read even on zero: the scheduled or ordinary owner write could
         # have created the same month's reference while this request waited.
-        result = await read_maps(owner, history=True, month=month, limit=1, include_branches=include_branches)
+        result = await read_maps(owner, history=True, month=month, limit=1, **branch_view)
     tier = result['subscription_tier']
     row = result['items'][0] if result['items'] and watashi_map_plan_allowed(tier) else None
     return _response(row, monthly=True, tier=tier,
@@ -1379,7 +1507,7 @@ async def capture_due_monthly_maps():
 
 
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
-                      paid_only=False, include_branches=False):
+                      paid_only=False, include_branches=False, include_overflow=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
 
     The asynchronous source returns AnalysisModelQuotedParentUnitsResponse.
@@ -1393,8 +1521,9 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
     from datetime import datetime, timezone, timedelta
     this_month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
     # Check this month's capture directly. An earlier month's report is immutably separate.
+    branch_view = dict(include_branches=include_branches, include_overflow=include_overflow)
     result = await read_maps(owner, history=monthly, month=this_month if monthly else None, limit=1,
-                             include_branches=include_branches)
+                             **branch_view)
     tier = result.get('subscription_tier', 'free')
     if paid_only and not watashi_map_plan_allowed(tier):
         return _response(None, monthly=monthly, tier=tier)
@@ -1599,7 +1728,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
         # An ID lookup can select a monthly capture of the same artifact.
         # Read the current slot again before confirming a current refresh.
         checked = await read_maps(owner, history=monthly, month=this_month if monthly else None, limit=1,
-                                  include_branches=include_branches)
+                                  **branch_view)
         tier = checked.get('subscription_tier', 'free')
         if paid_only and not watashi_map_plan_allowed(tier):
             return _response(None, monthly=monthly, tier=tier)
@@ -1636,6 +1765,7 @@ async def _queue_map_update_notification(owner, row):
 
 def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analysis_unavailable=False):
     scoped = False
+    overflow = row and row.get('_map_saved_has_overflow') and watashi_map_plan_allowed(tier)
     if row:
         row, scoped = map_report_for_plan(row, tier)
     insufficient = row is None and coverage is not None and coverage['source_count'] > 0
@@ -1652,6 +1782,8 @@ def _response(row, *, refreshed=False, monthly=False, coverage=None, tier, analy
         **({'_map_plan_projected': True} if scoped else {}))
     if row and row.get('_map_structure_relations'):
         payload['_map_structure_relations'] = row['_map_structure_relations']
+    if scoped and overflow:
+        payload['map_has_overflow'] = True
     if analysis_unavailable:
         payload.update(reason=NO_ACCEPTED_MAP_STRUCTURE, refresh_status='failed')
         if not row:

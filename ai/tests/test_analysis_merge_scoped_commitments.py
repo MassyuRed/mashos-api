@@ -2,7 +2,9 @@
 import asyncio
 from dataclasses import replace
 import hashlib
+from itertools import combinations
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -545,6 +547,9 @@ def test_plus_direct_map_retry_resumes_only_the_same_input(choice_sql_source, mo
         True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'third_scope',
         id='third-qualified-refusal-keeps-the-four-shown-scenes'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
+        True, ['温室の苗の移動を引き受ける条件', '石膏の模型を買う条件'], 'third_scope_at_edge_limit',
+        id='third-qualified-refusal-at-the-saved-edge-limit'),
+    pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
         True, ['石膏の模型を買う条件'], 'third_conflict',
         id='third-unscoped-refusal-still-excludes-the-structure'),
     pytest.param('手袋が使えても、受付当番が重なった日は、私は温室の苗の移動を断った。',
@@ -585,7 +590,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
              '棚に空きがあったので、私は石膏の模型を買った',
              '棚に空きがなかったので、私は石膏の模型を買わなかった',
              counterexample, '手袋が使えても、来客対応を頼まれた日には私は温室の苗の移動を断りました。')
-    three_cases = relation_style in ('third_scope', 'third_conflict')
+    edge_limit = relation_style == 'third_scope_at_edge_limit'
+    three_cases = relation_style in ('third_scope', 'third_conflict') or edge_limit
     compare_third_condition = relation_style == 'third_written_condition' and not last_as_judgment
     two_scopes = three_cases or relation_style in ('two_scoped', 'two_scoped_rephrasing')
     third_refusal = '手袋が使えても、通院の時間が早まった日は、私は温室の苗の移動を引き受けなかった。'
@@ -684,6 +690,16 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                 node['units']['u1']['source_mode'] = 'PERSON_JUDGMENT'
         elif (kind, phase) == ('DIRECT', 'RELATIONS'):
             packet['primary_structures'] = []
+            if edge_limit and len(packet['overview']['node_refs']) == 10:
+                material = json.loads(body['messages'][1]['content'])
+                selections = [(node['node_id'], node['units'][0]['evidence'][0]['quote'])
+                              for node in material['candidate_nodes']]
+                # The usual four grounded choice edges fill the remaining slots.
+                packet['edges'] = [dict(
+                    **{'from': left, 'to': right}, from_unit=left + '.u1', to_unit=right + '.u1',
+                    from_source=left_quote[:16], to_source=right_quote[:16],
+                    relation_kind='SHARED_MEANING', label=f'{left_quote[:9]}／{right_quote[:9]}')
+                    for (left, left_quote), (right, right_quote) in list(combinations(selections, 2))[:44]]
             if relation_style == 'cited_only' and len(packet['overview']['node_refs']) == 5:
                 packet['primary_structures'] = [dict(anchors=['n1.u1.e1', 'n2.u1.e1', 'n5.u1.e1'],
                     scope='across_records', heading='苗の移動を引き受ける条件', decision_factor='手袋',
@@ -708,6 +724,24 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
 
     async def previous_proof(path, *, params, timeout, **options):
         assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        select = params.get('select', '')
+        if 'scoped_choice_overflow' in select:
+            assert params['source_profile'] == 'eq.cumulative.v1'
+            result = db.query(
+                "select id::text, user_id::text, source_profile, private_evidence->>'projection_of' as projection_of, "
+                "private_evidence#>'{graph,meaning_review}' as review "
+                "from public.analysis_observed_artifacts where id=$1 and user_id=$2 and source_profile='cumulative.v1'",
+                [params['id'].removeprefix('eq.'), OWNER])
+            assert 'code' not in result, result
+            for row in result['rows']:
+                review = row.pop('review')
+                overflow = review.get('scoped_choice_overflow', [])
+                for key, index in re.findall(r'(first_overflow|overflow\d+):[^,]+->(\d+)(?:,|$)', select):
+                    index = int(index)
+                    row[key] = overflow[index] if index < len(overflow) else None
+                if 'scoped_choice_branches' in select:
+                    row['branches'] = review.get('scoped_choice_branches')
+            return httpx.Response(200, json=result['rows'])
         if 'scoped_choice_branches' in params.get('select', ''):
             assert params['source_profile'] == 'eq.cumulative.v1'
             result = db.query(
@@ -767,6 +801,13 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
                 added = db.query('''insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')''',
                                  [str(UUID(int=908)), OWNER, third_refusal, ['生活'], ['平穏']])
                 assert 'code' not in added, added
+                if edge_limit:
+                    for index, filler in enumerate(('温室の苗の鉢を並べ直し、動線を確かめた。',
+                                                   '翌日は温室の苗を棚に並べ、水やりした。',
+                                                   '移動の準備で苗の札を付け、温室を閉めた。'), 909):
+                        added = db.query("insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',$4,$5,'[]')",
+                                         [str(UUID(int=index)), OWNER, filler, ['生活'], ['平穏']])
+                        assert 'code' not in added, added
         else:
             insert(4)
         got = view(await service.ensure_map(OWNER, model_source=source))
@@ -779,7 +820,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
         distinct_scope = bounded_scope or two_shown or relation_style in ('scoped', 'archived_9b', 'archived_wish')
         scope_count = int(distinct_scope) + int(two_shown)
         assert ('受付当番' in axes[0]['description']) == distinct_scope
-        assert len(edges) == len(expected_titles) + scope_count + int(compare_third_condition)
+        compared_edges = [edge for edge in edges if edge['relation_kind'] == 'CONTEXT_CONTRAST'] if edge_limit else edges
+        assert len(compared_edges) == len(expected_titles) + scope_count + int(compare_third_condition)
         assert all(any({edge['from_ref'], edge['to_ref']} <= set(axis['node_refs']) for edge in edges) for axis in axes)
         if compare_third_condition:
             assert axes[0]['description'] == (
@@ -836,7 +878,8 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             assert extra['compared_roots'] == comparison['roots']
             assert extra['additional_roots'] == [root['evidence_id']] and root['evidence_id'] not in comparison['roots']
         if three_cases:
-            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import SCOPED_CHOICE_BRANCHES_KEY
+            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import (
+                SCOPED_CHOICE_BRANCHES_KEY, SCOPED_CHOICE_OVERFLOW_KEY)
 
             stored, = db.query("select private_evidence->'graph' as graph, safe_projection as projection "
                 'from public.analysis_observed_artifacts where id=$1 and user_id=$2', [got['report_id'], OWNER])['rows']
@@ -850,6 +893,17 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             else:
                 assert SCOPED_CHOICE_BRANCHES_KEY not in saved_graph['meaning_review']
                 assert all('通院' not in edge['label'] for edge in projection['edges'])
+            if edge_limit:
+                assert len(projection['edges']) == 48
+                assert '通院' not in got['content_text']
+                overflow, = saved_graph['meaning_review'][SCOPED_CHOICE_OVERFLOW_KEY]
+                node, = (node for node in projection['nodes'] if node['title'] == overflow['title'])
+                assert set(overflow) == {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}
+                assert overflow['axis_node_refs'] == axes[0]['node_refs']
+                assert overflow['from_ref'] == axes[0]['node_refs'][0] and overflow['to_ref'] == node['node_ref']
+                assert overflow['description'] == third_refusal and '通院の時間が早まった日は' in overflow['label']
+            else:
+                assert SCOPED_CHOICE_OVERFLOW_KEY not in saved_graph['meaning_review']
         current = view(await service.ensure_map(OWNER, ensure=False))
         saved = view(await get_detail(user_id=OWNER, family='self_structure', report_id=got['report_id']))['item']
         assert current['report_id'] == got['report_id'] == saved['id']
@@ -870,6 +924,20 @@ def test_plus_next_map_reconsiders_exact_written_choices_without_changing_saved_
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test.invalid') as client:
                 response = await client.get('/self-structure/reports/' + got['report_id'],
                     headers={'X-Watashi-Map-Renderer': 'semantic.v3'})
+                if edge_limit:
+                    path = '/self-structure/reports/' + got['report_id']
+                    continuation = await client.get(path, headers={
+                        'X-Watashi-Map-Renderer': 'semantic.v3', 'X-Watashi-Map-Continuation': 'v1'})
+                    assert continuation.status_code == 200, continuation.text
+                    assert 'map_has_overflow' not in response.json()
+                    assert continuation.json() == {**response.json(), 'map_has_overflow': True}
+                    page = await client.get(path + '/branches?offset=0')
+                    assert page.status_code == 200, page.text
+                    assert page.headers['Cache-Control'] == 'private, no-store'
+                    assert page.json() == {
+                        'status': 'ok', 'report_id': got['report_id'], 'projection_of': projection['projection_of'],
+                        'items': [overflow], 'offset': 0, 'next_offset': None,
+                    }
             assert response.status_code == 200, response.text
             assert response.headers['Cache-Control'] == 'private, no-store'
             item = response.json()['item']

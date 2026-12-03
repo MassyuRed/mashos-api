@@ -927,11 +927,25 @@ class EmlisThreadService:
         try:
             snapshot = await self._commit(user_id, snapshot, t, [event])
         except ThreadStoreError as exc:
-            if exc.status == 409:
+            if exc.code == "save_result_unknown" and t["data"].get("response_profile") == NATURAL_REPLY_PROFILE:
+                # The background submit task can continue only the exact
+                # initial attempt it saved, without issuing another write.
+                fresh = await self.store.read(user_id, input_id=input_id)
+                admitted = _check(fresh)
+                saved_event = _find(fresh, event["id"])
+                if (not admitted or fresh["tier"] != snapshot["tier"] or admitted["revision"] != 1
+                        or any(admitted.get(key) != t[key] for key in (
+                            "id", "state", "active_operation_id", "active_attempt_id", "source_prefix_ref"))
+                        or not saved_event or any(saved_event.get(key) != value for key, value in event.items())):
+                    raise
+                snapshot = await self._hydrate(user_id, fresh)
+            elif exc.status == 409:
                 fresh = await self._hydrate(user_id, await self.store.read(user_id, input_id=input_id))
                 if _check(fresh):
                     return self._dto(fresh)
-            raise
+                raise
+            else:
+                raise
         return await self._process(user_id, snapshot)
 
     def _attempt_seconds(self, t):

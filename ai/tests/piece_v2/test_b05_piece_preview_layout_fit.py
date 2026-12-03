@@ -5,11 +5,14 @@ import json
 
 import pytest
 
-from cocolon_meaning_experience_engine.piece_semantic_admission import receive_piece_model_candidate
-from piece_model_source import build_piece_model_messages
+from cocolon_meaning_experience_engine.piece_semantic_admission import (
+    PIECE_FIELD_SLOTS_FORMAT, receive_piece_model_candidate,
+)
+from piece_model_source import CMEE_9B_SELECTOR, build_piece_model_messages
 from piece_v2_contract import PieceContractError, PIECE_V2_CONTRACT_VERSIONS, canonical_json_bytes
 from piece_v2_preview_service import PiecePreviewService, _preview_id_for_owner_key
-from test_b05b_piece_visual_change import Adapter, OWNER, choice, request
+from piece_v2_source_adapter import _saved_original
+from test_b05b_piece_visual_change import Adapter, INPUT, OWNER, choice, request
 
 
 ORIGINAL_KEY = 'preview-before-layout-fit'
@@ -20,14 +23,20 @@ SHORT_BODY = '私は、家族と落ち着いてゆっくり話す時間を大切
 
 
 class PreviewFixture:
-    def __init__(self):
-        self.adapter = Adapter(tier='premium')
+    def __init__(self, *, tier='premium', record=None, original_body=LONG_BODY):
+        self.adapter = Adapter(tier=tier)
         lineage = self.adapter.handoff.lineage_payload()
-        lineage['source_input']['source_owner_user_id'] = OWNER
-        self.adapter.handoff = replace(self.adapter.handoff, _lineage_json=canonical_json_bytes(lineage))
+        original = self.adapter.handoff.original
+        if record is not None:
+            original = _saved_original(OWNER, INPUT, dict(original.original_payload(), **record), tier)
+        lineage['source_input'].update(source_owner_user_id=OWNER,
+                                      source_input_bundle_commitment=original.input_bundle_commitment)
+        self.adapter.handoff = replace(self.adapter.handoff, original=original,
+                                       _lineage_json=canonical_json_bytes(lineage))
         self.request = request(self.adapter.handoff, 'short_essay')
         self.request['visual_selection'] = choice(ratio='9:16')
         self.service = PiecePreviewService(source_adapter=self.adapter, model_source=self.model)
+        self.original_body = original_body
         self.fitted_body = SHORT_BODY
         self.model_calls = []
         self.writes = []
@@ -43,7 +52,11 @@ class PreviewFixture:
             if self.after_fit_model_call is not None:
                 self.after_fit_model_call()
         self.model_calls.append(budget)
-        body = LONG_BODY if budget is None else self.fitted_body
+        body = self.original_body if budget is None else self.fitted_body
+        profile = control.get('realization_profile')
+        if profile is not None:
+            return receive_piece_model_candidate(prepared, raw_output=json.dumps({'field_blocks': {'memo_0': body}}),
+                finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
         return receive_piece_model_candidate(prepared, raw_output=json.dumps({'body_blocks': [body]}),
                                              finish_reason='stop')
 
@@ -71,15 +84,16 @@ class PreviewFixture:
 
     def issue(self, key, request_body):
         return asyncio.run(self.service.issue_original(None, request_body, idempotency_key=key,
-            ttl_seconds=300, renderer_version=RENDERER, load_record=self.load_record, rpc=self.rpc))
+            ttl_seconds=300, renderer_version=RENDERER, load_record=self.load_record, rpc=self.rpc,
+            fixed_image_format=True))
 
     def original(self):
         return self.issue(ORIGINAL_KEY, self.request)
 
-    def fit_request(self, original):
+    def fit_request(self, original, max_characters=len(SHORT_BODY)):
         return dict(self.request, fit=dict(preview_id=original['preview_id'],
             expected_preview_revision=original['preview_revision'],
-            expected_visual_recipe_hash=original['visual_recipe_hash'], max_characters=len(SHORT_BODY)))
+            expected_visual_recipe_hash=original['visual_recipe_hash'], max_characters=max_characters))
 
 
 def test_measured_piece_fit_issues_reviewed_new_body_and_replays_without_rewriting_original():
@@ -112,7 +126,9 @@ def test_measured_piece_fit_issues_reviewed_new_body_and_replays_without_rewriti
     ('prior_changed_before_model', 'PIECE_CONFLICT'),
     ('prior_changed_during_model', 'PIECE_CONFLICT'),
     ('insufficient_reduction', 'PIECE_FORMAT_NOT_ELIGIBLE'),
-    ('changed_meaning', 'PIECE_SOURCE_NOT_ELIGIBLE'),
+    ('changed_meaning', 'PIECE_FORMAT_NOT_ELIGIBLE'),
+    ('changed_meaning_and_prior_changed', 'PIECE_CONFLICT'),
+    ('changed_meaning_and_source_gone', 'PIECE_SOURCE_NOT_FOUND'),
 ])
 def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, code):
     fixture = PreviewFixture()
@@ -123,6 +139,11 @@ def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, co
     def advance_revision():
         row['preview_revision'] = 2
 
+    def remove_source():
+        def reject_current_source(_checks):
+            raise PieceContractError('PIECE_SOURCE_NOT_FOUND')
+        fixture.adapter.on_check = reject_current_source
+
     if problem == 'prior_changed_before_model':
         advance_revision()
     elif problem == 'prior_changed_during_model':
@@ -131,7 +152,38 @@ def test_layout_fit_cannot_issue_on_stale_preview_or_unadmitted_text(problem, co
         fixture.fitted_body = LONG_BODY
     else:
         fixture.fitted_body = SHORT_BODY.replace('大切にしたい', '捨てたい')
+        if problem == 'changed_meaning_and_prior_changed':
+            fixture.after_fit_model_call = advance_revision
+        elif problem == 'changed_meaning_and_source_gone':
+            fixture.after_fit_model_call = remove_source
     with pytest.raises(PieceContractError, match=code):
         fixture.issue(FIT_KEY, request_body)
     assert len(fixture.writes) == 1
+    assert row['piece_text'] == original['piece_text'] == LONG_BODY
+    assert row['piece_text_hash'] == original['piece_text_hash']
     assert len(fixture.model_calls) == (1 if problem == 'prior_changed_before_model' else 2)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+def test_long_selected_thought_cannot_be_shortened_by_reversing_the_deciding_condition(monkeypatch, tier):
+    monkeypatch.setenv('PIECE_MODEL_SOURCE', CMEE_9B_SELECTOR)
+    focus = ('私が今日の記録に残したいのは、仕事の後に返してもらえる日を先に確かめてから本を貸したことです。'
+             '前から知っている相手だから貸したわけではありません。')
+    record = dict(memo='図書館の案内を紙に写しました。\n' * 195 + focus + '\n私は手書きの地図が好きです。',
+                  memo_action='展示会の資料を並べました。\n' * 150,
+                  emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    fixture = PreviewFixture(tier=tier, record=record, original_body=focus)
+    fixture.request['requested_format'] = None
+    original = fixture.original()
+    assert original['piece_text'] == focus
+    prior = fixture.rows[original['preview_id']].copy()
+    fixture.fitted_body = focus.replace('返してもらえる日を先に確かめてから', '返却日は聞かずに')
+    budget = len(fixture.fitted_body)
+    assert budget < len(focus)
+
+    with pytest.raises(PieceContractError, match='^PIECE_FORMAT_NOT_ELIGIBLE$'):
+        fixture.issue(FIT_KEY, fixture.fit_request(original, budget))
+
+    assert fixture.model_calls == [None, budget]
+    assert fixture.rows == {original['preview_id']: prior}
+    assert len(fixture.writes) == 1

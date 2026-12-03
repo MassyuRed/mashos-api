@@ -14,6 +14,7 @@ from fastapi import FastAPI, Header, Path, Query, Response
 from pydantic import BaseModel, Field
 
 from api_account_visibility import _require_user_id
+from analysis_cumulative_service import MAP_BRANCH_MAX_ITEMS
 from report_artifact_read_service import get_detail, list_history
 
 
@@ -50,6 +51,7 @@ class SelfStructureReportDetailResponse(BaseModel):
     item: SelfStructureReportDetailItem
     map_subscription_tier: Optional[Literal['free', 'plus', 'premium']] = None
     map_plan_scoped: bool = False
+    map_has_overflow: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def register_self_structure_report_routes(app: FastAPI) -> None:
@@ -82,20 +84,37 @@ def register_self_structure_report_routes(app: FastAPI) -> None:
         month: Optional[str] = Query(default=None),
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
+        map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
     ) -> SelfStructureReportDetailResponse:
         """Current owner for Self Structure report detail."""
         me = await _require_user_id(authorization)
+        branch_view = dict(include_branches=map_renderer == 'semantic.v3')
+        if branch_view['include_branches'] and map_continuation == 'v1':
+            branch_view['include_overflow'] = True
         payload = await get_detail(
             user_id=me,
             family="self_structure",
             report_id=str(report_id or "").strip(),
             now_utc=datetime.now(timezone.utc),
             month=month,
-            include_branches=map_renderer == 'semantic.v3',
+            **branch_view,
         )
         from analysis_cumulative_service import map_response_for_renderer
         response.headers['Cache-Control'] = 'private, no-store'
         return SelfStructureReportDetailResponse(**map_response_for_renderer(payload, map_renderer, map_structure_relations))
+
+    @app.get("/self-structure/reports/{report_id}/branches")
+    async def get_map_branches(
+        response: Response,
+        report_id: str = Path(..., min_length=1),
+        offset: int = Query(default=0, ge=0, le=MAP_BRANCH_MAX_ITEMS),
+        month: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ):
+        me = await _require_user_id(authorization)
+        from analysis_cumulative_service import map_overflow_branches
+        response.headers['Cache-Control'] = 'private, no-store'
+        return await map_overflow_branches(me, report_id, month=month, offset=offset)
 
     @app.get("/self-structure/reports/{report_id}/evidence")
     async def get_map_evidence(

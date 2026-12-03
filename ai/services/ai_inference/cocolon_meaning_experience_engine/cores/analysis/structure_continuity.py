@@ -9,6 +9,7 @@ REVIEW_KEY = 'primary_structure_continuity_v1'
 POOL_KEY = 'admitted_structure_candidates'
 ADDITIONAL_SCOPES_KEY = 'additional_scoped_choice_roots'
 SCOPED_CHOICE_BRANCHES_KEY = 'scoped_choice_branches'
+SCOPED_CHOICE_OVERFLOW_KEY = 'scoped_choice_overflow'
 
 
 def selected_scoped_choice_branches(entries, axes, edges):
@@ -22,6 +23,26 @@ def selected_scoped_choice_branches(entries, axes, edges):
             and entry['from_ref'] in entry['axis_node_refs']
             and entry['to_ref'] not in core_refs
             and (entry['from_ref'], entry['to_ref']) in contrasts]
+
+
+def selected_scoped_choice_overflow(entries, axes, nodes, edges):
+    """Keep a proven extra choice attached to its exact surviving comparison."""
+    axis_refs = {tuple(axis['node_refs']) for axis in axes}
+    core_refs = set().union(*axis_refs)
+    completed = {node['node_ref'] for node in nodes
+                 if node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'}
+    contrasts = {frozenset((edge['from_ref'], edge['to_ref'])) for edge in edges
+                 if edge['relation_kind'] == 'CONTEXT_CONTRAST'}
+    selected, used = [], set()
+    for entry in entries:
+        axis, source, target = tuple(entry['axis_node_refs']), entry['from_ref'], entry['to_ref']
+        if (axis in axis_refs and source in axis and source in completed and target in completed
+                and target not in core_refs and target not in used
+                and any(frozenset((source, other)) in contrasts for other in axis)
+                and frozenset((source, target)) not in contrasts):
+            selected.append(entry)
+            used.add(target)
+    return selected
 
 
 @dataclass(frozen=True)
@@ -385,6 +406,11 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         selected_branches = selected_scoped_choice_branches(branches, shown, json.loads(graph.edges_json))
         if selected_branches:
             review[SCOPED_CHOICE_BRANCHES_KEY] = selected_branches
+    if (overflow := review.pop(SCOPED_CHOICE_OVERFLOW_KEY, None)) and not grouped:
+        selected_overflow = selected_scoped_choice_overflow(
+            overflow, shown, json.loads(graph.nodes_json), json.loads(graph.edges_json))
+        if selected_overflow:
+            review[SCOPED_CHOICE_OVERFLOW_KEY] = selected_overflow
     if relations := review.get('structure_relations'):
         order = {fresh: new for new, (fresh, _) in enumerate(selected)}
         views, witnesses = [], []

@@ -4696,10 +4696,10 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                     _, _, contrast = _v3_scoped_choice_comparison(accepted, target, case)
                     if _semantic_map_text(contrast['label'], 80):
                         try:
-                            _semantic_v14_visible_text(prepared, (contrast['label'],), (accepted[2], case[2]))
+                            _semantic_v14_visible_text(prepared, (contrast['label'], case[2]), (accepted[2], case[2]))
                         except AnalysisSemanticMapError:
                             continue
-                        continuation_edges.append((bound, contrast))
+                        continuation_edges.append((bound, contrast, case[2]))
                 for *_, completed in shown:
                     if completed is not None:
                         unit, = completed['units']
@@ -4775,15 +4775,23 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         # proven line available if a later source comparison selects its axis.
         edges.extend(graph_edges[:max(0, 48 - len(edges))])
         core_refs = existing_refs | {ref for axis, _ in axes for ref in axis['node_refs']}
-        completed = {node['node_id'] for node in nodes if node['node_kind'] == 'CHOICE_OUTPUT'}
+        completed = {node['node_id']: node for node in nodes if node['node_kind'] == 'CHOICE_OUTPUT'}
         branch_refs = set()
-        for bound, contrast in continuation_edges:
+        for bound, contrast, quote in continuation_edges:
             source, target = contrast['from'], contrast['to']
             if target in core_refs or target in branch_refs or target not in completed:
                 continue
             same_pair = next((edge for edge in edges if edge['relation_kind'] == 'CONTEXT_CONTRAST'
                               and {edge['from'], edge['to']} == {source, target}), None)
-            if same_pair is None and len(edges) < 48:
+            if same_pair is None:
+                if len(edges) == 48:
+                    # Keep the proved branch for this version's separate detail page.
+                    title = completed[target]['title']
+                    if _semantic_map_text(title, 80) and _semantic_map_text(quote, 360):
+                        bound.setdefault('scoped_choice_overflow', []).append(dict(
+                            from_ref=source, to_ref=target, title=title, label=contrast['label'], description=quote))
+                        branch_refs.add(target)
+                    continue
                 edges.append(contrast)
             elif same_pair != contrast:
                 continue

@@ -5,7 +5,6 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -246,6 +245,7 @@ async def get_detail(
     now_utc: Optional[datetime] = None,
     month: Optional[str] = None,
     include_branches: bool = False,
+    include_overflow: bool = False,
 ) -> Dict[str, Any]:
     config = _get_family_config(family)
     me = str(user_id or "").strip()
@@ -255,28 +255,22 @@ async def get_detail(
     if not rid:
         raise HTTPException(status_code=400, detail="report_id is required")
 
-    from analysis_observed_service import observed_enabled, read_saved
+    from analysis_observed_service import observed_enabled
     observed = family == 'self_structure' and observed_enabled()
     observed_tier = None
     if observed:
-        from analysis_cumulative_service import map_report_for_plan, read_maps, require_watashi_map_plan
-        result = await read_maps(me, report_id=rid, month=month, limit=1, include_branches=include_branches)
-        observed_tier = result['subscription_tier']
-        require_watashi_map_plan(observed_tier)
-        items = result['items']
-        if observed_tier == 'plus' and month is None and result['matched'] and not items:
-            # A current-only map can still be read by ID while the saved
-            # reading remains supported by the owner's newer records.
-            retained = await read_maps(me, retained=True, retained_latest_only=True, include_branches=include_branches)
-            require_watashi_map_plan(retained['subscription_tier'])
-            if retained['subscription_tier'] == observed_tier and not retained.get('prior_disproven'):
-                requested = str(UUID(rid))
-                items = [row for row in retained['items'] if row['id'] == requested]
-        if items:
-            item, scoped = map_report_for_plan(items[0], observed_tier)
-            return dict(status='ok', item=item, map_subscription_tier=observed_tier,
-                        **({'_map_plan_projected': True} if scoped else {}))
-        if result['matched']:
+        from analysis_cumulative_service import map_report_for_plan, read_watashi_map_report
+        row, observed_tier, matched = await read_watashi_map_report(
+            me, rid, month=month, include_branches=include_branches, include_overflow=include_overflow)
+        if row is not None:
+            item, scoped = map_report_for_plan(row, observed_tier)
+            result = dict(status='ok', item=item, map_subscription_tier=observed_tier)
+            if scoped:
+                result['_map_plan_projected'] = True
+                if row.get('_map_saved_has_overflow'):
+                    result['map_has_overflow'] = True
+            return result
+        if matched:
             raise HTTPException(404, 'analysis_report_unavailable')
 
     if family == 'self_structure':

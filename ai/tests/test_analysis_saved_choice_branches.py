@@ -1,6 +1,7 @@
 """Paid reads may add only the continuations admitted in that saved artifact."""
 import asyncio
 from copy import deepcopy
+from itertools import combinations, islice
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -102,6 +103,126 @@ def test_saved_branch_is_visible_in_v3_reads_from_the_same_report(monkeypatch, s
     assert params['select'].endswith('branches:private_evidence->graph->meaning_review->scoped_choice_branches')
     assert graph['accessibility_linear_order'] != saved['accessibility_linear_order']
     select.assert_awaited_once()
+
+
+@pytest.fixture
+def overflow_map(saved_map):
+    row, proof = saved_map
+    graph = row['content_json']['watashiMap']
+    graph['nodes'] += [dict(graph['nodes'][0], node_ref=f'n{i}', title=f'追加場面{i}')
+                       for i in range(9, 19)]
+    graph['accessibility_linear_order'] = [node['node_ref'] for node in graph['nodes']]
+    graph['edges'] += [dict(graph['edges'][0], edge_ref=f'e{i}', from_ref=f'n{origin}', to_ref=f'n{target}')
+                       for i, (origin, target) in enumerate(islice(combinations(range(9, 19), 2), 40), 9)]
+    row['content_text'] = service._projection_text(graph)
+    items = [dict(axis_node_refs=['n1', 'n2', 'n3', 'n4'], from_ref='n1', to_ref=f'n{i}',
+                  title=f'追加場面{i}', label=f'別の条件{i}', description=f'こういう条件では対応を見直しました{i}。')
+             for i in range(9, 19)]
+    return row, proof, items
+
+
+def install_overflow_read(monkeypatch, row, proof, items, **kwargs):
+    private_key = 'private_evidence->graph->meaning_review->scoped_choice_overflow'
+    select = install_saved_read(monkeypatch, row, proof, **kwargs)
+
+    async def read_private(path, *, params, timeout, read_retry_count):
+        assert path == '/rest/v1/analysis_observed_artifacts'
+        assert params['id'] == 'eq.' + REPORT and params['user_id'] == 'eq.' + OWNER
+        assert params['source_profile'] == 'eq.' + service.PROFILE
+        selected = dict(proof, private_evidence='cannot be returned')
+        for field in params['select'].split(','):
+            if private_key in field:
+                alias, value = field.split(':')
+                key, index = value.rsplit('->', 1)
+                assert key == private_key
+                selected[alias] = items[int(index)] if int(index) < len(items) else None
+        return httpx.Response(200, json=[selected])
+
+    select.side_effect = read_private
+    return select
+
+
+def test_overflow_opt_in_and_same_saved_report_pages(monkeypatch, overflow_map):
+    import api_account_visibility
+    import api_self_structure
+    from api_self_structure_reports import register_self_structure_report_routes
+
+    row, proof, entries = overflow_map
+    select = install_overflow_read(monkeypatch, row, proof, entries)
+    user = AsyncMock(return_value=OWNER)
+    monkeypatch.setattr(api_account_visibility, '_resolve_user_id_from_token', user)
+    monkeypatch.setattr(api_self_structure, '_resolve_user_id_from_token', user)
+    app = FastAPI()
+    api_self_structure.register_self_structure_routes(app)
+    register_self_structure_report_routes(app)
+    headers = {'Authorization': 'Bearer isolated-token', 'X-Watashi-Map-Renderer': 'semantic.v3'}
+    detail = f'/self-structure/reports/{REPORT}'
+    with TestClient(app) as client:
+        old = client.get(detail, headers=headers, params={'month': '2026-11'})
+        assert old.status_code == 200 and 'map_has_overflow' not in old.json()
+        assert 'scoped_choice_overflow' not in select.await_args.kwargs['params']['select']
+        headers['X-Watashi-Map-Continuation'] = 'v1'
+        current = client.get(detail, headers=headers, params={'month': '2026-11'})
+        latest = client.get('/self-structure/latest?ensure=false', headers=headers)
+        monthly = client.post('/self-structure/monthly/ensure', headers=headers, json={'include_secret': True})
+        assert current.status_code == latest.status_code == monthly.status_code == 200
+        assert all(response.json()['map_has_overflow'] is True for response in (current, latest, monthly))
+        assert all('first_overflow:' in call.kwargs['params']['select'] for call in select.await_args_list[1:])
+        assert current.json()['item'] == old.json()['item']
+        assert current.json()['item']['content_json']['watashiMap'] == latest.json()['meta'] == monthly.json()['meta']
+        assert 'n9' not in latest.json()['meta']['accessibility_linear_order']
+
+        for offset, end, next_offset in ((0, 8, 8), (8, 10, None), (10, 10, None)):
+            page = client.get(f'{detail}/branches', headers=headers, params={'offset': offset, 'month': '2026-11'})
+            assert page.status_code == 200
+            assert page.headers['Cache-Control'] == 'private, no-store'
+            assert page.json() == dict(status='ok', report_id=REPORT, projection_of=proof['projection_of'],
+                                       items=entries[offset:end], offset=offset, next_offset=next_offset)
+            fields = select.await_args.kwargs['params']['select'].split(',')
+            assert [field.split(':')[0] for field in fields if field.startswith('overflow')] == [
+                f'overflow{index}' for index in range(offset, offset + 9)]
+        assert client.get(f'{detail}/branches?offset=-1', headers=headers).status_code == 422
+        assert client.get(f'{detail}/branches?offset=25', headers=headers).status_code == 422
+
+
+def test_overflow_respects_paid_retained_and_owner_guards(monkeypatch, overflow_map):
+    row, proof, entries = overflow_map
+    select = install_overflow_read(monkeypatch, row, proof, entries, tier='free')
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(service.map_overflow_branches(OWNER, REPORT))
+    assert denied.value.status_code == 403
+    select.assert_not_awaited()
+
+    select = install_overflow_read(monkeypatch, row, proof, entries, retained=True)
+    for other_owner, report, month in ((OTHER, REPORT, None), (OWNER, OTHER, None), (OWNER, REPORT, '2026-10')):
+        with pytest.raises(HTTPException) as missing:
+            asyncio.run(service.map_overflow_branches(other_owner, report, month=month))
+        assert missing.value.status_code == 404
+    select.assert_not_awaited()
+    response = asyncio.run(service.map_overflow_branches(OWNER, REPORT))
+    assert response['items'] == entries[:8] and response['next_offset'] == 8
+
+
+@pytest.mark.parametrize('wrong_entry', ['axis', 'title', 'unattested_node', 'existing_edge', 'private_data', 'gap'])
+def test_malformed_overflow_page_fails_closed(monkeypatch, overflow_map, wrong_entry):
+    row, proof, entries = overflow_map
+    entry = entries[1]
+    if wrong_entry == 'axis':
+        entry['axis_node_refs'].reverse()
+    elif wrong_entry == 'title':
+        entry['title'] = '未保存の見出し'
+    elif wrong_entry == 'unattested_node':
+        entry['to_ref'] = 'b1'
+    elif wrong_entry == 'existing_edge':
+        entry.update(to_ref='n6', title='場面6')
+    elif wrong_entry == 'private_data':
+        entry['source_id'] = 'private data'
+    elif wrong_entry == 'gap':
+        entries[1] = None
+    install_overflow_read(monkeypatch, row, proof, entries)
+    with pytest.raises(HTTPException) as invalid:
+        asyncio.run(service.map_overflow_branches(OWNER, REPORT))
+    assert invalid.value.status_code == 503
 
 
 @pytest.mark.parametrize('bad_proof', ['no_manifest', 'old_month', 'other_profile', 'other_owner',

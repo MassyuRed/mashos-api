@@ -60,6 +60,7 @@ _LAYOUT_FIT_FIELDS = frozenset({
 })
 _COMMITMENT = re.compile(r'sha256:[0-9a-f]{64}')
 _FORMAT_FAILURES = frozenset({'tier_invalid', 'format_choice_not_admitted', 'format_not_eligible'})
+_FIT_MEANING_REJECTION = 'piece_model_meaning_unassessed_or_changed'
 _SAFETY_FAILURES = frozenset({
     'existing_safety_detector', 'hidden_control', 'malformed_unicode', 'credential_like_material',
 })
@@ -493,7 +494,8 @@ class PiecePreviewService:
             code = ('PIECE_FORMAT_NOT_ELIGIBLE' if exc.detail in _FORMAT_FAILURES else
                     'PIECE_SAFETY_UNAVAILABLE' if exc.detail in _SAFETY_FAILURES else
                     'PIECE_SOURCE_NOT_ELIGIBLE')
-            raise _error(code) from None
+            detail = exc.detail if fit is not None and exc.detail == _FIT_MEANING_REJECTION else None
+            raise PieceContractError(code, detail) from None
         payload = candidate['content_payload']
         try:
             validate_piece_text_binding(payload, candidate['piece_text'], candidate['piece_text_hash'])
@@ -1121,12 +1123,26 @@ class PiecePreviewService:
                 model_input = PieceModelInputV1(model_request, receipt)
             # Materialize the body against the same handoff used for the
             # model call. The issuer checks it again before and after review.
-            started = perf_counter()
             try:
-                prepared = self._assemble_original(handoff, value, model_input,
-                    visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format)
-            finally:
-                set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
+                started = perf_counter()
+                try:
+                    prepared = self._assemble_original(handoff, value, model_input,
+                        visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format)
+                finally:
+                    set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
+            except PieceContractError as exc:
+                if fit_base is None or exc.detail != _FIT_MEANING_REJECTION:
+                    raise
+                # The rejected rewrite can only leave the prior text available
+                # when its saved source and reviewed preview are still current.
+                current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
+                latest = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
+                if current != handoff or latest != fit_base:
+                    raise _error('PIECE_CONFLICT') from None
+                require_current_piece_model_source(selected)
+                if require_current is not None:
+                    require_current()
+                raise _error('PIECE_FORMAT_NOT_ELIGIBLE') from None
             if fit_base is not None:
                 artifact = prepared.artifact_payload()
                 if (artifact['format_type'] != fit_base['format_type']

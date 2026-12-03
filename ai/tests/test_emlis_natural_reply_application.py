@@ -2052,6 +2052,46 @@ def test_parallel_initial_starts_admit_one_provider_call(natural_case):
     assert sum(e["kind"] == "OBSERVATION" for e in snapshot["events"]) == 1
 
 
+@pytest.mark.parametrize("committed", [True, False], ids=["saved", "unsaved"])
+def test_unknown_initial_admission_ack_requires_saved_attempt(natural_case, monkeypatch, qdb, committed):
+    from emlis_ai_reply_service import render_emlis_ai_reply
+    import emlis_thread_factory
+
+    user, parent, service, calls = natural_case
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, None)
+    monkeypatch.setattr(emlis_thread_factory, "application_thread_service", lambda: owner)
+    initial_writes = 0
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal initial_writes
+        if name == "emlis_thread_commit" and payload["p_expected_revision"] == 0:
+            initial_writes += 1
+            if committed:
+                await qdb.rpc(name, payload, **kwargs)
+            raise httpx.ReadTimeout("initial write result unknown")
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, "sb_post_rpc", rpc)
+
+    async def submit_and_read():
+        pending = await render_emlis_ai_reply(user_id=user, subscription_tier="free", current_input={"id": parent})
+        assert pending.meta["rejection_reasons"] == ["thread_reply_pending"]
+        task = emlis_thread_factory._initial_tasks[(user, parent)]
+        # The background callback consumes exceptions. Observe the next owner
+        # read just as the submitting client does.
+        await asyncio.gather(task, return_exceptions=True)
+        return await owner.get(user, parent)
+
+    dto = run(submit_and_read())
+    assert initial_writes == 1
+    if committed:
+        assert dto["state"] == "COMPLETED" and dto["current_observation"]["text"] == BODY
+        assert run(owner.get(user, parent))["current_observation"] == dto["current_observation"]
+        assert len(calls) == 1
+    else:
+        assert dto["state"] == "NOT_CREATED" and not calls
+
+
 def test_unknown_receipt_ack_reads_and_saves_same_reply_without_new_call(natural_case, monkeypatch, qdb):
     user, parent, service, calls = natural_case
     lost = False

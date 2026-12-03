@@ -304,6 +304,7 @@ class CumulativeMapMetadata(BaseModel):
     map_context: Optional[Dict[str, Any]] = None
     map_subscription_tier: Optional[Literal['free', 'plus', 'premium']] = None
     map_plan_scoped: bool = False
+    map_has_overflow: Optional[bool] = Field(default=None, exclude_if=lambda value: value is None)
     snapshot_month: Optional[str] = None
     captured_at: Optional[str] = None
 
@@ -1478,6 +1479,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
         map_retained_read: Optional[str] = Header(default=None, alias="X-Watashi-Map-Retained-Read"),
+        map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
         ensure: bool = Query(
             default=True,
             description="If true, regenerate when stale/missing",
@@ -1520,9 +1522,12 @@ def register_self_structure_routes(app: FastAPI) -> None:
                 INSUFFICIENT_MAP_INPUT, MAP_HISTORY_CAPACITY_EXCEEDED, NO_ACCEPTED_MAP_STRUCTURE,
                 ensure_map, map_refresh_status,
                 map_response_for_renderer, request_map_refresh)
+            branch_view = dict(include_branches=map_renderer == 'semantic.v3')
+            if branch_view['include_branches'] and map_continuation == 'v1':
+                branch_view['include_overflow'] = True
             if background:
                 result = await ensure_map(uid, ensure=False, retained_read=map_retained_read == 'v1', paid_only=True,
-                                          include_branches=map_renderer == 'semantic.v3')
+                                          **branch_view)
                 require_watashi_map_plan(result['map_subscription_tier'])
                 disproven = (result['skip_reason'] == INSUFFICIENT_MAP_INPUT
                              and result.get('refresh_status') == 'failed')
@@ -1555,7 +1560,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             else:
                 result = await ensure_map(uid, ensure=ensure, force=force,
                                           retained_read=map_retained_read == 'v1', paid_only=True,
-                                          include_branches=map_renderer == 'semantic.v3')
+                                          **branch_view)
                 require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureLatestEnsureResponse(**map_response_for_renderer(
@@ -1847,6 +1852,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         map_renderer: Optional[str] = Header(default=None, alias="X-Watashi-Map-Renderer"),
         map_structure_relations: Optional[str] = Header(default=None, alias="X-Watashi-Map-Structure-Relations"),
+        map_continuation: Optional[str] = Header(default=None, alias="X-Watashi-Map-Continuation"),
     ) -> SelfStructureMonthlyEnsureResponse:
         """Ensure the current month's distributed MyProfile monthly report exists.
 
@@ -1880,7 +1886,10 @@ def register_self_structure_routes(app: FastAPI) -> None:
             if not include_secret or body.now_iso is not None:
                 raise HTTPException(400, 'analysis_period_override_unavailable')
             from analysis_cumulative_service import capture_saved_monthly_map, map_response_for_renderer
-            result = await capture_saved_monthly_map(uid, include_branches=map_renderer == 'semantic.v3')
+            branch_view = dict(include_branches=map_renderer == 'semantic.v3')
+            if branch_view['include_branches'] and map_continuation == 'v1':
+                branch_view['include_overflow'] = True
+            result = await capture_saved_monthly_map(uid, **branch_view)
             require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
             return SelfStructureMonthlyEnsureResponse(**map_response_for_renderer(
