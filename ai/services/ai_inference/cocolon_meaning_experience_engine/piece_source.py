@@ -153,12 +153,11 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     """
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
     from piece_v2_content_policy import ENVELOPES
-    from piece_v2_generation import _sentences
+    from piece_v2_generation import _contains_only_written_label_quotes, _sentences
 
     if not memo or len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]:
         return None
-    # Skip paragraphs intersecting a quotation, including quoted lines in
-    # material pasted from another app. Keep the original evidence offsets.
+    # Use the saved text's quote boundaries, including across pasted lines.
     quotes, balanced = _body_primary_quote_spans(memo,
         include_double_corner=True, include_western_double=True)
     if not balanced:
@@ -168,11 +167,18 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     for paragraph in re.finditer(r'[^\r\n\u2028\u2029]+', memo):
         literal = paragraph.group()
         start, end = paragraph.span()
-        if any(start < quote_end + 1 and quote_start - 1 < end for quote_start, quote_end in quotes):
-            continue
+        paragraph_quotes = [(quote_start - 1, quote_end + 1) for quote_start, quote_end in quotes
+                            if start < quote_end + 1 and quote_start - 1 < end]
+        if paragraph_quotes:
+            # A written label can share the author's paragraph with an
+            # explicit choice. Reported words and multiline quotes cannot.
+            if (any(quote_start < start or end < quote_end for quote_start, quote_end in paragraph_quotes)
+                    or not _contains_only_written_label_quotes(literal, SAVED_PIECE_PARAGRAPH_BREAK)):
+                continue
         sentences = [part.strip() for part in re.findall(r'[^。！？!?]+[。！!]', literal)]
-        if any(_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
-               for sentence in sentences):
+        if not paragraph_quotes and any(
+                _WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
+                for sentence in sentences):
             focal_paragraphs.append(paragraph)
         written_choices.extend(paragraph for sentence in sentences if _WRITTEN_MEMO_CHOICE.fullmatch(sentence))
     # The author's explicit choice takes priority over other focused sentences.

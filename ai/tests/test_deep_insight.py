@@ -15,7 +15,7 @@ import analysis_cumulative_service
 import api_deep_insight as api
 import response_microcache
 from cocolon_meaning_experience_engine.deep_insight_question import (
-    PLAN_SYSTEM_MESSAGE, RECORD_REASON_READ_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE,
+    PLAN_SYSTEM_MESSAGE, READ_SYSTEM_MESSAGE, RECORD_REASON_READ_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE,
 )
 
 
@@ -1705,6 +1705,61 @@ def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_
     assert client.post("/deep-insight/questions", headers=AUTH, json=request).json()["question"] == question
 
 
+@pytest.mark.parametrize("rewrite_succeeds", [True, False])
+def test_records_issue_and_reread_only_a_single_answer_target(api_harness, monkeypatch, rewrite_succeeds):
+    client, _, _, _, context = api_harness
+    quote = "発表前に話す順番を何度も確認した"
+    combined = "発表するとき、誰に、いつ話す順番を確認してもらいますか？"
+    single = "話す順番を誰かに確認してもらうのは、どんなときですか？"
+    ask = "話す順番を人に確認してもらう条件"
+    context["value"] = material(records=[{**RECORD, "thought": f"{quote}。"}])
+    context["guard"] = "one-record-question"
+    plan = {**REFLECTION_PLAN, "focus": "CONDITION", "quote": quote, "ask": ask}
+    calls = []
+    saved = {}
+    rpc = api.sb_post_rpc
+
+    async def generate(system, payload):
+        calls.append((system, payload))
+        if system == PLAN_SYSTEM_MESSAGE:
+            return json.dumps(plan)
+        if system == WRITE_SYSTEM_MESSAGE:
+            body = single if rewrite_succeeds and "rewrite" in payload else combined
+            return json.dumps({"question": body})
+        assert system == READ_SYSTEM_MESSAGE
+        return json.dumps({**REFLECTION_READ, "focus": plan["focus"], "quote": quote, "source": plan["source"]})
+
+    async def save_and_read(name, payload, *, timeout):
+        if name == "deep_insight_issue_grounded":
+            saved[QUESTION] = {**Q, "question_text": payload["p_question_text"]}
+            return httpx.Response(200, json={"status": "issued", "question": saved[QUESTION]})
+        if name == "deep_insight_question_by_id":
+            assert payload["p_user_id"] == OWNER
+            return httpx.Response(200, json=saved[payload["p_question_id"]])
+        return await rpc(name, payload, timeout=timeout)
+
+    monkeypatch.setattr(api, "_generate_candidate", generate)
+    monkeypatch.setattr(api, "sb_post_rpc", save_and_read)
+    issued = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "records"})
+    assert issued.status_code == 200, issued.text
+    if rewrite_succeeds:
+        question = issued.json()["question"]
+        reread = client.get(f"/deep-insight/questions/{question['id']}", headers=AUTH)
+        assert reread.status_code == 200
+        assert reread.json() == question == saved[QUESTION]
+        assert question["question_text"] == f"「{quote}」と書いていましたが、{single}"
+        assert [system for system, _ in calls] == [
+            PLAN_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE, READ_SYSTEM_MESSAGE,
+        ]
+        assert calls[-1][1]["question"] == question["question_text"]
+    else:
+        assert issued.json() == {"status": "no_question", "question": None, "theme_next_available_at": None}
+        assert saved == {}
+        assert [system for system, _ in calls] == [PLAN_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE]
+    assert calls[2][1]["ask"] == ask
+    assert calls[2][1]["quote"] == quote
+
+
 @pytest.mark.parametrize(("stage", "generation_count"), [
     ("plan", 1), ("writer", 2), ("duplicate", 2), ("reader", 3),
 ])
@@ -2064,6 +2119,12 @@ def test_deep_insight_migration_in_isolated_postgres():
      "伝え方を決めるとき、何を重視しますか？", True),
     ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
      "誰にどんな方法で伝えますか？",
+     "伝え方の決め手は何ですか？", True),
+    ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "誰にどうやって伝えますか？",
+     "伝え方の決め手は何ですか？", True),
+    ("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "どのように、いつ伝えますか？",
      "伝え方の決め手は何ですか？", True),
     ("自分の価値観", "money", "priority", "使いたいことがいくつかあり、予算が限られているとき",
      "何をどこで買いますか？",

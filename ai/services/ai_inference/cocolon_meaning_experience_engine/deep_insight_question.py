@@ -36,7 +36,7 @@ _THEME_QUESTION_WORD = re.compile(
 )
 # In an opening such as どんな反応をしても, the question word means "any".
 _THEME_CONCESSIVE_PREFIX = re.compile(r"^[^、,，]+(?:ても|でも)[、,，]\s*")
-_THEME_QUESTION_END = re.compile(r"(?:ます|です|でしょう|ません)か[？?]\Z")
+_QUESTION_END = re.compile(r"(?:ます|です|でしょう|ません)か[？?]\Z")
 _THEME_UNMARKED_QUESTION_END = re.compile(r"(?:ます|です|でしょう|ません)か。?\Z")
 _THEME_QUOTED_QUESTION = re.compile(r"「([^「」\r\n]+)」")
 _THEME_SINGLE_QUOTED_QUESTION = re.compile(r"\{[ \t]*'question'[ \t]*:[ \t]*'([^'\r\n]+)'[ \t]*\}")
@@ -82,13 +82,13 @@ _THEME_CUE_METHOD_OR_ESTIMATE = re.compile(
     r"(?:確かめる|確認する|調べる|判断する|見極める)のでしょう)"
     r"|(?:どのくらい|どれくらい|どの程度)[、, ]*見積もります)か[？?]\Z"
 )
-_THEME_LIMIT_AND_RESULT = re.compile(
+_QUESTION_LIMIT_AND_RESULT = re.compile(
     r"(?:どこまで|どの程度|どの範囲|いくつまで|何分(?:くらい)?まで)[^、,]{1,65}"
     r"(?:し|して)[、,][ \t]*(?:その)?結果(?:を|は)どう(?:評価|判断|確かめ)"
 )
 # A verb ending or an explicit request for a choice and its reason can
 # coordinate two answers under one question mark.
-_THEME_COORDINATED_ANSWERS = re.compile(
+_COORDINATED_QUESTION_ANSWERS = re.compile(
     r"(?:何を|何から|何と|(?:何件|いくつ)(?!か|も)|誰に|どれを|どちら|どの|どんな|"
     r"どう(?!か|いう|しても))"
     r"(?:(?!か(?:どうか|[はがをでにと]|伝え|相談|尋ね))[^、,，。！？!?]){0,55}"
@@ -99,13 +99,14 @@ _THEME_COORDINATED_ANSWERS = re.compile(
     r"(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
 )
 # A single verb can ask for separate answers, such as the recipient and the way to contact them.
-_THEME_QUESTION_ARGUMENT = (
+_QUESTION_ARGUMENT = (
     r"(?:誰(?:に(?:対して)?|[とが])|何[をとが]|どこ[でにへ]|"
-    r"いつ(?!も|でも|か|の間にか)(?:までに)?|(?:どの(?:ような)?|どんな)(?:方法|手段)で)"
+    r"いつ(?!も|でも|か|の間にか)(?:までに)?|どうやって|どのように|"
+    r"(?:どの(?:ような)?|どんな)(?:方法|手段)で)"
 )
-_THEME_COORDINATED_ARGUMENTS = re.compile(
-    rf"{_THEME_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_THEME_QUESTION_ARGUMENT}"
-    rf"(?:(?!か(?:どうか|[をがはでにと]|決め|考え|迷))[^、,，。！？!?])+{_THEME_QUESTION_END.pattern}"
+_COORDINATED_QUESTION_ARGUMENTS = re.compile(
+    rf"{_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_QUESTION_ARGUMENT}"
+    rf"(?:(?!か(?:どうか|[をがはでにと]|決め|考え|迷))[^、,，。！？!?])+{_QUESTION_END.pattern}"
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
@@ -313,6 +314,7 @@ _RECORD_ALTERNATIVE_WRITE_MESSAGE = f"""同じような場面で本人が別の�
 {_DATA_BOUNDARY}
 quoteは本人が以前に先にした行動で、表示側が引用します。その行動を先にした理由や条件は聞きません。
 尋ねる対象はaskにある、alternativesの中の未完了だった作業です。その作業を文面に明示し、同じような場面で先にする条件を仮定として尋ねます。実際に先にしたとは書かず、原文にない出来事や限定条件も加えません。
+rewriteがあれば理由を読み、askに沿って一問に書き直します。
 例：quoteが「借りた本の返却を先に済ませた」、alternativesが「書いていた原稿はまだ途中だった」、askが「同じような場面で原稿を書くのを先にする条件」なら {{"question":"同じような場面で、原稿を書くのを先にするのはどんなときですか？"}} を返します。
 quoteは繰り返さず、質問を全角の疑問符「？」で終えます。"""
 
@@ -1385,6 +1387,12 @@ def _theme_read_verdict(raw):
     return None
 
 
+def _requests_separate_answers(body):
+    return any(pattern.search(body) for pattern in (
+        _QUESTION_LIMIT_AND_RESULT, _COORDINATED_QUESTION_ANSWERS, _COORDINATED_QUESTION_ARGUMENTS,
+    ))
+
+
 async def _review_theme_candidate(raw, *, plan, direction, scene, key, material, generate, angle_id,
                                   repeated_introductions=(), decision_in_scene=False, previous_angles=(),
                                   premise=None, editing_form=None, redundant_bodies=()):
@@ -1399,14 +1407,13 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
             body = _THEME_REPEATED_CHOICE.sub("", body)
         body = _THEME_REDUNDANT_LIMIT.sub(r"\1\2\3", body)
         body = body.replace("を取りかかる", "に取りかかる")
-    if (body is None or len(body) < 7 or not _THEME_QUESTION_END.search(body)
+    if (body is None or len(body) < 7 or not _QUESTION_END.search(body)
             or not _THEME_QUESTION_WORD.search(_THEME_CONCESSIVE_PREFIX.sub("", body))
             or _THEME_UNBOUND_CHANGE.fullmatch(body) or _THEME_ASSISTANT_NAME.search(body)
             or (not decision_in_scene and _THEME_UNBOUND_DECISION.fullmatch(body))
             or _THEME_EMBEDDED_POLAR_QUESTION.search(body) or _THEME_ADVICE_QUESTION.search(body)
             or _THEME_REPEATED_CRITERION.search(body)
-            or _THEME_BROKEN_CRITERION.search(body) or _THEME_LIMIT_AND_RESULT.search(body)
-            or _THEME_COORDINATED_ANSWERS.search(body) or _THEME_COORDINATED_ARGUMENTS.search(body)
+            or _THEME_BROKEN_CRITERION.search(body) or _requests_separate_answers(body)
             or _normal(scene) in _normal(body)):
         return None, "surface"
     if angle_id == "cue" and _THEME_CUE_METHOD_OR_ESTIMATE.search(body):
@@ -1450,9 +1457,15 @@ def _without_repeated_introduction(body, scene, repeated_introductions):
             return body
 
 
-def _unbound_record_question(question, plan):
-    return bool(question and plan.anchor and plan.focus != "REASON"
-                and _RECORD_UNBOUND_QUESTION.fullmatch(_normal(question.partition(_CITATION_JOIN)[2])))
+def _record_question_rewrite_reason(question, plan):
+    if question is None or plan.anchor is None:
+        return None
+    body = question.partition(_CITATION_JOIN)[2]
+    if _requests_separate_answers(body):
+        return "答えることが複数あります。askに沿って、確かめる点を一つに絞ってください。"
+    if plan.focus != "REASON" and _RECORD_UNBOUND_QUESTION.fullmatch(_normal(body)):
+        return "引用の後の問いに尋ねる対象がありません。askにある対象を明示してください。"
+    return None
 
 
 async def generate_question(prepared, sources, *, material, generate):
@@ -1508,11 +1521,10 @@ async def generate_question(prepared, sources, *, material, generate):
         writer = _RECORD_ALTERNATIVE_WRITE_MESSAGE
         writing["alternatives"] = alternative["alternatives"]
     question = _accept_surface(await generate(writer, writing), plan=plan, theme=theme)
-    if _unbound_record_question(question, plan):
-        question = _accept_surface(await generate(writer, {
-            **writing, "rewrite": "引用の後の問いに尋ねる対象がありません。askにある対象を明示してください。",
-        }), plan=plan, theme=theme)
-    if question is None or _unbound_record_question(question, plan):
+    rewrite_reason = _record_question_rewrite_reason(question, plan)
+    if rewrite_reason:
+        question = _accept_surface(await generate(writer, {**writing, "rewrite": rewrite_reason}), plan=plan, theme=theme)
+    if question is None or _record_question_rewrite_reason(question, plan):
         return QuestionRun(None, "rejected", rejection_stage="writer")
 
     candidate = _candidate(question, plan=plan, lane=lane, material=material)

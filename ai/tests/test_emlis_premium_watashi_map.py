@@ -249,6 +249,8 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     assert writer_answer['question_id'] == question['question_id'] and writer_answer['text'] == answer_text
     assert ANSWER_MAP_LINE not in json.dumps(calls, ensure_ascii=False)
     assert report not in json.dumps(finished, ensure_ascii=False)
+    assert payload['kokoro_comparison']['source_id'] == later
+    assert '不安' in observation['text'] and '平穏' in observation['text']
     if variant in {'contradicts-choice', 'changes-reason', 'different-subject', 'third-person'}:
         assert 'watashi_map_reception' not in payload
         assert '同じ条件が選ぶ理由として残っていましたね' not in observation['text']
@@ -256,8 +258,6 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
 
     assert ANSWER_MAP_LINE in observation['text'], payload
     assert payload['text'] == BODY
-    assert payload['kokoro_comparison']['source_id'] == later
-    assert '不安' in observation['text'] and '平穏' in observation['text']
     [answer_ref] = payload['watashi_map_reception']['answer_refs']
     assert answer_ref[:2] == [saved_answer['event_id'], question['question_id']]
     prior = next(row for row in calls[-1]['past_user_records'] if row['input_id'] == earlier)
@@ -328,6 +328,48 @@ def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(map
         assert MAP_LINE not in reopened['current_observation']['text']
         assert [(item['question_id'], item['text']) for item in reopened['timeline']
                 if item['kind'] == 'ANSWER'] == saved_pairs
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize('ending', ['answer', 'skip'])
+def test_premium_keeps_the_saved_graph_when_map_evidence_is_revoked(mapped_thread, ending):
+    db, owner, current, earlier, later, _, insert, service, calls, _ = mapped_thread
+    service.natural_questions_enabled = True
+    insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。',
+        f'{POSITIVE}ので、私は{TARGET}を買いました。', '平穏')
+    opened = run(service.start(owner, current))
+    thread = opened['thread_id']
+    first_question = opened['pending_question']['question_id']
+    first_text = 'その時は重かった。'
+    first = run(service.answer(owner, thread, question_id=first_question, expected_revision=opened['revision'],
+        idempotency_key='revoked-map-first', answer_text=first_text))
+    assert first['state'] == 'AWAITING_CONTINUE'
+    assert MAP_LINE in first['current_observation']['text'] and '不安' in first['current_observation']['text']
+    continued = run(service.action(owner, thread, action='continue', expected_revision=first['revision'],
+        idempotency_key='revoked-map-continue'))
+    second_question = continued['pending_question']['question_id']
+    assert 'code' not in db.query('update public.emotions set is_secret=true where id=$1', [earlier])
+    expected_answers = [(first_question, first_text)]
+    if ending == 'answer':
+        second_text = 'その時は怖かった。'
+        finished = run(service.answer(owner, thread, question_id=second_question, expected_revision=continued['revision'],
+            idempotency_key='revoked-map-second', answer_text=second_text))
+        expected_answers.append((second_question, second_text))
+    else:
+        finished = run(service.action(owner, thread, action='skip', question_id=second_question,
+            expected_revision=continued['revision'], idempotency_key='revoked-map-skip'))
+
+    assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 2
+    assert [(event['question_id'], event['text']) for event in finished['timeline']
+            if event['kind'] == 'ANSWER'] == expected_answers
+    assert MAP_LINE not in finished['current_observation']['text']
+    assert '不安' in finished['current_observation']['text'] and '平穏' in finished['current_observation']['text']
+    snapshot = run(service.store.read(owner, input_id=current))
+    observation_id = finished['current_observation']['event_id']
+    payload = next(event['payload'] for event in snapshot['events'] if event['id'] == observation_id)
+    assert 'watashi_map_reception' not in payload
+    assert payload['kokoro_comparison']['source_id'] == later
+    assert run(service.get(owner, current)) == finished
     assert len(calls) == 3
 
 
