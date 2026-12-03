@@ -3624,7 +3624,7 @@ _PRIMARY_STRUCTURE_PRIVATE_REF = re.compile(
 _PRIMARY_STRUCTURE_STRONG_CLAIM = re.compile(
     r'唯一の基準|唯一.{0,8}判断|最も重要|もっとも重要|いつでも最優先|常に最優先|決定的な要因|強制|奪われ'
     r'|(?:問題|支障)(?:が|は)?(?:ない|なかった)|(?:確認|考慮)(?:せず|しなかった|の有無)')
-_CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,])')
+_CHOICE_LINK = re.compile(r'(?:な)?ので(?!す)|(?<=[たい])から(?=[、，,])|(?<=た)ため(?=[、，,])')
 _CHOICE_TIME_CONDITION = re.compile(
     r'(?<=[ぁ-ゖ])(?:日|とき|時)には')
 _CHOICE_SELF_ACTOR = re.compile(r'^(?:私|わたし|自分|僕|ぼく|俺)(?:は|が|から)[、，, ]*')

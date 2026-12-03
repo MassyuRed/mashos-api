@@ -1026,31 +1026,36 @@ def test_free_observed_reaction_keeps_an_independent_action_out_of_a_daily_feeli
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize(('authored_day', 'concrete_follow'), [
-    pytest.param(False, False, id='real-9b-replay'),
-    pytest.param(True, False, id='authored-duration'),
-    pytest.param(False, True, id='concrete-reception'),
+@pytest.mark.parametrize(('authored_day', 'concrete_follow', 'action', 'recorded_action', 'spoken_action'), [
+    pytest.param(False, False, '帰りに傘を干しました。', '帰りに傘を干した', '帰りに傘を干したんですね。',
+                 id='real-9b-replay'),
+    pytest.param(True, False, '帰りに傘を干しました。', '帰りに傘を干した', None, id='authored-duration'),
+    pytest.param(False, True, '帰りに傘を干しました。', '帰りに傘を干した', None, id='concrete-reception'),
+    pytest.param(False, False, '帰りに袋を折りました。', '帰りに袋を折った', '帰りに袋を折ったんですね。',
+                 id='another-action'),
+    pytest.param(False, False, '妹は帰りに傘を干しました。', '妹は帰りに傘を干した', None, id='another-actor'),
+    pytest.param(False, False, '帰りに傘を干そうと思いました。', '帰りに傘を干そうと思った', None, id='authored-intent'),
 ])
 def test_free_calm_selection_does_not_extend_to_the_whole_day(
-        authored_day, concrete_follow, natural_case, qdb, monkeypatch):
+        authored_day, concrete_follow, action, recorded_action, spoken_action, natural_case, qdb, monkeypatch):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_case
     memo = '作った染め紙にしわが寄ったけれど、その場では失敗だとは思わなかった。'
     if authored_day:
         memo += 'その日は一日中穏やかに過ごせました。'
-    action = '帰りに傘を干しました。'
     opening = 'しわが寄った染め紙のことですが、その場では失敗だとは思わなかったんですね。'
     echo = 'Emlis も、その「失敗だとは思わなかった」という気持ちを受け取りました。'
     follow = '染め紙のしわをそのときどう受け止めたかまで聞けて、Emlisはうれしいです。'
-    action_reply = '\n\n帰りに傘を干したことも、その日の出来事として記録されています。'
+    action_reply = f'\n\n{recorded_action}ことも、その日の出来事として記録されています。'
     day = '平穏な気持ちで過ごされた一日だったようです。'
     # Exact recorded reply from job-dc7n51ijnfac7386ps40 in the first case.
     raw = opening + (follow if concrete_follow else echo) + action_reply + day
     expected_follow = follow if concrete_follow else ''
     if not (authored_day or concrete_follow):
         expected_follow = 'その場でどう受け止めたかをEmlisに聞かせてくださって、ありがとうございます。'
-    expected = opening + expected_follow + action_reply + (day if authored_day else '')
+    expected_action = f'\n\n{spoken_action}' if spoken_action else action_reply
+    expected = opening + expected_follow + expected_action + (day if authored_day else '')
     qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
     calls = []
 

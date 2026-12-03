@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import logging
 from typing import Literal
+from unicodedata import category
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -138,7 +139,7 @@ class AnswerCommand(BaseModel):
     @field_validator("answer_text")
     @classmethod
     def require_answer(cls, value):
-        if not value.strip() or "\x00" in value:
+        if "\x00" in value or not any(not char.isspace() and category(char) != "Cf" for char in value):
             raise ValueError("deep_insight_answer_required")
         return value
 

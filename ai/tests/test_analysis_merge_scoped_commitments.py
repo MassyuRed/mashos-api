@@ -1437,7 +1437,9 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
     asyncio.run(check())
 
 
-@pytest.mark.parametrize('variant', ['authored', 'fallback', 'wrong_object', 'other_actor', 'same_condition', 'split_reason'])
+@pytest.mark.parametrize('variant', [
+    'authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'other_actor', 'same_condition', 'split_reason',
+])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
     from analysis_plan_source_choices import restore_view
     from report_artifact_read_service import get_detail
@@ -1454,6 +1456,10 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         second = second.replace('交換部品がなかった', '交換部品があった')
     elif variant == 'split_reason':
         thought, second = '交換部品がなかった。', '私は手回し時計を買わなかった。'
+    elif variant == 'past_reason':
+        first, second = (line.replace('ので、', 'ため、') for line in (first, second))
+    elif variant == 'future_purpose':
+        first = '交換部品があるか確かめるため、私は手回し時計を買った。'
     for index, (memo, action) in enumerate((('', first), (thought, second)), 1):
         assert 'code' not in db.query('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
             [str(UUID(int=900 + index)), OWNER, f'2026-11-{index + 10}T01:00:00',
@@ -1473,7 +1479,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
                       if field['field_path'] == 'memo_action']
             packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(chosen, 1)]
         elif phase == 'RELATIONS':
-            packet['primary_structures'] = [] if variant == 'fallback' else [dict(
+            packet['primary_structures'] = [] if variant in ('fallback', 'past_reason') else [dict(
                 scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'],
                 heading='時計を選ぶときの交換部品', decision_factor='交換部品',
                 criterion='この二つの場面では、交換部品があるかどうかで手回し時計を買うかを選んでいます。',
@@ -1500,7 +1506,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
 
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
-        if variant not in ('authored', 'fallback', 'wrong_object'):
+        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0

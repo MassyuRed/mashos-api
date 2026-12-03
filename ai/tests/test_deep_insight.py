@@ -1121,6 +1121,27 @@ def test_issue_and_exact_answer_pass_verified_owner_to_the_store(api_harness):
     })
 
 
+@pytest.mark.parametrize("text", [" \n　", "\u200b", " \u200c\u200d\u2060\n", "\u00ad"])
+def test_theme_answer_does_not_write_invisible_formatted_text(api_harness, text):
+    client, state, calls, _, _ = api_harness
+    state["can_use_records"] = False
+    response = client.post("/deep-insight/answers", headers=AUTH, json={"question_id": QUESTION, "answer_text": text})
+    assert response.status_code == 422
+    assert not any(name == "deep_insight_answer_and_refresh" for name, _ in calls)
+
+
+def test_theme_answer_keeps_formatting_with_substantive_text(api_harness):
+    client, state, calls, _, _ = api_harness
+    state["can_use_records"] = False
+    text = " \u200b絵を描いて落ち着きます👩\u200d🎨。\n次の段落 "
+    response = client.post("/deep-insight/answers", headers=AUTH, json={"question_id": QUESTION, "answer_text": text})
+    assert response.status_code == 200
+    assert response.json()["question"]["answer_text"] == text
+    assert calls[-1] == ("deep_insight_answer_and_refresh", {
+        "p_user_id": OWNER, "p_question_id": QUESTION, "p_answer_text": text, "p_enqueue_map": True,
+    })
+
+
 def test_paid_answer_enqueues_map_when_map_read_is_unavailable(api_harness, monkeypatch):
     client, _, calls, _, _ = api_harness
 

@@ -4038,7 +4038,8 @@ def _preserve_current_negative_wish(text, written, current):
 
 
 def _remove_repeated_initial_reception(text, written, original):
-    from emlis_ai_grounded_observation_plan import _top_level_text
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
 
     visible = _top_level_text(text)
     if visible is None:
@@ -4058,9 +4059,14 @@ def _remove_repeated_initial_reception(text, written, original):
             tail = after.strip()
             if (action and f'{timed_appraisal}。' in written
                     and before.endswith(f'{timed_appraisal}んですね。')
-                    and tail.endswith(action_receipt_end)
-                    and tail.removesuffix(action_receipt_end) in _separate_action_forms(action)):
-                reception = 'その場でどう受け止めたかをEmlisに聞かせてくださって、ありがとうございます。'
+                    and tail.endswith(action_receipt_end)):
+                spoken_action = _separate_action_forms(action).get(tail.removesuffix(action_receipt_end))
+                if spoken_action:
+                    reception = 'その場でどう受け止めたかをEmlisに聞かせてくださって、ありがとうございます。'
+                    if (_bounded_structural_action_endpoint(action) and source_context_allows_finite_hints(action)
+                            and not _WRITER_RELATIVE_REASON.search(action)):
+                        ending = 'ね。' if spoken_action.endswith('ました') else 'んですね。'
+                        after = after.replace(tail, spoken_action + ending, 1)
             text = before + reception + after
     return text
 
