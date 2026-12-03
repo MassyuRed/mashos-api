@@ -1106,6 +1106,7 @@ def test_paid_map_reads_twenty_fifth_scene_without_expanding_twelve_slot_plan(ch
                 items.extend(page['items'])
             assert len(graph['nodes']) == 6 and len(graph['nodes']) + len(items) == 25
             assert {item['description'] for item in items} == set(additional)
+            assert [item['title'] for item in items] == [scope + '日' for scope in scopes]
             assert all(set(item) == {'axis_node_refs', 'from_ref', 'to_ref', 'title', 'label', 'description'}
                        and item['from_ref'] in graph['overview']['primary_structures'][0]['node_refs'] for item in items)
             first, = (row for row in (await saved_proof('/rest/v1/analysis_observed_artifacts', params={

@@ -4719,6 +4719,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 item_sources = []
                 for field, (_, _, scope, plain, _) in unselected:
                     quote = field['text']
+                    title = scope.removesuffix('には').removesuffix('は')
                     _, label = _v3_scoped_choice_caption(accepted, quote, scope, plain)
                     if not _semantic_map_text(label, 80) or not _semantic_map_text(quote, 80):
                         continue
@@ -4728,7 +4729,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                         continue
                     record, source = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
                     if type(record) is str:
-                        item_sources.append(dict(from_ref=accepted[0], title=quote, label=label,
+                        item_sources.append(dict(from_ref=accepted[0], title=title, label=label,
                                                  description=quote, record_ref=record, evidence=source))
                 if item_sources:
                     bound['scoped_choice_additional_items'] = item_sources

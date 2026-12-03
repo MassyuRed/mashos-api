@@ -381,7 +381,7 @@ def _valid_overflow_item(item, owner_by_anchor, blocked, nodes, contrasts, *, pa
     if page_only:
         evidence = item['evidence']
         return (destination is None and type(item['record_ref']) is str and bool(item['record_ref'])
-            and item['title'] == item['description'] and type(evidence) is dict
+            and item['title'] in item['description'] and type(evidence) is dict
             and isinstance(evidence.get('evidence_id'), str)
             and evidence['evidence_id'].startswith('analysis-evidence:')
             and evidence.get('field_path') in ('memo', 'memo_action')
