@@ -104,6 +104,50 @@ def test_ineligible_initial_question_skips_optional_source_planning(
     assert planned == []
 
 
+@pytest.mark.parametrize('event, feeling, ending', [
+    ('褒められた', '嬉しくなかった', 'skip'),
+    ('誘われた', '少し悲しかった', 'skip'),
+    ('褒められた', '嬉しくなかった', 'answer'),
+])
+def test_plus_keeps_the_written_reaction_without_guessing_an_expectation_before_the_answer(
+        natural_questions, monkeypatch, event, feeling, ending):
+    # The Plus opening and skip from the real 9B job both added an expectation.
+    memo = f'{event}のに、{feeling}。'
+    raw = (f'{event}のに{feeling}、その気持ちをEmlisは受け取りました。\n'
+           '期待していた反応と実際の自分の反応がズレた時、'
+           'あるいは言葉の裏にある意味によって、喜びが生まれにくいこともあるのかもしれません。')
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    async def provider(material):
+        material_data = json.loads(material.material_json)
+        text = ('褒められたときは重かったのですね。まだ一人で最後まで試せていない自分自身への'
+                'プレッシャーや、未練のような責任として届いていたのですね。'
+                if material_data['current_answers'] else raw)
+        return NaturalReply(text, provider.model, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    opened = run(owner.start(user, parent))
+    assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
+    assert opened['current_observation']['text'] == (
+        f'{event}のに、{feeling}んですね。'
+        'そのときの気持ちを、そのまま聞かせてくださってありがとうございます。')
+    assert run(owner.get(user, parent)) == opened
+    if ending == 'answer':
+        final = run(answer(owner, user, opened, '褒められたときは重かった。まだ一人で最後まで試せていないからです。'))
+        assert final['current_observation']['text'] == (
+            '褒められたときは重かったんですね。'
+            '「まだ一人で最後まで試せていないから」と、そこまで聞かせてくださってありがとうございます。')
+    else:
+        final = run(owner.action(user, opened['thread_id'], action='skip',
+            expected_revision=opened['revision'], idempotency_key='received-without-an-expectation',
+            question_id=opened['pending_question']['question_id']))
+        assert final['current_observation']['text'] == opened['current_observation']['text']
+    assert final['state'] == 'COMPLETED' and final['pending_question'] is None
+    assert run(owner.get(user, parent)) == final
+
+
 _SELF_UNDERSTANDING_OPEN = (
     '頼られることが好きだと思っていました。'
     'でも、どんな相手だと引き受けたくなるかはまだ分からない。'

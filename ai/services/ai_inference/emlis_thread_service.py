@@ -1581,7 +1581,7 @@ class EmlisThreadService:
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
-            preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
+            preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
@@ -1931,6 +1931,7 @@ class EmlisThreadService:
                     preserved = preserve_received_choice_with_history(
                         preserved, material, prepared_meaning, thread_request)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
+                    preserved = preserve_received_answer_reason(preserved, material)
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)

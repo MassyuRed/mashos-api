@@ -2650,13 +2650,17 @@ def _receive_written_invitation_sadness(reply, original, *, before_question=Fals
     return replace(reply, text=text)
 
 
+_UNWRITTEN_REACTION_EXPECTATION = re.compile(
+    r'期待していた反応と実際の(?:自分の)?反応が(?:ズレ|ずれ|違っ)|言葉の裏にある意味')
+
+
 def preserve_received_contrast_pairs(reply, request, thread_request, *, first_skip):
     """Keep source-owned pairs separate and omit unsupported combined labels."""
     from emlis_ai_grounded_human_reception import (
         _RECEIVED_EVENT_LINK_TEXT, _source_grounded_received_contrast_rows,
     )
-    from emlis_ai_grounded_observation_plan import _received_contrast_group_targets
-    from .emlis_question import original_meaning_plan
+    from emlis_ai_grounded_observation_plan import _received_contrast_group_targets, _top_level_text
+    from .emlis_question import _FACTUAL_RECEIVED, _NONFACT, _RECEIVED_REACTION, original_meaning_plan
 
     material = json.loads(request.material_json)
     original = material['current']
@@ -2672,6 +2676,21 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
     if (not 0 < len(memo) <= 240 or (original.get('memo_action') or '').strip()
             or '自己理解' in original.get('emotions', ())):
         return reply
+    # A single reaction can precede a question or be all the person chose
+    # to share. The provider must not supply an expectation for either reply.
+    if _UNWRITTEN_REACTION_EXPECTATION.search(_top_level_text(reply.text) or ''):
+        clause = memo.rstrip('。．.')
+        reaction = _RECEIVED_REACTION.search(clause)
+        if reaction and reaction.end() == len(clause):
+            event = clause[:reaction.start()]
+            if (_FACTUAL_RECEIVED.search(event) and not _NONFACT.search(event)
+                    and _top_level_text(clause) == clause
+                    and not re.search(r'[。．.!！?？「」『』\r\n]', event)
+                    and not re.match(r'^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|同僚|上司)(?:には|は|が|も)', event)
+                    and not _UNWRITTEN_REACTION_EXPECTATION.search(memo)):
+                text = (clause.removesuffix('んです').removesuffix('です') + 'んですね。'
+                        'そのときの気持ちを、そのまま聞かせてくださってありがとうございます。')
+                return replace(reply, text=text)
     listed_ending = 'そんな複雑な気持ち、Emlis は受け止めました。'
     separately_listed = not first_skip and reply.text.endswith(listed_ending)
     if first_skip:
@@ -5448,6 +5467,45 @@ def preserve_bound_distress_answer(reply, request, prepared):
     repaired = replace(reply, text=text)
     try:
         return validate_reply(repaired, request)
+    except NaturalReplyError:
+        return reply
+
+
+_RECEIVED_ANSWER_REASON = re.compile(
+    r'(?P<occasion>[^。！？、，\r\n]+?)(?:とき|時)は[、，]?[ \t]*'
+    r'(?P<feeling>[一-鿿々ぁ-ゖ]{1,16}かった)(?:です)?。\s*'
+    r'(?P<reason>[^。！？\r\n]{1,80})からです。?')
+_UNWRITTEN_RECEIVED_ANSWER = re.compile(r'プレッシャー|未練|喜びを遮る壁')
+
+
+def preserve_received_answer_reason(reply, request):
+    """Use an explicitly answered reason when the draft invents an interpretation."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_answer_update import _FEELING
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    additions = _UNWRITTEN_RECEIVED_ANSWER.findall(_top_level_text(reply.text) or '')
+    if not additions:
+        return reply
+    material = json.loads(request.material_json)
+    answers = material['current_answers']
+    current = material['current']
+    if (len(answers) != 1 or (current.get('memo_action') or '').strip()
+            or any(material.get(key) for key in ('past_user_records', 'prior_answers',
+                                                 'user_frame_feedback', 'interpretation_corrections'))):
+        return reply
+    answer, = answers
+    text = answer['text'].strip()
+    reaction = _RECEIVED_ANSWER_REASON.fullmatch(text)
+    if (not reaction or not _FEELING.fullmatch(reaction['feeling']) or _top_level_text(text) != text
+            or answer['ai_question_context'] != f'「{reaction["occasion"]}」は、あなたにはどんな意味として届きましたか。'
+            or any(word in text or word in (current.get('memo') or '') for word in additions)):
+        return reply
+    response = (f'{reaction["occasion"]}ときは{reaction["feeling"]}んですね。'
+                f'「{reaction["reason"]}から」と、そこまで聞かせてくださってありがとうございます。')
+    try:
+        return validate_reply(replace(reply, text=response), request)
     except NaturalReplyError:
         return reply
 
