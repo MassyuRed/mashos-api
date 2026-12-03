@@ -3416,6 +3416,10 @@ _WRITTEN_UNCONCERNED_REACTION = re.compile(
     r'(?:でも|けれど)[、，](?P<when>その場では|そのときは|その時は)気にならなかった。')
 
 
+_INITIAL_UNCONCERNED_CALM_RECEPTION = re.compile(
+    r'[ \t\r\n]*その(?:平穏な|穏やかな)気持ち[、，][ \t]*Emlis[ \t]*にも伝わってきます。[ \t\r\n]*')
+
+
 def _preserve_separate_action_time(text, original):
     """Keep the written reaction time when a reply puts it after a separate action."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
@@ -3430,13 +3434,22 @@ def _preserve_separate_action_time(text, original):
             or not _bounded_structural_action_endpoint(action)):
         return text
     place, finding, when = reaction.group('place', 'finding', 'when')
-    action_forms = '|'.join(re.escape(form) for form in _separate_action_forms(action))
-    prefix = re.match(rf'(?:{action_forms})(?:後|あと)(?:で)?[、，][ \t\u3000]*'
+    actions = _separate_action_forms(action)
+    action_forms = '|'.join(re.escape(form) for form in actions)
+    prefix = re.match(rf'(?P<action>{action_forms})(?:後|あと)(?:で)?[、，][ \t\u3000]*'
                       rf'{re.escape(place)}にある{re.escape(finding)}(?:は|が|も|にも)'
                       r'気にならなかった(?:ん|の)ですね。', _top_level_text(text) or '')
     if prefix is None or text[:prefix.end()] != prefix.group():
         return text
-    return f'{place}に{finding}があったけれど、{when}気にならなかったんですね。{text[prefix.end():]}'
+    follow = text[prefix.end():]
+    if (set(original.get('emotions', ())) == {'平穏'} and not _INITIAL_AUTHORED_CALM.search(memo + action)
+            and _INITIAL_UNCONCERNED_CALM_RECEPTION.fullmatch(follow)):
+        follow = '今回の穏やかな気持ちも、Emlisには伝わりました。'
+    if not _WRITER_RELATIVE_REASON.search(action) and not any(form in follow for form in actions):
+        written_action = actions[prefix['action']]
+        ending = 'ね。' if written_action.endswith('ました') else 'んですね。'
+        follow += f'\n\n{written_action}{ending}'
+    return f'{place}に{finding}があったけれど、{when}気にならなかったんですね。{follow}'
 
 
 _WRITTEN_SCENE_FEELING_CHANGE = re.compile(

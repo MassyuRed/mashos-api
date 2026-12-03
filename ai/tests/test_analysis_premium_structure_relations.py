@@ -985,7 +985,12 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
 
 
 @pytest.mark.parametrize('captured', [True, False], ids=['captured', 'current-only'])
-def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch, captured):
+@pytest.mark.parametrize('answer', [
+    None,
+    '手袋が破れていたので、私は温室の苗の移動を断った。',
+    '私は温室の苗の移動を断った。手袋が破れていたからです。',
+], ids=['original-record', 'answer-reason-first', 'answer-choice-first'])
+def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice_sql_source, monkeypatch, captured, answer):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1014,7 +1019,20 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
             [ref, OWNER, f'2026-11-{index + 11:02d}T01:00:00', text, '', ['生活'], ['平穏'], '[]'])
         return ref
 
-    original_refs = [insert(0, notes[0]), insert(1, notes[1])]
+    original_refs = [insert(0, notes[0])]
+    if answer is None:
+        original_refs.append(insert(1, notes[1]))
+    else:
+        question_id = str(UUID(int=992))
+        issued = db.query('''insert into public.deep_insight_questions
+            (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+            values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date,$4,$5)''',
+            [question_id, OWNER, '苗の移動を引き受けるか決めたとき、何を確かめましたか？', 'theme-key', 'theme-text'])
+        assert 'code' not in issued, issued
+        saved_answer = asyncio.run(service._rpc('deep_insight_answer',
+            dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=answer)))
+        assert saved_answer['question']['answer_text'] == answer
+        original_refs.append(question_id)
 
     offline = False
     def handle(request):
@@ -1061,6 +1079,12 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
         apply_month_capture()
     initial = asyncio.run(service.ensure_map(OWNER, model_source=source))
     assert [axis['title'] for axis in initial['meta']['overview']['primary_structures']] == ['温室の苗の移動を引き受ける条件']
+    private = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+        'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+        [REVIEW_KEY, initial['report_id'], OWNER])
+    prior_proof, = private['rows'][0]['proof']
+    comparison, = prior_proof['contrasts']
+    assert comparison['different_choices'] and set(comparison['records']) == set(original_refs)
     month = asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False))
     assert month['report_id'] == (initial['report_id'] if captured else None)
     if captured:
@@ -1117,9 +1141,10 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(choice
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     with pytest.raises(AnalysisMapContentUnavailable, match=service.NO_ACCEPTED_MAP_STRUCTURE):
         asyncio.run(refresh_myprofile_latest_report(user_id=OWNER, trigger='emotion_submit'))
+    assert_current(False)
     marker, = db.query('select source_refs,prior_id from analysis_history_internal.disproven_retained_map')['rows']
     assert marker['prior_id'] == initial['report_id']
-    assert marker['source_refs'] == original_refs + [contrary]
+    assert set(marker['source_refs']) == set(original_refs) | {contrary}
     assert notify.await_count == 1
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month

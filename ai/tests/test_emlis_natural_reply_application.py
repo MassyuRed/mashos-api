@@ -1090,41 +1090,65 @@ def test_free_calm_duration_repair_does_not_change_a_reported_quote():
     assert preserve_initial_request_and_time(reply, request, free_reception=True) == reply
 
 
-@pytest.mark.parametrize('variant', ['real-9b-replay', 'another-finding', 'authored-order', 'already-grounded'])
+@pytest.mark.parametrize('variant', [
+    'real-9b-replay', 'another-finding', 'authored-order', 'already-grounded',
+    'specific-follow', 'action-already-heard', 'another-actor',
+])
 def test_free_keeps_a_negated_reaction_separate_from_another_action(variant, natural_case, qdb, monkeypatch):
-    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 
     user, parent, _, _ = natural_case
     memo = '洗ったカップの縁に小さな欠けがあった。でも、その場では気にならなかった。'
     action = '玄関で靴をそろえた。'
     follow = 'その平穏な気持ち、Emlis にも伝わってきます。'
-    grounded = '洗ったカップの縁に小さな欠けがあったけれど、その場では気にならなかったんですね。' + follow
-    raw = '玄関で靴をそろえた後、洗ったカップの縁にある小さな欠けにも気にならなかったんですね。' + follow
+    grounded = '洗ったカップの縁に小さな欠けがあったけれど、その場では気にならなかったんですね。'
+    # Captured Free reply from job-dc7ncu15efls73e10sm0.
+    joined = '玄関で靴をそろえた後、洗ったカップの縁にある小さな欠けにも気にならなかったんですね。'
+    action_reply = '\n\n玄関で靴をそろえたんですね。'
+    expected_follow = '今回の穏やかな気持ちも、Emlisには伝わりました。'
     if variant == 'another-finding':
         memo = '植木鉢の縁に小さな傷があった。でも、そのときは気にならなかった。'
         action = '机の下で紙袋を折った。'
-        grounded = '植木鉢の縁に小さな傷があったけれど、そのときは気にならなかったんですね。' + follow
-        raw = '机の下で紙袋を折ったあとで、植木鉢の縁にある小さな傷は気にならなかったんですね。' + follow
+        grounded = '植木鉢の縁に小さな傷があったけれど、そのときは気にならなかったんですね。'
+        joined = '机の下で紙袋を折ったあとで、植木鉢の縁にある小さな傷は気にならなかったんですね。'
+        action_reply = '\n\n机の下で紙袋を折ったんですね。'
     elif variant == 'authored-order':
         memo = '玄関で靴をそろえた後、' + memo
     elif variant == 'already-grounded':
-        raw = grounded
+        joined = grounded
+        follow = 'そのときのお話を聞かせてくださって、ありがとうございます。' + action_reply
+    elif variant == 'specific-follow':
+        follow = expected_follow = 'そのときのお話を聞かせてくださって、ありがとうございます。'
+    elif variant == 'action-already-heard':
+        follow = expected_follow = 'そのときのお話を聞かせてくださって、ありがとうございます。' + action_reply
+        action_reply = ''
+    elif variant == 'another-actor':
+        action = '妹が' + action
+        joined = '妹が' + joined
+        action_reply = ''
+    raw = joined + follow
+    expected = raw if variant in {'authored-order', 'already-grounded'} else grounded + expected_follow + action_reply
     qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1', [parent, memo, action])
     calls = []
 
-    async def provider(material):
-        calls.append(material)
-        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+    def respond(request):
+        calls.append(request)
+        content = raw + '\n' if variant == 'real-9b-replay' else raw
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]})
 
-    provider.model = QWEN_9B_NATURAL_ALIAS
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     saved = run(owner.start(user, parent))
-    expected = grounded if variant in ('real-9b-replay', 'another-finding') else raw
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert saved['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == saved
-    receipt = next(event['payload'] for event in run(owner.store.read(user, input_id=parent))['events']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert snapshot['original']['memo'] == memo and snapshot['original']['memo_action'] == action
+    receipt = next(event['payload'] for event in snapshot['events']
                    if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == expected
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
     assert len(calls) == 1
 

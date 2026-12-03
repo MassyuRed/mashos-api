@@ -220,18 +220,28 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
     candidates = [(index, proof) for index, proof in enumerate(previous) if proof.get('choice_group')]
     if not candidates:
         return {}, {}
+    prior_choice_roots = {root for _, proof in candidates for pair in proof['contrasts']
+                          if pair['different_choices'] for root in pair['roots']}
     material = json.loads(prepared.material_json)
     sentences = _semantic_display_sentences(material)
     choices_by_root, scopes_by_root, records_by_outcome = {}, {}, {}
     for field in material['fields']:
         quote = field['text']
+        source = field['source_role'], field['field_path']
+        is_answer = source == ('USER_DEEP_INSIGHT_ANSWER', 'memo')
         role_scope = (_bound_role_choice(field, quote, allow_reported_concession=True)
-                      if (field['source_role'], field['field_path']) == ('ORIGINAL_INPUT', 'memo') else None)
-        case = _original_complete_choice(field, quote, sentences) if role_scope is None else None
+                      if source == ('ORIGINAL_INPUT', 'memo') else None)
+        case = (_original_complete_choice(field, quote, sentences, allow_completed_answer=is_answer)
+                if role_scope is None else None)
         concession = _scoped_concession_to_choice(field) if case is None and role_scope is None else None
         if case is None and concession is None and role_scope is None:
             continue
         record, root = _semantic_map_evidence(prepared, dict(field=field['field'], quote=quote))
+        answer_witness = is_answer and case is not None
+        # Reconstruct an answer only as the exact, previously proved witness.
+        # A new completed answer does not enter this counterevidence index.
+        if answer_witness and root['evidence_id'] not in prior_choice_roots:
+            continue
         corroboration = None
         if concession is not None:
             target, condition, outcome = concession
@@ -253,7 +263,8 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
                 target, _, outcome, _ = case
                 condition = _choice_condition_key(_original_choice_condition(quote))
             choices_by_root[root['evidence_id']] = target, condition, outcome
-        records_by_outcome.setdefault((target, condition, outcome), set()).add((record, corroboration))
+        if not answer_witness:
+            records_by_outcome.setdefault((target, condition, outcome), set()).add((record, corroboration))
 
     contradicted = {}
     for index, old in candidates:
