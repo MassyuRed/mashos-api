@@ -1435,6 +1435,7 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
         apply_month_capture()
     stage_resume_storage(db)
     sql_script(db, '20261201233408_analysis_disproven_retained_map.sql')
+    sql_script(db, '20261204142649_analysis_retained_disproven_paid_plans.sql')
 
     app = FastAPI()
     monkeypatch.setattr(routes, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
@@ -1513,6 +1514,17 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
     assert notify.await_count == count_before_counter
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+    if answer is None and counter_source == 'new-record':
+        assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
+        retained = asyncio.run(service.read_maps(
+            OWNER, retained=True, retained_latest_only=True, metadata_only=True))
+        assert retained['subscription_tier'] == 'premium' and retained['prior_disproven']
+        assert retained['items'][0]['id'] == initial['report_id']
+        assert_current(False)
+        if captured:
+            assert_detail(monthly=True)
+        assert notify.await_count == count_before_counter
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
     if counter_source == 'hypothetical-then-record':
         return
     for status, error in [('failed', service.NO_ACCEPTED_MAP_STRUCTURE),

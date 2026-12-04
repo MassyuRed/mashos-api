@@ -3864,8 +3864,8 @@ def test_plus_initial_replay_preserves_own_appraisal_without_inventing_mixed_fee
         assert all(text in calls[0][-1]['content'] for text in former)
 
 
-@pytest.mark.parametrize('source', ['selection', 'authored', 'quoted'])
-def test_plus_uses_the_joy_without_grading_it_in_a_finished_reply(
+@pytest.mark.parametrize('source', ['selection', 'authored', 'quoted', 'written-link', 'different-actor'])
+def test_plus_keeps_the_written_choice_and_action_without_inventing_a_link(
         natural_questions, qdb, monkeypatch, source):
     from cocolon_meaning_experience_engine import natural_reply
 
@@ -3877,12 +3877,19 @@ def test_plus_uses_the_joy_without_grading_it_in_a_finished_reply(
            'その小さな工夫を自分で成し遂げたこと、弱々しいけれど確かに感じる喜びを Emlis は受け取っています。')
     expected = raw
     if source == 'selection':
-        expected = raw.replace('弱々しいけれど確かに感じる', '')
+        expected = ('裁縫箱の取っ手を、前回使った革ではなく、今回は布にしましたね。'
+                    '端切れを二枚に重ねたんですね。今回の喜びも、Emlisには伝わりました。')
     elif source == 'authored':
         current += '弱々しいけれど確かに感じる喜びだった。'
-    else:
+    elif source == 'quoted':
         raw = raw.replace('弱々しいけれど確かに感じる喜び', '「弱々しいけれど確かに感じる喜び」')
         expected = raw
+    else:
+        if source == 'written-link':
+            current = '裁縫箱の取っ手は、端切れを二枚に重ねて布にしました。'
+        else:
+            action = '同僚が端切れを二枚に重ねた。'
+        expected = raw.replace('弱々しいけれど確かに感じる', '')
     user, parent, _, _ = natural_questions(tier='plus', memo=current)
     qdb.query("update public.emotions set memo_action=$2,emotions=array['喜び'],emotion_details=$3 where id=$1",
               [parent, action, json.dumps([dict(type='喜び', strength='weak')])])

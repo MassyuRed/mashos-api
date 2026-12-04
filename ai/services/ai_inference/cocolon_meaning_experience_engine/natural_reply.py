@@ -4400,6 +4400,53 @@ def _preserve_written_action_separate_from_selected_joy(text, original, history)
     return text
 
 
+_WRITTEN_MATERIAL_CHANGE = re.compile(
+    r'(?P<target>[^。！？、，「」『』\r\nはがもを]{2,36})を'
+    r'(?P<material>[^。！？、，「」『』\r\nにはがもを]{1,16})に(?:しました|した)')
+_WRITTEN_SEPARATE_LAYERING = re.compile(
+    r'(?P<object>[^。！？、，「」『』\r\nはがもを]{2,24})を'
+    r'(?P<count>[一二三四五六七八九十0-9０-９]{1,4}枚(?:に)?)重ね(?:た|ました)')
+
+
+def _preserve_material_choice_and_separate_action(text, original, writer_material_json):
+    """Keep the author's choice and independent action on their own source fields."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if set(original.get('emotions', ())) != {'喜び'} or not writer_material_json:
+        return text
+    memo, action = ((original.get(field) or '').strip().removesuffix('。') for field in ('memo', 'memo_action'))
+    choice = _WRITTEN_MATERIAL_CHANGE.fullmatch(memo)
+    layered = _WRITTEN_SEPARATE_LAYERING.fullmatch(action)
+    if not choice or not layered or not source_context_allows_finite_hints(memo, action):
+        return text
+    target = choice['target']
+    prior_choices = set()
+    for record in json.loads(writer_material_json).get('records', ()):
+        if record['scope'] != 'PAST_RECORD':
+            continue
+        for field in record['active_fields']:
+            if field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo':
+                prior = _WRITTEN_MATERIAL_CHANGE.fullmatch(
+                    field['text'].strip().removesuffix('。').removeprefix('前回は'))
+                if prior and prior['target'] == target:
+                    prior_choices.add(prior['material'])
+    if len(prior_choices) != 1 or choice['material'] in prior_choices:
+        return text
+    previous, = prior_choices
+    staged = re.escape(layered['object'] + 'を') + rf'(?:{re.escape(layered["count"])})?重ねて'
+    opening = (rf'(?P<lead>{re.escape(target)}を[、，]前回使った{re.escape(previous)}ではなく[、，]今回は)'
+               rf'{staged}(?P<choice>{re.escape(choice["material"])}にしましたね。)')
+    unsupported = (r'[ \t\r\n]*その小さな工夫を自分で成し遂げたこと[、，]'
+                   r'(?:弱々しいけれど確かに感じる)?喜びを[ \t]*Emlis[ \t]*は受け取っています。')
+    joined = re.fullmatch(opening + unsupported, _top_level_text(text) or '')
+    if not joined or joined[0] != text:
+        return text
+    closing = 'ね。' if action.endswith('ました') else 'んですね。'
+    return (f'{joined["lead"]}{joined["choice"]}{action}{closing}'
+            '今回の喜びも、Emlisには伝わりました。')
+
+
 def _receive_initial_reported_joy(opening, original, *, between_records=False):
     """Distinguish what someone reported from what the writer found joyful."""
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -4830,6 +4877,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 continue
             text = text[:start] + written_clause + text[end:]
     text = _preserve_written_action_separate_from_selected_joy(text, original, history)
+    text = _preserve_material_choice_and_separate_action(text, original, request.writer_material_json)
     text = _preserve_later_realization(text, written, current, history)
     text = _receive_initial_reported_joy(text, original) or text
     text = _preserve_earlier_relief(text, original, current, records)

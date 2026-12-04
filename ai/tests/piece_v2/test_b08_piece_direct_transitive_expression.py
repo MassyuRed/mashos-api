@@ -67,7 +67,7 @@ def test_direct_object_introduces_the_same_referent_without_changing_the_predica
     following = '私はその' + head + 'が好きではなかったかもしれません。'
     text = first + following + TAIL
     out = generated(text, '私は、' + target + 'を' + predicate + '。'
-                    + '私は、その' + head + 'が好きではなかったかもしれません。' + TAIL)
+                    + 'その' + head + 'が好きではなかったかもしれません。' + TAIL)
     ref, = out.source_meaning.nominal_references
     assert text[slice(*ref.antecedent_scalar_span)] == target
     assert (ref.antecedent_node_id, ref.reference_node_id) == ('piece:s1', 'piece:s2')
@@ -82,7 +82,7 @@ def test_direct_reference_does_not_become_a_new_antecedent(speaker, determiner):
     first = speaker + 'が大切にしたいのは、' + TARGET + 'です。'
     direct = speaker + 'は' + determiner + '時間を望んでいない。'
     out = generated(first + direct + TAIL, speaker + 'は、' + TARGET + 'を大切にしたい。'
-                    + speaker + 'は、' + determiner + '時間を望んでいない。' + TAIL)
+                    + determiner + '時間を望んでいない。' + TAIL)
     ref, = out.source_meaning.nominal_references
     assert ref.antecedent_node_id == 'piece:s1'
     assert out.artifact_plan.duties[1].operation == 'SOURCE_TRANSITIVE_SELF_TOPIC'
@@ -147,8 +147,8 @@ def test_unmodelled_and_competing_antecedents_are_not_guessed(first):
 @pytest.mark.parametrize('expression', (
     '彼はその時間を望んでいる。',
     '私はその時間を好き。',
-    '私はその時間を望んでいた。',
-    '私はその時間を望んでいるかもしれない。',
+    '彼はその時間を望んでいた。',
+    '私はそのことを望んでいるかもしれない。',
     '私はその時間を望んでいると聞いた。',
     '私はその時間とこの時間を望んでいる。',
     '私はその時間にすることを望んでいる。',
@@ -156,6 +156,24 @@ def test_unmodelled_and_competing_antecedents_are_not_guessed(first):
 def test_unadmitted_direct_grammar_does_not_gain_a_scoped_expression(expression):
     text = '私にとって大切なのは、' + TARGET + 'です。まだ迷っているけれど、' + expression + TAIL
     assert outcome(text)[1].status == EngineStatus.UNAVAILABLE
+
+
+@pytest.mark.parametrize('expression', (
+    '私はその時間を望んでいた。',
+    '私はその時間を望んでいるかもしれない。',
+))
+def test_scoped_direct_desire_keeps_the_written_past_or_possibility(expression):
+    opening = '私にとって大切なのは、' + TARGET + 'です。'
+    concession = 'まだ迷っているけれど、'
+    text = opening + concession + expression + TAIL
+    expected = '私にとって、' + TARGET + 'が大切です。' + concession + expression + TAIL
+    out = generated(text, expected)
+    ref, = out.source_meaning.nominal_references
+    assert (ref.antecedent_node_id, ref.reference_node_id) == ('piece:s1', 'piece:s2')
+    assert text[slice(*ref.antecedent_scalar_span)] == TARGET
+    scope, = out.source_meaning.expression_scopes
+    assert scope.relation == 'SOURCE_EXPLICIT_CONCESSION'
+    assert text[slice(*scope.expression_scalar_span)] == expression
 
 
 @pytest.mark.parametrize('mutation', ('reference', 'scope', 'operation', 'drop_context'))

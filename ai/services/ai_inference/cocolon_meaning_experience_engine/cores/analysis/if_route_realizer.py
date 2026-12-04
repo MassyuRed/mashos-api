@@ -1005,7 +1005,10 @@ def _action_route_key(proposal):
     for node in actions:
         # The graph retains who wrote each choice. Identical steps still
         # describe the same route if the model copied the person's wording.
-        endpoints[node['node_id']] = ('ACTION', _action_identity(node['text']))
+        text = _action_identity(node['text'])
+        # These endings still describe handing the same item over in person.
+        text = re.sub(r'手渡(?:します|し(?:を)?(?:する|します))\Z', '手渡す', text)
+        endpoints[node['node_id']] = ('ACTION', text)
     # Repeated indistinguishable steps cannot be paired safely across graphs.
     action_keys = {endpoints[node['node_id']] for node in actions}
     if len(action_keys) != len(actions):
