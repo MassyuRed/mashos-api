@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CMEE_SOURCE_REVISION: '700edefa56d9ffdc69e731f4ad59274af0fb244d'
+  CMEE_SOURCE_REVISION: '4ab03e49367f1d25a004bd95b60ed8bd49f822f9'
   PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONPATH: .:ai:ai/services:ai/services/ai_inference:ai/tests:ai/tests/piece_v2
@@ -21,8 +21,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: self-understanding-answer
-            files: ai/tests/test_emlis_self_understanding_wish_answer.py
+          - suite: wish
+            files: >-
+              ai/tests/test_emlis_self_understanding_wish_answer.py
+              ai/tests/test_emlis_self_understanding_choice_boundary.py
+          - suite: piece-reflection
+            files: >-
+              ai/tests/test_piece_deep_insight_source_binding.py
+              ai/tests/piece_v2/test_b05_deep_insight_lifecycle.py
+              ai/tests/piece_v2/test_piece_deep_insight_active_original.py
+              ai/tests/piece_v2/test_piece_deep_insight_cmee.py
+              ai/tests/piece_v2/test_piece_deep_insight_http_lifecycle.py
+          - suite: piece-v1c
+            files: >-
+              ai/tests/test_cmee_piece_answer_updates.py
+              ai/tests/test_cmee_piece_refined_sources.py
+              ai/tests/test_cmee_piece_semantic_snapshot.py
+              ai/tests/test_cmee_piece_request_saved_pipeline.py
+              ai/tests/piece_v2/test_b05a_piece_self_insight_mode.py
+              ai/tests/piece_v2/test_b05a_piece_v2_source_adapter.py
+          - suite: piece-b05
+            files: >-
+              ai/tests/piece_v2/test_b05_natural_refined_saved_pipeline.py
+              ai/tests/piece_v2/test_b05_refined_source_fence_sql.py
+              ai/tests/piece_v2/test_b05_refined_preview_saved_pipeline.py
+              ai/tests/piece_v2/test_b05_effective_round_source_contract.py
     name: Application / ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -30,6 +53,26 @@ jobs:
           ref: ${{ env.CMEE_SOURCE_REVISION }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Read the fixed pre-change Piece source for byte compatibility
+        if: matrix.suite == 'piece-b05'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 7f51a64e6cb58668ad5d418480b7de4499bfe6fa
+          path: .compatibility/piece-7f51
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            ai/services/ai_inference/piece_v2_contract.py
+            ai/services/ai_inference/piece_v2_content_policy.py
+            ai/services/ai_inference/piece_v2_generation.py
+            ai/services/ai_inference/cocolon_meaning_experience_engine/piece_source.py
+            ai/services/ai_inference/cocolon_meaning_experience_engine/piece_v1c.py
+            ai/services/ai_inference/cocolon_meaning_experience_engine/piece_refined.py
+            ai/services/ai_inference/cocolon_meaning_experience_engine/preparation_sources.py
+            ai/services/ai_inference/cocolon_meaning_experience_engine/piece_semantic_admission.py
+            ai/services/ai_inference/piece_v2_source_adapter.py
+            ai/services/ai_inference/piece_model_source.py
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
@@ -46,9 +89,51 @@ jobs:
       - name: Run existing application tests
         env:
           Q2_PGLITE_MODULE: ${{ runner.temp }}/cmee-pg/node_modules/@electric-sql/pglite
+          PIECE_ADD_COMPAT_BASE_REPOSITORY: ${{ github.workspace }}/.compatibility/piece-7f51
           TEST_FILES: ${{ matrix.files }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CMEE_SOURCE_REVISION"
           read -r -a files <<< "$TEST_FILES"
           python -m pytest -q --tb=short -ra -p pytest_subtests.plugin -p pytest_asyncio.plugin -p no:cacheprovider "${files[@]}"
+
+  piece-native:
+    if: github.repository == 'MassyuRed/mashos-api'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: piece_v2_test_cmee
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d piece_v2_test_cmee"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PIECE_V2_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/piece_v2_test_cmee
+      PIECE_V2_TEST_DATABASE_DISPOSABLE_ACK: I_ACKNOWLEDGE_DISPOSABLE_DATABASE
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CMEE_SOURCE_REVISION }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install the project's native test dependencies
+        run: >-
+          python -m pip install --quiet --disable-pip-version-check
+          -r requirements-piece-v2-test.txt -r ai/services/ai_inference/requirements.txt
+          pytest-subtests==0.14.2 fastapi==0.142.2 pydantic==2.13.5 httpx==0.28.1
+      - name: Verify saved previews and source revalidation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CMEE_SOURCE_REVISION"
+          python -m pytest -q --tb=short -ra -p no:cacheprovider -p pytest_subtests.plugin \
+            ai/tests/piece_v2/db/test_b05_preview_replay_read.py \
+            ai/tests/piece_v2/db/test_b06_save_context_fence.py
