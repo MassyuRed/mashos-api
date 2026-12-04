@@ -34,13 +34,14 @@ EXPECTATION = '演奏会に誘われたときも司会を頼まれたときも�
     ('plus', MUSIC, '', '', EXPECTATION, MUSIC_REPLY),
     ('free', MUSIC + 'ひとりぼっちになったようだった。', '', '', LONELINESS, None),
     ('free', MUSIC, 'その理由は、期待していたからです。', '', EXPECTATION, None),
+    ('free', '明日は会場に行けないので家で練習をしました。' + MUSIC, '', '', EXPECTATION, None),
     ('plus', MUSIC, '', '演奏会に誘われたときは、期待を裏切られたと思った。', EXPECTATION, None),
     ('free', MUSIC.replace('司会を', '妹が司会を'), '', '', LONELINESS, None),
     ('free', '「' + MUSIC + '」と友人が話した。', '', '', LONELINESS, None),
     ('free', MUSIC, '', '', '期待を裏切られたとは限らない。演奏会に誘われたときは寂しかったんですね。', None),
     ('free', MUSIC, '', '', MUSIC_REPLY, None),
 ], ids=['free-9b', 'plus-9b-history', 'premium-9b', 'concert-isolation', 'concert-expectation',
-        'authored-loneliness', 'authored-reason', 'authored-history', 'other-person', 'quoted', 'qualified', 'grounded'])
+        'authored-loneliness', 'authored-reason', 'reason-in-practice', 'authored-history', 'other-person', 'quoted', 'qualified', 'grounded'])
 def test_initial_receptions_keep_their_own_scene_after_save_and_retry(
         natural_questions, qdb, monkeypatch, tier, memo, action, prior, draft, expected):
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
@@ -84,3 +85,20 @@ def test_initial_receptions_keep_their_own_scene_after_save_and_retry(
     if expected:
         assert receipt['provider_reply_text'] == draft
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('fresh', [True, False])
+def test_visible_map_receives_the_choice_once_and_stale_map_returns_the_original_choice(fresh):
+    from emlis_thread_service import ARTIFACT_SCHEMA, _observation_text
+    from cocolon_meaning_experience_engine.natural_reply import repeated_initial_choice_in_map
+
+    map_text = '今回の「替え糸が店頭受取の対象だった」という理由は、前に糸かがり台を買ったときの記録にもありましたね。'
+    choice = repeated_initial_choice_in_map(BOOK_REPLY, {'memo': BOOK, 'memo_action': PURCHASE}, map_text)
+    assert choice == BOOK_REPLY.split('\n\n')[-1]
+    assert repeated_initial_choice_in_map(BOOK_REPLY, {'memo': BOOK, 'memo_action': PURCHASE},
+                                          map_text.replace('糸かがり台', '見返し紙')) is None
+    snapshot = {'tier': 'premium', 'watashi_map_binding': 'saved' if fresh else None}
+    payload = {'artifact': {'schema_version': ARTIFACT_SCHEMA}, 'stage': 'INITIAL', 'text': BOOK_REPLY,
+               'watashi_map_reception': {'text': map_text, 'binding': 'saved', 'repeated_current_choice': choice}}
+    visible = _observation_text(snapshot, payload, include_recipient_context=True)
+    assert visible == (BOOK_REPLY.split('\n\n')[0] + '\n\n' + map_text if fresh else BOOK_REPLY)

@@ -4780,12 +4780,15 @@ def test_optin_history_plan_preserves_the_evaluation_target_and_its_owned_time(
     from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread
     from cocolon_meaning_experience_engine.emlis_thread_history import admitted_history_plans
     user, past, service, calls = natural_questions(tier='premium')
-    qdb.query("update public.emotions set created_at=(now()-interval '1 day') at time zone 'UTC' where id=$1", [past])
+    qdb.query("update public.emotions set created_at=date_trunc('second',(now()-interval '1 day') at time zone 'UTC')"
+              "+interval '0.123456 seconds' where id=$1", [past])
     initial = run(service.start(user, past))
     completed = run(answer(service, user, initial, answer_text))
     assert completed['state'] == 'COMPLETED' and completed['meaning_updated']
+    saved = run(service.store.read(user, input_id=past))
     parent = str(uuid4())
-    qdb.query("insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,'',"
+    qdb.query("insert into public.emotions values ($1,$2,date_trunc('second',(now()-interval '5 seconds') at time zone 'UTC')"
+              "+interval '0.654321 seconds',$3,'',"
               "array['仕事'],array['不安'],$4)",
               [parent, user, ONE, json.dumps([dict(type='不安', strength='medium')])])
     run(service.start(user, parent))
@@ -4799,6 +4802,7 @@ def test_optin_history_plan_preserves_the_evaluation_target_and_its_owned_time(
         use_meaning_support=True, use_history_answer_plan=True)
     before, after = json.loads(previous.material_json), json.loads(candidate.material_json)
     record = after['past_user_records'][0]
+    assert record['recorded_at'].endswith('.123456') and record['answers'][0]['text'] == answer_text
     old_meaning = before['past_user_records'][0].pop('answer_meaning')
     meaning = record.pop('answer_meaning')
     assert after == before == json.loads(ordinary.material_json)
@@ -4832,6 +4836,8 @@ def test_optin_history_plan_preserves_the_evaluation_target_and_its_owned_time(
     fallback, _ = natural.prepare_natural_reply(request,
         use_meaning_support=True, use_history_answer_plan=True)
     assert fallback == ordinary
+    reread = run(service.store.read(user, input_id=past))
+    assert all(reread[key] == saved[key] for key in ('original', 'thread', 'events'))
 
 
 def test_scoped_history_never_recovers_earlier_resolved_meaning_after_latest_unknown(natural_questions, qdb):

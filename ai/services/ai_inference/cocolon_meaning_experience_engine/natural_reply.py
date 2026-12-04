@@ -304,7 +304,7 @@ _HISTORY_ANSWER_MEANING_MESSAGE = """
 past_user_recordsのanswer_meaningは同じinput_idの過去記録と本人回答を読み直した補助です。active_claimsも当時の内容で、現在の性格・意図ではありません。inactive_claimsとinactive_relationsは訂正・撤回された範囲です。原文に残っていても復活させず、他の内容まで取り消さないでください。UNASSESSEDは処理で未確定です。回答原文と問いを合わせて読み、不明を補わず、判定名を返事へ出さないでください。"""
 
 _SCOPED_HISTORY_ANSWER_MEANING_MESSAGE = """
-過去のanswer_meaningはsource_record_idの過去の場面だけの読みです。CURRENT_INPUTはその記録の原入力、current_userは記録者です。active_claimsの気持ちを今回へ足さず、同じ文でも同じ出来事と決めないでください。過去に触れるなら今回と区別し、不明を補わないでください。inactiveは訂正・撤回範囲で、復活させないでください。UNASSESSEDは読取未確定です。"""
+answer_meaningはsource_record_idの過去の場面だけの読みです。CURRENT_INPUTはその記録の原入力、current_userは記録者です。active_claimsの気持ちを今回へ足さず、同じ文でも同じ出来事と決めないでください。過去と今回を区別し、不明を補わないでください。inactiveは訂正・撤回範囲で、復活させないでください。UNASSESSEDは読取未確定です。"""
 
 _HISTORY_ANSWER_MEANING_SCHEMA = "natural_history_answer_meaning.v1"
 _COMPACT_HISTORY_ANSWER_MEANING_SCHEMA = "natural_history_answer_meaning.v2"
@@ -5044,14 +5044,15 @@ _UNWRITTEN_APPRAISAL = re.compile(
     r'(?:自分自身との関係|内面)[^。！？]{0,28}(?:揺れ|動揺)|'
     r'(?:好意的な|温かい)(?:出来事|言葉や機会)[^。！？]{0,65}(?:にも関わらず|にもかかわらず|反応が逆)')
 _APPRAISAL_QUALIFICATION = re.compile(
-    r'とは(?:限ら|言え|いえ|思いませ|断定|決め)|わけでは|かどうか(?:は|も)|'
+    r'とは(?:限ら|言え|いえ|書|思いませ|断定|決め)|わけでは|かどうか(?:は|も)|'
+    r'(?:孤独|孤立|ぼっち|取り残され)[^。！？]{0,18}(?:思わな|感じていな|感じなか|感じない)|'
     r'(?:決めつけ|決め付け|分かりません|わかりません)|'
     r'前回|以前|過去の|前の記録|前にも|前に(?:も|は)|先日の記録')
 _WRITTEN_APPRAISAL = re.compile(
     r'期待|思い描|ずれ|ズレ|食い違|孤独|孤立|ぼっち|取り残|辛|つら|重く|関係性|揺れ動|好意的|温かい言葉')
 
 
-def receive_initial_separate_appraisals(reply, request, thread_request, *, history_line):
+def receive_initial_separate_appraisals(reply, request, thread_request):
     """Keep independently authored reactions when a draft supplies a common inner cause."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from emlis_watashi_map_context import _current_choice
@@ -5084,7 +5085,10 @@ def receive_initial_separate_appraisals(reply, request, thread_request, *, histo
     # fewer scenes than the writer mentioned when the field has a longer lead.
     original = admit_emlis_thread(thread_request).original
     scenes = [span.raw_text for span in original.evidence_spans if span.source_field == 'memo']
-    if scenes and re.fullmatch(r'[^。！？、，\r\n]{2,80}練習をしました', scenes[0]):
+    if scenes != [part.strip() for part in re.split(r'[。．.]', memo) if part.strip()]:
+        return reply
+    if scenes and re.fullmatch(
+            r'(?:[^はがをにで、，\s]{1,30}で)?[^はがをにで、，\s]{1,32}を使う練習をしました', scenes[0]):
         scenes = scenes[1:]
     if not 2 <= len(scenes) <= 3:
         return reply
@@ -5117,10 +5121,7 @@ def receive_initial_separate_appraisals(reply, request, thread_request, *, histo
     else:
         text += 'それぞれのときの気持ちを聞かせてくださって、ありがとうございます。'
     if choice:
-        target, _, details, _, _ = choice
-        reason = details[0]
-        if not history_line or reason not in history_line or target not in history_line:
-            text += '\n\n' + _initial_choice_reception(choice)
+        text += '\n\n' + _initial_choice_reception(choice)
     return replace(reply, text=text)
 
 
@@ -5133,6 +5134,8 @@ def repeated_initial_choice_in_map(text, original, map_reception):
     """Identify the complete standalone choice already received by the visible map."""
     from emlis_watashi_map_context import _current_choice
 
+    if '\n\n' not in text:
+        return None
     choice = _current_choice(original)
     if choice is None:
         return None

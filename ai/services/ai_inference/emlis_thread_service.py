@@ -1938,11 +1938,7 @@ class EmlisThreadService:
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
             if history_line:
                 provider_reply = replace(candidate, text=received['payload'].get('provider_reply_text'))
-                history_base = validate_reply(provider_reply, material)
-                if received['payload'].get('initial_appraisals_before_history') is True:
-                    history_base = receive_initial_separate_appraisals(
-                        history_base, material, thread_request, history_line=history_line)
-                if with_history(history_base) != candidate:
+                if with_history(validate_reply(provider_reply, material)) != candidate:
                     raise NaturalReplyError('natural_reply_writer_identity_changed')
         else:
             if started:
@@ -2070,17 +2066,19 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
-            if (t['data'].get('started_tier') == snapshot['tier']
+            if (not history_line and t['data'].get('started_tier') == snapshot['tier']
                     and (response_stage == 'PRE_QUESTION' or initial_final)):
-                original_reply = candidate
-                candidate = receive_initial_separate_appraisals(
-                    candidate, material, thread_request, history_line=history_line)
-                if candidate != original_reply:
-                    provider_evidence['provider_reply_text'] = original_reply.text
-                    if history_line:
-                        provider_evidence['initial_appraisals_before_history'] = True
+                recovered = receive_initial_separate_appraisals(candidate, material, thread_request)
+                if recovered != candidate:
+                    try:
+                        recovered = validate_reply(recovered, material)
+                    except NaturalReplyError:
+                        pass
+                    else:
+                        provider_evidence.setdefault('provider_reply_text', candidate.text)
+                        candidate = recovered
             if history_line:
-                provider_evidence.setdefault('provider_reply_text', candidate.text)
+                provider_evidence['provider_reply_text'] = candidate.text
                 candidate = with_history(candidate)
             if response_stage == 'PRE_QUESTION' and not history_line:
                 received = receive_distinct_appraisal_reason(candidate, material)
