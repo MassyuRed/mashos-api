@@ -231,3 +231,51 @@ def test_premium_real_9b_keeps_original_contrasts_and_mixed_answers_on_reread(
         assert [checkpoint['assessment_status'] for checkpoint in checkpoints] == ['RESOLVED', 'UNRESOLVED']
         assert checkpoints[-1]['answer_update']['updates'] == []
         assert [part['reason_code'] for part in checkpoints[-1]['unresolved_parts']] == ['answer_syntax_unsupported']
+
+
+@pytest.mark.parametrize(('tier', 'keep_follow'), [('plus', False), ('premium', False), ('plus', True)])
+def test_fictional_kamishibai_answer_joins_the_actual_focus_to_the_written_feeling(
+        natural_questions, qdb, monkeypatch, tier, keep_follow):
+    memo = '刺繍の見学に誘われたのに、寂しかった。寂しかったのは、姉が来られないからです。紙芝居の読み手を頼まれたのに、悲しかった。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    qdb.query("update public.emotions set category=array['生活'], emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+              [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
+    follow = ('頼まれたときの重さも、Emlisには大事なお話です。' if keep_follow else
+              'その重さを、Emlis は今、あなたの胸に寄り添って受け止めました。')
+    # Captured replies from the authorized fictional reading and embroidery case.
+    replies = iter(('刺繍の見学に誘われたのに、姉が来られない寂しさが残ってしまっていること、そして紙芝居の読み手を頼まれたにも関わらず悲しく感じたこと、その複雑な気持ちを Emlis は確かに受け止めました。', follow))
+    def complete(_):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': next(replies)}}]})
+
+    provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='replay-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    opened = run(owner.start(user, parent))
+    question = opened['pending_question']
+    assert question['text'] == '「紙芝居の読み手を頼まれた」は、あなたにはどんな意味として届きましたか。'
+    dto = run(answer(owner, user, opened, 'その時は重かった。', 'kamishibai-first-answer'))
+    assert dto['current_observation']['text'] == (
+        '紙芝居の読み手を頼まれたのに、悲しくて、その時は重かったんですね。\n\n'
+        + (follow if keep_follow else '出来事だけでは伝わらないお気持ちまで、聞かせてくださってありがとうございます。'))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 1
+    assert [(e['question_id'], e['text']) for e in dto['timeline'] if e['kind'] == 'ANSWER'] == [
+        (question['question_id'], 'その時は重かった。')]
+    assert run(owner.get(user, parent)) == dto
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt = next(e['payload'] for e in reversed(snapshot['events']) if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+    assert receipt['reply']['text'] == dto['current_observation']['text']
+    assert receipt['provider_reply_text'].endswith(follow)
+
+
+@pytest.mark.parametrize(('scene', 'answer', 'expected'), [
+    ('清掃を頼まれたけど、とても寂しかった', 'あの時は少し怖かった。', '清掃を頼まれたけど、とても寂しくて、あの時は少し怖かったんですね。'),
+    ('清掃を頼まれたのに、悲しかった', 'その時は重くなかった。', '清掃を頼まれたのに、悲しくて、その時は重くなかったんですね。'),
+    ('清掃を頼まれたのに、妹は悲しかった', 'その時は重かった。', None),
+    ('清掃を頼まれた', 'その時は重かった。', None),
+    ('清掃を頼まれたのに、悲しかった', '妹は重かったと言いました。', None),
+    ('清掃を頼まれたのに、悲しかった', '次も頼まれたら考えたい。', None),
+])
+def test_joining_answer_keeps_degree_negation_and_only_the_original_occasion(scene, answer, expected):
+    from cocolon_meaning_experience_engine.natural_reply import _answered_contrast_observation
+    assert _answered_contrast_observation({'asked_event': scene, 'current_answer': answer}) == expected

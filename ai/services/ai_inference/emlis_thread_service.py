@@ -250,6 +250,50 @@ def _generation_current(snapshot):
             and t["data"].get("evaluated_tier", snapshot["tier"]) == snapshot["tier"])
 
 
+def _retryable_received_scene_answer(snapshot):
+    """Recognize an old first-answer binding failure before any reply acquisition."""
+    from cocolon_meaning_experience_engine.emlis_question import original_meaning_plan, question_candidate
+
+    t = snapshot['thread']
+    data = t['data']
+    if (t['issued_count'] != 1 or not t.get('latest_answer_event_id')
+            or t.get('current_meaning_event_id') or t.get('active_attempt_id')
+            or data.get('answer_assessment') != 'PENDING'
+            or data.get('natural_question_policy') != NATURAL_QUESTION_POLICY
+            or data.get('started_tier') != snapshot['tier'] or snapshot['tier'] not in _KOKORO_REPLY_TIERS
+            or not _generation_current(snapshot)):
+        return False
+    # No retry was attempted and no model call began after the answer. The
+    # generic historical failure code alone cannot establish either fact.
+    events = snapshot['events']
+    if len(events) < 3 or events[-3]['id'] != t['latest_answer_event_id']:
+        return False
+    answer, operation, failed = events[-3:]
+    if (answer['kind'] != 'ANSWER' or operation['kind'] != 'OPERATION'
+            or operation['payload'].get('stage') != 'ANSWER' or operation['payload'].get('status') != 'RUNNING'
+            or failed['kind'] != 'OPERATION' or failed['payload'].get('status') != 'RESPONSE_FAILED'):
+        return False
+    try:
+        request = _request(snapshot)
+        received = admit_emlis_thread(request)
+        issued = received.control.question_control_context.pending_question
+        if (len(received.answers) != 1 or received.source_prefix_ref != t['source_prefix_ref']
+                or not issued or issued.question_id != answer['question_id']
+                or issued.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'):
+            return False
+        # Read only the original scenes to verify how the saved question was
+        # selected. The existing retry action processes the saved answer.
+        opening = replace(received, answers=(), control=replace(received.control, answers=(), current_round=0,
+            question_control_context=EmlisQuestionControlV1(question_limit=t['started_question_limit'])))
+        plan = original_meaning_plan(opening)
+        _, selected = question_candidate(opening, plan, parent_request_id=request.request_id)
+        _, first_without_reasons = question_candidate(opening, plan, parent_request_id=request.request_id,
+                                                      respect_control=False)
+        return selected == issued and first_without_reasons is not None and first_without_reasons != issued
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def _context_ref(snapshot, *, tier=None):
     base = identity("context", snapshot["tier"] if tier is None else tier,
                     snapshot["thread"]["data"].get("context_guards", []),
@@ -818,7 +862,10 @@ class EmlisThreadService:
             # a started call without a receipt remains an unknown result.
             received = self._natural_receipt(snapshot, "NATURAL_REPLY_RECEIVED")
             started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
-            dto["can_retry"] = bool(dto.get("can_retry") and (received or not started))
+            retry_scene = (dto['can_write'] and dto['state'] == 'RESPONSE_FAILED'
+                           and dto['failure_code'] == 'meaning_or_body_unavailable'
+                           and not started and not received and _retryable_received_scene_answer(snapshot))
+            dto["can_retry"] = bool((dto.get("can_retry") or retry_scene) and (received or not started))
         return dto
 
     async def get(self, user_id, input_id):
@@ -1576,11 +1623,11 @@ class EmlisThreadService:
             preserve_bound_answer_obstruction,
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
-            preserve_bound_received_answer_reception,
+            preserve_answered_contrast_follow, preserve_bound_received_answer_reception,
             preserve_distinct_initial_history_occasions,
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
-            preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope,
+            preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
             preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
@@ -1939,6 +1986,8 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
                     preserved = preserve_bound_invitation_sadness_answer(preserved, material, prepared_meaning)
+                if t['data'].get('started_tier') == snapshot['tier']:
+                    preserved = preserve_answered_contrast_follow(preserved, material)
                 if preserved == candidate and self_understanding_recovery:
                     repaired = preserve_self_understanding_answer_condition(
                         candidate, material, self_understanding_recovery)
@@ -2018,6 +2067,11 @@ class EmlisThreadService:
             if history_line:
                 provider_evidence['provider_reply_text'] = candidate.text
                 candidate = with_history(candidate)
+            if response_stage == 'PRE_QUESTION' and not history_line:
+                received = receive_distinct_appraisal_reason(candidate, material)
+                if received != candidate:
+                    provider_evidence.setdefault('provider_reply_text', candidate.text)
+                    candidate = validate_reply(received, material)
             event = _event("OPERATION", {"stage": "NATURAL_REPLY_RECEIVED",
                 "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
                 "response_stage": response_stage, "reply": asdict(candidate),

@@ -2646,6 +2646,81 @@ def _receive_written_invitation_sadness(reply, original, *, before_question=Fals
     return replace(reply, text=text)
 
 
+_PAST_RECEIVED_SADNESS = re.compile(
+    r'(?P<event>[^「」『』、，,。．.!！?？はがも\r\n]{2,64}(?:に誘われた|を頼まれた|に呼ばれた|を任された))'
+    r'(?:のに|けれども?|けど)[、，,]?\s*(?P<degree>少し|ちょっと|とても|かなり)?'
+    r'(?P<feeling>寂し|さびし|さみし|悲し)かった(?:です|んです)?')
+_RECEIVED_ADDED_JOY = re.compile(r'(?:こと自体|ことそのもの|お誘い自体|依頼自体)は(?:嬉|うれ)しい(?:ことでもあ|ものだ|ことです|ことだ|ですが)')
+_RECEIVED_UNWRITTEN_INABILITY = re.compile(r'(?:任された|頼まれた)(?:役割|役目|仕事)を(?:果たせない|務められない)(?:という状況|ため|ことが|んですね)')
+_RECEIVED_LINGERING_SADNESS = re.compile(
+    r'(?:寂しさ|さびしさ|さみしさ|悲しさ)(?:が|は)(?:今も|まだ)?残って(?:しまって)?い(?:る|ます)'
+    r'(?=こと[、，を]|のですね|んですね|ね[。．.]|[。．.、，]|$)')
+
+
+def _receive_two_past_scenes(reply, request):
+    """Receive both past reactions without adding an outcome or extending them to now."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    visible = _top_level_text(reply.text) or ''
+    if not any(pattern.search(visible) for pattern in (
+            _RECEIVED_ADDED_JOY, _RECEIVED_UNWRITTEN_INABILITY, _RECEIVED_LINGERING_SADNESS)):
+        return reply
+    material = json.loads(request.material_json)
+    if (material.get('response_purpose', {}).get('stage', 'FINAL') not in {'FINAL', 'PRE_QUESTION'}
+            or any(material.get(key) for key in ('current_answers', 'past_user_records', 'prior_answers',
+                'interpretation_corrections', 'user_frame_feedback'))):
+        return reply
+    original = material['current']
+    memo = (original.get('memo') or '').strip()
+    if (set(original.get('emotions', ())) != {'悲しみ'} or (original.get('memo_action') or '').strip()
+            or not source_context_allows_finite_hints(memo)):
+        return reply
+    sentences = [sentence.strip() for sentence in re.split(r'[。．.]', memo) if sentence.strip()]
+    if len(sentences) != 3:
+        return reply
+    first = _PAST_RECEIVED_SADNESS.fullmatch(sentences[0])
+    second = _PAST_RECEIVED_SADNESS.fullmatch(sentences[1])
+    last = second or _PAST_RECEIVED_SADNESS.fullmatch(sentences[2])
+    if not first or not last or first['event'] == last['event']:
+        return reply
+    # The named reason must describe the feeling in the immediately previous scene.
+    explained = second or first
+    reason_text = sentences[2] if second else sentences[1]
+    reason = re.fullmatch(re.escape(explained['feeling']) + r'かった(?:のは|理由は)[、，,]?\s*'
+                          r'(?P<cause>[^。．.、，,]{2,96})(?P<link>から|ため)(?:です|でした)', reason_text)
+    if not reason or any(scene['event'] not in visible for scene in (first, last)):
+        return reply
+    cause = reason['cause']
+    relation = cause + reason['link'] + 'だったんですね。'
+    # The listener names the person's relative, not the listener's own relative.
+    for relative, address in _SELF_UNDERSTANDING_REPORT_SPEAKER.items():
+        if cause.startswith(relative + 'が') and not _WRITER_RELATIVE_REASON.search(cause[len(relative):]):
+            relation = address + relation[len(relative):]
+            break
+    else:
+        if _WRITER_RELATIVE_REASON.search(cause):
+            relation = f'「{cause}{reason["link"]}」なんですね。'
+    if any(pattern.search(memo) for pattern in (
+            _RECEIVED_ADDED_JOY, _RECEIVED_UNWRITTEN_INABILITY, _RECEIVED_LINGERING_SADNESS)):
+        return reply
+    first_feeling = (first['degree'] or '') + first['feeling'] + 'かった'
+    if second:
+        last_feeling = (last['degree'] or '') + last['feeling'] + 'かった'
+        return replace(reply, text=f"{first['event']}ときは、{first_feeling}んですね。"
+                        f"{last['event']}ときに{last_feeling}のは、{relation}"
+                        'それぞれのときのお気持ちを聞かせてくださって、ありがとうございます。')
+    first_line = f"{first['event']}ときに{first_feeling}のは、{relation}"
+    if last['degree']:
+        second_line = (f"{last['event']}ときは、{last['degree']}{last['feeling']}かったんですね。"
+                       'そのときのお気持ちを聞かせてくださって、ありがとうございます。')
+    else:
+        second_line = f"{last['event']}ときの{last['feeling']}さも、Emlisは大切に受け止めました。"
+    return replace(reply, text=first_line + second_line)
+
+
 _UNWRITTEN_REACTION_EXPECTATION = re.compile(
     r'期待していた反応と実際の(?:自分の)?反応が(?:ズレ|ずれ|違っ)|言葉の裏にある意味')
 
@@ -2881,6 +2956,33 @@ def _history_authored_reason(original, event, feeling):
     # Accept another wording only when it identifies this record's feeling.
     linked = re.fullmatch(rf'{re.escape(feeling)}(?:のは|理由は)' + _HISTORY_REASON_CLAUSE, action.strip())
     return linked['reason'] if linked else None
+
+
+def receive_distinct_appraisal_reason(reply, request):
+    """Keep the writer's reason with the feeling it names before an open question."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _NAMED_REASON_LEAD
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not _HISTORY_INFERRED_CHECK_MOTIVE.search(reply.text):
+        return reply
+    material = json.loads(request.material_json)
+    if any(material.get(key) for key in ('current_answers', 'past_user_records', 'user_frame_feedback',
+                                         'interpretation_corrections')):
+        return reply
+    original = material['current']
+    appraisal, _, explanation = original['memo'].strip().partition('。')
+    current = _HISTORY_PRAISE_APPRAISAL.fullmatch(appraisal)
+    named = re.fullmatch(r'(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?' + _NAMED_REASON_LEAD
+                         + _HISTORY_REASON_CLAUSE, explanation.strip())
+    if (original.get('memo_action', '').strip() or not current or not named
+            or not re.fullmatch(_NEGATIVE_PRAISE_FEELING, current['feeling'])
+            or named['ending'] != 'かった' or not _HISTORY_OPEN_VERIFICATION.fullmatch(named['reason'])
+            or not _HISTORY_INFERRED_CHECK_MOTIVE.search(_top_level_text(reply.text) or '')):
+        return reply
+    feeling = named['stem'] + named['ending']
+    text = (f"{appraisal}んですね。{feeling}理由についても、"
+            f"「{named['reason']}」と話してくださってありがとうございます。")
+    return replace(reply, text=text)
 
 
 def preserve_distinct_initial_history_occasions(reply, request):
@@ -4748,6 +4850,41 @@ def _bound_answer_observation(scene):
             f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
 
 
+def _answered_contrast_observation(scene):
+    from .emlis_answer_update import _FEELING
+
+    event = _PAST_RECEIVED_SADNESS.fullmatch(scene['asked_event'])
+    answer = scene['current_answer'].strip()
+    occasion = _ANSWER_OCCASION_FEELING.fullmatch(answer)
+    if not event or not occasion or not _FEELING.fullmatch(occasion['feeling']):
+        return None
+    # Keep the authored contrast, the degree and the answer's reference to that occasion.
+    answered = answer[:occasion.end('feeling')]
+    return f"{event.string[:event.end('feeling')]}くて、{answered}んですね。"
+
+
+def preserve_answered_contrast_follow(reply, request):
+    writer = json.loads(request.writer_material_json or '{}')
+    if reply.model != QWEN_9B_NATURAL_ALIAS or writer.get('source_context_version') != BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+        return reply
+    scene = writer['focused_answer_scene']
+    quoted = _bound_answer_observation(scene)
+    observation = _answered_contrast_observation(scene)
+    if observation is None or not reply.text.startswith(quoted):
+        return reply
+    follow = reply.text[len(quoted):]
+    repeated = re.fullmatch(
+        r'その(?P<feeling>重|怖|こわ|苦し|悲し|寂し|つら|辛)さを[、，]?[ \t]*'
+        r'Emlis[ \t]*は今[、，]?[ \t]*あなたの胸に寄り添って受け止めました。', follow)
+    answer = _ANSWER_OCCASION_FEELING.fullmatch(scene['current_answer'].strip())
+    if repeated and answer['feeling'] == repeated['feeling'] + 'かった':
+        follow = '出来事だけでは伝わらないお気持ちまで、聞かせてくださってありがとうございます。'
+    try:
+        return validate_reply(replace(reply, text=observation + '\n\n' + follow), request)
+    except NaturalReplyError:
+        return reply
+
+
 def preserve_bound_received_answer_reception(reply, request):
     """Keep a grounded acknowledgement when the follow-up adds a new meaning."""
     if reply.model != QWEN_9B_NATURAL_ALIAS or '特別な証' not in reply.text:
@@ -5658,7 +5795,11 @@ def preserve_bound_answer_attendance(reply, request, prepared):
 def _validate_bound_answer_follow(text, scene):
     observation = _bound_answer_observation(scene)
     if not text.startswith(observation):
-        raise _NaturalReplyValidationError('bound_answer_source')
+        # Previously saved receipts use the original quoted observation.
+        natural = _answered_contrast_observation(scene)
+        if natural is None or not text.startswith(natural + '\n\n'):
+            raise _NaturalReplyValidationError('bound_answer_source')
+        observation = natural + '\n\n'
     follow = text[len(observation):]
     answer = scene['current_answer'].strip().rstrip('。．.!！')
     clauses = re.split(r'[。．.!！\r\n]', follow)
@@ -6000,7 +6141,14 @@ class SelfHostedNaturalReplySource:
             try:
                 # Check for an extra question before storing a fresh receipt.
                 # A persisted receipt still resumes without a provider call.
-                return validate_reply(reply, request, check_pre_question=True)
+                valid = validate_reply(reply, request, check_pre_question=True)
+                received = _receive_two_past_scenes(valid, request)
+                if received != valid:
+                    try:
+                        return validate_reply(received, request, check_pre_question=True)
+                    except _NaturalReplyValidationError:
+                        pass
+                return valid
             except _NaturalReplyValidationError as exc:
                 if (exc.reason not in {'question_marker', 'question_ending'}
                         or not (request.pre_question_concern_anchor or request.pre_question_standalone_feeling

@@ -3376,7 +3376,11 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
     owner = _active_application_owner(monkeypatch, source, 'paid')
     owner.kokoro_comparison_source = None
     saved = run(owner.start(user, parent))
-    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    if case == 'different-feeling':
+        assert saved['state'] == 'AWAITING_ANSWER' and saved['issued_count'] == 1
+        assert saved['pending_question']['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+    else:
+        assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert run(owner.get(user, parent)) == saved
     writer, = calls
     assert ('history_followup' in writer) == related
@@ -3386,6 +3390,9 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
         past = '前の記録には「寂しかった」と書いていましたね。今回は' if related else ''
         expected = (f'{past}{event}のに、嬉しくなかったんですね。\n\n'
                     f'{reason}と聞いて、実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    elif case == 'different-feeling':
+        expected = (f'{event}のに、嬉しくなかったんですね。寂しかった理由についても、'
+                    f'「{reason}」と話してくださってありがとうございます。')
     assert saved['current_observation']['text'] == expected
     snapshot = run(owner.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in snapshot['events']

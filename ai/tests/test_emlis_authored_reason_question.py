@@ -198,3 +198,46 @@ def test_received_question_keeps_the_explanation_and_answer_with_their_scenes(
     assert (entry['question_id'], entry['text']) == (question['question_id'], written)
     assert completed['current_observation']['text'] == follow
     assert run(owner.get(user, parent)) == completed
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+def test_retry_uses_the_stored_answer_after_legacy_scene_binding_failure(natural_questions, qdb, monkeypatch, tier):
+    memo = _EMBROIDERY_SCENE + _EMBROIDERY_REASON + _READING_SCENE
+    user, parent, service, calls = natural_questions(tier=tier, memo=memo)
+    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    first = run(owner.start(user, parent))
+    question_id = first['pending_question']['question_id']
+    assert '紙芝居' in first['pending_question']['text']
+    select = emlis_question.question_candidate
+
+    # The old answer validator reconstructed the first event in source order.
+    def replay_in_source_order(*args, **kwargs):
+        kwargs.pop('replay_received_target', None)
+        return select(*args, **kwargs)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(emlis_question, 'question_candidate', replay_in_source_order)
+        failed = run(answer(owner, user, first, 'その時は重かった。'))
+    assert failed['state'] == 'RESPONSE_FAILED' and failed['answer_saved']
+    assert run(owner.get(user, parent))['can_retry'] and len(calls) == 1
+    stored = run(owner.store.read(user, input_id=parent))
+    from emlis_thread_service import _retryable_received_scene_answer
+    assert _retryable_received_scene_answer(stored)
+    for excluded in (
+            {**stored, 'tier': 'free'},
+            {**stored, 'events': stored['events'] + [stored['events'][-1]]},
+            {**stored, 'thread': {**stored['thread'], 'current_meaning_event_id': 'existing'}}):
+        assert not _retryable_received_scene_answer(excluded)
+
+    def retry():
+        return run(owner.action(user, failed['thread_id'], action='retry_response',
+            expected_revision=failed['revision'], idempotency_key='retry-saved-scene-answer',
+            operation_id=failed['operation_id']))
+
+    done = retry()
+    assert done['state'] == 'COMPLETED' and '重かった' in done['current_observation']['text']
+    assert run(owner.get(user, parent)) == done
+    assert retry()['revision'] == done['revision']
+    assert [(r['question_id'], r['text']) for r in done['timeline'] if r['kind'] == 'ANSWER'] == [
+        (question_id, 'その時は重かった。')]
+    assert done['issued_count'] == 1 and len(calls) == 2
