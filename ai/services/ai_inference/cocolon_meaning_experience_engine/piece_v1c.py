@@ -255,7 +255,8 @@ def _has_declaration_uncertainty(meaning: PieceSourceMeaning) -> bool:
                for marker in _UNCERTAIN.finditer(node.value))
 
 
-def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_understanding=None) -> PieceArtifactPlan:
+def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_understanding=None,
+                                confirmed_answer=()) -> PieceArtifactPlan:
     """Keep every source proposition and its dependent qualification together.
 
     Shared roles may suggest an intent, but cannot supply its words, speaker,
@@ -455,7 +456,9 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         # source words through the existing duty/author; this grants neither
         # a selected state, a wish nor declaration eligibility.
         from .piece_refined import supplemental_feeling_account, supplemental_complete_self_account
-        if not (meaning.bound_complete_clause or keep_answered_self_understanding or feeling_account or written_state_account
+        keep_confirmed_answer = (type(meaning) is PieceSupplementalMeaning and bool(confirmed_answer)
+                                 and confirmed_answer == tuple(node.value for node in text_nodes))
+        if not (keep_confirmed_answer or meaning.bound_complete_clause or keep_answered_self_understanding or feeling_account or written_state_account
                 or self_insight_account or literal_account
                 or scoped_action_account or past_self_account
                 or supplemental_feeling_account(meaning) or supplemental_complete_self_account(meaning)

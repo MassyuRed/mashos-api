@@ -837,6 +837,21 @@ def complete_open_focus_paragraph(paragraph: str) -> str:
     return paragraph if paragraph.endswith(tuple(OPEN_FOCUS_STATEMENT_STOPS)) else paragraph + '。'
 
 
+def answered_wish_clauses(source):
+    """Return only the selected conditional wish and its independently disclaimed wish."""
+    from .emlis_question import _OPEN_SELF_UNDERSTANDING
+    from .emlis_self_understanding import self_understanding_wish_answer
+
+    if type(source) is not PieceRefinedSourceSnapshot or source.answered_self_understanding is None:
+        return ()
+    memo = json.loads(source.original.saved_original_json)['memo'] or ''
+    sentences = saved_open_focus_sentences(memo)
+    focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1].rstrip(OPEN_FOCUS_STATEMENT_STOPS)) if sentences else None
+    answer = source.supplemental.answer_text_private
+    wish = self_understanding_wish_answer(answer, focus['activity']) if focus else None
+    return saved_open_focus_sentences(answer) if wish and wish.denial is not None else ()
+
+
 def answered_self_understanding_paragraphs(meaning):
     """Keep the author's uncertainty and the related conditional answer together."""
     if (type(meaning) is not PieceRefinedMeaning
@@ -1040,7 +1055,8 @@ def build_refined_meaning(request):
             bound_complete_clause=circumstance is not None or witnessed_concern)
         supplemental = _supplemental_meaning(answer, original.owner_id,
             feeling_question_id=source.feeling_question_id,
-            bound_complete_clause=circumstance is not None or self_understanding is not None,
+            bound_complete_clause=circumstance is not None or (
+                self_understanding is not None and not answered_wish_clauses(source)),
             witnessed_concern=witnessed_concern)
     else:
         original_meaning = _active_original_meaning(original, source.original_active_ranges)
@@ -1078,7 +1094,8 @@ def _plans(meaning):
     return PieceRefinedPlan(meaning.source_ref,
         compile_piece_artifact_plan(meaning.original, answered_self_understanding=self_understanding)
         if meaning.original is not None else None,
-        compile_piece_artifact_plan(meaning.supplemental) if meaning.supplemental is not None else None,
+        compile_piece_artifact_plan(meaning.supplemental, confirmed_answer=answered_wish_clauses(meaning.source))
+        if meaning.supplemental is not None else None,
         source_roles=refined_source_roles(meaning.source),
         prior_revision_plans=tuple(compile_piece_artifact_plan(part) for part in meaning.prior_revisions))
 

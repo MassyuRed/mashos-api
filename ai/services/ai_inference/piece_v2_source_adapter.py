@@ -1705,6 +1705,7 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         _OPEN_SELF_UNDERSTANDING, PERSONAL_SELF_UNDERSTANDING_FOCUS,
     )
     from cocolon_meaning_experience_engine.natural_reply import _SELF_UNDERSTANDING_CONDITIONAL_WISH
+    from cocolon_meaning_experience_engine.emlis_self_understanding import self_understanding_wish_answer
     from cocolon_meaning_experience_engine.natural_reply_cognition import (
         read_past_self_assessment, source_context_allows_finite_hints,
     )
@@ -1729,7 +1730,9 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     # Keep the written sentences for the Piece, including their exact spacing.
     sentences = tuple(sentence.rstrip(OPEN_FOCUS_STATEMENT_STOPS).strip() for sentence in written)
     focus = _OPEN_SELF_UNDERSTANDING.fullmatch(sentences[-1])
-    wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer.source.answer_text_private.strip())
+    answer_text = answer.source.answer_text_private.strip()
+    qualified = self_understanding_wish_answer(answer_text, focus['activity']) if focus else None
+    wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(qualified.clause if qualified else answer_text)
     # The attached answer shares the focus paragraph. Only a separate action takes another paragraph.
     if (not 1 <= len(sentences) <= 3 or len(_saved_open_focus_paragraphs(memo)) + bool(action) > 3
             or focus is None or wish is None
@@ -1763,11 +1766,20 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         appraisal = read_past_self_assessment(previous)
         is_written_appraisal = (frame.modality == 'uncertain' and appraisal is not None
                                 and (is_preference or not appraisal.endswith('好きだ')))
-        if not (is_established_preference or is_written_appraisal):
+        # A first-person insight can state a present conditional wish. Require
+        # its saved wish frame and the written condition and discovery together.
+        discovery = re.fullmatch(
+            r'(?P<condition>[^。!?！？「」『』はが]{2,95}?)(?:なら(?:ば)?|たら)[、，,]?'
+            r'(?P<aim>自分[^。!?！？「」『』、，,はが]{1,45})たいと(?:気づいた|気づきました)', previous)
+        is_written_wish = (qualified is not None and qualified.denial is not None
+                           and frame.predicate_kind == 'wish' and frame.modality == 'wish'
+                           and frame.time_scope == 'current_input' and discovery is not None
+                           and source_context_allows_finite_hints(discovery['condition'], discovery['aim']))
+        if not (is_established_preference or is_written_appraisal or is_written_wish):
             return None
     if action:
-        # The saved question replay accepts this field only as one independent
-        # performed action. Preserve its exact source alongside the memo.
+        # The saved Home question already checked that this field is separate
+        # from its open focus. Keep the authored action or wish verbatim.
         if action != thread.original.normalized_current_input.get('memo_action'):
             return None
         written += (action,)

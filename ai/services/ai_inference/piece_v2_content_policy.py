@@ -750,7 +750,7 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
     from cocolon_meaning_experience_engine.piece_refined import (
         PieceRefinedMeaning, PieceRefinedPlan, PieceCorrectedSourceSnapshot, refined_source_ref,
         refined_meaning_parts, refined_source_roles, validate_feeling_circumstance_body,
-        relative_feeling_anchor_blocks, answered_self_understanding_paragraphs,
+        relative_feeling_anchor_blocks, answered_self_understanding_paragraphs, answered_wish_clauses,
         grouped_answered_thought_blocks,
     )
     from piece_v2_contract import validate_piece_text_binding
@@ -800,8 +800,10 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
         offset += len(source_blocks)
         if len(blocks) != len(source_blocks):
             raise unavailable('piece_model_block_partition')
-        if (type(part) is PieceDeepInsightAnswerMeaning and part.bound_complete_clause
-                and blocks != source_blocks):
+        exact_answer = (type(part) is PieceDeepInsightAnswerMeaning and part.bound_complete_clause
+                        or type(meaning) is PieceRefinedMeaning and part is meaning.supplemental
+                        and bool(answered_wish_clauses(meaning.source)))
+        if exact_answer and blocks != source_blocks:
             raise unavailable('piece_model_meaning_unassessed_or_changed')
         # Only a completed Piece may resolve this relative time expression.
         # Check the exact licensed surface before reviewing the original answer.

@@ -1156,3 +1156,36 @@ def test_natural_refined_invalidated_consumed_history_is_rejected(
         assert result.get('message')=='PIECE_CONFLICT',result
         assert _piece_state(db)==before
     finally:db.query('ROLLBACK')
+
+
+def test_selected_wish_and_scoped_denial(natural_refined_db, monkeypatch):
+    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
+    from piece_v2_preview_service import _model_source_request
+
+    memo = ('手話サークルで、発表の順番を先に選べるなら自分のペースで参加したいと気づきました。'
+            'どんな場面なら進行役を引き受けたくなるのかはまだ分からない。')
+    action = '次に集まるとき、自分が参加する順番だけは相談したいです。'
+    wish = '参加する順番を自分で選べる日なら、進行役を引き受けたいです。'
+    denial = 'みんなの役の決め方を変えたいわけではありません。'
+    answer = wish + denial
+    received = '手話サークルで、参加する順番を自分で選びたいと感じているんですね。'
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier='premium',
+        case_id='scoped-role-wish', memo_text=memo, action_text=action, first_answer=answer,
+        selection='自己理解', paid_reply_bodies=(received, received))
+    assert handoff.supplemental.answer_text_private == answer
+    assert state['completed_dto']['meaning_updated']
+    meaning, plan = piece_model_source_plan(_model_source_request(handoff, {'requested_format': None}),
+                                            realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    assert handoff.answered_self_understanding.question_id == state['initial_dto']['pending_question']['question_id']
+    for invalid_answer in (wish, denial, wish + 'みんなの役の決め方を変えたいです。',
+                           '進行役を引き受けました。' + denial, 'みんなは進行役を引き受けたいです。' + denial):
+        with pytest.raises(PieceContractError):
+            realize_piece_model_artifact(meaning, plan, body_blocks=(memo, action, invalid_answer), tier='premium',
+                requested_format=None, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+    blocks = [memo, action, answer]
+    seen = _provider(monkeypatch, state['case_id'], blocks, realization_profile=MODEL_MEMO_SELECTION_PROFILE,
+                     qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1
