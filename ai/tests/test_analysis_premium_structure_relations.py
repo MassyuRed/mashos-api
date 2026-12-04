@@ -71,11 +71,9 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
         row = [(by_text[quote], quote)]
         title = quote
         if quote == action and separate_outcome:
-            first, _, second = quote.partition('。')
-            title = first + '。'
-            row = [(by_text[quote], title)]
-            if cite_outcome:
-                row.append((by_text[quote], second))
+            sentences = [sentence + '。' for sentence in quote.removesuffix('。').split('。')]
+            title = sentences[0]
+            row = [(by_text[quote], sentence) for sentence in (sentences if cite_outcome else sentences[:1])]
         by_root.append([row])
         evidence = [dict(field=field, quote=text) for field, text in row]
         plan['nodes'].append(dict(node_id=node_id, units=[dict(evidence=evidence)]))
@@ -348,6 +346,52 @@ def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(a
     assert witness['settlement']['field'] == 'memo' and witness['settlement']['quote'] == action
     assert len({witness[key]['record_ref'] for key in ('settlement', 'first_grounding', 'second_grounding')}) == 3
     assert question not in str(review)
+
+
+LACQUER_CASES = ('乾燥時間に余裕があったので、私は漆器の追加注文を引き受けた。',
+                 '乾燥時間に余裕がなかったので、私は棚板の再塗装を断った。',
+                 '搬入期限に間に合ったので、私は朝市の器渡しを引き受けた。',
+                 '搬入期限に間に合わなかったので、私は木地の引き取りを断った。')
+MORNING_DELIVERY = ('私は、乾燥時間と搬入期限を両立できると判断して、台車での午前搬入を選び、'
+                    '実際に乾燥時間と搬入期限を両立できました。')
+EVENING_DELIVERY = '私は乾燥時間も搬入期限も守れると考えて、川沿いの夕方便を選びました。実際にどちらも守れました。'
+DELIVERY_APPRAISAL = '当時はこの選択に納得していましたが、今は帰りの積み下ろしが負担です。'
+
+
+@pytest.mark.parametrize('later, admitted, cite_all', [
+    (EVENING_DELIVERY, True, True),
+    (EVENING_DELIVERY + DELIVERY_APPRAISAL, True, True),
+    (EVENING_DELIVERY + '振り返った今の私には川沿いの夜道が気がかりです。', True, True),
+    (EVENING_DELIVERY + DELIVERY_APPRAISAL, False, False),
+    (EVENING_DELIVERY.replace('どちらも守れました', 'どちらも守れそうです') + DELIVERY_APPRAISAL, False, True),
+    (EVENING_DELIVERY.replace('どちらも守れました', '搬入期限しか守れませんでした'), False, True),
+    (EVENING_DELIVERY.replace('川沿いの夕方便を選びました', '妹が川沿いの夕方便を選びました'), False, True),
+    (EVENING_DELIVERY + DELIVERY_APPRAISAL.replace('今は', '今は妹にとって'), False, True),
+    (EVENING_DELIVERY + DELIVERY_APPRAISAL.replace('負担です', '負担になりそうです'), False, True),
+])
+def test_accumulating_coexistence_keeps_the_original_figures_and_only_cited_actual_results(later, admitted, cite_all):
+    snapshot = source_snapshot(6)
+    for index, (member, note) in enumerate(zip(snapshot['members'], (*LACQUER_CASES, MORNING_DELIVERY, later), strict=True)):
+        member['original'].update(memo=note if index < 4 else '', memo_action='' if index < 4 else note)
+    artifact, _, _ = _artifact(later, snapshot, authored_axes=False, recover_witnessed_structures=True,
+                               separate_outcome=True, cite_outcome=cite_all)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert [axis['title'] for axis in graph['overview']['primary_structures']] == ['乾燥時間', '搬入期限']
+    assert {(edge['from_ref'], edge['to_ref']) for edge in graph['edges']} == {('n1', 'n2'), ('n3', 'n4')}
+    review = artifact.private_evidence()['graph']['meaning_review']['structure_relations']
+    assert [view['description'] for view in review['views']] == ([later] if admitted else []) + [MORNING_DELIVERY]
+    assert all((view['kind'], view['first_index'], view['second_index']) == ('COEXISTENCE', 0, 1)
+               for view in review['views'])
+    witness = review['witnesses'][0]
+    if admitted:
+        result = witness['confirmed_outcome']
+        assert later[result['start']:result['end']] == result['quote'] == 'どちらも守れました'
+    if admitted and later.count('。') == 3:
+        appraisal = witness['recorded_appraisal']
+        assert appraisal['record_ref'] == snapshot['members'][-1]['original']['id']
+        assert later[appraisal['start']:appraisal['end']] == appraisal['quote'] == later.removeprefix(EVENING_DELIVERY)
+    else:
+        assert 'recorded_appraisal' not in witness
 
 
 def test_explicit_settlement_without_independent_acceptance_and_refusal_is_not_enough():

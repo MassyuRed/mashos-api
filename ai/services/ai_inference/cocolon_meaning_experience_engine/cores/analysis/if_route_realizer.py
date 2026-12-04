@@ -1051,12 +1051,14 @@ def _realize_model_set(prepared, response, packet):
         digest = commitment([set_id, proposal['scenario_id']])[7:]
         scenario_ref, graph_id = 'analysis-if-scenario:' + digest + '@1', 'hypothetical:' + digest
         condition_ids, bound_constraints, conditions = set(), set(), []
+        condition_choice_refs = set()
         for condition in proposal['required_conditions']:
             _require(_keys(condition, 'condition_id text source_refs')
                      and _text(condition['condition_id'], 100) and condition['condition_id'] not in condition_ids,
                      'analysis_if_model_packet_invalid')
             condition_ids.add(condition['condition_id'])
             refs = _model_source_numbers(condition['source_refs'], source_refs)
+            condition_choice_refs.update(alternatives.intersection(refs))
             text = condition['text']
             if constraint_refs.intersection(refs):
                 _require(len(refs) == 1 and refs[0] not in bound_constraints
@@ -1112,6 +1114,10 @@ def _realize_model_set(prepared, response, packet):
             nodes.append(dict(node_id=node['node_id'], step_kind=node['step_kind'], origin=node['origin'],
                               source_refs=refs, unknown_reasons=node['unknown_reasons']))
             visible_nodes.append(dict(node_ref=node['node_id'], origin=node['origin'], visible_label=text))
+        # A condition may cite this option's source in addition to general material.
+        # A different person-authored option cannot establish a condition for this route.
+        _require(not condition_choice_refs or condition_choice_refs == {authored_choice},
+                 'analysis_if_model_constraint_unbound')
         _require(not remaining_anchors, 'analysis_if_model_anchor_unbound')
         _require('OBSERVED_ANCHOR' in origins and 'UNKNOWN' in origins
                  and bool(origins & {'USER_CHOICE', 'SIMULATED_EXTENSION'}), 'analysis_if_model_packet_invalid')

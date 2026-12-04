@@ -782,6 +782,30 @@ def test_answer_alone_has_private_provenance_and_can_supply_a_follow_up():
     assert rejected.disposition == "rejected"
 
 
+def test_unanswered_days_preserve_answered_conditions_for_a_different_reflection():
+    quote = "音の手本を先に聴けるなら"
+    old = {"id": ANSWER_ID, "source_version": VERSION, "question_text": "どんな条件なら聞き分け役を引き受けたいですか？",
+           "answer_text": quote + "、鳥の声の聞き分け役を引き受けたいです。", "answered_at": STAMP}
+    unanswered = [{"question_text": f"{day}日目の予定はどこから決めますか？",
+                   "answer_text": None, "answered_at": None} for day in range(1, 9)]
+    prior = [*unanswered, old]
+    plan = ask(focus="PREFERENCE", source="a9", quote=quote, ask="どの声から自分で聞き分けてみたいか")
+    body = "手本を聴いたあと、どの声から自分で聞き分けてみたいですか？"
+    result, calls = run(material(prior=prior), plan, body)
+    assert result.disposition == "selected"
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert result.candidate.receipt["source_id"] == ANSWER_ID
+    assert [row["answer_source"] for row in calls[0][1]["previous_questions"]] == [None] * 8 + ["a9"]
+
+    # The records lane can cite up to eight admitted answers, even with many more on file.
+    older = [{**old, "id": f"00000000-0000-0000-0000-{index:012d}",
+              "question_text": f"{index}回目の練習はどうでしたか？", "answer_text": "気楽でした。"}
+             for index in range(1, 9)]
+    prepared, sources = prepare_question_material(material(prior=[*prior, *older]), lane="records", theme=None)
+    assert list(sources) == [f"a{i}" for i in range(9, 17)]
+    assert prepared["previous_questions"][-1]["answer_source"] is None
+
+
 @pytest.mark.parametrize(("reader_fields", "extracted", "premise_fields", "comparison_fields",
                           "expected", "calls_expected"), [
     ({"source": "a1", "evidence": "意見が違っても本音を言えるときです。"},

@@ -5250,7 +5250,7 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
 
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
-    from .structure_relations import retrospective_answer_fields, written_structure_factors
+    from .structure_relations import retrospective_answer_fields, settlement_sentences, written_structure_factors
 
     if (material.get('history_stage') or prepared.map_correction_sources_json
             or len(material['records']) < 5 or len(edges) > 46):
@@ -5263,31 +5263,43 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
                    for field in fields.values())):
         return []
     sentences = _semantic_display_sentences(material)
-    settlements, choices = [], []
+    settlements, choices, witnessed_answers = [], [], set()
     for index, node in enumerate(nodes):
         if node['perspective'] != 'SELF' or len(node['units']) != 1:
             continue
         unit, = node['units']
         if (unit['source_mode'] not in ('RECORDED', 'PERSON_JUDGMENT')
-                or unit['unknowns'] or len(unit['evidence']) != 1):
+                or unit['unknowns'] or not unit['evidence']):
             continue
-        root, = unit['evidence']
-        field, quote = fields[root['field']], root['quote']
-        if field['text'] != quote or not field.get('fragment_is_complete_field', True):
+        evidence = unit['evidence']
+        field = fields[evidence[0]['field']]
+        quote = field['text']
+        if not field.get('fragment_is_complete_field', True):
+            continue
+        if len(evidence) > 1:
+            if (unit['source_mode'] != 'RECORDED' or any(root['field'] != field['field'] for root in evidence)
+                    or [root['quote'] for root in evidence] != settlement_sentences(quote)):
+                continue
+        elif evidence[0]['quote'] != quote:
             continue
         if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(quote)):
-            if answer_fields and (field['field'] not in answer_fields or unit['source_mode'] != 'RECORDED'):
-                return []
+            if field['field'] in answer_fields:
+                if unit['source_mode'] != 'RECORDED':
+                    return []
+                witnessed_answers.add(field['field'])
             settlements.append(factors)
+        if len(evidence) > 1:
+            continue
         if (field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo' and _CHOICE_LINK.search(quote)
                 and (choice := _bound_choice(field, quote, sentences, allow_written_negative=True))):
             condition, action, _, _ = choice
             if (quote.startswith(condition) and action.startswith('私は')
                     and unit['fact'] == quote and node['title'] == quote):
                 choices.append((index, node['node_id'], quote, choice))
-    if len(settlements) != 1:
+    if (not settlements or witnessed_answers != answer_fields
+            or len({frozenset(pair) for pair in settlements}) != 1):
         return []
-    factors, = settlements
+    factors = settlements[0]
     groups = []
     for factor, other in (factors, factors[::-1]):
         condition_prefix = re.compile(re.escape(factor) + r'(?:は|が|を|に|で|なら|まで).+')

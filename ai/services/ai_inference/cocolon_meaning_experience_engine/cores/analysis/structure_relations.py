@@ -37,12 +37,18 @@ class WitnessedStructureRelation:
     second_factor: OriginalSpan = field(repr=False)
     selected_option: OriginalSpan = field(repr=False)
     confirmed_outcome: OriginalSpan | None = field(repr=False)
+    recorded_appraisal: OriginalSpan | None = field(repr=False)
 
 
 _FACTOR_PATTERN = r'[\w・ ]{2,32}'
 _FACTOR = re.compile(_FACTOR_PATTERN)
 _OPTION = r'(?P<option>[\w・ ]{2,40})'
 _OBSERVED_OUTCOME_LINK = r'(?:、実際に|ました。(?:実際に)?)'
+# Keep a change in the person's appraisal distinct from the recorded result.
+_POST_CHOICE_APPRAISAL = re.compile(
+    r'(?<=。)(?:(?:私は(?:当時|当初)|(?:当時|当初|そのとき)は)(?:この|その)選択に'
+    r'納得していましたが、(?:今の私には|今は)|(?:今の|振り返った今の)?私には)'
+    r'(?:(?![はがにもをと])[一-鿿々ァ-ヺーぁ-ゖ]){1,32}が(?:負担|気がかり)(?:です|でした)。$')
 _SELF = ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ', '自分')
 _OPTION_TIME_TOPIC = re.compile(r'^(?:今回|当時|当日|今日|昨日|[こそ]の(?:日|時))[はも]')
 _OPTION_SUBJECT = re.compile(
@@ -97,6 +103,9 @@ def _keeps_author_as_chooser(option):
 
 
 def _match_choice(text, first=None, second=None):
+    appraisal = _POST_CHOICE_APPRAISAL.search(text)
+    if appraisal:
+        text = text[:appraisal.start()]
     first_factor = rf'(?P<first>{re.escape(first) if first is not None else _FACTOR_PATTERN})'
     second_factor = rf'(?P<second>{re.escape(second) if second is not None else _FACTOR_PATTERN})'
     coexistence = re.fullmatch(
@@ -104,6 +113,12 @@ def _match_choice(text, first=None, second=None):
         rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=first)と(?P=second)を両立できました)。', text)
     if coexistence and _keeps_author_as_chooser(coexistence['option']):
         return 'COEXISTENCE', coexistence
+
+    both_kept = re.fullmatch(
+        rf'私は、?{first_factor}も{second_factor}も守れると考えて、'
+        rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>どちらも守れました)。', text)
+    if both_kept and _keeps_author_as_chooser(both_kept['option']):
+        return 'COEXISTENCE', both_kept
 
     established_priority = re.fullmatch(
         rf'私は、{second_factor}より{first_factor}を優先して、{_OPTION}を選び'
@@ -175,22 +190,31 @@ def admit_witnessed_structure_relation(fields, first, second, settlement, answer
         start, end = match.span(name)
         return OriginalSpan(settlement.field_number, start, end, match[name])
 
+    appraisal = _POST_CHOICE_APPRAISAL.search(settlement.quote)
     return WitnessedStructureRelation(kind, first.ref, second.ref, settlement,
         first_grounding, second_grounding, located_span('first'), located_span('second'),
-        located_span('option'), located_span('outcome') if match['outcome'] is not None else None)
+        located_span('option'), located_span('outcome') if match['outcome'] is not None else None,
+        OriginalSpan(settlement.field_number, *appraisal.span(), appraisal[0]) if appraisal else None)
 
 
-def _complete_two_sentence_settlements(fields, choice_fields, roots):
-    """Pair adjacent, independently cited choice and outcome from one original field."""
+def settlement_sentences(text):
+    sentences = re.findall(r'[^。]+。', text)
+    return sentences if 2 <= len(sentences) <= 3 and ''.join(sentences) == text else []
+
+
+def _complete_sentence_settlements(fields, choice_fields, roots):
+    """Combine independently cited sentences from a single complete field."""
     for number in choice_fields:
         text = fields[number]['text']
-        if text.count('。') != 2 or not text.endswith('。'):
-            continue
-        boundary = text.index('。') + 1
-        choice = OriginalSpan(number, 0, boundary, text[:boundary])
-        outcome = OriginalSpan(number, boundary, len(text), text[boundary:])
-        if choice in roots and outcome in roots:
-            yield OriginalSpan(number, 0, len(text), text)
+        received = settlement_sentences(text)
+        start = 0
+        for sentence in received:
+            end = start + len(sentence)
+            if OriginalSpan(number, start, end, sentence) not in roots:
+                break
+            start = end
+        if start == len(text) and received:
+            yield OriginalSpan(number, 0, start, text)
 
 
 def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes):
@@ -242,7 +266,7 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
                  for unit in node['units'] if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
                  for root in unit['evidence']}
     candidates.update(span for span in confirmed if span and span.field_number in answer_fields)
-    candidates.update(_complete_two_sentence_settlements(fields, complete_fields | answer_fields, confirmed))
+    candidates.update(_complete_sentence_settlements(fields, complete_fields | answer_fields, confirmed))
     pairs = tuple(combinations(structures, 2))
     views, witnesses = [], []
     for settlement in sorted(candidates, key=lambda span: (span.field_number, span.start), reverse=True):
@@ -259,6 +283,8 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
                 first_grounding=private_span(proof.first_grounding), second_grounding=private_span(proof.second_grounding),
                 first_factor=private_span(proof.first_factor), second_factor=private_span(proof.second_factor),
                 selected_option=private_span(proof.selected_option), confirmed_outcome=private_span(proof.confirmed_outcome)))
+            if proof.recorded_appraisal is not None:
+                witnesses[-1]['recorded_appraisal'] = private_span(proof.recorded_appraisal)
             if len(views) == MAX_RELATIONS:
                 break
         if len(views) == MAX_RELATIONS:

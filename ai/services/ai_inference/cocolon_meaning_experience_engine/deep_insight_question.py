@@ -570,7 +570,8 @@ def prepare_question_material(material, *, lane, theme, choose_theme=choice, exc
             continue
         key = f"a{i}"
         answer = _excerpt(previous["answer_text"], 550)
-        if i <= 8 and answer and previous["answered_at"]:
+        # Unanswered questions still constrain repeats but do not use an answer slot.
+        if len(sources) < 8 and answer and previous["answered_at"]:
             append_source(key, _source(previous, field="answer", text=answer, recorded_at=previous["answered_at"]))
         item = {"question": question, "answer_source": key if key in sources else None,
                 "answered": bool(previous["answered_at"]), "theme": previous.get("theme")}
