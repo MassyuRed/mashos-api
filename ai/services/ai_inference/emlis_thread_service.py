@@ -308,6 +308,16 @@ def _observation_context_current(snapshot, payload):
     # alone. A preceding paid acknowledgement can still depend on history.
     if payload.get('first_skip_current_only') is True:
         return True
+    if payload.get('initial_original_only') is True:
+        thread = snapshot['thread']
+        data = thread['data']
+        if (payload.get('stage') == 'INITIAL' and thread['state'] == 'COMPLETED'
+                and snapshot['tier'] == data.get('started_tier') == data.get('evaluated_tier') == 'plus'
+                and payload.get('source_prefix_ref') == thread['source_prefix_ref']
+                and payload.get('context_ref') == _context_ref(snapshot)):
+            # The saved body used only this unchanged original. The thread
+            # still carries its broader source guards for write operations.
+            return True
     return (_generation_current(snapshot) and _context_current(snapshot, payload.get('context_guards', []))
             and payload.get('context_ref') == _context_ref(snapshot))
 
@@ -1984,6 +1994,7 @@ class EmlisThreadService:
                 # Keep the current reply if the optional paragraph cannot fit.
                 return reply
 
+        initial_original_only = bool(received and received['payload'].get('initial_original_only') is True)
         if received:
             check_writer_identity(received)
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
@@ -2141,9 +2152,20 @@ class EmlisThreadService:
                 if received != candidate:
                     provider_evidence.setdefault('provider_reply_text', candidate.text)
                     candidate = validate_reply(received, material)
+            # The provider must have seen just this original, and no later
+            # renderer can have added to the confirmed text. Keep the proof
+            # with the receipt so a response-save retry has the same scope.
+            initial_original_only = (initial_final and not correcting and not current_only and not next_question
+                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and writer_context == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+                and [row['scope'] for row in writer_material['records']] == ['CURRENT_INPUT']
+                and not writer_material['user_frame_feedback'] and not history_line
+                and not t['data'].get('context_feedback') and not t['data'].get('frame_target_dependencies')
+                and 'provider_reply_text' not in provider_evidence)
             event = _event("OPERATION", {"stage": "NATURAL_REPLY_RECEIVED",
                 "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
                 "response_stage": response_stage, "reply": asdict(candidate),
+                **({'initial_original_only': True} if initial_original_only else {}),
                 **provider_evidence, **writer_identity}, t)
             try:
                 snapshot = await self._commit(user_id, snapshot, copy.deepcopy(t), [event], finishing_attempt=t["active_attempt_id"])
@@ -2245,6 +2267,7 @@ class EmlisThreadService:
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
             "context_guards": t["data"].get("context_guards", []),
             **({'first_skip_current_only': True} if current_only else {}),
+            **({'initial_original_only': True} if initial_original_only else {}),
             **({'kokoro_comparison': comparison} if comparison else {}),
             **({'kokoro_reply': kokoro_reply} if kokoro_reply else {}),
             **({'previously_received_sections': previously_received} if previously_received else {}),

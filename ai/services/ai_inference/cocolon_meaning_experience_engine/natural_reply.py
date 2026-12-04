@@ -4619,6 +4619,12 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text, *
     if visible is None:
         return text
     selected = set(original.get('emotions', ()))
+    if (selected == {'喜び'} and '弱々しい' not in source_text
+            and any(item.get('type') == '喜び' and item.get('strength') == 'weak'
+                    for item in original.get('emotion_details', ()))):
+        diminished = re.search(r'弱々しい(?:けれど[、，]?[ \t]*確かに感じる)?(?=喜び)', visible)
+        if diminished and text[diminished.start():diminished.end()] == diminished.group():
+            return text[:diminished.start()] + text[diminished.end():]
     if (selected == {'平穏'} and written.strip()
             and not (_INITIAL_AUTHORED_CALM.search(source_text) or _INITIAL_AUTHORED_RELIEF.search(source_text))):
         occasion = _INITIAL_CALM_TIED_TO_EVENT.search(visible)

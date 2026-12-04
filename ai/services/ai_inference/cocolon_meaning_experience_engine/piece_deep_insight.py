@@ -88,7 +88,8 @@ def build_deep_insight_answer_meaning(source: PieceDeepInsightSourceSnapshot) ->
         PieceSourceSnapshot(source.original.owner_id, source.question_id, SOURCE_VERSION, source.answer_text),
         expected_owner_id=source.original.owner_id, expected_saved_input_id=source.question_id,
         expected_source_version=SOURCE_VERSION,
-        bound_complete_clause=_has_written_object_and_wish(source.answer_text))
+        bound_complete_clause=_has_written_object_and_wish(source.answer_text),
+        supplemental_paragraphs=True)
     encoding = 'CMEE_PIECE_DEEP_INSIGHT_ANSWER_FRAME_UTF8_V1'
     prefix = f'{encoding}\n{source_ref}\n'.encode()
     raw = prefix + parsed.envelope.raw_utf8

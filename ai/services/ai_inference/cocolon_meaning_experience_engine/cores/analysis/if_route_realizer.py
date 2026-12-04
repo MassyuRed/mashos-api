@@ -1030,10 +1030,11 @@ def _require_directed_scenario(nodes, edges):
 def _stated_end_deadline(text, *, constraint=False):
     """Read the stated event end and, for an action-specific constraint, its action."""
     deadline = re.match(r'(?P<event>[^、。，．！？\r\n]{2,24}?)(?:が|の)?'
-                        r'(?:終わる|終了する)(?:前|まで)に', text)
+                        r'(?:終わる|終了する)(?P<limit>前|まで)に', text)
     if deadline is None:
         return None
     action = None
+    notice_at_end = None
     if constraint and not re.fullmatch(
         r'(?:[、， \t　]*(?:済ませる|終える|完了する)(?:こと|必要が(?:ある|あります))?)?[。．.]?',
         text[deadline.end():],
@@ -1044,15 +1045,30 @@ def _stated_end_deadline(text, *, constraint=False):
         wish = re.fullmatch(r'[、， \t　]*(?P<action>[^。．、，！？「」『』はがも\r\n]{1,64}を'
                             r'[^。．、，！？「」『』はがもを\r\n]{1,24}?)たい(?:です)?[。．.]?',
                             text[deadline.end():])
-        if wish is None or not source_context_allows_finite_hints(wish['action']):
+        if wish is None:
             return None
-        if re.search(r'ない|なく|ずに|避け|控え|やめ|止め', wish['action']):
+        stem = wish['action'].strip()
+        # A final 知らせ means notifying someone. Keep the rest of the
+        # clause under the uncertainty check, including any embedded 知らない.
+        if not source_context_allows_finite_hints(stem.removesuffix('知らせ')):
             return None
-        action = re.compile(re.escape(wish['action'].strip()) + r'(?:る|ます)[。．.]?\Z')
+        if re.search(r'ない|なく|ずに|避け|控え|やめ|止め', stem):
+            return None
+        action = re.compile(re.escape(stem) + r'(?:る|ます)[。．.]?\Z')
+        subject, verb = stem.rsplit('を', 1)
+        if verb in {'伝え', '知らせ'} and deadline['limit'] == '前':
+            event = deadline['event']
+            # A later clause may refer to the same class as just 教室.
+            # Require a boundary so that 別の教室 is never that reference.
+            event_names = re.escape(event) + ('|教室' if event.endswith('教室') and event != '教室' else '')
+            delivery = re.compile(rf'(?<![一-鿿ぁ-ゖァ-ヺー])(?:{event_names})(?:の)?(?:終了時|が終わる時)に'
+                                  r'(?:[、，]?[ \t\u3000]*(?:全員|参加者|来場者|希望者)(?:に|へ))?'
+                                  r'[、， \t\u3000]*(?:配布する|配る|手渡す|渡す|届ける|知らせる|伝える)[。．.]?\Z')
+            notice_at_end = subject, delivery
     after_end = re.compile(rf'{re.escape(deadline["event"])}(?:が|の)?'
                            r'(?:終わってから|終わった(?:後|あと|直後)|'
                            r'終了(?:後|直後|してから|した(?:後|あと|直後)|し[、，]))')
-    return after_end, action
+    return after_end, action, notice_at_end
 
 
 def _misses_action_deadline(actions, after_end, stated_action):
@@ -1214,9 +1230,15 @@ def _realize_model_set(prepared, response, packet):
             # A later follow-up may take place after the event. Reject a route whose
             # every possible first action already starts past the person's deadline.
             first_steps = actions.keys() - later_steps
-            for after_end, stated_action in deadlines:
+            for after_end, stated_action, notice_at_end in deadlines:
                 if stated_action is not None:
                     invalid_ai_choice |= _misses_action_deadline(actions.values(), after_end, stated_action)
+                    if notice_at_end:
+                        subject, delivery = notice_at_end
+                        if (any(subject in text and delivery.search(text) for text in actions.values())
+                                and not any(stated_action.search(text) and not after_end.match(text)
+                                            and not delivery.search(text) for text in actions.values())):
+                            invalid_ai_choice = True
                 elif (all(after_end.match(actions[ref]) for ref in first_steps)
                         or (action_count == 1 and after_end.match(label))):
                     invalid_ai_choice = True

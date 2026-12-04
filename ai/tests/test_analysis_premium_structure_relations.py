@@ -351,6 +351,26 @@ def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(a
     assert question not in str(review)
 
 
+@pytest.mark.parametrize('question, expected', [
+    ('その日の選択をどう決めましたか？', True),
+    ('もしよければ、その日の選択をどう決めましたか？', True),
+    ('架空の場面では何を選びましたか？', False),
+    ('もし同じように頼まれたら、どうしたいですか？', False),
+])
+def test_map_uses_an_actual_choice_instead_of_a_hypothetical_reflection(question, expected):
+    notes = ('手袋が使えたので、私は温室の苗の移動を引き受けた。',
+             '手袋が破れていたので、私は温室の苗の移動を断った。')
+    snapshot = source_snapshot(3, tier='plus')
+    snapshot['members'][0]['original'].update(memo=notes[0], memo_action='')
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    _as_answer(snapshot['members'][1], notes[1], question)
+    artifact, _, _ = _artifact(notes[1], snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert bool(graph['overview']['primary_structures']) is expected
+    assert bool(graph['edges']) is expected
+    assert notes[1] in graph['nodes'][1]['explanation']
+
+
 LACQUER_CASES = ('乾燥時間に余裕があったので、私は漆器の追加注文を引き受けた。',
                  '乾燥時間に余裕がなかったので、私は棚板の再塗装を断った。',
                  '搬入期限に間に合ったので、私は朝市の器渡しを引き受けた。',
@@ -1287,7 +1307,7 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
 
 
 @pytest.mark.parametrize('captured', [True, False], ids=['captured', 'current-only'])
-@pytest.mark.parametrize('counter_source', ['new-record', 'new-answer', 'new-record-reason-last'])
+@pytest.mark.parametrize('counter_source', ['new-record', 'new-answer', 'new-record-reason-last', 'hypothetical-then-record'])
 @pytest.mark.parametrize('answer', [
     None,
     '手袋が破れていたので、私は温室の苗の移動を断った。',
@@ -1323,14 +1343,14 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
             [ref, OWNER, f'2026-11-{index + 11:02d}T01:00:00', text, '', ['生活'], ['平穏'], '[]'])
         return ref
 
-    def save_answer(index, body):
+    def save_answer(index, body, question=None):
         question_id = str(UUID(int=991 + index))
         issued = db.query('''insert into public.deep_insight_questions
             (id,user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key)
             values ($1,$2,'theme','人間関係',$3,(now() at time zone 'Asia/Tokyo')::date-$6::integer,
                 now()-make_interval(days=>$6::integer),$4,$5)''',
-            [question_id, OWNER, '苗の移動を引き受けるか決めたとき、何を確かめましたか？' if index == 1
-             else '苗の移動を断った場面で何を考えましたか？', f'theme-key-{index}', f'theme-text-{index}', 3 - index])
+            [question_id, OWNER, question or ('苗の移動を引き受けるか決めたとき、何を確かめましたか？' if index == 1
+             else '苗の移動を断った場面で何を考えましたか？'), f'theme-key-{index}', f'theme-text-{index}', index if question else 3 - index])
         assert 'code' not in issued, issued
         saved_answer = asyncio.run(service._rpc('deep_insight_answer',
             dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=body)))
@@ -1445,17 +1465,37 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
     counteranswer = counter_source == 'new-answer'
     contrary_text = ('私は温室の苗の移動を断りました。手袋が使えたからです。'
                      if counter_source != 'new-record' else notes[2])
+    prior_id = initial['report_id']
+    if counter_source == 'hypothetical-then-record':
+        imagined_text = '手袋が使えたので、私は温室の苗の移動を断った。'
+        imagined = save_answer(5, imagined_text, '架空の場面では何を選びましたか？')
+        retained = asyncio.run(service.ensure_map(OWNER, model_source=source))
+        prior_id = retained['report_id']
+        assert prior_id and retained['has_visible_content']
+        criteria = lambda payload: [axis['description'] for axis in payload['meta']['overview']['primary_structures']]
+        assert criteria(retained) == criteria(initial)
+        assert not db.query('select source_refs from analysis_history_internal.disproven_retained_map')['rows']
+        stored, = db.query('select answer_text from public.deep_insight_questions where user_id=$1 and id=$2',
+                           [OWNER, imagined])['rows']
+        assert stored['answer_text'] == imagined_text
+        current = client.get('/self-structure/latest?ensure=false').json()
+        assert current['report_id'] == prior_id and criteria(current) == criteria(initial)
+        if captured:
+            assert_detail(monthly=True)
+    count_before_counter = notify.await_count
     contrary = save_answer(3, contrary_text) if counteranswer else insert(3, contrary_text)
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     with pytest.raises(AnalysisMapContentUnavailable, match=service.NO_ACCEPTED_MAP_STRUCTURE):
         asyncio.run(refresh_myprofile_latest_report(user_id=OWNER, trigger='emotion_submit'))
     assert_current(False)
     marker, = db.query('select source_refs,prior_id from analysis_history_internal.disproven_retained_map')['rows']
-    assert marker['prior_id'] == initial['report_id']
+    assert marker['prior_id'] == prior_id
     assert set(marker['source_refs']) == set(original_refs) | {contrary}
-    assert notify.await_count == 1
+    assert notify.await_count == count_before_counter
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
+    if counter_source == 'hypothetical-then-record':
+        return
     for status, error in [('failed', service.NO_ACCEPTED_MAP_STRUCTURE),
                           ('failed', 'analysis_model_source_unavailable'), ('queued', None)]:
         queue_result.update(status=status, last_error=error)

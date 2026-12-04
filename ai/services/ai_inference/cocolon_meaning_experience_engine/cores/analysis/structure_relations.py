@@ -62,6 +62,19 @@ _OPTION_RELATIVE_CLAUSE = re.compile(
     r'[一-鿿々ァ-ヺー][\w・ ]*')
 
 
+_EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
+    r'(?:^|[、，。])\s*(?:仮に|もし(?!よければ|よろしければ|よかったら|差し支えなければ|可能なら)'
+    r'(?=[^。！？?]{1,80}(?:たら|なら|とすれば|場合)))|(?:架空|仮想|仮定)の(?:場面|状況)')
+
+
+def choice_evidence_fields(material):
+    """Keep explicitly imagined answers available as text, outside completed-choice evidence."""
+    imagined_records = {record['record'] for record in material.get('records', ())
+                        if _EXPLICIT_HYPOTHETICAL_QUESTION.search(record.get('deep_insight_question', ''))}
+    return [field for field in material['fields'] if field['source_role'] != 'USER_DEEP_INSIGHT_ANSWER'
+            or field['record'] not in imagined_records]
+
+
 def retrospective_answer_fields(material):
     from ...natural_reply_cognition import source_context_allows_finite_hints
 

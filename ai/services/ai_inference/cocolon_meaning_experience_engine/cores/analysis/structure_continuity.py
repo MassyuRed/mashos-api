@@ -215,6 +215,8 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
         _semantic_display_sentences, _semantic_map_evidence,
     )
 
+    from .structure_relations import choice_evidence_fields
+
     if prepared.active_source_updates or prepared.map_correction_sources_json:
         return {}, {}
     candidates = [(index, proof) for index, proof in enumerate(previous) if proof.get('choice_group')]
@@ -223,7 +225,7 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
     material = json.loads(prepared.material_json)
     sentences = _semantic_display_sentences(material)
     choices_by_root, scopes_by_root, records_by_outcome = {}, {}, {}
-    for field in material['fields']:
+    for field in choice_evidence_fields(material):
         quote = field['text']
         source = field['source_role'], field['field_path']
         is_answer = source == ('USER_DEEP_INSIGHT_ANSWER', 'memo')

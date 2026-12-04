@@ -4632,8 +4632,10 @@ def _unshown_original_choice_outcomes(prepared, material):
             or prepared.active_source_updates or prepared.map_correction_sources_json):
         return {}, {}
     omitted = {entry['field'] for entry in material['omitted_ranges']}
-    complete = {'fields': [field for field in json.loads(prepared.complete_choice_source_json)['fields']
-                           if field['field'] in omitted]}
+    from .structure_relations import choice_evidence_fields
+
+    parent = json.loads(prepared.complete_choice_source_json)
+    complete = {'fields': [field for field in choice_evidence_fields(parent) if field['field'] in omitted]}
     sentences = _semantic_display_sentences(complete)
     outcomes, scoped_outcomes = {}, {}
     for field in complete['fields']:
@@ -4683,6 +4685,8 @@ def _v3_unshown_choice_conflicts(material, nodes, bindings, unshown_outcomes):
 def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, *, existing=(), godan=False,
                                     unshown_outcomes=None, unshown_scopes=None, completed_answers=False):
     """Read independent opposite choices from complete original sentences."""
+    from .structure_relations import choice_evidence_fields
+
     if prepared.active_source_updates:
         return []
     # The saved correction already binds its target to specific record IDs.
@@ -4705,7 +4709,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                     if is_merge and answer_records and root['scalar_range'] == [0, len(root['quote'])]}
     # A full original sentence can disprove a comparison even if the model
     # did not select or classify it as a structural witness.
-    for field in material['fields']:
+    for field in choice_evidence_fields(material):
         if field['record'] in corrected_records:
             continue
         quote = field['text']
@@ -6359,8 +6363,10 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     raise
         if (merge_choice_view and bindings and not merge_choice_view.active_source_updates
                 and not merge_choice_view.map_correction_sources_json):
+            from .structure_relations import choice_evidence_fields
+
             comparison_outcomes = {target: list(outcomes) for target, outcomes in unshown_outcomes.items()}
-            for field in material['fields']:
+            for field in choice_evidence_fields(material):
                 if scoped := _scoped_concession_to_choice(field):
                     target, condition, outcome = scoped
                     comparison_outcomes.setdefault(target, []).append((condition, outcome))

@@ -31,6 +31,8 @@ FOCUS = ('私が今回の記録に残したいのは、終了時刻を確かめ�
          '字幕係を引き受けたわけではありません。')
 BACKGROUND = '教室で配る資料にページ番号を付けました。\n' * 25
 LATER_ANSWER = '私は担当する時間を選べる日なら、字幕係を手伝いたいです。'
+ANSWER_PARAGRAPHS = ('私は、来月の搬入を手伝いたいです。',
+    '私は、返却時刻が決まるまでは笛を貸したくないです。')
 LONG_SELECTION = dict(memo=BACKGROUND + FOCUS + '\n' + BACKGROUND.rstrip(),
     span='終了時刻を確かめてから字幕係を手伝いたい', question='字幕係を手伝うとき、時間について何を大切にしたいですか？',
     answer=LATER_ANSWER)
@@ -114,6 +116,9 @@ def application(linked_db, selection, monkeypatch):
 
 @pytest.mark.parametrize('selection,model_fields,blocks', [
     (ANSWER, (RECORD, ANSWER), (RECORD, ANSWER)),
+    *[pytest.param(separator.join(ANSWER_PARAGRAPHS), (RECORD, *ANSWER_PARAGRAPHS),
+                   (RECORD, *ANSWER_PARAGRAPHS), id='written-answer-paragraphs-' + name)
+      for name, separator in [('lf', '\n'), ('crlf', '\r\n'), ('unicode', '\u2029')]],
     pytest.param(LONG_SELECTION, (FOCUS, LATER_ANSWER),
         (FOCUS, LATER_ANSWER.replace('私は', '私は、', 1)), id='long-original-and-later-conditional-wish'),
     pytest.param(LONG_SELECTION | {

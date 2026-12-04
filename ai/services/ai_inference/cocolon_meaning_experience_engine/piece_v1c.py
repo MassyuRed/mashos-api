@@ -498,12 +498,14 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         # to the end, turn it into a standalone declaration, or drop its tail.
         pivot = intents[0] if intents else 0
         blocks = (ids[:pivot], ids[pivot:]) if pivot else (ids,)
+    from .piece_deep_insight import PieceDeepInsightAnswerMeaning
+    deep_insight_answer = type(meaning) is PieceDeepInsightAnswerMeaning
+    original = piece_source_text(meaning)
     if meaning.saved_snapshot is not None or (
-            type(meaning) is PieceSupplementalMeaning and meaning.active_range is None
-            and SAVED_PIECE_PARAGRAPH_BREAK.search(piece_source_text(meaning))):
+            (deep_insight_answer or type(meaning) is PieceSupplementalMeaning and meaning.active_range is None)
+            and SAVED_PIECE_PARAGRAPH_BREAK.search(original)):
         # Source-written lines and field boundaries own their paragraphs.
         # Keep their order without inferring a temporal or causal relation.
-        original = piece_source_text(meaning)
         paragraphs = []
         previous = None
         for node, evidence, sentence in zip(text_nodes, meaning.evidence, meaning.sentences, strict=True):
@@ -512,7 +514,11 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
                 paragraphs.append([])
             paragraphs[-1].append(node.node_id)
             previous = (evidence.field_path, sentence.source_end)
-        blocks = tuple(tuple(group) for group in paragraphs)
+        # A DeepInsight draft with the matching number of existing model
+        # slots remains reviewable after deployment. A mismatched count
+        # previously made the source ineligible before generation.
+        if not deep_insight_answer or len(blocks) != len(paragraphs):
+            blocks = tuple(tuple(group) for group in paragraphs)
     topic_qualified = _has_topic_qualification(meaning, tuple(duties))
     declaration = (bool(intents) and len(ids) == 1 and not meaning.expression_scopes and not topic_qualified
                    and not _has_declaration_uncertainty(meaning))

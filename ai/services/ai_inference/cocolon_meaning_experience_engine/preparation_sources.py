@@ -322,7 +322,8 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                 if not deep_insight or field == 'memo':
                     continue
             line_endings = (SAVED_PIECE_PARAGRAPH_SEPARATORS
-                            if item['role'] in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'} else '\r\n')
+                            if item['role'] in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER', DEEP_INSIGHT_ANSWER_ROLE}
+                            else '\r\n')
             offset = 0
             for line in text.splitlines(keepends=True):
                 body = line.rstrip(line_endings)

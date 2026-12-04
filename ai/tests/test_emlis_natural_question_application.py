@@ -3864,6 +3864,55 @@ def test_plus_initial_replay_preserves_own_appraisal_without_inventing_mixed_fee
         assert all(text in calls[0][-1]['content'] for text in former)
 
 
+@pytest.mark.parametrize('source', ['selection', 'authored', 'quoted'])
+def test_plus_uses_the_joy_without_grading_it_in_a_finished_reply(
+        natural_questions, qdb, monkeypatch, source):
+    from cocolon_meaning_experience_engine import natural_reply
+
+    current = '裁縫箱の取っ手を布にしました。'
+    old = '前回は裁縫箱の取っ手を革にしました。'
+    irrelevant = '朝食はスープにしました。'
+    action = '端切れを二枚に重ねた。'
+    raw = ('裁縫箱の取っ手を、前回使った革ではなく、今回は端切れを重ねて布にしましたね。'
+           'その小さな工夫を自分で成し遂げたこと、弱々しいけれど確かに感じる喜びを Emlis は受け取っています。')
+    expected = raw
+    if source == 'selection':
+        expected = raw.replace('弱々しいけれど確かに感じる', '')
+    elif source == 'authored':
+        current += '弱々しいけれど確かに感じる喜びだった。'
+    else:
+        raw = raw.replace('弱々しいけれど確かに感じる喜び', '「弱々しいけれど確かに感じる喜び」')
+        expected = raw
+    user, parent, _, _ = natural_questions(tier='plus', memo=current)
+    qdb.query("update public.emotions set memo_action=$2,emotions=array['喜び'],emotion_details=$3 where id=$1",
+              [parent, action, json.dumps([dict(type='喜び', strength='weak')])])
+    insert_past(qdb, user, old, days=2)
+    insert_past(qdb, user, irrelevant)
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': natural_reply.QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source_model = natural_reply.SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=natural_reply.QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source_model, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
+    wire, = calls
+    assert old in wire[-1]['content'] and irrelevant not in wire[-1]['content']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+
+
 def test_only_terminal_thought_reporting_does_not_link_initial_history():
     from cocolon_meaning_experience_engine.natural_reply import (
         _initial_history_scope, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
@@ -4178,6 +4227,82 @@ def test_paid_initial_history_does_not_use_only_the_common_decision_ending(
     assert result['current_observation']['text'] == (history_reply if eligible else current_reply)
     assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(('used_history', 'change'), [
+    (False, 'delete'), (False, 'edit'), (False, 'downgrade'), (False, 'legacy'),
+    (True, 'delete'), (True, 'edit'),
+])
+def test_saved_plus_reply_only_survives_a_change_to_unused_initial_history(
+        natural_questions, qdb, monkeypatch, used_history, change):
+    from cocolon_meaning_experience_engine import natural_reply
+
+    memo = '刺繍のボタンを青にしました。'
+    earlier = '前回の刺繍のボタンは赤にしました。' if used_history else '昼食はカレーにしました。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    prior_id = insert_past(qdb, user, earlier)
+    calls = []
+
+    def provider(request):
+        writer = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        calls.append(writer)
+        text = '刺繍のボタンを青に決めたのですね。選んだ色を聞けて、Emlisもうれしいです。'
+        if any(row['scope'] == 'PAST_RECORD' for row in writer['records']):
+            text += '前の記録では、刺繍のボタンは赤にしていましたね。'
+        return httpx.Response(200, json={'model': natural_reply.QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = natural_reply.SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=natural_reply.QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    interrupted = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal interrupted
+        if not interrupted and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            interrupted = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    pending = run(owner.start(user, parent))
+    assert interrupted and pending['can_retry']
+    saved = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='resume-original-only-observation',
+        operation_id=pending['operation_id']))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert [item[0] for item in snapshot['thread']['data']['context_guards']] == [prior_id]
+    receipt, = [event for event in snapshot['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    observation, = [event for event in snapshot['events'] if event['kind'] == 'OBSERVATION']
+    writer, = calls
+    assert [row['scope'] for row in writer['records']] == (
+        ['CURRENT_INPUT', 'PAST_RECORD'] if used_history else ['CURRENT_INPUT'])
+    assert (receipt['payload'].get('initial_original_only') is True) is not used_history
+    assert (observation['payload'].get('initial_original_only') is True) is not used_history
+
+    if change in {'delete', 'legacy'}:
+        if change == 'legacy':
+            qdb.query("update public.emlis_thread_events set payload=payload - 'initial_original_only' "
+                      "where id in ($1,$2)", [receipt['id'], observation['id']])
+        qdb.query('delete from public.emotions where id=$1', [prior_id])
+    elif change == 'edit':
+        qdb.query('update public.emotions set memo=$2 where id=$1', [prior_id, earlier + '翌朝に追記しました。'])
+    else:
+        qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+
+    reread = run(owner.get(user, parent))
+    should_remain = not used_history and change in {'delete', 'edit'}
+    if should_remain:
+        assert reread['current_observation'] == saved['current_observation']
+        assert reread['body_state'] == 'FINAL' and reread['timeline'] == saved['timeline']
+    else:
+        assert reread['current_observation'] is None
+        assert reread['body_state'] == 'CONTEXT_CHANGED' and not reread['timeline']
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('reason_lead', ('寂しかったのは', '寂しかった理由は'))
