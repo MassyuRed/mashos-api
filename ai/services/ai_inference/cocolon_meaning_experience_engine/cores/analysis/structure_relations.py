@@ -265,18 +265,21 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
     confirmed = {source_span(root, answer_fields) for node in nodes if node['perspective'] == 'SELF'
                  for unit in node['units'] if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
                  for root in unit['evidence']}
-    candidates.update(span for span in confirmed if span and span.field_number in answer_fields)
-    candidates.update(_complete_sentence_settlements(fields, complete_fields | answer_fields, confirmed))
+    choice_fields = complete_fields | answer_fields
+    confirmed.update(_complete_sentence_settlements(fields, choice_fields, confirmed))
+    candidates.update(span for span in confirmed if span and span.field_number in choice_fields)
     pairs = tuple(combinations(structures, 2))
     views, witnesses = [], []
     for settlement in sorted(candidates, key=lambda span: (span.field_number, span.start), reverse=True):
+        if _POST_CHOICE_APPRAISAL.search(settlement.quote) and settlement not in confirmed:
+            continue
         for first, second in pairs:
             proof = admit_witnessed_structure_relation(fields, first, second, settlement, answer_fields)
             if proof is None:
                 continue
             view = dict(kind=proof.kind, first_index=proof.first_ref, second_index=proof.second_ref,
                         description=proof.settlement.quote)
-            if view in views:
+            if view in views or not safe_structure_relations([view], len(shown_axes)):
                 continue
             views.append(view)
             witnesses.append(dict(settlement=private_span(proof.settlement),

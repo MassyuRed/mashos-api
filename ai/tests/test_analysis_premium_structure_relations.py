@@ -767,6 +767,8 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
 @pytest.mark.parametrize(('action', 'kind', 'field'), [
     (COEXISTENCE, 'COEXISTENCE', 'memo_action'),
     (SEPARATE_COEXISTENCE, 'COEXISTENCE', 'memo_action'),
+    (EVENING_DELIVERY.replace('乾燥時間', '提出期限').replace('搬入期限', '手伝いの時間') + DELIVERY_APPRAISAL,
+     'COEXISTENCE', 'memo_action'),
     (FACTOR_FIRST, 'PRIORITY', 'memo_action'),
     (FACTOR_FIRST_OUTCOME, 'PRIORITY', 'memo_action'),
     (FACTOR_FIRST_OUTCOME.replace('後日の連絡', '見本帳の翌朝配送'), 'PRIORITY', 'memo'),
@@ -796,7 +798,7 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
         assert 'code' not in db.query('update public.emotions set memo=$1,memo_action=$2 where id=$3',
                                       [memo, memo_action, originals[-1]['id']])
         snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
-    artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action.count('。') == 2)
+    artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action.count('。') >= 2)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     private = artifact.private_evidence()
     private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])

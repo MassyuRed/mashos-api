@@ -16,6 +16,10 @@ import httpx
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision, merge_emlis_safety_triage_decisions
 from emlis_ai_user_address_service import repair_emlis_reply_address
 from .emlis_thread_source import admit_emlis_thread
+from .emlis_self_understanding import (
+    _SELF_UNDERSTANDING_CLAUSE, _SELF_UNDERSTANDING_CONDITIONAL_WISH,
+    _SELF_UNDERSTANDING_WISH_ACTION, _SELF_UNDERSTANDING_WISH_CONDITION,
+)
 from .natural_reply_cognition import read_past_self_assessment
 
 PROFILE = "natural_reply.v1"
@@ -1818,17 +1822,11 @@ def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, 
     return f'「{fallback_anchor}」と伝えてくださったことを、Emlisは大切に受け止めています。'
 
 
-_SELF_UNDERSTANDING_CLAUSE = r'[^。．.!！?？、，,\r\n]{2,96}'
 _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     rf'(?P<before>{_SELF_UNDERSTANDING_CLAUSE})と思って'
     r'(?:(?:いた(?:けれど|けど)|いましたが)[、，]|いました。)(?P<now>今は[、，]?)?'
     rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
-_SELF_UNDERSTANDING_WISH_CONDITION = rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})(?P<connector>なら(?:ば)?|たら)[、，]?'
-_SELF_UNDERSTANDING_WISH_ACTION = r'(?P<wish>[^。．.!！?？、，,はが\r\n]{1,60}?(?:たい|たくない))'
-_SELF_UNDERSTANDING_CONDITIONAL_WISH = re.compile(
-    rf'(?:私は[、，])?{_SELF_UNDERSTANDING_WISH_CONDITION}(?:私は[、，]?)?'
-    rf'{_SELF_UNDERSTANDING_WISH_ACTION}(?P<ending>と思いました|と思った|です)[。．.]?')
 _SELF_UNDERSTANDING_REPORT_SPEAKER = {
     '姉': 'お姉さん', '妹': '妹さん', '兄': 'お兄さん', '弟': '弟さん',
     '友人': 'ご友人', '同僚': '同僚の方',

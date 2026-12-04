@@ -17,7 +17,9 @@ from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
 from emlis_ai_safety_triage import classify_emlis_safety_triage_text, TRIAGE_SAFE_OBSERVATION
 
 from .contracts import GenerationRequest
+from .emlis_self_understanding import self_understanding_wish_answer
 from .emlis_question import (
+    PERSONAL_SELF_UNDERSTANDING_FOCUS, _OPEN_SELF_UNDERSTANDING,
     PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_UNSPECIFIED_CONCERN, original_meaning_plan,
     unspecified_concern_focus, validate_question_binding, witnessed_concern_answer_clauses, _APPRAISAL_STANDARD,
 )
@@ -137,7 +139,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -217,7 +219,16 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         and gp._source_operator_owner_scope_is_bound(bounded))
     # A finite self belief is retained as a belief, not its complement's
     # truth. The question only supplies the omitted response target.
-    if witnessed_concern_role == 'observation':
+    if self_wish_role:
+        kind = 'wish'
+        # The condition stays inside the source span. It is not asserted to
+        # have happened. A separate disclaimer qualifies only its own wish.
+        negated = self_wish_role == 'disclaimed_wish'
+        operators = ('operator:wish', 'operator:negation') if negated else ('operator:wish',)
+        frame = replace(frame, actor='current_user', predicate_kind='wish', modality='wish',
+            polarity='negative' if negated else 'positive',
+            attribute_codes=(*operators, 'thread_subject:' + self_wish_role))
+    elif witnessed_concern_role == 'observation':
         kind = 'event'
         frame = replace(frame, predicate_kind='event', modality='fact', polarity='neutral')
     elif witnessed_concern_role == 'concern':
@@ -1777,6 +1788,14 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
         if (str(exc) != "emlis_checkpoint_source_prefix_mismatch"
             or thread.control.prepared_meaning_checkpoint_ref is None or not thread.answers):
             raise
+        pending = thread.control.question_control_context.pending_question
+        if pending and pending.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS:
+            try:
+                return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                    allow_conditional_wish=False, **legacy_options)
+            except ValueError as prior_exc:
+                if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                    raise
         if (thread.control.capability_snapshot == 'Q3_PLUS' and len(thread.answers) == 1
                 and witnessed_concern_answer_clauses(thread.answers[0].source.answer_text_private)):
             try:
@@ -1797,7 +1816,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1834,7 +1853,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_relief_cognition_update_retention=legacy_relief_cognition_update_retention,
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
                 allow_colloquial_feeling=allow_colloquial_feeling,
-                allow_witnessed_concern=allow_witnessed_concern)
+                allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1856,7 +1875,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1881,6 +1900,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     spans = tuple(resolver.resolve(sid) for sid in resolver.span_ids
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
+    wish_roles = {}
+    if (allow_conditional_wish and question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
+            and len(focus) == 1 and not thread.control.interpretation_corrections):
+        focus_match = _OPEN_SELF_UNDERSTANDING.fullmatch(_text(index[focus[0]], index, resolver))
+        written = self_understanding_wish_answer(answer.source.answer_text_private, focus_match['activity']) if focus_match else None
+        if written and tuple(s.raw_text for s in spans) == tuple(filter(None, (written.clause, written.denial))):
+            wish_roles[spans[0].span_id] = 'conditional_wish'
+            if written.denial:
+                wish_roles[spans[1].span_id] = 'disclaimed_wish'
     concern_claims = {}
     if (allow_witnessed_concern and thread.control.capability_snapshot == 'Q3_PLUS'
             and len(thread.answers) == 1 and len(focus) == 1
@@ -2039,6 +2067,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if replacement and nucleus is None:
                 unresolved.append(EmlisUnresolvedPartV1(ev, "correction_replacement_unsupported"))
                 operation = "WITHDRAW"
+        elif span.span_id in wish_roles:
+            role = wish_roles[span.span_id]
+            about, temporal_anchor = 'ANSWER_TIME', answer.envelope.envelope_id
+            nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, about_time=about,
+                                      self_wish_role=role)
+            if nucleus is None:
+                unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                continue
+            targets = focus if role == 'conditional_wish' else ()
         elif span.span_id in concern_claims:
             role = concern_claims[span.span_id]
             about = 'BEFORE_ANSWER_TIME' if role == 'observation' else 'ANSWER_TIME'
