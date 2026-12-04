@@ -1115,10 +1115,6 @@ def _realize_model_set(prepared, response, packet):
         if authored_choice is not None:
             _require(action_count == 1, 'analysis_if_model_choice_unbound')
             remaining_alternatives.remove(authored_choice)
-        if after_end is not None and action_count == 1 and 'SIMULATED_EXTENSION' in origins:
-            step = next(node['visible_label'] for node in visible_nodes if node['origin'] == 'SIMULATED_EXTENSION')
-            if after_end.match(step) or after_end.match(label):
-                invalid_ai_choice = True
         normal = _choice_identity(label)
         _require(normal not in labels, 'analysis_if_duplicate_choices')
         labels.add(normal)
@@ -1138,6 +1134,16 @@ def _realize_model_set(prepared, response, packet):
             visible_edges.append(dict(edge_ref=edge['edge_id'], from_ref=edge['from'], to_ref=edge['to'],
                 visible_condition_labels=[by_condition[ref] for ref in edge['condition_refs']]))
         _require_directed_scenario(nodes, edges)
+        if after_end is not None and 'USER_CHOICE' not in origins:
+            actions = {node['node_ref']: node['visible_label'] for node in visible_nodes
+                       if node['origin'] == 'SIMULATED_EXTENSION'}
+            later_steps = {edge['to_node_ref'] for edge in edges if edge['from_node_ref'] in actions}
+            # A later follow-up may take place after the event. Reject a route whose
+            # every possible first action already starts past the person's deadline.
+            first_steps = actions.keys() - later_steps
+            if (all(after_end.match(actions[ref]) for ref in first_steps)
+                    or (action_count == 1 and after_end.match(label))):
+                invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
         graph = dict(scenario_graph_id=graph_id, scenario_graph_version=1,

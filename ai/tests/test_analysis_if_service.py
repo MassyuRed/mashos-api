@@ -406,6 +406,47 @@ async def test_model_option_respects_a_stated_deadline_for_the_same_event(setup,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('first, second, expected', [
+    ('譲渡会が終わってから、配る案内を数える。', '一枚ずつ必要な人へ手渡す。', 'QUESTION_PENDING'),
+    ('受付で渡す案内を一枚ずつ用意する。', '譲渡会が終わる前に、必要な人へ手渡す。', 'GENERATED'),
+    ('譲渡会が終わる前に、必要な人へ案内を手渡す。', '譲渡会が終わってから、余った案内を片付ける。', 'GENERATED'),
+    ('説明会が終わってから、配る案内を数える。', '譲渡会の会場で必要な人へ手渡す。', 'GENERATED'),
+])
+async def test_route_with_several_steps_starts_within_the_persons_deadline(setup, first, second, expected):
+    base, rpc = setup
+    body = dict(request_body(base, count=1), branch_intent_text='譲渡会が終わる前に、案内を届けたい。',
+                constraint_texts=['受け取りを強制しない。'])
+
+    def model_result(prepared):
+        value = packet(prepared)
+        route = value['scenarios'][0]
+        start = route['nodes'][1]
+        start['text'] = first
+        # List order is for display. Edges place the preparation before the handover.
+        route['nodes'].insert(1, {**start, 'node_id': 'next-step', 'text': second})
+        route['edges'][1]['to'] = 'next-step'
+        route['edges'].append({'edge_id': 'last', 'from': 'next-step', 'to': 'after', 'condition_refs': []})
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert {item['visible_label'] for item in scenario['nodes']} >= {first, second}
+        assert not rpc.rows['saved_intent']
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=scenario['scenario_ref'], user_note='渡す数は当日決めたい。',
+            idempotency_key='save-adoption-event-intent'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('case', ('too_many', 'duplicate'))
 async def test_authored_choices_that_cannot_be_compared_ask_before_using_the_model(setup, case):
     base, rpc = setup

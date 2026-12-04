@@ -155,3 +155,46 @@ def test_normal_9b_answer_receives_the_current_passage_after_a_withdrawal(natura
     assert follow in completed['current_observation']['text']
     assert completed['original']['memo'] == memo
     assert run(owner.get(user, parent)) == completed
+
+
+_EMBROIDERY_SCENE = '刺繍の見学に誘われたのに、寂しかった。'
+_EMBROIDERY_REASON = '寂しかったのは、姉が来られないからです。'
+_READING_SCENE = '紙芝居の読み手を頼まれたのに、悲しかった。'
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'target'), [
+    ('free', _EMBROIDERY_SCENE + '嬉しかったのは、図案が届いたからです。', None),
+    ('plus', _EMBROIDERY_SCENE + '嬉しかったのは、図案が届いたからです。', '刺繍の見学に誘われた'),
+    ('premium', _EMBROIDERY_SCENE + '嬉しかったのは、図案が届いたからです。', '刺繍の見学に誘われた'),
+    ('plus', '見本帳を開きました。' + _EMBROIDERY_SCENE + 'その理由は、姉が来られないからです。', None),
+    ('premium', '見本帳を開きました。' + _EMBROIDERY_SCENE + _EMBROIDERY_REASON, None),
+    ('plus', _EMBROIDERY_SCENE + _EMBROIDERY_REASON + _READING_SCENE, '紙芝居の読み手を頼まれた'),
+    ('premium', _EMBROIDERY_SCENE + _EMBROIDERY_REASON + _READING_SCENE, '紙芝居の読み手を頼まれた'),
+])
+def test_received_question_keeps_the_explanation_and_answer_with_their_scenes(
+        natural_questions, qdb, monkeypatch, tier, memo, target):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    written = 'その時は重かった。'
+    opening = '刺繍の見学に誘われたときに、寂しかったんですね。'
+    follow = f'{target}ときは重かったんですね。そのときのことを聞かせてくれてありがとうございます。'
+
+    async def provider(material):
+        body = json.loads(material.material_json)
+        return NaturalReply(follow if body.get('current_answers') else opening,
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    first = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == first
+    if target is None:
+        assert first['state'] == 'COMPLETED' and first['issued_count'] == 0
+        return
+    question = first['pending_question']
+    assert question['text'] == f'「{target}」は、あなたにはどんな意味として届きましたか。'
+    completed = run(answer(owner, user, first, written))
+    assert completed['state'] == 'COMPLETED' and not completed['can_continue']
+    assert completed['issued_count'] == 1 and completed['pending_question'] is None
+    entry, = [event for event in completed['timeline'] if event['kind'] == 'ANSWER']
+    assert (entry['question_id'], entry['text']) == (question['question_id'], written)
+    assert completed['current_observation']['text'] == follow
+    assert run(owner.get(user, parent)) == completed

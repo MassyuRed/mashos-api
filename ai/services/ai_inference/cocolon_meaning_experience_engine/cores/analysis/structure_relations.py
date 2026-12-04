@@ -126,10 +126,10 @@ def admit_witnessed_structure_relation(fields, first, second, settlement):
         return None
 
     source = _original_field(fields, settlement)
-    if not source or source['field_path'] != 'memo_action' or settlement.quote != source['text']:
+    if not source or settlement.quote != source['text']:
         return None
 
-    # A companion memo or later correction can qualify the original action.
+    # The other input field or a later correction can qualify the recorded choice.
     # This reader only interprets a standalone complete source field.
     if any(entry['record'] == source['record'] and entry['field'] != source['field']
            for entry in fields.values()):
@@ -165,9 +165,9 @@ def admit_witnessed_structure_relation(fields, first, second, settlement):
         located_span('option'), located_span('outcome') if match['outcome'] is not None else None)
 
 
-def _complete_two_sentence_settlements(fields, action_fields, roots):
-    """Pair adjacent, independently cited choice and outcome from one action field."""
-    for number in action_fields:
+def _complete_two_sentence_settlements(fields, choice_fields, roots):
+    """Pair adjacent, independently cited choice and outcome from one original field."""
+    for number in choice_fields:
         text = fields[number]['text']
         if text.count('。') != 2 or not text.endswith('。'):
             continue
@@ -215,15 +215,15 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
         return dict(field=base.field_path, record_ref=record_ref, source_envelope_id=base.source_envelope_id,
                     start=base.scalar_start + span.start, end=base.scalar_start + span.end, quote=span.quote)
 
-    complete_actions = {entry['field'] for entry in json.loads(prepared.material_json)['fields']
-                        if entry['source_role'] == 'ORIGINAL_INPUT' and entry['field_path'] == 'memo_action'
-                        and entry.get('fragment_is_complete_field', True)}
-    candidates = set(span for span in origins.values() if span and span.field_number in complete_actions)
+    complete_fields = {entry['field'] for entry in json.loads(prepared.material_json)['fields']
+                       if entry['source_role'] == 'ORIGINAL_INPUT' and entry['field_path'] in ('memo', 'memo_action')
+                       and entry.get('fragment_is_complete_field', True)}
+    candidates = set(span for span in origins.values() if span and span.field_number in complete_fields)
     confirmed = {origins.get(f"{node['node_id']}.u{i}.e{j}")
                  for node in nodes for i, unit in enumerate(node['units'], 1)
                  if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
                  for j in range(1, len(unit['evidence']) + 1)}
-    candidates.update(_complete_two_sentence_settlements(fields, complete_actions, confirmed))
+    candidates.update(_complete_two_sentence_settlements(fields, complete_fields, confirmed))
     pairs = tuple(combinations(structures, 2))
     views, witnesses = [], []
     for settlement in sorted(candidates, key=lambda span: (span.field_number, span.start), reverse=True):

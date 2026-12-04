@@ -363,6 +363,28 @@ def test_home_question_with_same_body_is_only_blocked_for_its_record(field, stat
     assert distinct.candidate.receipt["source_id"] == other_id
 
 
+@pytest.mark.parametrize("status", ["open", "answered"])
+def test_followup_about_an_earlier_home_answer_respects_a_later_question_on_the_same_record(status):
+    quote = "引き継ぎのメモは自分で作りたい"
+    question = "メモの下書きを誰かに見てもらいたいのは、どんなときですか？"
+    answers = [{"id": ANSWER_ID, "source_version": VERSION, "answered_at": STAMP,
+                "question": "引き継ぎで自分で用意したいものは何ですか？", "answer": quote + "です。"}]
+    pending = question if status == "open" else None
+    later = [] if pending else [{
+        "id": "00000000-0000-0000-0000-000000000126", "source_version": VERSION,
+        "answered_at": STAMP, "question": question, "answer": "初めての仕事を引き継ぐときです。",
+    }]
+    plan = ask(focus="CONDITION", source="r1.answer1", quote=quote, ask="下書きを見てもらう条件")
+    same_record = source(emlis_answered_questions=answers + later, emlis_open_question=pending)
+    repeated, _ = run(material(same_record), plan, question)
+    assert repeated.rejection_stage == "duplicate" and repeated.candidate is None
+
+    separate = source(id="00000000-0000-0000-0000-000000000127",
+                      emlis_answered_questions=later, emlis_open_question=pending)
+    distinct, _ = run(material(source(emlis_answered_questions=answers), separate), plan, question)
+    assert distinct.candidate.text == f"「{quote}」と書いていましたが、{question}"
+
+
 def test_dismissed_question_scope_reaches_reader_without_blocking_another_record():
     other = source("まだ残っていた資料を先に直した。", id="00000000-0000-0000-0000-000000000017")
     original = material(source(emlis_skipped_question=BODY), other)
@@ -1094,6 +1116,12 @@ def test_theme_replaces_two_independent_answers_with_one_before_the_reader():
      "何をどこで買いますか？",
      "買うものの優先順位は、何を目安に決めますか？"),
     ("人間関係", "contact_channel", "priority",
+     "誰に最初に知らせるかと、何時までに知らせるかを教えてもらえますか？",
+     "最初に知らせる相手は、何を基準に選びますか？"),
+    ("仕事・学び", "feedback", "priority",
+     "どこを書き直すか、何を参考にするかを聞かせていただけますか？",
+     "先に書き直す箇所は、何を手がかりに選びますか？"),
+    ("人間関係", "contact_channel", "priority",
      "誰にどの方法で伝えますか？",
      "伝え方を決めるとき、何を重視しますか？"),
     ("人間関係", "contact_channel", "priority",
@@ -1129,6 +1157,8 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "どうしても気になることだけを伝えて、いつ相手の反応を確かめますか？",
     "誰にいつ相談するかを決めるとき、何を重視しますか？",
     "誰といつも話しているかを思い浮かべて、最初に何を伝えますか？",
+    "誰に伝えるかと、いつ伝えるかを決めるときの基準を教えてもらえますか？",
+    "誰に伝えるか、相談してもよいかを教えてもらえますか？",
     "誰にどの方法で伝えるかを決めるとき、何を重視しますか？",
     "誰にどんな方法で伝えるかを決めるとき、何を重視しますか？",
     "誰にどうやって伝えるかを決めるとき、何を重視しますか？",

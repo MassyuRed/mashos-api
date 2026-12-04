@@ -627,7 +627,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
                        allow_independent_self_understanding_action: bool = False,
-                       allow_earlier_self_understanding_quote: bool = False):
+                       allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -690,7 +690,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         # The two fields can describe the same reaction. A reason before the
         # scene must name the feeling rather than refer back with "その理由".
         # Keep already issued questions canonical when validating an answer.
-        check_new_reason = q3 and respect_control and not thread.answers
+        check_new_reason = q3 and respect_control
         reaction_region = region.strip().rstrip("。．.")
         if check_new_reason:
             if (nucleus.source_fields == ("memo",)
@@ -712,21 +712,23 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             following = source_spans[last + 1]
             if following.source_field in nucleus.source_fields:
                 source = original.normalized_current_input[following.source_field]
-                opens_with_reaction = source[:following.start_index].strip().rstrip("。．.") == reaction_region
+                preceding = source[:following.start_index].rstrip().rstrip("。．.")
+                preceding_sentence = re.split(r"[。．.!！?？\r\n]", preceding)[-1].strip()
                 reaction = _RECEIVED_REACTION.fullmatch(reaction_region.removeprefix(event))
                 named_reason = _NAMED_REASON_MENTION.search(following.raw_text)
-                # A stated reason for this feeling needs the same binding check
-                # as a reason in the other field, including on question replay.
-                requires_reason_binding = (q3 and opens_with_reaction and reaction and named_reason
-                                           and _same_named_feeling(reaction, named_reason))
+                # A reason for a different feeling cannot explain this scene.
+                adjacent_reaction = preceding_sentence == reaction_region
+                requires_reason_binding = q3 and adjacent_reaction and reaction and named_reason
                 if (not requires_reason_binding and _PERSONAL_MEANING.search(following.raw_text)
                         and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
                     continue
-                if (check_new_reason and opens_with_reaction
+                if (check_new_reason and adjacent_reaction
                         and _states_received_reaction_reason(reaction_region, event, source[following.start_index:])):
                     continue
         target = identity("emlis-target", original.envelope.envelope_id,
                           nucleus.nucleus_id, "personal_received_meaning")
+        if replay_received_target is not None and target != replay_received_target:
+            continue
         if (respect_control or q3) and target in control.asked_target_refs:
             continue
         evidence = tuple(resolver.qualified_ref(s).evidence.evidence_id for s in nucleus.source_span_ids)
@@ -762,11 +764,15 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
                         asked_target_refs=control.asked_target_refs[:-1], issued_questions=control.issued_questions[:-1])
         thread = replace(thread, control=replace(thread.control, question_control_context=prior))
     self_understanding = question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
+    # Reconstruct the event that was actually issued. An earlier scene can
+    # already have an authored explanation, or predate the current policy.
+    replay_target = (question.decision.target_ref if thread.control.capability_snapshot.startswith("Q3_")
+                     and question.decision.target_kind == "PERSONAL_RECEIVED_MEANING" else None)
     _, canonical = question_candidate(thread, plan, parent_request_id=question.parent_request_id,
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
         allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
-        allow_earlier_self_understanding_quote=self_understanding)
+        allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

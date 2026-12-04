@@ -5256,7 +5256,7 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         field, quote = fields[root['field']], root['quote']
         if field['text'] != quote or not field.get('fragment_is_complete_field', True):
             continue
-        if field['field_path'] == 'memo_action' and (factors := written_structure_factors(quote)):
+        if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(quote)):
             settlements.append(factors)
         if (field['field_path'] == 'memo' and _CHOICE_LINK.search(quote)
                 and (choice := _bound_choice(field, quote, sentences, allow_written_negative=True))):

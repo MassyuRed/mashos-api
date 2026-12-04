@@ -175,12 +175,23 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
             if (any(quote_start < start or end < quote_end for quote_start, quote_end in paragraph_quotes)
                     or not _contains_only_written_label_quotes(literal, SAVED_PIECE_PARAGRAPH_BREAK)):
                 continue
-        sentences = [part.strip() for part in re.findall(r'[^。！？!?]+[。！!]', literal)]
+        sentences = [part.strip() for part in re.findall(r'[^。！？!?]+[。！？!?]?', literal)]
         if not paragraph_quotes and any(
-                _WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence)
+                sentence.endswith(('。', '！', '!'))
+                and (_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence))
                 for sentence in sentences):
             focal_paragraphs.append(paragraph)
-        if any(_WRITTEN_MEMO_CHOICE.fullmatch(sentence) for sentence in sentences):
+        chosen_here = False
+        for sentence in sentences:
+            introduction = _WRITTEN_MEMO_CHOICE_START.match(sentence)
+            if introduction is None:
+                continue
+            # A stated focus belongs to its writer even when we cannot resolve
+            # its referent. Another paragraph cannot supply a replacement.
+            if not _WRITTEN_MEMO_CHOICE_BODY.fullmatch(sentence, introduction.end()):
+                return None
+            chosen_here = True
+        if chosen_here:
             written_choices.append(paragraph)
     # The author's explicit choice takes priority over other focused sentences.
     # Competing explicit choices cannot fall back to a different paragraph.
@@ -201,10 +212,13 @@ _WRITTEN_DECISION_REASON = re.compile(
     r'[^。！？!?]+(?:した|なかった|いた|[いん]だ|った|[一-龯]た)'
     r'理由として(?:残しました|記録しました|書きました|残した|記録した|書いた)[。！!]')
 
-_WRITTEN_MEMO_CHOICE = re.compile(
-    r'(?:私|わたし|僕|ぼく)が(?:(?:今日|今回)の)?記録に残し(?:たい|ておきたい)(?:の|こと)は[、，,][ \t\u3000]*'
+_WRITTEN_MEMO_CHOICE_START = re.compile(
+    r'(?:私|わたし|僕|ぼく)が(?:(?:今日|今回)の)?記録に残し(?:たい|ておきたい)(?:の|こと)は'
+    r'[ \t\u3000]*(?:[、，,][ \t\u3000]*)?')
+
+_WRITTEN_MEMO_CHOICE_BODY = re.compile(
     r'(?!これ|それ|あれ|このこと|そのこと|あのこと)'
-    r'[^\s。！？!?「」][^。！？!?「」]*'
+    r'[^\s。、，,！？!?「」][^。！？!?「」]*'
     r'(?:た|[いん]だ|たい|たくない'
     r'|(?:[うくぐすつぬぶむる]|ない)(?:(?:つもり|予定)でいる|(?:(?:つもり|予定)だ)?という)'
     r'|か(?:どうか)?[はを]?[、，,]?[ \t\u3000]*まだ決めていない)'

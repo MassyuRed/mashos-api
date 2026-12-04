@@ -109,6 +109,13 @@ _COORDINATED_QUESTION_ARGUMENTS = re.compile(
     rf"{_QUESTION_ARGUMENT}[、,， \t　]*(?:そして[、,， \t　]*)?{_QUESTION_ARGUMENT}"
     rf"(?:(?!か(?:どうか|[をがはでにと]|決め|考え|迷))[^、,，。！？!?])+{_QUESTION_END.pattern}"
 )
+# Explicitly requesting both embedded questions differs from asking for one
+# criterion used to decide them ("…かと…かを決める基準を教えて…").
+_QUESTION_CLAUSE = rf"(?:{_THEME_QUESTION_WORD.pattern})[^、,，。！？!?]{{0,55}}か"
+_REQUESTS_BOTH_CLAUSES = re.compile(
+    rf"{_QUESTION_CLAUSE}(?:と[、,，\s]*|[、,，]\s*)[^、,，。！？!?]{{0,24}}{_QUESTION_CLAUSE}"
+    r"(?:を|も)[、,，\s]*(?:それぞれ)?(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
+)
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
 _THEME_CRITERION_ENDINGS = (
@@ -1210,20 +1217,13 @@ def _candidate(question, *, plan, lane, material, question_key=None):
             body = _normal(question.partition(_CITATION_JOIN)[2])
             for row in material["records"]:
                 answers = row.get("emlis_answered_questions", [])
-                anchored_record = row["id"] == source_id
-                anchored_correction = any(correction.get("id") == source_id
-                                          for correction in row.get("emlis_corrections", ()))
-                open_question = row.get("emlis_open_question")
-                if anchored_record and open_question and _normal(open_question) == body:
-                    return None
-                if any((anchored_record or anchored_correction or answer.get("id") == source_id)
-                        and (previous := answer.get("previous_question") or answer.get("question"))
-                        and _normal(previous) in (normalized, body) for answer in answers):
-                    return None
-                dismissed = row.get("emlis_skipped_question")
-                if dismissed and _normal(dismissed) in (normalized, body) and (
-                        anchored_record or anchored_correction or any(answer.get("id") == source_id
-                            for answer in answers)):
+                if (row["id"] != source_id
+                        and not any(answer.get("id") == source_id for answer in answers)
+                        and not any(correction.get("id") == source_id for correction in row.get("emlis_corrections", ()))):
+                    continue
+                prompts = [row.get("emlis_open_question"), row.get("emlis_skipped_question")]
+                prompts.extend(answer.get("previous_question") or answer.get("question") for answer in answers)
+                if any(prompt and _normal(prompt) in (normalized, body) for prompt in prompts):
                     return None
     receipt = {
         "policy_version": _POLICY_VERSION, "lane": lane, "focus": plan.focus,
@@ -1395,6 +1395,7 @@ def _theme_read_verdict(raw):
 def _requests_separate_answers(body):
     return any(pattern.search(body) for pattern in (
         _QUESTION_LIMIT_AND_RESULT, _COORDINATED_QUESTION_ANSWERS, _COORDINATED_QUESTION_ARGUMENTS,
+        _REQUESTS_BOTH_CLAUSES,
     ))
 
 

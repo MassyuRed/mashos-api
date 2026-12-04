@@ -51,6 +51,8 @@ WRITTEN_RETURN_SCHEDULE = ('私が今回の記録に残したいのは、返却�
                            '今日は、まとめて置いてある箱だけ確認しました。')
 WRITTEN_CONDITIONAL_CHOICE = '私が今回の記録に残したいのは、時刻が分かれば入口の案内を引き受けるということです。'
 WRITTEN_CONDITIONAL_REFUSAL = 'わたしが今回の記録に残したいのは、返却日が決まるまで古い地図は貸さないということです。'
+WRITTEN_SIGN_WISH = ('私が今回の記録に残したいのは雨がやめば朝市で看板を描きたいことです。'
+                     'まだ材料を買ったわけではありません。')
 WRITTEN_LABEL_SCHEDULE = ('試作用に「後から開ける」と書きました。'
                           '私が今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。'
                           '会場係から当日の集合場所はまだ聞いていません。')
@@ -94,6 +96,8 @@ def saved_request(*, focus=FOCUS, tier='free'):
                  WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2, id='outside-western-quote'),
     pytest.param(FOCUS + '\n' + WRITTEN_WISH, WRITTEN_WISH,
                  WRITTEN_WISH.replace('引き受けたいこと', '引き受けたこと'), 2, id='later-wish'),
+    pytest.param(FOCUS + '\n' + WRITTEN_SIGN_WISH, WRITTEN_SIGN_WISH,
+                 WRITTEN_SIGN_WISH.replace('描きたいこと', '描いたこと'), 2, id='later-wish-without-pause'),
     pytest.param(FOCUS + '\n' + WRITTEN_REFUSAL_WISH, WRITTEN_REFUSAL_WISH,
                  WRITTEN_REFUSAL_WISH.replace('貸したくない', '貸したい'), 1, id='later-negative-wish'),
     pytest.param(FOCUS + '\n' + WRITTEN_OPEN_CHOICE, WRITTEN_OPEN_CHOICE,
@@ -209,6 +213,8 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='free-plain-conditional-refusal'),
     pytest.param('plus', WRITTEN_CONDITIONAL_CHOICE, FOCUS, True, id='plus-plain-conditional-choice'),
     pytest.param('premium', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='premium-plain-conditional-refusal'),
+    *[pytest.param(tier, WRITTEN_SIGN_WISH, FOCUS, True, id=tier + '-unpunctuated-focus-marker')
+      for tier in ('free', 'plus', 'premium')],
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):
@@ -286,3 +292,15 @@ def test_long_saved_memo_requires_one_complete_choice_in_the_writers_own_words(u
     written = '\n'.join((OTHER_THOUGHTS[0], unclear, OTHER_THOUGHTS[1]))
     with pytest.raises(ValueError, match='piece_model_block_partition'):
         prepare_piece_model_request(saved_request(focus=written), realization_profile=PROFILE)
+
+
+@pytest.mark.parametrize('other', [FOCUS, WRITTEN_CHOICE])
+@pytest.mark.parametrize('opening, subject', [
+    ('は', 'あのことです。'), ('は、　', 'それだったことです。'),
+    ('は　， ', '月末の貯金のことです。'),
+    ('は、', 'それだったのかな？'), ('は', 'あのこと'),
+])
+def test_another_paragraph_cannot_replace_an_unresolved_explicit_choice(other, opening, subject):
+    focus = other + '\n' + '僕が今回の記録に残したいの' + opening + subject
+    with pytest.raises(ValueError, match='piece_model_block_partition'):
+        prepare_piece_model_request(saved_request(focus=focus), realization_profile=PROFILE)

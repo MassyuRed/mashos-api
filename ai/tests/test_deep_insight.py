@@ -1709,7 +1709,8 @@ def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_
 @pytest.mark.parametrize("combined", [
     "発表するとき、誰に、いつ話す順番を確認してもらいますか？",
     "いつ話を切り出し、誰に順番の確認を頼みますか？",
-], ids=["same-verb", "timing-then-recipient"])
+    "誰に順番の確認を頼むかと、いつ確認するかを教えてもらえますか？",
+], ids=["same-verb", "timing-then-recipient", "two-embedded-questions"])
 def test_records_issue_and_reread_only_a_single_answer_target(api_harness, monkeypatch, rewrite_succeeds, combined):
     client, _, _, _, context = api_harness
     quote = "発表前に話す順番を何度も確認した"

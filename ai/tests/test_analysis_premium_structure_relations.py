@@ -242,6 +242,34 @@ def test_missing_authored_axes_can_use_two_distinct_complete_choice_comparisons(
     assert (relation['witnesses'][0]['confirmed_outcome'] is None) is (action in (REVERSE, FACTOR_FIRST))
 
 
+@pytest.mark.parametrize('authored', [True, False])
+@pytest.mark.parametrize('choice, kind', [
+    ('見本帳の翌朝配送にしました。', 'PRIORITY'),
+    ('見本帳の翌朝配送にしたいです。', None),
+    ('妹は見本帳の翌朝配送にしました。', None),
+])
+def test_choice_written_in_thought_keeps_the_same_reading_as_in_action(authored, choice, kind):
+    text = '私は提出期限を手伝いの時間より優先し、' + choice
+    action_map, _, _ = _artifact(text, authored_axes=authored, recover_witnessed_structures=True)
+    snapshot = _snapshot(text)
+    snapshot['members'][-1]['original'].update(memo=text, memo_action='')
+    thought_map, _, _ = _artifact(text, snapshot, authored_axes=authored, recover_witnessed_structures=True)
+    def axes(artifact):
+        return artifact.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures']
+
+    assert axes(thought_map) == axes(action_map)
+    review = thought_map.private_evidence()['graph']['meaning_review'].get('structure_relations')
+    if kind is None:
+        assert review is None
+    else:
+        assert len(axes(thought_map)) == 2
+        assert review['views'] == [dict(kind=kind, first_index=0, second_index=1, description=text)]
+        witness, = review['witnesses']
+        for key in ('settlement', 'first_factor', 'second_factor', 'selected_option'):
+            span = witness[key]
+            assert span['field'] == 'memo' and span['quote'] == text[span['start']:span['end']]
+
+
 def test_explicit_settlement_without_independent_acceptance_and_refusal_is_not_enough():
     snapshot = _snapshot(PRIORITY)
     snapshot['members'][3]['original']['memo'] = '手伝いの時間が取れなかったので、私は会議への同席を引き受けた。'
@@ -612,20 +640,24 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     assert get.await_args.kwargs['params']['select'] == 'status,job_type,last_error'
 
 
-@pytest.mark.parametrize(('action', 'kind'), [
-    (COEXISTENCE, 'COEXISTENCE'),
-    (SEPARATE_COEXISTENCE, 'COEXISTENCE'),
-    (FACTOR_FIRST, 'PRIORITY'),
-    (FACTOR_FIRST_OUTCOME, 'PRIORITY'),
-    (OTHER_CHOSE, None),
-    (OTHER_CHOSE_AFTER_PRIORITY, None),
-    (OTHER_CHOSE_AFTER_COEXISTENCE, None),
+@pytest.mark.parametrize(('action', 'kind', 'field'), [
+    (COEXISTENCE, 'COEXISTENCE', 'memo_action'),
+    (SEPARATE_COEXISTENCE, 'COEXISTENCE', 'memo_action'),
+    (FACTOR_FIRST, 'PRIORITY', 'memo_action'),
+    (FACTOR_FIRST_OUTCOME, 'PRIORITY', 'memo_action'),
+    (FACTOR_FIRST_OUTCOME.replace('後日の連絡', '見本帳の翌朝配送'), 'PRIORITY', 'memo'),
+    (OTHER_CHOSE, None, 'memo_action'),
+    (OTHER_CHOSE_AFTER_PRIORITY, None, 'memo_action'),
+    (OTHER_CHOSE_AFTER_COEXISTENCE, None, 'memo_action'),
 ])
-def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source, monkeypatch, action, kind):
+def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(saved_map_source, monkeypatch,
+                                                                             action, kind, field):
     db, rpc, other, originals, snapshot = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
-    if action != COEXISTENCE:
-        assert 'code' not in db.query('update public.emotions set memo_action=$1 where id=$2', [action, originals[-1]['id']])
+    if action != COEXISTENCE or field == 'memo':
+        memo, memo_action = (action, '') if field == 'memo' else ('', action)
+        assert 'code' not in db.query('update public.emotions set memo=$1,memo_action=$2 where id=$3',
+                                      [memo, memo_action, originals[-1]['id']])
         snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
     artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action.count('。') == 2)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
