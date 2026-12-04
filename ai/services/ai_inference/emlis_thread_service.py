@@ -29,7 +29,8 @@ from cocolon_meaning_experience_engine.contracts import GenerationRequest, Engin
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
 from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread, identity
 from cocolon_meaning_experience_engine.natural_reply import (
-    ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION, OTHER_JOY_SPEAKER,
+    ACTIVE_MEANING_PROFILE, ARTIFACT_SCHEMA, BOUND_ANSWER_FOLLOW_CONTEXT_VERSION,
+    JOY_BENEFACTIVE_ACTION, OTHER_JOY_SPEAKER,
 )
 from cocolon_meaning_experience_engine.emlis_thread_contracts import (
     EmlisThreadInputV1, EmlisQuestionControlV1, EmlisClarificationV1,
@@ -463,6 +464,8 @@ _KOKORO_JOY_REASON_FORMS = (
 )
 _KOKORO_WRITER_RELATIVE = re.compile(r'私|わたし|僕|ぼく|俺|おれ|自分|うち|我が|父|母|兄|姉|弟|妹')
 _KOKORO_OTHER_JOY_TOPIC = re.compile(rf'{OTHER_JOY_SPEAKER}(?:は|も)')
+_KOKORO_NAMED_JOY_ACTION = re.compile(
+    rf'(?P<speaker>{OTHER_JOY_SPEAKER})は[、，,]?[ \t\u3000]*(?P<action>{JOY_BENEFACTIVE_ACTION})')
 
 
 def _kokoro_written_joy_reason(memo):
@@ -471,8 +474,13 @@ def _kokoro_written_joy_reason(memo):
         if match is None:
             continue
         reason = match['reason'].strip()
-        if _KOKORO_WRITER_RELATIVE.search(reason) or _KOKORO_OTHER_JOY_TOPIC.search(reason):
+        if _KOKORO_WRITER_RELATIVE.search(reason):
             continue
+        if _KOKORO_OTHER_JOY_TOPIC.search(reason):
+            named_action = _KOKORO_NAMED_JOY_ACTION.fullmatch(reason)
+            if named_action is None:
+                continue
+            reason = f'{named_action["speaker"]}が{named_action["action"]}'
         if reason.endswith(('た', 'んだ', 'いだ')) and not reason.endswith(('ました', 'でした')):
             return reason, match['feeling']
     return None

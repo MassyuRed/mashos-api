@@ -30,7 +30,7 @@ def selection(piece_db, request):
     selected = getattr(request, 'param', ANSWER)
     if isinstance(selected, dict):
         memo, span, question_text, answer = (selected[key] for key in ('memo', 'span', 'question', 'answer'))
-        action = ''
+        action = selected.get('action', '')
     else:
         memo, span, question_text = RECORD, RECORD.removesuffix('。'), QUESTION
         answer, action = selected if isinstance(selected, tuple) else (selected, '')

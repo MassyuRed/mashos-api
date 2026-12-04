@@ -840,6 +840,72 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     assert still_saved['id'] == rid and still_saved['content_json'].get('structure_relations') == expected
 
 
+def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_map_source, monkeypatch):
+    db, rpc, _, originals, _ = saved_map_source
+    sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
+    assert 'code' not in db.query('delete from public.emotions where id=$1', [originals[-1]['id']])
+    assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+
+    answers = (
+        '私は提出期限を手伝いの時間より優先し、輪転機の翌朝便にしました。',
+        '私は手伝いの時間を提出期限より優先して、活字の夕方便にしました。',
+    )
+    questions = ('その日どの進め方を選びましたか？', '別の日はどの便を選びましたか？')
+
+    async def save_and_read():
+        ids = []
+        expected = []
+        for index, (answer, question) in enumerate(zip(answers, questions, strict=True)):
+            question_id = str(UUID(int=842 + index))
+            issued = db.query('''insert into public.deep_insight_questions
+                (id,user_id,lane,question_text,issued_on,issued_at,question_key,text_key)
+                values ($1,$2,'records',$3,(now() at time zone 'Asia/Tokyo')::date-$6::integer,
+                    now()-make_interval(days=>$6::integer),$4,$5)''',
+                [question_id, OWNER, question, f'priority-question-{index}', f'priority-text-{index}', 2 - index])
+            assert 'code' not in issued, issued
+            saved = await rpc('deep_insight_answer', dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=answer))
+            assert saved['question']['answer_text'] == answer
+            expected.insert(0, dict(kind='PRIORITY', first_index=index, second_index=1-index, description=answer))
+            snapshot = await rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER))
+
+            artifact, coverage, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True)
+            graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+            assert [axis['title'] for axis in graph['overview']['primary_structures']] == ['提出期限', '手伝いの時間']
+            assert len(graph['edges']) == 2
+            private = artifact.private_evidence()
+            review = private['graph']['meaning_review']['structure_relations']
+            assert review['views'] == expected
+            assert review['witnesses'][0]['settlement']['record_ref'] == question_id
+            assert review['witnesses'][0]['settlement']['quote'] == answer
+            private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
+            rid = await rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
+                p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph,
+                p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
+                p_start=snapshot['period_start'], p_end=snapshot['period_end']))
+            ids.append(rid)
+
+            current, = (await service.read_maps(OWNER, limit=1))['items']
+            detail, = (await service.read_maps(OWNER, report_id=rid, limit=1))['items']
+            assert current['id'] == detail['id'] == rid
+            assert current['content_json']['watashiMap'] == detail['content_json']['watashiMap'] == graph
+            assert current['content_json']['structure_relations'] == detail['content_json']['structure_relations'] == expected
+
+        assert ids[0] != ids[1]
+        monthly, = (await service.read_maps(OWNER, history=True, limit=1))['items']
+        assert monthly['id'] == ids[0]
+        assert monthly['content_json']['structure_relations'] == [expected[-1]]
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+        current, = (await service.read_maps(OWNER, limit=1))['items']
+        assert current['id'] == ids[1]
+        assert 'structure_relations' not in current['content_json']
+        assert [axis['title'] for axis in current['content_json']['watashiMap']['overview']['primary_structures']] == [
+            '提出期限', '手伝いの時間']
+
+    asyncio.run(save_and_read())
+
+
 @pytest.mark.parametrize('status_code', [503, 504, 403, 409])
 def test_retained_rpc_unavailable_does_not_replace_the_current_read_result(monkeypatch, status_code):
     from unittest.mock import AsyncMock

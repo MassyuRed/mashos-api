@@ -1008,22 +1008,44 @@ def _require_directed_scenario(nodes, edges):
         raise AnalysisIfRouteError('analysis_if_model_packet_invalid') from None
 
 
-def _after_stated_end(text, *, constraint=False):
-    """Read a stated before-end deadline for the same event, without inferring one."""
+def _stated_end_deadline(text, *, constraint=False):
+    """Read the stated event end and, for an action-specific constraint, its action."""
     deadline = re.match(r'(?P<event>[^、。，．！？\r\n]{2,24}?)(?:が|の)?'
                         r'(?:終わる|終了する)(?:前|まで)に', text)
     if deadline is None:
         return None
+    action = None
     if constraint and not re.fullmatch(
         r'(?:[、， \t　]*(?:済ませる|終える|完了する)(?:こと|必要が(?:ある|あります))?)?[。．.]?',
         text[deadline.end():],
     ):
-        # "終わる前に、渡さない" is a different time constraint, not a deadline to finish.
-        return None
-    return re.compile(rf'{re.escape(deadline["event"])}(?:が|の)?'
-                      r'(?:終わってから|終わった(?:後|あと|直後)|'
-                      r'終了(?:後|直後|してから|した(?:後|あと|直後)|し[、，]))')
+        # Bind a positive, explicit wish only to the same action. An unrelated
+        # step after the event or a before-end prohibition is not a conflict.
+        from ...natural_reply_cognition import source_context_allows_finite_hints
+        wish = re.fullmatch(r'[、， \t　]*(?P<action>[^。．、，！？「」『』はがも\r\n]{1,64}を'
+                            r'[^。．、，！？「」『』はがもを\r\n]{1,24}?)たい(?:です)?[。．.]?',
+                            text[deadline.end():])
+        if wish is None or not source_context_allows_finite_hints(wish['action']):
+            return None
+        if re.search(r'ない|なく|ずに|避け|控え|やめ|止め', wish['action']):
+            return None
+        action = re.compile(re.escape(wish['action'].strip()) + r'(?:る|ます)[。．.]?\Z')
+    after_end = re.compile(rf'{re.escape(deadline["event"])}(?:が|の)?'
+                           r'(?:終わってから|終わった(?:後|あと|直後)|'
+                           r'終了(?:後|直後|してから|した(?:後|あと|直後)|し[、，]))')
+    return after_end, action
 
+
+def _misses_action_deadline(actions, after_end, stated_action):
+    late_count = 0
+    for text in actions:
+        timing = after_end.match(text)
+        if timing and stated_action.fullmatch(text[timing.end():].lstrip('、， \t　')):
+            late_count += 1
+        elif stated_action.search(text):
+            # A matching step without the same late timestamp can fulfil the condition.
+            return False
+    return late_count > 0
 
 def _realize_model_set(prepared, response, packet):
     request, seed = prepared.request, _load(prepared.base_seed_json)
@@ -1031,14 +1053,14 @@ def _realize_model_set(prepared, response, packet):
     source_refs = {i: _source_ref(source) for i, source in enumerate(sources, 1)}
     constraint_refs = set(seed['constraint_refs'])
     intent_ref = seed['intent_ref']
-    after_end_patterns = []
+    deadlines = []
     for index, source in enumerate(sources, 1):
         ref = source_refs[index]
         if ref not in constraint_refs and ref != intent_ref:
             continue
-        after_end = _after_stated_end(source['text'], constraint=ref in constraint_refs)
-        if after_end is not None:
-            after_end_patterns.append(after_end)
+        deadline = _stated_end_deadline(source['text'], constraint=ref in constraint_refs)
+        if deadline is not None:
+            deadlines.append(deadline)
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
     non_choice_texts = {
@@ -1158,16 +1180,19 @@ def _realize_model_set(prepared, response, packet):
             visible_edges.append(dict(edge_ref=edge['edge_id'], from_ref=edge['from'], to_ref=edge['to'],
                 visible_condition_labels=[by_condition[ref] for ref in edge['condition_refs']]))
         _require_directed_scenario(nodes, edges)
-        if after_end_patterns and 'USER_CHOICE' not in origins:
+        if deadlines and 'USER_CHOICE' not in origins:
             actions = {node['node_ref']: node['visible_label'] for node in visible_nodes
                        if node['origin'] == 'SIMULATED_EXTENSION'}
             later_steps = {edge['to_node_ref'] for edge in edges if edge['from_node_ref'] in actions}
             # A later follow-up may take place after the event. Reject a route whose
             # every possible first action already starts past the person's deadline.
             first_steps = actions.keys() - later_steps
-            if any(all(after_end.match(actions[ref]) for ref in first_steps)
-                   or (action_count == 1 and after_end.match(label)) for after_end in after_end_patterns):
-                invalid_ai_choice = True
+            for after_end, stated_action in deadlines:
+                if stated_action is not None:
+                    invalid_ai_choice |= _misses_action_deadline(actions.values(), after_end, stated_action)
+                elif (all(after_end.match(actions[ref]) for ref in first_steps)
+                        or (action_count == 1 and after_end.match(label))):
+                    invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
         graph = dict(scenario_graph_id=graph_id, scenario_graph_version=1,

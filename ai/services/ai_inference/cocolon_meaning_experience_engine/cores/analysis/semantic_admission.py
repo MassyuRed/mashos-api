@@ -5261,7 +5261,7 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         return []
     fields = {field['field']: field for field in material['fields']}
     answer_fields = retrospective_answer_fields(material)
-    if (len(answer_fields) > 1 or len(fields) != len(material['records'])
+    if (len(fields) != len(material['records'])
             or len({field['record'] for field in fields.values()}) != len(fields)
             or any(field['source_role'] != 'ORIGINAL_INPUT' and field['field'] not in answer_fields
                    for field in fields.values())):

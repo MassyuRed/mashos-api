@@ -510,6 +510,9 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
             instruction += ('\n長い記録から、本人が書いた考えを伝える一つの段落を渡しています。'
                 'field_slotsのliteralだけを使用し、本人の判断、条件、留保、出来事の範囲と順序を保ってください。'
                 '記録の前後や行動欄を推測で補わないでください。')
+            if any(slot['field_path'] == 'memo_action' for slot in control['field_slots'].values()):
+                instruction += ('行動欄はその欄のliteralだけを使い、思考欄や後日の回答と分けてください。'
+                                '本人が書いていない理由や時点を足さないでください。')
         if 'feeling_circumstance' in control:
             instruction += ('\nfeeling_circumstanceは、元記録の気持ちについて本人が質問に答えて確かめた事情です。'
                 '二つの欄はそれぞれのliteralをそのまま残して、文末に句点がなければ一つだけ補ってください。'

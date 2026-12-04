@@ -315,11 +315,12 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         partition.append(dict(source_id=original.saved_input_id, field_path='memo',
                               scalar_start=start, scalar_end=end))
     for item in (() if active_update else sources):
-        if long_memo_span is not None and item['role'] == 'ORIGINAL_INPUT':
-            continue
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue
+            if long_memo_span is not None and item['role'] == 'ORIGINAL_INPUT':
+                if not deep_insight or field == 'memo':
+                    continue
             line_endings = (SAVED_PIECE_PARAGRAPH_SEPARATORS
                             if item['role'] in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER'} else '\r\n')
             offset = 0

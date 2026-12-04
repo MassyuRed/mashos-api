@@ -48,6 +48,8 @@ _OTHER_JOY_REPLIES = {
 }
 _CAPTURED_OTHER_JOY = '先輩は見本帳が見つかったので、うれしかった。'
 _CAPTURED_OTHER_JOY_9B = '先輩が見つけた見本帳で、うれしかったその気持ち、Emlis も確かに受け取りました。'
+_HELPED_JOY = '店員さんは修理した万年筆を返してくれたので、うれしかった。'
+_HELPED_JOY_PROVIDER_TEXT = '店員さんが修理した万年筆を返してくれたことで、うれしかったその気持ち、Emlisも受け取りました。'
 _PREVIOUS_STRONG_SADNESS_REPLY = ('前日の記録にも悲しみがあり、今回はそのときより弱く記録していましたね。\n'
                                  '「少し悲しかったです」と教えてくれた今回の悲しみを、Emlisは大事に受け止めています。')
 _DATED_RELIEF_REPLIES = {
@@ -232,6 +234,19 @@ def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record
                  '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
                  '店員さんが修理した万年筆を返してくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
                  id='own-joy-from-named-action'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', _HELPED_JOY,
+                 '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+                 '店員さんが修理した万年筆を返してくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
+                 id='own-joy-from-named-topic-action'),
+    pytest.param('喜び', {'不安': 'strong'}, 'free', _HELPED_JOY, None, id='free-joy-from-help'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '先生は本を選んでくれたので、うれしかった。',
+                 '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+                 '先生が本を選んでくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
+                 id='own-joy-from-teachers-action'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '先生は後輩が本を選んでくれたので、うれしかった。', None,
+                 id='other-person-got-help'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '店員さんは佐藤さんに万年筆を返してくれたので、うれしかった。', None,
+                 id='another-person-received-item'),
     pytest.param('喜び', {'不安': 'strong'}, 'plus', '同僚が荷物を運んでくれたので、うれしかった。',
                  '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
                  '同僚が荷物を運んでくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
@@ -281,6 +296,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     booking_source = None
     if memo == _CAPTURED_OTHER_JOY:
         candidate = _CAPTURED_OTHER_JOY_9B
+    if memo == _HELPED_JOY:
+        candidate = fallback = _HELPED_JOY_PROVIDER_TEXT
     if replay_model_opening:
         candidate = _TODAY_JOY_9B
         fallback = _TODAY_JOY_CURRENT_ONLY
@@ -312,7 +329,8 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
             return await booking_source(material)
         return NaturalReply(candidate, provider.model, material.source_prefix_ref)
 
-    provider.model = (QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final or memo == _CAPTURED_OTHER_JOY
+    provider.model = (QWEN_9B_NATURAL_ALIAS if replay_model_opening or replay_model_final
+                      or memo in {_CAPTURED_OTHER_JOY, _HELPED_JOY}
                       else 'self-hosted-test-9b')
 
     async def fetch(user_id, start, end, now, *, record_id=None, recent_limit=None, current_id=None):

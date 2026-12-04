@@ -1835,7 +1835,8 @@ def validate_piece_saved_fields(meaning: PieceSourceMeaning) -> None:
         expected_source_version=source.source_version,
         bound_complete_clause=meaning.bound_complete_clause,
         original_memo_only=meaning.original_memo_only,
-        select_long_memo=meaning.long_memo_span is not None)
+        select_long_memo=meaning.long_memo_span is not None,
+        keep_long_memo_action=meaning.long_memo_span is not None and not meaning.original_memo_only)
     if expected != meaning:
         raise unavailable('piece_saved_field_binding')
 
@@ -1845,7 +1846,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                expected_source_version: str, bound_complete_clause: bool = False,
                                original_memo_only: bool = False,
                                supplemental_paragraphs: bool = False,
-                               select_long_memo: bool = False) -> PieceSourceMeaning:
+                               select_long_memo: bool = False, keep_long_memo_action: bool = False) -> PieceSourceMeaning:
     # Import the established internal snapshot/grammar owner, not its output
     # compiler. Its complete-sentence admission is retained without a raw fallback.
     from piece_v2_generation import PieceSourceSnapshot, _sentences
@@ -1886,7 +1887,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
             raise unavailable('piece_long_memo_scope')
         reading_start, reading_end = long_memo_span
         reading_text = text[reading_start:reading_end]
-        original_memo_only = len(fields) == 2
+        original_memo_only = len(fields) == 2 and not keep_long_memo_action
     marker = None
     if len(fields) == 2 and not select_long_memo:
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
@@ -1895,15 +1896,34 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                            saved_paragraphs=saved_source or supplemental_paragraphs,
                            allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
+    action_start = None
+    if select_long_memo and keep_long_memo_action and len(fields) == 2:
+        _, action_start, action_end = fields[1]
+        action_text = text[action_start:action_end]
+        action_sentences = _sentences(action_text, allow_unpunctuated_account=True,
+                                     saved_paragraphs=True, allow_written_labels=True)
+        from piece_v2_expression import _DEPENDENT_START
+        if _DEPENDENT_START.match(action_sentences[0]) or saved_action_link_marker(reading_text, action_text):
+            # The omitted thought can own the action's opening connective.
+            # The selected paragraph cannot determine where it points.
+            raise unavailable('piece_long_memo_dependent_action')
+    else:
+        action_sentences = ()
     if bound_complete_clause and len(sentences) != 1:
         if not saved_source or tuple(sentences) != tuple(
                 bound_future_concern_source_topics(json.loads(source.saved_original_json))):
             raise unavailable('piece_feeling_circumstance_source_binding')
+    thought_count = len(sentences)
+    sentences += action_sentences
     for sentence in sentences:
         _validate_self_predicate_body(sentence)
     aliases = tuple(replace(binding, source_start=reading_start + binding.source_start,
                             source_end=reading_start + binding.source_end)
                     for binding in _role_bindings(reading_text))
+    if action_start is not None:
+        aliases += tuple(replace(binding, source_start=action_start + binding.source_start,
+                                 source_end=action_start + binding.source_end)
+                         for binding in _role_bindings(action_text))
     role_by_position = _piece_editorial_roles(
         sentences, InputEvidenceRef(kind='saved_input', ref_id=source.saved_input_id))
     # Provisional role classification may omit duplicate summaries. It is
@@ -1928,6 +1948,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     nodes, edges, evidence, meanings, resolutions = [], [], [], [], []
     cursor = reading_start
     for index, sentence in enumerate(sentences):
+        if action_start is not None and index == thought_count:
+            cursor = action_start
         start = text.find(sentence, cursor)
         end = start + len(sentence)
         if start < cursor or text[start:end] != sentence:
@@ -1975,6 +1997,9 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     nodes = [replace(node, node_kind=_SCOPE_KINDS[scope_by_node[node.node_id].relation])
              if node.node_id in scope_by_node else node for node in nodes]
     references = _nominal_references(text, tuple(nodes), tuple(meanings))
+    if action_start is not None and any(
+            ref.antecedent_scalar_span[0] < action_start <= ref.reference_scalar_span[0] for ref in references):
+        raise unavailable('piece_long_memo_dependent_action')
     edges.extend(_reference_edges(references, tuple(nodes)))
     selections, selection_evidence, selection_nodes = _selected_feeling_bindings(
         source, tuple(nodes), tuple(evidence))
@@ -1987,6 +2012,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
            r.antecedent_scalar_span, r.reference_scalar_span) for r in references]])
     if long_memo_span is not None:
         graph_seed = json.dumps([graph_seed, 'piece.long_memo_span.v1', long_memo_span])
+        if action_start is not None:
+            graph_seed = json.dumps([graph_seed, 'piece.long_memo_action', action_start])
     if evaluations:
         graph_seed = json.dumps([graph_seed, 'piece.personal_evaluation.v1',
                                  [asdict(frame) for frame in evaluations]], ensure_ascii=False)

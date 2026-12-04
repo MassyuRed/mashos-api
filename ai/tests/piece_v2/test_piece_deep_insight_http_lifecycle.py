@@ -116,6 +116,12 @@ def application(linked_db, selection, monkeypatch):
     (ANSWER, (RECORD, ANSWER), (RECORD, ANSWER)),
     pytest.param(LONG_SELECTION, (FOCUS, LATER_ANSWER),
         (FOCUS, LATER_ANSWER.replace('私は', '私は、', 1)), id='long-original-and-later-conditional-wish'),
+    pytest.param(LONG_SELECTION | {
+        'memo': LONG_SELECTION['memo'] + '\n' + '午後は合奏室の窓を閉めました。',
+        'action': '午後は合奏室の窓を閉めました。'},
+        (FOCUS, '午後は合奏室の窓を閉めました。', LATER_ANSWER),
+        (FOCUS, '午後は合奏室の窓を閉めました。', LATER_ANSWER.replace('私は', '私は、', 1)),
+        id='long-original-independent-action-and-later-wish'),
     ('言い方を大切にしたい。', (RECORD, '言い方を大切にしたい。'), (RECORD, '言い方を大切にしたい。')),
     pytest.param((ANSWER, 'だから、同僚に順番を説明しました。'),
         (RECORD, 'だから、同僚に順番を説明しました。', ANSWER),
@@ -181,6 +187,18 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     assert export.status_code == 200, export.text
     assert export.json() == detail.json()
     assert model_calls == [model_fields]
+
+
+@pytest.mark.parametrize('selection', [LONG_SELECTION | {
+    'action': 'だから、午後は合奏室の窓を閉めました。'}], indirect=True)
+def test_long_source_cannot_move_a_dependent_action_to_the_selected_paragraph(application, selection):
+    client, model_calls = application
+    _, _, source, question, _ = selection
+    ref = client.get(f'/emotion/piece/source-ref/{source}', params={'deep_insight_question_id': question})
+    assert ref.status_code == 422, ref.text
+    answer = client.get(f'/deep-insight/questions/{question}').json()
+    assert answer['answer_text'] == LATER_ANSWER
+    assert 'piece_source_input_id' not in answer and model_calls == []
 
 
 @pytest.mark.parametrize('selection', [LONG_SELECTION], indirect=True)

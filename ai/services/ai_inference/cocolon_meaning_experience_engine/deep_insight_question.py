@@ -118,6 +118,7 @@ _REQUESTS_BOTH_CLAUSES = re.compile(
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
+_THEME_WHEN_ALIASES = ("どんなとき", "どういうとき", "どのようなとき", "どんな時", "どういう時", "どのような時")
 _THEME_CRITERION_ENDINGS = (
     "何を決め手にしますか", "何が決め手になりますか", "何を基準に決めますか",
     "何を目安に決めますか", "決め手は何ですか", "何を基準にしますか", "何を目安にしますか",
@@ -140,6 +141,7 @@ def _theme_start_order_aliases(choices):
 
 _THEME_WORDING_ALIASES = (
     (re.compile("|".join(_THEME_DEGREE_ALIASES)), _THEME_DEGREE_ALIASES),
+    (re.compile("|".join(_THEME_WHEN_ALIASES)), _THEME_WHEN_ALIASES),
     # Keep the choice scope when both the choice wording and criterion are changed.
     *(_theme_start_order_aliases(group) for group in _THEME_START_ORDER_CHOICE_GROUPS),
     (re.compile(_THEME_WITHOUT_START_ORDER + "(?:" + "|".join(_THEME_CRITERION_ENDINGS) + r")\Z"),

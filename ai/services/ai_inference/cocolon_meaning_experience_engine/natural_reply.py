@@ -3374,6 +3374,7 @@ _REPORTED_JOY_ATTRIBUTION = re.compile(
 OTHER_JOY_SPEAKER = (
     r'(?:同僚|上司|先輩|後輩|友人|友達|友だち|彼女|彼|相手|家族|夫|妻|息子|娘|子ども|子供|先生|'
     rf'{_REPORTED_JOY_SPEAKER})')
+JOY_BENEFACTIVE_ACTION = r'[^はがもをに。！？、，\r\n]{1,48}を[^はがもをに。！？、，\r\n]{1,30}[てで]くれた'
 _OTHER_JOY_SOURCE = re.compile(
     rf'(?P<time>(?:(?:昨日|今朝|今日|先週|先日|その日)[、，])?)(?P<speaker>{OTHER_JOY_SPEAKER})は[、，]?'
     r'(?P<reason>[^。！？「」『』\r\n]{2,90}?た)(?:ので|から)[、，]'
@@ -4361,6 +4362,8 @@ def _receive_other_persons_joy(reply, original):
     memo = (original.get('memo') or '').strip()
     written = _OTHER_JOY_SOURCE.fullmatch(memo)
     if not written or (original.get('memo_action') or '').strip() or not source_context_allows_finite_hints(memo):
+        return reply
+    if re.fullmatch(JOY_BENEFACTIVE_ACTION, written['reason']):
         return reply
     speaker = written['speaker']
     if re.fullmatch(rf'{re.escape(speaker)}が[^。！？「」『』\r\n]{{2,90}}で[、，]'

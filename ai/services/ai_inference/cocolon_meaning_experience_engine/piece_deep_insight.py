@@ -134,7 +134,7 @@ def deep_insight_memo_span(source: PieceDeepInsightSourceSnapshot) -> tuple[int,
         record = json.loads(source.original.saved_original_json)
     except (ValueError, TypeError):
         raise unavailable('saved_original_projection_invalid') from None
-    if not isinstance(record, dict) or not isinstance(record.get('memo'), str) or record.get('memo_action'):
+    if not isinstance(record, dict) or not isinstance(record.get('memo'), str):
         return None
     return long_piece_memo_span(record['memo'])
 
@@ -148,7 +148,7 @@ def build_deep_insight_piece_meaning(request):
         expected_owner_id=request.expected_owner_id,
         expected_saved_input_id=request.expected_saved_input_id,
         expected_source_version=request.expected_source_version,
-        select_long_memo=deep_insight_memo_span(source) is not None)
+        select_long_memo=deep_insight_memo_span(source) is not None, keep_long_memo_action=True)
     return PieceRefinedMeaning(source, source_ref, original, build_deep_insight_answer_meaning(source))
 
 
