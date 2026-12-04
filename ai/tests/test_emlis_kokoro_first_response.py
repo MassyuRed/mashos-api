@@ -49,6 +49,8 @@ _DATED_RELIEF_REPLIES = {
     '昨日は雨が止んだので、私は少しほっとしました。': '昨日、雨が止んで少しほっとしたことを話してくれたんですね。',
     '私は昨日雨が止んだので、少しほっとしました。': '昨日、雨が止んで少しほっとしたことを話してくれたんですね。',
     '昨日の朝は雨が止んだので、私は少しほっとしました。': '昨日の朝、雨が止んで少しほっとしたんですね。',
+    '昨晩は中止が決まったので、私は少しほっとしました。': '昨晩、中止が決まって少しほっとしたんですね。',
+    '昨日の朝には工具が無事に届いたので、私はほっとしました。': '昨日の朝に工具が無事に届いて、ほっとしたんですね。',
     '先月は小包が無事に着いたので、私は気が楽になりました。': '先月、小包が無事に着いて気が楽になったんですね。',
 }
 
@@ -77,6 +79,9 @@ def record(user, when, emotions, *, secret=False):
     pytest.param('plus', '昨日は雨が止んだので、私は少しほっとしました。', '不安', False, id='previous-stated-cause'),
     pytest.param('plus', '私は昨日雨が止んだので、少しほっとしました。', '不安', False, id='author-leading-stated-cause'),
     pytest.param('plus', '昨日の朝は雨が止んだので、私は少しほっとしました。', '不安', False, id='previous-morning-stated-cause'),
+    pytest.param('plus', '昨晩は中止が決まったので、私は少しほっとしました。', '不安', False, id='previous-evening'),
+    pytest.param('premium', '昨日の朝には工具が無事に届いたので、私はほっとしました。', '不安', False,
+                 id='previous-morning-dative'),
     pytest.param('premium', '先月は小包が無事に着いたので、私は気が楽になりました。', '不安', False, id='older-stated-cause'),
     pytest.param('plus', '今朝は雨が止んだので、私は少しほっとしました。', '不安', True, id='current-stated-cause'),
     pytest.param('plus', '昨日の連絡を確認できたので、私はほっとしました。', '不安', True, id='dated-topic-stated-cause'),

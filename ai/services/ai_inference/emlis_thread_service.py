@@ -399,11 +399,11 @@ _KOKORO_COMPLETED_RELIEF_CAUSE = (
     r'[^はがも。．.!！?？「」『』\r\n、，,]{0,50}?(?:話せ|相談でき|説明でき|確認でき|聞け|伝えられ)'
     r'(?:て|た(?:ので|から))[、，,]?[ \t\u3000]*')
 _KOKORO_NONCURRENT_RELIEF_TIME = re.compile(
-    r'昨日|きのう|おととい|一昨日|先日|先週|先月|以前|前回|当時|明日|あした|来週|来月')
+    r'昨日|きのう|昨夜|昨晩|ゆうべ|おととい|一昨日|先日|先週|先月|以前|前回|当時|明日|あした|来週|来月')
 # 「昨日の朝は」 dates the statement, while 「昨日の連絡」 dates its subject.
 _KOKORO_NONCURRENT_RELIEF_OPENING = re.compile(
     rf'(?:{_KOKORO_RELIEF_SPEAKER})?(?:{_KOKORO_NONCURRENT_RELIEF_TIME.pattern})'
-    r'(?:(?!の)|の(?:朝|昼|夕方|夜|午前|午後)(?=[は、，,]))')
+    r'(?:(?!の)|の(?:朝|昼|夕方|夜|午前|午後)(?=[には、，,]))')
 _KOKORO_WRITTEN_RELIEF = re.compile(
     r'(?:(?:今日|きょう|今朝)(?:は|[、，,])?[ \t\u3000]*)?'
     rf'(?:(?:{_KOKORO_RELIEF_SPEAKER})?(?P<completed_cause>{_KOKORO_COMPLETED_RELIEF_CAUSE})'

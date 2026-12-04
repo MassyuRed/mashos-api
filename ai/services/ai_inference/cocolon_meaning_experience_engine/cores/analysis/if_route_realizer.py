@@ -708,13 +708,27 @@ def _validate_receipt_binding(payload):
              and packet['schema_version'] == IF_MODEL_SCHEMA and packet['clarification'] is None
              and type(packet['scenarios']) is list
              and len(packet['scenarios']) == len(primary['scenarios']))
-    refs = {i: source['source_id'] for i, source in enumerate(parent['source_commitments'], 1)}
+    commitments = {source['source_id']: source for source in parent['source_commitments']}
+    refs = dict(enumerate(commitments, 1))
+    constraint_refs = set(payload['scenario_graphs'][0]['constraint_source_refs'])
     proposals = {}
     for proposed, scenario in zip(packet['scenarios'], primary['scenarios']):
         _require(_keys(proposed, 'scenario_id label nodes edges required_conditions frictions unmodelled_factors'))
         ref = _ref('analysis-if-scenario:', [primary['candidate_set_id'], proposed['scenario_id']])
+        label = proposed['label']
+        for raw in proposed['nodes']:
+            if raw['origin'] != 'USER_CHOICE':
+                continue
+            bound = _model_source_numbers(raw['source_refs'], refs)
+            _require(len(bound) == 1 and bound[0] not in constraint_refs,
+                     'analysis_if_model_choice_unbound')
+            digest = 'sha256:' + hashlib.sha256(canonical_bytes({'text': raw['text']})).hexdigest()
+            _require(digest == commitments[bound[0]]['private_digest_ref'],
+                     'analysis_if_model_choice_unbound')
+            if bound[0] != scenario['branch_intent_source_ref']:
+                label = raw['text']
         _require(ref == scenario['scenario_artifact_ref'] and ref not in proposals
-                 and proposed['label'] == scenario['scenario_display_label'])
+                 and label == scenario['scenario_display_label'])
         proposals[ref] = proposed
     scenarios = (bundle['primary_artifact']['scenarios'] if bundle['artifact_kind'] == IF_KIND else
                  [s for s in primary['scenarios'] if s['scenario_artifact_ref'] == bundle['primary_artifact']['selected_scenario_ref']])
@@ -732,13 +746,6 @@ def _validate_receipt_binding(payload):
                      and node['source_refs'] == _model_source_numbers(raw['source_refs'], refs))
             if raw['origin'] == 'OBSERVED_ANCHOR':
                 _require(raw['anchor_ref'] in anchors and raw['text'] == anchors[raw['anchor_ref']]['visible_label'])
-            if raw['origin'] == 'USER_CHOICE' and bundle['artifact_kind'] == IF_KIND:
-                # A substring can discard negation, a condition or a reservation.
-                # Only an exact complete authored field may claim USER_CHOICE.
-                by_source = {_source_ref(source): source for source in payload['session_sources']}
-                _require(len(node['source_refs']) == 1
-                         and raw['text'] == by_source[node['source_refs'][0]]['text'],
-                         'analysis_if_model_choice_unbound')
         condition_labels = {condition['condition_id']: condition['text'] for condition in proposed['required_conditions']}
         for raw, edge in zip(proposed['edges'], graph['edges']):
             _require(_keys(raw, 'edge_id from to condition_refs')
@@ -746,7 +753,7 @@ def _validate_receipt_binding(payload):
                         == (raw['edge_id'], raw['from'], raw['to'])
                      and edge['condition_refs'] == [graph['scenario_graph_id'] + ':condition:' + ref for ref in raw['condition_refs']])
         if public is not None:
-            _require(public['visible_label'] == proposed['label']
+            _require(public['visible_label'] == scenario['scenario_display_label']
                      and public['required_conditions'] == [row['text'] for row in proposed['required_conditions']]
                      and public['frictions'] == proposed['frictions']
                      and public['unmodelled_factors'] == proposed['unmodelled_factors'])
@@ -808,6 +815,12 @@ reflection_answersは、選択した分岐の根拠に結び付く「記録を�
 
 _IF_MODEL_PARTIAL_ALTERNATIVES = '''
 PERSON_ALTERNATIVEが候補数より少ない場合も、各本人案に別々のscenarioを一つずつ使います。そのscenarioのlabelと唯一の手順であるUSER_CHOICEに、本人案の全文を入れます。残った枠だけを、まだ試していないSIMULATED_EXTENSIONの案に使います。本人案の一部を別の手順と混ぜません。'''
+
+_IF_MODEL_MIXED_PRIORITY = '''本人案（PERSON_ALTERNATIVE）とAI案の両方を出します。まず本人案の全文をUSER_CHOICEのtextにし、source_refsはそのfield一つだけにします。本人案の見出しは完成画面で原文になります。
+残りの枠では、本人案の手順を少し変えるだけでなく、伝える方法や関わり方が具体的に異なる案を考えます。例えば口頭で伝える本人案に対して、本人の条件と目的に合えば短いメモを相手に渡す案を考えられます。AI案のsource_refsにPERSON_ALTERNATIVEの番号を使いません。
+BRANCH_INTENTに「行事が終わる前に」などの期限があれば、提案する中心の行動をその期限の内側に置きます。制約はrequired_conditionsに写すだけでなく、手順でも守ります。UNKNOWNは起きたことの報告ではなく、起きるか分からないことを書きます。
+
+'''
 
 
 def prepare_if_model_request(request, *, response=None):
@@ -881,7 +894,8 @@ def prepare_if_model_request(request, *, response=None):
             _IF_MODEL_INSTRUCTION_PERSON_OPTIONS, _IF_MODEL_INSTRUCTION_UNKNOWN_ORDER,
             _IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES, _IF_MODEL_INSTRUCTION_LEGACY)
         if 0 < len(choices) < request.requested_candidate_count:
-            instructions = (instructions[0] + _IF_MODEL_PARTIAL_ALTERNATIVES, *instructions)
+            mixed = instructions[0] + _IF_MODEL_PARTIAL_ALTERNATIVES
+            instructions = (_IF_MODEL_MIXED_PRIORITY + mixed, mixed, *instructions)
         for instruction in instructions:
             messages = [dict(role='system', content=instruction), dict(role='user', content=_json(material))]
             request_ref = 'analysis-if-request:' + commitment([if_request_binding(request), seed, messages])[7:]
@@ -988,12 +1002,25 @@ def _require_directed_scenario(nodes, edges):
         raise AnalysisIfRouteError('analysis_if_model_packet_invalid') from None
 
 
+def _after_stated_end(intent):
+    """Read a stated before-end deadline for the same event, without inferring one."""
+    deadline = re.match(r'(?P<event>[^、。，．！？\r\n]{2,24}?)(?:が|の)?'
+                        r'(?:終わる|終了する)(?:前|まで)に', intent)
+    if deadline is None:
+        return None
+    return re.compile(rf'{re.escape(deadline["event"])}(?:が|の)?'
+                      r'(?:終わってから|終わった(?:後|あと|直後)|'
+                      r'終了(?:後|直後|してから|した(?:後|あと|直後)|し[、，]))')
+
+
 def _realize_model_set(prepared, response, packet):
     request, seed = prepared.request, _load(prepared.base_seed_json)
     sources, anchors = seed['sources'], {a['node_ref']: a for a in seed['anchors']}
     source_refs = {i: _source_ref(source) for i, source in enumerate(sources, 1)}
     constraint_refs = set(seed['constraint_refs'])
     intent_ref = seed['intent_ref']
+    intent = next(source['text'] for i, source in enumerate(sources, 1) if source_refs[i] == intent_ref)
+    after_end = _after_stated_end(intent)
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
     non_choice_texts = {
@@ -1012,9 +1039,6 @@ def _realize_model_set(prepared, response, packet):
                  'analysis_if_model_packet_invalid')
         ids.add(proposal['scenario_id'])
         label = _model_surface(proposal['label'])
-        normal = _choice_identity(label)
-        _require(normal not in labels, 'analysis_if_duplicate_choices')
-        labels.add(normal)
         for key in ('nodes', 'edges', 'required_conditions', 'frictions', 'unmodelled_factors'):
             _require(type(proposal[key]) is list, 'analysis_if_model_packet_invalid')
         _require(1 <= len(proposal['nodes']) <= 24 and 1 <= len(proposal['edges']) <= 48
@@ -1071,9 +1095,10 @@ def _realize_model_set(prepared, response, packet):
                     _require(not alternatives and request.requested_candidate_count == 1,
                              'analysis_if_model_choice_unbound')
                 else:
-                    _require(refs[0] in remaining_alternatives and authored_choice is None and label == text,
+                    _require(refs[0] in remaining_alternatives and authored_choice is None,
                              'analysis_if_model_choice_unbound')
                     authored_choice = refs[0]
+                    label = text
             if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}:
                 action_count += 1
             if (node['origin'] == 'SIMULATED_EXTENSION'
@@ -1090,6 +1115,13 @@ def _realize_model_set(prepared, response, packet):
         if authored_choice is not None:
             _require(action_count == 1, 'analysis_if_model_choice_unbound')
             remaining_alternatives.remove(authored_choice)
+        if after_end is not None and action_count == 1 and 'SIMULATED_EXTENSION' in origins:
+            step = next(node['visible_label'] for node in visible_nodes if node['origin'] == 'SIMULATED_EXTENSION')
+            if after_end.match(step) or after_end.match(label):
+                invalid_ai_choice = True
+        normal = _choice_identity(label)
+        _require(normal not in labels, 'analysis_if_duplicate_choices')
+        labels.add(normal)
         edges, visible_edges, edge_ids = [], [], set()
         for edge in proposal['edges']:
             _require(_keys(edge, 'edge_id from to condition_refs') and _text(edge['edge_id'], 100)

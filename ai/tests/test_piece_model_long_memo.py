@@ -49,6 +49,8 @@ WRITTEN_READING_SCHEDULE = ('私が今回の記録に残したいのは、時刻
                             '前の会では開場時刻を聞いただけです。')
 WRITTEN_RETURN_SCHEDULE = ('私が今回の記録に残したいのは、返却日が決まるまでは古い地図を貸さない予定だということです。'
                            '今日は、まとめて置いてある箱だけ確認しました。')
+WRITTEN_CONDITIONAL_CHOICE = '私が今回の記録に残したいのは、時刻が分かれば入口の案内を引き受けるということです。'
+WRITTEN_CONDITIONAL_REFUSAL = 'わたしが今回の記録に残したいのは、返却日が決まるまで古い地図は貸さないということです。'
 WRITTEN_LABEL_SCHEDULE = ('試作用に「後から開ける」と書きました。'
                           '私が今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。'
                           '会場係から当日の集合場所はまだ聞いていません。')
@@ -204,6 +206,9 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_TOGETHER, FOCUS, True, id='free-two-choices-in-one-paragraph'),
     pytest.param('plus', WRITTEN_TOGETHER, FOCUS, True, id='plus-two-choices-in-one-paragraph'),
     pytest.param('premium', WRITTEN_TOGETHER, FOCUS, True, id='premium-two-choices-in-one-paragraph'),
+    pytest.param('free', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='free-plain-conditional-refusal'),
+    pytest.param('plus', WRITTEN_CONDITIONAL_CHOICE, FOCUS, True, id='plus-plain-conditional-choice'),
+    pytest.param('premium', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='premium-plain-conditional-refusal'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):

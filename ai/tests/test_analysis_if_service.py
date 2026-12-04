@@ -343,12 +343,14 @@ async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup,
         return response(prepared, proposed)
 
     model = AsyncMock(side_effect=model_result)
-    if result in {'authored', 'mixed'}:
+    if result in {'authored', 'mixed', 'renamed'}:
         created = await service.create_scenario_set(OWNER, body, model_source=model)
         shown = created['projection']['scenarios']
         assert [entry['visible_label'] for entry in shown[:len(written)]] == written
         assert [entry['nodes'][1]['origin'] for entry in shown] == [
-            'USER_CHOICE', 'USER_CHOICE' if result == 'authored' else 'SIMULATED_EXTENSION']
+            'USER_CHOICE', 'SIMULATED_EXTENSION' if result == 'mixed' else 'USER_CHOICE']
+        if result == 'renamed':
+            assert '帰り道にも寄り道する' not in created['content_text']
         saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
             selected_scenario_ref=shown[0]['scenario_ref'], user_note='予定を見てから決める。',
             idempotency_key='save-route-for-pottery'))
@@ -368,6 +370,38 @@ async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup,
         assert exc.value.status_code == 422
         assert not rpc.rows['scenario_set']
         assert not any(name == 'analysis_if_set_commit' for name, _ in rpc.calls)
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('step, expected', [
+    ('展示が終了し、器の写真を見せながら一言伝える。', 'QUESTION_PENDING'),
+    ('展示が終わる前に、会場の外で読める短いメモを手渡す。', 'GENERATED'),
+    ('休憩が終わってから、展示の出口に案内を持って行く。', 'GENERATED'),
+])
+async def test_model_option_respects_a_stated_deadline_for_the_same_event(setup, step, expected):
+    base, rpc = setup
+    owned = '終了前に、受付で見どころを口頭で一つ伝える。'
+    body = dict(request_body(base), branch_intent_text='展示が終わる前に、器の見どころを伝えたい。',
+                scenario_choice_texts=[owned])
+
+    def result(prepared):
+        value = packet(prepared)
+        first, second = value['scenarios']
+        first['label'] = '本人案の見出し'
+        first['nodes'][1].update(origin='USER_CHOICE', text=owned, source_refs=[3])
+        second['nodes'][1]['text'] = step
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'GENERATED':
+        assert created['projection']['scenarios'][0]['visible_label'] == owned
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+    else:
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
     model.assert_awaited_once()
 
 
