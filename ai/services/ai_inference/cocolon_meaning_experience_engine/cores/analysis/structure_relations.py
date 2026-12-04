@@ -78,6 +78,10 @@ def choice_evidence_fields(material):
             or field['record'] not in imagined_records]
 
 
+_PAST_RETROSPECTIVE_QUESTION = re.compile(
+    r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
+
+
 def retrospective_answer_fields(material):
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
@@ -86,7 +90,7 @@ def retrospective_answer_fields(material):
         question = record.get('deep_insight_question', '').strip().rstrip('？?')
         # The question controls past vs hypothetical framing. Only the answer
         # can supply the actual choice, its factors, or its outcome.
-        if question.endswith(('ましたか', 'でしたか')) and source_context_allows_finite_hints(question):
+        if _PAST_RETROSPECTIVE_QUESTION.search(question) and source_context_allows_finite_hints(question):
             records.add(record['record'])
     return {entry['field'] for entry in material['fields']
             if entry['record'] in records and entry['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'

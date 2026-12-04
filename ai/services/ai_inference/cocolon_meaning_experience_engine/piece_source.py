@@ -317,6 +317,20 @@ _SCOPED_EXPRESSION = re.compile(
     r'^(?P<scope>(?P<premise>.+?)(?P<marker>'
     + '|'.join(map(re.escape, _SCOPE_RELATIONS)) + r'))[、，,][ \t\u3000]*'
     r'(?P<intention>(?:私|わたし|僕|ぼく|俺|おれ)(?:は|にとって|が)[、，,]?.+[。！!])$')
+# A bare たら can report the occasion of a past action. Only an explicit
+# もし premise and the writer's own wish get this additional scope.
+_EXPLICIT_HYPOTHETICAL_EXPRESSION = re.compile(
+    r'^(?!.*[「」『』"“”])'
+    r'(?P<scope>(?P<premise>もし(?:も)?[、，,]?[ \t\u3000]*[^、，,。！？!?]+?)(?P<marker>たら))[、，,][ \t\u3000]*'
+    r'(?P<intention>(?:私|わたし|僕|ぼく|俺|おれ)は[、，,]?.+?(?:たい|たくない)(?:です)?[。！!])$')
+
+
+def _clause_scope_relation(match: re.Match[str]) -> str:
+    if match.re is _EXPLICIT_HYPOTHETICAL_EXPRESSION:
+        return 'SOURCE_EXPLICIT_CONDITION'
+    return _SCOPE_RELATIONS[match['marker']]
+
+
 # A sentence-initial time topic qualifies an explicit evaluation. The comma
 # fixes its boundary; time words inside the nominal target are not extracted.
 # Preserve the written relative time and contrast/additive particle without
@@ -343,7 +357,8 @@ def _scoped_expression_match(sentence: str) -> re.Match[str] | None:
     all groups and spans still come from matching the unchanged source.
     """
     if not any(c in sentence for c in '「」『』'):
-        return _SCOPED_EXPRESSION.fullmatch(sentence)
+        return (_SCOPED_EXPRESSION.fullmatch(sentence)
+                or _EXPLICIT_HYPOTHETICAL_EXPRESSION.fullmatch(sentence))
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
     quoted, balanced = _body_primary_quote_spans(sentence)
     if not balanced or len(quoted) != 1:
@@ -810,7 +825,7 @@ def _expression_scopes(text: str, nodes: tuple[MeaningNode, ...],
                     or _EMBEDDED_REPORT.search(topic['body'])):
                 continue
         relation = ('SOURCE_EXPLICIT_TIME_CONTEXT' if temporal
-                    else _SCOPE_RELATIONS[match['marker']])
+                    else _clause_scope_relation(match))
         a, b = start + match.start('scope'), start + match.end('scope')
         c, d = start + match.start('intention'), start + match.end('intention')
         scopes.append(PieceExpressionScope(
@@ -1203,7 +1218,7 @@ def _nominal_references(text: str, nodes: tuple[MeaningNode, ...],
             # authority. Referring to an earlier wish/value does not assert
             # its existence, fulfill this condition, or transfer its stance.
             conditional = _scoped_expression_match(node.value)
-            if (conditional is not None and _SCOPE_RELATIONS[conditional['marker']]
+            if (conditional is not None and _clause_scope_relation(conditional)
                     == 'SOURCE_EXPLICIT_CONDITION'):
                 mention = _NOMINAL_REFERENCE_TARGET.fullmatch(conditional['premise'])
         if mention is not None:
@@ -1217,7 +1232,7 @@ def _nominal_references(text: str, nodes: tuple[MeaningNode, ...],
         if _NOMINAL_REFERENCE_TARGET.match(node.value):
             conditional = _scoped_expression_match(node.value)
             if (conditional is not None
-                    and _SCOPE_RELATIONS[conditional['marker']] == 'SOURCE_EXPLICIT_CONDITION'
+                    and _clause_scope_relation(conditional) == 'SOURCE_EXPLICIT_CONDITION'
                     and _NOMINAL_REFERENCE_CONJUNCTION.fullmatch(conditional['premise'])):
                 for left, right, head in _evaluation_target_references(conditional['premise']):
                     # Both operands resolve against preceding discourse, not

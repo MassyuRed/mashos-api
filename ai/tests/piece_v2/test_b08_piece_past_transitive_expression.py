@@ -162,7 +162,7 @@ def test_a_past_reference_is_not_a_new_antecedent_or_a_change_in_current_value()
     first = '私にとって' + TARGET + 'が大切です。'
     second = '私はその時間を望んでいませんでした。'
     out = assert_artifact(first + second + TAIL,
-        '私にとって、' + TARGET + 'が大切です。私は、その時間を望んでいませんでした。' + TAIL)
+        '私にとって、' + TARGET + 'が大切です。その時間を望んでいませんでした。' + TAIL)
     ref, = out.source_meaning.nominal_references
     assert ref.antecedent_node_id == 'piece:s1'
 
@@ -194,7 +194,6 @@ def test_source_line_boundary_does_not_erase_a_following_author(gap):
 @pytest.mark.parametrize('sentence', (
     '彼は一人で静かに手帳を開く時間を望んでいた。',
     '一人で静かに手帳を開く時間を望んでいた。',
-    '私は一人で静かに手帳を開く時間を望んでいたかもしれない。',
     '私は一人で静かに手帳を開く時間を望んでいましたと聞いた。',
     '私は一人で静かに手帳を開く時間を大切にしたいでした。',
     '私は一人で静かに手帳を開く時間を選びました。',
@@ -205,6 +204,17 @@ def test_past_inflection_does_not_infer_author_reference_other_verb_or_modal(sen
     out = outcome(sentence)
     assert out.status == EngineStatus.UNAVAILABLE
     assert out.artifact is None
+
+
+def test_written_past_desire_with_reservation_keeps_both():
+    target = '一人で静かに手帳を開く時間'
+    predicate = '望んでいたかもしれない'
+    text = '私は' + target + 'を' + predicate + '。'
+    out = assert_artifact(text, '私は、' + target + 'を' + predicate + '。')
+    direct = _direct_transitive_expression(text)
+    assert direct['past_predicate'] == '望んでいた'
+    assert direct['modal'] == 'かもしれない'
+    assert out.source_meaning.graph.nodes[0].value == text
 
 
 @pytest.mark.parametrize('mutation', ('declaration', 'predicate', 'duty'))

@@ -331,6 +331,10 @@ def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claime
     ('その日どの進め方を選びましたか？', 'わたしの妹が輪転機の翌朝便を選びました', False),
     ('その日どの進め方を選びましたか？', 'わたしの妹が提案した翌朝便を選びました', True),
     ('架空の場面では何を選びましたか？', '輪転機の翌朝便にしました', False),
+    ('別の日はどの便を選んだのですか？', '輪転機の翌朝便にしたいです', False),
+    ('来週はどの便を選ぶのですか？', '輪転機の翌朝便にしました', False),
+    ('あの案はどなたのですか？', '輪転機の翌朝便にしました', False),
+    ('架空の場面ならどの便を選んだのでしょうか？', '輪転機の翌朝便にしました', False),
 ])
 def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(authored, question, option, admitted):
     action = '私は提出期限を手伝いの時間より優先し、' + option + '。'
@@ -876,7 +880,13 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
 
 
 @pytest.mark.parametrize('followup', ['', '次は、紙の見本も先に届けたいです。'], ids=['choice-only', 'with-future-wish'])
-def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_map_source, monkeypatch, followup):
+@pytest.mark.parametrize('later_question', [
+    '別の日はどの便を選びましたか？',
+    '別の日はどの便を選んだのですか？',
+    '別の日はどの便を選んだのでしょうか？',
+], ids=['polite-past', 'explanatory-past', 'reflective-past'])
+def test_repeated_reflection_answers_keep_each_supported_priority_choice(
+        saved_map_source, monkeypatch, followup, later_question):
     db, rpc, _, originals, _ = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
     assert 'code' not in db.query('delete from public.emotions where id=$1', [originals[-1]['id']])
@@ -888,7 +898,7 @@ def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_m
         '私は提出期限を手伝いの時間より優先し、輪転機の翌朝便にしました。',
         '私は手伝いの時間を提出期限より優先して、活字の夕方便にしました。',
     )
-    questions = ('その日どの進め方を選びましたか？', '別の日はどの便を選びましたか？')
+    questions = ('その日どの進め方を選びましたか？', later_question)
 
     async def save_and_read():
         ids = []

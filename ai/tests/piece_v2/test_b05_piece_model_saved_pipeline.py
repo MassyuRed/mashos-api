@@ -135,6 +135,49 @@ def test_ordinary_piece_preserves_written_case_condition_through_save_and_read(
     _evidence(case_id, result, seen)
 
 
+HYPOTHETICAL_WISH = 'もし受け取り時刻が決まったら、私は入口で荷物を渡したいです。'
+FRONTED_HYPOTHETICAL_WISH = '私は、もし受け取り時刻が決まったら、入口で荷物を渡したい。'
+PAST_OCCASION = '家に帰ったら、私はすぐに部屋の窓を開けました。'
+OTHER_PERSON_WISH = HYPOTHETICAL_WISH.replace('私は', '彼は')
+
+
+@pytest.mark.parametrize(('case_id', 'tier', 'memo', 'body', 'accepted'), [
+    ('own-wish', 'free', HYPOTHETICAL_WISH, FRONTED_HYPOTHETICAL_WISH, True),
+    ('own-boundary', 'plus', 'もし乾燥棚が空いていなかったら、僕は預かりたくないです。',
+     '僕は、もし乾燥棚が空いていなかったら、預かりたくない。', True),
+    ('other-person-unchanged', 'plus', OTHER_PERSON_WISH, OTHER_PERSON_WISH, True),
+    ('past-occasion-unchanged', 'plus', PAST_OCCASION, PAST_OCCASION, True),
+    ('other-person-reassigned', 'plus', OTHER_PERSON_WISH, FRONTED_HYPOTHETICAL_WISH, False),
+    ('missing-person', 'plus', HYPOTHETICAL_WISH.replace('私は', ''), FRONTED_HYPOTHETICAL_WISH, False),
+    ('premise-recast-as-cause', 'free', HYPOTHETICAL_WISH,
+     FRONTED_HYPOTHETICAL_WISH.replace('もし受け取り時刻が決まったら', '受け取り時刻が決まったので'), False),
+    ('wish-recast-as-completed', 'plus', HYPOTHETICAL_WISH,
+     FRONTED_HYPOTHETICAL_WISH.replace('渡したい。', '渡した。'), False),
+    ('past-occasion-recast-as-wish', 'plus', PAST_OCCASION,
+     'もし家に帰ったら、私はすぐに部屋の窓を開けたいです。', False),
+])
+def test_ordinary_piece_preserves_explicit_hypothesis(
+        saved_piece_db, monkeypatch, case_id, tier, memo, body, accepted):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    case_id = 'ordinary-explicit-hypothesis-' + case_id
+    seen = _provider(monkeypatch, case_id, [body],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    record = dict(id=case_id,
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    if not accepted:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert len(seen) == 1
+        return
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert result['detail']['piece_text'] == body
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    _evidence(case_id, result, seen)
+
+
 def test_ordinary_free_piece_recovers_exact_model_copy_of_two_authored_actions(saved_piece_db, monkeypatch):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 

@@ -1713,7 +1713,8 @@ def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_
     "発表するとき、誰に、いつ話す順番を確認してもらいますか？",
     "いつ話を切り出し、誰に順番の確認を頼みますか？",
     "誰に順番の確認を頼むかと、いつ確認するかを教えてもらえますか？",
-], ids=["same-verb", "timing-then-recipient", "two-embedded-questions"])
+    "誰に順番の確認を頼むか、いつ確認するか、教えてもらえますか？",
+], ids=["same-verb", "timing-then-recipient", "two-embedded-questions", "two-questions-without-particle"])
 def test_records_issue_and_reread_only_a_single_answer_target(api_harness, monkeypatch, rewrite_succeeds, combined):
     client, _, _, _, context = api_harness
     quote = "発表前に話す順番を何度も確認した"
@@ -2166,6 +2167,15 @@ def test_deep_insight_migration_in_isolated_postgres():
     pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
      "どこで相手に相談し、いつ伝えますか？",
      "伝え方の決め手は何ですか？", True, id="location-then-timing"),
+    pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "いつ知らせるか、誰に知らせるか、教えてもらえますか？",
+     "伝え方の決め手は何ですか？", True, id="two-answers-without-particle"),
+    pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "いつ知らせるか、誰に知らせるか教えてもらえますか？",
+     "伝え方の決め手は何ですか？", True, id="two-answers-without-final-comma"),
+    pytest.param("人間関係", "contact_channel", "priority", "大切な話をメッセージにするか直接伝えるか迷ったとき",
+     "いつ知らせるか、あわせて誰に知らせるか、聞かせていただけますか？",
+     "伝え方の決め手は何ですか？", True, id="two-answers-with-explicit-addition"),
     ("自分の価値観", "money", "priority", "使いたいことがいくつかあり、予算が限られているとき",
      "何をどこで買いますか？",
      "買うものの優先順位は、何を目安に決めますか？", True),

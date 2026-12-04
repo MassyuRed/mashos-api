@@ -971,6 +971,37 @@ def _action_identity(text):
     return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
 
 
+def _excluded_route_actions(constraints):
+    """Only reverse the verb in a complete written, unqualified prohibition."""
+    from .intent_compiler import _finite_predicates, _finite_proposition
+
+    predicates = _finite_predicates(include_nonpast=True)
+    polite_positive = {lemma: surface.removesuffix('した') + 'す'
+                       for surface, lemma, polarity, modality, time in predicates
+                       if (polarity, modality, time) == ('positive', 'fact', 'past') and surface.endswith('ました')}
+    polite_negative = tuple((surface.removesuffix('でした'), lemma, polarity, modality, 'nonpast')
+                            for surface, lemma, polarity, modality, time in predicates
+                            if (polarity, modality, time) == ('negative', 'fact', 'past')
+                            and surface.endswith('ませんでした'))
+    predicates += polite_negative
+    actions = set()
+    for constraint in constraints:
+        text = _action_identity(constraint)
+        # With this wording the name is the thing being written, not the actor.
+        text = re.sub(r'(名前|氏名)は(?=書(?:かない|きません)\Z)', r'\1を', text)
+        reading = _finite_proposition(text, 0, 'UNSPECIFIED', (), predicate_forms=predicates)
+        if (reading is None
+                or (reading.modality, reading.temporal_scope, reading.polarity) != ('fact', 'nonpast', 'negative')
+                or len(reading.arguments) != 1 or reading.arguments[0][0] != 'を'):
+            continue
+        case, objective = reading.arguments[0]
+        lemma = reading.predicate_lemma
+        actions.add(objective + case + lemma)
+        if lemma in polite_positive:
+            actions.add(objective + case + polite_positive[lemma])
+    return actions
+
+
 def _wish_restatements(text):
     """Match a whole affirmative wish with only its final verb form changed."""
     match = re.fullmatch(r'(?P<stem>[^。．.!！?？「」『』"“”\r\n]{4,160}?)たい(?:です)?',
@@ -1118,6 +1149,9 @@ def _realize_model_set(prepared, response, packet):
         _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
     }
+    non_choice_texts.update(_excluded_route_actions(
+        source['text'] for index, source in enumerate(sources, 1) if source_refs[index] in constraint_refs
+    ))
     anchor_literals = {ref['literal_sha256'] for anchor in anchors.values()
                        for ref in anchor['evidence_refs']
                        if isinstance(ref, dict) and isinstance(ref.get('literal_sha256'), str)}

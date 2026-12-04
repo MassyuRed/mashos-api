@@ -155,7 +155,7 @@ def test_reference_to_a_prior_value_does_not_inherit_its_certainty():
     first = '私にとって' + TARGET + 'が大切です。'
     second = '私はその時間を望んでいるとは限りません。'
     out = assert_artifact(first + second,
-        '私にとって、' + TARGET + 'が大切です。私は、その時間を望んでいるとは限りません。')
+        '私にとって、' + TARGET + 'が大切です。その時間を望んでいるとは限りません。')
     assert out.source_meaning.nominal_references[0].antecedent_node_id == 'piece:s1'
 
 
@@ -183,12 +183,18 @@ def test_format_selection_never_makes_a_polite_nonuniversal_statement_a_pledge(t
     '私は' + TARGET + 'を望んでいるかもしれませんと聞いた。',
     '私は' + TARGET + 'を望んでいるかもしれないと思う。',
     '私は' + TARGET + 'を選ぶかもしれません。',
-    '私が望んでいるかもしれないのは' + TARGET + 'です。',
 ))
 def test_modal_does_not_supply_a_missing_author_referent_verb_or_embedded_grammar(text):
     out = outcome(text)
     assert out.status == EngineStatus.UNAVAILABLE
     assert out.artifact is None
+
+
+def test_written_focal_desire_keeps_its_subject_target_and_reservation():
+    text = '私が望んでいるかもしれないのは' + TARGET + 'です。'
+    out = assert_artifact(text, '私は、' + TARGET + 'を望んでいるかもしれない。')
+    assert out.source_meaning.graph.nodes[0].value == text
+    assert out.artifact_plan.duties[0].operation == 'SOURCE_FOCAL_TO_FIRST_PERSON'
 
 
 @pytest.mark.parametrize('change', ('declaration', 'predicate', 'duty'))

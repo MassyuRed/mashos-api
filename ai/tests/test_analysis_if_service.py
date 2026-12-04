@@ -416,6 +416,48 @@ async def test_mixed_route_distinguishes_delivery_choices_from_wording_changes(s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('constraint, step, expected', [
+    ('来場者の名前を書かない。', '来場者の名前を書く。', 'QUESTION_PENDING'),
+    ('来場者の名前を書かない。', '来場者の名前を書きます。', 'QUESTION_PENDING'),
+    ('来場者の名前は書かない。', '来場者の名前を書く。', 'QUESTION_PENDING'),
+    ('来場者の氏名は書きません。', '来場者の氏名を書きます。', 'QUESTION_PENDING'),
+    ('名札を作らない。', '名札を作る。', 'QUESTION_PENDING'),
+    ('来場者の名前は書かない。', '受付の場所を書く。', 'GENERATED'),
+    ('来場者の名前は書かない。', '来場者の名前を書かず、入口の場所だけを書く。', 'GENERATED'),
+    ('来場者の名前を書かなかった。', '来場者の名前を書く。', 'GENERATED'),
+    ('混み合う場合だけ来場者の名前を書かない。', '来場者の名前を書く。', 'GENERATED'),
+])
+async def test_ai_route_does_not_suggest_the_explicitly_excluded_action(setup, constraint, step, expected):
+    base, rpc = setup
+    body = dict(request_body(base, count=1),
+                branch_intent_text='展示を見に来る人が受付を見つけられるようにしたい。',
+                constraint_texts=[constraint])
+
+    def model_result(prepared):
+        value = packet(prepared)
+        value['scenarios'][0]['nodes'][1]['text'] = step
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert created['artifact'] is None
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert scenario['nodes'][1]['visible_label'] == step
+        assert scenario['required_conditions'] == [constraint]
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=scenario['scenario_ref'], user_note='置く場所を確認してから決めたい。',
+            idempotency_key='save-route-with-explicit-constraint'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('step, expected', [
     ('受け渡しのときに案内を一枚渡したい', 'QUESTION_PENDING'),
     ('相手が話し終わるまで案内は渡さない', 'QUESTION_PENDING'),

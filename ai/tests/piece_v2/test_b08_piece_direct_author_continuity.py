@@ -161,9 +161,15 @@ def test_a_public_role_and_its_original_source_coordinates_survive_the_edit():
     assert out.source_meaning.envelope.raw_utf8[slice(*ref.antecedent_utf8_span)] == target.encode()
 
 
-def test_below_minimum_optional_edit_is_declined_without_padding():
+def test_below_minimum_optional_edit_is_declined_without_padding(monkeypatch):
+    from piece_v2_content_policy import ENVELOPES
+
     text = '私は読むことを選びたい。私はそのことが好き。'
-    assert_body(text, '私は、読むことを選びたい。私は、そのことが好き。')
+    assert_body(text, '私は、読むことを選びたい。そのことが好き。')
+    repeated = '私は、読むことを選びたい。私は、そのことが好き。'
+    _, maximum, sentence_limit = ENVELOPES['short_essay']
+    monkeypatch.setitem(ENVELOPES, 'short_essay', (len(repeated), maximum, sentence_limit))
+    assert_body(text, repeated)
 
 
 @pytest.mark.parametrize('mutation', ('reference', 'speaker', 'duty'))

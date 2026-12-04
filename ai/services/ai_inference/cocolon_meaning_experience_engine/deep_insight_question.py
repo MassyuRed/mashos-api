@@ -114,7 +114,7 @@ _COORDINATED_QUESTION_ARGUMENTS = re.compile(
 _QUESTION_CLAUSE = rf"(?:{_THEME_QUESTION_WORD.pattern})[^、,，。！？!?]{{0,55}}か"
 _REQUESTS_BOTH_CLAUSES = re.compile(
     rf"{_QUESTION_CLAUSE}(?:と[、,，\s]*|[、,，]\s*)[^、,，。！？!?]{{0,24}}{_QUESTION_CLAUSE}"
-    r"(?:を|も)[、,，\s]*(?:それぞれ)?(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
+    r"[をも]?[、,，\s]*(?:それぞれ)?(?:教えて|聞かせて)(?:くれ|もらえ|いただけ)ますか[？?]\Z"
 )
 _THEME_REDUNDANT_LIMIT = re.compile(r"((?:上限|限度)は)[、, ]*(いくら|いくつ)まで((?:です|でしょう)か[？?])\Z")
 _THEME_DEGREE_ALIASES = ("どのくらい", "どれくらい", "どの程度")
