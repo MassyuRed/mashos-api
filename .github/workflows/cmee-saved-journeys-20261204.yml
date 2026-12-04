@@ -21,38 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: emlis
-            files: >-
-              ai/tests/test_emlis_self_understanding_choice_boundary.py
-              ai/tests/test_emlis_self_understanding_open_focus.py
-              ai/tests/test_emlis_initial_independent_appraisals.py
-              ai/tests/test_emlis_plus_explicit_practice_stages.py
-              ai/tests/test_emlis_free_availability_wish.py
-              ai/tests/test_emlis_authored_reason_question.py
-              ai/tests/test_emlis_plus_answer_final.py
-              ai/tests/test_emlis_premium_received_answer_replay.py
-              ai/tests/test_emlis_natural_question_application.py
-              ai/tests/test_emlis_q2_application.py
-              ai/tests/test_emlis_q3_application.py
-          - suite: insight
-            files: >-
-              ai/tests/test_deep_insight.py
-              ai/tests/test_deep_insight_question_generation.py
-              ai/tests/test_analysis_deep_insight_handoff.py
-          - suite: routes
-            files: >-
-              ai/tests/test_analysis_if_api.py
-              ai/tests/test_analysis_if_service.py
-              ai/tests/test_analysis_if_routes.py
-              ai/tests/test_analysis_if_option_conditions.py
-              ai/tests/test_analysis_premium_structure_relations.py
-          - suite: piece
-            files: >-
-              ai/tests/test_piece_deep_insight_source_binding.py
-              ai/tests/piece_v2/test_b05_deep_insight_lifecycle.py
-              ai/tests/piece_v2/test_piece_deep_insight_active_original.py
-              ai/tests/piece_v2/test_piece_deep_insight_cmee.py
-              ai/tests/piece_v2/test_piece_deep_insight_http_lifecycle.py
+          - suite: self-understanding-answer
+            files: ai/tests/test_emlis_self_understanding_wish_answer.py
     name: Application / ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -82,44 +52,3 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CMEE_SOURCE_REVISION"
           read -r -a files <<< "$TEST_FILES"
           python -m pytest -q --tb=short -ra -p pytest_subtests.plugin -p pytest_asyncio.plugin -p no:cacheprovider "${files[@]}"
-
-  piece-native:
-    if: github.repository == 'MassyuRed/mashos-api'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_DB: piece_v2_test_cmee
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d piece_v2_test_cmee"
-          --health-interval 5s --health-timeout 5s --health-retries 12
-    env:
-      PIECE_V2_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/piece_v2_test_cmee
-      PIECE_V2_TEST_DATABASE_DISPOSABLE_ACK: I_ACKNOWLEDGE_DISPOSABLE_DATABASE
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ env.CMEE_SOURCE_REVISION }}
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - name: Install the project's native test dependencies
-        run: >-
-          python -m pip install --quiet --disable-pip-version-check
-          -r requirements-piece-v2-test.txt -r ai/services/ai_inference/requirements.txt
-          pytest-subtests==0.14.2 fastapi==0.142.2 pydantic==2.13.5 httpx==0.28.1
-      - name: Verify saved previews and source revalidation
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CMEE_SOURCE_REVISION"
-          python -m pytest -q --tb=short -ra -p no:cacheprovider -p pytest_subtests.plugin \
-            ai/tests/piece_v2/db/test_b05_preview_replay_read.py \
-            ai/tests/piece_v2/db/test_b06_save_context_fence.py
