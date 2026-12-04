@@ -754,6 +754,11 @@ def _check_later_feeling_controls(requests):
                        '展示に誘われたときは悲しく、今は怖いんですね。', '片づけを頼まれたときは苦しかったんですね。'):
             good = replace(draft, text=proper)
             assert _receive_answered_feelings_in_scope(good, request) is good
+        if len(material['current_answers']) == 3:
+            last_only = replace(draft, text='片づけを頼まれたときは苦しかったんですね。')
+            final = _receive_answered_feelings_in_scope(last_only, request, final_answer=True)
+            assert final.text.endswith(last_only.text) and '褒められたとき' in final.text and '今は怖い' in final.text
+            assert _receive_answered_feelings_in_scope(final, request, final_answer=True) is final
         original_weight = deepcopy(material)
         original_weight['current']['memo'] += '糸かがり台を持つと、とても重かった。'
         good = replace(draft, text='器具がかなり重かったんですね。気持ちを聞かせてくださってありがとうございます。')

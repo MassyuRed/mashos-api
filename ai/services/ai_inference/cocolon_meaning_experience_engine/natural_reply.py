@@ -5380,8 +5380,13 @@ def _receive_answered_feelings_in_scope(reply, request, *, final_answer=False):
     thanks = 'そのときの気持ちを聞かせてくださって、ありがとうございます。'
     # A pre-validation recovery may already contain the clean latest answer.
     # A terminal observation must also retain the earlier answered occasions.
-    if final_answer and len(scenes) > 1 and reply.text in (latest, latest + thanks):
-        return replace(reply, text=_prior_scene_receptions(scenes[:-1]) + reply.text)
+    if final_answer and len(scenes) > 1:
+        event, _, scope, expressed = scenes[-1]
+        simple_latest = (scope == 'past' and re.fullmatch(
+            re.escape(event) + r'(?:とき|時)(?:は|も|に)?[、， ]?' + re.escape(expressed)
+            + r'(?:んですね|のですね|のです(?:ね)?)。[ 　]*(?:' + re.escape(thanks) + r')?', reply.text))
+        if reply.text in (latest, latest + thanks) or simple_latest:
+            return replace(reply, text=_prior_scene_receptions(scenes[:-1]) + reply.text)
     if not _reverses_written_feeling(visible, scenes):
         if not any(scope == 'past' and feeling.endswith('重かった') for _, _, scope, feeling in scenes):
             return reply
