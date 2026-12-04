@@ -270,6 +270,58 @@ def test_choice_written_in_thought_keeps_the_same_reading_as_in_action(authored,
             assert span['field'] == 'memo' and span['quote'] == text[span['start']:span['end']]
 
 
+def _as_answer(member, text, question):
+    member['original'].update(memo=text, memo_action='', emotions=[], category=[])
+    member['deep_insight'] = dict(user_id=OWNER, lane='theme', theme='暮らし',
+        question_text=question, issued_on=member['original']['created_at'][:10])
+
+
+@pytest.mark.parametrize('noun, shared', [('その箱', False), ('それ', False), ('木の道具箱', True)])
+def test_unresolved_objects_in_separate_answers_do_not_merge_or_erase_an_independent_structure(noun, shared):
+    notes = (f'内側に布を敷けたので、私は{noun}を選んだ。', f'内側に布を敷けなかったので、私は{noun}を選ばなかった。',
+             '代役がいたので、私は子ども劇の案内を引き受けた。', '代役がいなかったので、私は子ども劇の案内を断った。', '紙に日付を書いた。')
+    snapshot = _snapshot(notes[-1])
+    questions = ('版木箱を選んだとき、何を確かめましたか？', '菓子箱を買うとき、何を確かめましたか？')
+    for index, (member, note) in enumerate(zip(snapshot['members'], notes, strict=True)):
+        member['original'].update(memo=note, memo_action='', created_at=f'2026-10-0{index+1}T02:00:00+00:00')
+        if index < len(questions):
+            _as_answer(member, note, questions[index])
+    artifact, _, _ = _artifact(notes[-1], snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    titles = [axis['title'] for axis in graph['overview']['primary_structures']]
+    assert titles == ([noun + 'を選ぶ条件'] if shared else []) + ['子ども劇の案内を引き受ける条件']
+    assert {(edge['from_ref'], edge['to_ref']) for edge in graph['edges']} == (
+        {('n1', 'n2'), ('n3', 'n4')} if shared else {('n3', 'n4')})
+    assert all(note in node['explanation'] for note, node in zip(notes, graph['nodes'], strict=True))
+
+
+@pytest.mark.parametrize('authored', [True, False])
+@pytest.mark.parametrize('question, option, admitted', [
+    ('その日どの進め方を選びましたか？', '輪転機の翌朝便にしました', True),
+    ('その日どの進め方を選びましたか？', '輪転機の翌朝便にしたいです', False),
+    ('その日どの進め方を選びましたか？', 'わたしの妹が輪転機の翌朝便を選びました', False),
+    ('その日どの進め方を選びましたか？', 'わたしの妹が提案した翌朝便を選びました', True),
+    ('架空の場面では何を選びましたか？', '輪転機の翌朝便にしました', False),
+])
+def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(authored, question, option, admitted):
+    action = '私は提出期限を手伝いの時間より優先し、' + option + '。'
+    snapshot = _snapshot(action)
+    _as_answer(snapshot['members'][-1], action, question)
+    artifact, _, _ = _artifact(action, snapshot, authored_axes=authored, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    review = artifact.private_evidence()['graph']['meaning_review'].get('structure_relations')
+    if not admitted:
+        assert review is None
+        return
+    assert len(graph['overview']['primary_structures']) == 2
+    assert review['views'] == [dict(kind='PRIORITY', first_index=0, second_index=1, description=action)]
+    witness, = review['witnesses']
+    assert witness['settlement']['record_ref'] == snapshot['members'][-1]['original']['id']
+    assert witness['settlement']['field'] == 'memo' and witness['settlement']['quote'] == action
+    assert len({witness[key]['record_ref'] for key in ('settlement', 'first_grounding', 'second_grounding')}) == 3
+    assert question not in str(review)
+
+
 def test_explicit_settlement_without_independent_acceptance_and_refusal_is_not_enough():
     snapshot = _snapshot(PRIORITY)
     snapshot['members'][3]['original']['memo'] = '手伝いの時間が取れなかったので、私は会議への同席を引き受けた。'
@@ -646,6 +698,7 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
     (FACTOR_FIRST, 'PRIORITY', 'memo_action'),
     (FACTOR_FIRST_OUTCOME, 'PRIORITY', 'memo_action'),
     (FACTOR_FIRST_OUTCOME.replace('後日の連絡', '見本帳の翌朝配送'), 'PRIORITY', 'memo'),
+    (FACTOR_FIRST_OUTCOME.replace('後日の連絡', '輪転機の翌朝便'), 'PRIORITY', 'answer'),
     (OTHER_CHOSE, None, 'memo_action'),
     (OTHER_CHOSE_AFTER_PRIORITY, None, 'memo_action'),
     (OTHER_CHOSE_AFTER_COEXISTENCE, None, 'memo_action'),
@@ -654,7 +707,19 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
                                                                              action, kind, field):
     db, rpc, other, originals, snapshot = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
-    if action != COEXISTENCE or field == 'memo':
+    if field == 'answer':
+        question_id = str(UUID(int=838))
+        assert 'code' not in db.query('delete from public.emotions where id=$1', [originals[-1]['id']])
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+        issued = db.query('''insert into public.deep_insight_questions
+            (id,user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key)
+            values ($1,$2,'theme','暮らし',$3,(now() at time zone 'Asia/Tokyo')::date,now(),'ink','ink-choice')''',
+            [question_id, OWNER, 'その日どの進め方を選びましたか？'])
+        assert 'code' not in issued, issued
+        saved = asyncio.run(rpc('deep_insight_answer', dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=action)))
+        assert saved['question']['answer_text'] == action
+        snapshot = asyncio.run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))
+    elif action != COEXISTENCE or field == 'memo':
         memo, memo_action = (action, '') if field == 'memo' else ('', action)
         assert 'code' not in db.query('update public.emotions set memo=$1,memo_action=$2 where id=$3',
                                       [memo, memo_action, originals[-1]['id']])
@@ -662,7 +727,7 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     artifact, coverage, _ = _artifact(action, snapshot, separate_outcome=action.count('。') == 2)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     private = artifact.private_evidence()
-    private.update(coverage=coverage, source_record_refs=[x['id'] for x in originals])
+    private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
     rid = asyncio.run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
         p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph,
         p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],

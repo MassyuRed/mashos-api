@@ -4301,6 +4301,7 @@ _CONTAINER_FIT = re.compile(
     r'(?:[^、，,。．.\r\n]{1,24}で[、，,]\s*)?'
     r'(?P<container>[一-鿿々ぁ-ゖァ-ヺー]{1,24})に入る(?:長さ|大きさ|幅|高さ)だった')
 _PLACEMENT_HEIGHT = r'[一-鿿々ぁ-ゖァ-ヺー]{1,24}に(?:並べられる|置ける)高さ'
+_UNRESOLVED_CHOICE_OBJECT = re.compile(r'(?:[こそあ]の|(?:[こそあ]れ(?:ら)?|[こそあ]ちら)(?:の|$))')
 _NAMED_ITEM_NOT_FIT = re.compile(
     r'(?P<item>[一-鿿々ぁ-ゖァ-ヺ0-9ー]{1,48})は'
     rf'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{{1,24}}に入らなかった|(?P<height>{_PLACEMENT_HEIGHT})ではなかった)')
@@ -4471,6 +4472,9 @@ def _original_complete_choice(field, quote, sentences, *, allow_completed_answer
         if named is not None and (len(target) >= 4 or named['height']) and named['item'].endswith(target[2:]):
             target = named['item']
             choice = named['condition'], action, forms, continuative
+    # Separate records may use the same demonstrative for different objects.
+    if _UNRESOLVED_CHOICE_OBJECT.match(target):
+        return None
     return target, choice, plain, ending
 
 
@@ -4496,7 +4500,8 @@ def _written_concessive_choice(field):
             for form in (plain, spoken):
                 if action.endswith(form):
                     argument = action[:-len(form)]
-                    if argument.endswith('を') and _CHOICE_ARGUMENT.fullmatch(argument):
+                    if (argument.endswith('を') and _CHOICE_ARGUMENT.fullmatch(argument)
+                            and not _UNRESOLVED_CHOICE_OBJECT.match(argument[:-1])):
                         return argument[:-1], match['condition'], match['scope'], plain, spoken
     return None
 
@@ -5233,15 +5238,17 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
 
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
-    from .structure_relations import written_structure_factors
+    from .structure_relations import retrospective_answer_fields, written_structure_factors
 
     if (material.get('history_stage') or prepared.map_correction_sources_json
             or len(material['records']) < 5 or len(edges) > 46):
         return []
     fields = {field['field']: field for field in material['fields']}
-    if (len(fields) != len(material['records'])
+    answer_fields = retrospective_answer_fields(material)
+    if (len(answer_fields) > 1 or len(fields) != len(material['records'])
             or len({field['record'] for field in fields.values()}) != len(fields)
-            or any(field['source_role'] != 'ORIGINAL_INPUT' for field in fields.values())):
+            or any(field['source_role'] != 'ORIGINAL_INPUT' and field['field'] not in answer_fields
+                   for field in fields.values())):
         return []
     sentences = _semantic_display_sentences(material)
     settlements, choices = [], []
@@ -5257,8 +5264,10 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         if field['text'] != quote or not field.get('fragment_is_complete_field', True):
             continue
         if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(quote)):
+            if answer_fields and (field['field'] not in answer_fields or unit['source_mode'] != 'RECORDED'):
+                return []
             settlements.append(factors)
-        if (field['field_path'] == 'memo' and _CHOICE_LINK.search(quote)
+        if (field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo' and _CHOICE_LINK.search(quote)
                 and (choice := _bound_choice(field, quote, sentences, allow_written_negative=True))):
             condition, action, _, _ = choice
             if (quote.startswith(condition) and action.startswith('私は')

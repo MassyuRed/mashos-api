@@ -46,18 +46,33 @@ _OBSERVED_OUTCOME_LINK = r'(?:、実際に|ました。(?:実際に)?)'
 _SELF = ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ', '自分')
 _OPTION_TIME_TOPIC = re.compile(r'^(?:今回|当時|当日|今日|昨日|[こそ]の(?:日|時))[はも]')
 _OPTION_SUBJECT = re.compile(
-    rf'(?P<actor>{"|".join(_SELF)}|みんな|誰か|あなた|'
+    rf'(?P<actor>(?:(?:{"|".join(_SELF)})の)?(?:{"|".join(_SELF)}|みんな|誰か|あなた|'
     r'[\w・]+?(?:さん|ちゃん|くん|さま)|'
-    r'(?:あの|この|その)?[一-鿿々ァ-ヺー]+(?:の[一-鿿々ァ-ヺー]+)*)'
+    r'(?:あの|この|その)?[一-鿿々ァ-ヺー]+(?:の[一-鿿々ァ-ヺー]+)*))'
     r'(?P<particle>は|が(?!けの)|も)(?P<rest>.+)')
 _OPTION_RELATIVE_CLAUSE = re.compile(
     r'[\w・ ]*?(?:[ぁ-ゖ]た|[いん]だ|ある|いる|する|くる|[えけげせぜてでねへべぺめれ]る)'
     r'[一-鿿々ァ-ヺー][\w・ ]*')
 
 
-def _original_field(fields, span):
+def retrospective_answer_fields(material):
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    records = set()
+    for record in material.get('records', ()):
+        question = record.get('deep_insight_question', '').strip().rstrip('？?')
+        # The question controls past vs hypothetical framing. Only the answer
+        # can supply the actual choice, its factors, or its outcome.
+        if question.endswith(('ましたか', 'でしたか')) and source_context_allows_finite_hints(question):
+            records.add(record['record'])
+    return {entry['field'] for entry in material['fields']
+            if entry['record'] in records and entry['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+            and entry['field_path'] == 'memo' and entry.get('fragment_is_complete_field', True)}
+
+
+def _span_field(fields, span, answer_fields=()):
     source = fields.get(span.field_number)
-    if (source and source['source_role'] == 'ORIGINAL_INPUT'
+    if (source and (source['source_role'] == 'ORIGINAL_INPUT' or span.field_number in answer_fields)
             and source['field_path'] in ('memo', 'memo_action')
             and source.get('fragment_is_complete_field', True)
             and 0 <= span.start < span.end <= len(source['text'])
@@ -68,7 +83,7 @@ def _original_field(fields, span):
 
 def _independent_grounding(fields, axis, excluded_records):
     return next((root for root in axis.roots if axis.literal_factor in root.quote
-                 and (source := _original_field(fields, root))
+                 and (source := _span_field(fields, root))
                  and source['record'] not in excluded_records), None)
 
 
@@ -119,13 +134,13 @@ def written_structure_factors(text):
     return ()
 
 
-def admit_witnessed_structure_relation(fields, first, second, settlement):
+def admit_witnessed_structure_relation(fields, first, second, settlement, answer_fields=()):
     """Return private proof only where both criteria occur in one actual choice."""
     if (first.ref == second.ref or first.literal_factor == second.literal_factor
             or not all(_FACTOR.fullmatch(axis.literal_factor) for axis in (first, second))):
         return None
 
-    source = _original_field(fields, settlement)
+    source = _span_field(fields, settlement, answer_fields)
     if not source or settlement.quote != source['text']:
         return None
 
@@ -140,7 +155,7 @@ def admit_witnessed_structure_relation(fields, first, second, settlement):
     # beyond the records used by the other structure. Only exact originals count.
     def origin_records(axis):
         return {root_source['record'] for root in axis.roots
-                if (root_source := _original_field(fields, root))}
+                if (root_source := _span_field(fields, root))}
 
     unavailable = supplemented | {source['record']}
     first_grounding = _independent_grounding(fields, first, origin_records(second) | unavailable)
@@ -186,10 +201,14 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
     fields = {entry['field']: entry for entry in material['fields']}
     original_fields = {number: (ref, base) for number, _, ref, base in parent.fields}
 
-    def original_span(root):
+    stage = json.loads(prepared.material_json)
+    answer_fields = retrospective_answer_fields(stage)
+
+    def source_span(root, allowed_answers=()):
         number, quote = root['field'], root['quote']
         entry = fields[number]
-        if entry['source_role'] != 'ORIGINAL_INPUT' or entry['field_path'] not in ('memo', 'memo_action'):
+        if ((entry['source_role'] != 'ORIGINAL_INPUT' and number not in allowed_answers)
+                or entry['field_path'] not in ('memo', 'memo_action')):
             return None
         source = entry['text']
         start = source.find(quote)
@@ -197,7 +216,7 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
             return OriginalSpan(number, start, start + len(quote), quote)
         return None
 
-    origins = {f"{node['node_id']}.u{i}.e{j}": original_span(root)
+    origins = {f"{node['node_id']}.u{i}.e{j}": source_span(root)
                for node in nodes if node['perspective'] == 'SELF'
                for i, unit in enumerate(node['units'], 1) if unit['source_mode'] in ('RECORDED', 'PERSON_JUDGMENT')
                for j, root in enumerate(unit['evidence'], 1)}
@@ -215,20 +234,20 @@ def structure_relation_review(prepared, parent, nodes, retained_axes, shown_axes
         return dict(field=base.field_path, record_ref=record_ref, source_envelope_id=base.source_envelope_id,
                     start=base.scalar_start + span.start, end=base.scalar_start + span.end, quote=span.quote)
 
-    complete_fields = {entry['field'] for entry in json.loads(prepared.material_json)['fields']
+    complete_fields = {entry['field'] for entry in stage['fields']
                        if entry['source_role'] == 'ORIGINAL_INPUT' and entry['field_path'] in ('memo', 'memo_action')
                        and entry.get('fragment_is_complete_field', True)}
     candidates = set(span for span in origins.values() if span and span.field_number in complete_fields)
-    confirmed = {origins.get(f"{node['node_id']}.u{i}.e{j}")
-                 for node in nodes for i, unit in enumerate(node['units'], 1)
-                 if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
-                 for j in range(1, len(unit['evidence']) + 1)}
-    candidates.update(_complete_two_sentence_settlements(fields, complete_fields, confirmed))
+    confirmed = {source_span(root, answer_fields) for node in nodes if node['perspective'] == 'SELF'
+                 for unit in node['units'] if unit['source_mode'] == 'RECORDED' and not unit['unknowns']
+                 for root in unit['evidence']}
+    candidates.update(span for span in confirmed if span and span.field_number in answer_fields)
+    candidates.update(_complete_two_sentence_settlements(fields, complete_fields | answer_fields, confirmed))
     pairs = tuple(combinations(structures, 2))
     views, witnesses = [], []
     for settlement in sorted(candidates, key=lambda span: (span.field_number, span.start), reverse=True):
         for first, second in pairs:
-            proof = admit_witnessed_structure_relation(fields, first, second, settlement)
+            proof = admit_witnessed_structure_relation(fields, first, second, settlement, answer_fields)
             if proof is None:
                 continue
             view = dict(kind=proof.kind, first_index=proof.first_ref, second_index=proof.second_ref,
