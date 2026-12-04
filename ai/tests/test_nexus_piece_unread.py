@@ -31,6 +31,98 @@ def _native(public_id, owner, timestamp):
     }
 
 
+def test_active_feed_overlaps_reads_and_rechecks_a_withdrawn_native_piece(monkeypatch):
+    timestamp = "2026-11-28T23:00:00+00:00"
+    own_piece = "piece:30000000-0000-4000-8000-000000000004"
+    other_piece = "piece:30000000-0000-4000-8000-000000000005"
+
+    async def verify():
+        native_started = asyncio.Event()
+        legacy_finished = asyncio.Event()
+
+        async def follow_owners(**kwargs):
+            return {AUTHOR}
+
+        async def read_generated(owners, **kwargs):
+            assert owners == {VIEWER, AUTHOR}
+            await asyncio.wait_for(native_started.wait(), timeout=1)
+            return []
+
+        async def complete_generated(**kwargs):
+            legacy_finished.set()
+            return []
+
+        async def read_native(**kwargs):
+            native_started.set()
+            return [_native(PIECE, AUTHOR, timestamp), _native(own_piece, VIEWER, timestamp),
+                    _native(other_piece, AUTHOR, timestamp)]
+
+        async def eligible_pieces(viewer, ids):
+            assert viewer == VIEWER and ids == {PIECE, other_piece}
+            assert legacy_finished.is_set()
+            return {"eligible_ids": [other_piece], "unread_ids": [other_piece]}
+
+        async def profiles(ids):
+            return {}
+
+        monkeypatch.setattr(pieces, "fetch_followed_owner_ids", follow_owners)
+        monkeypatch.setattr(pieces, "_fetch_nexus_generated_rows", read_generated)
+        monkeypatch.setattr(pieces, "_build_public_piece_items", complete_generated)
+        monkeypatch.setattr(pieces, "fetch_native_public_piece_posts", read_native)
+        monkeypatch.setattr(pieces, "fetch_native_piece_unread_state", eligible_pieces)
+        monkeypatch.setattr(pieces, "fetch_profiles_by_ids", profiles)
+        result = await pieces.build_nexus_reflections_payload(
+            viewer_user_id=VIEWER, target_user_id=None, sort="latest", limit=20,
+            following_only=False, include_piece_v2=True, include_piece_v2_resonance=True,
+            include_piece_read_state=True,
+        )
+        assert [(item["q_instance_id"], item["viewer_state"]["is_new"]) for item in result["items"]] == [
+            (other_piece, True), (own_piece, False),
+        ]
+
+    asyncio.run(verify())
+
+
+def test_resonance_history_overlaps_legacy_read_with_retention(monkeypatch):
+    timestamp = "2026-11-28T23:00:00+00:00"
+
+    async def verify():
+        legacy_started = asyncio.Event()
+        completed = set()
+
+        async def viewer(authorization):
+            assert authorization == HEADERS["Authorization"]
+            return VIEWER
+
+        async def retention(viewer):
+            assert viewer == VIEWER
+            await asyncio.wait_for(legacy_started.wait(), timeout=1)
+            completed.add("retention")
+            return "free", {"gte_iso": timestamp}
+
+        async def legacy(app, **kwargs):
+            assert kwargs["limit"] == 1 and kwargs["offset"] == 0 and kwargs["order"] == "newest"
+            legacy_started.set()
+            completed.add("legacy")
+            return {"total_items": 1, "items": [{"q_instance_id": LEGACY, "saved_at": timestamp}]}
+
+        async def native(**kwargs):
+            assert completed == {"retention", "legacy"}
+            assert kwargs == {"viewer_user_id": VIEWER, "order": "newest", "limit": 1,
+                              "offset": 0, "retention": {"gte_iso": timestamp}}
+            return [{"q_instance_id": PIECE, "saved_at": timestamp}], 1
+
+        monkeypatch.setattr(api_nexus, "_require_nexus_viewer", viewer)
+        monkeypatch.setattr(api_nexus, "_resolve_history_retention_for_user", retention)
+        monkeypatch.setattr(api_nexus, "_call_registered_route_json", legacy)
+        monkeypatch.setattr(api_nexus, "build_native_resonance_history", native)
+        result = await api_nexus._mixed_resonance_history(FastAPI(), HEADERS["Authorization"], "newest", 1, 0)
+        assert result["total_items"] == 2
+        assert result["items"] == [{"q_instance_id": LEGACY, "saved_at": timestamp}]
+
+    asyncio.run(verify())
+
+
 def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch):
     state = {"native_viewed": False, "legacy_viewed": False, "eligible": True, "fail": False}
     previous = "2026-11-28T22:00:00+00:00"

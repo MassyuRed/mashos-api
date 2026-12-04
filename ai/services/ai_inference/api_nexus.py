@@ -251,12 +251,14 @@ async def _require_nexus_viewer(authorization: Optional[str]) -> str:
 async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], order: str,
                                    limit: int, offset: int) -> dict:
     viewer_id = await _require_nexus_viewer(authorization)
-    _, retention = await _resolve_history_retention_for_user(viewer_id)
     # The first offset+limit items of each stream suffice for a merged page.
     # Any earlier native items beyond the legacy count are known to be skipped.
-    legacy = await _call_registered_route_json(
-        app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
-        limit=offset + limit, offset=0, order=order, authorization=authorization,
+    (_, retention), legacy = await asyncio.gather(
+        _resolve_history_retention_for_user(viewer_id),
+        _call_registered_route_json(
+            app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
+            limit=offset + limit, offset=0, order=order, authorization=authorization,
+        ),
     )
     legacy_total = legacy["total_items"]
     native_offset = max(0, offset - legacy_total)
