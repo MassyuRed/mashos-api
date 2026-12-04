@@ -3913,6 +3913,61 @@ def test_plus_uses_the_joy_without_grading_it_in_a_finished_reply(
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
 
 
+_CHORUS_FREE_THOUGHT = '昨日は合唱の助っ人に声をかけてもらえてうれしかった。今朝は、声が出るか少し不安だった。'
+_CHORUS_FREE_ACTION = '夜は衣装をハンガーに掛けた。'
+_CHORUS_FREE_BODY = (
+    '昨日、合唱の助っ人に声をかけてもらえてうれしかったんですね。その嬉しい気持ち、Emlis も分かります。'
+    'でも今朝は、その声をちゃんと出せるか少し不安だったのですね。\n\n'
+    '夜は衣装をハンガーに掛けて、次の準備も進めていたようです。'
+    '不安な気持ちを抱えつつも、着実に動き出しているその姿、Emlis は応援しています。')
+_CHORUS_FREE_CURRENT = _CHORUS_FREE_BODY.partition('\n\n')[0]
+
+
+@pytest.mark.parametrize('variant', ['captured', 'authored-evening', 'authored-preparation', 'quoted', 'different-actor'])
+def test_free_preserves_morning_anxiety_and_the_separate_night_action(
+        natural_questions, qdb, monkeypatch, variant):
+    from cocolon_meaning_experience_engine import natural_reply
+
+    memo = _CHORUS_FREE_THOUGHT
+    action = _CHORUS_FREE_ACTION
+    raw = _CHORUS_FREE_BODY
+    if variant == 'authored-evening':
+        memo += '夜も不安が残っていた。'
+    elif variant == 'authored-preparation':
+        action += '合唱の次の準備も進めた。'
+    elif variant == 'quoted':
+        prefix, _, tail = raw.partition('\n\n')
+        raw = f'{prefix}\n\n「{tail}」'
+    elif variant == 'different-actor':
+        action = '夜は姉が衣装をハンガーに掛けた。'
+    user, parent, _, _ = natural_questions(tier='free', memo=memo)
+    qdb.query("update public.emotions set memo_action=$2, emotions=array['不安'], emotion_details=$3 where id=$1",
+              [parent, action, json.dumps([dict(type='不安', strength='weak')])])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content)['messages'])
+        return httpx.Response(200, json={'model': natural_reply.QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = natural_reply.SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=natural_reply.QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    dto = run(owner.start(user, parent))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+    saved = run(owner.store.read(user, input_id=parent))
+    assert saved['original']['memo'] == memo
+    assert saved['original']['memo_action'] == action
+    receipt, = [event['payload'] for event in saved['events'] if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    expected = _CHORUS_FREE_CURRENT + '\n\n夜は衣装をハンガーに掛けたんですね。' if variant == 'captured' else raw
+    assert dto['current_observation']['text'] == expected
+    assert receipt['reply']['text'] == expected
+    assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
+    assert run(owner.get(user, parent))['current_observation'] == dto['current_observation']
+    assert len(calls) == 1
+
 def test_only_terminal_thought_reporting_does_not_link_initial_history():
     from cocolon_meaning_experience_engine.natural_reply import (
         _initial_history_scope, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,

@@ -407,6 +407,77 @@ async def test_if_choice_does_not_treat_punctuation_as_a_new_action(setup, step,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('map_kind', ('legacy', 'semantic'))
+@pytest.mark.parametrize('step, extra_step, expected', [
+    ('私は考えをノートに書いた。', None, 'QUESTION_PENDING'),
+    ('私は考えをノートに書いた', 'そのノートを見て、一番先に話す文を一つ決める。', 'QUESTION_PENDING'),
+    ('私は考えをノートに書く。', None, 'GENERATED'),
+    ('前回書いたノートを見直して、次は話し合いの冒頭で一文だけ伝える。', None, 'GENERATED'),
+])
+async def test_ai_route_does_not_present_copied_recorded_fact_as_a_future_step(setup, map_kind, step, extra_step,
+                                                                               expected):
+    base, rpc = setup
+    if map_kind == 'semantic':
+        import analysis_semantic_map as semantic
+        from test_analysis_semantic_map import response as map_response
+
+        snapshot = source_snapshot(2, tier='premium')
+        snapshot['members'][0]['original']['memo'] = '私は考えをノートに書いた。続けて、話す順番を考えたい。'
+        snapshot['members'][1]['original']['memo'] = '私は平穏だった。'
+        prepared_map = semantic.prepare_semantic_map(OWNER, snapshot)
+        model_map = {
+            'schema_version': semantic.MODEL_SCHEMA,
+            'overview': {'title': '以前の話し合いの準備', 'summary': '本人は考えを話す前にノートに書いた。'},
+            'nodes': [{
+                'node_id': 'n1', 'node_kind': 'CHOICE_OUTPUT', 'title': 'ノートに書いた考え',
+                'summary': '考えをノートに書きました。', 'explanation': '考えを書いて残しました。',
+                'perspective': 'SELF', 'unknowns': [],
+                'evidence': [{'field': 1, 'quote': '私は考えをノートに書いた'}],
+            }],
+            'edges': [],
+        }
+        artifact, coverage = semantic.build_semantic_map(prepared_map, map_response(prepared_map, model_map))
+        private = artifact.private_evidence()
+        private.update(coverage=coverage,
+                       source_record_refs=[row['original']['id'] for row in snapshot['members']])
+        base = dict(snapshot=snapshot, private=private, id=str(UUID(artifact.artifact_id[9:])),
+                    projection=artifact.safe_projection(authenticated_owner_scope=OWNER),
+                    text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'])
+        rpc.base = base
+
+    body = dict(request_body(base, count=1), branch_intent_text='次の話し合いで考えを短く伝えたい。')
+
+    def model_result(prepared):
+        value = packet(prepared)
+        route = value['scenarios'][0]
+        start = route['nodes'][1]
+        start['text'] = step
+        if extra_step:
+            route['nodes'].insert(2, {**start, 'node_id': 'next-step', 'text': extra_step})
+            route['edges'][1]['to'] = 'next-step'
+            route['edges'].append({'edge_id': 'last', 'from': 'next-step', 'to': 'after', 'condition_refs': []})
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert created['artifact'] is None
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert scenario['nodes'][1]['visible_label'] == step
+        assert scenario['nodes'][0]['origin'] == 'OBSERVED_ANCHOR'
+        saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+            selected_scenario_ref=scenario['scenario_ref'], user_note='話す前に見直しておきたい。',
+            idempotency_key='save-followup-after-a-past-record'))
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+        assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('first, extra_step, expected', [
     ('窯の冷まし方を参加者に知らせる', None, 'QUESTION_PENDING'),
     ('窯の冷まし方を参加者に知らせます。', None, 'QUESTION_PENDING'),

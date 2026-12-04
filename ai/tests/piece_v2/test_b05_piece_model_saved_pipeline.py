@@ -112,6 +112,29 @@ def _evidence(case_id, result, seen):
             json.dumps(result, ensure_ascii=False, indent=2) + '\n')
 
 
+@pytest.mark.parametrize(('tier', 'memo', 'body'), [
+    ('free', '返却時刻を先に確認できた場合は、私は会場の道具を借りたいです。',
+     '私は、返却時刻を先に確認できた場合は、会場の道具を借りたい。'),
+    ('plus', '乾燥棚が空いていない場合には、私は漆器を預かりたくないです。',
+     '私は、乾燥棚が空いていない場合には、漆器を預かりたくない。'),
+])
+def test_ordinary_piece_preserves_written_case_condition_through_save_and_read(
+        saved_piece_db, monkeypatch, tier, memo, body):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    case_id = 'ordinary-written-case-condition-' + tier
+    seen = _provider(monkeypatch, case_id, [body],
+        realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    record = dict(id=case_id,
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert result['detail']['piece_text'] == body
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    _evidence(case_id, result, seen)
+
+
 def test_ordinary_free_piece_recovers_exact_model_copy_of_two_authored_actions(saved_piece_db, monkeypatch):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 

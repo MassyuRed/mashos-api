@@ -981,6 +981,19 @@ def _wish_restatements(text):
     return {stem + 'る', stem + 'ます'}
 
 
+
+def _copies_recorded_past(text, anchor_literals):
+    statement = text.rstrip('。．.')
+    if not any(hashlib.sha256(value.encode('utf-8')).hexdigest() in anchor_literals
+               for value in (text, statement)):
+        return False
+    from .intent_compiler import _proposition
+
+    reading = _proposition(statement)
+    return (reading is not None and (reading.modality, reading.temporal_scope) == ('fact', 'past')
+            and not reading.dependent_form and reading.possible_content is None)
+
+
 def _action_route_key(proposal):
     """Compare the written steps, observed anchors and condition-bearing transitions."""
     actions = [node for node in proposal['nodes']
@@ -1102,6 +1115,9 @@ def _realize_model_set(prepared, response, packet):
         _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
     }
+    anchor_literals = {ref['literal_sha256'] for anchor in anchors.values()
+                       for ref in anchor['evidence_refs']
+                       if isinstance(ref, dict) and isinstance(ref.get('literal_sha256'), str)}
     restated_intent = set()
     if prepared.messages()[0]['content'].startswith(_IF_MODEL_ACTIONABILITY):
         restated_intent = _wish_restatements(request.branch_intent.text)
@@ -1182,7 +1198,8 @@ def _realize_model_set(prepared, response, packet):
             if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}:
                 action_count += 1
             if (node['origin'] == 'SIMULATED_EXTENSION'
-                    and (_action_identity(text) in non_choice_texts or alternatives.intersection(refs))):
+                    and (_action_identity(text) in non_choice_texts or alternatives.intersection(refs)
+                         or _copies_recorded_past(text, anchor_literals))):
                 invalid_ai_choice = True
             if node['origin'] == 'UNKNOWN':
                 _require(not refs and bool(node['unknown_reasons']), 'analysis_if_model_packet_invalid')

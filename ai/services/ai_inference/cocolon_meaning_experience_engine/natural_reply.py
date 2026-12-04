@@ -3893,6 +3893,44 @@ def _preserve_separate_action_time(text, original):
     return f'{place}に{finding}があったけれど、{when}気にならなかったんですね。{follow}'
 
 
+_WRITTEN_MORNING_ANXIETY = re.compile(
+    r'(?:^|[。！？])今朝(?:は|も)?[、，]?(?P<subject>[^。！？「」『』\r\n]{1,70}?)'
+    r'(?:少し|ちょっと)?不安(?:だった|でした)。\Z')
+_WRITTEN_NIGHT_ACTION = re.compile(
+    r'(?P<time>夜[はに]|今夜[はに])[、，]?(?P<object>[一-鿿々ァ-ヺー]{2,28})を'
+    r'(?P<what>(?:[一-鿿々ぁ-ゖァ-ヺー]{1,20}に)?[一-鿿々ぁ-ゖァ-ヺー]{1,20}'
+    r'(?:掛け|かけ|揃え|まとめ|並べ|入れ|重ね|片づけ|しまっ))た')
+_NIGHT_ACTION_INFERRED_ANXIETY = (
+    r'[、，](?:次の)?(?:準備|支度)も進めていたようです(?:ね)?。\s*'
+    r'(?:不安(?:な気持ち)?を)(?:抱えつつも|抱えながらも)[、，]'
+    r'[^。！？\r\n]{1,90}Emlis[ \t]*は応援しています。\s*\Z'
+)
+
+
+def _preserve_morning_anxiety_and_night_action(text, original):
+    """Keep a named morning feeling and a separate nighttime action at their written scope."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    feeling = _WRITTEN_MORNING_ANXIETY.search(_top_level_text(memo) or '')
+    night = _WRITTEN_NIGHT_ACTION.fullmatch(action)
+    if (original.get('emotions') != ['不安'] or feeling is None or night is None
+            or night['object'] in memo or re.search(r'夜|準備|支度|不安[^。！？]{0,30}(?:続い|残っ|まま)', memo)
+            or re.search(r'[はがも]|ため', night['what'])
+            or not _bounded_structural_action_endpoint(action)
+            or not source_context_allows_finite_hints(action)):
+        return text
+    visible = _top_level_text(text) or ''
+    parts = action[:-1].replace(night['time'] + '、', night['time'], 1)
+    suffix = re.search(r'(?<=[。！？])\s+' + re.escape(parts) + 'て' + _NIGHT_ACTION_INFERRED_ANXIETY, visible)
+    if (suffix is None or text[suffix.start():] != suffix.group()
+            or not re.search(r'今朝[^。！？\r\n]{1,90}不安', visible[:suffix.start()])):
+        return text
+    return text[:suffix.start()] + '\n\n' + action + 'んですね。'
+
+
 _WRITTEN_SCENE_FEELING_CHANGE = re.compile(
     r'(?P<scene>[^。！？、，\r\n]{3,90})(?P<connector>[てで])[、，]'
     r'(?P<feeling>(?:思っていたより|思ったより|予想より|少し)?'
@@ -4803,6 +4841,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         text = _preserve_separate_daily_action(text, original)
         text = _preserve_separate_action_cause(text, original)
         text = _preserve_separate_action_time(text, original)
+        text = _preserve_morning_anxiety_and_night_action(text, original)
         text = _preserve_written_scene_feeling(text, original)
         text = _preserve_realization_separate_from_selected_joy(text, original, written)
         text = _preserve_preference_and_realization_time(text, original)

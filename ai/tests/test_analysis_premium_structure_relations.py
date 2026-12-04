@@ -371,6 +371,21 @@ def test_map_uses_an_actual_choice_instead_of_a_hypothetical_reflection(question
     assert notes[1] in graph['nodes'][1]['explanation']
 
 
+@pytest.mark.parametrize('after', [
+    '実際には便を選んでいません。',
+    '次は、先ほど選んだという説明を撤回したいです。',
+    '次は、輪転機の翌朝便にしたいと姉が言いました。',
+])
+def test_reflection_relation_keeps_the_limit_of_a_qualified_choice(after):
+    choice = '私は手伝いの時間を提出期限より優先して、活字の夕方便にしました。' + after
+    snapshot = _snapshot(choice)
+    _as_answer(snapshot['members'][-1], choice, '別の日はどの便を選びましたか？')
+    artifact, _, _ = _artifact(choice, snapshot)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert len(graph['overview']['primary_structures']) == 2
+    assert 'structure_relations' not in artifact.private_evidence()['graph']['meaning_review']
+
+
 LACQUER_CASES = ('乾燥時間に余裕があったので、私は漆器の追加注文を引き受けた。',
                  '乾燥時間に余裕がなかったので、私は棚板の再塗装を断った。',
                  '搬入期限に間に合ったので、私は朝市の器渡しを引き受けた。',
@@ -860,7 +875,8 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     assert still_saved['id'] == rid and still_saved['content_json'].get('structure_relations') == expected
 
 
-def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_map_source, monkeypatch):
+@pytest.mark.parametrize('followup', ['', '次は、紙の見本も先に届けたいです。'], ids=['choice-only', 'with-future-wish'])
+def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_map_source, monkeypatch, followup):
     db, rpc, _, originals, _ = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
     assert 'code' not in db.query('delete from public.emotions where id=$1', [originals[-1]['id']])
@@ -877,7 +893,8 @@ def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_m
     async def save_and_read():
         ids = []
         expected = []
-        for index, (answer, question) in enumerate(zip(answers, questions, strict=True)):
+        for index, (choice, question) in enumerate(zip(answers, questions, strict=True)):
+            answer = choice + (followup if index == 1 else '')
             question_id = str(UUID(int=842 + index))
             issued = db.query('''insert into public.deep_insight_questions
                 (id,user_id,lane,question_text,issued_on,issued_at,question_key,text_key)
@@ -887,7 +904,7 @@ def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_m
             assert 'code' not in issued, issued
             saved = await rpc('deep_insight_answer', dict(p_user_id=OWNER, p_question_id=question_id, p_answer_text=answer))
             assert saved['question']['answer_text'] == answer
-            expected.insert(0, dict(kind='PRIORITY', first_index=index, second_index=1-index, description=answer))
+            expected.insert(0, dict(kind='PRIORITY', first_index=index, second_index=1-index, description=choice))
             snapshot = await rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER))
 
             artifact, coverage, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True)
@@ -898,7 +915,9 @@ def test_repeated_reflection_answers_keep_each_supported_priority_choice(saved_m
             review = private['graph']['meaning_review']['structure_relations']
             assert review['views'] == expected
             assert review['witnesses'][0]['settlement']['record_ref'] == question_id
-            assert review['witnesses'][0]['settlement']['quote'] == answer
+            witness = review['witnesses'][0]['settlement']
+            assert witness['quote'] == choice and answer[witness['start']:witness['end']] == choice
+            assert snapshot['members'][-1]['original']['memo'] == answer
             private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
             rid = await rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph,

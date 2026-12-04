@@ -49,6 +49,9 @@ _POST_CHOICE_APPRAISAL = re.compile(
     r'(?<=。)(?:(?:私は(?:当時|当初)|(?:当時|当初|そのとき)は)(?:この|その)選択に'
     r'納得していましたが、(?:今の私には|今は)|(?:今の|振り返った今の)?私には)'
     r'(?:(?![はがにもをと])[一-鿿々ァ-ヺーぁ-ゖ]){1,32}が(?:負担|気がかり)(?:です|でした)。$')
+_FOLLOWUP_WISH = re.compile(
+    r'(?<=。)(?:次は|次回は|今後は)[、，]?(?P<wish>[^。、，．！？「」『』\r\n]{2,80}?)'
+    r'(?:たい|たくない)(?:です|と思います|と思っています)。$')
 _SELF = ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ', '自分')
 _OPTION_TIME_TOPIC = re.compile(r'^(?:今回|当時|当日|今日|昨日|[こそ]の(?:日|時))[はも]')
 _OPTION_PERSON = r'(?:友だち|ともだち|子ども|こども|きょうだい|いとこ|[一-鿿々ァ-ヺー]+)'
@@ -155,9 +158,18 @@ def _match_choice(text, first=None, second=None):
     return None, None
 
 
-def written_structure_factors(text):
+def _before_followup_wish(text):
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    possible_wish = _FOLLOWUP_WISH.search(text)
+    if possible_wish and source_context_allows_finite_hints(possible_wish['wish']):
+        return text[:possible_wish.start()]
+    return text
+
+
+def written_structure_factors(text, *, retrospective_answer=False):
     """Read factor names from the complete, first-person choice form."""
-    _, match = _match_choice(text)
+    _, match = _match_choice(_before_followup_wish(text) if retrospective_answer else text)
     if match is not None and match['first'] != match['second']:
         return match['first'], match['second']
     return ()
@@ -192,6 +204,13 @@ def admit_witnessed_structure_relation(fields, first, second, settlement, answer
     if first_grounding is None or second_grounding is None:
         return None
 
+    if settlement.field_number in answer_fields:
+        actual_choice = _before_followup_wish(settlement.quote)
+        if actual_choice != settlement.quote:
+            # This exact prefix is supported by the complete answer checked above.
+            # The future wish remains in the original answer, outside the choice proof.
+            settlement = OriginalSpan(settlement.field_number, settlement.start,
+                                      settlement.start + len(actual_choice), actual_choice)
     kind, match = _match_choice(settlement.quote, first.literal_factor, second.literal_factor)
     if match is None:
         first, second = second, first

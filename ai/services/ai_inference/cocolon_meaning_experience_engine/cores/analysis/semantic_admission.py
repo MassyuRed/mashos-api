@@ -5290,7 +5290,8 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
                 continue
         elif evidence[0]['quote'] != quote:
             continue
-        if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(quote)):
+        if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(
+                quote, retrospective_answer=field['field'] in answer_fields)):
             if field['field'] in answer_fields:
                 if unit['source_mode'] != 'RECORDED':
                     return []
