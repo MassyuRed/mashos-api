@@ -381,6 +381,64 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     assert all(row['id'] not in calls[0].material_json for row in previous)
 
 
+_RETURNED_TOOLS = '先生は預けた道具を返してくれたので、うれしかった。'
+_RETURNED_TOOLS_9B = (
+    '先生が預けていた道具を返してくださったこと、うれしかったんですね。'
+    'その気持ち、Emlis もよく分かります。'
+    '大切にしていたものが元通りになった安心感と、先生への感謝が混ざった喜び、とても温かい気持ちですね。'
+)
+_FOUND_PENCIL_CASE = '真鍋さんは探していた筆箱が見つかったので、うれしかった。'
+_FOUND_PENCIL_CASE_9B = (
+    '筆箱が見つかったこと、真鍋さんはうれしかったんですね。\n'
+    '探していたものが手に入ったその瞬間の、中程度の喜びが伝わってきます。\n'
+    'Emlis も、そんな「見つけた！」という実感が湧いて、嬉しく思います。'
+)
+_GROUNDED_RETURN = '先生が預けた道具を返してくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。'
+_OTHER_PERSON_FOUND_IT = '筆箱が見つかったこと、真鍋さんはうれしかったんですね。Emlisもうれしいです。'
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'provider_text', 'expected'), [
+    pytest.param('free', _RETURNED_TOOLS, '', _RETURNED_TOOLS_9B, _GROUNDED_RETURN, id='recorded-free-9b'),
+    pytest.param('free', _RETURNED_TOOLS, '', _GROUNDED_RETURN, _GROUNDED_RETURN, id='grounded-free'),
+    pytest.param('free', _RETURNED_TOOLS, '元通りの道具を受け取って、安心した。先生に感謝した。',
+                 _RETURNED_TOOLS_9B, _RETURNED_TOOLS_9B, id='written-restoration-relief-and-gratitude'),
+    pytest.param(
+        'plus', _FOUND_PENCIL_CASE, '', _FOUND_PENCIL_CASE_9B,
+        '探していた筆箱が見つかったので、真鍋さんはうれしかったんですね。'
+        'そのお話も、今回の喜びも、Emlisは大切に受け取っています。', id='recorded-plus-9b'),
+    pytest.param('plus', _FOUND_PENCIL_CASE, '', _OTHER_PERSON_FOUND_IT, _OTHER_PERSON_FOUND_IT,
+                 id='grounded-third-party-joy'),
+    pytest.param('plus', _FOUND_PENCIL_CASE, '',
+                 _OTHER_PERSON_FOUND_IT + '今回の記録には強い喜びを残していますね。',
+                 _OTHER_PERSON_FOUND_IT + '今回の記録には強い喜びを残していますね。',
+                 id='strength-of-the-current-record'),
+])
+def test_selected_joy_does_not_supply_unwritten_reasons_or_another_persons_strength(
+        natural_case, qdb, tier, memo, action, provider_text, expected):
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply, QWEN_9B_NATURAL_ALIAS
+
+    user, parent, service, calls = natural_case
+    details = [{'type': '喜び', 'strength': 'strong'}]
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+              [parent, memo, action, ['喜び'], json.dumps(details, ensure_ascii=False)])
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(provider_text, provider.model, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    service.natural_reply_source = provider
+    service.natural_questions_enabled = False
+    service.paid_question_policy = True
+    created = run(service.start(user, parent))
+    assert created['state'] == 'COMPLETED' and created['issued_count'] == 0
+    assert created['current_observation']['text'] == expected
+    restarted = EmlisThreadService(runtime_profile=Q3_PROFILE, response_profile=NATURAL_REPLY_PROFILE)
+    assert run(restarted.get(user, parent))['current_observation'] == created['current_observation']
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize('written_reason', [False, True])
 @pytest.mark.parametrize(('tier', 'period', 'comparison_text'), [
     ('plus', 'both-days', '前日の記録にも喜びがあり、今回はその記録より喜びを弱く記録していましたね。'

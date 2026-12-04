@@ -3379,6 +3379,13 @@ _OTHER_JOY_SOURCE = re.compile(
     rf'(?P<time>(?:(?:昨日|今朝|今日|先週|先日|その日)[、，])?)(?P<speaker>{OTHER_JOY_SPEAKER})は[、，]?'
     r'(?P<reason>[^。！？「」『』\r\n]{2,90}?た)(?:ので|から)[、，]'
     r'(?P<feeling>(?:うれし|嬉し)かった)(?:です)?。?')
+_NAMED_HELP_UNWRITTEN_DETAILS = (
+    (re.compile(r'元(?:通り|どおり)に(?:なっ|戻っ)'), re.compile(r'元(?:通り|どおり)|元の状態')),
+    (re.compile(r'安心感|安堵|ほっとした|ホッとした'), re.compile(r'安心|安堵|ほっと|ホッと')),
+    (re.compile(r'感謝(?:が|の|を|し)'), re.compile(r'感謝|ありがた|有り難')),
+)
+_JOY_STRENGTH_WORDS = r'(?:中(?:程度|くらい)の|強い|弱い)(?:喜び|うれしさ|嬉しさ)'
+_OTHER_JOY_ASSIGNED_STRENGTH = re.compile(rf'(?:その|あの)(?:瞬間|時|とき)の[、，]?{_JOY_STRENGTH_WORDS}')
 _INITIAL_AUTHORED_CALM = re.compile(r'平穏|穏やか|落ち着|ほっと|ホッと|安堵|安心|安ら|心が静|気持ちが軽')
 _INITIAL_CHOICE_JOY = re.compile(
     r'[^。！？\r\n]{2,50}(?:を|も)頼まれた。自分で範囲を選べるよう(?:最初に|先に)聞いてくれたのが(?:嬉|うれ)しかった。')
@@ -4356,19 +4363,34 @@ def _receive_initial_reported_joy(opening, original, *, between_records=False):
             'Emlisもうれしいです。')
 
 
-def _receive_other_persons_joy(reply, original):
+def _receive_named_joy(reply, original):
+    from emlis_ai_grounded_observation_plan import _top_level_text
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     memo = (original.get('memo') or '').strip()
     written = _OTHER_JOY_SOURCE.fullmatch(memo)
     if not written or (original.get('memo_action') or '').strip() or not source_context_allows_finite_hints(memo):
         return reply
-    if re.fullmatch(JOY_BENEFACTIVE_ACTION, written['reason']):
-        return reply
+    visible = _top_level_text(reply.text) or ''
     speaker = written['speaker']
-    if re.fullmatch(rf'{re.escape(speaker)}が[^。！？「」『』\r\n]{{2,90}}で[、，]'
-                    r'(?:うれし|嬉し)かったその気持ち[、，]Emlis[ \t]*(?:も|は)'
-                    r'(?:確かに)?受け取りました。\s*', reply.text) is None:
+    if re.fullmatch(JOY_BENEFACTIVE_ACTION, written['reason']):
+        if any(claim.search(visible) and not source.search(memo)
+               for claim, source in _NAMED_HELP_UNWRITTEN_DETAILS):
+            return replace(reply, text=(
+                f'{written["time"]}{speaker}が{written["reason"]}ことが{written["feeling"]}んですね。'
+                'Emlisも一緒に喜んでいます。'))
+        return reply
+    misattributed = re.fullmatch(
+        rf'{re.escape(speaker)}が[^。！？「」『』\r\n]{{2,90}}で[、，]'
+        r'(?:うれし|嬉し)かったその気持ち[、，]Emlis[ \t]*(?:も|は)'
+        r'(?:確かに)?受け取りました。\s*', reply.text)
+    assigned_strength = (
+        re.match(rf'[^。！？\r\n]{{0,95}}{re.escape(speaker)}は[^。！？\r\n]{{0,55}}'
+                 r'(?:うれし|嬉し)かった(?:ん|の)?ですね。', visible)
+        and _OTHER_JOY_ASSIGNED_STRENGTH.search(visible)
+        and not re.search(_JOY_STRENGTH_WORDS, memo)
+    )
+    if not misattributed and not assigned_strength:
         return reply
     return replace(reply, text=(
         f'{written["time"]}{written["reason"]}ので、{speaker}は{written["feeling"]}んですね。'
@@ -4676,7 +4698,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if written is None:
         return reply
     if not records and original.get('emotions') == ['喜び']:
-        received = _receive_other_persons_joy(reply, original)
+        received = _receive_named_joy(reply, original)
         if received != reply:
             return received
         if not re.search(r'(?:心|気持ち|気分)(?:が|も)軽|ほっと|安心', written):
