@@ -1210,15 +1210,19 @@ def _candidate(question, *, plan, lane, material, question_key=None):
             body = _normal(question.partition(_CITATION_JOIN)[2])
             for row in material["records"]:
                 answers = row.get("emlis_answered_questions", [])
+                anchored_record = row["id"] == source_id
                 anchored_correction = any(correction.get("id") == source_id
                                           for correction in row.get("emlis_corrections", ()))
-                if any((anchored_correction or answer.get("id") == source_id)
+                open_question = row.get("emlis_open_question")
+                if anchored_record and open_question and _normal(open_question) == body:
+                    return None
+                if any((anchored_record or anchored_correction or answer.get("id") == source_id)
                         and (previous := answer.get("previous_question") or answer.get("question"))
                         and _normal(previous) in (normalized, body) for answer in answers):
                     return None
                 dismissed = row.get("emlis_skipped_question")
                 if dismissed and _normal(dismissed) in (normalized, body) and (
-                        row["id"] == source_id or anchored_correction or any(answer.get("id") == source_id
+                        anchored_record or anchored_correction or any(answer.get("id") == source_id
                             for answer in answers)):
                     return None
     receipt = {

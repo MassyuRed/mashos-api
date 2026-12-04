@@ -337,6 +337,32 @@ def test_dismissed_emlis_wording_is_deny_only_and_blocks_the_same_anchored_body(
     assert "skipped_emlis_questions" not in writing[1]
 
 
+@pytest.mark.parametrize("field", ("thought", "action"))
+@pytest.mark.parametrize("status", ("open", "answered", "skipped"))
+def test_home_question_with_same_body_is_only_blocked_for_its_record(field, status):
+    other_id = "00000000-0000-0000-0000-000000000017"
+    history = {
+        "open": {"emlis_open_question": BODY},
+        "answered": {"emlis_answered_questions": [{
+            "id": ANSWER_ID, "source_version": VERSION, "question": BODY,
+            "answer": "締め切りが早かったので先にしました。", "answered_at": STAMP,
+        }]},
+        "skipped": {"emlis_skipped_question": BODY},
+    }[status]
+    another_choice = "手が空くまで待ってもらった"
+    original_record = source(None, **{field: QUOTE + "。"}, **history)
+    other_record = source(another_choice + "。", id=other_id)
+    original = material(original_record, other_record)
+    repeated, calls = run(original, ask(source=f"r1.{field}"))
+    assert repeated.disposition == "rejected" and repeated.candidate is None
+    assert len(calls) == 2 and calls[0][0].startswith(PLAN_SYSTEM_MESSAGE)
+    assert calls[1][0] == WRITE_SYSTEM_MESSAGE
+    distinct, _ = run(original, ask(source="r2.thought", quote=another_choice))
+    assert distinct.disposition == "selected"
+    assert distinct.candidate.text.endswith(BODY)
+    assert distinct.candidate.receipt["source_id"] == other_id
+
+
 def test_dismissed_question_scope_reaches_reader_without_blocking_another_record():
     other = source("まだ残っていた資料を先に直した。", id="00000000-0000-0000-0000-000000000017")
     original = material(source(emlis_skipped_question=BODY), other)

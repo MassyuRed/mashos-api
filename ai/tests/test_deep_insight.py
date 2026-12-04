@@ -1792,6 +1792,33 @@ def test_records_rejection_stage_is_logged_without_private_content(api_harness, 
     ]
 
 
+@pytest.mark.parametrize("answered", [False, True], ids=["open", "answered"])
+def test_records_api_does_not_repeat_the_home_question_for_the_same_journal(api_harness, answered):
+    client, _, calls, model_answers, context = api_harness
+    prompt = "何が気になりますか？"
+    quote = "まだちょっと気になる"
+    record = {**RECORD, "thought": quote + "。"}
+    if answered:
+        record["emlis_answered_questions"] = [{
+            "id": "00000000-0000-0000-0000-000000000301",
+            "source_version": RECORD["source_version"], "question": prompt,
+            "answer": "相手に負担をかけた気がします。", "answered_at": RECORD["created_at"],
+        }]
+    else:
+        record["emlis_open_question"] = prompt
+    context["value"] = material(records=[record])
+    model_answers[PLAN_SYSTEM_MESSAGE] = {
+        **REFLECTION_PLAN, "quote": quote, "focus": "CONDITION", "ask": "今回気になっている内容",
+    }
+    model_answers[WRITE_SYSTEM_MESSAGE] = {"question": prompt}
+
+    response = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "records"})
+    assert response.status_code == 200
+    assert response.json() == {"status": "no_question", "question": None, "theme_next_available_at": None}
+    assert len([call for call in calls if call[0] == "4B"]) == 2
+    assert not [call for call in calls if call[0] == "deep_insight_issue_grounded"]
+
+
 def test_second_instance_does_not_generate_while_the_same_slot_is_locked(api_harness, monkeypatch):
     client, _, calls, _, context = api_harness
     context["guard"] = "busy-guard"
