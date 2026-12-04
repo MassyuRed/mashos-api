@@ -375,6 +375,39 @@ async def test_route_keeps_each_authored_alternative_as_its_own_candidate(setup,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('step, expected', [
+    ('受け渡しのときに案内を一枚渡したい', 'QUESTION_PENDING'),
+    ('相手が話し終わるまで案内は渡さない', 'QUESTION_PENDING'),
+    ('受付で渡せるように短い案内を用意する。', 'GENERATED'),
+])
+async def test_if_choice_does_not_treat_punctuation_as_a_new_action(setup, step, expected):
+    base, rpc = setup
+    condition = '相手が話し終わるまで、案内は渡さない。'
+    body = dict(request_body(base, count=1),
+                branch_intent_text='受け渡しのときに、案内を一枚渡したい。',
+                constraint_texts=[condition])
+
+    def model_result(prepared):
+        value = packet(prepared)
+        value['scenarios'][0]['nodes'][1]['text'] = step
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert created['artifact'] is None
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert scenario['nodes'][1]['visible_label'] == step
+        assert scenario['required_conditions'] == [condition]
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('step, expected', [
     ('展示が終了し、器の写真を見せながら一言伝える。', 'QUESTION_PENDING'),
     ('展示が終わる前に、会場の外で読める短いメモを手渡す。', 'GENERATED'),
     ('休憩が終わってから、展示の出口に案内を持って行く。', 'GENERATED'),
@@ -402,6 +435,40 @@ async def test_model_option_respects_a_stated_deadline_for_the_same_event(setup,
     else:
         assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
         assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('constraint, step, expected', [
+    ('譲渡会が終わるまでに済ませる。', '譲渡会が終わってから、案内を手渡す。', 'QUESTION_PENDING'),
+    ('譲渡会が終わる前に', '譲渡会が終わってから、案内を手渡す。', 'QUESTION_PENDING'),
+    ('譲渡会が終わるまでに済ませる。', '譲渡会が終わる前に、案内を手渡す。', 'GENERATED'),
+    ('譲渡会が終わるまでに済ませる。', '受付説明が終わってから、案内を手渡す。', 'GENERATED'),
+    ('譲渡会が終わる前に、案内は渡さない。', '譲渡会が終わってから、案内を手渡す。', 'GENERATED'),
+])
+async def test_route_respects_explicit_deadline_in_constraint_field(setup, constraint, step, expected):
+    base, rpc = setup
+    body = dict(request_body(base, count=1),
+                branch_intent_text='必要な人へ案内を届ける方法を考えたい。',
+                constraint_texts=['受け取りを強制しない。', constraint])
+
+    def model_result(prepared):
+        value = packet(prepared)
+        value['scenarios'][0]['nodes'][1]['text'] = step
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert created['artifact'] is None
+        assert not rpc.rows['scenario_set'] and not rpc.rows['saved_intent']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert scenario['nodes'][1]['visible_label'] == step
+        assert scenario['required_conditions'] == body['constraint_texts']
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
     model.assert_awaited_once()
 
 

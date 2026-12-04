@@ -957,6 +957,11 @@ def admit_if_model_response(prepared, response):
         return AnalysisIfRouteOutcome(EngineStatus.REJECTED, ('analysis_if_model_packet_invalid',))
 
 
+def _action_identity(text):
+    # A comma after a number can delimit a list, so keep it there.
+    return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
+
+
 def _action_route_key(proposal):
     """Compare the written steps, observed anchors and condition-bearing transitions."""
     actions = [node for node in proposal['nodes']
@@ -968,9 +973,7 @@ def _action_route_key(proposal):
     for node in actions:
         # The graph retains who wrote each choice. Identical steps still
         # describe the same route if the model copied the person's wording.
-        # A comma after a number can delimit a list, so keep it there.
-        text = re.sub(r'(?<!\d)、[ \u3000]*', '', node['text'])
-        endpoints[node['node_id']] = ('ACTION', text.rstrip('。．.'))
+        endpoints[node['node_id']] = ('ACTION', _action_identity(node['text']))
     # Repeated indistinguishable steps cannot be paired safely across graphs.
     action_keys = {endpoints[node['node_id']] for node in actions}
     if len(action_keys) != len(actions):
@@ -1005,11 +1008,17 @@ def _require_directed_scenario(nodes, edges):
         raise AnalysisIfRouteError('analysis_if_model_packet_invalid') from None
 
 
-def _after_stated_end(intent):
+def _after_stated_end(text, *, constraint=False):
     """Read a stated before-end deadline for the same event, without inferring one."""
     deadline = re.match(r'(?P<event>[^、。，．！？\r\n]{2,24}?)(?:が|の)?'
-                        r'(?:終わる|終了する)(?:前|まで)に', intent)
+                        r'(?:終わる|終了する)(?:前|まで)に', text)
     if deadline is None:
+        return None
+    if constraint and not re.fullmatch(
+        r'(?:[、， \t　]*(?:済ませる|終える|完了する)(?:こと|必要が(?:ある|あります))?)?[。．.]?',
+        text[deadline.end():],
+    ):
+        # "終わる前に、渡さない" is a different time constraint, not a deadline to finish.
         return None
     return re.compile(rf'{re.escape(deadline["event"])}(?:が|の)?'
                       r'(?:終わってから|終わった(?:後|あと|直後)|'
@@ -1022,12 +1031,18 @@ def _realize_model_set(prepared, response, packet):
     source_refs = {i: _source_ref(source) for i, source in enumerate(sources, 1)}
     constraint_refs = set(seed['constraint_refs'])
     intent_ref = seed['intent_ref']
-    intent = next(source['text'] for i, source in enumerate(sources, 1) if source_refs[i] == intent_ref)
-    after_end = _after_stated_end(intent)
+    after_end_patterns = []
+    for index, source in enumerate(sources, 1):
+        ref = source_refs[index]
+        if ref not in constraint_refs and ref != intent_ref:
+            continue
+        after_end = _after_stated_end(source['text'], constraint=ref in constraint_refs)
+        if after_end is not None:
+            after_end_patterns.append(after_end)
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
     non_choice_texts = {
-        source['text'].rstrip('。．.') for index, source in enumerate(sources, 1)
+        _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
     }
     invalid_ai_choice = False
@@ -1107,7 +1122,7 @@ def _realize_model_set(prepared, response, packet):
             if node['origin'] in {'USER_CHOICE', 'SIMULATED_EXTENSION'}:
                 action_count += 1
             if (node['origin'] == 'SIMULATED_EXTENSION'
-                    and (text.rstrip('。．.') in non_choice_texts or alternatives.intersection(refs))):
+                    and (_action_identity(text) in non_choice_texts or alternatives.intersection(refs))):
                 invalid_ai_choice = True
             if node['origin'] == 'UNKNOWN':
                 _require(not refs and bool(node['unknown_reasons']), 'analysis_if_model_packet_invalid')
@@ -1143,15 +1158,15 @@ def _realize_model_set(prepared, response, packet):
             visible_edges.append(dict(edge_ref=edge['edge_id'], from_ref=edge['from'], to_ref=edge['to'],
                 visible_condition_labels=[by_condition[ref] for ref in edge['condition_refs']]))
         _require_directed_scenario(nodes, edges)
-        if after_end is not None and 'USER_CHOICE' not in origins:
+        if after_end_patterns and 'USER_CHOICE' not in origins:
             actions = {node['node_ref']: node['visible_label'] for node in visible_nodes
                        if node['origin'] == 'SIMULATED_EXTENSION'}
             later_steps = {edge['to_node_ref'] for edge in edges if edge['from_node_ref'] in actions}
             # A later follow-up may take place after the event. Reject a route whose
             # every possible first action already starts past the person's deadline.
             first_steps = actions.keys() - later_steps
-            if (all(after_end.match(actions[ref]) for ref in first_steps)
-                    or (action_count == 1 and after_end.match(label))):
+            if any(all(after_end.match(actions[ref]) for ref in first_steps)
+                   or (action_count == 1 and after_end.match(label)) for after_end in after_end_patterns):
                 invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]

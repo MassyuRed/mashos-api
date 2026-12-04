@@ -164,6 +164,7 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
         return None
     focal_paragraphs = []
     written_choices = []
+    implicit_choices = []
     for paragraph in re.finditer(r'[^\r\n\u2028\u2029]+', memo):
         literal = paragraph.group()
         start, end = paragraph.span()
@@ -181,22 +182,26 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
                 and (_WRITTEN_DECISION_REASON.fullmatch(sentence) or _personal_focus_sentence(sentence))
                 for sentence in sentences):
             focal_paragraphs.append(paragraph)
-        chosen_here = False
-        for sentence in sentences:
+        for index, sentence in enumerate(sentences):
             introduction = _WRITTEN_MEMO_CHOICE_START.match(sentence)
             if introduction is None:
+                continue
+            if not introduction['first_person']:
+                if index == 0:
+                    implicit_choices.append(
+                        paragraph if _WRITTEN_MEMO_CHOICE_BODY.fullmatch(sentence, introduction.end()) else None)
                 continue
             # A stated focus belongs to its writer even when we cannot resolve
             # its referent. Another paragraph cannot supply a replacement.
             if not _WRITTEN_MEMO_CHOICE_BODY.fullmatch(sentence, introduction.end()):
                 return None
-            chosen_here = True
-        if chosen_here:
-            written_choices.append(paragraph)
+            if not written_choices or written_choices[-1] != paragraph:
+                written_choices.append(paragraph)
     # The author's explicit choice takes priority over other focused sentences.
     # Competing explicit choices cannot fall back to a different paragraph.
-    choices = written_choices or focal_paragraphs
-    if len(choices) != 1:
+    # An already eligible focus still owns the text of an existing draft.
+    choices = written_choices or focal_paragraphs or implicit_choices
+    if len(choices) != 1 or choices[0] is None:
         return None
     focus = choices[0]
     literal = focus.group()
@@ -213,14 +218,15 @@ _WRITTEN_DECISION_REASON = re.compile(
     r'理由として(?:残しました|記録しました|書きました|残した|記録した|書いた)[。！!]')
 
 _WRITTEN_MEMO_CHOICE_START = re.compile(
-    r'(?:私|わたし|僕|ぼく)が(?:(?:今日|今回)の)?記録に残し(?:たい|ておきたい)(?:の|こと)は'
+    r'(?:(?P<first_person>(?:私|わたし|僕|ぼく)が)(?:(?:今日|今回)の)?|(?:今日|今回)の)'
+    r'記録に残し(?:たい|ておきたい)(?:の|こと)は'
     r'[ \t\u3000]*(?:[、，,][ \t\u3000]*)?')
 
 _WRITTEN_MEMO_CHOICE_BODY = re.compile(
     r'(?!これ|それ|あれ|このこと|そのこと|あのこと)'
     r'[^\s。、，,！？!?「」][^。！？!?「」]*'
     r'(?:た|[いん]だ|たい|たくない'
-    r'|(?:[うくぐすつぬぶむる]|ない)(?:(?:つもり|予定)でいる|(?:(?:つもり|予定)だ)?という)'
+    r'|(?:[うくぐすつぬぶむる]|ない)(?:(?:つもり|予定)でいる|(?:(?:つもり|予定)だ(?:[、，,][ \t\u3000]*)?)?という)'
     r'|か(?:どうか)?[はを]?[、，,]?[ \t\u3000]*まだ決めていない)'
     r'こと(?:です|だ)[。！!]')
 

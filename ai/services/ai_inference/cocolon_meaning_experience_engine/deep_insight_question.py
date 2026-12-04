@@ -729,6 +729,30 @@ def _stated_reason(anchor):
                for match in _FEELING_IN_SAME_EVENT.finditer(prefix + anchor.quote + suffix))
 
 
+def _reason_in_matching_record_field(anchor, sources):
+    sibling_field = {"thought": "action", "action": "thought"}.get(anchor.source.field)
+    if sibling_field is None:
+        return False
+    sentence = _RECORD_SENTENCE.match(anchor.source.text)
+    if sentence is None or sentence.end() != anchor.end:
+        return False
+    subject = _AUTHORED_REASON_SUBJECT.match(sentence.group())
+    if subject is None or anchor.start > subject.end():
+        return False
+    # Match the complete first-person statement in the other field of this record.
+    # A partial quotation, a differently framed occurrence, or another author's
+    # explanation does not establish a reason for the selected occurrence.
+    for source in sources.values():
+        if (source.field != sibling_field or source.source_id != anchor.source.source_id
+                or source.source_version != anchor.source.source_version
+                or not source.text.startswith(sentence.group() + "。")):
+            continue
+        sibling = _bind_anchor(source, anchor.quote)
+        if sibling is not None and sibling.start == anchor.start and sibling.end == anchor.end:
+            return _stated_reason(sibling)
+    return False
+
+
 def _foreign_reason_anchor(anchor):
     if _FOREIGN_ACTOR.match(anchor.quote):
         return True
@@ -1496,7 +1520,9 @@ async def generate_question(prepared, sources, *, material, generate):
         return _reject_plan(plan)
     if has_correction and _indistinguishable_standalone_correction(plan, sources):
         return _reject_plan("ambiguous_correction_quote")
-    known_reason = plan.focus == "REASON" and _stated_reason(plan.anchor)
+    known_reason = plan.focus == "REASON" and (
+        _stated_reason(plan.anchor) or _reason_in_matching_record_field(plan.anchor, sources)
+    )
     alternative = None
     if known_reason or (plan.focus == "REASON" and _foreign_reason_anchor(plan.anchor)):
         alternative = _record_alternative(plan) if plan.is_record_reason else None

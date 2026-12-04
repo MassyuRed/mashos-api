@@ -1449,6 +1449,7 @@ def test_plus_map_compares_choices_with_an_explicit_opening_speaker(choice_sql_s
     'availability_same_positive', 'availability_same_negative', 'availability_opposite',
     'availability_counterexample', 'availability_timing', 'deadline_same_positive', 'deadline_opposite',
     'remaining_same_positive', 'remaining_same_negative', 'remaining_opposite', 'remaining_amount',
+    'voucher_same_positive', 'voucher_same_negative', 'voucher_opposite', 'voucher_partial',
     'reason_after_choice', 'reason_after_other_actor', 'reason_after_hypothetical', 'reason_after_same_status',
 ])
 def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice_sql_source, monkeypatch, variant):
@@ -1481,8 +1482,12 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         'remaining_same_negative': ('残っていなかった', '残っていませんでした'),
         'remaining_opposite': ('残っていた', '残っていませんでした'),
         'remaining_amount': ('残っていた', '多めに残っていました'),
+        'voucher_same_positive': ('使えた', '使えました'),
+        'voucher_same_negative': ('使えなかった', '使えませんでした'),
+        'voucher_opposite': ('使えた', '使えませんでした'),
+        'voucher_partial': ('予備分まで使えた', '本券だけ使えました'),
     }
-    subject = {'availability': '会場', 'deadline': '応募', 'remaining': '予算'}.get(
+    subject = {'availability': '会場', 'deadline': '応募', 'remaining': '予算', 'voucher': '引換券'}.get(
         variant.partition('_')[0], '交換部品')
     item = {'交換部品': '手回し時計', '予算': '木製の照明'}.get(subject, '入場券')
     trailing_reason = variant.startswith('reason_after_')
@@ -1572,7 +1577,8 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
                            'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
                            'availability_opposite', 'availability_timing', 'deadline_opposite',
-                           'remaining_opposite', 'remaining_amount', 'reason_after_choice'):
+                           'remaining_opposite', 'remaining_amount', 'voucher_opposite', 'voucher_partial',
+                           'reason_after_choice'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1599,7 +1605,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
             assert condition in axis['description']
         if variant == 'arrival_opposite':
             assert '交換部品が届いたかどうか' in fresh['content_text']
-        if variant in ('availability_opposite', 'deadline_opposite', 'remaining_opposite'):
+        if variant in ('availability_opposite', 'deadline_opposite', 'remaining_opposite', 'voucher_opposite'):
             assert f'{subject}が{first_condition}かどうか' in fresh['content_text']
         if variant in ('pickup_opposite', 'reason_after_choice'):
             assert '交換部品が店頭受取の対象だったかどうか' in fresh['content_text']

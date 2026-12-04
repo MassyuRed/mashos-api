@@ -40,6 +40,11 @@ _OTHER_JOY_REPLIES = {
     '昨日、彼女は大家と話せたので、うれしかった。': '昨日、大家さんと話せて彼女がうれしかったことを書いてくれたんですね。Emlisは、今回選んだ喜びも受け止めています。',
     '先輩は見本帳が見つかったので、うれしかった。': '見本帳が見つかったので、先輩はうれしかったんですね。'
                                  'そのお話も、今回の喜びも、Emlisは大切に受け取っています。',
+    '田中さんは修理した万年筆が戻ってきたので、うれしかった。':
+        '直した万年筆が戻ってきて、田中さんがうれしかったことを話してくれたんですね。'
+        '今回ここに残した喜びも、Emlisは大事に受け止めています。',
+    '先生は版木が届いたので、うれしかった。':
+        '版木が届いて、先生が喜んでいたんですね。そのお話と、今回の喜びを聞かせてもらえてうれしいです。',
 }
 _CAPTURED_OTHER_JOY = '先輩は見本帳が見つかったので、うれしかった。'
 _CAPTURED_OTHER_JOY_9B = '先輩が見つけた見本帳で、うれしかったその気持ち、Emlis も確かに受け取りました。'
@@ -219,6 +224,14 @@ def test_paid_kokoro_reply_receives_written_relief_with_the_prior_anxiety_record
                  id='other-person-joy-with-time'),
     pytest.param('喜び', {'不安': 'strong'}, 'plus', _CAPTURED_OTHER_JOY, None,
                  id='other-person-joy-real-9b'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '田中さんは修理した万年筆が戻ってきたので、うれしかった。', None,
+                 id='named-person-joy'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '先生は版木が届いたので、うれしかった。', None,
+                 id='teachers-joy'),
+    pytest.param('喜び', {'不安': 'strong'}, 'plus', '店員さんが修理した万年筆を返してくれたので、うれしかった。',
+                 '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
+                 '店員さんが修理した万年筆を返してくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',
+                 id='own-joy-from-named-action'),
     pytest.param('喜び', {'不安': 'strong'}, 'plus', '同僚が荷物を運んでくれたので、うれしかった。',
                  '前日の記録では強い不安、今回は喜びを選んでいましたね。\n'
                  '同僚が荷物を運んでくれたことがうれしかったんですね。Emlisも一緒に喜んでいます。',

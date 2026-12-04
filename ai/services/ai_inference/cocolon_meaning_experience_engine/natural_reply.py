@@ -3371,7 +3371,9 @@ _REPORTED_JOY_ORIGINAL = re.compile(
 _REPORTED_JOY_ATTRIBUTION = re.compile(
     rf'(?P<speaker>{_REPORTED_JOY_SPEAKER})から[、，](?:あなた|ご自身)[がで]'
     rf'(?P<assessment>{_REPORTED_JOY_CLAUSE})と教えてもらえて[、，](?:嬉|うれ)しかった(?:ん)?ですね。')
-OTHER_JOY_SPEAKER = r'(?:同僚|上司|先輩|後輩|友人|友達|友だち|彼女|彼|相手|家族|夫|妻|息子|娘|子ども|子供)'
+OTHER_JOY_SPEAKER = (
+    r'(?:同僚|上司|先輩|後輩|友人|友達|友だち|彼女|彼|相手|家族|夫|妻|息子|娘|子ども|子供|先生|'
+    rf'{_REPORTED_JOY_SPEAKER})')
 _OTHER_JOY_SOURCE = re.compile(
     rf'(?P<time>(?:(?:昨日|今朝|今日|先週|先日|その日)[、，])?)(?P<speaker>{OTHER_JOY_SPEAKER})は[、，]?'
     r'(?P<reason>[^。！？「」『』\r\n]{2,90}?た)(?:ので|から)[、，]'

@@ -449,6 +449,42 @@ def test_records_do_not_ask_for_a_reason_written_immediately_after_the_authored_
     assert [system for system, _ in calls] == [PLAN_SYSTEM_MESSAGE]
 
 
+@pytest.mark.parametrize("case", ("thought_reason", "action_reason", "another_action",
+                                  "previous_occurrence", "other_person", "another_record", "retracted"))
+def test_record_reason_uses_only_a_matching_authored_choice_across_fields(case):
+    choice = "受付で案内役を引き受けました"
+    leading = f"私は、{choice}。"
+    explained = leading + "その理由は、代役が来られなくなったからです。"
+    target_field = "thought" if case == "action_reason" else "action"
+    if case == "action_reason":
+        original = material(source(leading, action=explained))
+    elif case == "another_record":
+        original = material(source(None, action=leading),
+                            source(explained, id=ANSWER_ID))
+    else:
+        if case == "another_action":
+            action = "私は、道具の点検を引き受けました。"
+        elif case == "previous_occurrence":
+            explained = f"前回、私は、{choice}。その理由は、代役が来られなくなったからです。"
+            action = leading
+        elif case == "other_person":
+            explained = explained.replace("私は、", "友人は、", 1)
+            action = leading
+        else:
+            action = leading
+        if case == "retracted":
+            explained += "その説明は取り消します。"
+        original = material(source(explained, action=action))
+    quote = "道具の点検を引き受けました" if case == "another_action" else choice
+    result, calls = run(original, ask(source=f"r1.{target_field}", quote=quote))
+    if case in {"thought_reason", "action_reason"}:
+        assert result.plan_rejection_reason == "known_reason" and result.candidate is None
+        assert [system for system, _ in calls] == [PLAN_SYSTEM_MESSAGE]
+    else:
+        assert result.candidate.text == f"「{quote}」と書いていましたが、{BODY}"
+        assert result.candidate.receipt["field"] == target_field
+
+
 @pytest.mark.parametrize("tail", [
     "「その理由は、鉢底で根が詰まっていたからです」と妹が話しました。",
     "その理由は、鉢底で根が詰まっていたからです。という説明は撤回しました。",

@@ -1680,22 +1680,25 @@ def test_no_merit_is_reused_for_same_material_but_rechecked_after_edit(api_harne
 
 
 @pytest.mark.parametrize('opener', ('その理由は', 'なぜなら'))
-def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness, opener):
+@pytest.mark.parametrize('anchor_field', ('thought', 'action'))
+def test_records_skip_a_written_reason_and_accept_a_new_question_after_edit(api_harness, opener, anchor_field):
     client, state, calls, answers, context = api_harness
     choice = "図書館の読み聞かせ当番を引き受けました"
     entry = f"私は、{choice}。"
     reason = f"\n{opener}、翌朝の予定を動かせたからです。"
     later = "帰宅後に借りた本を机に置きました。"
-    context["value"] = material(records=[{**RECORD, "thought": entry + reason + later}])
+    action = entry if anchor_field == "action" else ""
+    context["value"] = material(records=[{**RECORD, "thought": entry + reason + later, "action": action}])
     context["guard"] = "recorded-reason-1"
-    answers[PLAN_SYSTEM_MESSAGE] = {**REFLECTION_PLAN, "quote": choice, "ask": "読み聞かせ当番を引き受けた理由"}
+    answers[PLAN_SYSTEM_MESSAGE] = {**REFLECTION_PLAN, "source": f"r1.{anchor_field}",
+                                    "quote": choice, "ask": "読み聞かせ当番を引き受けた理由"}
     request = {"lane": "records"}
     response = client.post("/deep-insight/questions", headers=AUTH, json=request)
     assert response.status_code == 200 and response.json()["status"] == "no_question"
     assert [row[1] for row in calls if row[0] == "4B"] == [PLAN_SYSTEM_MESSAGE]
     assert not any(row[0] == "deep_insight_issue_grounded" for row in calls)
 
-    context["value"] = material(records=[{**RECORD, "thought": entry + later}])
+    context["value"] = material(records=[{**RECORD, "thought": entry + later, "action": action}])
     context["guard"] = "recorded-reason-2"
     response = client.post("/deep-insight/questions", headers=AUTH, json=request)
     assert response.status_code == 200 and response.json()["status"] == "issued"

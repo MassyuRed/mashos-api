@@ -4338,6 +4338,10 @@ def _choice_condition_key(condition):
             return condition.removesuffix(polite) + plain
     if condition.endswith('でした') and not condition.endswith('ませんでした'):
         return condition.removesuffix('でした') + 'だった'
+    potential_or_ichidan = re.search(r'[えけげせぜてでねへべぺめれ](ませんでした|ました)$', condition)
+    if potential_or_ichidan:
+        ending = potential_or_ichidan[1]
+        return condition.removesuffix(ending) + ('なかった' if ending == 'ませんでした' else 'た')
     return condition
 
 

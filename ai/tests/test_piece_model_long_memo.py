@@ -213,6 +213,12 @@ def saved_piece_visual_db(saved_piece_db):
     pytest.param('free', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='free-plain-conditional-refusal'),
     pytest.param('plus', WRITTEN_CONDITIONAL_CHOICE, FOCUS, True, id='plus-plain-conditional-choice'),
     pytest.param('premium', WRITTEN_CONDITIONAL_REFUSAL, FOCUS, True, id='premium-plain-conditional-refusal'),
+    pytest.param('plus', '今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。',
+                 '最初に会場の紙を何枚か片づけました。', True, id='plus-conditional-plan-with-implicit-author'),
+    pytest.param('premium', '私が今回の記録に残しておきたいのは、駅の改札前で受け取れるまでは篠笛を貸さないつもりだ、ということです。',
+                 FOCUS, True, id='premium-conditional-boundary-with-a-pause'),
+    pytest.param('plus', FOCUS, '今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。',
+                 True, id='plus-conditional-plan-keeps-existing-draft-focus'),
     *[pytest.param(tier, WRITTEN_SIGN_WISH, FOCUS, True, id=tier + '-unpunctuated-focus-marker')
       for tier in ('free', 'plus', 'premium')],
 ])
@@ -256,6 +262,9 @@ def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
     FOCUS + '\n私は散歩の時間を大切にしたい。',
     '\n'.join((FOCUS, WRITTEN_CHOICE, SECOND_WRITTEN_CHOICE)),
     '相手が話しました。「\n' + FOCUS + '\n」',
+    '友人の日記を読みました。今回の記録に残したいのは、竹細工の実演を引き受ける予定だということです。',
+    ('今回の記録に残したいのは、それを引き受けたことです。\n'
+     '今回の記録に残したいのは、風が止めば竹細工の実演を引き受ける予定だということです。'),
     FOCUS + '確認しました。' * 4,
 ])
 def test_long_saved_memo_does_not_guess_between_or_truncate_focuses(focus):
