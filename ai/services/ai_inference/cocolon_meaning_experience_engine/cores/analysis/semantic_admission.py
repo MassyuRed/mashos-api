@@ -3657,6 +3657,11 @@ _ROLE_CHOICE_WISH = re.compile(
     r'|(?:引き受け|断り)たくありません(?:でした)?')
 _CHOICE_LOCATION = re.compile(r'^[^、，,。]{1,24}(?:では|には|時は|ときは)[、，,]\s*')
 _CHOICE_TERM = re.compile(r'[一-鿿々ァ-ヺー][ぁ-ゖ一-鿿々ァ-ヺー0-9]{2}')
+_CHOICE_OBJECT_NOUN = r'[^、，,。．.をにはがで\s]{1,32}'
+_CHOICE_OBJECT_PREDICATE = r'を(?:選|買|引き受け|断|見送)'
+_SAME_CHOICE_OBJECT = re.compile(rf'(?:同じ|同一の){_CHOICE_OBJECT_NOUN}{_CHOICE_OBJECT_PREDICATE}')
+_DEICTIC_CHOICE_OBJECT = re.compile(
+    rf'(?:[こそあ]の{_CHOICE_OBJECT_NOUN}|(?:[こそあ]れ(?:ら)?|[こそあ]ちら)(?:の{_CHOICE_OBJECT_NOUN})?){_CHOICE_OBJECT_PREDICATE}')
 _CHOICE_CASE_BOUNDARY = re.compile(
     r'[。．.!！?？]|(?:一方|ですが|ものの)|(?<=[たす])が[、，,]|[、，,](?=[一-鿿々]{1,12}では)')
 _CHOICE_OUTPUT_CONTINUATION = re.compile(r'^(?:[、，,。．.\s]|$)')
@@ -4428,6 +4433,26 @@ def _original_choice_condition(quote):
     return _CHOICE_SELF_TOPIC.sub('', condition, count=1).strip()
 
 
+def _named_choice_object(choice):
+    """Resolve the direct object only within its own written choice."""
+    condition, action, forms, _ = choice
+    form = next((value for value in forms if action.endswith(value)), '')
+    bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+    if not form or not bare[:-len(form)].endswith('を'):
+        return None
+    target = bare[:-len(form) - 1]
+    if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
+        return None
+    if (target.startswith('その') and len(target) >= 3
+            and any(plain in forms for plain in ('選んだ', '選ばなかった'))):
+        named = _NAMED_ITEM_NOT_FIT.fullmatch(_CHOICE_SELF_TOPIC.sub('', condition, count=1))
+        if named is not None and (len(target) >= 4 or named['height']) and named['item'].endswith(target[2:]):
+            target, condition = named['item'], named['condition']
+    if _UNRESOLVED_CHOICE_OBJECT.match(target):
+        return None
+    return target, condition
+
+
 def _original_complete_choice(field, quote, sentences, *, allow_completed_answer=False):
     """Identify an explicit completed first-person choice about one object."""
     source = field['source_role'], field['field_path']
@@ -4449,32 +4474,19 @@ def _original_complete_choice(field, quote, sentences, *, allow_completed_answer
         # A separate subject in that action leaves the owner ambiguous.
         if topic is None or re.search(r'[はが]', action):
             return None
-    form = next((value for value in forms if action.endswith(value)), '')
     ending = next((value for value in forms if value.endswith(('ました', 'ませんでした'))), '')
     plain = next((value for value in forms if not value.endswith(('ました', 'ませんでした'))), '')
-    bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
-    if not plain or not form or not ending or not bare[:-len(form)].endswith('を'):
+    named = _named_choice_object(choice)
+    if not plain or not ending or named is None:
         return None
-    target = bare[:-len(form) - 1]
-    if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
-        return None
+    target, condition = named
     if topic is not None:
         condition = _CHOICE_SELF_TOPIC.sub('', condition, count=1)
         if actor is None and field['field_path'] == 'memo':
             # The complete memo stated its chooser before the reason. Keep
             # that subject with the choice in the generated comparison line.
             action = topic['speaker'] + action
-        choice = condition, action, forms, continuative
-    if plain in ('選んだ', '選ばなかった') and target.startswith('その') and len(target) >= 3:
-        # Resolve the demonstrative only against the item named in this
-        # causal sentence, where the same item did not fit the written condition.
-        named = _NAMED_ITEM_NOT_FIT.fullmatch(condition)
-        if named is not None and (len(target) >= 4 or named['height']) and named['item'].endswith(target[2:]):
-            target = named['item']
-            choice = named['condition'], action, forms, continuative
-    # Separate records may use the same demonstrative for different objects.
-    if _UNRESOLVED_CHOICE_OBJECT.match(target):
-        return None
+    choice = condition, action, forms, continuative
     return target, choice, plain, ending
 
 
@@ -6118,6 +6130,16 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                 and _semantic_map_text(axis['decision_factor'], 32), reason)
             factor = _primary_structure_text_key(axis['decision_factor'])
             root_set = frozenset(anchors)
+            conclusion = axis['heading'] + '。' + axis['criterion']
+            if axis['scope'] == 'across_records' and (
+                    _SAME_CHOICE_OBJECT.search(conclusion + '。' + axis['case_reading'])
+                    or _DEICTIC_CHOICE_OBJECT.search(conclusion)):
+                # A claim about choosing the same object needs an identified
+                # object on each side. A shared criterion may still compare different objects.
+                decisions = [(left, right) for left, right in decisions
+                             if (left_object := _named_choice_object(left)) is not None
+                             and (right_object := _named_choice_object(right)) is not None
+                             and left_object[0] == right_object[0]]
             if (factor in factors or root_set in admitted_roots
                     or not _primary_structure_v3_has_conclusion(axis, factor, quotes)
                     or (axis['scope'] == 'across_records' and not any(

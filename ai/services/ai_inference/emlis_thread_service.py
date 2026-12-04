@@ -595,6 +595,8 @@ def _observation_text(snapshot, payload, *, include_recipient_context=False):
         sections = [text]
         watashi_map = payload.get('watashi_map_reception')
         if _show_watashi_map(snapshot, payload, watashi_map):
+            if already_received := watashi_map.get('repeated_current_choice'):
+                sections[0] = text.removesuffix('\n\n' + already_received)
             sections.append(watashi_map['text'])
         comparison = payload.get('kokoro_comparison')
         if (snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
@@ -1624,7 +1626,7 @@ class EmlisThreadService:
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_answered_contrast_follow, preserve_bound_received_answer_reception,
-            preserve_distinct_initial_history_occasions,
+            preserve_distinct_initial_history_occasions, receive_initial_separate_appraisals, repeated_initial_choice_in_map,
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
@@ -1936,7 +1938,11 @@ class EmlisThreadService:
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
             if history_line:
                 provider_reply = replace(candidate, text=received['payload'].get('provider_reply_text'))
-                if with_history(validate_reply(provider_reply, material)) != candidate:
+                history_base = validate_reply(provider_reply, material)
+                if received['payload'].get('initial_appraisals_before_history') is True:
+                    history_base = receive_initial_separate_appraisals(
+                        history_base, material, thread_request, history_line=history_line)
+                if with_history(history_base) != candidate:
                     raise NaturalReplyError('natural_reply_writer_identity_changed')
         else:
             if started:
@@ -2064,8 +2070,17 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
+            if (t['data'].get('started_tier') == snapshot['tier']
+                    and (response_stage == 'PRE_QUESTION' or initial_final)):
+                original_reply = candidate
+                candidate = receive_initial_separate_appraisals(
+                    candidate, material, thread_request, history_line=history_line)
+                if candidate != original_reply:
+                    provider_evidence['provider_reply_text'] = original_reply.text
+                    if history_line:
+                        provider_evidence['initial_appraisals_before_history'] = True
             if history_line:
-                provider_evidence['provider_reply_text'] = candidate.text
+                provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(candidate)
             if response_stage == 'PRE_QUESTION' and not history_line:
                 received = receive_distinct_appraisal_reason(candidate, material)
@@ -2158,6 +2173,9 @@ class EmlisThreadService:
             if (deadline - now).total_seconds() > 2 * _WATASHI_MAP_READ_TIMEOUT + 3:
                 if not answered_id:
                     watashi_map = await self._read_watashi_map(user_id, snapshot)
+                    if watashi_map and (repeated := repeated_initial_choice_in_map(
+                            candidate.text, snapshot['original'], watashi_map['text'])):
+                        watashi_map['repeated_current_choice'] = repeated
                 elif answer_refs := _watashi_map_answer_refs(snapshot, answered_id):
                     answers = tuple(answer.answer_text_private for answer in thread_request.emlis_thread.answers)
                     watashi_map = await self._read_watashi_map(user_id, snapshot, answers=answers)

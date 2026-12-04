@@ -54,7 +54,7 @@ def _snapshot(action):
 
 
 def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_structures=False,
-              separate_outcome=False, cite_outcome=True):
+              separate_outcome=False, cite_outcome=True, proposed_axes=None):
     snapshot = _snapshot(action) if snapshot is None else snapshot
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
@@ -95,6 +95,8 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
                  decision_factor='手伝いの時間', criterion='引き受けるかは、手伝いの時間を取れるかで決めています。',
                  case_reading='「手伝いの時間が取れた」ときは見積もりを引き受けました。'
                               '「手伝いの時間が取れなかった」ときは会議への同席を断りました。')]
+    if proposed_axes is not None:
+        axes = proposed_axes
     relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
         qualification_review={}, edges=[], primary_structures=axes if authored_axes else [],
         overview=dict(title=WholeMapTitle(material, nodes).neutral, title_proposal='',
@@ -293,6 +295,32 @@ def test_unresolved_objects_in_separate_answers_do_not_merge_or_erase_an_indepen
     assert {(edge['from_ref'], edge['to_ref']) for edge in graph['edges']} == (
         {('n1', 'n2'), ('n3', 'n4')} if shared else {('n3', 'n4')})
     assert all(note in node['explanation'] for note, node in zip(notes, graph['nodes'], strict=True))
+
+
+@pytest.mark.parametrize('objects, subject, admitted', [
+    (('その箱', 'その箱'), '同じ箱', False),
+    (('その箱', 'その箱'), 'その箱', False),
+    (('それ', 'それ'), '同じ箱', False),
+    (('それ', 'それ'), 'それ', False),
+    (('版木箱', '菓子箱'), '同じ箱', False),
+    (('木の道具箱', '木の道具箱'), '同じ箱', True),
+    (('その箱', 'その箱'), '', True),
+])
+def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claimed(objects, subject, admitted):
+    notes = (f'内側に布を敷けたので、私は{objects[0]}を選んだ。', f'内側に布を敷けなかったので、私は{objects[1]}を選ばなかった。')
+    snapshot = _snapshot('日付を書いた。')
+    questions = ('版木箱について何を確かめましたか？', '菓子箱について何を確かめましたか？')
+    for member, note, question in zip(snapshot['members'][:2], notes, questions, strict=True):
+        _as_answer(member, note, question)
+    axis = dict(scope='across_records', anchors=['n1.u1.e1', 'n2.u1.e1'], decision_factor='内側に布',
+                criterion=(f'{subject}を選ぶかどうかは、内側に布を敷けるかで決めています。' if subject else
+                           'どちらの場面でも、内側に布を敷けるかを考えています。'),
+                case_reading=(f'「内側に布を敷けた」ときは{objects[0]}を選びました。'
+                              f'「内側に布を敷けなかった」ときは{objects[1]}を選びませんでした。'),
+                heading='箱選びで考えること')
+    artifact, _, _ = _artifact('日付を書いた。', snapshot, proposed_axes=[axis], recover_witnessed_structures=True)
+    displayed = artifact.safe_projection(authenticated_owner_scope=OWNER)['overview']['primary_structures']
+    assert (axis['criterion'] in [row['criterion'] for row in displayed]) is admitted
 
 
 @pytest.mark.parametrize('authored', [True, False])

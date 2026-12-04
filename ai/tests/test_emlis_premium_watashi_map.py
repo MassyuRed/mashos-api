@@ -570,3 +570,99 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
     assert result['pending_question'] is None and not result['can_continue'] and len(calls) == 4
     assert 'code' not in db.query('update public.emotions set is_secret=true where id=$1', [earlier])
     assert condition not in run(service.get(owner, current))['current_observation']['text']
+
+
+# Captured fictional 9B text, including the mid-reply question and physical-weight attribution.
+BOOKBINDING_FOLLOW = (
+    'Emlis は、製本教室で糸かがり台の練習をされ、その重さを改めて実感されたことを受け取りました。\n\n'
+    '褒められたり、展示に誘われたり、片づけを頼まれたりといった、周囲からの肯定的な反応や期待があったにも関わらず、嬉しくなかったり、悲しかったり、寂しかったりと、あなたが感じたのは「重かった」というその時の実感が、それらの言葉や機会を覆い隠したからではないでしょうか。\n\n'
+    'Emlis は、あなたがその道具の重さを通じて、自分自身の感覚や現実を強く捉え直そうとしている姿を、この記録から感じました。'
+)
+
+@pytest.mark.parametrize(('tier', 'follow'), [('plus', BOOKBINDING_FOLLOW), ('premium', BOOKBINDING_FOLLOW),
+    ('plus', '道具が重かったから疲れたんですね。'), ('premium', '糸かがり台を持つと、思ったより重かったんですね。')])
+def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_chart(
+        choice_sql_source, monkeypatch, tier, follow):
+    from copy import deepcopy
+    from dataclasses import replace
+    from cocolon_meaning_experience_engine.natural_reply import _receive_feeling_mistaken_for_tool_weight
+
+    target, condition = '糸かがり台', '替え糸が店頭受取の対象だった'
+    practice = '製本教室で糸かがり台を使う練習をしました。'
+    detail = '前回は見返しを折るところまで試しました。'
+    db, owner, current, earlier, later, report, insert, _, calls, _ = _mapped_thread(
+        choice_sql_source, monkeypatch, practice + detail, target=target, positive=condition,
+        negative='替え糸が店頭受取の対象ではなかった')
+    chart_id = str(uuid4())
+    insert(chart_id, '0 seconds', '', '', '平穏')
+    db.query("update public.emotions set emotion_details=$2 where id=$1",
+             [chart_id, json.dumps([dict(type='平穏', strength='strong')])])
+    insert(current, '0 seconds', practice + '褒められたのに、嬉しくなかった。展示に誘われたのに、悲しかった。片づけを頼まれたのに、寂しかった。',
+           f'{condition}ので、私は{target}を買いました。', '平穏')
+    db.query('update public.profiles set subscription_tier=$2 where id=$1', [owner, tier])
+
+    responses = iter(('製本教室での練習、Emlis はその中でのあなたの複雑な気持ちを受け止めました。褒められたり誘われたり、頼まれたりという好意的な出来事があったにも関わらず、嬉しくなかったり悲しかったり寂しかったりと、その反応が逆だったこと。Emlis は、あなたがその場での期待や期待外れ、あるいは自分自身との関係性について、とても深く揺れ動いているのを感じ取っています。', follow))
+    def complete(_):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            dict(finish_reason='stop', message=dict(role='assistant', content=next(responses)))]})
+    writer = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='replay-only', transport=httpx.MockTransport(complete))
+    async def capture(material):
+        calls.append(material)
+        return await writer(material)
+    capture.model = writer.model
+    service = _active_application_owner(monkeypatch, capture, 'paid', initial_follow=True)
+    opened = run(service.start(owner, current))
+    question = opened['pending_question']
+    assert question['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
+    args = dict(question_id=question['question_id'], expected_revision=opened['revision'],
+                idempotency_key='bookbinding-weight-answer', answer_text='その時は重かった。')
+    result = run(service.answer(owner, opened['thread_id'], **args))
+    assert result['state'] == ('COMPLETED' if tier == 'plus' else 'AWAITING_CONTINUE')
+    body = result['current_observation']['text']
+    assert body.startswith('褒められたときは、嬉しくなくて、重く感じたんですね。')
+    assert 'その道具の重さ' not in body and '自分自身の感覚' not in body
+    assert (condition in body) == (tier == 'premium')
+    assert run(service.get(owner, current)) == result
+    replay = run(service.answer(owner, opened['thread_id'], **args))
+    assert replay['current_observation'] == result['current_observation'] and replay['timeline'] == result['timeline']
+    assert len(calls) == 2
+    stored = run(service.store.read(owner, input_id=current))
+    last = next(row['payload'] for row in stored['events'] if row['id'] == result['current_observation']['event_id'])
+    assert last['kokoro_comparison']['source_id'] == chart_id
+    assert (last.get('watashi_map_reception') or {}).get('binding', {}).get('report_id') == (report if tier == 'premium' else None)
+    material = json.loads(calls[1].material_json)
+    assert any(row['input_id'] == earlier and detail in row['original']['memo'] for row in material['past_user_records'])
+
+    draft = NaturalReply(follow, writer.model, calls[1].source_prefix_ref)
+    for control in ('written weight', 'named tool weight', 'weight in history', 'actual weight in answer',
+                    'different question', 'uncertain answer', 'absent evidence'):
+        source = deepcopy(material)
+        if control == 'written weight':
+            source['current']['memo_action'] += '実際に持ち上げると重かったです。'
+        elif control == 'named tool weight':
+            source['current']['memo'] += '糸かがり台はとても重かった。'
+        elif control == 'weight in history':
+            source['past_user_records'][0]['original']['memo'] += 'その器具の重量は6キロでした。'
+        elif control == 'actual weight in answer':
+            source['current_answers'][0]['text'] = '道具を持ったときの重さのことです。'
+        elif control == 'different question':
+            source['current_answers'][0]['ai_question_context'] = '糸かがり台を運んだ時はどうでしたか。'
+        elif control == 'uncertain answer':
+            source['current_answers'][0]['text'] = '重かったかどうか、まだ分かりません。'
+        else:
+            source['answer_meaning']['active_claims'] = []
+        assert _receive_feeling_mistaken_for_tool_weight(draft, replace(calls[1], material_json=json.dumps(source))) is draft
+    for text in ('褒められたのに嬉しくなくて、そのときは重かったんですね。',
+                 'その時の気持ちが重くて、道具を使う練習は途中までだったんですね。',
+                 '道具の重さではなく、褒められた時の気持ちが重かったんですね。',
+                 '「道具が重かった」とは書かれていません。褒められたときのことを聞かせてくださったんですね。'):
+        grounded = replace(draft, text=text)
+        assert _receive_feeling_mistaken_for_tool_weight(grounded, calls[1]) is grounded
+    for text in ('器具そのものの重さで腕が疲れたんですね。', 'ずっしりした機材に気を取られてしまったんですね。',
+                 '糸かがり台の練習をされ、その重さを改めて実感されたんですね。'):
+        assert _receive_feeling_mistaken_for_tool_weight(replace(draft, text=text), calls[1]).text == body.split('\n')[0]
+    emotional = deepcopy(material)
+    emotional['current']['memo'] += '帰りには気持ちが重かったです。'
+    assert _receive_feeling_mistaken_for_tool_weight(
+        draft, replace(calls[1], material_json=json.dumps(emotional))).text == body.split('\n')[0]
