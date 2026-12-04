@@ -85,30 +85,35 @@ def _answered_choice(original, answers):
     return None
 
 
-def _candidate_axis(projection, target):
+def _candidate_contrast_pairs(projection, target):
     from analysis_cumulative_service import _plan_structures
 
     if projection['wire_kind'] != 'watashi.map.v3':
-        return None
-    nodes = {node['node_ref'] for node in projection['nodes']
-             if node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'}
-    edges = [{edge['from_ref'], edge['to_ref']} for edge in projection['edges']
-             if edge['relation_kind'] == 'CONTEXT_CONTRAST']
-    axes = [axis for axis in _plan_structures(projection) or ()
-            if axis['scope'] == 'across_records' and axis['title'].startswith(target + 'を')
-            and len(axis['node_refs']) == 2 and set(axis['node_refs']) <= nodes
-            and set(axis['node_refs']) in edges]
-    return axes[0] if len(axes) == 1 else None
+        return ()
+    choice_nodes = {node['node_ref'] for node in projection['nodes']
+                    if node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'}
+    contrasts = {frozenset((edge['from_ref'], edge['to_ref'])) for edge in projection['edges']
+                 if edge['relation_kind'] == 'CONTEXT_CONTRAST' and edge['from_ref'] != edge['to_ref']}
+    qualifying_axes = []
+    for axis in _plan_structures(projection) or ():
+        if axis['scope'] != 'across_records' or not axis['title'].startswith(target + 'を'):
+            continue
+        node_refs = axis['node_refs']
+        eligible_nodes = choice_nodes.intersection(node_refs)
+        pairs = [tuple(ref for ref in node_refs if ref in edge) for edge in contrasts if edge <= eligible_nodes]
+        if pairs:
+            qualifying_axes.append(tuple(sorted(pairs)))
+    return qualifying_axes[0] if len(qualifying_axes) == 1 else ()
 
 
-def _witnesses(saved, axis):
+def _witnesses(saved, node_refs):
     if not saved or not isinstance(saved.get('nodes'), list):
         return None
-    by_node = {node['node_ref']: node for node in saved['nodes'] if node['node_ref'] in axis['node_refs']}
-    if set(by_node) != set(axis['node_refs']):
+    by_node = {node['node_ref']: node for node in saved['nodes'] if node['node_ref'] in node_refs}
+    if set(by_node) != set(node_refs):
         return None
     witnesses = []
-    for node_ref in axis['node_refs']:
+    for node_ref in node_refs:
         node = by_node[node_ref]
         if len(node['record_refs']) != 1 or len(node['evidence_refs']) != 1:
             return None
@@ -214,22 +219,26 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
     if report is None:
         return None
     projection = report['content_json']['watashiMap']
-    axis = _candidate_axis(projection, current[0])
-    if axis is None:
+    pairs = _candidate_contrast_pairs(projection, current[0])
+    if not pairs:
         return None
     saved = await _saved_branch_review(owner, report, projection, ('nodes:private_evidence->graph->nodes',))
-    witnesses = _witnesses(saved, axis)
-    if not witnesses:
+    candidates = [witnesses for pair in pairs if (witnesses := _witnesses(saved, pair))
+                  and all(record != rid for record, _ in witnesses)]
+    if not candidates:
         return None
-    ids = tuple(record for record, _ in witnesses)
-    if rid in ids:
-        return None
-    records = await _visible_records(owner, (*ids, rid))
+    record_ids = sorted({record for witnesses in candidates for record, _ in witnesses})
+    records = await _visible_records(owner, (*record_ids, rid))
     if (not records or parse_iso_utc(records[rid]['created_at']) != before
             or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
         return None
-    line = _matching_reception(current, witnesses, records, parse_iso_utc(report['generated_at']), answered=answered)
-    if line:
-        return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],
-            'witness_ids': list(ids), 'records_guard': _records_guard(records)}}
-    return None
+    generated = parse_iso_utc(report['generated_at'])
+    matched = [(witnesses, line) for witnesses in candidates
+               if (line := _matching_reception(current, witnesses, records, generated, answered=answered))]
+    if len(matched) != 1:
+        return None
+    witnesses, line = matched[0]
+    ids = [record for record, _ in witnesses]
+    used_records = {record: records[record] for record in (*ids, rid)}
+    return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],
+        'witness_ids': ids, 'records_guard': _records_guard(used_records)}}

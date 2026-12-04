@@ -4107,6 +4107,79 @@ def test_plus_question_respects_explicit_reason_in_action_field(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(('prior', 'eligible', 'legacy'), [
+    pytest.param('昼食はカレーにしました。', False, False, id='only-decision-ending'),
+    pytest.param('前回の刺繍のボタンは赤にしました。', True, False, id='related-choice'),
+    pytest.param('家族から「昼食はカレーにしましたか」と聞きました。', True, False, id='interior-question'),
+    pytest.param('昼食はカレーにしました。', True, True, id='legacy-receipt'),
+])
+def test_paid_initial_history_does_not_use_only_the_common_decision_ending(
+        natural_questions, qdb, monkeypatch, prior, eligible, legacy):
+    from cocolon_meaning_experience_engine import natural_reply
+
+    memo = '刺繍のボタンを青にしました。'
+    current_reply = '刺繍のボタンを青に決めたのですね。知らせてくださって、ありがとうございます。'
+    history_reply = current_reply + '前の記録にも、選んだことが書かれていましたね。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    past_id = insert_past(qdb, user, prior)
+    requests = []
+
+    def provider(request):
+        wire = json.loads(request.content)['messages']
+        requests.append(wire)
+        writer = json.loads(wire[-1]['content'])
+        candidate = history_reply if any(row['scope'] == 'PAST_RECORD' for row in writer['records']) else current_reply
+        return httpx.Response(200, json={'model': natural_reply.QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': candidate}},
+        ]})
+
+    source = natural_reply.SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=natural_reply.QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    held = False
+
+    async def rpc(name, payload, **kwargs):
+        nonlocal held
+        if not held and any(event['kind'] == 'OBSERVATION' for event in payload.get('p_events', ())):
+            held = True
+            return httpx.Response(503, json={'code': '57P03'})
+        return await qdb.rpc(name, payload, **kwargs)
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
+    with monkeypatch.context() as prior_version:
+        if legacy:
+            original_scope = natural_reply._initial_history_scope
+
+            def previous_initial_history_scope(material, requested):
+                return original_scope(material, natural_reply.SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION
+                                      if requested == natural_reply.SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+                                      else requested)
+
+            prior_version.setattr(natural_reply, '_initial_history_scope', previous_initial_history_scope)
+        pending = run(owner.start(user, parent))
+    assert held and pending['can_retry']
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert [guard[0] for guard in snapshot['thread']['data']['context_guards']] == [past_id]
+    wire, = requests
+    writer = json.loads(wire[-1]['content'])
+    assert [row['scope'] for row in writer['records']] == (
+        ['CURRENT_INPUT', 'PAST_RECORD'] if eligible else ['CURRENT_INPUT'])
+    receipt, = [event['payload'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert receipt['writer_context_version'] == (natural_reply.SOURCE_CONTEXT_VERSION if eligible
+                                                 else natural_reply.SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION)
+    assert receipt['writer_messages_sha256'] == sha256(
+        json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    result = run(owner.action(user, pending['thread_id'], action='retry_response',
+        expected_revision=pending['revision'], idempotency_key='preserve-related-choice-scope',
+        operation_id=pending['operation_id']))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == (history_reply if eligible else current_reply)
+    assert run(owner.get(user, parent))['current_observation'] == result['current_observation']
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize('reason_lead', ('寂しかったのは', '寂しかった理由は'))
 def test_paid_home_receives_the_written_reason_in_one_saved_reply(natural_questions, qdb, monkeypatch, reason_lead):
     memo = '地区の清掃に誘われたのに、寂しかった。'

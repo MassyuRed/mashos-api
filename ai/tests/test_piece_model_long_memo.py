@@ -221,6 +221,14 @@ def saved_piece_visual_db(saved_piece_db):
                  True, id='plus-conditional-plan-keeps-existing-draft-focus'),
     *[pytest.param(tier, WRITTEN_SIGN_WISH, FOCUS, True, id=tier + '-unpunctuated-focus-marker')
       for tier in ('free', 'plus', 'premium')],
+    pytest.param('free', '私が今回の記録に残したいのは、閉館前なら残りの鍵を預かりたくはないことです。',
+                 FOCUS, True, id='free-emphasized-refusal'),
+    pytest.param('plus', '私が今日の記録に残したいのは、展示には古い額を使うかどうか、まだ迷っていることです。',
+                 FOCUS, True, id='plus-undecided-use'),
+    pytest.param('premium', '私が今回の記録に残しておきたいのは、来月は入口で初参加の方を案内したいと思っていることです。',
+                 FOCUS, True, id='premium-wish-not-a-plan'),
+    pytest.param('premium', '私が今回の記録に残したいのは、雨の日に工具を貸すかどうか考えていることです。',
+                 FOCUS, True, id='premium-considering-a-loan'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
         saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):

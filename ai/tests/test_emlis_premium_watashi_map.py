@@ -89,7 +89,7 @@ def mapped_thread(choice_sql_source, monkeypatch):
 
 
 def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGET, positive=POSITIVE, negative=NEGATIVE,
-                   prior_calm=False):
+                   prior_calm=False, extra_choices=()):
     db = choice_sql_source
     owner, current, earlier, later = (str(uuid4()) for _ in range(4))
     for query, params in (
@@ -108,6 +108,11 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
     insert(earlier, '2 hours', earlier_memo, f'{positive}ので、私は{target}を買いました。', '喜び')
     insert(later, '1 hour', '', f'{negative}ので、私は{target}を買いませんでした。',
            '平穏' if prior_calm else '不安', 'strong' if prior_calm else 'medium')
+    extra_ids = []
+    for index, choice in enumerate(extra_choices):
+        record = str(uuid4())
+        extra_ids.append(record)
+        insert(record, f'{index + 3} hours', '', choice, '怒り')
     report = _save_map(owner, monkeypatch)
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', db.rpc)
     requests = []
@@ -121,9 +126,12 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
                               "private_evidence#>'{graph,nodes}' as nodes from public.analysis_observed_artifacts "
                               'where user_id=$1 and id=$2', [owner, report])
         else:
-            assert params['is_secret'] == 'eq.false' and params['limit'] == '3'
+            assert params['is_secret'] == 'eq.false'
             ids = params['id'].removeprefix('in.(').removesuffix(')').split(',')
-            assert set(ids) == {earlier, later, current}
+            assert params['limit'] == str(len(ids))
+            assert set(ids) == {earlier, later, current} or (
+                extra_ids and len(ids) in {3, len(extra_ids) + 3}
+                and current in ids and set(ids) <= {earlier, later, current, *extra_ids})
             result = db.query('select id,user_id,created_at,memo,memo_action,is_secret from public.emotions '
                               'where user_id=$1 and id=any($2::uuid[]) and not is_secret', [owner, ids])
         return httpx.Response(200, json=result['rows'])
@@ -225,6 +233,89 @@ def test_initial_premium_reply_uses_only_the_matching_preexisting_map(mapped_thr
             assert not requests
     assert run(service.get(owner, current)) == created
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('condition', (POSITIVE, '案内が届いた', '保管箱が空いていた'))
+def test_premium_reply_uses_the_matching_contrast_in_a_grown_map(choice_sql_source, monkeypatch, condition):
+    extra = (f'案内が届いたので、私は{TARGET}を買った。',
+             f'案内が届かなかったので、私は{TARGET}を買わなかった。')
+    db, owner, current, earlier, later, report, insert, service, calls, requests = _mapped_thread(
+        choice_sql_source, monkeypatch, HISTORY, extra_choices=extra)
+    saved_map, = run(maps.read_maps(owner, limit=1))['items']
+    graph = saved_map['content_json']['watashiMap']
+    axis, = graph['overview']['primary_structures']
+    assert len(axis['node_refs']) == 4
+    assert all(edge['relation_kind'] == 'CONTEXT_CONTRAST' for edge in graph['edges'])
+    assert len(graph['edges']) == 2
+
+    insert(current, '0 seconds', HISTORY + '少しほっとしました。',
+           f'{condition}ので、私は{TARGET}を買いました。', '平穏')
+    result = run(service.start(owner, current))
+    snapshot = run(service.store.read(owner, input_id=current))
+    payload, = [row['payload'] for row in snapshot['events'] if row['kind'] == 'OBSERVATION']
+    assert result['state'] == 'COMPLETED'
+    assert payload['kokoro_comparison']['source_id'] == later
+    assert any(row['original']['memo'] == HISTORY for row in calls[0]['past_user_records'])
+    assert run(service.get(owner, current)) == result
+    if condition == '保管箱が空いていた':
+        assert 'watashi_map_reception' not in payload
+        assert requests.count('/rest/v1/emotions') == 1
+        return
+
+    text = result['current_observation']['text']
+    assert f'今回の「{condition}」' in text and '不安' in text and '平穏' in text
+    binding = payload['watashi_map_reception']['binding']
+    assert binding['report_id'] == report and len(binding['witness_ids']) == 2
+    assert (set(binding['witness_ids']) == {earlier, later}) is (condition == POSITIVE)
+    assert requests.count('/rest/v1/analysis_observed_artifacts') == 1
+    assert requests.count('/rest/v1/emotions') == 3
+    assert len(calls) == 1
+
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
+    downgraded = run(service.get(owner, current))
+    assert downgraded['revision'] == result['revision']
+    assert f'今回の「{condition}」' not in json.dumps(downgraded, ensure_ascii=False)
+    assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [owner])
+    assert run(service.get(owner, current))['current_observation']['text'] == text
+    changed = next(record for record in binding['witness_ids'] if record != later)
+    assert 'code' not in db.query("update public.emotions set memo_action='道具を手入れしました。' where id=$1", [changed])
+    reread = run(service.get(owner, current))
+    assert reread['revision'] == result['revision']
+    assert f'今回の「{condition}」' not in json.dumps(reread, ensure_ascii=False)
+    assert len(calls) == 1
+
+
+def test_premium_reply_does_not_choose_between_two_supported_map_contrasts(choice_sql_source, monkeypatch):
+    import emlis_watashi_map_context as map_context
+
+    condition = '引換券が未使用だった'
+    _, owner, current, _, later, _, insert, service, calls, requests = _mapped_thread(
+        choice_sql_source, monkeypatch, HISTORY, positive=condition, negative='引換券が期限切れだった',
+        extra_choices=(f'引換券が回収済みだったので、私は{TARGET}を買わなかった。',))
+    saved_map, = run(maps.read_maps(owner, limit=1))['items']
+    graph = saved_map['content_json']['watashiMap']
+    axis, = graph['overview']['primary_structures']
+    assert len(axis['node_refs']) == 3 and len(graph['edges']) == 2
+    match_reception = map_context._matching_reception
+    matches = []
+
+    def observe_match(*args, **kwargs):
+        line = match_reception(*args, **kwargs)
+        matches.append(bool(line))
+        return line
+
+    monkeypatch.setattr(map_context, '_matching_reception', observe_match)
+    insert(current, '0 seconds', HISTORY + '少しほっとしました。',
+           f'{condition}ので、私は{TARGET}を買いました。', '平穏')
+    result = run(service.start(owner, current))
+    snapshot = run(service.store.read(owner, input_id=current))
+    payload, = [row['payload'] for row in snapshot['events'] if row['kind'] == 'OBSERVATION']
+    assert matches == [True, True]
+    assert 'watashi_map_reception' not in payload
+    assert payload['kokoro_comparison']['source_id'] == later
+    assert any(row['original']['memo'] == HISTORY for row in calls[0]['past_user_records'])
+    assert run(service.get(owner, current)) == result
+    assert requests.count('/rest/v1/emotions') == 1 and len(calls) == 1
 
 
 @pytest.mark.parametrize('change', ['visibility', 'edit', 'delete', 'plan', 'current-map'])

@@ -826,6 +826,12 @@ BRANCH_INTENTに「行事が終わる前に」などの期限があれば、提�
 '''
 
 
+_IF_MODEL_ACTIONABILITY = '''AIが考える案では、本人が取れる具体的な最初の行動とその手段をSIMULATED_EXTENSIONに書きます。「届けたい」を「届ける」のように言い直すだけでは、手段になりません。期限が書かれていれば、中心の行動をその期限の前に実行する手順にします。相手の都合や、間に合うかどうかはUNKNOWNに残します。
+見出しは提案した手順に沿って付けます。元のマップで実行済みの行動を、今回の手順や見出しに付け足しません。本人が書いた案の全文と、本人が示した条件は保ちます。
+
+'''
+
+
 def prepare_if_model_request(request, *, response=None):
     """Freeze owned material before the application makes one model request."""
     try:
@@ -899,6 +905,9 @@ def prepare_if_model_request(request, *, response=None):
         if 0 < len(choices) < request.requested_candidate_count:
             mixed = instructions[0] + _IF_MODEL_PARTIAL_ALTERNATIVES
             instructions = (_IF_MODEL_MIXED_PRIORITY + mixed, mixed, *instructions)
+        if len(choices) < request.requested_candidate_count:
+            # Keep the exact prior prompt for receipts from operations already reserved.
+            instructions = (_IF_MODEL_ACTIONABILITY + instructions[0], *instructions)
         for instruction in instructions:
             messages = [dict(role='system', content=instruction), dict(role='user', content=_json(material))]
             request_ref = 'analysis-if-request:' + commitment([if_request_binding(request), seed, messages])[7:]
@@ -960,6 +969,16 @@ def admit_if_model_response(prepared, response):
 def _action_identity(text):
     # A comma after a number can delimit a list, so keep it there.
     return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
+
+
+def _wish_restatements(text):
+    """Match a whole affirmative wish with only its final verb form changed."""
+    match = re.fullmatch(r'(?P<stem>[^。．.!！?？「」『』"“”\r\n]{4,160}?)たい(?:です)?',
+                         _action_identity(text))
+    if match is None:
+        return set()
+    stem = match['stem']
+    return {stem + 'る', stem + 'ます'}
 
 
 def _action_route_key(proposal):
@@ -1067,6 +1086,9 @@ def _realize_model_set(prepared, response, packet):
         _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
     }
+    restated_intent = set()
+    if prepared.messages()[0]['content'].startswith(_IF_MODEL_ACTIONABILITY):
+        restated_intent = _wish_restatements(request.branch_intent.text)
     invalid_ai_choice = False
     suffix = commitment([prepared.request_ref, response.raw_sha256])[7:]
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
@@ -1161,6 +1183,11 @@ def _realize_model_set(prepared, response, packet):
         if authored_choice is not None:
             _require(action_count == 1, 'analysis_if_model_choice_unbound')
             remaining_alternatives.remove(authored_choice)
+        if action_count == 1 and any(
+            node['origin'] == 'SIMULATED_EXTENSION' and _action_identity(node['visible_label']) in restated_intent
+            for node in visible_nodes
+        ):
+            invalid_ai_choice = True
         normal = _choice_identity(label)
         _require(normal not in labels, 'analysis_if_duplicate_choices')
         labels.add(normal)

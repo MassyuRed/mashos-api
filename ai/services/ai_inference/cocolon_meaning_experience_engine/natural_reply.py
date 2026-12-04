@@ -47,9 +47,11 @@ SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appra
 SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v2"
 SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION = "scoped_initial_history_appraisal.v3"
 SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION = "scoped_initial_history_repeat.v1"
+SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION = "scoped_initial_history_decision.v1"
 _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION,
     SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
+    SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
 )
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
@@ -883,7 +885,9 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         appraisal_only, standalone_appraisal_only, inline_reason = _initial_appraisal_only_history(admitted, material,
             include_standalone=scope_initial_history != SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
             include_inline_reason=scope_initial_history in (
-                SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION))
+                SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
+                SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION))
+        scoped_decision_ending = inflection_context_version == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
         if inline_reason and (appraisal_only | standalone_appraisal_only) - inflection_only_history:
             inflection_only_history |= appraisal_only | standalone_appraisal_only
             inflection_context_version = SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION
@@ -894,6 +898,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
             if standalone_appraisal_only - inflection_only_history:
                 inflection_only_history |= standalone_appraisal_only
                 inflection_context_version = SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
+        if scoped_decision_ending:
+            inflection_context_version = SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
     if self_understanding_context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
@@ -935,7 +941,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
         from .emlis_thread_history import original_contrast_history_focus
 
         history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id},
-            include_repeated_feeling=scope_initial_history == SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION)
+            include_repeated_feeling=scope_initial_history in {SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
+                                                               SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION})
     initial_follow = None
     if initial_observation_follow_context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS and not history and not feedback:
         initial_follow = _initial_observation_follow(admitted, original, response_stage)
@@ -1224,6 +1231,13 @@ _HISTORY_COMMON_CLAUSE_ENDING = re.compile(
     r'(?<=[0-9a-z一-龯ぁ-んァ-ヶー])れたの[にで]|'
     rf'(?<=[0-9a-z一-龯ぁ-んァ-ヶー]){_THOUGHT_REPORTING_SUFFIX}(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
     + _HISTORY_VERB_INFLECTION_ENDING.pattern)
+_DECISION_REPORTING_SUFFIX = 'にしました'
+_HISTORY_DECISION_FRAGMENTS = _HISTORY_COMMON_CLAUSE_FRAGMENTS | {
+    _DECISION_REPORTING_SUFFIX[index:index + 3] for index in range(len(_DECISION_REPORTING_SUFFIX) - 2)
+}
+_HISTORY_DECISION_ENDING = re.compile(
+    rf'(?<=[0-9a-z一-龯ぁ-んァ-ヶー]){_DECISION_REPORTING_SUFFIX}(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
+    + _HISTORY_COMMON_CLAUSE_ENDING.pattern)
 _ANSWER_HISTORY_INFLECTIONS = _HISTORY_VERB_INFLECTIONS | {'しかっ', 'ったで', 'たです'}
 _ANSWER_HISTORY_INFLECTION_ENDING = re.compile(
     r'(?<=[0-9a-z一-龯ぁ-んァ-ヶー])しかった(?:です)?(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
@@ -1263,6 +1277,12 @@ def _initial_history_scope(material, requested_version):
             omitted, used_version = revised, version
         if version == requested_version:
             break
+    if requested_version == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION:
+        # An earlier choice needs more in common than the polite choice ending.
+        revised = _inflection_only_history(material, ending=_HISTORY_DECISION_ENDING,
+                                         inflections=_HISTORY_DECISION_FRAGMENTS)
+        if revised - omitted:
+            return omitted | revised, SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
     return omitted, used_version
 
 
@@ -1378,7 +1398,7 @@ def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inf
         written_without_endings = ending.sub(' ', written)
         if any(cue in focus_without_endings or cue in written_without_endings for cue in overlap):
             continue
-        if ending in {_HISTORY_VERB_INFLECTION_ENDING, _HISTORY_COMMON_CLAUSE_ENDING,
+        if ending in {_HISTORY_VERB_INFLECTION_ENDING, _HISTORY_COMMON_CLAUSE_ENDING, _HISTORY_DECISION_ENDING,
                       _ANSWER_HISTORY_INFLECTION_ENDING, _CIRCUMSTANCE_HISTORY_ENDING,
                       _OBSERVATION_HISTORY_ENDING} and (
                 _has_unbound_verb_fragment(focus, overlap) or _has_unbound_verb_fragment(written, overlap)):

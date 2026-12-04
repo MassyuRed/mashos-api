@@ -407,6 +407,48 @@ async def test_if_choice_does_not_treat_punctuation_as_a_new_action(setup, step,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('first, extra_step, expected', [
+    ('窯の冷まし方を参加者に知らせる', None, 'QUESTION_PENDING'),
+    ('窯の冷まし方を参加者に知らせます。', None, 'QUESTION_PENDING'),
+    ('陶器教室が終わる前に、会場出口で手順を書いた紙を配る。', None, 'GENERATED'),
+    ('窯の冷まし方を参加者に、会場出口の掲示で知らせる。', None, 'GENERATED'),
+    ('冷まし方をひと目で読める紙にまとめる。', '窯の冷まし方を参加者に知らせる', 'GENERATED'),
+])
+async def test_ai_route_uses_a_method_instead_of_repeating_the_persons_wish(setup, first, extra_step, expected):
+    base, rpc = setup
+    body = dict(request_body(base, count=1),
+                branch_intent_text='窯の冷まし方を参加者に知らせたい。',
+                constraint_texts=['陶器教室が終わる前に、窯の冷まし方を知らせたい。', '参加者の名前は書かない。'])
+
+    def model_result(prepared):
+        system_message = prepared.messages()[0]['content']
+        assert system_message.startswith(service._pure()._IF_MODEL_ACTIONABILITY)
+        assert '見出しは提案した手順に沿って' in system_message
+        value = packet(prepared)
+        route = value['scenarios'][0]
+        start = route['nodes'][1]
+        start['text'] = first
+        if extra_step is not None:
+            route['nodes'].insert(2, {**start, 'node_id': 'next-step', 'text': extra_step})
+            route['edges'][1]['to'] = 'next-step'
+            route['edges'].append({'edge_id': 'last', 'from': 'next-step', 'to': 'after', 'condition_refs': []})
+        return response(prepared, value)
+
+    model = AsyncMock(side_effect=model_result)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert created['status'] == expected
+    if expected == 'QUESTION_PENDING':
+        assert created['artifact'] is None and not rpc.rows['scenario_set']
+        assert await service.create_scenario_set(OWNER, body, model_source=model) == created
+    else:
+        scenario = created['projection']['scenarios'][0]
+        assert scenario['nodes'][1]['visible_label'] == first
+        assert scenario['required_conditions'] == body['constraint_texts']
+        assert (await service.get_artifact(OWNER, 'scenario_set', created['id']))['projection'] == created['projection']
+    model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('step, expected', [
     ('展示が終了し、器の写真を見せながら一言伝える。', 'QUESTION_PENDING'),
     ('展示が終わる前に、会場の外で読める短いメモを手渡す。', 'GENERATED'),
@@ -1043,11 +1085,11 @@ async def test_reclaim_fences_original_service_before_its_start_claim(setup,monk
 
 def old_instruction_prepared(prepared, instruction_version='legacy'):
     from cocolon_meaning_experience_engine.cores.analysis.if_route_realizer import (
-        _IF_MODEL_INSTRUCTION_LEGACY, _IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES,
+        _IF_MODEL_INSTRUCTION, _IF_MODEL_INSTRUCTION_LEGACY, _IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES,
         _IF_MODEL_INSTRUCTION_UNKNOWN_ORDER, _IF_MODEL_INSTRUCTION_PERSON_OPTIONS, _IF_MODEL_INSTRUCTION_FIXED_PERSON, _IF_MODEL_INSTRUCTION_STANDARD)
     from cocolon_meaning_experience_engine.cores.analysis.source_adapter import commitment
     messages=prepared.messages()
-    messages[0]['content']=({'legacy':_IF_MODEL_INSTRUCTION_LEGACY,
+    messages[0]['content']=({'pre_actionability': _IF_MODEL_INSTRUCTION, 'legacy':_IF_MODEL_INSTRUCTION_LEGACY,
         'person_alternatives':_IF_MODEL_INSTRUCTION_PERSON_ALTERNATIVES,
         'unknown_order':_IF_MODEL_INSTRUCTION_UNKNOWN_ORDER,
         'person_options':_IF_MODEL_INSTRUCTION_PERSON_OPTIONS, 'fixed_person':_IF_MODEL_INSTRUCTION_FIXED_PERSON, 'standard':_IF_MODEL_INSTRUCTION_STANDARD}[instruction_version])
@@ -1059,7 +1101,7 @@ def old_instruction_prepared(prepared, instruction_version='legacy'):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('state',['RESERVED','RECEIVED'])
-@pytest.mark.parametrize('instruction_version',['legacy','person_alternatives','unknown_order','person_options','fixed_person','standard'])
+@pytest.mark.parametrize('instruction_version',['legacy','person_alternatives','unknown_order','person_options','fixed_person','standard','pre_actionability'])
 async def test_prior_instruction_operation_keeps_its_exact_material_and_raw(setup,state,instruction_version):
     base,rpc=setup;body=request_body(base);key,request_hash=service._identity(OWNER,body)
     current=service._pure().prepare_if_model_request(service._request(OWNER,body,base_context(base),key))
@@ -1084,7 +1126,7 @@ async def test_prior_instruction_operation_keeps_its_exact_material_and_raw(setu
     assert stored['model_receipt']['request_ref']==legacy.request_ref
 
 
-@pytest.mark.parametrize('instruction_version',['legacy','person_alternatives','unknown_order','person_options','fixed_person','standard'])
+@pytest.mark.parametrize('instruction_version',['legacy','person_alternatives','unknown_order','person_options','fixed_person','standard','pre_actionability'])
 def test_if_prior_instruction_admission_refuses_mixed_or_unrecognized_bindings(instruction_version):
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import digest
     base=base_fixture();body=request_body(base);key,_=service._identity(OWNER,body)
