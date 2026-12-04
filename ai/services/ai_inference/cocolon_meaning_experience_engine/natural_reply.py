@@ -2209,7 +2209,12 @@ def preserve_self_understanding_answer_condition(reply, material, grounded_answe
     written = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(answer['text'].strip())
     if written is None:
         report = _SELF_UNDERSTANDING_REPORTED_WISH.fullmatch(answer['text'].strip())
-        if report is None or report['wish'] not in visible:
+        if report is None:
+            from .natural_reply_conditional_wish import overinterprets_bound_wish
+            if overinterprets_bound_wish(reply.text, source):
+                return replace(reply, text=grounded_answer)
+            return reply
+        if report['wish'] not in visible:
             return reply
         reassigned = r'あなた[がは][^。！？\r\n]{0,80}(?:思い浮かべ|気[づ付]け?|捉えられ)'
         if source['past_user_records']:
@@ -2401,6 +2406,10 @@ def prepare_self_understanding_question_recovery(material, *, pending_question=N
         text = answer['text'].strip()
         match = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(text)
         if match is None:
+            from .natural_reply_conditional_wish import bound_wish_and_denial_reception
+            scoped = bound_wish_and_denial_reception(prepared_answer, text)
+            if scoped:
+                return scoped
             return _receive_reported_self_understanding_wish(text, source, question)
         wish_stem = match['wish'].removesuffix('たくない').removesuffix('たい')
         if 'は' in match['condition'] or not source_context_allows_finite_hints(match['condition'], wish_stem):
@@ -6512,10 +6521,18 @@ class SelfHostedNaturalReplySource:
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
             reply = NaturalReply(text, self.model, request.source_prefix_ref)
+            initial_insight = (self.model == QWEN_9B_NATURAL_ALIAS and writer.get('source_context_version')
+                               in {FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION})
+            if initial_insight:
+                from .emlis_initial_conditional_choice import initial_conditional_choice_reception
             try:
                 # Check for an extra question before storing a fresh receipt.
                 # A persisted receipt still resumes without a provider call.
                 valid = validate_reply(reply, request, check_pre_question=True)
+                if initial_insight:
+                    received_text = initial_conditional_choice_reception(valid.text, writer)
+                    if received_text:
+                        return validate_reply(replace(valid, text=received_text), request, check_pre_question=True)
                 received = _receive_two_past_scenes(valid, request)
                 if received != valid:
                     try:
@@ -6525,6 +6542,12 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if initial_insight:
+                        opening = _recover_reply_before_question(text, None)
+                        received_text = initial_conditional_choice_reception(opening, writer) if opening else None
+                        if received_text:
+                            validate_reply(replace(reply, text=opening), request, check_pre_question=True)
+                            return validate_reply(replace(reply, text=received_text), request, check_pre_question=True)
                     received = _receive_answered_feelings_in_scope(reply, request)
                     if received != reply:
                         return validate_reply(received, request, check_pre_question=True)
