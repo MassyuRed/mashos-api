@@ -1,10 +1,13 @@
 """The first Emlis question respects the author's reason across the two memo fields."""
 import json
 
+import httpx
 import pytest
 
 from cocolon_meaning_experience_engine import emlis_question
-from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+from cocolon_meaning_experience_engine.natural_reply import (
+    NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+)
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner
 from test_emlis_q2_application import answer, run
@@ -32,15 +35,25 @@ OPENED = '紙漉きに誘われたとき、寂しさがあったんですね。'
     ('plus', 'その理由は、姉が今月は来られないからです。' + SCENE, '', 1),
     ('plus', SCENE + 'その理由は、姉が今月は来られないからです。ただ、その理由は私には当てはまりません。', '', 1),
     ('plus', SCENE + '妹は「その理由は、姉が今月は来られないからです」と話しました。', '', 1),
+    ('plus', SCENE + REASON, '', 0),
+    ('plus', SCENE + REASON + 'ただ、その理由は私には当てはまりません。', '', 1),
+    ('plus', SCENE + REASON + 'これは私ではなく妹の理由です。', '', 1),
+    ('plus', SCENE + '妹が寂しかったのは、姉が今月は来られないからです。', '', 1),
+    ('plus', SCENE + '昨日寂しかった理由は、姉が紙を漉けなかったからです。', '', 1),
     ('free', REASON, SCENE, 0),
+    ('free', SCENE + REASON + 'ただ、その理由は私には当てはまりません。', '', 0),
 ], ids=['thought-reason', 'thought-first-person', 'action-reason', 'same-field-reason',
         'other-actor', 'different-time', 'different-feeling', 'quote', 'withdrawn', 'before-scene',
-        'same-field-withdrawn', 'same-field-quote', 'free'])
+        'same-field-withdrawn', 'same-field-quote', 'same-field-named', 'same-field-named-withdrawn',
+        'same-field-named-attributed', 'same-field-named-other-actor', 'same-field-named-other-time',
+        'free', 'free-withdrawn'])
 def test_first_question_uses_authored_reason(natural_questions, qdb, monkeypatch, tier, memo, action, issued):
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
     assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
     calls = []
-    final_text = FINISHED if REASON in (memo, action) else SHORT_FINISHED
+    final_text = FINISHED if REASON in memo or REASON == action else SHORT_FINISHED
+    if tier == 'free' and not action:
+        final_text = OPENED
 
     async def provider(material):
         data = json.loads(material.material_json)
@@ -80,4 +93,65 @@ def test_question_issued_before_reason_fix_can_still_be_answered(natural_questio
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['pending_question'] is None
     assert any(event['kind'] == 'ANSWER' and event['text'] == authored for event in completed['timeline'])
+    assert run(owner.get(user, parent)) == completed
+
+
+@pytest.mark.parametrize('action', ['answer', 'skip'])
+def test_question_after_withdrawn_reason_can_be_completed_and_reopened(natural_questions, qdb, monkeypatch, action):
+    memo = SCENE + REASON + 'ただ、その理由は私には当てはまりません。'
+    user, parent, _, calls = natural_questions(tier='plus', memo=memo)
+    authored = 'その時は重かった。'
+    answer_reply = '紙漉きの体験に誘われたときは、重かったんですね。'
+
+    async def provider(material):
+        data = json.loads(material.material_json)
+        calls.append(data)
+        return NaturalReply(answer_reply if data.get('current_answers') else OPENED,
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    question_id = started['pending_question']['question_id']
+    if action == 'answer':
+        completed = run(answer(owner, user, started, authored))
+        answered, = [event for event in completed['timeline'] if event['kind'] == 'ANSWER']
+        assert (answered['question_id'], answered['text']) == (question_id, authored)
+        assert '重かった' in completed['current_observation']['text']
+    else:
+        completed = run(owner.action(user, started['thread_id'], action='skip',
+            expected_revision=started['revision'], idempotency_key='skip-withdrawn-reason',
+            question_id=question_id))
+        assert not any(event['kind'] == 'ANSWER' for event in completed['timeline'])
+        assert completed['current_observation']['text'] == OPENED
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert completed['pending_question'] is None
+    assert run(owner.get(user, parent)) == completed
+    assert len(calls) == 2
+
+
+def test_normal_9b_answer_receives_the_current_passage_after_a_withdrawal(natural_questions, qdb, monkeypatch):
+    memo = SCENE + REASON + 'ただ、その理由は私には当てはまりません。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    authored = 'その時は重かった。'
+    follow = 'その重さを、Emlisはあなたに寄り添って受け止めたいです。'
+    material = []
+
+    def transport(request):
+        messages = json.loads(request.content)['messages']
+        material.append(json.loads(messages[-1]['content']))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant',
+             'content': OPENED if len(material) == 1 else follow}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    first = run(owner.start(user, parent))
+    completed = run(answer(owner, user, first, authored))
+    assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
+    assert material[1:] == [{'問いが指す場面': '紙漉きの体験に誘われた', '今回の本人の言葉': authored}]
+    assert authored in completed['current_observation']['text']
+    assert follow in completed['current_observation']['text']
+    assert completed['original']['memo'] == memo
     assert run(owner.get(user, parent)) == completed

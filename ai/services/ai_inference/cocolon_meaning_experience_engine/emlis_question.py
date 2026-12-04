@@ -50,6 +50,7 @@ _NAMED_FEELING = (
     r"(?P<stem>嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|楽し|重|しんど)"
     r"(?P<ending>くなかった|くない|かった|い)"
 )
+_NAMED_REASON_LEAD = rf"{_NAMED_FEELING}(?:のは|理由は)"
 _FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '寂し', '辛': 'つら', 'こわ': '怖'}
 _RECEIVED_REACTION = re.compile(
     r"(?:(?:のに|けれども?|けど|が)[、，,]?|[、，,])[ \t\u3000]*"
@@ -57,8 +58,9 @@ _RECEIVED_REACTION = re.compile(
     rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
 )
 _NAMED_PERSONAL_REASON = re.compile(
-    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_FEELING}(?:のは|理由は){_COMPLETE_PERSONAL_REASON}"
+    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
 )
+_NAMED_REASON_MENTION = re.compile(_NAMED_REASON_LEAD)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
@@ -520,6 +522,12 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision, prompt)
 
 
+def _same_named_feeling(first, second):
+    first_stem = _FEELING_ALIASES.get(first['stem'], first['stem'])
+    second_stem = _FEELING_ALIASES.get(second['stem'], second['stem'])
+    return first_stem == second_stem and first['ending'] == second['ending']
+
+
 def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True):
     """Read an opening reason whose wording binds it to the recorded reaction."""
     reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
@@ -535,11 +543,7 @@ def _states_received_reaction_reason(region, event, reason_text, *, allow_linked
     if allow_linked and _LINKED_PERSONAL_REASON.fullmatch(reason_text):
         return True
     reason = _NAMED_PERSONAL_REASON.fullmatch(reason_text)
-    if not reason:
-        return False
-    reaction_stem = _FEELING_ALIASES.get(reaction['stem'], reaction['stem'])
-    reason_stem = _FEELING_ALIASES.get(reason['stem'], reason['stem'])
-    return reaction_stem == reason_stem and reaction['ending'] == reason['ending']
+    return bool(reason and _same_named_feeling(reaction, reason))
 
 
 def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control, allow_independent_action,
@@ -707,12 +711,18 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if last + 1 < len(source_spans):
             following = source_spans[last + 1]
             if following.source_field in nucleus.source_fields:
-                if (_PERSONAL_MEANING.search(following.raw_text)
+                source = original.normalized_current_input[following.source_field]
+                opens_with_reaction = source[:following.start_index].strip().rstrip("。．.") == reaction_region
+                reaction = _RECEIVED_REACTION.fullmatch(reaction_region.removeprefix(event))
+                named_reason = _NAMED_REASON_MENTION.search(following.raw_text)
+                # A stated reason for this feeling needs the same binding check
+                # as a reason in the other field, including on question replay.
+                requires_reason_binding = (q3 and opens_with_reaction and reaction and named_reason
+                                           and _same_named_feeling(reaction, named_reason))
+                if (not requires_reason_binding and _PERSONAL_MEANING.search(following.raw_text)
                         and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
                     continue
-                source = original.normalized_current_input[following.source_field]
-                if (check_new_reason
-                        and source[:following.start_index].strip().rstrip("。．.") == reaction_region
+                if (check_new_reason and opens_with_reaction
                         and _states_received_reaction_reason(reaction_region, event, source[following.start_index:])):
                     continue
         target = identity("emlis-target", original.envelope.envelope_id,
