@@ -584,6 +584,47 @@ def _show_watashi_map(snapshot, payload, reception):
     return payload['stage'] == 'INITIAL' and refs is None
 
 
+def _previously_received_sections(snapshot, material, text, watashi_map, comparison):
+    """Keep unchanged background in its earlier reply when this reply addresses a different feeling."""
+    from cocolon_meaning_experience_engine.natural_reply import answered_reception_scenes
+    from emlis_watashi_map_context import _current_choice
+
+    scenes = answered_reception_scenes(material)
+    if len(scenes) < 2:
+        return []
+    occasion, original_feeling, _, expressed = scenes[-1]
+    if occasion not in text or not any(text.startswith(event) for event, *_ in scenes):
+        return []
+    # A separate purchase reason can be newly relevant in the actual answer.
+    # Preserve it when the reply or the occasion itself concerns that choice.
+    choice = _current_choice(snapshot['original']) if watashi_map else None
+    independent_choice = choice and choice[0] not in text and choice[2][0] not in text
+    # A repeated strength measurement of calm is independent of a different
+    # occasion's stated fear or distress. A changed selection can add context.
+    distress = r'(?:寂し|さびし|悲し|かなし|苦し|くるし|怖|こわ|つら|辛)(?:い|かった)$'
+    independent_strength = (comparison and comparison['version'] == _KOKORO_STRENGTH_COMPARISON_VERSION
+        and snapshot['original'].get('emotions') == ['平穏'] and '平穏' not in text
+        and re.search(distress, original_feeling) and re.search(distress, expressed))
+    repeated = set()
+    disputed = {row['payload']['source']['target_event_id'] for row in snapshot['events']
+                if row['kind'] == 'OPERATION' and row['payload'].get('stage') == 'INTERPRETATION_CORRECTION'}
+    for row in snapshot['events']:
+        previous = row['payload']
+        if (row['kind'] != 'OBSERVATION' or previous.get('stage') != 'REFINED' or row['id'] in disputed
+                or not _observation_context_current(snapshot, previous)):
+            continue
+        omitted = previous.get('previously_received_sections', ())
+        earlier_map = previous.get('watashi_map_reception')
+        if (independent_choice and 'map' not in omitted and earlier_map
+                and earlier_map['binding'] == watashi_map['binding'] and earlier_map['text'] == watashi_map['text']
+                and _show_watashi_map(snapshot, previous, earlier_map)):
+            repeated.add('map')
+        if (independent_strength and 'graph' not in omitted and comparison == previous.get('kokoro_comparison')
+                and comparison == snapshot.get('kokoro_comparison')):
+            repeated.add('graph')
+    return sorted(repeated)
+
+
 def _observation_text(snapshot, payload, *, include_recipient_context=False):
     artifact = payload.get("artifact", {})
     if artifact.get("history_line") and not _context_current(snapshot, payload.get("context_guards", [])):
@@ -594,12 +635,13 @@ def _observation_text(snapshot, payload, *, include_recipient_context=False):
             return text
         sections = [text]
         watashi_map = payload.get('watashi_map_reception')
-        if _show_watashi_map(snapshot, payload, watashi_map):
+        previously_received = payload.get('previously_received_sections', ())
+        if 'map' not in previously_received and _show_watashi_map(snapshot, payload, watashi_map):
             if already_received := watashi_map.get('repeated_current_choice'):
                 sections[0] = text.removesuffix('\n\n' + already_received)
             sections.append(watashi_map['text'])
         comparison = payload.get('kokoro_comparison')
-        if (snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
+        if ('graph' not in previously_received and snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison
                 and comparison == snapshot.get('kokoro_comparison')):
             if payload.get('kokoro_reply'):
                 sections[0] = payload['kokoro_reply']
@@ -1626,12 +1668,12 @@ class EmlisThreadService:
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_answered_contrast_follow, preserve_bound_received_answer_reception,
-            preserve_distinct_initial_history_occasions, receive_initial_separate_appraisals, repeated_initial_choice_in_map,
+            preserve_distinct_initial_history_occasions, receive_initial_separate_appraisals, receive_plus_practice_steps, repeated_initial_choice_in_map,
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
             preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
-            preserve_received_choice_with_history, preserve_received_opening_with_separate_action,
+            preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
@@ -1990,6 +2032,9 @@ class EmlisThreadService:
                     preserved = preserve_bound_invitation_sadness_answer(preserved, material, prepared_meaning)
                 if t['data'].get('started_tier') == snapshot['tier']:
                     preserved = preserve_answered_contrast_follow(preserved, material)
+                    scoped = _receive_answered_feelings_in_scope(preserved, material, final_answer=next_question is None)
+                    if scoped != preserved:
+                        preserved = validate_reply(scoped, material)
                 if preserved == candidate and self_understanding_recovery:
                     repaired = preserve_self_understanding_answer_condition(
                         candidate, material, self_understanding_recovery)
@@ -2069,6 +2114,8 @@ class EmlisThreadService:
             if (not history_line and t['data'].get('started_tier') == snapshot['tier']
                     and (response_stage == 'PRE_QUESTION' or initial_final)):
                 recovered = receive_initial_separate_appraisals(candidate, material, thread_request)
+                if snapshot['tier'] == 'plus':
+                    recovered = receive_plus_practice_steps(recovered, material, separate_appraisals=recovered != candidate)
                 if recovered != candidate:
                     try:
                         recovered = validate_reply(recovered, material)
@@ -2179,6 +2226,11 @@ class EmlisThreadService:
                     watashi_map = await self._read_watashi_map(user_id, snapshot, answers=answers)
                     if watashi_map:
                         watashi_map['answer_refs'] = answer_refs
+        previously_received = []
+        if (response_stage == 'REFINED' and same_paid_tier and snapshot['tier'] == 'premium'
+                and t['issued_count'] >= 2 and not correcting and (comparison or watashi_map)):
+            previously_received = _previously_received_sections(snapshot, json.loads(material.material_json),
+                candidate.text, watashi_map, comparison)
         observation = _event("OBSERVATION", {"text": candidate.text,
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
@@ -2186,6 +2238,7 @@ class EmlisThreadService:
             **({'first_skip_current_only': True} if current_only else {}),
             **({'kokoro_comparison': comparison} if comparison else {}),
             **({'kokoro_reply': kokoro_reply} if kokoro_reply else {}),
+            **({'previously_received_sections': previously_received} if previously_received else {}),
             **({'watashi_map_reception': watashi_map} if watashi_map else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
                          "model": candidate.model, "analysis_state": analysis_state,

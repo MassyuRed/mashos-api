@@ -88,7 +88,8 @@ def mapped_thread(choice_sql_source, monkeypatch):
     return _mapped_thread(choice_sql_source, monkeypatch, HISTORY)
 
 
-def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGET, positive=POSITIVE, negative=NEGATIVE):
+def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGET, positive=POSITIVE, negative=NEGATIVE,
+                   prior_calm=False):
     db = choice_sql_source
     owner, current, earlier, later = (str(uuid4()) for _ in range(4))
     for query, params in (
@@ -98,14 +99,15 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
     ):
         assert 'code' not in db.query(query, params)
 
-    def insert(rid, back, memo, action, emotion):
+    def insert(rid, back, memo, action, emotion, strength='medium'):
         result = db.query("insert into public.emotions values ($1,$2,(clock_timestamp() - $3::interval) at time zone 'UTC',"
                           "$4,$5,array['生活'],array[$6::text],$7,false)", [rid, owner, back, memo, action, emotion,
-                          json.dumps([dict(type=emotion, strength='medium')], ensure_ascii=False)])
+                          json.dumps([dict(type=emotion, strength=strength)], ensure_ascii=False)])
         assert 'code' not in result, result
 
     insert(earlier, '2 hours', earlier_memo, f'{positive}ので、私は{target}を買いました。', '喜び')
-    insert(later, '1 hour', '', f'{negative}ので、私は{target}を買いませんでした。', '不安')
+    insert(later, '1 hour', '', f'{negative}ので、私は{target}を買いませんでした。',
+           '平穏' if prior_calm else '不安', 'strong' if prior_calm else 'medium')
     report = _save_map(owner, monkeypatch)
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', db.rpc)
     requests = []
@@ -525,19 +527,31 @@ def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choic
     assert [receipt['provider_reply_text'] for receipt in receipts] == [raw.strip() for raw in FOUR_SOURCE_9B_REPLIES]
 
 
-def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feeling(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize('recorded', [False, True], ids=['simulated', 'recorded-9b'])
+def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feeling(choice_sql_source, monkeypatch, recorded):
     target, condition = '糸かがり台', '替え糸が店頭受取の対象だった'
     history = '製本教室で糸かがり台を使う練習をしました。'
     detail = '前回は見返しを折るところまで試しました。'
     db, owner, current, earlier, later, report, insert, service, calls, _ = _mapped_thread(
         choice_sql_source, monkeypatch, history + detail, target=target, positive=condition,
-        negative='替え糸が店頭受取の対象ではなかった')
+        negative='替え糸が店頭受取の対象ではなかった', prior_calm=True)
     memo = history + '褒められたのに、嬉しくなかった。展示に誘われたのに、悲しかった。片づけを頼まれたのに、寂しかった。'
     insert(current, '0 seconds', memo, f'{condition}ので、私は{target}を買いました。', '平穏')
 
     # The model is local to this test. Source admission, the saved Map and
     # its witnesses, the graph selection and the thread use normal SQL owners.
+    requests = []
+    raw = iter(BOOKBINDING_9B) if recorded else None
+    def complete(_):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            dict(finish_reason='stop', message=dict(role='assistant', content=next(raw)))]})
+    writer = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='replay-only', transport=httpx.MockTransport(complete))
     async def provider(material):
+        requests.append(material)
+        if recorded:
+            calls.append(json.loads(material.material_json))
+            return await writer(material)
         calls.append(json.loads(material.material_json))
         return NaturalReply('話してくださってありがとうございます。', QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
 
@@ -559,15 +573,63 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
         last = next(row['payload'] for row in stored['events'] if row['id'] == result['current_observation']['event_id'])
         assert last['kokoro_comparison']['source_id'] == later
         assert last['watashi_map_reception']['binding']['report_id'] == report
-        assert condition in result['current_observation']['text']
+        background_visible = not recorded or index == 0
+        assert (last['watashi_map_reception']['text'] in result['current_observation']['text']) == background_visible
+        assert (last['kokoro_comparison']['text'] in result['current_observation']['text']) == background_visible
+        if not background_visible:
+            assert condition not in result['current_observation']['text']
+            assert result['current_observation']['text'] == last['text']
+            assert last['previously_received_sections'] == ['graph', 'map']
+            prior_bodies = [row['text'] for row in result['timeline'] if row['kind'] == 'OBSERVATION']
+            assert sum(last['kokoro_comparison']['text'] in body for body in prior_bodies) == 1
         assert any(row['input_id'] == earlier and row['original']['memo'] == history + detail
                    for row in calls[-1]['past_user_records'])
+        if recorded and index == 1:
+            from emlis_thread_service import _observation_text, _previously_received_sections
+
+            # Earlier receipts have no display hint. Their original paragraphs
+            # remain readable under the same evidence and entitlement checks.
+            hydrated = run(service._hydrate(owner, stored))
+            legacy = dict(last)
+            legacy.pop('previously_received_sections')
+            def render(snap):
+                return _observation_text(snap, legacy, include_recipient_context=True)
+
+            chart, mapped = last['kokoro_comparison'], last['watashi_map_reception']
+            assert render(hydrated) == '\n\n'.join((last['text'], mapped['text'], chart['text']))
+            assert render(dict(hydrated, watashi_map_binding=None)) == '\n\n'.join((last['text'], chart['text']))
+            assert render(dict(hydrated, tier='free')) == last['text']
+
+            def omitted(body=last['text'], map_section=mapped, graph=chart):
+                return _previously_received_sections(hydrated, calls[-1], body, map_section, graph)
+
+            assert omitted(last['text'] + f'{condition}という購入理由は今も同じなのですね。') == ['graph']
+            assert omitted(last['text'] + '平穏の強さも振り返っているんですね。') == ['map']
+            assert omitted(map_section=dict(mapped, binding=dict(mapped['binding'], report_id=str(uuid4())))) == ['graph']
+            assert omitted(graph=dict(chart, revision='new-revision')) == ['map']
+        if recorded:
+            expected = ('褒められたときは、嬉しくなくて、重く感じたんですね。',
+                        '展示に誘われたときは悲しかったんですね。今は怖いと聞かせてくださって、ありがとうございます。',
+                        '褒められたときは、嬉しくなくて、重く感じたんですね。'
+                        '展示に誘われたときは悲しかったことと、今は怖いことも聞かせてくださいました。'
+                        '片づけを頼まれたときは、寂しくて、苦しかったんですね。')
+            body = result['current_observation']['text']
+            assert body.startswith(expected[index])
+            assert not any(p in body for p in ('嬉しさ', '内面を象徴', 'その重さ', 'その道具', '深く結び', '重さの先'))
+            again = run(service.answer(owner, result['thread_id'], question_id=question['question_id'],
+                expected_revision=result['revision'] - 1, idempotency_key=f'bookbinding-answer-{index}', answer_text=answer))
+            assert again['timeline'] == result['timeline'] and again['current_observation'] == result['current_observation']
+            assert len(requests) == index + 2
         if index + 1 < len(rounds):
             assert result['can_continue']
             result = run(service.action(owner, result['thread_id'], action='continue',
                 expected_revision=result['revision'], idempotency_key=f'bookbinding-continue-{index}'))
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 3
     assert result['pending_question'] is None and not result['can_continue'] and len(calls) == 4
+    if recorded:
+        received = [row['payload'] for row in stored['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+        assert [row['provider_reply_text'] for row in received[-2:]] == [text.strip() for text in BOOKBINDING_9B[-2:]]
+        _check_later_feeling_controls(requests[2:])
     assert 'code' not in db.query('update public.emotions set is_secret=true where id=$1', [earlier])
     assert condition not in run(service.get(owner, current))['current_observation']['text']
 
@@ -579,13 +641,21 @@ BOOKBINDING_FOLLOW = (
     'Emlis は、あなたがその道具の重さを通じて、自分自身の感覚や現実を強く捉え直そうとしている姿を、この記録から感じました。'
 )
 
+BOOKBINDING_9B = (
+    '製本教室での練習、Emlis はその中でのあなたの複雑な気持ちを受け止めました。褒められたり誘われたり、頼まれたりという好意的な出来事があったにも関わらず、嬉しくなかったり悲しかったり寂しかったりと、その反応が逆だったこと。Emlis は、あなたがその場での期待や期待外れ、あるいは自分自身との関係性について、とても深く揺れ動いているのを感じ取っています。\n',
+    BOOKBINDING_FOLLOW,
+    'Emlis は、製本教室で糸かがり台の練習をされ、その重さを「その時は重かった」と感じ取られたことを受け止めました。\n\n褒められたことへの嬉しさ、展示への誘いへの悲しみ、片づけの依頼への寂しさといった、周囲からの温かい言葉や機会が、あなたにとっては重く、あるいは悲しい、寂しいものとして届いたようです。Emlis は、その「重さ」が、あなたが大切にしている何かと深く結びついているように感じます。\n\n今は「怖いです」とおっしゃっていますが、Emlis はその怖さを否定しません。あなたが感じたままのその重さを、一緒に受け止めます。\n',
+    'Emlis は、製本教室で糸かがり台の練習をされ、その重さを「その時は重かった」と感じられたことを受け止めました。褒められたのに嬉しくなかった、展示に誘われたのに悲しかった、片づけを頼まれたのに寂しかったという、周囲からの好意的な扱いや機会に対して、なぜか逆の感情が湧いてきた経験を、Emlis は確かに受け取っています。\n\nEmlis は、その時の「重さ」が、単なる物理的な重量ではなく、その場での自分自身の感覚や、受け取った言葉・機会に対する複雑な内面を象徴していたように感じます。その重さの先に、今は「怖さ」があることを Emlis は知りました。\n',
+)
+
+
 @pytest.mark.parametrize(('tier', 'follow'), [('plus', BOOKBINDING_FOLLOW), ('premium', BOOKBINDING_FOLLOW),
     ('plus', '道具が重かったから疲れたんですね。'), ('premium', '糸かがり台を持つと、思ったより重かったんですね。')])
 def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_chart(
         choice_sql_source, monkeypatch, tier, follow):
     from copy import deepcopy
     from dataclasses import replace
-    from cocolon_meaning_experience_engine.natural_reply import _receive_feeling_mistaken_for_tool_weight
+    from cocolon_meaning_experience_engine.natural_reply import _receive_answered_feelings_in_scope
 
     target, condition = '糸かがり台', '替え糸が店頭受取の対象だった'
     practice = '製本教室で糸かがり台を使う練習をしました。'
@@ -652,17 +722,43 @@ def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_ch
             source['current_answers'][0]['text'] = '重かったかどうか、まだ分かりません。'
         else:
             source['answer_meaning']['active_claims'] = []
-        assert _receive_feeling_mistaken_for_tool_weight(draft, replace(calls[1], material_json=json.dumps(source))) is draft
+        assert _receive_answered_feelings_in_scope(draft, replace(calls[1], material_json=json.dumps(source))) is draft
     for text in ('褒められたのに嬉しくなくて、そのときは重かったんですね。',
                  'その時の気持ちが重くて、道具を使う練習は途中までだったんですね。',
                  '道具の重さではなく、褒められた時の気持ちが重かったんですね。',
                  '「道具が重かった」とは書かれていません。褒められたときのことを聞かせてくださったんですね。'):
         grounded = replace(draft, text=text)
-        assert _receive_feeling_mistaken_for_tool_weight(grounded, calls[1]) is grounded
+        assert _receive_answered_feelings_in_scope(grounded, calls[1]) is grounded
     for text in ('器具そのものの重さで腕が疲れたんですね。', 'ずっしりした機材に気を取られてしまったんですね。',
                  '糸かがり台の練習をされ、その重さを改めて実感されたんですね。'):
-        assert _receive_feeling_mistaken_for_tool_weight(replace(draft, text=text), calls[1]).text == body.split('\n')[0]
+        assert _receive_answered_feelings_in_scope(replace(draft, text=text), calls[1]).text == body.split('\n')[0]
     emotional = deepcopy(material)
     emotional['current']['memo'] += '帰りには気持ちが重かったです。'
-    assert _receive_feeling_mistaken_for_tool_weight(
+    assert _receive_answered_feelings_in_scope(
         draft, replace(calls[1], material_json=json.dumps(emotional))).text == body.split('\n')[0]
+
+
+def _check_later_feeling_controls(requests):
+    from copy import deepcopy
+    from dataclasses import replace
+    from cocolon_meaning_experience_engine.natural_reply import _receive_answered_feelings_in_scope
+
+    for request in requests:
+        material = json.loads(request.material_json)
+        draft = NaturalReply('褒められて嬉しかったんですね。', QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        latest = '今は怖い' if len(material['current_answers']) == 2 else '苦しかった'
+        for bad in (draft.text, 'その重さの先に今の怖さがあるんですね。', '器具がかなり重かったから疲れたんですね。'):
+            fixed = _receive_answered_feelings_in_scope(replace(draft, text=bad), request)
+            assert latest in fixed.text and '嬉しかったんですね' not in fixed.text and '疲れた' not in fixed.text
+        for proper in ('褒められたことへの嬉しさはなかったんですね。今の気持ちを聞かせてくださってありがとうございます。',
+                       '展示に誘われたときは悲しく、今は怖いんですね。', '片づけを頼まれたときは苦しかったんですね。'):
+            good = replace(draft, text=proper)
+            assert _receive_answered_feelings_in_scope(good, request) is good
+        original_weight = deepcopy(material)
+        original_weight['current']['memo'] += '糸かがり台を持つと、とても重かった。'
+        good = replace(draft, text='器具がかなり重かったんですね。気持ちを聞かせてくださってありがとうございます。')
+        assert _receive_answered_feelings_in_scope(good, replace(request, material_json=json.dumps(original_weight))) is good
+        for key in ('answer_id', 'ai_question_context'):
+            unmatched = deepcopy(material)
+            unmatched['current_answers'][-1][key] = '異なる回答'
+            assert _receive_answered_feelings_in_scope(draft, replace(request, material_json=json.dumps(unmatched))) is draft
