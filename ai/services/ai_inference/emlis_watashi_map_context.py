@@ -11,7 +11,7 @@ from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import 
     _semantic_display_sentences,
 )
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
-from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _THEN, _UNKNOWN
+from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN, _UNKNOWN
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 from publish_governance import parse_iso_utc
 from supabase_client import sb_get
@@ -47,7 +47,7 @@ def _keeps_original_choice(answer):
     # A standalone acknowledgement of uncertainty adds no choice evidence.
     if _UNKNOWN.fullmatch(text):
         return True
-    time = _THEN.match(text)
+    time = _THEN.match(text) or _NOW.match(text)
     return (time is not None and '本当は' not in text and '実際は' not in text
             and source_context_allows_finite_hints(text) and _FEELING.fullmatch(text[time.end():]) is not None)
 

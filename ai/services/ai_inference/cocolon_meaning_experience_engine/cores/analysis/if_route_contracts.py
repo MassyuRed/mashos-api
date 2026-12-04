@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from ...contracts import EngineStatus
 
 
+MAX_REFLECTION_ANSWERS = 3
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class AnalysisSimulationSource:
     source_id: str

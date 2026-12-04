@@ -169,6 +169,22 @@ def _pending_operation(operation):
         reason_codes=['analysis_if_result_pending'],artifact=None)
 
 
+async def _selected_reflections(owner, prepared):
+    from cocolon_meaning_experience_engine.cores.analysis.if_route_contracts import MAX_REFLECTION_ANSWERS
+
+    record_ids = _pure().selected_reflection_record_ids(prepared)
+    reflections = {}
+    offset = 0
+    while offset < len(record_ids) and len(reflections) < MAX_REFLECTION_ANSWERS:
+        # Stored maps identify DeepInsight answers. The authorized read resolves
+        # their lane, so a theme answer must not consume a reflection slot.
+        batch = record_ids[offset:offset + MAX_REFLECTION_ANSWERS - len(reflections)]
+        answers = await asyncio.gather(*(store.reflection_answer(owner, record_id) for record_id in batch))
+        reflections.update((record_id, text) for record_id, text in zip(batch, answers) if text is not None)
+        offset += len(batch)
+    return reflections
+
+
 async def create_scenario_set(owner, request, *, model_source=None):
     owner = store.owner_id(owner)
     key_hash, request_hash = _identity(owner, request)
@@ -182,17 +198,14 @@ async def create_scenario_set(owner, request, *, model_source=None):
             from cocolon_meaning_experience_engine.cores.analysis.if_route_contracts import AnalysisIfRouteOutcome
             if isinstance(prepared, AnalysisIfRouteOutcome):
                 return _outcome(prepared)
-            record_ids = _pure().selected_reflection_record_ids(prepared)
-            if record_ids:
-                answers = await asyncio.gather(*(store.reflection_answer(owner, record_id) for record_id in record_ids))
-                reflections = {record_id: answer for record_id, answer in zip(record_ids, answers) if answer is not None}
-                if reflections:
-                    prepared = _pure().prepare_if_model_request(replace(prepared.request,
-                        reflection_answers_json=_json(reflections)))
-                    if isinstance(prepared, AnalysisIfRouteOutcome):
-                        if 'analysis_if_reflection_unbound' in prepared.reason_codes:
-                            raise HTTPException(409, 'analysis_if_reflection_source_changed')
-                        return _outcome(prepared)
+            reflections = await _selected_reflections(owner, prepared)
+            if reflections:
+                prepared = _pure().prepare_if_model_request(replace(prepared.request,
+                    reflection_answers_json=_json(reflections)))
+                if isinstance(prepared, AnalysisIfRouteOutcome):
+                    if 'analysis_if_reflection_unbound' in prepared.reason_codes:
+                        raise HTTPException(409, 'analysis_if_reflection_source_changed')
+                    return _outcome(prepared)
             operation = await store.reserve(owner,key_hash,request_hash,
                 base_ref=request['base_observed_map_ref'],guard=base['base_source_guard'],material=_freeze_prepared(prepared))
         if operation['state']=='RESERVED' and operation['call_token'] is None:

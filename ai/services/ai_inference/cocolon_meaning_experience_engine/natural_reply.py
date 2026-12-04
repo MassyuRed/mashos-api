@@ -42,9 +42,10 @@ SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION = "scoped_initial_history.v4"
 SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v1"
 SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION = "scoped_initial_history_appraisal.v2"
 SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION = "scoped_initial_history_appraisal.v3"
+SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION = "scoped_initial_history_repeat.v1"
 _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION,
-    SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION,
+    SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
 )
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
@@ -874,7 +875,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
     if bind_writer_context and scope_initial_history in _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS:
         appraisal_only, standalone_appraisal_only, inline_reason = _initial_appraisal_only_history(admitted, material,
             include_standalone=scope_initial_history != SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
-            include_inline_reason=scope_initial_history == SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION)
+            include_inline_reason=scope_initial_history in (
+                SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION))
         if inline_reason and (appraisal_only | standalone_appraisal_only) - inflection_only_history:
             inflection_only_history |= appraisal_only | standalone_appraisal_only
             inflection_context_version = SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION
@@ -925,7 +927,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                                  *_SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS):
         from .emlis_thread_history import original_contrast_history_focus
 
-        history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id})
+        history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id},
+            include_repeated_feeling=scope_initial_history == SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION)
     initial_follow = None
     if initial_observation_follow_context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS and not history and not feedback:
         initial_follow = _initial_observation_follow(admitted, original, response_stage)
@@ -974,7 +977,9 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
                           records=records[:1], user_frame_feedback=[], initial_standalone_feeling=initial_feeling)
         elif history_focus is not None:
             past_id, event, current_feeling, past_feeling = history_focus
-            writer.update(source_context_version=SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+            history_version = (SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION if past_feeling == current_feeling
+                               else SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION)
+            writer.update(source_context_version=history_version,
                 records=[records[0], records[record_numbers[past_id] - 1]],
                 history_followup={'双方に書かれた出来事': event, '今回書かれた気持ち': current_feeling,
                                   '以前に別の記録に書かれた気持ち': past_feeling})
@@ -6032,6 +6037,10 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             message += '\n本人が訂正した気持ちと、別に答えた出来事をそれぞれの有効な原文から受け取ってください。訂正前のつながりを引き継いだり、新たな理由や順番を決めたりしないでください。'
         if context_version == SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION and 'history_followup' in writer:
             message += _INITIAL_RELATED_HISTORY_FOLLOW_MESSAGE
+        if context_version == SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION and 'history_followup' in writer:
+            message += ('\n前の記録と今回には、同じ出来事の言い方と同じ気持ちが書かれています。'
+                        '理由や状況はそれぞれの記録で本人が書いた範囲で受け取り、今回の言葉を中心に、'
+                        'その人に自然な言葉で返してください。記録の間もずっと同じ気持ちだったとは決めません。')
         if context_version in SELF_UNDERSTANDING_CONTEXT_VERSIONS:
             message += _SELF_UNDERSTANDING_REPLY_MESSAGE
         message += """

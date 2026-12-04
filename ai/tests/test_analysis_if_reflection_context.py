@@ -112,3 +112,65 @@ async def test_theme_or_changed_answer_cannot_supply_record_reflection(saved_map
         await service.create_scenario_set(OWNER, body, model_source=model)
     assert exc.value.status_code == status
     model.assert_not_awaited()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eligible_from", [0, 1, 2, 3, 4])
+async def test_choose_reflections_after_filtering_theme_answers(monkeypatch, eligible_from):
+    snapshot = sample()
+    snapshot['tier'] = 'premium'
+    proposal = candidate()
+    texts = ['小道具の色は自分で選びたいです。', '地図を描く順番は自分で選びたいです。',
+             '読み合わせの長さは自分で選びたいです。', '先に字幕の原稿を読めれば、次は案を出したいです。']
+    answers = {}
+    for index, text in enumerate(texts):
+        record = str(UUID(int=210 + index))
+        lane = 'theme' if index < eligible_from else 'records'
+        answers[record] = dict(id=record, lane=lane, answer_text=text, answered_at='2026-10-11T15:00:00Z')
+        snapshot['members'].append(dict(original=dict(id=record, created_at='2026-10-11T15:00:00Z',
+            memo=text, memo_action='', category=[], emotions=[], emotion_details=[]), thread=None, events=[],
+            deep_insight=dict(user_id=OWNER, lane=lane, theme='自分の価値観' if lane == 'theme' else None,
+                              question_text=QUESTION, issued_on='2026-10-11')))
+        proposal['nodes'][0]['evidence'].append(dict(field=index + 4, quote=text))
+    map_request = semantic.prepare_semantic_map(OWNER, snapshot)
+    artifact, _ = semantic.build_semantic_map(map_request, map_response(map_request, proposal))
+    base = dict(snapshot=snapshot, private=artifact.private_evidence(),
+                projection=artifact.safe_projection(authenticated_owner_scope=OWNER))
+    rpc = MemoryRpc(base)
+    lookups = []
+
+    async def dispatch(name, params):
+        if name == 'deep_insight_question_by_id':
+            assert params['p_user_id'] == OWNER
+            identifier = params['p_question_id']
+            lookups.append(identifier)
+            return answers[identifier]
+        return await rpc(name, params)
+
+    monkeypatch.setattr(store, '_rpc', dispatch)
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    expected = texts[eligible_from:eligible_from + 3]
+    condition = '事前に字幕の原稿を確認する時間があること。'
+
+    async def propose(prepared):
+        material = json.loads(prepared.messages()[1]['content'])
+        assert material.get('reflection_answers', []) == [dict(anchors=['n1'], text=text) for text in expected]
+        draft = packet(prepared)
+        if texts[-1] in expected:
+            scenario = draft['scenarios'][0]
+            scenario['required_conditions'].append(dict(condition_id='read-first', text=condition, source_refs=[]))
+            scenario['edges'][0]['condition_refs'].append('read-first')
+        return response(prepared, draft)
+
+    body = request_body(base, count=1)
+    model = AsyncMock(side_effect=propose)
+    created = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert lookups == list(answers)[:min(4, eligible_from + 3)]
+    scenario = created['projection']['scenarios'][0]
+    assert (condition in scenario['required_conditions']) == (texts[-1] in expected)
+    saved = await service.save_intent(OWNER, dict(source_scenario_set_ref=created['scenario_set_ref'],
+        selected_scenario_ref=scenario['scenario_ref'], user_note='次の上映会までに考えます。',
+        idempotency_key='subtitle-reflection-choice'))
+    assert (await service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
+    repeated = await service.create_scenario_set(OWNER, body, model_source=model)
+    assert repeated['id'] == created['id'] and repeated['projection'] == created['projection']
+    model.assert_awaited_once()

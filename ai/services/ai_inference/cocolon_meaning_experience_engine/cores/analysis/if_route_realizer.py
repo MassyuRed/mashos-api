@@ -15,8 +15,10 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_route_contracts import (AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
-                                 AnalysisIfModelPrepared, AnalysisSimulationSource)
+from .if_route_contracts import (
+    MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
+    AnalysisSimulationSource,
+)
 from .source_adapter import DEEP_INSIGHT_ANSWER_ROLE, canonical_bytes, commitment
 
 POLICY = 'analysis.if.user-choices.v1'
@@ -190,7 +192,7 @@ def _reflection_roots(private, anchors):
             for ref in anchor['evidence_refs']:
                 if ref.get('field_path') == 'memo' and ref.get('source_envelope_id') in member['child_source_envelope_refs']:
                     roots.setdefault(record, []).append((node['node_ref'], ref))
-    return dict(list(roots.items())[:3])
+    return roots
 
 
 def selected_reflection_record_ids(prepared):
@@ -205,7 +207,8 @@ def _reflection_context(request, private, anchors):
 
     answers = _load(request.reflection_answers_json)
     roots = _reflection_roots(private, anchors)
-    _require(type(answers) is dict and set(answers) <= roots.keys(), 'analysis_if_reflection_unbound')
+    _require(type(answers) is dict and len(answers) <= MAX_REFLECTION_ANSWERS and set(answers) <= roots.keys(),
+             'analysis_if_reflection_unbound')
     context = []
     for record, refs in roots.items():
         if record not in answers:

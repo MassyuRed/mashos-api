@@ -121,7 +121,7 @@ def _original_event_contrast(thread):
     return event_text, feeling
 
 
-def original_contrast_history_focus(thread, eligible_ids):
+def original_contrast_history_focus(thread, eligible_ids, *, include_repeated_feeling=False):
     """Ground the comparison in two independent, eligible originals."""
     from .emlis_thread_source import admit_emlis_thread
 
@@ -137,7 +137,7 @@ def original_contrast_history_focus(thread, eligible_ids):
             if past_id not in eligible_ids:
                 continue
             previous = _original_event_contrast(admit_emlis_thread(source.request))
-            if previous and event == previous[0] and feeling != previous[1]:
+            if previous and event == previous[0] and (include_repeated_feeling or feeling != previous[1]):
                 return past_id, event, feeling, previous[1]
     except ValueError:
         # Unsupported parsing leaves the ordinary writer material available.

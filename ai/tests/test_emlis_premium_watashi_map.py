@@ -88,7 +88,7 @@ def mapped_thread(choice_sql_source, monkeypatch):
     return _mapped_thread(choice_sql_source, monkeypatch, HISTORY)
 
 
-def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo):
+def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGET, positive=POSITIVE, negative=NEGATIVE):
     db = choice_sql_source
     owner, current, earlier, later = (str(uuid4()) for _ in range(4))
     for query, params in (
@@ -104,8 +104,8 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo):
                           json.dumps([dict(type=emotion, strength='medium')], ensure_ascii=False)])
         assert 'code' not in result, result
 
-    insert(earlier, '2 hours', earlier_memo, f'{POSITIVE}ので、私は{TARGET}を買いました。', '喜び')
-    insert(later, '1 hour', '', f'{NEGATIVE}ので、私は{TARGET}を買いませんでした。', '不安')
+    insert(earlier, '2 hours', earlier_memo, f'{positive}ので、私は{target}を買いました。', '喜び')
+    insert(later, '1 hour', '', f'{negative}ので、私は{target}を買いませんでした。', '不安')
     report = _save_map(owner, monkeypatch)
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', db.rpc)
     requests = []
@@ -523,3 +523,50 @@ def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choic
 
     receipts = [row['payload'] for row in saved['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert [receipt['provider_reply_text'] for receipt in receipts] == [raw.strip() for raw in FOUR_SOURCE_9B_REPLIES]
+
+
+def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feeling(choice_sql_source, monkeypatch):
+    target, condition = '糸かがり台', '替え糸が店頭受取の対象だった'
+    history = '製本教室で糸かがり台を使う練習をしました。'
+    detail = '前回は見返しを折るところまで試しました。'
+    db, owner, current, earlier, later, report, insert, service, calls, _ = _mapped_thread(
+        choice_sql_source, monkeypatch, history + detail, target=target, positive=condition,
+        negative='替え糸が店頭受取の対象ではなかった')
+    memo = history + '褒められたのに、嬉しくなかった。展示に誘われたのに、悲しかった。片づけを頼まれたのに、寂しかった。'
+    insert(current, '0 seconds', memo, f'{condition}ので、私は{target}を買いました。', '平穏')
+
+    # The model is local to this test. Source admission, the saved Map and
+    # its witnesses, the graph selection and the thread use normal SQL owners.
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        return NaturalReply('話してくださってありがとうございます。', QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    result = run(service.start(owner, current))
+    rounds = [('褒められた', 'その時は重かった。'), ('展示に誘われた', '今は怖いです。'),
+              ('片づけを頼まれた', 'その時は苦しかった。')]
+    pairs = []
+    for index, (scene, answer) in enumerate(rounds):
+        question = result['pending_question']
+        assert question and scene in question['text']
+        pairs.append((question['question_id'], answer))
+        result = run(service.answer(owner, result['thread_id'], question_id=question['question_id'],
+            expected_revision=result['revision'], idempotency_key=f'bookbinding-answer-{index}', answer_text=answer))
+        assert run(service.get(owner, current)) == result
+        assert [(row['question_id'], row['text']) for row in result['timeline'] if row['kind'] == 'ANSWER'] == pairs
+        stored = run(service.store.read(owner, input_id=current))
+        last = next(row['payload'] for row in stored['events'] if row['id'] == result['current_observation']['event_id'])
+        assert last['kokoro_comparison']['source_id'] == later
+        assert last['watashi_map_reception']['binding']['report_id'] == report
+        assert condition in result['current_observation']['text']
+        assert any(row['input_id'] == earlier and row['original']['memo'] == history + detail
+                   for row in calls[-1]['past_user_records'])
+        if index + 1 < len(rounds):
+            assert result['can_continue']
+            result = run(service.action(owner, result['thread_id'], action='continue',
+                expected_revision=result['revision'], idempotency_key=f'bookbinding-continue-{index}'))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 3
+    assert result['pending_question'] is None and not result['can_continue'] and len(calls) == 4
+    assert 'code' not in db.query('update public.emotions set is_secret=true where id=$1', [earlier])
+    assert condition not in run(service.get(owner, current))['current_observation']['text']
