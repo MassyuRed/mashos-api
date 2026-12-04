@@ -338,9 +338,9 @@ async def _read_after_commit(owner, kind, identity):
     return await get_artifact(owner, kind, identity)
 
 
-async def list_artifacts(owner, kind, *, limit=60, offset=0):
+async def list_artifacts(owner, kind, *, limit=60, offset=0, scenario_set_ref=None):
     owner = store.owner_id(owner)
-    rows = _items(await store.read(owner, kind, limit=limit, offset=offset))
+    rows = _items(await store.read(owner, kind, limit=limit, offset=offset, scenario_set_ref=scenario_set_ref))
     return dict(status='ok', items=[_safe_row(owner, row, kind) for row in rows], limit=limit, offset=offset)
 
 

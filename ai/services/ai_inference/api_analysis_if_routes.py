@@ -90,10 +90,11 @@ def register_analysis_if_routes(app: FastAPI, *, service=None) -> None:
         response: Response,
         limit: int = Query(default=60, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=_MAX_RPC_OFFSET),
+        scenario_set_ref: Reference | None = None,
         authorization: str | None = Header(default=None, alias="Authorization"),
     ) -> dict:
         return await call(response, authorization, service.list_artifacts,
-                          kind="scenario_set", limit=limit, offset=offset)
+                          kind="scenario_set", limit=limit, offset=offset, scenario_set_ref=scenario_set_ref)
 
     @app.get("/analysis/if-route/scenario-sets/{artifact_id}")
     async def get_if_scenario_set(

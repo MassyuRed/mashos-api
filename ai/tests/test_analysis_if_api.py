@@ -145,7 +145,7 @@ class AnalysisIfApiTests(unittest.IsolatedAsyncioTestCase):
             listed = await self.request("GET", root + "?limit=12&offset=24")
             self.assertEqual(listed.status_code, 200, listed.text)
             self.service.list_artifacts.assert_awaited_with(
-                OWNER, kind=kind, limit=12, offset=24)
+                OWNER, kind=kind, limit=12, offset=24, **({"scenario_set_ref": None} if root == IF_PATH else {}))
             detail = await self.request("GET", root + "/" + ARTIFACT)
             self.assertEqual(detail.status_code, 200, detail.text)
             self.service.get_artifact.assert_awaited_with(OWNER, kind, ARTIFACT)
@@ -157,12 +157,25 @@ class AnalysisIfApiTests(unittest.IsolatedAsyncioTestCase):
         self.service.create_scenario_set.assert_not_awaited()
         self.service.save_intent.assert_not_awaited()
 
+    async def test_scenario_reference_reaches_only_the_owned_list_reader(self):
+        ref = saved_body()["source_scenario_set_ref"]
+        response = await self.request("GET", IF_PATH, params={"limit": 1, "offset": 0, "scenario_set_ref": ref})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.service.list_artifacts.assert_awaited_once_with(OWNER, kind="scenario_set", limit=1, offset=0,
+                                                            scenario_set_ref=ref)
+        for invalid in ("", "   ", "a" * 257):
+            response = await self.request("GET", IF_PATH, params={"scenario_set_ref": invalid})
+            self.assertEqual(response.status_code, 422, response.text)
+        self.service.list_artifacts.assert_awaited_once()
+
     async def test_history_offsets_beyond_original_total_cap_reach_both_owners(self):
         for root, kind in ((IF_PATH, "scenario_set"), (SAVED_PATH, "saved_intent")):
             for offset in (10_001, 2_147_483_647):
                 listed = await self.request("GET", root, params={"limit": 12, "offset": offset})
                 self.assertEqual(listed.status_code, 200, listed.text)
-                self.service.list_artifacts.assert_awaited_with(OWNER, kind=kind, limit=12, offset=offset)
+                self.service.list_artifacts.assert_awaited_with(
+                    OWNER, kind=kind, limit=12, offset=offset, **({"scenario_set_ref": None} if root == IF_PATH else {}))
                 self.assertEqual(listed.headers["cache-control"], "private, no-store")
 
     async def test_invalid_page_or_artifact_identity_never_reaches_storage(self):

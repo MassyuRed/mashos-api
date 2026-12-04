@@ -546,6 +546,43 @@ def _states_received_reaction_reason(region, event, reason_text, *, allow_linked
     return bool(reason and _same_named_feeling(reaction, reason))
 
 
+_LIMITED_CONSULTATION_WISH = re.compile(
+    r'(?:(?:次(?:に[^。!?！？「」『』、，,はが]{1,24}(?:とき|時|際)|回)|今度|明日|来週)[、，,]\s*)?'
+    r'(?:自分の|自分が[^。．!?！？「」『』、，,\r\n]{0,28}?[ぁ-ん])?'
+    r'(?P<topic>[一-鿿々ァ-ヺー]{2,20})だけ(?:は|を)相談したい(?:です)?')
+
+
+def _separate_self_understanding_action(thread, plan, focus, before):
+    from .natural_reply import initial_plain_action
+
+    fields = thread.original.normalized_current_input
+    action = fields['memo_action'].strip().rstrip('。．.')
+    action_nuclei = [n for n in plan.nuclei if 'memo_action' in n.source_fields]
+    if len(action_nuclei) != 1:
+        return False
+    nucleus, = action_nuclei
+    if nucleus.source_fields != ('memo_action',) or len(nucleus.source_span_ids) != 1:
+        return False
+    source_span = thread.resolver().resolve(nucleus.source_span_ids[0]).raw_text
+    plain = initial_plain_action({'memo_action': fields['memo_action']})
+    if plain:
+        action_text, parsed = plain
+        parts = parsed['target'].split('を', 1)[0].split('の')
+        return (source_span == action_text and focus['activity'] not in action_text
+                and not any(part in fields['memo'] for part in parts)
+                and _source_independent_performed_action(nucleus, plan.relations))
+
+    # A wish to consult only about a subject already named in the earlier
+    # insight does not answer a different, explicitly open role or activity.
+    wish = _LIMITED_CONSULTATION_WISH.fullmatch(action)
+    subject, separator, _ = focus['activity'].partition('を')
+    frame = nucleus.semantic_frame
+    return bool(source_span == action and wish and separator and subject not in action and '相談' not in focus['activity']
+                and wish['topic'] not in focus['activity'] and wish['topic'] + 'を' in before
+                and nucleus.grounding_kind == 'explicit' and nucleus.retention == 'required'
+                and frame.actor == 'current_user' and frame.modality == 'wish' and frame.time_scope == 'future')
+
+
 def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_control, allow_independent_action,
                                   allow_earlier_quote):
     original = thread.original
@@ -588,24 +625,8 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
             or re.search(r'によると|いわく|曰く|(?:友人|家族|相手)の話(?:です|でした)', before)
             or match['activity'] + 'たい' in before):
         return None
-    if len(written_fields) > 1:
-        from .natural_reply import initial_plain_action
-
-        action = fields['memo_action']
-        plain_action = initial_plain_action({'memo_action': action})
-        if plain_action is None:
-            return None
-        action_text, parsed = plain_action
-        target_parts = parsed['target'].split('を', 1)[0].split('の')
-        if match['activity'] in action_text or any(part in source for part in target_parts):
-            return None
-        action_nuclei = [n for n in plan.nuclei if 'memo_action' in n.source_fields]
-        if len(action_nuclei) != 1:
-            return None
-        action_nucleus, = action_nuclei
-        if (not _source_independent_performed_action(action_nucleus, plan.relations)
-                or resolver.resolve(action_nucleus.source_span_ids[0]).raw_text != action_text):
-            return None
+    if len(written_fields) > 1 and not _separate_self_understanding_action(thread, plan, match, visible[:span.start_index]):
+        return None
 
     control = thread.control.question_control_context
     target = identity('emlis-target', original.envelope.envelope_id, nucleus.nucleus_id,

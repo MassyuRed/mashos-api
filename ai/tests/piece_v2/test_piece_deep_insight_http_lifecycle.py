@@ -27,6 +27,14 @@ from test_b05_refined_source_fence_sql import rpc
 from test_piece_deep_insight_source_binding import ANSWER, QUESTION, RECORD, selection, value
 
 
+FOCUS = ('私が今回の記録に残したいのは、終了時刻を確かめてから字幕係を手伝いたいことです。'
+         '字幕係を引き受けたわけではありません。')
+BACKGROUND = '教室で配る資料にページ番号を付けました。\n' * 25
+LATER_ANSWER = '私は担当する時間を選べる日なら、字幕係を手伝いたいです。'
+LONG_SELECTION = dict(memo=BACKGROUND + FOCUS + '\n' + BACKGROUND.rstrip(),
+    span='終了時刻を確かめてから字幕係を手伝いたい', question='字幕係を手伝うとき、時間について何を大切にしたいですか？',
+    answer=LATER_ANSWER)
+
 AUTH = {'Authorization': 'Bearer synthetic-owner'}
 PREVIEW = '/emotion/piece/preview'
 
@@ -45,7 +53,9 @@ def application(linked_db, selection, monkeypatch):
     server = create_piece_preview_application(
         preview_requested=True, preview_ready=True,
         save_requested=True, save_ready=True, owner_read_requested=True, owner_read_ready=True,
-        export_requested=True, export_ready=True,
+        export_requested=True, export_ready=True, public_read_requested=True, public_read_ready=True,
+        public_write_requested=True, public_write_ready=True,
+        visibility_toggle_requested=True, visibility_toggle_ready=True,
         preview_runtime={'ttl_seconds': 600, 'renderer_version': 'piece.rn_bitmap_renderer.ios.v1'},
     )
     api_deep_insight.register_deep_insight_routes(server)
@@ -104,6 +114,8 @@ def application(linked_db, selection, monkeypatch):
 
 @pytest.mark.parametrize('selection,model_fields,blocks', [
     (ANSWER, (RECORD, ANSWER), (RECORD, ANSWER)),
+    pytest.param(LONG_SELECTION, (FOCUS, LATER_ANSWER),
+        (FOCUS, LATER_ANSWER.replace('私は', '私は、', 1)), id='long-original-and-later-conditional-wish'),
     ('言い方を大切にしたい。', (RECORD, '言い方を大切にしたい。'), (RECORD, '言い方を大切にしたい。')),
     pytest.param((ANSWER, 'だから、同僚に順番を説明しました。'),
         (RECORD, 'だから、同僚に順番を説明しました。', ANSWER),
@@ -159,10 +171,41 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     assert detail.json()['piece_text'] == edited['piece_text']
     assert detail.json()['content_payload']['body_blocks'] == list(blocks)
     assert QUESTION not in detail.text and 'source_lineage' not in detail.json()
+    posted = client.patch(f'{saved_url}/visibility', headers={'X-Piece-Publication': '1'}, json={
+        'expected_row_version': detail.json()['row_version'], 'visibility_scope': 'public'})
+    assert posted.status_code == 200, posted.text
+    detail = client.get(saved_url)
+    assert detail.status_code == 200 and detail.json()['visibility_scope'] == 'public'
+    assert detail.json()['piece_text'] == preview['piece_text']
     export = client.get(f'{saved_url}/export')
     assert export.status_code == 200, export.text
     assert export.json() == detail.json()
     assert model_calls == [model_fields]
+
+
+@pytest.mark.parametrize('selection', [LONG_SELECTION], indirect=True)
+@pytest.mark.parametrize('change', ['edited', 'deleted'])
+def test_stale_ref_cannot_issue_a_piece_from_the_old_long_record(application, linked_db, selection, change):
+    client, model_calls = application
+    _, _, source, question, _ = selection
+    ref_path = f'/emotion/piece/source-ref/{source}'
+    ref = client.get(ref_path, params={'deep_insight_question_id': question})
+    assert ref.status_code == 200, ref.text
+    if change == 'edited':
+        updated = linked_db.query('update public.emotions set memo=$1 where id=$2',
+                                  ['今日は資料だけ受け取りました。', source])
+    else:
+        updated = linked_db.query('delete from public.emotions where id=$1', [source])
+    assert 'code' not in updated, updated
+    for _ in range(2):
+        stale = client.post(PREVIEW, headers={'Idempotency-Key': 'stale-long-piece'}, json={
+            'source_ref': ref.json(), 'requested_format': None,
+            'visual_selection': {'theme_id': 'soft_paper', 'aspect_ratio': '4:5', 'branding_mode': None}})
+        assert stale.status_code in (404, 409), stale.text
+    assert model_calls == []
+    reopened = client.get(f'/deep-insight/questions/{question}')
+    assert reopened.status_code == 200 and reopened.json()['answer_text'] == LATER_ANSWER
+    assert 'piece_source_input_id' not in reopened.json()
 
 
 def test_notification_reopens_piece_source_outside_recent_history(application, linked_db, selection):

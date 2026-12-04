@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 import hashlib
+import json
 import re
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -11,7 +12,7 @@ from uuid import UUID
 from piece_v2_content_policy import unavailable
 from piece_v2_contract import canonical_json_bytes
 from .cores.analysis.source_adapter import DEEP_INSIGHT_ANSWER_ROLE
-from .piece_source import PieceSourceMeaning, build_piece_source_meaning
+from .piece_source import PieceSourceMeaning, build_piece_source_meaning, long_piece_memo_span
 from .source_kernel import _evidence_id, _source_envelope_id
 
 if TYPE_CHECKING:
@@ -127,6 +128,17 @@ def build_deep_insight_answer_meaning(source: PieceDeepInsightSourceSnapshot) ->
     return PieceDeepInsightAnswerMeaning(**values, selected_source=source)
 
 
+def deep_insight_memo_span(source: PieceDeepInsightSourceSnapshot) -> tuple[int, int] | None:
+    """Keep the saved thought's own focus alongside the independently selected answer."""
+    try:
+        record = json.loads(source.original.saved_original_json)
+    except (ValueError, TypeError):
+        raise unavailable('saved_original_projection_invalid') from None
+    if not isinstance(record, dict) or not isinstance(record.get('memo'), str) or record.get('memo_action'):
+        return None
+    return long_piece_memo_span(record['memo'])
+
+
 def build_deep_insight_piece_meaning(request):
     from .piece_refined import PieceRefinedMeaning
 
@@ -135,7 +147,8 @@ def build_deep_insight_piece_meaning(request):
     original = build_piece_source_meaning(source.original,
         expected_owner_id=request.expected_owner_id,
         expected_saved_input_id=request.expected_saved_input_id,
-        expected_source_version=request.expected_source_version)
+        expected_source_version=request.expected_source_version,
+        select_long_memo=deep_insight_memo_span(source) is not None)
     return PieceRefinedMeaning(source, source_ref, original, build_deep_insight_answer_meaning(source))
 
 

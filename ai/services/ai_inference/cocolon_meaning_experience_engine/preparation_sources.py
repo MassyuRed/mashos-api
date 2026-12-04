@@ -178,7 +178,7 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
     from .piece_refined import PieceRefinedSourceSnapshot, PieceCorrectedSourceSnapshot, refined_source_ref
     from .piece_deep_insight import (
         PieceDeepInsightSourceSnapshot, build_deep_insight_answer_meaning, deep_insight_source_ref,
-        SOURCE_KIND, SOURCE_VERSION, ANSWER_FIELD, DEEP_INSIGHT_ANSWER_ROLE,
+        SOURCE_KIND, SOURCE_VERSION, ANSWER_FIELD, DEEP_INSIGHT_ANSWER_ROLE, deep_insight_memo_span,
     )
     from .emlis_thread_source import freeze_supplemental_answer
     from .piece_source import SAVED_PIECE_PARAGRAPH_SEPARATORS
@@ -242,6 +242,7 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
             sources.append(latest)
         source_ref = refined_source_ref(source)
     elif deep_insight:
+        long_memo_span = deep_insight_memo_span(source)
         answer = build_deep_insight_answer_meaning(source)
         sources.append({
             'source_id': source.question_id, 'source_version': SOURCE_VERSION,
@@ -308,12 +309,14 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                     partition.extend(dict(source_id=item['source_id'], field_path=field,
                                           scalar_ranges=group) for group in groups)
     if long_memo_span is not None:
-        if refined or deep_insight:
+        if refined:
             raise ValueError('piece_long_memo_scope')
         start, end = long_memo_span
         partition.append(dict(source_id=original.saved_input_id, field_path='memo',
                               scalar_start=start, scalar_end=end))
-    for item in (() if active_update or long_memo_span is not None else sources):
+    for item in (() if active_update else sources):
+        if long_memo_span is not None and item['role'] == 'ORIGINAL_INPUT':
+            continue
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue

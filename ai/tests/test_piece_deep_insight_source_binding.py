@@ -27,24 +27,29 @@ def piece_db(qdb):
 
 @pytest.fixture
 def selection(piece_db, request):
-    answer = getattr(request, 'param', ANSWER)
-    answer, action = answer if isinstance(answer, tuple) else (answer, '')
+    selected = getattr(request, 'param', ANSWER)
+    if isinstance(selected, dict):
+        memo, span, question_text, answer = (selected[key] for key in ('memo', 'span', 'question', 'answer'))
+        action = ''
+    else:
+        memo, span, question_text = RECORD, RECORD.removesuffix('。'), QUESTION
+        answer, action = selected if isinstance(selected, tuple) else (selected, '')
     owner, reader, parent, unrelated = (str(uuid4()) for _ in range(4))
     assert 'code' not in piece_db.query('insert into auth.users values($1),($2)', [owner, reader])
     assert 'code' not in piece_db.query("insert into public.profiles values($1,'premium'),($2,'premium')", [owner, reader])
     assert 'code' not in piece_db.query("""insert into public.emotions(id,user_id,created_at,memo,memo_action,category,emotions,emotion_details)
       values($1,$2,(now()-interval '500 days') at time zone 'UTC',$3,$4,array['仕事'],array['平穏'],
         '[{"type":"平穏","strength":"medium"}]'), ($5,$2,(now()-interval '500 days') at time zone 'UTC',$3,'',
-        array['仕事'],array['平穏'],'[{"type":"平穏","strength":"medium"}]')""", [parent, owner, RECORD, action, unrelated])
+        array['仕事'],array['平穏'],'[{"type":"平穏","strength":"medium"}]')""", [parent, owner, memo, action, unrelated])
     context = value(piece_db, 'select public.deep_insight_candidate_context($1) as v', owner)
     day = value(piece_db, 'select public.deep_insight_state($1) as v', owner)['day']
     original = next(row for row in context['material']['records'] if row['id'] == parent)
-    span = RECORD.removesuffix('。')
+    start = memo.index(span)
     receipt = dict(policy_version='deep-insight.v2', lane='records', focus='VALUE', source_id=parent,
-        source_version=original['source_version'], field='thought', start=0, end=len(span),
+        source_version=original['source_version'], field='thought', start=start, end=start + len(span),
         literal_sha256=sha256(span.encode()).hexdigest(), condition_key=None, target_key='a' * 64)
     issued = value(piece_db, "select public.deep_insight_issue_grounded($1,$2,'records',null,$3,$4,$5,$6,$7) as v",
-        owner, day, QUESTION, 'deep-insight-target-' + receipt['target_key'],'test-question',context['guard'],json.dumps(receipt))
+        owner, day, question_text, 'deep-insight-target-' + receipt['target_key'],'test-question',context['guard'],json.dumps(receipt))
     assert issued['status'] == 'issued'
     question = issued['question']['id']
     saved = value(piece_db, 'select public.deep_insight_answer($1,$2,$3) as v', owner, question, answer)
