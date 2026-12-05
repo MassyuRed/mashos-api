@@ -149,18 +149,15 @@ async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str,
         for row in rows
         if str((row or {}).get("owner_user_id") or "").strip()
     }
-    profiles_map = await fetch_profiles_by_ids(list(owner_ids))
-    hidden_codes = await hidden_share_code_owner_ids(owner_ids - {str(viewer_user_id)})
     alias_groups = _generated_alias_groups(rows)
     q_instance_ids = set(alias_groups)
-    metrics_task = asyncio.create_task(fetch_instance_metrics(q_instance_ids, alias_groups=alias_groups))
-    reads_task = asyncio.create_task(fetch_reads(viewer_user_id, q_instance_ids, alias_groups=alias_groups))
-    resonated_task = asyncio.create_task(fetch_resonated_instances(viewer_user_id, q_instance_ids, alias_groups=alias_groups))
-    metrics, read_set, resonated_set = await asyncio.gather(
-        metrics_task,
-        reads_task,
-        resonated_task,
+    profiles_map, metrics, read_set, resonated_set = await asyncio.gather(
+        fetch_profiles_by_ids(list(owner_ids)),
+        fetch_instance_metrics(q_instance_ids, alias_groups=alias_groups),
+        fetch_reads(viewer_user_id, q_instance_ids, alias_groups=alias_groups),
+        fetch_resonated_instances(viewer_user_id, q_instance_ids, alias_groups=alias_groups),
     )
+    hidden_codes = await hidden_share_code_owner_ids(owner_ids - {viewer_user_id})
     # An author can withdraw access while the feed is loading. Check the actual
     # authors again before projecting either the post or its owner information.
     visible_owner_ids = await filter_piece_visible_owner_ids(viewer_user_id, owner_ids)
@@ -377,18 +374,26 @@ async def build_nexus_reflections_payload(
     if not target_owner_ids and not include_piece_v2:
         return {"status": "ok", "sort": _normalize_public_sort(sort), "total_items": 0, "has_more": False, "items": []}
     fetch_oldest_first = _normalize_public_sort(sort) == "oldest"
-    rows = await _fetch_nexus_generated_rows(target_owner_ids, limit=max(limit * 3, 50),
+    legacy_read = _fetch_nexus_generated_rows(target_owner_ids, limit=max(limit * 3, 50),
                                              ascending=fetch_oldest_first)
+    native_query = {
+        "viewer_user_id": viewer_id,
+        "target_user_id": owner_filter or None,
+        "following_only": following_only,
+        "sort": "oldest" if fetch_oldest_first else "latest",
+        "limit": int(limit) + 1,
+        "include_resonance": include_piece_v2_resonance,
+    }
+    native_rows = None
+    if include_piece_v2 and include_piece_read_state:
+        # The unread-state lookup below rechecks visibility for the native IDs.
+        rows, native_rows = await asyncio.gather(legacy_read, fetch_native_public_piece_posts(**native_query))
+    else:
+        rows = await legacy_read
     items = await _build_public_piece_items(viewer_user_id=viewer_id, rows=rows)
     if include_piece_v2:
-        native_rows = await fetch_native_public_piece_posts(
-            viewer_user_id=viewer_id,
-            target_user_id=owner_filter or None,
-            following_only=following_only,
-            sort="oldest" if fetch_oldest_first else "latest",
-            limit=int(limit) + 1,
-            include_resonance=include_piece_v2_resonance,
-        )
+        if native_rows is None:
+            native_rows = await fetch_native_public_piece_posts(**native_query)
         if include_piece_read_state:
             other_ids = {row["public_id"] for row in native_rows if row["owner_user_id"] != viewer_id}
             state = await fetch_native_piece_unread_state(viewer_id, other_ids) if other_ids else {
@@ -436,9 +441,11 @@ async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[st
 
 
 async def build_native_resonance_history(*, viewer_user_id: str, order: str, limit: int, offset: int,
-                                         retention: dict) -> tuple[list[dict], int]:
+                                         retention: dict, status_only: bool = False) -> tuple[list[dict], int]:
     rows, total = await fetch_native_resonance_history(viewer_user_id=viewer_user_id,
         order=order, limit=limit, offset=offset, retention=retention)
+    if status_only:
+        return [{"q_instance_id": row["public_id"], "saved_at": row["saved_at"]} for row in rows], total
     return await _project_native_posts(rows), total
 
 

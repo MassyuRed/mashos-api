@@ -249,14 +249,16 @@ async def _require_nexus_viewer(authorization: Optional[str]) -> str:
 
 
 async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], order: str,
-                                   limit: int, offset: int) -> dict:
+                                   limit: int, offset: int, *, status_only: bool = False) -> dict:
     viewer_id = await _require_nexus_viewer(authorization)
-    _, retention = await _resolve_history_retention_for_user(viewer_id)
     # The first offset+limit items of each stream suffice for a merged page.
     # Any earlier native items beyond the legacy count are known to be skipped.
-    legacy = await _call_registered_route_json(
-        app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
-        limit=offset + limit, offset=0, order=order, authorization=authorization,
+    (_, retention), legacy = await asyncio.gather(
+        _resolve_history_retention_for_user(viewer_id),
+        _call_registered_route_json(
+            app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
+            limit=offset + limit, offset=0, order=order, authorization=authorization,
+        ),
     )
     legacy_total = legacy["total_items"]
     native_offset = max(0, offset - legacy_total)
@@ -266,7 +268,7 @@ async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], o
     while len(native_rows) < needed:
         page, native_total = await build_native_resonance_history(
             viewer_user_id=viewer_id, order=order, limit=min(needed - len(native_rows), 200),
-            offset=native_offset + len(native_rows), retention=retention,
+            offset=native_offset + len(native_rows), retention=retention, status_only=status_only,
         )
         native_rows.extend(page)
         if not page or native_offset + len(native_rows) >= native_total:
@@ -547,7 +549,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         if order_key not in ("newest", "oldest"):
             order_key = "newest"
         if include_piece_v2 and piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
-            result = await _mixed_resonance_history(app, authorization, order_key, limit, offset)
+            result = await _mixed_resonance_history(app, authorization, order_key, limit, offset, status_only=status_only)
             if not piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
                 raise HTTPException(503, "Piece publication unavailable", headers={"Cache-Control": "private, no-store"})
         else:

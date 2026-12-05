@@ -3150,6 +3150,41 @@ async def _resolve_qna_context_for_reaction(
     }
 
 
+async def _enqueue_piece_reaction_refreshes(
+    *, viewer_user_id: str, target_user_id: str, trigger: str,
+    requested_at: str, deleted_echo_activity_dates: Optional[List[str]] = None,
+) -> None:
+    # The reaction is already committed. These jobs have distinct queue keys
+    # and each uses the same event timestamp, so no queue acknowledgement
+    # needs to wait for another.
+    summary_args = {
+        "trigger": trigger, "requested_at": requested_at,
+        "actor_user_id": viewer_user_id, "debounce": True,
+    }
+    summary = (
+        enqueue_global_summary_refresh_many(activity_dates=deleted_echo_activity_dates, **summary_args)
+        if deleted_echo_activity_dates else enqueue_global_summary_refresh(**summary_args)
+    )
+    jobs = {
+        "snapshot": enqueue_global_snapshot_refresh(
+            user_id=viewer_user_id, trigger=trigger, requested_at=requested_at, debounce=True,
+        ),
+        "ranking": enqueue_ranking_board_refresh(
+            metric_key="mymodel_resonances", user_id=viewer_user_id,
+            trigger=trigger, requested_at=requested_at, debounce=True,
+        ),
+        "account status": enqueue_account_status_refresh(
+            target_user_id=target_user_id, actor_user_id=viewer_user_id,
+            trigger=trigger, requested_at=requested_at, debounce=True,
+        ),
+        "global summary": summary,
+    }
+    results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+    for name, result in zip(jobs, results):
+        if isinstance(result, Exception):
+            logger.warning("%s enqueue failed (%s): %s", name, trigger, result)
+
+
 async def _apply_piece_reaction(ctx: Dict[str, Any], viewer_user_id: str,
                                 operation: str, *, echo=None) -> Dict[str, Any]:
     if (METRICS_TABLE != "mymodel_qna_metrics" or RESONANCES_TABLE != "mymodel_qna_resonances"
@@ -3292,11 +3327,12 @@ async def _build_saved_generated_items(
     ids = set(rows_map)
     alias_groups = {iid: set(generated_instance_aliases(row)) for iid, row in rows_map.items()}
     profile_owner_ids = {owner for _, owner, _ in prepared_rows}
-    profiles_map = await _fetch_profiles_by_ids(list(profile_owner_ids))
+    profiles_map, metrics_map, read_set = await asyncio.gather(
+        _fetch_profiles_by_ids(list(profile_owner_ids)),
+        _fetch_instance_metrics(ids, alias_groups=alias_groups),
+        _fetch_reads(str(viewer_user_id or "").strip(), ids, alias_groups=alias_groups),
+    )
     hidden_codes = await hidden_share_code_owner_ids(profile_owner_ids - {str(viewer_user_id)})
-    metrics_task = asyncio.create_task(_fetch_instance_metrics(ids, alias_groups=alias_groups))
-    reads_task = asyncio.create_task(_fetch_reads(str(viewer_user_id or "").strip(), ids, alias_groups=alias_groups))
-    metrics_map, read_set = await asyncio.gather(metrics_task, reads_task)
     followed_set = set(followed_owner_ids or set())
     viewer_id = str(viewer_user_id or "").strip()
 
@@ -3432,11 +3468,12 @@ async def _build_saved_create_items(
         return []
 
     q_instance_ids: Set[str] = {str(row[0]) for row in visible_rows if str(row[0] or "").strip()}
-    metrics_task = asyncio.create_task(_fetch_instance_metrics(q_instance_ids))
-    reads_task = asyncio.create_task(_fetch_reads(str(viewer_user_id or "").strip(), q_instance_ids))
-    metrics_map, read_set = await asyncio.gather(metrics_task, reads_task)
     profile_owner_ids = {row[1] for row in visible_rows}
-    profiles_map = await _fetch_profiles_by_ids(list(profile_owner_ids))
+    profiles_map, metrics_map, read_set = await asyncio.gather(
+        _fetch_profiles_by_ids(list(profile_owner_ids)),
+        _fetch_instance_metrics(q_instance_ids),
+        _fetch_reads(str(viewer_user_id or "").strip(), q_instance_ids),
+    )
     hidden_codes = await hidden_share_code_owner_ids(profile_owner_ids - {str(viewer_user_id)})
     followed_set = set(followed_owner_ids or set())
     viewer_id = str(viewer_user_id or "").strip()
@@ -3704,44 +3741,10 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             return QnaResonanceResponse(status="already", q_key=qk, q_instance_id=iid,
                 resonated=True, views=views, resonances=res_cnt)
         requested_at = _now_iso()
-        try:
-            await enqueue_global_snapshot_refresh(
-                user_id=viewer_user_id,
-                trigger="qna_resonance",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("snapshot enqueue failed (qna_resonance): %s", exc)
-        try:
-            await enqueue_ranking_board_refresh(
-                metric_key="mymodel_resonances",
-                user_id=viewer_user_id,
-                trigger="qna_resonance",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("ranking enqueue failed (qna_resonance): %s", exc)
-        try:
-            await enqueue_account_status_refresh(
-                target_user_id=tgt,
-                actor_user_id=viewer_user_id,
-                trigger="qna_resonance",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("account status enqueue failed (qna_resonance): %s", exc)
-        try:
-            await enqueue_global_summary_refresh(
-                trigger="qna_resonance",
-                requested_at=requested_at,
-                actor_user_id=viewer_user_id,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("global summary enqueue failed (qna_resonance): %s", exc)
+        await _enqueue_piece_reaction_refreshes(
+            viewer_user_id=viewer_user_id, target_user_id=tgt,
+            trigger="qna_resonance", requested_at=requested_at,
+        )
         return QnaResonanceResponse(status="ok", q_key=qk, q_instance_id=iid, resonated=True, views=views, resonances=res_cnt)
 
 
@@ -3922,44 +3925,10 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             "topic_key": ctx.get("context_topic_key"), "category": ctx.get("context_category"),
         })
         views, res_cnt, resonated = counts["views"], counts["resonances"], True
-        try:
-            await enqueue_global_snapshot_refresh(
-                user_id=viewer_user_id,
-                trigger="qna_echoes_submit",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("snapshot enqueue failed (qna_echoes_submit): %s", exc)
-        try:
-            await enqueue_ranking_board_refresh(
-                metric_key="mymodel_resonances",
-                user_id=viewer_user_id,
-                trigger="qna_echoes_submit",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("ranking enqueue failed (qna_echoes_submit): %s", exc)
-        try:
-            await enqueue_account_status_refresh(
-                target_user_id=tgt,
-                actor_user_id=viewer_user_id,
-                trigger="qna_echoes_submit",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("account status enqueue failed (qna_echoes_submit): %s", exc)
-        try:
-            await enqueue_global_summary_refresh(
-                trigger="qna_echoes_submit",
-                requested_at=requested_at,
-                actor_user_id=viewer_user_id,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("global summary enqueue failed (qna_echoes_submit): %s", exc)
+        await _enqueue_piece_reaction_refreshes(
+            viewer_user_id=viewer_user_id, target_user_id=tgt,
+            trigger="qna_echoes_submit", requested_at=requested_at,
+        )
         return QnaEchoesSubmitResponse(status="ok", q_key=qk, q_instance_id=iid, strength=strength, memo=memo, resonated=bool(resonated), views=int(views or 0), resonances=int(res_cnt or 0))
 
     @app.post("/piece/resonances/delete", response_model=PieceResonanceDeleteResponse)
@@ -3983,53 +3952,11 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
         deleted_echo_activity_dates = counts["deleted_echo_activity_dates"]
         views, res_cnt = counts["views"], counts["resonances"]
         requested_at = _now_iso()
-        try:
-            await enqueue_global_snapshot_refresh(
-                user_id=viewer_user_id,
-                trigger="qna_echoes_delete",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("snapshot enqueue failed (qna_echoes_delete): %s", exc)
-        try:
-            await enqueue_ranking_board_refresh(
-                metric_key="mymodel_resonances",
-                user_id=viewer_user_id,
-                trigger="qna_echoes_delete",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("ranking enqueue failed (qna_echoes_delete): %s", exc)
-        try:
-            await enqueue_account_status_refresh(
-                target_user_id=tgt,
-                actor_user_id=viewer_user_id,
-                trigger="qna_echoes_delete",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("account status enqueue failed (qna_echoes_delete): %s", exc)
-        try:
-            if deleted_echo_activity_dates:
-                await enqueue_global_summary_refresh_many(
-                    activity_dates=deleted_echo_activity_dates,
-                    trigger="qna_echoes_delete",
-                    requested_at=requested_at,
-                    actor_user_id=viewer_user_id,
-                    debounce=True,
-                )
-            else:
-                await enqueue_global_summary_refresh(
-                    trigger="qna_echoes_delete",
-                    requested_at=requested_at,
-                    actor_user_id=viewer_user_id,
-                    debounce=True,
-                )
-        except Exception as exc:
-            logger.warning("global summary enqueue failed (qna_echoes_delete): %s", exc)
+        await _enqueue_piece_reaction_refreshes(
+            viewer_user_id=viewer_user_id, target_user_id=tgt,
+            trigger="qna_echoes_delete", requested_at=requested_at,
+            deleted_echo_activity_dates=deleted_echo_activity_dates,
+        )
         return QnaEchoesDeleteResponse(status="ok", q_key=qk, q_instance_id=iid, resonated=False, views=int(views or 0), resonances=int(res_cnt or 0))
 
     @app.get("/piece/resonances/history", response_model=PieceResonanceHistoryResponse)

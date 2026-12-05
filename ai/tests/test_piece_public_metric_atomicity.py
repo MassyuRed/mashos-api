@@ -378,6 +378,40 @@ def test_overlapping_reaction_uses_rpc_acknowledged_state(reaction_app, path):
     assert state['increments'][0]['delta'] == (-1 if path.endswith('delete') else 1)
 
 
+def test_committed_resonance_starts_all_refreshes_without_waiting_between_them(reaction_app, monkeypatch):
+    app, state = reaction_app
+    started = {}
+
+    async def exercise():
+        ready = asyncio.Event()
+        finish = asyncio.Event()
+
+        def enqueue(name):
+            async def refresh(**params):
+                started[name] = (params, list(state['increments']))
+                if len(started) == 4:
+                    ready.set()
+                await finish.wait()
+            return refresh
+
+        for name in ('global_snapshot', 'ranking_board', 'account_status', 'global_summary'):
+            monkeypatch.setattr(api, f'enqueue_{name}_refresh', enqueue(name))
+
+        request = asyncio.create_task(reaction(app, 'resonance'))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            assert not request.done()
+        finally:
+            finish.set()
+            response = await request
+        assert response.status_code == 200 and response.json()['resonated'] is True
+
+    run(exercise())
+    assert len({params['requested_at'] for params, _ in started.values()}) == 1
+    assert all(params['trigger'] == 'qna_resonance' for params, _ in started.values())
+    assert all(increments == [{'field': 'resonances', 'delta': 1}] for _, increments in started.values())
+
+
 @pytest.mark.parametrize('path', ['resonance', 'resonances/submit', 'resonances/delete'])
 @pytest.mark.parametrize('malformed', ['shape', 'wrong-id', 'negative', 'boolean', 'json'])
 def test_active_reaction_rejects_invalid_rpc_ack_without_second_mutation(reaction_app, path, malformed):
