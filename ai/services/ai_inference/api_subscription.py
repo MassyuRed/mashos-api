@@ -458,7 +458,14 @@ def register_subscription_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
         user_id = await _resolve_user_id_from_token(access_token)
-        snapshot = await _project_subscription_state_for_read(user_id)
+        try:
+            snapshot = await _project_subscription_state_for_read(user_id)
+        except Exception as exc:
+            logger.warning("Subscription status read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail=_http_detail("subscription_status_unavailable", "Unable to read the subscription state at this time."),
+            ) from exc
         return SubscriptionMeResponse(**_snapshot_wire_dict(snapshot))
 
     @app.post("/subscription/downgrade-to-free", response_model=SubscriptionMeResponse)

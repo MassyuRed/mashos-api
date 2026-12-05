@@ -12,7 +12,7 @@ from subscription import (
     SubscriptionTier,
     allowed_myprofile_modes_for_tier,
 )
-from subscription_store import get_subscription_tier_for_user, invalidate_subscription_tier
+from subscription_store import get_profile_subscription_tier
 from supabase_client import (
     sb_get as _sb_get_shared,
     sb_post_rpc,
@@ -470,22 +470,10 @@ async def find_purchase_claim(
 
 
 async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
-    profile_tier = await get_subscription_tier_for_user(user_id)
-
-    best_entitlement: Optional[Dict[str, Any]] = None
-    entitlements_loaded = False
     can_downgrade_to_free = False
-    try:
-        ent_rows = await fetch_user_entitlement_rows(user_id)
-        entitlements_loaded = True
-        entitlement_rows = [row for row in ent_rows if isinstance(row, dict)]
-        best_entitlement = sorted(entitlement_rows, key=_entitlement_priority)[0] if entitlement_rows else None
-    except Exception as exc:
-        logger.warning(
-            "Failed to fetch entitlement rows, falling back to profiles.subscription_tier: %s",
-            exc,
-        )
-        best_entitlement = None
+    ent_rows = await fetch_user_entitlement_rows(user_id)
+    entitlement_rows = [row for row in ent_rows if isinstance(row, dict)]
+    best_entitlement = min(entitlement_rows, key=_entitlement_priority, default=None)
 
     if best_entitlement:
         entitlement_status = effective_entitlement_status(best_entitlement)
@@ -502,11 +490,11 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
             and not any(_blocks_direct_downgrade(row) for row in entitlement_rows)
         )
     else:
-        if _allow_legacy_profile_tier() or not entitlements_loaded:
-            tier = profile_tier
+        if _allow_legacy_profile_tier():
+            tier = await get_profile_subscription_tier(user_id)
             plan_code = profile_tier.value if profile_tier in (SubscriptionTier.PLUS, SubscriptionTier.PREMIUM) else None
             entitlement_status = ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER if plan_code else ENTITLEMENT_STATUS_NONE
-            can_downgrade_to_free = entitlements_loaded and bool(plan_code)
+            can_downgrade_to_free = bool(plan_code)
         else:
             tier = SubscriptionTier.FREE
             plan_code = None
@@ -574,7 +562,6 @@ async def _reconcile_profile(
     if status != "ok":
         raise RuntimeError("Could not reconcile the profile's subscription tier")
 
-    invalidate_subscription_tier(user_id)
     snapshot = await build_subscription_state(user_id)
     try:
         from active_users_store import touch_active_user  # local import avoids an import-time cycle

@@ -86,6 +86,13 @@ async function main() {
         const migrations = path.join(__dirname, "../../supabase/migrations");
         await db.exec(fs.readFileSync(path.join(migrations, "20261130100000_subscription_downgrade_legacy_to_free.sql"), "utf8"));
         await db.exec(fs.readFileSync(path.join(migrations, "20261130150000_reconcile_store_subscription.sql"), "utf8"));
+        const effectiveTierMigration = fs.readFileSync(
+            path.join(migrations, "20261205113000_subscription_effective_tier.sql"), "utf8"
+        );
+        // The finance fixture supplies the tables for the access functions.
+        const nativeFunctionUpdates = effectiveTierMigration.indexOf("do $tier_reads$");
+        assert(nativeFunctionUpdates > 0);
+        await db.exec(effectiveTierMigration.slice(0, nativeFunctionUpdates) + "commit;");
         await db.query("INSERT INTO auth.users VALUES ($1), ($2), ($3)", [owner, anotherOwner, deletedOwner]);
         await db.query("INSERT INTO public.profiles VALUES ($1, 'plus'), ($2, 'free'), ($3, 'free')", [owner, anotherOwner, deletedOwner]);
         for (const role of ["anon", "authenticated"]) {
@@ -93,6 +100,12 @@ async function main() {
             await assert.rejects(() => db.query("SELECT public.subscription_verification_started_at()"), { code: "42501" });
             await assert.rejects(
                 () => db.query("SELECT public.subscription_reconcile_tier($1, false)", [owner]), { code: "42501" }
+            );
+            await assert.rejects(
+                () => db.query("SELECT public.subscription_effective_tier($1)", [owner]), { code: "42501" }
+            );
+            await assert.rejects(
+                () => db.query("SELECT public.deep_insight_lock_paid_plan($1)", [owner]), { code: "42501" }
             );
         }
         await db.exec("SET ROLE service_role");
@@ -107,6 +120,10 @@ async function main() {
                 [user, allowLegacy, result, started])).rows[0].result;
         const storedTier = async (user) =>
             (await db.query("SELECT subscription_tier FROM public.profiles WHERE id = $1", [user])).rows[0].subscription_tier;
+        const access = async (user) => (await db.query(`SELECT
+            public.subscription_effective_tier($1) AS tier,
+            public.deep_insight_has_paid_plan($1) AS read_allowed,
+            public.deep_insight_lock_paid_plan($1) AS write_allowed`, [user])).rows[0];
         const meaning = async (store, ref) =>
             (await db.query(`SELECT e.status, e.auto_renew, c.verification_status
                 FROM public.subscription_entitlements AS e
@@ -116,8 +133,18 @@ async function main() {
 
         assert.deepEqual(await reconcile(owner, null, null, true), { status: "ok", subscription_tier: "plus" });
         assert.equal(await storedTier(owner), "plus");
+        assert.deepEqual(await access(owner), { tier: "plus", read_allowed: true, write_allowed: true });
         assert.equal((await db.query("SELECT public.subscription_downgrade_legacy_to_free($1) AS result", [owner])).rows[0].result, "changed");
         assert.deepEqual(await reconcile(owner, null, null, true), { status: "ok", subscription_tier: "free" });
+
+        await db.query("UPDATE public.profiles SET subscription_tier='plus' WHERE id=$1", [owner]);
+        await db.query(`INSERT INTO public.subscription_entitlements
+            (user_id, plan_code, store, product_id, status, expires_at, source)
+            VALUES ($1,'plus','unknown','synthetic.manual','active','2099-01-01Z','manual_internal_test')`, [owner]);
+        assert.deepEqual(await access(owner), { tier: "plus", read_allowed: true, write_allowed: true });
+        await db.query("UPDATE public.subscription_entitlements SET expires_at='2001-01-01Z' WHERE user_id=$1", [owner]);
+        assert.deepEqual(await access(owner), { tier: "free", read_allowed: false, write_allowed: false });
+        await reconcile(owner, null, null, true);
 
         for (const [store, staleState, currentState, currentTier] of [
             ["ios", "active", "revoked", "free"],
@@ -165,11 +192,17 @@ async function main() {
         const cancelled = purchase("android", androidRef, "cancelled");
         assert.deepEqual(await reconcile(owner, cancelled, await begin()), { status: "ok", subscription_tier: "plus" });
         assert.deepEqual(await meaning("android", androidRef), { status: "cancelled", auto_renew: false, verification_status: "verified" });
+        assert.deepEqual(await access(owner), { tier: "plus", read_allowed: true, write_allowed: true });
+        await db.query("UPDATE public.subscription_entitlements SET expires_at = '2001-01-01Z' WHERE store_ref = $1", [androidRef]);
+        assert.equal(await storedTier(owner), "plus");
+        assert.deepEqual(await access(owner), { tier: "free", read_allowed: false, write_allowed: false });
         assert.deepEqual(await reconcile(owner, { ...cancelled, expires_at: "2001-01-01T00:00:00Z" }, await begin()),
             { status: "ok", subscription_tier: "free" });
         assert.equal(await storedTier(owner), "free");
         assert.deepEqual(await reconcile(owner, purchase("ios", "ios-order", "grace_period"), await begin()),
             { status: "ok", subscription_tier: "plus" });
+        assert.deepEqual(await access(owner), { tier: "plus", read_allowed: true, write_allowed: true });
+        assert.deepEqual(await access(anotherOwner), { tier: "free", read_allowed: false, write_allowed: false });
 
         // The claim is inserted before the entitlement CHECK fails; the whole call must roll back.
         const malformed = purchase("ios", "invalid-state", "invalid");

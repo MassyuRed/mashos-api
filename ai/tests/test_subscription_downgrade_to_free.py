@@ -94,19 +94,37 @@ def test_downgrade_preserves_store_entitlements_and_reports_failure(
     assert response.json()["detail"]["code"] == code
 
 
-def test_successful_downgrade_updates_local_tier_cache(monkeypatch):
-    user_id = "synthetic-subscription-cache-owner"
+def test_successful_downgrade_is_visible_on_the_next_access_lookup(monkeypatch):
+    user_id = "synthetic-subscription-owner"
+    stored_tier = "plus"
 
     async def post_rpc(name, payload, **_kwargs):
-        assert name == "subscription_downgrade_legacy_to_free"
+        nonlocal stored_tier
         assert payload == {"p_user_id": user_id}
-        return httpx.Response(200, json="changed", request=httpx.Request("POST", "https://example.invalid"))
+        if name == "subscription_downgrade_legacy_to_free":
+            stored_tier = "free"
+            result = "changed"
+        else:
+            assert name == "subscription_effective_tier"
+            result = stored_tier
+        return httpx.Response(200, json=result, request=httpx.Request("POST", "https://example.invalid"))
 
-    monkeypatch.setattr(store, "_tier_cache", {})
     monkeypatch.setattr(store, "sb_post_rpc", post_rpc)
-    store._tier_cache_set(user_id, SubscriptionTier.PLUS)
+    assert asyncio.run(store.get_subscription_tier_for_user(user_id)) == SubscriptionTier.PLUS
     assert asyncio.run(store.downgrade_legacy_subscription_to_free(user_id)) == "changed"
     assert asyncio.run(store.get_subscription_tier_for_user(user_id)) == SubscriptionTier.FREE
+
+
+def test_subscription_status_does_not_report_free_when_storage_read_fails(downgrade_client, monkeypatch):
+    async def read_entitlements(_user_id):
+        raise httpx.ReadTimeout("isolated failure")
+
+    monkeypatch.setattr(projection, "fetch_user_entitlement_rows", read_entitlements)
+    response = downgrade_client.get(
+        "/subscription/me", headers={"Authorization": "Bearer synthetic-owner-token"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "subscription_status_unavailable"
 
 
 @pytest.mark.parametrize("status, direct", [("legacy_profile_tier", False), ("active", True)])
@@ -149,7 +167,7 @@ def test_state_shows_direct_free_capability_only_without_active_store(monkeypatc
             })
         return rows
 
-    monkeypatch.setattr(projection, "get_subscription_tier_for_user", read_profile)
+    monkeypatch.setattr(projection, "get_profile_subscription_tier", read_profile)
     monkeypatch.setattr(projection, "fetch_user_entitlement_rows", read_entitlements)
     state = asyncio.run(projection.build_subscription_state("synthetic-owner"))
     assert state.subscription_tier == "plus"

@@ -210,6 +210,7 @@ def test_subscription_bootstrap_requires_store_verification(
     async def empty_catalog_rows(table, *, params):
         return []
 
+    monkeypatch.setenv("COCOLON_SUBSCRIPTION_SALES_ENABLED", "true")
     monkeypatch.setattr(catalog, "_fetch_rows", empty_catalog_rows)
     monkeypatch.setattr(subscription_module, "is_ios_verification_configured", lambda: ios_ready)
     monkeypatch.setattr(subscription_module, "is_android_verification_configured", lambda: android_ready)
@@ -225,5 +226,37 @@ def test_subscription_bootstrap_requires_store_verification(
     assert body["plans"]["plus"]["purchasable"] is client_sales_enabled
     assert body["plans"]["premium"]["visible"] is False
     assert body["plans"]["premium"]["purchasable"] is False
+    assert body["policy"]["restore_enabled"] is True
+    assert body["policy"]["manage_enabled"] is True
+
+
+@pytest.mark.parametrize("platform", ["ios", "android", None])
+@pytest.mark.parametrize("settings_row", [None, {"sales_enabled": False}])
+def test_subscription_bootstrap_keeps_sales_closed_without_an_active_setting(
+    client, monkeypatch, platform, settings_row,
+):
+    import api_subscription as subscription_module
+    import subscription_bootstrap_store as catalog
+
+    async def fetch_rows(table, *, params):
+        if table == catalog.SETTINGS_TABLE and settings_row:
+            return [settings_row]
+        return []
+
+    monkeypatch.delenv("COCOLON_SUBSCRIPTION_SALES_ENABLED", raising=False)
+    monkeypatch.setattr(catalog, "_fetch_rows", fetch_rows)
+    monkeypatch.setattr(subscription_module, "is_ios_verification_configured", lambda: True)
+    monkeypatch.setattr(subscription_module, "is_android_verification_configured", lambda: True)
+
+    response = client.get("/subscription/bootstrap", headers={"X-Platform": platform} if platform else {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sales_enabled"] is False
+    assert body["client_sales_enabled"] is False
+    assert body["plans"]["plus"]["visible"] is True
+    assert body["plans"]["plus"]["price_label"] == "月額680円"
+    assert body["plans"]["plus"]["purchasable"] is False
+    assert body["plans"]["premium"]["visible"] is False
     assert body["policy"]["restore_enabled"] is True
     assert body["policy"]["manage_enabled"] is True

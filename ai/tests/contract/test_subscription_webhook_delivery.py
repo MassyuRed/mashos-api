@@ -715,25 +715,23 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     import subscription_projection as projection
     import subscription_store as store
     import subscription_webhooks as webhooks
-    from publish_governance import parse_iso_utc
 
     owner = "synthetic-owner"
     auth = {"Authorization": "Bearer synthetic-token"}
     now = datetime.now(timezone.utc)
     old_record = {"id": "retained-owner-record", "created_at": (now - timedelta(days=100)).isoformat()}
     recent_record = {"id": "owner-recent-record", "created_at": now.isoformat()}
-    profile_reads = []
+    tier_reads = []
     history_reads = []
     canonical_tier = "plus"
     event_stage = "revoked"
     event_number = 0
-    reader_cache = {}
-    webhook_cache = {}
-
-    async def fetch_profile(user_id):
-        assert user_id == owner
-        profile_reads.append(user_id)
-        return {store.TIER_COLUMN: canonical_tier}
+    async def read_tier(name, payload, **_kwargs):
+        assert name == "subscription_effective_tier"
+        assert payload == {"p_user_id": owner}
+        tier_reads.append(owner)
+        tier = "free" if event_stage == "elapsed" else canonical_tier
+        return httpx.Response(200, json=tier, request=httpx.Request("POST", "https://example.invalid"))
 
     async def resolve_owner(token):
         assert token == "synthetic-token"
@@ -742,10 +740,8 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     async def read_history(*, params):
         assert ("user_id", f"eq.{owner}") in params
         history_reads.append(params)
-        start = next(value.removeprefix("gte.") for name, value in params if name == "created_at" and value.startswith("gte."))
-        return httpx.Response(200, json=[
-            row for row in (recent_record, old_record) if parse_iso_utc(row["created_at"]) >= parse_iso_utc(start)
-        ])
+        assert not any(name == "created_at" for name, _ in params)
+        return httpx.Response(200, json=[recent_record, old_record])
 
     async def verify_order(**_kwargs):
         return projection.VerifiedPurchase(
@@ -779,8 +775,7 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     async def resolve_purchase_user(**kwargs):
         return kwargs["app_user_id_hint"]
 
-    monkeypatch.setattr(store, "_fetch_profile_row", fetch_profile)
-    monkeypatch.setattr(store, "TIER_CACHE_TTL_SECONDS", 60)
+    monkeypatch.setattr(store, "sb_post_rpc", read_tier)
     monkeypatch.setattr(history, "_resolve_user_id_from_token", resolve_owner)
     monkeypatch.setattr(history, "_sb_get_emotions", read_history)
     monkeypatch.setattr(webhooks, "is_android_verification_configured", lambda: True)
@@ -796,12 +791,11 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     monkeypatch.setattr("active_users_store.touch_active_user", mark_event)
 
     def read(tier, records):
-        monkeypatch.setattr(store, "_tier_cache", reader_cache)
-        profile_reads.clear()
+        tier_reads.clear()
         history_reads.clear()
         request_args = {"json": {"query": None}} if method == "POST" else {}
         response = client.request(method, "/emotion/history/search", headers=auth, **request_args)
-        assert profile_reads == [owner]
+        assert tier_reads == [owner]
         assert len(history_reads) == 1
         assert response.status_code == 200, response.text
         body = response.json()
@@ -812,12 +806,13 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
         nonlocal event_number, event_stage
         event_number += 1
         event_stage = stage
-        monkeypatch.setattr(store, "_tier_cache", webhook_cache)
         response = client.post("/subscription/webhooks/google", headers=google_relay_auth, json={})
         assert response.status_code == 200 and response.json()["processed"]
 
     read("plus", [recent_record["id"], old_record["id"]])
     deliver("revoked")
-    read("free", [recent_record["id"]])
+    read("free", [recent_record["id"], old_record["id"]])
     deliver("active")
     read("plus", [recent_record["id"], old_record["id"]])
+    event_stage = "elapsed"
+    read("free", [recent_record["id"], old_record["id"]])

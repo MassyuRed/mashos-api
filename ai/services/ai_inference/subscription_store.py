@@ -1,46 +1,11 @@
 # -*- coding: utf-8 -*-
-"""subscription_store.py (Step 2)
-
-Subscription tier lookup (Supabase)
-----------------------------------
-
-Step 1 defined the tier/mode primitives in :mod:`subscription`.
-Step 2 adds the *runtime* lookup of a user's subscription tier.
-
-Current MVP design:
-- Store the current tier on `public.profiles.subscription_tier` (text).
-- Values: 'free' | 'plus' | 'premium'
-- Default: 'free'
-
-Why profiles?
-- profiles is already used as the canonical per-user public table
-  (display_name / friend_code / myprofile_code etc.).
-
-Fail-closed policy:
-- If we cannot look up the tier for any reason, we return FREE.
-  This prevents accidental over-entitlement.
-
-Recommended DB migration (Supabase SQL Editor)
----------------------------------------------
-
-```sql
-alter table public.profiles
-  add column if not exists subscription_tier text not null default 'free';
-
-alter table public.profiles
-  add constraint profiles_subscription_tier_check
-  check (subscription_tier in ('free','plus','premium'));
-```
-
-(You can skip the check constraint initially if you want fast iteration.)
-"""
+"""Read effective subscription access and manage legacy profile tiers."""
 
 from __future__ import annotations
 
 import logging
 import os
-import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 import httpx
 
@@ -64,47 +29,6 @@ SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 # Table / column knobs (keep simple for now)
 PROFILES_TABLE = os.getenv("COCOLON_SUBSCRIPTION_TABLE", "profiles")
 TIER_COLUMN = os.getenv("COCOLON_SUBSCRIPTION_TIER_COLUMN", "subscription_tier")
-
-
-# In-memory tier cache (best-effort)
-# - Speeds up endpoints that call tier lookups multiple times (e.g., QnA list/unread).
-# - Process-local (not shared across instances).
-TIER_CACHE_TTL_SECONDS = int(os.getenv("COCOLON_SUBSCRIPTION_TIER_CACHE_TTL_SECONDS", "60") or "60")
-TIER_CACHE_MAX_ITEMS = int(os.getenv("COCOLON_SUBSCRIPTION_TIER_CACHE_MAX_ITEMS", "5000") or "5000")
-_tier_cache: Dict[str, Tuple[float, SubscriptionTier]] = {}
-
-
-def _tier_cache_get(user_id: str) -> Optional[SubscriptionTier]:
-    if int(TIER_CACHE_TTL_SECONDS) <= 0:
-        return None
-    uid = str(user_id or "").strip()
-    if not uid:
-        return None
-    now = time.time()
-    ent = _tier_cache.get(uid)
-    if not ent:
-        return None
-    exp, tier = ent
-    if exp <= now:
-        _tier_cache.pop(uid, None)
-        return None
-    return tier
-
-
-def _tier_cache_set(user_id: str, tier: SubscriptionTier) -> None:
-    if int(TIER_CACHE_TTL_SECONDS) <= 0:
-        return
-    uid = str(user_id or "").strip()
-    if not uid:
-        return
-    # Simple bound to avoid unbounded memory (safe for MVP).
-    if int(TIER_CACHE_MAX_ITEMS) > 0 and len(_tier_cache) >= int(TIER_CACHE_MAX_ITEMS):
-        _tier_cache.clear()
-    _tier_cache[uid] = (time.time() + float(int(TIER_CACHE_TTL_SECONDS)), tier)
-
-
-def invalidate_subscription_tier(user_id: str) -> None:
-    _tier_cache.pop(user_id, None)
 
 
 def _ensure_supabase_config() -> None:
@@ -168,33 +92,29 @@ async def _fetch_profile_row(user_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def get_subscription_tier_for_user(user_id: str, *, default: SubscriptionTier = SubscriptionTier.FREE,
-                                         fresh: bool = False) -> SubscriptionTier:
-    """Return the user's subscription tier.
+async def get_profile_subscription_tier(user_id: str) -> SubscriptionTier:
+    """Read the stored profile tier for the administrator-managed legacy fallback."""
+    row = await _fetch_profile_row(user_id)
+    return normalize_subscription_tier((row or {}).get(TIER_COLUMN))
 
-    - Reads `public.profiles.subscription_tier`.
-    - Unknown/missing → default (FREE).
 
-    This is intentionally fail-closed.
-    """
+async def get_subscription_tier_for_user(
+    user_id: str, *, default: SubscriptionTier = SubscriptionTier.FREE, fresh: bool = True,
+) -> SubscriptionTier:
+    """Read effective access using the database clock and latest entitlement."""
     uid = str(user_id or "").strip()
     if not uid:
         return default
 
-    if not fresh:
-        cached = _tier_cache_get(uid)
-        if cached is not None:
-            return cached
-
-    row = await _fetch_profile_row(uid)
-    if not row:
-        _tier_cache_set(uid, default)
-        return default
-
-    raw = row.get(TIER_COLUMN)
-    tier = normalize_subscription_tier(raw, default=default)
-    _tier_cache_set(uid, tier)
-    return tier
+    # Keep the existing keyword for callers. Authorization reads always use
+    # current database state so that updates from another process take effect.
+    try:
+        response = await sb_post_rpc("subscription_effective_tier", {"p_user_id": uid}, timeout=5.0)
+        response.raise_for_status()
+        return SubscriptionTier(response.json())
+    except (httpx.HTTPError, TimeoutError, TypeError, ValueError, RuntimeError) as exc:
+        logger.warning("Subscription access lookup failed: %s", type(exc).__name__)
+        return SubscriptionTier.FREE
 
 
 async def get_subscription_tier_from_access_token(
@@ -328,8 +248,6 @@ async def set_subscription_tier_for_user(
             "Ensure public.profiles has column 'subscription_tier' and SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are set."
         )
 
-    _tier_cache_set(uid, t)
-
     return t
 
 
@@ -340,8 +258,6 @@ async def downgrade_legacy_subscription_to_free(user_id: str) -> str:
     )
     response.raise_for_status()
     status = response.json()
-    if status in ("changed", "already_free"):
-        _tier_cache_set(user_id, SubscriptionTier.FREE)
-    elif status not in ("profile_missing", "store_managed"):
+    if status not in ("changed", "already_free", "profile_missing", "store_managed"):
         raise RuntimeError("Unexpected response while switching to Free")
     return status

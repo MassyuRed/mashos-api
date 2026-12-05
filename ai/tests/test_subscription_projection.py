@@ -69,7 +69,7 @@ def test_build_subscription_state_prefers_valid_entitlement_over_expired_active(
             },
         ]
 
-    monkeypatch.setattr(sp, "get_subscription_tier_for_user", fake_profile_tier)
+    monkeypatch.setattr(sp, "get_profile_subscription_tier", fake_profile_tier)
     monkeypatch.setattr(sp, "fetch_user_entitlement_rows", fake_entitlements)
 
     state = asyncio.run(sp.build_subscription_state("user-1"))
@@ -87,7 +87,7 @@ def test_build_subscription_state_ignores_paid_profile_tier_when_no_entitlement(
         return []
 
     monkeypatch.delenv("COCOLON_SUBSCRIPTION_ALLOW_LEGACY_PROFILE_TIER", raising=False)
-    monkeypatch.setattr(sp, "get_subscription_tier_for_user", fake_profile_tier)
+    monkeypatch.setattr(sp, "get_profile_subscription_tier", fake_profile_tier)
     monkeypatch.setattr(sp, "fetch_user_entitlement_rows", fake_entitlements)
 
     state = asyncio.run(sp.build_subscription_state("user-1"))

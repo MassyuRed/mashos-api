@@ -375,7 +375,7 @@ def _default_policy() -> Dict[str, Any]:
 
 def _default_runtime_settings() -> Dict[str, Any]:
     return {
-        "sales_enabled": _bool(os.getenv("COCOLON_SUBSCRIPTION_SALES_ENABLED"), default=True),
+        "sales_enabled": _bool(os.getenv("COCOLON_SUBSCRIPTION_SALES_ENABLED"), default=False),
         "ios_sales_enabled": _bool(os.getenv("COCOLON_SUBSCRIPTION_IOS_SALES_ENABLED"), default=True),
         "android_sales_enabled": _bool(os.getenv("COCOLON_SUBSCRIPTION_ANDROID_SALES_ENABLED"), default=True),
         "ios_min_app_version": _string_or_none(os.getenv("COCOLON_SUBSCRIPTION_IOS_MIN_APP_VERSION")),
