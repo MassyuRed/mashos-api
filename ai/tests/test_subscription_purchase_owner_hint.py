@@ -112,6 +112,53 @@ def test_matching_uuid_owner_ignores_uuid_text_case(store, storage_calls):
     assert storage_calls[0][1]["p_user_id"] == user_id
 
 
+@pytest.mark.parametrize("store", ["ios", "android"])
+def test_verified_test_purchases_only_allow_the_configured_plus_account(store, storage_calls, monkeypatch):
+    test_user_id = "abcdef01-2345-4678-9abc-def012345678"
+    other_user_id = "abcdef02-2345-4678-9abc-def012345678"
+    monkeypatch.setenv("COCOLON_IAP_TEST_CHECKOUT_USER_ID", test_user_id.upper())
+    test_purchase = _purchase(store, other_user_id)
+    test_purchase.is_test_purchase = True
+
+    with pytest.raises(sp.TestPurchaseNotAllowedError):
+        asyncio.run(sp.persist_verified_purchase(user_id=other_user_id, verified_purchase=test_purchase))
+    with pytest.raises(sp.PurchaseOwnershipConflictError):
+        asyncio.run(sp.persist_verified_purchase(user_id=test_user_id, verified_purchase=test_purchase))
+
+    test_purchase.app_user_id_hint = test_user_id
+    test_purchase.plan_code = "premium"
+    with pytest.raises(sp.TestPurchaseNotAllowedError):
+        asyncio.run(sp.persist_verified_purchase(user_id=test_user_id, verified_purchase=test_purchase))
+    assert storage_calls == []
+
+    test_purchase.plan_code = "plus"
+    snapshot = asyncio.run(sp.persist_verified_purchase(user_id=test_user_id, verified_purchase=test_purchase))
+    assert snapshot.user_id == test_user_id
+    assert len(storage_calls) == 1
+
+
+def test_test_store_restore_requires_previous_ownership_when_provider_hint_missing(storage_calls, monkeypatch):
+    test_user_id = "abcdef01-2345-4678-9abc-def012345678"
+    monkeypatch.setenv("COCOLON_IAP_TEST_CHECKOUT_USER_ID", test_user_id)
+    test_purchase = _purchase("ios", None)
+    test_purchase.is_test_purchase = True
+    linked_owner = None
+
+    async def resolve_owner(**kwargs):
+        assert kwargs["original_transaction_id"] == test_purchase.original_transaction_id
+        return linked_owner
+
+    monkeypatch.setattr(sp, "resolve_user_id_for_purchase", resolve_owner)
+    with pytest.raises(sp.TestPurchaseNotAllowedError):
+        asyncio.run(sp.persist_verified_purchase(user_id=test_user_id, verified_purchase=test_purchase))
+    assert storage_calls == []
+
+    linked_owner = test_user_id
+    snapshot = asyncio.run(sp.persist_verified_purchase(user_id=test_user_id, verified_purchase=test_purchase))
+    assert snapshot.user_id == test_user_id
+    assert len(storage_calls) == 1
+
+
 @pytest.mark.parametrize("owner_hint,user_id", [
     ("abcdef01-2345-4678-9abc-def012345678", "abcdef02-2345-4678-9abc-def012345678"),
     ("synthetic-A", "synthetic-a"),

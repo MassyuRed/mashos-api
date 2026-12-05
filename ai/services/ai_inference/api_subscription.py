@@ -7,18 +7,24 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from active_users_store import touch_active_user
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from client_compat import extract_client_meta
 from subscription import SubscriptionTier, normalize_subscription_tier
-from subscription_bootstrap_store import build_subscription_bootstrap, resolve_plan_code_for_purchase
+from subscription_bootstrap_store import (
+    build_subscription_bootstrap,
+    can_test_plus_during_sale_hold,
+    resolve_plan_code_for_purchase,
+)
+from subscription_config import get_apple_try_sandbox, is_test_checkout_owner
 from subscription_projection import (
     CanonicalSubscriptionState,
     PurchaseOwnershipConflictError,
     PurchaseReconciliationRetry,
+    TestPurchaseNotAllowedError,
     VerifiedPurchase,
     build_subscription_state,
     clean_optional_str,
@@ -75,6 +81,7 @@ class SubscriptionUpdateRequest(BaseModel):
     transaction_receipt: Optional[str] = Field(default=None, description="iOS receipt / Android raw receipt")
     transaction_id: Optional[str] = Field(default=None, description="iOS transaction id")
     subscription_tier: Optional[str] = Field(default=None, description="free | plus | premium")
+    test_checkout: bool = False
 
 
 class SubscriptionUpdateResponse(BaseModel):
@@ -181,6 +188,14 @@ def _store_verification_ready(platform: Optional[str]) -> bool:
     if platform == "android":
         return is_android_verification_configured()
     return is_ios_verification_configured() and is_android_verification_configured()
+
+
+async def _test_checkout_available(user_id: str, platform: Optional[str]) -> bool:
+    if not platform or not is_test_checkout_owner(user_id) or not _store_verification_ready(platform):
+        return False
+    if platform == "ios" and not get_apple_try_sandbox():
+        return False
+    return await can_test_plus_during_sale_hold()
 
 
 def _receipt_fingerprint(receipt: Optional[str]) -> Optional[str]:
@@ -408,6 +423,11 @@ async def _verify_purchase_or_raise(req: SubscriptionUpdateRequest, *, store: st
 async def _persist_or_conflict(user_id: str, verified_purchase: VerifiedPurchase) -> CanonicalSubscriptionState:
     try:
         return await persist_verified_purchase(user_id=user_id, verified_purchase=verified_purchase)
+    except TestPurchaseNotAllowedError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=_http_detail("test_purchase_not_allowed", str(exc)),
+        ) from exc
     except PurchaseOwnershipConflictError as exc:
         raise HTTPException(
             status_code=409,
@@ -448,6 +468,21 @@ def register_subscription_routes(app: FastAPI) -> None:
             for plan in bundle["plans"].values():
                 plan["purchasable"] = False
         return SubscriptionBootstrapResponse(**bundle)
+
+    @app.get("/subscription/test-checkout")
+    async def subscription_test_checkout(
+        request: Request,
+        response: Response,
+        authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    ) -> Dict[str, bool]:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Authorization, X-Platform"
+        access_token = _extract_bearer_token(authorization)
+        if not access_token:
+            return {"enabled": False}
+        user_id = await _resolve_user_id_from_token(access_token)
+        platform = _normalize_platform(extract_client_meta(request.headers).get("platform"))
+        return {"enabled": await _test_checkout_available(user_id, platform)}
 
     @app.get("/subscription/me", response_model=SubscriptionMeResponse)
     async def subscription_me(
@@ -528,6 +563,11 @@ def register_subscription_routes(app: FastAPI) -> None:
             )
 
         store, purchase_token, transaction_id, original_transaction_id, store_ref = _resolve_request_refs(req)
+        if req.test_checkout and not await _test_checkout_available(user_id, store):
+            raise HTTPException(
+                status_code=403,
+                detail=_http_detail("test_purchase_not_allowed", "Store test checkout is unavailable."),
+            )
 
         desired_tier = _resolve_tier_from_request(req)
         desired_plan_code = normalize_plan_code(
@@ -557,6 +597,11 @@ def register_subscription_routes(app: FastAPI) -> None:
                 verified_purchase = await _verify_purchase_or_raise(req, store=store)
             except (AndroidVerificationInactive, IOSVerificationInactive) as exc:
                 purchase = exc.verified_purchase
+                if req.test_checkout and not purchase.is_test_purchase:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=_http_detail("test_purchase_required", "The store did not verify a test purchase."),
+                    ) from exc
                 await _persist_or_conflict(user_id, purchase)
                 raise HTTPException(
                     status_code=422,
@@ -570,6 +615,11 @@ def register_subscription_routes(app: FastAPI) -> None:
                     ),
                 ) from exc
 
+            if req.test_checkout and not verified_purchase.is_test_purchase:
+                raise HTTPException(
+                    status_code=422,
+                    detail=_http_detail("test_purchase_required", "The store did not verify a test purchase."),
+                )
             snapshot = await _persist_or_conflict(user_id, verified_purchase)
             verification_mode = f"{store}_store_verification"
 

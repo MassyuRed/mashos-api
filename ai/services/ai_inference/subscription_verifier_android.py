@@ -270,6 +270,9 @@ async def verify_android_subscription(*, purchase_token: str, product_id: Option
 
     data = resp.json()
     line_item = _select_line_item(data, product_id)
+    is_test_purchase = isinstance(data.get("testPurchase"), dict)
+    if is_test_purchase and not clean_optional_str(line_item.get("productId")):
+        raise AndroidVerificationError("Google Play test purchase did not identify its subscription product.")
     resolved_product_id = clean_optional_str(line_item.get("productId")) or clean_optional_str(product_id)
     base_plan_id = _base_plan_id_from_line_item(line_item)
     plan_code = normalize_plan_code(
@@ -316,6 +319,7 @@ async def verify_android_subscription(*, purchase_token: str, product_id: Option
         app_user_id_hint=app_user_id_hint,
         needs_acknowledge=needs_acknowledge,
         verification_started_at=verification_started_at,
+        is_test_purchase=is_test_purchase,
     )
 
     if status in {"pending", "expired", "revoked", "account_hold", "paused"}:

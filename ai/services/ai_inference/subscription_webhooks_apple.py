@@ -46,7 +46,12 @@ def _get_signed_data_verifier(environment: Environment, bundle_id: str, app_id: 
     return SignedDataVerifier(list(_apple_trust_roots()), True, environment, bundle_id, app_id)
 
 
-def _is_sandbox_envelope(outer: dict[str, Any]) -> bool:
+def verify_apple_sandbox_transaction_signature(*, signed_tx: str, bundle_id: str) -> None:
+    verifier = _get_signed_data_verifier(Environment.SANDBOX, bundle_id, None)
+    verifier.verify_and_decode_signed_transaction(signed_tx)
+
+
+def is_apple_sandbox_notification(outer: dict[str, Any]) -> bool:
     for key in ("data", "summary", "appData"):
         fields = outer.get(key)
         if isinstance(fields, dict):
@@ -67,7 +72,7 @@ def decode_verified_apple_notification(
 
     # The unverified envelope only selects a verifier. Apple checks the
     # environment, bundle and production app ID again on the verified payload.
-    sandbox = _is_sandbox_envelope(outer)
+    sandbox = is_apple_sandbox_notification(outer)
     if sandbox and not get_apple_try_sandbox():
         raise HTTPException(status_code=401, detail="Unauthorized webhook")
     environment = Environment.SANDBOX if sandbox else Environment.PRODUCTION

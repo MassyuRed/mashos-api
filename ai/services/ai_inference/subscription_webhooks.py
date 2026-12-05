@@ -16,6 +16,7 @@ from google.oauth2 import id_token
 
 from subscription_projection import (
     PurchaseOwnershipConflictError,
+    TestPurchaseNotAllowedError,
     clean_optional_str,
     log_store_notification,
     mark_store_notification_processed,
@@ -33,7 +34,7 @@ from subscription_verifier_ios import (
     is_ios_verification_configured,
     verify_ios_subscription,
 )
-from subscription_webhooks_apple import decode_verified_apple_notification
+from subscription_webhooks_apple import decode_verified_apple_notification, is_apple_sandbox_notification
 
 logger = logging.getLogger("subscription_webhooks")
 
@@ -169,18 +170,23 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
         except PurchaseOwnershipConflictError as exc:
             await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
             return {"ok": True, "conflict": True}
+        except TestPurchaseNotAllowedError:
+            await mark_store_notification_processed(notification.get("id"), processed=True, error_message="test_purchase_not_allowed")
+            return {"ok": True, "logged_only": True}
         except HTTPException:
             raise
         except Exception as exc:
             logger.warning("Google webhook processing failed: %s", type(exc).__name__)
             await _retry_notification(notification.get("id"), "processing_failed")
 
-    @app.post("/subscription/webhooks/apple")
-    async def apple_subscription_webhook(request: Request) -> Dict[str, Any]:
+    async def process_apple_subscription_webhook(request: Request, *, sandbox_only: bool) -> Dict[str, Any]:
         payload = await _read_json_body(request)
         event_id, event_type, outer, tx_payload, renewal_payload = await run_in_threadpool(
             decode_verified_apple_notification, payload,
         )
+        sandbox_notification = is_apple_sandbox_notification(outer)
+        if sandbox_only and not sandbox_notification:
+            raise HTTPException(status_code=401, detail="Apple sandbox notification required.")
         notification = await log_store_notification(
             store="ios",
             event_id=event_id,
@@ -209,6 +215,8 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
                 verified = await verify_ios_subscription(transaction_id=transaction_id, product_id=product_id)
             except IOSVerificationInactive as exc:
                 verified = exc.verified_purchase
+            if sandbox_notification and not verified.is_test_purchase:
+                raise TestPurchaseNotAllowedError("The Apple sandbox receipt did not match the notification.")
 
             user_id = await resolve_user_id_for_purchase(
                 store="ios",
@@ -227,8 +235,19 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
         except PurchaseOwnershipConflictError as exc:
             await mark_store_notification_processed(notification.get("id"), processed=False, error_message=str(exc))
             return {"ok": True, "conflict": True}
+        except TestPurchaseNotAllowedError:
+            await mark_store_notification_processed(notification.get("id"), processed=True, error_message="test_purchase_not_allowed")
+            return {"ok": True, "logged_only": True}
         except HTTPException:
             raise
         except Exception as exc:
             logger.warning("Apple webhook processing failed: %s", type(exc).__name__)
             await _retry_notification(notification.get("id"), "processing_failed")
+
+    @app.post("/subscription/webhooks/apple")
+    async def apple_subscription_webhook(request: Request) -> Dict[str, Any]:
+        return await process_apple_subscription_webhook(request, sandbox_only=False)
+
+    @app.post("/subscription/webhooks/apple/sandbox")
+    async def apple_sandbox_subscription_webhook(request: Request) -> Dict[str, Any]:
+        return await process_apple_subscription_webhook(request, sandbox_only=True)

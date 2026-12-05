@@ -12,6 +12,7 @@ from subscription import (
     SubscriptionTier,
     allowed_myprofile_modes_for_tier,
 )
+from subscription_config import is_test_checkout_owner
 from subscription_store import get_profile_subscription_tier
 from supabase_client import (
     sb_get as _sb_get_shared,
@@ -51,6 +52,10 @@ class PurchaseReconciliationRetry(RuntimeError):
     pass
 
 
+class TestPurchaseNotAllowedError(RuntimeError):
+    pass
+
+
 @dataclass(slots=True)
 class VerifiedPurchase:
     store: str
@@ -71,6 +76,7 @@ class VerifiedPurchase:
     app_user_id_hint: Optional[str] = None
     needs_acknowledge: bool = False
     verification_started_at: Optional[str] = None
+    is_test_purchase: bool = False
 
 
 @dataclass(slots=True)
@@ -581,16 +587,62 @@ async def project_profile_tier(user_id: str) -> CanonicalSubscriptionState:
     return await _reconcile_profile(user_id)
 
 
+def _matches_store_account(purchase_user_id: str, user_id: str) -> bool:
+    owner_user_id = clean_optional_str(user_id)
+    try:
+        return UUID(purchase_user_id) == UUID(owner_user_id or "")
+    except ValueError:
+        return purchase_user_id == owner_user_id
+
+
+def _stored_purchase_is_test(raw_payload: Any) -> bool:
+    if not isinstance(raw_payload, dict):
+        return False
+    transaction = raw_payload.get("transaction_info")
+    status = raw_payload.get("subscription_status")
+    return (
+        isinstance(raw_payload.get("testPurchase"), dict)
+        or (isinstance(transaction, dict) and transaction.get("environment") == "Sandbox")
+        or (isinstance(status, dict) and status.get("environment") == "Sandbox")
+    )
+
+
+async def _has_existing_production_binding(user_id: str, verified_purchase: VerifiedPurchase) -> bool:
+    binding = await find_entitlement_by_store_ref(verified_purchase.store, verified_purchase.store_ref)
+    if not binding:
+        apple = verified_purchase.store == "ios"
+        binding = await find_purchase_claim(
+            store=verified_purchase.store,
+            purchase_token=verified_purchase.purchase_token,
+            transaction_id=verified_purchase.transaction_id if apple else None,
+            original_transaction_id=verified_purchase.original_transaction_id if apple else None,
+        )
+    if not binding or _stored_purchase_is_test(binding.get("raw_payload")):
+        return False
+    owner = clean_optional_str(binding.get("user_id"))
+    return bool(owner and _matches_store_account(owner, user_id))
+
+
 async def persist_verified_purchase(*, user_id: str, verified_purchase: VerifiedPurchase) -> CanonicalSubscriptionState:
+    is_tester = is_test_checkout_owner(user_id)
+    if verified_purchase.is_test_purchase and (
+        not is_tester or normalize_plan_code(verified_purchase.plan_code) != "plus"
+    ):
+        raise TestPurchaseNotAllowedError("This store test purchase is unavailable for this account or plan.")
     purchase_user_id = clean_optional_str(verified_purchase.app_user_id_hint)
-    if purchase_user_id:
-        owner_user_id = clean_optional_str(user_id)
-        try:
-            same_owner = UUID(purchase_user_id) == UUID(owner_user_id or "")
-        except ValueError:
-            same_owner = purchase_user_id == owner_user_id
-        if not same_owner:
-            raise PurchaseOwnershipConflictError("This purchase was created for another Cocolon account.")
+    if verified_purchase.is_test_purchase and not purchase_user_id:
+        purchase_user_id = await resolve_user_id_for_purchase(
+            store=verified_purchase.store,
+            purchase_token=verified_purchase.purchase_token,
+            transaction_id=verified_purchase.transaction_id,
+            original_transaction_id=verified_purchase.original_transaction_id,
+        )
+        if not purchase_user_id:
+            raise TestPurchaseNotAllowedError("This store test purchase is not associated with your account.")
+    if purchase_user_id and not _matches_store_account(purchase_user_id, user_id):
+        raise PurchaseOwnershipConflictError("This purchase was created for another Cocolon account.")
+    if is_tester and not verified_purchase.is_test_purchase and not await _has_existing_production_binding(user_id, verified_purchase):
+        raise TestPurchaseNotAllowedError("Only a store test purchase can be newly linked to this account.")
     return await _reconcile_profile(
         user_id,
         started_at=verified_purchase.verification_started_at,

@@ -115,6 +115,7 @@ REQUIRED_PUBLIC_V1_ROUTE_KEYS = {
     ('GET', '/nexus/emotion-ranking'),
     ('GET', '/subscription/bootstrap'),
     ('GET', '/subscription/me'),
+    ('GET', '/subscription/test-checkout'),
     ('POST', '/subscription/update'),
 }
 

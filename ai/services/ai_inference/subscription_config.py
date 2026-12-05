@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 APPLE_WEBHOOK_PATH = "/subscription/webhooks/apple"
 GOOGLE_WEBHOOK_PATH = "/subscription/webhooks/google"
@@ -42,6 +43,13 @@ EXPECTED_FRONTEND_ENV_NAMES = [
 def clean_optional_str(value: Any) -> Optional[str]:
     s = str(value or "").strip()
     return s or None
+
+
+def is_test_checkout_owner(user_id: str) -> bool:
+    try:
+        return UUID(os.getenv("COCOLON_IAP_TEST_CHECKOUT_USER_ID", "").strip()) == UUID(user_id)
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _first_env(*names: str) -> str:

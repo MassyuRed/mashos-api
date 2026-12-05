@@ -332,7 +332,7 @@ async def build_subscription_release_report(*, public_snapshot: Optional[Dict[st
         "google_verification_ready": google_verification_ready,
         "apple_notifications": {
             "production_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
-            "sandbox_url": _join_url(public_api_base_url, "/subscription/webhooks/apple"),
+            "sandbox_url": _join_url(public_api_base_url, "/subscription/webhooks/apple/sandbox"),
             "app_id_configured": apple_notification_app_id_ready,
         },
         "google_notifications": {
