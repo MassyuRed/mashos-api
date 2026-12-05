@@ -28,6 +28,7 @@ logger = logging.getLogger("subscription_projection")
 CLAIMS_TABLE = "subscription_purchase_claims"
 ENTITLEMENTS_TABLE = "subscription_entitlements"
 NOTIFICATION_LOG_TABLE = "store_notification_log"
+PURCHASE_OWNERSHIP_CONFLICT_MESSAGE = "この購入は別のEmlisアカウントに紐づいています。"
 
 ENTITLEMENT_STATUS_NONE = "none"
 ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER = "legacy_profile_tier"
@@ -563,7 +564,7 @@ async def _reconcile_profile(
     outcome = response.json()
     status = outcome.get("status") if isinstance(outcome, dict) else None
     if status == "conflict":
-        raise PurchaseOwnershipConflictError("This purchase is already linked to another Cocolon account.")
+        raise PurchaseOwnershipConflictError(PURCHASE_OWNERSHIP_CONFLICT_MESSAGE)
     if status == "retry":
         raise PurchaseReconciliationRetry("Purchase state changed during verification.")
     if status != "ok":
@@ -642,7 +643,7 @@ async def persist_verified_purchase(*, user_id: str, verified_purchase: Verified
         if not purchase_user_id:
             raise TestPurchaseNotAllowedError("This store test purchase is not associated with your account.")
     if purchase_user_id and not _matches_store_account(purchase_user_id, user_id):
-        raise PurchaseOwnershipConflictError("This purchase was created for another Cocolon account.")
+        raise PurchaseOwnershipConflictError(PURCHASE_OWNERSHIP_CONFLICT_MESSAGE)
     if (
         (is_tester or is_ios_reviewer)
         and not verified_purchase.is_test_purchase

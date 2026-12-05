@@ -21,6 +21,7 @@ from subscription_bootstrap_store import (
 )
 from subscription_config import get_apple_try_sandbox, is_ios_review_checkout_owner, is_test_checkout_owner
 from subscription_projection import (
+    PURCHASE_OWNERSHIP_CONFLICT_MESSAGE,
     CanonicalSubscriptionState,
     PurchaseOwnershipConflictError,
     PurchaseReconciliationRetry,
@@ -658,9 +659,9 @@ def register_subscription_routes(app: FastAPI) -> None:
                 logger.warning("Failed to query entitlements by store_ref: %s", exc)
 
             if existing_claim and clean_optional_str(existing_claim.get("user_id")) not in {None, user_id}:
-                raise HTTPException(status_code=409, detail=_http_detail("purchase_already_claimed", "This purchase is already linked to another Cocolon account."))
+                raise HTTPException(status_code=409, detail=_http_detail("purchase_already_claimed", PURCHASE_OWNERSHIP_CONFLICT_MESSAGE))
             if existing_entitlement and clean_optional_str(existing_entitlement.get("user_id")) not in {None, user_id}:
-                raise HTTPException(status_code=409, detail=_http_detail("purchase_already_claimed", "This purchase entitlement is already linked to another Cocolon account."))
+                raise HTTPException(status_code=409, detail=_http_detail("purchase_already_claimed", PURCHASE_OWNERSHIP_CONFLICT_MESSAGE))
 
             if existing_claim or existing_entitlement:
                 snapshot = await project_profile_tier(user_id)

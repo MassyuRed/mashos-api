@@ -1148,7 +1148,7 @@ def register_follow_routes(app: FastAPI) -> None:
 
             queued = await enqueue_user_push_notification_jobs(
                 recipient_user_ids=[requested_user_id],
-                title="Cocolon",
+                title="Emlis",
                 body=body_text,
                 data=data_payload,
                 actor_user_id=requester_user_id,
