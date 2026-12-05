@@ -99,8 +99,65 @@ def test_account_profile_me_keeps_tutorial_flags(client, monkeypatch):
     body = response.json()
     assert body["tutorial_completed"] is True
     assert body["tutorial_skipped"] is False
+    assert body["tutorial_intro_seen"] is False
     assert body["push_enabled"] is False
     assert response.headers["X-Cocolon-Contract-Id"] == "account.profile.me.read.v1"
+
+
+def test_account_intro_acknowledgement_is_independent_and_owner_scoped(client, monkeypatch):
+    from httpx import Response
+
+    import api_account_lifecycle as lifecycle
+    import api_account_visibility as visibility
+
+    profiles = {
+        "a": {"tutorial_completed": True, "tutorial_skipped": False, "tutorial_intro_seen": False},
+        "b": {"tutorial_completed": False, "tutorial_skipped": True, "tutorial_intro_seen": False},
+    }
+    writes = []
+
+    async def authenticate(token):
+        return token.removeprefix("token-")
+
+    async def get_profile(path, *, params):
+        assert path == "/rest/v1/profiles"
+        assert "tutorial_intro_seen" in params["select"].split(",")
+        return Response(200, json=[profiles[params["id"].removeprefix("eq.")]])
+
+    async def patch_profile(path, *, params, json, **_options):
+        assert path == "/rest/v1/profiles"
+        user_id = params["id"].removeprefix("eq.")
+        writes.append((user_id, json))
+        profiles[user_id].update(json)
+        return Response(200, json=[profiles[user_id]])
+
+    monkeypatch.setattr(visibility, "_resolve_user_id_from_token", authenticate)
+    monkeypatch.setattr(visibility, "_sb_get", get_profile)
+    monkeypatch.setattr(lifecycle, "sb_patch", patch_profile)
+
+    path = "/account/profile/me"
+    owner_a = {"Authorization": "Bearer token-a"}
+    owner_b = {"Authorization": "Bearer token-b"}
+    acknowledgement = {"tutorial_intro_seen": True}
+    legacy_flags = {"tutorial_completed": True, "tutorial_skipped": False}
+
+    assert client.patch(path, json=acknowledgement).status_code == 401
+    response = client.patch(path, headers=owner_b, json=legacy_flags)
+    assert response.status_code == 200, response.text
+    assert response.json()["tutorial_intro_seen"] is False
+
+    for _ in range(2):
+        response = client.patch(path, headers=owner_a, json={"user_id": "b", **acknowledgement})
+        assert response.status_code == 200, response.text
+        assert response.json()["tutorial_intro_seen"] is True
+        assert response.json()["tutorial_completed"] is True
+    assert client.get(path, headers=owner_a).json()["tutorial_intro_seen"] is True
+    assert client.get(path, headers=owner_b).json()["tutorial_intro_seen"] is False
+
+    assert client.patch(path, headers=owner_a, json={"tutorial_intro_seen": False}).status_code == 422
+    response = client.patch(path, headers=owner_a, json=legacy_flags)
+    assert response.status_code == 200 and response.json()["tutorial_intro_seen"] is True
+    assert writes == [("b", legacy_flags), ("a", acknowledgement), ("a", acknowledgement), ("a", legacy_flags)]
 
 
 def test_account_display_name_availability_returns_contract_headers(client, monkeypatch):

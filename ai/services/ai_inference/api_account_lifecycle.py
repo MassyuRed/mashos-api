@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from hashlib import sha256
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
@@ -26,6 +26,7 @@ class AccountProfileMeResponse(BaseModel):
     push_enabled: bool = True
     tutorial_completed: bool = False
     tutorial_skipped: bool = False
+    tutorial_intro_seen: bool = False
 
 
 class AccountProfileMePatchBody(BaseModel):
@@ -38,6 +39,7 @@ class AccountProfileMePatchBody(BaseModel):
     tutorial_completed: Optional[bool] = None
     tutorial_skipped: Optional[bool] = None
     tutorial_completed_at: Optional[str] = None
+    tutorial_intro_seen: Optional[Literal[True]] = None
 
 
 class AccountDisplayNameAvailabilityResponse(BaseModel):
@@ -256,6 +258,7 @@ async def _update_or_create_profile_me(
     tutorial_completed: Any = _UNSET,
     tutorial_skipped: Any = _UNSET,
     tutorial_completed_at: Any = _UNSET,
+    tutorial_intro_seen: Any = _UNSET,
 ) -> Dict[str, Any]:
     existing = await _fetch_profile_me(user_id)
 
@@ -284,6 +287,8 @@ async def _update_or_create_profile_me(
         update_fields["tutorial_skipped"] = bool(tutorial_skipped)
     if tutorial_completed_at is not _UNSET:
         update_fields["tutorial_completed_at"] = _coerce_optional_text(tutorial_completed_at)
+    if tutorial_intro_seen is True:
+        update_fields["tutorial_intro_seen"] = True
 
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -351,6 +356,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             push_enabled=(bool(row.get("push_enabled")) if row.get("push_enabled") is not None else True),
             tutorial_completed=(bool(row.get("tutorial_completed")) if row.get("tutorial_completed") is not None else False),
             tutorial_skipped=(bool(row.get("tutorial_skipped")) if row.get("tutorial_skipped") is not None else False),
+            tutorial_intro_seen=row.get("tutorial_intro_seen") is True,
         )
 
     @app.patch("/account/profile/me", response_model=AccountProfileMeResponse)
@@ -377,6 +383,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             tutorial_completed=payload.get("tutorial_completed", _UNSET),
             tutorial_skipped=payload.get("tutorial_skipped", _UNSET),
             tutorial_completed_at=payload.get("tutorial_completed_at", _UNSET),
+            tutorial_intro_seen=payload.get("tutorial_intro_seen", _UNSET),
         )
         return AccountProfileMeResponse(
             user_id=me,
@@ -388,6 +395,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             push_enabled=(bool(row.get("push_enabled")) if row.get("push_enabled") is not None else True),
             tutorial_completed=(bool(row.get("tutorial_completed")) if row.get("tutorial_completed") is not None else False),
             tutorial_skipped=(bool(row.get("tutorial_skipped")) if row.get("tutorial_skipped") is not None else False),
+            tutorial_intro_seen=row.get("tutorial_intro_seen") is True,
         )
 
     @app.post("/account/delete", response_model=AccountDeleteResponse)
