@@ -13,6 +13,7 @@ import httpx
 import jwt
 
 from subscription_bootstrap_store import resolve_plan_code_by_product_id
+from subscription_config import get_apple_try_sandbox
 from subscription_projection import (
     VerifiedPurchase,
     clean_optional_str,
@@ -158,10 +159,13 @@ async def _get_apple_bearer_token() -> str:
     return token
 
 
-async def _apple_get(path: str) -> Dict[str, Any]:
+async def _apple_get(path: str, *, sandbox_only: bool = False) -> Dict[str, Any]:
+    try_sandbox = get_apple_try_sandbox()
+    if sandbox_only and not try_sandbox:
+        raise IOSVerificationConfigError("Apple sandbox verification is disabled.")
+
     bearer = await _get_apple_bearer_token()
-    bases = [_APPLE_PRODUCTION_BASE_URL]
-    try_sandbox = str(os.getenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "true")).strip().lower() in {"1", "true", "yes", "on"}
+    bases = [] if sandbox_only else [_APPLE_PRODUCTION_BASE_URL]
     if try_sandbox:
         bases.append(_APPLE_SANDBOX_BASE_URL)
 
@@ -297,7 +301,9 @@ def _verify_sandbox_origin(data: Dict[str, Any], tx_payload: Dict[str, Any], sig
     return True
 
 
-async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[str] = None) -> VerifiedPurchase:
+async def verify_ios_subscription(
+    *, transaction_id: str, product_id: Optional[str] = None, sandbox_only: bool = False,
+) -> VerifiedPurchase:
     tx = clean_optional_str(transaction_id)
     if not tx:
         raise IOSVerificationError("transaction_id is required for iOS verification")
@@ -309,12 +315,12 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
 
     expected_bundle_id = _apple_bundle_id()
     path_transaction = quote(tx, safe="")
-    data = await _apple_get(f"/inApps/v1/subscriptions/{path_transaction}")
+    data = await _apple_get(f"/inApps/v1/subscriptions/{path_transaction}", sandbox_only=sandbox_only)
     apple_status, tx_payload, renewal_payload, signed_tx = _select_last_transaction(data, tx)
     if not tx_payload:
         # Status responses cover all of this customer's groups and list only recent
         # transactions. Resolve a historical restore ID to its original ID first.
-        transaction = await _apple_get(f"/inApps/v1/transactions/{path_transaction}")
+        transaction = await _apple_get(f"/inApps/v1/transactions/{path_transaction}", sandbox_only=sandbox_only)
         previous_signed_tx = transaction.get("signedTransactionInfo") or ""
         previous = decode_apple_jws_payload(previous_signed_tx)
         original_id = clean_optional_str(previous.get("originalTransactionId"))
@@ -332,6 +338,8 @@ async def verify_ios_subscription(*, transaction_id: str, product_id: Optional[s
             raise IOSVerificationError("Apple subscription status for the requested transaction was not found.")
     status = _map_apple_status(apple_status)
     is_test_purchase = _verify_sandbox_origin(data, tx_payload, signed_tx, expected_bundle_id)
+    if sandbox_only and not is_test_purchase:
+        raise IOSVerificationError("Apple did not return a signed sandbox transaction.")
 
     verified_product_id = clean_optional_str(tx_payload.get("productId"))
     if is_test_purchase and not verified_product_id:

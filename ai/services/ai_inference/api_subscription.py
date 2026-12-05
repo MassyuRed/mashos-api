@@ -19,7 +19,7 @@ from subscription_bootstrap_store import (
     can_test_plus_during_sale_hold,
     resolve_plan_code_for_purchase,
 )
-from subscription_config import get_apple_try_sandbox, is_test_checkout_owner
+from subscription_config import get_apple_try_sandbox, is_ios_review_checkout_owner, is_test_checkout_owner
 from subscription_projection import (
     CanonicalSubscriptionState,
     PurchaseOwnershipConflictError,
@@ -358,6 +358,7 @@ async def _refresh_expired_subscription_from_store(
                 verified_purchase = await verify_ios_subscription(
                     transaction_id=store_ref,
                     product_id=clean_optional_str(snapshot.product_id),
+                    sandbox_only=is_ios_review_checkout_owner(user_id),
                 )
             except IOSVerificationInactive as exc:
                 verified_purchase = exc.verified_purchase
@@ -387,7 +388,9 @@ async def _project_subscription_state_for_read(user_id: str) -> CanonicalSubscri
         return await build_subscription_state(user_id)
 
 
-async def _verify_purchase_or_raise(req: SubscriptionUpdateRequest, *, store: str) -> VerifiedPurchase:
+async def _verify_purchase_or_raise(
+    req: SubscriptionUpdateRequest, *, store: str, ios_sandbox_only: bool,
+) -> VerifiedPurchase:
     if store == "android":
         if not clean_optional_str(req.purchase_token):
             raise HTTPException(status_code=400, detail=_http_detail("purchase_token_missing", "purchase_token is required for Android verification."))
@@ -413,6 +416,7 @@ async def _verify_purchase_or_raise(req: SubscriptionUpdateRequest, *, store: st
         return await verify_ios_subscription(
             transaction_id=str(req.transaction_id),
             product_id=clean_optional_str(req.product_id),
+            sandbox_only=ios_sandbox_only,
         )
     except IOSVerificationConfigError as exc:
         raise HTTPException(status_code=503, detail=_http_detail("verification_unavailable", str(exc))) from exc
@@ -594,7 +598,10 @@ def register_subscription_routes(app: FastAPI) -> None:
 
         if verifier_available:
             try:
-                verified_purchase = await _verify_purchase_or_raise(req, store=store)
+                verified_purchase = await _verify_purchase_or_raise(
+                    req, store=store,
+                    ios_sandbox_only=store == "ios" and (req.test_checkout or is_ios_review_checkout_owner(user_id)),
+                )
             except (AndroidVerificationInactive, IOSVerificationInactive) as exc:
                 purchase = exc.verified_purchase
                 if req.test_checkout and not purchase.is_test_purchase:

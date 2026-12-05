@@ -464,7 +464,8 @@ def test_apple_billing_grace_projects_the_verified_access_period(
             stamp(grace_days) if isinstance(grace_days, int) else grace_days
         )
 
-    async def get_status(_):
+    async def get_status(_, *, sandbox_only):
+        assert not sandbox_only
         assert verification_clock == ["start"]
         return {"data": [{"lastTransactions": [{
             "status": apple_status,
@@ -493,8 +494,10 @@ def test_apple_billing_grace_projects_the_verified_access_period(
 
 
 @pytest.mark.parametrize("transaction_id", ["target-original", "target-latest", "target-previous", "unrelated"])
-def test_apple_status_only_projects_the_requested_subscription_lineage(monkeypatch, verification_clock, transaction_id):
+@pytest.mark.parametrize("sandbox_only", [False, True])
+def test_apple_status_only_projects_the_requested_subscription_lineage(monkeypatch, verification_clock, transaction_id, sandbox_only):
     import subscription_verifier_ios as verifier
+    import subscription_webhooks_apple as apple
 
     payloads = {
         "target": {
@@ -510,16 +513,21 @@ def test_apple_status_only_projects_the_requested_subscription_lineage(monkeypat
         "prior": {"transactionId": "target-previous", "originalTransactionId": "target-original", "bundleId": "synthetic.mobile"},
         "renewal": {},
     }
+    if sandbox_only:
+        for key in ("target", "other", "prior"):
+            payloads[key]["environment"] = "Sandbox"
     requests = []
+    signatures = []
+    base = verifier._APPLE_SANDBOX_BASE_URL if sandbox_only else verifier._APPLE_PRODUCTION_BASE_URL
 
-    async def apple_get(path):
-        requests.append(path)
+    async def apple_get(path, *, sandbox_only):
+        requests.append((path, sandbox_only))
         if path == "/inApps/v1/transactions/target-previous":
-            return {"signedTransactionInfo": "prior"}
+            return {"signedTransactionInfo": "prior", "_apple_base_url": base}
         if path == "/inApps/v1/transactions/unrelated":
-            return {"signedTransactionInfo": "other"}
+            return {"signedTransactionInfo": "other", "_apple_base_url": base}
         assert path == f"/inApps/v1/subscriptions/{transaction_id}"
-        return {"data": [
+        return {"_apple_base_url": base, "data": [
             {"subscriptionGroupIdentifier": "target-group", "lastTransactions": [{
                 "originalTransactionId": "target-original", "status": 5,
                 "signedTransactionInfo": "target", "signedRenewalInfo": "renewal",
@@ -538,20 +546,28 @@ def test_apple_status_only_projects_the_requested_subscription_lineage(monkeypat
     monkeypatch.setattr(verifier, "decode_apple_jws_payload", lambda token: payloads.get(token, {}))
     monkeypatch.setattr(verifier, "_apple_bundle_id", lambda: "synthetic.mobile")
     monkeypatch.setattr(verifier, "resolve_plan_code_by_product_id", resolve_plan)
+    monkeypatch.setattr(apple, "verify_apple_sandbox_transaction_signature", lambda **data: signatures.append(data))
+    operation = verifier.verify_ios_subscription(transaction_id=transaction_id, sandbox_only=sandbox_only)
 
     if transaction_id == "unrelated":
         with pytest.raises(verifier.IOSVerificationError, match="does not identify"):
-            asyncio.run(verifier.verify_ios_subscription(transaction_id=transaction_id))
+            asyncio.run(operation)
     else:
         with pytest.raises(verifier.IOSVerificationInactive) as revoked:
-            asyncio.run(verifier.verify_ios_subscription(transaction_id=transaction_id))
+            asyncio.run(operation)
         purchase = revoked.value.verified_purchase
         assert (purchase.status, purchase.original_transaction_id, purchase.app_user_id_hint) == (
             "revoked", "target-original", "target-user",
         )
-    assert requests == [f"/inApps/v1/subscriptions/{transaction_id}"] + (
-        [f"/inApps/v1/transactions/{transaction_id}"] if transaction_id in {"target-previous", "unrelated"} else []
+        assert purchase.is_test_purchase is sandbox_only
+    assert requests == [(f"/inApps/v1/subscriptions/{transaction_id}", sandbox_only)] + (
+        [(f"/inApps/v1/transactions/{transaction_id}", sandbox_only)]
+        if transaction_id in {"target-previous", "unrelated"} else []
     )
+    expected_signatures = [] if not sandbox_only or transaction_id == "unrelated" else (
+        ["prior", "target"] if transaction_id == "target-previous" else ["target"]
+    )
+    assert [proof["signed_tx"] for proof in signatures] == expected_signatures
 
 
 @pytest.mark.parametrize(

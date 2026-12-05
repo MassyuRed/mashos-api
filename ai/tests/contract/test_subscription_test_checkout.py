@@ -118,6 +118,7 @@ def test_review_checkout_purchase_and_restore_use_verified_sandbox_owner(client,
     writes = []
 
     async def verify(**kwargs):
+        assert kwargs["sandbox_only"] is True
         return receipt
 
     async def reconcile(user_id, **kwargs):
@@ -144,6 +145,58 @@ def test_review_checkout_purchase_and_restore_use_verified_sandbox_owner(client,
     assert client.post(endpoint, headers=review_headers, json={**proof, "test_checkout": True}).status_code == 200
     assert client.post(endpoint, headers=review_headers, json=proof).status_code == 200
     assert writes == [REVIEW_OWNER, REVIEW_OWNER]
+
+
+@pytest.mark.parametrize("token,marked,expected", [
+    ("reviewer", False, True), ("tester", True, True), ("tester", False, False),
+    ("other", False, False), ("other", True, None),
+])
+def test_ios_verification_environment_follows_authenticated_checkout_scope(client, checkout, monkeypatch, token, marked, expected):
+    import api_subscription as api
+
+    requests = []
+
+    async def verify(*, transaction_id, product_id, sandbox_only):
+        requests.append(sandbox_only)
+        raise api.IOSVerificationError("fixture error")
+
+    monkeypatch.setenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", REVIEW_OWNER)
+    monkeypatch.setattr(api, "verify_ios_subscription", verify)
+    response = client.post("/subscription/update", headers=_headers(token), json={
+        "platform": "ios", "transaction_id": "synthetic-transaction", "test_checkout": marked,
+    })
+    assert response.status_code == (403 if expected is None else 503)
+    assert requests == ([] if expected is None else [expected])
+
+
+@pytest.mark.parametrize("owner,expected", [(REVIEW_OWNER, True), (TEST_OWNER, False), (OTHER_OWNER, False)])
+def test_expired_ios_review_account_refresh_stays_in_sandbox(checkout, monkeypatch, owner, expected):
+    import api_subscription as api
+    from subscription_projection import CanonicalSubscriptionState, VerifiedPurchase
+
+    old = CanonicalSubscriptionState(
+        user_id=owner, subscription_tier="free", allowed_myprofile_modes=[],
+        store="ios", store_ref="synthetic-expired", expires_at="2000-01-01T00:00:00+00:00",
+    )
+    refreshed = CanonicalSubscriptionState(user_id=owner, subscription_tier="plus", allowed_myprofile_modes=[])
+    receipt = VerifiedPurchase(
+        store="ios", product_id="synthetic.plus", plan_code="plus", status="active",
+        verification_status="verified", store_ref="synthetic-expired", is_test_purchase=expected,
+        app_user_id_hint=owner,
+    )
+
+    async def verify(*, transaction_id, product_id, sandbox_only):
+        assert (transaction_id, sandbox_only) == (old.store_ref, expected)
+        return receipt
+
+    async def persist(*, user_id, verified_purchase):
+        assert user_id == owner and verified_purchase is receipt
+        return refreshed
+
+    monkeypatch.setenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", REVIEW_OWNER)
+    monkeypatch.setattr(api, "verify_ios_subscription", verify)
+    monkeypatch.setattr(api, "persist_verified_purchase", persist)
+    assert asyncio.run(api._refresh_expired_subscription_from_store(owner, old)) is refreshed
 
 
 @pytest.mark.parametrize("inactive", [False, True])
@@ -293,6 +346,8 @@ def test_store_notifications_keep_test_purchases_owner_bound(
         return None
 
     async def verify(**kwargs):
+        if store == "ios":
+            assert kwargs["sandbox_only"] is test_purchase
         return receipt
 
     monkeypatch.setattr(webhooks, "log_store_notification", log_notification)
@@ -365,18 +420,24 @@ def test_google_proof_marks_empty_test_purchase_object(monkeypatch, test_marker)
     assert purchase.is_test_purchase is (test_marker is not None)
 
 
-@pytest.mark.parametrize("server_sandbox,receipt_sandbox,signature_valid,expected", [
-    (True, True, True, True),
-    (False, True, True, None),
-    (True, False, True, None),
-    (True, True, False, None),
-    (False, False, True, False),
+@pytest.mark.parametrize("scoped,server_sandbox,receipt_sandbox,signature_valid,expected", [
+    (False, True, True, True, True),
+    (False, False, True, True, None),
+    (False, True, False, True, None),
+    (False, True, True, False, None),
+    (False, False, False, True, False),
+    (True, True, True, True, True),
+    (True, True, True, False, None),
+    (True, False, False, True, None),
 ])
-def test_apple_test_proof_requires_sandbox_server_and_signature(monkeypatch, server_sandbox, receipt_sandbox, signature_valid, expected):
+def test_apple_test_proof_requires_sandbox_server_and_signature(
+    monkeypatch, scoped, server_sandbox, receipt_sandbox, signature_valid, expected,
+):
     import subscription_verifier_ios as verifier
     import subscription_webhooks_apple as apple
 
-    async def status(_):
+    async def status(_, *, sandbox_only):
+        assert sandbox_only is scoped
         return {
             "_apple_base_url": verifier._APPLE_SANDBOX_BASE_URL if server_sandbox else verifier._APPLE_PRODUCTION_BASE_URL,
             "data": [{"lastTransactions": [{"status": 1, "signedTransactionInfo": "fixture-signed-transaction"}]}],
@@ -412,10 +473,58 @@ def test_apple_test_proof_requires_sandbox_server_and_signature(monkeypatch, ser
     monkeypatch.setattr(verifier, "start_store_verification", time_anchor)
     monkeypatch.setattr(apple, "verify_apple_sandbox_transaction_signature", signature)
 
+    operation = verifier.verify_ios_subscription(transaction_id="synthetic-transaction", sandbox_only=scoped)
     if expected is None:
         with pytest.raises(verifier.IOSVerificationError):
-            asyncio.run(verifier.verify_ios_subscription(transaction_id="synthetic-transaction"))
+            asyncio.run(operation)
     else:
-        purchase = asyncio.run(verifier.verify_ios_subscription(transaction_id="synthetic-transaction"))
+        purchase = asyncio.run(operation)
         assert purchase.is_test_purchase is expected
     assert signatures == ([("fixture-signed-transaction", "synthetic.mobile")] if server_sandbox and receipt_sandbox else [])
+
+
+@pytest.mark.parametrize("sandbox_only,enabled,prod_status,expected_hosts", [
+    (True, True, 401, ("sandbox",)),
+    (True, False, 401, ()),
+    (False, True, 401, ("production",)),
+    (False, True, 404, ("production", "sandbox")),
+    (False, False, 404, ("production",)),
+    (False, True, 200, ("production",)),
+])
+def test_apple_api_environment_uses_sandbox_directly_only_when_scoped(
+    monkeypatch, sandbox_only, enabled, prod_status, expected_hosts,
+):
+    import subscription_verifier_ios as verifier
+
+    async def token():
+        assert expected_hosts
+        return "synthetic"
+
+    attempts = []
+
+    def store_response(request):
+        assert request.url.path == "/inApps/v1/subscriptions/synthetic-transaction"
+        assert request.headers["Authorization"] == "Bearer synthetic"
+        sandbox = request.url.host == httpx.URL(verifier._APPLE_SANDBOX_BASE_URL).host
+        attempts.append("sandbox" if sandbox else "production")
+        return httpx.Response(200 if sandbox else prod_status, json={"data": []})
+
+    monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "true" if enabled else "false")
+    monkeypatch.setattr(verifier, "_get_apple_bearer_token", token)
+    create_client = httpx.AsyncClient
+    transport = httpx.MockTransport(store_response)
+    monkeypatch.setattr(verifier.httpx, "AsyncClient", lambda **kwargs: create_client(transport=transport, **kwargs))
+
+    operation = verifier._apple_get("/inApps/v1/subscriptions/synthetic-transaction", sandbox_only=sandbox_only)
+    if not expected_hosts:
+        with pytest.raises(verifier.IOSVerificationConfigError, match="disabled"):
+            asyncio.run(operation)
+    elif expected_hosts[-1] == "production" and prod_status != 200:
+        with pytest.raises(verifier.IOSVerificationError, match=f"status={prod_status}"):
+            asyncio.run(operation)
+    else:
+        result = asyncio.run(operation)
+        assert result["_apple_base_url"] == (
+            verifier._APPLE_SANDBOX_BASE_URL if expected_hosts[-1] == "sandbox" else verifier._APPLE_PRODUCTION_BASE_URL
+        )
+    assert tuple(attempts) == expected_hosts

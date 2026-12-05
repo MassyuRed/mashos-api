@@ -212,7 +212,9 @@ def register_subscription_webhook_routes(app: FastAPI) -> None:
                 await _retry_notification(notification.get("id"), "ios_verification_not_configured")
 
             try:
-                verified = await verify_ios_subscription(transaction_id=transaction_id, product_id=product_id)
+                verified = await verify_ios_subscription(
+                    transaction_id=transaction_id, product_id=product_id, sandbox_only=sandbox_notification,
+                )
             except IOSVerificationInactive as exc:
                 verified = exc.verified_purchase
             if sandbox_notification and not verified.is_test_purchase:
