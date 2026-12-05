@@ -461,3 +461,27 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
     except PieceContractError:
         return None
     return artifact
+
+
+def saved_original_adjusted_piece(source: PieceSourceSnapshot, text: str):
+    """Package the exact deterministic projection of a current original."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _saved_field_bounds, _selected_feeling_bindings,
+    )
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+    from piece_v2_content_policy import check_existing_detectors, validate_candidate_text
+    from piece_v2_safe_transform import review_piece_source_text
+
+    if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
+        raise unavailable('saved_original_projection_invalid')
+    _saved_field_bounds(source)
+    _selected_feeling_bindings(source, (), ())
+    if type(text) is not str or not text or text == source.original_text:
+        raise unavailable('saved_original_adjustment_invalid')
+    if review_piece_source_text(text).decision != 'unchanged':
+        raise unavailable('existing_safety_detector')
+    check_existing_detectors(text)
+    artifact = PieceArtifact(tuple(text.split('\n\n')), text, hashlib.sha256(text.encode()).hexdigest(),
+                             'short_essay', ('short_essay',))
+    validate_candidate_text(artifact.content_payload())
+    return artifact

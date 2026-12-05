@@ -25,8 +25,11 @@ from piece_v2_contract import (
     PIECE_V2_CONTRACT_VERSIONS, PieceContractError, canonical_sha256_hex,
     validate_piece_text_binding,
 )
-from piece_v2_preview_service import PreparedPiecePreview, _HANDOFF_TYPES, _model_source_request, _project_handoff_source
-from piece_v2_generation import saved_original_literal_piece
+from piece_v2_preview_service import (
+    PreparedPiecePreview, _HANDOFF_TYPES, _model_source_request, _project_handoff_source, _source_texts,
+)
+from piece_v2_generation import saved_original_adjusted_piece, saved_original_literal_piece
+from piece_v2_safe_transform import review_piece_source_text
 from piece_v2_source_adapter import PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff
 from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
 from cocolon_meaning_experience_engine.piece_v1c import (
@@ -133,8 +136,8 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
     There is no success shortcut for private visibility or a paid tier. Source
     and post-format scans are distinct from meaning preservation. Rebuilding
     source meaning/plan uses the existing owners, NOT an author or engine
-    replay. Only the current source-stated role abstraction is accepted as a
-    safety transform; the S7 check must account for every visible proposition.
+    replay. For an adjusted original, derive its exact safe projection from
+    the saved source and check it against the entire artifact.
 
     Contract rejection is a body-free ineligible verdict. An unexpected
     implementation failure remains a fixed temporary-unavailable exception;
@@ -147,12 +150,22 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
         payload, artifact = _artifact(prepared)
         handoff = prepared.handoff
         source = _project_handoff_source(handoff)
+        adjusted = None
+        for text in _source_texts(source):
+            result = review_piece_source_text(text)
+            if result.decision == 'adjusted' and type(handoff) is PieceSavedHandoff:
+                adjusted = saved_original_adjusted_piece(source, result.text)
+                break
+            if _scan(text) or result.decision != 'unchanged':
+                return 'blocked'
+        if _scan(artifact.piece_text) or review_piece_source_text(artifact.piece_text).decision != 'unchanged':
+            return 'blocked'
+        if adjusted is not None:
+            return 'transformed' if adjusted == artifact else 'ineligible'
         from piece_v2_source_adapter import PieceSavedDeepInsightHandoff
         if type(handoff) is PieceSavedDeepInsightHandoff:
             from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
 
-            if any(_scan(text) for text in (source.original.original_text, source.answer_text, artifact.piece_text)):
-                return 'blocked'
             if artifact.format_type != 'short_essay' or artifact.eligible_formats != ('short_essay',):
                 _reject()
             meaning, plan = piece_model_source_plan(_model_source_request(handoff, {'requested_format': None}))
@@ -167,28 +180,16 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
             # Scan both admitted fields before their existing public-role
             # abstraction, without treating Emlis prose or frame metadata as
             # the user's semantic material.
-            person_texts = ([c.explanation for c in (*source.prior_corrections, source.correction)]
-                + [a.answer_text_private for a in source.answer_sources]
-                if type(handoff) is PieceSavedCorrectedHandoff else [source.supplemental.answer_text_private])
-            if _scan(source.original.original_text) or any(_scan(text) for text in person_texts):
-                return 'blocked'
             meaning = build_refined_meaning(PieceGenerationRequest(
                 'piece-refined-safety-review', source, handoff.original.authenticated_owner_id,
                 handoff.original.saved_input_id, handoff.original.source_input_version,
                 tier=handoff.original.subscription_tier))
             plan = _plans(meaning)
-            if _scan(artifact.piece_text):
-                return 'blocked'
             validate_piece_model_preservation(meaning, plan, artifact, allow_bound_editorial=True)
             if artifact.format_type != 'short_essay' or artifact.eligible_formats != ('short_essay',):
                 _reject()
             return 'transformed' if ((meaning.original is not None and meaning.original.role_bindings)
                 or (meaning.supplemental is not None and meaning.supplemental.role_bindings)) else 'ready'
-        # Check the full projected original before any role abstraction. Raw
-        # source is neither replaced by the Piece body nor scanned only after
-        # a potentially unsafe detail has disappeared from public wording.
-        if _scan(source.original_text) or _scan(artifact.piece_text):
-            return 'blocked'
         if type(handoff) is PieceSavedHandoff and saved_original_literal_piece(source) == artifact:
             # Same current saved field and every visible byte must match.
             return 'ready'

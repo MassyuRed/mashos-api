@@ -30,7 +30,9 @@ from piece_v2_contract import (
     canonical_json_bytes, canonical_sha256_hex, saved_original_piece_ref, validate_deep_insight_piece_ref,
     validate_piece_text_binding,
 )
-from piece_v2_generation import generate_piece_candidate, saved_original_literal_piece
+from piece_v2_generation import (
+    PieceSourceSnapshot, generate_piece_candidate, saved_original_adjusted_piece, saved_original_literal_piece,
+)
 from piece_v2_source_adapter import (
     PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff, PieceSavedDeepInsightHandoff,
     PieceSavedSourceAdapter, project_saved_deep_insight_source,
@@ -199,6 +201,52 @@ def _project_handoff_source(handoff):
         return project_saved_original_source(handoff.original, source_stage=
             lineage.get('observation', {}).get('emlis_observation_stage', 'normal_observation'))
     raise _error('PIECE_REQUEST_INVALID')
+
+
+def _source_texts(source) -> tuple[str, ...]:
+    """Plaintext that can reach Piece model preparation from a saved source."""
+    from cocolon_meaning_experience_engine.piece_deep_insight import PieceDeepInsightSourceSnapshot
+    from cocolon_meaning_experience_engine.piece_refined import (
+        PieceCorrectedSourceSnapshot, PieceRefinedSourceSnapshot,
+    )
+
+    if type(source) is PieceSourceSnapshot:
+        return (source.original_text,)
+    if type(source) is PieceDeepInsightSourceSnapshot:
+        return (source.original.original_text, source.answer_text)
+    if type(source) is PieceRefinedSourceSnapshot:
+        return (source.original.original_text, source.supplemental.answer_text_private,
+                *(answer.answer_text_private for answer, _ in source.prior_revisions))
+    if type(source) is PieceCorrectedSourceSnapshot:
+        return (source.original.original_text,
+                *(text for correction in (source.correction, *source.prior_corrections)
+                  for text in (correction.explanation, correction.target_text)),
+                *(answer.answer_text_private for answer in source.answer_sources))
+    raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
+
+
+def _adjusted_original(handoff, value):
+    """Reject unsafe raw sources before model IO, or retain a safe projection."""
+    from piece_v2_content_policy import check_existing_detectors, choose_format
+    from piece_v2_safe_transform import review_piece_source_text
+
+    source = _project_handoff_source(handoff)
+    try:
+        for text in _source_texts(source):
+            review = review_piece_source_text(text)
+            if review.decision == 'unchanged':
+                check_existing_detectors(text)
+                continue
+            if review.decision != 'adjusted' or type(handoff) is not PieceSavedHandoff:
+                raise _error('PIECE_SAFETY_UNAVAILABLE')
+            artifact = saved_original_adjusted_piece(source, review.text)
+            choose_format(tier=handoff.original.subscription_tier, requested=value['requested_format'],
+                          eligible=artifact.eligible_formats, recommended=artifact.format_type)
+            return artifact
+    except PieceContractError as exc:
+        code = 'PIECE_FORMAT_NOT_ELIGIBLE' if exc.detail in _FORMAT_FAILURES else 'PIECE_SAFETY_UNAVAILABLE'
+        raise _error(code) from None
+    return None
 
 
 async def _resolve_handoff(adapter, authorization, source_ref):
@@ -459,10 +507,10 @@ class PiecePreviewService:
             expected = _source_ref_from_lineage(lineage)
             if source_ref != expected:
                 raise _error('PIECE_CONFLICT')
-            literal = None
+            source_artifact = _adjusted_original(handoff, value)
             if _model_input is _APPLICATION_MODEL:
-                literal = _literal_original(handoff, value)
-                selected = None if literal is not None else self._selected_model()
+                source_artifact = source_artifact or _literal_original(handoff, value)
+                selected = None if source_artifact is not None else self._selected_model()
                 _model_input = None
                 if selected is not None:
                     from cocolon_meaning_experience_engine.piece_semantic_admission import PieceModelInputV1
@@ -475,7 +523,7 @@ class PiecePreviewService:
                     if getattr(receipt, 'status', None) in _MODEL_UNAVAILABLE:
                         raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
                     _model_input = PieceModelInputV1(model_request, receipt)
-            prepared = self._assemble_original(handoff, value, _model_input, literal=literal)
+            prepared = self._assemble_original(handoff, value, _model_input, source_artifact=source_artifact)
             current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
             if current != handoff:
                 raise _error('PIECE_CONFLICT')
@@ -490,11 +538,11 @@ class PiecePreviewService:
 
     @staticmethod
     def _assemble_original(handoff, value, model_input, *, visual_plus_editor: bool = False,
-                           fixed_image_format: bool = False, literal=None) -> PreparedPiecePreview:
+                           fixed_image_format: bool = False, source_artifact=None) -> PreparedPiecePreview:
         original = handoff.original
         fit = value.get('fit')
         try:
-            candidate = literal.as_candidate() if literal is not None else generate_piece_candidate(
+            candidate = source_artifact.as_candidate() if source_artifact is not None else generate_piece_candidate(
                 _project_handoff_source(handoff),
                 authenticated_owner_id=original.authenticated_owner_id,
                 tier=original.subscription_tier, requested_format=value['requested_format'],
@@ -1104,11 +1152,11 @@ class PiecePreviewService:
                         fixed_image_format=True)
                 except PieceContractError:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
-            literal = _literal_original(handoff, value)
-            selected = None if literal is not None else self._selected_model()
+            source_artifact = _adjusted_original(handoff, value) or _literal_original(handoff, value)
+            selected = None if source_artifact is not None else self._selected_model()
             fit_base = None
             if fit is not None:
-                if selected is None:
+                if selected is None and source_artifact is None:
                     raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
                 fit_base = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
                 _current_stored_format(fit_base, handoff.original.subscription_tier)
@@ -1145,7 +1193,7 @@ class PiecePreviewService:
                 try:
                     prepared = None if model_unavailable else self._assemble_original(
                         handoff, value, model_input, visual_plus_editor=visual_plus_editor,
-                        fixed_image_format=fixed_image_format, literal=literal)
+                        fixed_image_format=fixed_image_format, source_artifact=source_artifact)
                 finally:
                     set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
             except PieceContractError as exc:
@@ -1162,7 +1210,8 @@ class PiecePreviewService:
                     latest = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
                     if current != handoff or latest != fit_base:
                         raise _error('PIECE_CONFLICT')
-                    require_current_piece_model_source(selected)
+                    if selected is not None:
+                        require_current_piece_model_source(selected)
                     if require_current is not None:
                         require_current()
                     raise _error('PIECE_FORMAT_NOT_ELIGIBLE')
