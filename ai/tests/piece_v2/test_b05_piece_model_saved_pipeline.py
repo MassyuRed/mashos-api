@@ -14,8 +14,59 @@ import pytest
 from piece_model_source import (CMEE_9B_SELECTOR, CMEE_SELECTOR, NINE_B_MODEL, NINE_B_PROVIDER,
                                 Shared4BPieceModelSource, SharedPieceModelSource)
 from piece_v2_contract import PieceContractError
-from test_cmee_piece_request_saved_pipeline import saved_piece_db, _run_saved_request
+from test_cmee_piece_request_saved_pipeline import (
+    saved_piece_db, _finish_saved_request, _prepare_saved_request, _run_saved_request,
+)
 from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_refined_pipeline
+
+
+@pytest.mark.parametrize(('memo', 'action', 'expected'), [
+    ('テスト', '', 'テスト'),
+    ('テスト。', '', 'テスト。'),
+    ('散歩した', '', '散歩した'),
+    ('今日は少し悲しかった', '', '今日は少し悲しかった'),
+    ('', '疲れた', '疲れた'),
+    ('朝', '', '朝'),
+])
+def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
+        saved_piece_db, monkeypatch, memo, action, expected):
+    def unexpected_model():
+        pytest.fail('A literal Piece must not ask the model to add words')
+
+    monkeypatch.setattr('piece_model_source.application_piece_model_source', unexpected_model)
+    record = dict(id='original-literal-line',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='weak')])
+    prepared = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier='free',
+                                      receive_questions=False)
+    result = _finish_saved_request(saved_piece_db, monkeypatch, prepared, expected_piece_author_calls=0)
+    assert result['detail']['piece_text'] == expected
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+
+
+@pytest.mark.parametrize(('memo', 'action'), [
+    ('今朝は資料を', ''),
+    ('それを読む', ''),
+    ('明日どこに行きますか', ''),
+    ('友人の田中さんに連絡した', ''),
+    ('test@example.test', ''),
+    ('password=example-value', ''),
+    ('テスト', '散歩した'),
+    ('。', ''),
+    ('', ''),
+])
+def test_literal_piece_requires_an_eligible_single_saved_line(memo, action):
+    from piece_v2_generation import PieceSourceSnapshot, saved_original_literal_piece
+    from piece_v2_contract import canonical_json_bytes
+
+    record = dict(id='literal-source', created_at='2026-12-05T00:00:00Z', memo=memo,
+                  memo_action=action, category=['生活'], emotions=['平穏'],
+                  emotion_details=[dict(type='平穏', strength='weak')])
+    source = PieceSourceSnapshot('literal-owner', record['id'], 'emlis.current_input_bundle.v1',
+        '\n\n'.join(field for field in (memo, action) if field), saved_original_json=canonical_json_bytes(record))
+    assert saved_original_literal_piece(source) is None
 
 
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):

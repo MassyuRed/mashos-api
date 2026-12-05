@@ -7,6 +7,7 @@ authenticate callers, create records, consume quota or enable a public route.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import re
 from piece_v2_content_policy import unavailable, validate_source_meaning_preservation
 from cocolon_meaning_experience_engine.piece_source import (
@@ -412,3 +413,51 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
     validate = validate_refined_preservation if refined else validate_source_meaning_preservation
     validate(expected_meaning, expected_plan, outcome.artifact)
     return outcome.artifact.as_candidate()
+
+
+def saved_original_literal_piece(source: PieceSourceSnapshot):
+    """Retain a standalone saved line whose wording does not support editing."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+        build_piece_source_meaning,
+    )
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact, compile_piece_artifact_plan
+    from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
+    from piece_v2_contract import PieceContractError
+    from piece_v2_expression import _DEPENDENT_START
+
+    if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
+        return None
+    text = source.original_text.strip()
+    word = text[:-1] if text.endswith('。') else text
+    short_label = len(word) < ENVELOPES['quote'][0] and word.isalnum()
+    if (not text or (not short_label and re.search(r'[。！？!?]', text))
+            or not any(character.isalpha() for character in text)
+            or any(character in text for character in '\r\n「」『』"“”')
+            or _DEICTIC.search(text) or _DEPENDENT_START.search(text)
+            or _OMITTED_ACCOUNT_QUESTION.search(text)
+            or re.search(r'(?:[をへ]|(?:ます|です|ました)(?:か|が)|(?:から|ので|けれど))\Z', text)):
+        return None
+    try:
+        meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,
+            expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)
+        compile_piece_artifact_plan(meaning)
+        return None
+    except PieceContractError as error:
+        if error.detail not in ('source_line_mid_sentence', 'complete_sentence_required',
+                                'expression_meaning_not_admitted'):
+            return None
+    try:
+        # Only one original field can be used. Identity/commitment validation
+        # still belongs to the saved source adapter and the issuance fence.
+        _, _, fields = _saved_field_bounds(source)
+        if len(fields) != 1 or _role_bindings(text):
+            return None
+        _selected_feeling_bindings(source, (), ())
+        check_existing_detectors(source.original_text)
+        artifact = PieceArtifact((text,), text, hashlib.sha256(text.encode()).hexdigest(),
+                                 'short_essay', ('short_essay',))
+        validate_candidate_text(artifact.content_payload())
+    except PieceContractError:
+        return None
+    return artifact

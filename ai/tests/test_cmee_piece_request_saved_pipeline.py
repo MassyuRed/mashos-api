@@ -164,7 +164,8 @@ def load_legacy_piece_detail(db, owner, piece_id, params):
 
 
 def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
-                          defer_image_quota=False, preview_key='ar04-preview', fixed_image_format=False):
+                          defer_image_quota=False, preview_key='ar04-preview', fixed_image_format=False,
+                          expected_piece_author_calls=1):
     """Resume the same qualified source through preview/save/owner reread.
 
     All source and lineage checks happen before candidate acquisition. The
@@ -243,7 +244,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
                  expected_subscription_tier=tier, load_record=load_preview, rpc=rpc,
                  fixed_image_format=fixed_image_format)
     first = asyncio.run(preview.issue_original('Bearer ' + token, request, **issue))
-    assert counts['piece_author'] == counts['piece_review'] == counts['preview_rpc'] == 1
+    assert counts['piece_author'] == expected_piece_author_calls
+    assert counts['piece_review'] == counts['preview_rpc'] == 1
     if visual_selection is not None:
         edited = asyncio.run(PiecePreviewService(source_adapter=adapter).mutate_original_visual(
             'Bearer ' + token, authenticated_user_id=owner, preview_id=first['preview_id'],
@@ -292,7 +294,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
         if key in first:
             assert first[key] == detail[key]
     assert '記録を受け取りました。' not in detail['piece_text']
-    expected_counts = dict(synthetic_emlis_provider=1, piece_author=1, piece_review=1, preview_rpc=1, save_rpc=2)
+    expected_counts = dict(synthetic_emlis_provider=1, piece_author=expected_piece_author_calls,
+                           piece_review=1, preview_rpc=1, save_rpc=2)
     if visual_selection is not None:
         expected_counts.update(piece_review=2, visual_rpc=1)
     assert counts == expected_counts

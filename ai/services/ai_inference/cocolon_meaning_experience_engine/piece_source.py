@@ -1623,9 +1623,7 @@ def bound_future_concern_source_topics(record):
     return {memo: concern.span('topic'), action: thinking.span('topic')}
 
 
-def _saved_field_projection(source, *, bound_complete_clause=False,
-                            original_memo_only=False,
-                            select_long_memo=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
+def _saved_field_bounds(source):
     """Map exact stored field strings into a non-narrative text working view.
 
     Offsets in PieceSentenceMeaning are view-relative. EvidenceRef scalar
@@ -1634,7 +1632,6 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
     and committed in the envelope identity, including nulls and metadata.
     """
     from piece_v2_contract import canonical_json_bytes
-    from piece_v2_generation import _is_unpunctuated_open_focus, _sentences
     try:
         payload = source.saved_original_json
         if type(payload) is not bytes:
@@ -1671,10 +1668,19 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         cursor += len(text)
     if not parts or source.original_text != '\n\n'.join(parts):
         raise unavailable('saved_original_projection_mismatch')
+    return record, parts, tuple(spans)
+
+
+def _saved_field_projection(source, *, bound_complete_clause=False,
+                            original_memo_only=False,
+                            select_long_memo=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
+    from piece_v2_generation import _is_unpunctuated_open_focus, _sentences
+
+    record, parts, spans = _saved_field_bounds(source)
     if select_long_memo:
         # The selected paragraph is parsed separately against this complete
         # bound record. The original fields still own all evidence offsets.
-        return tuple(spans), None
+        return spans, None
     if original_memo_only:
         if len(spans) != 2 or bound_complete_clause:
             raise unavailable('piece_memo_selection_invalid')
@@ -1695,7 +1701,7 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
                    linked_action_marker=(marker or '') if key == 'memo_action' else '',
                    saved_paragraphs=True, allow_written_labels=True,
                    unpunctuated_open_focus=open_focus if key == 'memo' else None)
-    return tuple(spans), open_focus
+    return spans, open_focus
 
 
 def _validated_self_insight_mode(tags: list, details: list) -> bool:

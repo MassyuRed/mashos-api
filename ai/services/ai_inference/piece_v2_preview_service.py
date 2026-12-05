@@ -30,7 +30,7 @@ from piece_v2_contract import (
     canonical_json_bytes, canonical_sha256_hex, saved_original_piece_ref, validate_deep_insight_piece_ref,
     validate_piece_text_binding,
 )
-from piece_v2_generation import generate_piece_candidate
+from piece_v2_generation import generate_piece_candidate, saved_original_literal_piece
 from piece_v2_source_adapter import (
     PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff, PieceSavedDeepInsightHandoff,
     PieceSavedSourceAdapter, project_saved_deep_insight_source,
@@ -145,6 +145,12 @@ def _prepare_model_inputs(handoff, value):
     except ValueError as exc:
         raise _error('PIECE_FORMAT_NOT_ELIGIBLE' if str(exc) == 'piece_model_format_not_supported'
                      else 'PIECE_SOURCE_NOT_ELIGIBLE') from None
+
+
+def _literal_original(handoff, value):
+    if type(handoff) is PieceSavedHandoff and value['requested_format'] is None and 'fit' not in value:
+        return saved_original_literal_piece(_project_handoff_source(handoff))
+    return None
 
 
 def _error(code: str) -> PieceContractError:
@@ -453,8 +459,10 @@ class PiecePreviewService:
             expected = _source_ref_from_lineage(lineage)
             if source_ref != expected:
                 raise _error('PIECE_CONFLICT')
+            literal = None
             if _model_input is _APPLICATION_MODEL:
-                selected = self._selected_model()
+                literal = _literal_original(handoff, value)
+                selected = None if literal is not None else self._selected_model()
                 _model_input = None
                 if selected is not None:
                     from cocolon_meaning_experience_engine.piece_semantic_admission import PieceModelInputV1
@@ -467,7 +475,7 @@ class PiecePreviewService:
                     if getattr(receipt, 'status', None) in _MODEL_UNAVAILABLE:
                         raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
                     _model_input = PieceModelInputV1(model_request, receipt)
-            prepared = self._assemble_original(handoff, value, _model_input)
+            prepared = self._assemble_original(handoff, value, _model_input, literal=literal)
             current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
             if current != handoff:
                 raise _error('PIECE_CONFLICT')
@@ -482,12 +490,12 @@ class PiecePreviewService:
 
     @staticmethod
     def _assemble_original(handoff, value, model_input, *, visual_plus_editor: bool = False,
-                           fixed_image_format: bool = False) -> PreparedPiecePreview:
+                           fixed_image_format: bool = False, literal=None) -> PreparedPiecePreview:
         original = handoff.original
-        source = _project_handoff_source(handoff)
         fit = value.get('fit')
         try:
-            candidate = generate_piece_candidate(source,
+            candidate = literal.as_candidate() if literal is not None else generate_piece_candidate(
+                _project_handoff_source(handoff),
                 authenticated_owner_id=original.authenticated_owner_id,
                 tier=original.subscription_tier, requested_format=value['requested_format'],
                 **({'layout_fit_max_characters': fit['max_characters']} if fit is not None else {}),
@@ -1096,7 +1104,8 @@ class PiecePreviewService:
                         fixed_image_format=True)
                 except PieceContractError:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
-            selected = self._selected_model()
+            literal = _literal_original(handoff, value)
+            selected = None if literal is not None else self._selected_model()
             fit_base = None
             if fit is not None:
                 if selected is None:
@@ -1136,7 +1145,7 @@ class PiecePreviewService:
                 try:
                     prepared = None if model_unavailable else self._assemble_original(
                         handoff, value, model_input, visual_plus_editor=visual_plus_editor,
-                        fixed_image_format=fixed_image_format)
+                        fixed_image_format=fixed_image_format, literal=literal)
                 finally:
                     set_metric('piece_preview_candidate_ms', round((perf_counter() - started) * 1000, 2))
             except PieceContractError as exc:

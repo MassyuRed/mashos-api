@@ -26,6 +26,7 @@ from piece_v2_contract import (
     validate_piece_text_binding,
 )
 from piece_v2_preview_service import PreparedPiecePreview, _HANDOFF_TYPES, _model_source_request, _project_handoff_source
+from piece_v2_generation import saved_original_literal_piece
 from piece_v2_source_adapter import PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff
 from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
 from cocolon_meaning_experience_engine.piece_v1c import (
@@ -188,6 +189,9 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
         # a potentially unsafe detail has disappeared from public wording.
         if _scan(source.original_text) or _scan(artifact.piece_text):
             return 'blocked'
+        if type(handoff) is PieceSavedHandoff and saved_original_literal_piece(source) == artifact:
+            # Same current saved field and every visible byte must match.
+            return 'ready'
         owner = handoff.original.authenticated_owner_id
         try:
             return _review_original_artifact(source, owner, payload, artifact)
