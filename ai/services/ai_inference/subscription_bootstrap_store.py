@@ -340,6 +340,11 @@ async def _fetch_runtime_settings() -> Optional[Dict[str, Any]]:
     return rows[0] if rows else None
 
 
+async def is_public_subscription_sale_open() -> bool:
+    settings = await _fetch_runtime_settings()
+    return bool(settings and settings.get("sales_enabled") is True)
+
+
 async def can_test_plus_during_sale_hold() -> bool:
     settings = await _fetch_runtime_settings()
     if not settings or settings.get("sales_enabled") is not False:

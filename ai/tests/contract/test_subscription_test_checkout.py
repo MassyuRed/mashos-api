@@ -163,6 +163,9 @@ def test_unmarked_observer_cannot_create_real_purchase_for_test_owner(client, ch
     }
     endpoint = "/subscription/update"
     assert client.post(endpoint, headers=_headers("tester", "android"), json=proof).status_code == 403
+    checkout["sale_row"] = None
+    assert client.post(endpoint, headers=_headers("tester", "android"), json=proof).status_code == 403
+    checkout["sale_row"] = {"sales_enabled": False}
     binding = {"user_id": TEST_OWNER, "raw_payload": {"testPurchase": {}}}
     assert client.post(endpoint, headers=_headers("tester", "android"), json=proof).status_code == 403
     assert writes == []
@@ -171,23 +174,32 @@ def test_unmarked_observer_cannot_create_real_purchase_for_test_owner(client, ch
     assert client.post(endpoint, headers=_headers("tester", "android"), json=proof).status_code == 200
     assert writes == [TEST_OWNER]
 
-    receipt.app_user_id_hint = OTHER_OWNER
     binding = None
+    checkout["sale_row"] = {"sales_enabled": True}
+    assert client.post(endpoint, headers=_headers("tester", "android"), json=proof).status_code == 200
+    assert writes == [TEST_OWNER, TEST_OWNER]
+
+    checkout["sale_row"] = {"sales_enabled": False}
+    receipt.app_user_id_hint = OTHER_OWNER
     assert client.post(endpoint, headers=_headers("other", "android"), json=proof).status_code == 200
-    assert writes == [TEST_OWNER, OTHER_OWNER]
+    assert writes == [TEST_OWNER, TEST_OWNER, OTHER_OWNER]
 
 
 @pytest.mark.parametrize("store", ["ios", "android"])
-@pytest.mark.parametrize("test_purchase,owner", [
-    (False, TEST_OWNER),
-    (True, OTHER_OWNER),
-    (True, TEST_OWNER),
-    (False, OTHER_OWNER),
+@pytest.mark.parametrize("test_purchase,owner,public_sales_open,allowed", [
+    (False, TEST_OWNER, False, False),
+    (True, OTHER_OWNER, False, False),
+    (True, TEST_OWNER, False, True),
+    (False, OTHER_OWNER, False, True),
+    (False, TEST_OWNER, True, True),
 ])
-def test_store_notifications_keep_test_purchases_owner_bound(client, checkout, monkeypatch, store, test_purchase, owner):
+def test_store_notifications_keep_test_purchases_owner_bound(
+    client, checkout, monkeypatch, store, test_purchase, owner, public_sales_open, allowed,
+):
     import subscription_projection as projection
     import subscription_webhooks as webhooks
 
+    checkout["sale_row"] = {"sales_enabled": public_sales_open}
     receipt = projection.VerifiedPurchase(
         store=store, product_id="synthetic.plus", plan_code="plus", status="active",
         verification_status="verified", store_ref="synthetic-store-ref",
@@ -244,7 +256,6 @@ def test_store_notifications_keep_test_purchases_owner_bound(client, checkout, m
             json={"developerNotification": {}, "subscriptionNotification": {"purchaseToken": "synthetic-token"}},
         )
 
-    allowed = test_purchase == (owner == TEST_OWNER)
     assert response.status_code == 200
     assert response.json() == {"ok": True, "processed" if allowed else "logged_only": True}
     assert writes == ([owner] if allowed else [])

@@ -12,6 +12,7 @@ from subscription import (
     SubscriptionTier,
     allowed_myprofile_modes_for_tier,
 )
+from subscription_bootstrap_store import is_public_subscription_sale_open
 from subscription_config import is_test_checkout_owner
 from subscription_store import get_profile_subscription_tier
 from supabase_client import (
@@ -641,7 +642,12 @@ async def persist_verified_purchase(*, user_id: str, verified_purchase: Verified
             raise TestPurchaseNotAllowedError("This store test purchase is not associated with your account.")
     if purchase_user_id and not _matches_store_account(purchase_user_id, user_id):
         raise PurchaseOwnershipConflictError("This purchase was created for another Cocolon account.")
-    if is_tester and not verified_purchase.is_test_purchase and not await _has_existing_production_binding(user_id, verified_purchase):
+    if (
+        is_tester
+        and not verified_purchase.is_test_purchase
+        and not await is_public_subscription_sale_open()
+        and not await _has_existing_production_binding(user_id, verified_purchase)
+    ):
         raise TestPurchaseNotAllowedError("Only a store test purchase can be newly linked to this account.")
     return await _reconcile_profile(
         user_id,
