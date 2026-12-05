@@ -1207,6 +1207,32 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     assert selected.candidate.text.endswith(revised)
 
 
+@pytest.mark.parametrize(("theme", "scene", "angle", "draft", "revised"), [
+    ("人間関係", "contact_channel", "priority",
+     "相手の状況の何を確かめ、誰に最初に伝えますか？",
+     "伝え方を決めるとき、相手の状況のどんな点を重視しますか？"),
+    ("自分の価値観", "money", "priority",
+     "何を見直し、どの使い道を先に選びますか？",
+     "どの使い道を優先するか、何を目安に決めますか？"),
+    ("仕事・学び", "transfer", "cue",
+     "作業のどの条件を確認し、何から試しますか？",
+     "実際の作業のどんな条件を学んだ手順と照らし合わせますか？"),
+    ("日々の過ごし方", "rest_day", "boundary",
+     "用事をどこまで進め、いつ休みますか？",
+     "休める時間を残すには、用事を何件くらいまで入れますか？"),
+    ("これからのこと", "first_step", "cue",
+     "今の状況の何を見直し、何から始めますか？",
+     "最初の一歩を決める前に、今の状況のどんな点を確かめますか？"),
+])
+def test_theme_repairs_two_answers_about_checking_and_acting(theme, scene, angle, draft, revised):
+    selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
+    assert len(calls) == 3
+    assert calls[2][0].startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert calls[2][1]["body"] == revised
+    assert selected.candidate.text.endswith(revised)
+    assert selected.candidate.question_key == _theme_position_key(theme, scene, angle)
+
+
 @pytest.mark.parametrize("body", [
     "どちらの方法で伝えるか、何を目安に決めますか？",
     "どちらの方法で伝えるかを考え、何を目安に決めますか？",
@@ -1229,6 +1255,9 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "いつまでに伝えるかを決めるとき、何を重視しますか？",
     "いつ話を切り出すかを考え、何を目安に決めますか？",
     "どこで相談するかを考え、何を目安に決めますか？",
+    "いつまでに届くか確かめて、相手に何を伝えますか？",
+    "どの条件が当てはまるか確認して、何から試しますか？",
+    "どこまで進められるかを見直し、いつ休みますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
@@ -1359,6 +1388,40 @@ def test_theme_replays_redundant_production_question_through_the_independent_rea
     assert result.candidate.text == f"{scene}、{revised}"
     assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle_id)
     assert result.candidate.text.count("？") == 1
+
+
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "draft", "body"), [
+    ("人間関係", "thanks", "boundary", "品物にどのくらいまでなら無理なくお金を使えますか？",
+     "いくらまでなら無理なく使えますか？"),
+    ("日々の過ごし方", "short_day", "priority", "やりたいことが重なったら、残すものを何を目安に選びますか？",
+     "やりたいことが重なったら、残すものは何を目安に選びますか？"),
+    ("日々の過ごし方", "meal", "priority", "短時間で作れそうな料理から、その日の献立を何を目安に選びますか？",
+     "短時間で作れそうな料理から、何を目安にその日の献立を選びますか？"),
+    ("日々の過ごし方", "move", "priority", "空いている時間帯が複数あるとしたら、自分が動きやすい時間を何を手がかりに選びますか？",
+     "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？"),
+])
+def test_theme_edits_awkward_catalog_bodies_before_reading(theme, scene_id, angle, draft, body):
+    result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene_id, angle))
+    (_, writer), (reader_system, reader) = calls
+    assert reader_system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert writer["form"] == reader["body"] == body
+    assert result.candidate.text == f"{reader['scene']}、{body}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle)
+
+
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "body"), [
+    ("仕事・学び", "sources", "change", "同じ課題について、異なる手順を勧める二つの資料を見つけたとき",
+     "片方の手順で進めてみて、どんなことが起きたらもう片方に切り替えますか？"),
+    ("これからのこと", "route_change", "first_action", "目標に向けた今の進め方を変えようか迷ったとき",
+     "別の進め方を少し試すなら、最初にどんなことをしますか？"),
+])
+def test_theme_clarifies_scene_without_changing_the_position(theme, scene_id, angle, scene, body):
+    result, calls = theme_run(theme, body, choose_theme=select_theme_angle(scene_id, angle))
+    (_, writer), (_, reader) = calls
+    assert writer["scene"] == reader["scene"] == scene
+    assert writer["form"] == reader["body"] == body
+    assert result.candidate.text == f"{scene}、{body}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle)
 
 
 def test_theme_does_not_erase_a_condition_from_a_similar_question():

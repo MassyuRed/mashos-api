@@ -582,18 +582,26 @@ _CALENDAR_TIME_ADVERB = re.compile(
 # number, an interval's nominal suffix, or an unpunctuated continuation as
 # proof. Digits and units remain source text: no duration/date calculation,
 # numeral normalization, inferred author, or nominal referent is introduced.
+_WRITTEN_DURATION = r'[0-9０-９〇零一二三四五六七八九十百千万]+(?:秒|分|時|日|週|[かヶ箇]月|年)間'
 _DURATION_TIME_ADVERB = re.compile(
-    r'(?P<adverb>これから)[、，,]?[ \t\u3000]*'
-    r'[0-9０-９]+(?:秒|分|時|日|週|[かヶ箇]月|年)間'
-    r'[ \t\u3000]*[、，,][ \t\u3000]*(?=[^、，,。！？!? \t\u3000])')
+    r'(?P<adverb>これから)[、，,]?[ \t\u3000]*' + _WRITTEN_DURATION
+    + r'[ \t\u3000]*[、，,][ \t\u3000]*(?=[^、，,。！？!? \t\u3000])')
 
-# A clause-opening このあと / この後 means later in the writer's time.
-# Require an explicit separator or a following time/order adverb. Nominal
-# uses such as このあとの予定 or この後半 are still reference candidates.
+# A clause-opening prospective time phrase needs its own boundary. Unlike
+# このあと, これから can mean "from this". Require a written forward action
+# after a comma or order adverb, and preserve the separate calendar and
+# duration readers above.
+_NEXT_STEP_ADVERB = r'(?:初めて|はじめて|まず|すぐ|一度|改めて|あらためて)'
+_TIME_CONTINUATION = r'[^、，,。！？!? \t\u3000]'
+_MARKED_PROSPECTIVE_ACCOUNT = (
+    r'[^を、，,。！？!?「」『』\r\n]+を(?:確認|整理|準備|練習|相談|点検)'
+    r'(?:する|しない|します|しません)[。！!]\Z')
 _IMMEDIATE_FUTURE_TIME_ADVERB = re.compile(
-    r'(?P<adverb>この(?:あと|後))'
-    r'(?=[、，,][ \t\u3000]*[^、，,。！？!? \t\u3000]'
-    r'|[ \t\u3000]*(?:初めて|はじめて|まず|すぐ|一度|改めて|あらためて))')
+    r'(?P<adverb>この(?:あと|後)(?=(?:は[、，,]?|[、，,])[ \t\u3000]*' + _TIME_CONTINUATION
+    + r'|[ \t\u3000]*' + _NEXT_STEP_ADVERB + r')'
+    r'|これから(?=(?:[ \t\u3000]*' + _NEXT_STEP_ADVERB
+    + r'|[、，,])[ \t\u3000]*(?!毎(?:日|週|月|年|朝|晩)|' + _WRITTEN_DURATION
+    + r'|取り?出|取り?外)' + _MARKED_PROSPECTIVE_ACCOUNT + r'))')
 
 
 def _calendar_time_adverb_span(sentence: str) -> tuple[int, int] | None:

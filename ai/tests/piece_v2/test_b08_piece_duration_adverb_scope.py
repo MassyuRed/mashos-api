@@ -97,7 +97,7 @@ def test_actual_nominal_binding_is_separate_from_numeric_duration():
     'ただ、これから3日間分を取り出すかはまだ決めていない。',
     'ただ、これから3日間だけ続けるかはまだ決めていない。',
     'ただ、これから3日間続けるかはまだ決めていない。',
-    'ただ、これから三日間、続けるかはまだ決めていない。',
+    'ただ、これから三日間の予定を考えている。',
     'ただ、これから3日、続けるかはまだ決めていない。',
     'ただ、これから3月間、続けるかはまだ決めていない。',
     'ただ、これから3人、選ぶかはまだ決めていない。',
@@ -213,13 +213,12 @@ def test_exact_canonical_text_reaches_both_existing_layouts(ratio):
     '私はこれから3日間、見たい。',
     '僕はこれから3日間、見たい。',
 ))
-def test_short_statement_still_obeys_existing_content_envelope(text):
-    out = outcome(text)
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
+def test_short_statement_is_kept_without_padding(text):
+    out = assert_body(text, text.replace('は', 'は、', 1))
+    assert out.artifact.format_type == 'short_essay'
 
 
-@pytest.mark.parametrize('number', ('0', '003', '12', '３', '２４', '3４'))
+@pytest.mark.parametrize('number', ('0', '003', '12', '３', '２４', '3４', '三', '十二'))
 def test_written_number_is_preserved_without_normalization_or_date_inference(number):
     tail = 'ただ、これから' + number + '日間、続けるかはまだ決めていない。'
     assert_body(FOCAL + tail, BODY + tail)

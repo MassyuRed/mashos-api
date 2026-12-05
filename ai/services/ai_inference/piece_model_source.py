@@ -111,7 +111,7 @@ def _piece_content_selection(parts, plans, sources, slots, *, include_editorial_
     existing independent policy still owns admission after generation.
     """
     from cocolon_meaning_experience_engine.piece_source import (
-        _calendar_time_adverb_span, piece_source_text,
+        _IMMEDIATE_FUTURE_TIME_ADVERB, _calendar_time_adverb_span, piece_source_text,
     )
 
     fields, relations, context = {}, [], []
@@ -172,7 +172,7 @@ def _piece_content_selection(parts, plans, sources, slots, *, include_editorial_
             if ref.field_path == 'memo':
                 memo_slots.add(key)
                 time_span = _calendar_time_adverb_span(literal)
-                if time_span is not None and literal[slice(*time_span)] in {'このあと', 'この後'}:
+                if time_span is not None and _IMMEDIATE_FUTURE_TIME_ADVERB.match(literal, time_span[0]):
                     has_immediate_memo_time = True
             if include_editorial_choices:
                 choices = []

@@ -345,8 +345,7 @@ def test_exact_canonical_text_reaches_both_existing_layouts(ratio):
 
 
 @pytest.mark.parametrize('speaker', ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ'))
-def test_short_statement_still_obeys_existing_content_envelope(speaker):
+def test_short_statement_is_kept_without_padding(speaker):
     text = speaker + 'はこれから毎朝窓辺の葉を眺めたい。'
-    out = outcome(text)
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
+    out = assert_body(text, speaker + 'は、これから毎朝窓辺の葉を眺めたい。')
+    assert out.artifact.format_type == 'short_essay'

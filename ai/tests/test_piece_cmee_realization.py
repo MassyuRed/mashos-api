@@ -41,7 +41,15 @@ INDEPENDENT_ACTION = '案内の手順を紙一枚にまとめた。地図も用�
     ('この後、初めて展示会の受付をする。', None),
     ('このあとの予定を確認する。', 'unresolved_reference'),
     ('この後半を読み直す。', 'unresolved_reference'),
+    ('この後輩に案内する。', 'unresolved_reference'),
     ('このあと、そこで展示会の受付をする。', 'unresolved_reference'),
+    ('これから、そこへ行く。', 'unresolved_reference'),
+    ('これから、二週間の作業予定を確認する。', 'unresolved_reference'),
+    ('これから取り出した資料を見直す。', 'unresolved_reference'),
+    ('私はこれから、資料を取り出した。', 'unresolved_reference'),
+    ('これから、部品を取り外した。', 'unresolved_reference'),
+    ('私はこれから、資料を取り出したい。', 'unresolved_reference'),
+    ('これから、sample@example.comの連絡先を確認する。', 'existing_safety_detector'),
 ])
 def test_immediate_time_keeps_the_written_scope_and_the_rest_of_the_record(opening, reason):
     thought = opening + IMMEDIATE_THOUGHT.split('。', 1)[1]
@@ -71,21 +79,31 @@ def test_immediate_time_keeps_the_written_scope_and_the_rest_of_the_record(openi
         assert generate(changed).artifact is None
 
 
-def test_immediate_time_from_saved_history_uses_normal_piece_preview_save_and_reread(
-        saved_piece_db, monkeypatch):
+@pytest.mark.parametrize(('tier', 'paragraphs', 'action', 'preserve_surface'), [
+    ('plus', tuple(sentence + '。' for sentence in IMMEDIATE_THOUGHT.rstrip('。').split('。')),
+     INDEPENDENT_ACTION, True),
+    ('plus', ('これから、陶芸教室で手順を確認する。', '道具を触ってもいいかはまだ決めていない。',
+              '始める前に、先生に尋ねたい。'), '持ち物の一覧を手帳に書いた。', True),
+    ('free', ('このあとは譜面を整理する。演奏会に出るかはまだ決めていない。',),
+     '譜面を机に並べた。', True),
+    ('free', ('これから二週間、毎日手順を確認する。',), '練習日を手帳に書いた。', False),
+    ('plus', ('これからまず窓口の順番を確認します。まだ交代は決めていません。',),
+     '当番表を机に並べました。', True),
+])
+def test_written_future_time_from_history_uses_normal_piece_preview_save_and_reread(
+        saved_piece_db, monkeypatch, tier, paragraphs, action, preserve_surface):
     seen = []
-    paragraphs = [sentence + '。' for sentence in IMMEDIATE_THOUGHT.rstrip('。').split('。')]
 
     def receive(request):
         payload = json.loads(request.content)
         prompt, user = payload['messages']
         control = json.loads(user['content'])['control']
         field_blocks = {key: slot['literal'] for key, slot in control['field_slots'].items()}
-        assert 'preserve_source_surfaceがtrue' in prompt['content']
-        assert all(control['content_selection']['field_slots'][key]['preserve_source_surface'] is True
-                   for key in field_blocks)
-        assert INDEPENDENT_ACTION not in user['content']
-        seen.append(list(field_blocks.values()))
+        assert ('preserve_source_surfaceがtrue' in prompt['content']) is preserve_surface
+        assert all(control['content_selection']['field_slots'][key].get('preserve_source_surface', False)
+                   is preserve_surface for key in field_blocks)
+        assert action not in user['content']
+        seen.append(tuple(field_blocks.values()))
         return httpx.Response(200, json=dict(
             model=payload['model'], candidate_format=PIECE_FIELD_SLOTS_FORMAT,
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(
@@ -101,11 +119,11 @@ def test_immediate_time_from_saved_history_uses_normal_piece_preview_save_and_re
 
     stamp = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     record = dict(id='immediate-time', created_at=stamp, memo='\n'.join(paragraphs),
-        memo_action=INDEPENDENT_ACTION, category=['仕事', '学習'], emotions=['不安'],
+        memo_action=action, category=['仕事', '学習'], emotions=['不安'],
         emotion_details=[dict(type='不安', strength='strong')])
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier='plus')
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
     assert seen == [paragraphs]
-    assert result['detail']['content_payload']['body_blocks'] == paragraphs
+    assert result['detail']['content_payload']['body_blocks'] == list(paragraphs)
     assert result['source_unchanged'] and result['emlis_unchanged']
 
 

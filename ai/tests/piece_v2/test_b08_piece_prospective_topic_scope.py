@@ -236,8 +236,7 @@ def test_unadmitted_polite_nominalization_is_not_created_by_time(prefix):
 
 
 @pytest.mark.parametrize('marker', ('は', 'も'))
-def test_short_scoped_body_does_not_bypass_the_content_envelope(marker):
+def test_short_scoped_body_keeps_the_written_time_without_padding(marker):
     text = 'これから' + marker + '、私が望んでいるのは、休む時間です。'
-    out = outcome(text)
-    assert out.status == EngineStatus.UNAVAILABLE and out.artifact is None
-    assert out.reason_codes == ('format_not_eligible',)
+    out = assert_body(text, 'これから' + marker + '、私は休む時間を望んでいる。')
+    assert out.artifact.format_type == 'short_essay'
