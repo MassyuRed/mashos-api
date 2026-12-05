@@ -587,6 +587,14 @@ _DURATION_TIME_ADVERB = re.compile(
     r'[0-9０-９]+(?:秒|分|時|日|週|[かヶ箇]月|年)間'
     r'[ \t\u3000]*[、，,][ \t\u3000]*(?=[^、，,。！？!? \t\u3000])')
 
+# A clause-opening このあと / この後 means later in the writer's time.
+# Require an explicit separator or a following time/order adverb. Nominal
+# uses such as このあとの予定 or この後半 are still reference candidates.
+_IMMEDIATE_FUTURE_TIME_ADVERB = re.compile(
+    r'(?P<adverb>この(?:あと|後))'
+    r'(?=[、，,][ \t\u3000]*[^、，,。！？!? \t\u3000]'
+    r'|[ \t\u3000]*(?:初めて|はじめて|まず|すぐ|一度|改めて|あらためて))')
+
 
 def _calendar_time_adverb_span(sentence: str) -> tuple[int, int] | None:
     """Return only the written temporal token, never an inferred referent.
@@ -614,7 +622,8 @@ def _calendar_time_adverb_span(sentence: str) -> tuple[int, int] | None:
         while offset < len(sentence) and sentence[offset] in ' \t\u3000':
             offset += 1
     match = (_CALENDAR_TIME_ADVERB.match(sentence, offset)
-             or _DURATION_TIME_ADVERB.match(sentence, offset))
+             or _DURATION_TIME_ADVERB.match(sentence, offset)
+             or _IMMEDIATE_FUTURE_TIME_ADVERB.match(sentence, offset))
     return match.span('adverb') if match is not None else None
 
 

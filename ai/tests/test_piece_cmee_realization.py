@@ -19,7 +19,7 @@ from cocolon_meaning_experience_engine.piece_semantic_admission import (
     PieceModelInputV1, PIECE_FIELD_SLOTS_FORMAT, prepare_piece_model_request,
     receive_piece_model_candidate,
 )
-from cocolon_meaning_experience_engine.piece_v1c import MODEL_REALIZATION_PROFILE
+from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, MODEL_REALIZATION_PROFILE
 from piece_v2_contract import canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
 from test_cmee_piece_finite_request_reuse import source
@@ -28,6 +28,85 @@ from test_cmee_piece_request_saved_pipeline import saved_piece_db, _run_saved_re
 
 
 RECORDED = json.loads((Path(__file__).parent / 'fixtures/piece_cmee_realization_recorded.json').read_text())
+IMMEDIATE_THOUGHT = (
+    'このあと初めて展示会の受付をする。'
+    '私が受付の手順を間違えることより、来た人が場所を聞けないまま通り過ぎることが心配だ。'
+    '案内のあとに、質問してもらう時間を取りたい。'
+)
+INDEPENDENT_ACTION = '案内の手順を紙一枚にまとめた。地図も用意しておいた。'
+
+
+@pytest.mark.parametrize(('opening', 'reason'), [
+    ('このあと初めて展示会の受付をする。', None),
+    ('この後、初めて展示会の受付をする。', None),
+    ('このあとの予定を確認する。', 'unresolved_reference'),
+    ('この後半を読み直す。', 'unresolved_reference'),
+    ('このあと、そこで展示会の受付をする。', 'unresolved_reference'),
+])
+def test_immediate_time_keeps_the_written_scope_and_the_rest_of_the_record(opening, reason):
+    thought = opening + IMMEDIATE_THOUGHT.split('。', 1)[1]
+    saved = source(thought, field='memo', other=INDEPENDENT_ACTION, emotions=['不安'],
+        details=[dict(type='不安', strength='strong')])
+    req = replace(request(saved), tier='plus')
+    prepared = prepare_piece_model_request(req, realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+
+    def generate(body):
+        receipt = receive_piece_model_candidate(prepared,
+            raw_output=json.dumps({'field_blocks': {'memo_0': body}}, ensure_ascii=False),
+            finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+            realization_profile=MODEL_MEMO_SELECTION_PROFILE)
+        assert receipt.status == 'CANDIDATE_UNREVIEWED'
+        return MeaningExperienceEngine().generate(req, semantic_input=PieceModelInputV1(prepared, receipt))
+
+    out = generate(thought)
+    if reason is not None:
+        assert out.artifact is None
+        assert out.reason_codes == (reason,)
+        return
+    assert out.artifact.body_blocks == (thought,)
+    assert out.source_meaning.saved_snapshot == saved
+    for changed in (thought.replace('受付をする。', '受付をした。'),
+                    thought.replace('聞けないまま', '聞けるまま'),
+                    thought.replace('時間を取りたい。', '時間を取った。')):
+        assert generate(changed).artifact is None
+
+
+def test_immediate_time_from_saved_history_uses_normal_piece_preview_save_and_reread(
+        saved_piece_db, monkeypatch):
+    seen = []
+    paragraphs = [sentence + '。' for sentence in IMMEDIATE_THOUGHT.rstrip('。').split('。')]
+
+    def receive(request):
+        payload = json.loads(request.content)
+        prompt, user = payload['messages']
+        control = json.loads(user['content'])['control']
+        field_blocks = {key: slot['literal'] for key, slot in control['field_slots'].items()}
+        assert 'preserve_source_surfaceがtrue' in prompt['content']
+        assert all(control['content_selection']['field_slots'][key]['preserve_source_surface'] is True
+                   for key in field_blocks)
+        assert INDEPENDENT_ACTION not in user['content']
+        seen.append(list(field_blocks.values()))
+        return httpx.Response(200, json=dict(
+            model=payload['model'], candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(
+                {'field_blocks': field_blocks}, ensure_ascii=False)))]))
+
+    source_type = model.SharedPieceModelSource
+    monkeypatch.setattr(model, 'SharedPieceModelSource',
+        lambda **kwargs: source_type(**kwargs, transport=httpx.MockTransport(receive)))
+    monkeypatch.setenv('PIECE_MODEL_SOURCE', model.CMEE_9B_SELECTOR)
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_ENDPOINT', 'https://synthetic-piece.invalid/v1/chat/completions')
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_MODEL', model.NINE_B_MODEL)
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-existing-piece-key-32')
+
+    stamp = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
+    record = dict(id='immediate-time', created_at=stamp, memo='\n'.join(paragraphs),
+        memo_action=INDEPENDENT_ACTION, category=['仕事', '学習'], emotions=['不安'],
+        emotion_details=[dict(type='不安', strength='strong')])
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier='plus')
+    assert seen == [paragraphs]
+    assert result['detail']['content_payload']['body_blocks'] == paragraphs
+    assert result['source_unchanged'] and result['emlis_unchanged']
 
 
 def fixed_input(monkeypatch, saved, raw, *, new, tier='free', fmt=None):

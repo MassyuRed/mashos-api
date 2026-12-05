@@ -199,9 +199,15 @@ THEME_DECISION_TARGETS = {
     },
 }
 
+# The spoken feedback wording is also used when displaying the equivalent
+# question issued before this edit.
+_FEEDBACK_CHANGE = ("人間関係", "feedback", "change")
+_FEEDBACK_CHANGE_PREVIOUS_BODY = "口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
     ("人間関係", "thanks", "boundary"): "助けてもらった相手に、お礼の品を贈ろうと思ったとき",
+    _FEEDBACK_CHANGE: "人に改善してほしいことを口頭で伝えるとき",
     ("自分の価値観", "ownership", "boundary"): "人から勧められたことを少し試そうと思ったとき",
     ("自分の価値観", "fairness", "outcome"): "全員を同じように扱うか事情に合わせるか考えて、対応を決めたとき",
     ("自分の価値観", "money", "priority"): "使いたいことがいくつかあり、予算が限られているとき",
@@ -315,7 +321,6 @@ THEME_TARGET_FORMS = {
     ("人間関係", "cancel", "cue"): "代わりの日時を提案する前に、相手の都合について何を確かめますか？",
     ("人間関係", "conflict_repair", "first_action"): "伝え直すために、まず何から始めますか？",
     ("人間関係", "asking_help", "boundary"): "人に頼むとしたら、作業のどの部分まで任せますか？",
-    ("人間関係", "feedback", "change"): "どんなときに、口頭で伝える言葉を変えますか？",
     ("人間関係", "reconnect", "first_action"): "連絡するとしたら、最初の言葉に何を入れますか？",
     ("自分の価値観", "shortcut", "boundary"): "手順を減らすなら、どこまで省いても納得できますか？",
     ("自分の価値観", "fairness", "boundary"): "事情に合わせるとしたら、どこまで対応を変えても公平だと思いますか？",
@@ -626,6 +631,7 @@ THEME_REPEATED_INTRODUCTIONS = {
     ("人間関係", "contact_channel", "cue"): _CONTACT_CHANNEL_OPENINGS,
     ("人間関係", "disagreement", "priority"): ("意見が分かれたとき",),
     ("人間関係", "feedback", "first_action"): ("改善してほしいことを伝えるとき",),
+    _FEEDBACK_CHANGE: (THEME_SCENES["人間関係"]["feedback"],),
     ("自分の価値観", "public_private", "priority"): (
         "誰にも見られない場で自分のルールを守るかどうかは", "誰にも見られない場では",
     ),
@@ -806,6 +812,7 @@ THEME_EDITING_FORMS = {
     ("人間関係", "cancel", "change"): "変更を知らせる連絡手段は、どんな場合に変えますか？",
     ("人間関係", "listening", "change"): "相手のどんな反応をきっかけに、自分の考えも伝えようと思いますか？",
     ("人間関係", "distance", "outcome"): "どんな様子から、決めた間隔で会うのが自分たちに合っていると感じますか？",
+    _FEEDBACK_CHANGE: "何をきっかけに言い方を変えようと思いますか？",
     ("自分の価値観", "change_mind", "outcome"): "しばらくたったあと、どんなことがあれば、考えを見直してよかったと思いますか？",
     ("自分の価値観", "money", "priority"): "どの使い道を優先するか、何を目安に決めますか？",
     ("自分の価値観", "unpopular_choice", "outcome"): "そのあと、どんなことがあれば、意見を伝えてよかったと思いますか？",
@@ -848,6 +855,7 @@ THEME_REDUNDANT_BODIES = {
     ("人間関係", "personal_topic", "outcome"): (
         "話したとしたら、相手がどんな反応をしたときに打ち明けてよかったと思いますか？",
     ),
+    _FEEDBACK_CHANGE: (_FEEDBACK_CHANGE_PREVIOUS_BODY, "どんなときに、口頭で伝える言葉を変えますか？"),
     ("自分の価値観", "public_private", "change"): (
         "今後のために、決めていたルールそのものを見直すのは、どんなときですか？",
     ),
@@ -863,4 +871,9 @@ THEME_REDUNDANT_BODIES = {
         "引き受けるかを判断するために、役割についてどんな情報を確認しておきますか？",
         "実際に担うか決める前に、どんな事実を確認しておきますか？",
     ),
+}
+
+THEME_DISPLAY_WORDING_CORRECTIONS = {
+    ("人間関係", f"{THEME_SCENES['人間関係']['feedback']}、{_FEEDBACK_CHANGE_PREVIOUS_BODY}"):
+        f"{THEME_SCENE_WORDING[_FEEDBACK_CHANGE]}、{THEME_EDITING_FORMS[_FEEDBACK_CHANGE]}",
 }

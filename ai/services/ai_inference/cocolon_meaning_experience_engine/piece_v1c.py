@@ -324,7 +324,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
                         time_scope.scope_scalar_span[1] - len(time_scope.marker) - semantic.source_start)
         has_calendar_time_context = has_calendar_time_context or temporal is not None
         if _DEICTIC.search(sentence) or any(
-                m.span() != temporal
+                not (temporal is not None and temporal[0] == m.start() and m.end() <= temporal[1])
                 and not (semantic.source_start == linked_action_start and m.end() <= linked_marker_width)
                 and not (
                     written_time is not None and written_time[0] <= m.start()

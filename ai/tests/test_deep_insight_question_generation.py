@@ -2324,6 +2324,35 @@ def test_theme_keeps_open_answer_after_a_concessive_clause():
     assert result.candidate.text == f"{calls[1][1]['scene']}、{draft}"
 
 
+def test_relationship_feedback_asks_directly_what_prompts_a_change_in_wording():
+    draft = "口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+    result, calls = theme_run("人間関係", draft, choose_theme=select_theme_angle("feedback", "change"))
+
+    expected_body = "何をきっかけに言い方を変えようと思いますか？"
+    assert calls[0][1]["form"] == expected_body
+    assert calls[1][1]["body"] == expected_body
+    assert result.candidate.text == f"人に改善してほしいことを口頭で伝えるとき、{expected_body}"
+    assert result.candidate.question_key == _theme_position_key("人間関係", "feedback", "change")
+
+
+def test_relationship_feedback_does_not_reissue_the_same_position_after_the_wording_fix():
+    theme = "人間関係"
+    stored_text = "人に改善してほしいことを伝えるとき、口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+    stored = {"question_key": _theme_position_key(theme, "feedback", "change"), "question_text": stored_text}
+    visited = [{"question_key": _theme_position_key(theme, scene, next(iter(angles)))}
+               for scene, angles in THEME_SCENE_ANGLE_TARGETS[theme].items() if scene != "feedback"]
+
+    def choose(options):
+        return next((option for option in options if option[0] in ("feedback", "change")), options[0])
+
+    prior_target, _ = prepare_question_material({"questions": visited}, lane="theme", theme=theme, choose_theme=choose)
+    remaining_target, _ = prepare_question_material({"questions": [stored, *visited]}, lane="theme", theme=theme,
+                                                    choose_theme=choose)
+    assert prior_target["question_key"] == stored["question_key"]
+    assert remaining_target["question_key"] == _theme_position_key(theme, "feedback", "first_action")
+    assert remaining_target["previous_questions"][0] == stored_text
+
+
 def test_theme_reader_checks_the_corrected_particle_in_the_displayed_question():
     raw = "複数のことを取りかかるなら、いくつくらいまで無理なく始められますか？"
     result, calls = theme_run(

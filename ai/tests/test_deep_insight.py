@@ -180,6 +180,30 @@ def test_paid_state_and_existing_record_reread_never_generate(api_harness):
     assert [name for name, _ in calls] == ["deep_insight_state"] * 2
 
 
+def test_existing_relationship_feedback_keeps_the_same_id_and_corrected_wording(api_harness, monkeypatch):
+    client, state, calls, _, _ = api_harness
+    original = "人に改善してほしいことを伝えるとき、口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+    corrected = "人に改善してほしいことを口頭で伝えるとき、何をきっかけに言い方を変えようと思いますか？"
+    for key, value in {"lane": "theme", "theme": "人間関係", "question_text": original}.items():
+        monkeypatch.setitem(Q, key, value)
+    state["theme"] = Q
+    state["theme_next_available_at"] = "2026-11-22T10:00:00Z"
+
+    current = client.get("/deep-insight", headers=AUTH).json()
+    assert current["theme"] == {**Q, "question_text": corrected}
+    existing = client.post("/deep-insight/questions", headers=AUTH, json={"lane": "theme", "theme": "人間関係"}).json()
+    assert existing == {"status": "existing", "question": current["theme"],
+                        "theme_next_available_at": state["theme_next_available_at"]}
+    detail = client.get(f"/deep-insight/questions/{QUESTION}", headers=AUTH).json()
+    assert detail == current["theme"]
+
+    answer = "責めているように聞こえたと分かったとき。"
+    saved = client.post("/deep-insight/answers", headers=AUTH, json={"question_id": QUESTION, "answer_text": answer}).json()
+    assert saved["question"] == {**detail, "answer_text": answer, "answered_at": "2026-11-21T10:00:00Z"}
+    assert Q["question_text"] == original
+    assert all(name != "4B" for name, *_ in calls)
+
+
 def test_history_continues_the_initial_page_without_exposing_internal_positions(api_harness):
     client, state, calls, _, _ = api_harness
     assert client.get("/deep-insight/history").status_code == 401

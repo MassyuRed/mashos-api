@@ -14,13 +14,17 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator, model_validator
+from pydantic import (
+    AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_serializer, field_validator,
+    model_validator,
+)
 
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from cocolon_meaning_experience_engine.deep_insight_question import (
     QuestionCandidate, QuestionPlanRejectionReason, QuestionRejectionStage, QuestionRun,
     generate_question, prepare_question_material, theme_question_aliases,
 )
+from cocolon_meaning_experience_engine.deep_insight_theme import THEME_DISPLAY_WORDING_CORRECTIONS
 from emlis_thread_config import MAX_ANSWER_CHARS, natural_reply_provider_settings
 from generation_lock import build_lock_key, release_lock, try_acquire_lock
 from piece_v2_runtime_control import piece_feature_flags_for_app
@@ -50,6 +54,12 @@ class Question(BaseModel):
     issued_on: date
     answer_text: str | None
     answered_at: datetime | None
+
+    @field_serializer("question_text")
+    def display_question_text(self, text: str) -> str:
+        if self.lane == "theme":
+            return THEME_DISPLAY_WORDING_CORRECTIONS.get((self.theme, text), text)
+        return text
 
 
 class HistoryQuestion(Question):
