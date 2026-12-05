@@ -7,6 +7,7 @@ import pytest
 
 TEST_OWNER = "abcdef01-2345-4678-9abc-def012345678"
 OTHER_OWNER = "abcdef02-2345-4678-9abc-def012345678"
+REVIEW_OWNER = "abcdef03-2345-4678-9abc-def012345678"
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def checkout(monkeypatch):
     }
 
     async def owner(token):
-        return TEST_OWNER if token == "tester" else OTHER_OWNER
+        return {"tester": TEST_OWNER, "reviewer": REVIEW_OWNER}.get(token, OTHER_OWNER)
 
     async def runtime_settings():
         return state["sale_row"]
@@ -35,6 +36,7 @@ def checkout(monkeypatch):
 
     monkeypatch.setenv("COCOLON_IAP_TEST_CHECKOUT_USER_ID", TEST_OWNER.upper())
     monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "true")
+    monkeypatch.delenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", raising=False)
     monkeypatch.setattr(api, "_resolve_user_id_from_token", owner)
     monkeypatch.setattr(catalog, "_fetch_runtime_settings", runtime_settings)
     monkeypatch.setattr(catalog, "_fetch_plan_catalog_rows", plan_rows)
@@ -82,6 +84,66 @@ def test_checkout_requires_test_owner_platform_and_explicit_public_hold(client, 
 def test_ios_checkout_requires_sandbox_allowed(client, checkout, monkeypatch):
     monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "false")
     assert client.get("/subscription/test-checkout", headers=_headers("tester")).json() == {"enabled": False}
+
+
+def test_review_checkout_only_adds_the_ios_account_during_the_hold(client, checkout, monkeypatch):
+    endpoint = "/subscription/test-checkout"
+    assert client.get(endpoint, headers=_headers("reviewer")).json() == {"enabled": False}
+    monkeypatch.setenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", REVIEW_OWNER.upper())
+    assert client.get(endpoint, headers=_headers("reviewer")).json() == {"enabled": True}
+    assert client.get(endpoint, headers=_headers("reviewer", "android")).json() == {"enabled": False}
+    assert client.get(endpoint, headers=_headers("other")).json() == {"enabled": False}
+    assert client.get(endpoint, headers=_headers("tester", "android")).json() == {"enabled": True}
+    assert client.get("/subscription/bootstrap", headers=_headers("reviewer")).json()["sales_enabled"] is False
+
+    monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "false")
+    assert client.get(endpoint, headers=_headers("reviewer")).json() == {"enabled": False}
+    monkeypatch.setenv("COCOLON_IAP_APPLE_TRY_SANDBOX", "true")
+    checkout["sale_row"] = {"sales_enabled": True}
+    assert client.get(endpoint, headers=_headers("reviewer")).json() == {"enabled": False}
+
+
+def test_review_checkout_purchase_and_restore_use_verified_sandbox_owner(client, checkout, monkeypatch):
+    from dataclasses import replace
+
+    import api_subscription as api
+    import subscription_projection as projection
+
+    monkeypatch.setenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", REVIEW_OWNER)
+    receipt = projection.VerifiedPurchase(
+        store="ios", product_id="synthetic.plus", plan_code="plus", status="active",
+        verification_status="verified", store_ref="synthetic-transaction",
+        app_user_id_hint=REVIEW_OWNER, is_test_purchase=True,
+    )
+    writes = []
+
+    async def verify(**kwargs):
+        return receipt
+
+    async def reconcile(user_id, **kwargs):
+        writes.append(user_id)
+        return projection.CanonicalSubscriptionState(user_id=user_id, subscription_tier="plus", allowed_myprofile_modes=[])
+
+    monkeypatch.setattr(api, "verify_ios_subscription", verify)
+    monkeypatch.setattr(projection, "_reconcile_profile", reconcile)
+    endpoint = "/subscription/update"
+    proof = {
+        "platform": "ios", "subscription_tier": "plus", "product_id": "synthetic.plus",
+        "transaction_id": "synthetic-transaction",
+    }
+    review_headers = _headers("reviewer")
+
+    receipt = replace(receipt, is_test_purchase=False)
+    assert client.post(endpoint, headers=review_headers, json={**proof, "test_checkout": True}).status_code == 422
+    assert client.post(endpoint, headers=review_headers, json=proof).status_code == 403
+    receipt = replace(receipt, is_test_purchase=True, app_user_id_hint=OTHER_OWNER)
+    assert client.post(endpoint, headers=review_headers, json=proof).status_code == 409
+    assert writes == []
+
+    receipt = replace(receipt, app_user_id_hint=REVIEW_OWNER)
+    assert client.post(endpoint, headers=review_headers, json={**proof, "test_checkout": True}).status_code == 200
+    assert client.post(endpoint, headers=review_headers, json=proof).status_code == 200
+    assert writes == [REVIEW_OWNER, REVIEW_OWNER]
 
 
 @pytest.mark.parametrize("inactive", [False, True])
@@ -186,20 +248,24 @@ def test_unmarked_observer_cannot_create_real_purchase_for_test_owner(client, ch
 
 
 @pytest.mark.parametrize("store", ["ios", "android"])
-@pytest.mark.parametrize("test_purchase,owner,public_sales_open,allowed", [
-    (False, TEST_OWNER, False, False),
-    (True, OTHER_OWNER, False, False),
-    (True, TEST_OWNER, False, True),
-    (False, OTHER_OWNER, False, True),
-    (False, TEST_OWNER, True, True),
+@pytest.mark.parametrize("test_purchase,owner,public_sales_open,allowed_stores", [
+    (False, TEST_OWNER, False, ()),
+    (True, OTHER_OWNER, False, ()),
+    (True, TEST_OWNER, False, ("ios", "android")),
+    (True, REVIEW_OWNER, False, ("ios",)),
+    (False, REVIEW_OWNER, False, ()),
+    (False, OTHER_OWNER, False, ("ios", "android")),
+    (False, TEST_OWNER, True, ("ios", "android")),
 ])
 def test_store_notifications_keep_test_purchases_owner_bound(
-    client, checkout, monkeypatch, store, test_purchase, owner, public_sales_open, allowed,
+    client, checkout, monkeypatch, store, test_purchase, owner, public_sales_open, allowed_stores,
 ):
     import subscription_projection as projection
     import subscription_webhooks as webhooks
 
+    monkeypatch.setenv("COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", REVIEW_OWNER)
     checkout["sale_row"] = {"sales_enabled": public_sales_open}
+    allowed = store in allowed_stores
     receipt = projection.VerifiedPurchase(
         store=store, product_id="synthetic.plus", plan_code="plus", status="active",
         verification_status="verified", store_ref="synthetic-store-ref",

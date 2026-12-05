@@ -45,11 +45,21 @@ def clean_optional_str(value: Any) -> Optional[str]:
     return s or None
 
 
-def is_test_checkout_owner(user_id: str) -> bool:
+def _matches_checkout_owner(user_id: str, env_key: str) -> bool:
     try:
-        return UUID(os.getenv("COCOLON_IAP_TEST_CHECKOUT_USER_ID", "").strip()) == UUID(user_id)
+        return UUID(os.getenv(env_key, "").strip()) == UUID(user_id)
     except (TypeError, ValueError, AttributeError):
         return False
+
+
+def is_ios_review_checkout_owner(user_id: str) -> bool:
+    return _matches_checkout_owner(user_id, "COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID")
+
+
+def is_test_checkout_owner(user_id: str, *, platform: str) -> bool:
+    return _matches_checkout_owner(user_id, "COCOLON_IAP_TEST_CHECKOUT_USER_ID") or (
+        platform == "ios" and is_ios_review_checkout_owner(user_id)
+    )
 
 
 def _first_env(*names: str) -> str:

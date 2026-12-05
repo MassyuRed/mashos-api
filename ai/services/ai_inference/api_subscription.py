@@ -191,7 +191,7 @@ def _store_verification_ready(platform: Optional[str]) -> bool:
 
 
 async def _test_checkout_available(user_id: str, platform: Optional[str]) -> bool:
-    if not platform or not is_test_checkout_owner(user_id) or not _store_verification_ready(platform):
+    if not platform or not is_test_checkout_owner(user_id, platform=platform) or not _store_verification_ready(platform):
         return False
     if platform == "ios" and not get_apple_try_sandbox():
         return False
