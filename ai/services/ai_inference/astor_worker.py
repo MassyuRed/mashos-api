@@ -3409,7 +3409,7 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     push_enabled state and to avoid storing tokens in astor_jobs.
     """
     body = str((payload or {}).get("body") or "").strip()
-    title = str((payload or {}).get("title") or "Cocolon").strip() or "Cocolon"
+    title = str((payload or {}).get("title") or "").strip()
     if not body:
         return {"status": "skipped_empty_body", "user_id": str(user_id or "").strip()}
 
@@ -3614,12 +3614,13 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
         }
 
     try:
+        display_title = "Emlis" if title in {"", "Cocolon"} else title
         if managed_emotion:
             send_res = await _send_emotion_log_push(
-                targets=emotion_targets, title=title, body=body, send=_send_fcm_push,
+                targets=emotion_targets, title=display_title, body=body, send=_send_fcm_push,
             )
         else:
-            send_res = await _send_fcm_push(tokens=tokens, title=title, body=body, data=data_payload)
+            send_res = await _send_fcm_push(tokens=tokens, title=display_title, body=body, data=data_payload)
     except Exception:
         if notice_lane:
             raise RuntimeError("deep_insight_notification_delivery_unavailable") from None
