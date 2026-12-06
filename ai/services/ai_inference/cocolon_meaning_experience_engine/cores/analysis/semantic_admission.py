@@ -5699,6 +5699,9 @@ _THOUGHT_ADDITIONAL_COMMITMENT = re.compile(_ASSUMED_ADDITIONAL_COMMITMENT)
 _THOUGHT_COMMITMENT_SEQUENCE = re.compile(_DECLARED_COMMITMENT_LIMIT
     + r'(?:(?:あと|後)(?:で|に)?|ところ|が|けれど)[、，]?' + _ASSUMED_ADDITIONAL_COMMITMENT)
 _SEPARATE_COMMITMENT_SCENE = re.compile(r'(?:別件で|別の(?:依頼|件|話)(?:で|では)|別の日|翌日に|別の場面)')
+_UNCERTAIN_COMMITMENT_REPLY = re.compile(
+    r'(?:返事|返答|回答|返し)(?:を)?(?:した|しました|た)?(?:か|かどうか)(?:は|が)?'
+    r'(?:まだ)?(?:覚えていな|覚えがな|定かでな|思い出せな|確かでな|不明)')
 
 
 def _v3_commitment_distinction_candidates(source, material):
@@ -5722,6 +5725,7 @@ def _v3_commitment_distinction_candidates(source, material):
         if (not source_context_allows_finite_hints(thought, action.replace('追加のお願い', '追加の依頼')
                                                    .replace('お願いされた', '依頼された'))
                 or any(_NONFACTUAL_COMMITMENT.search(text) or _SEPARATE_COMMITMENT_SCENE.search(text)
+                       or _UNCERTAIN_COMMITMENT_REPLY.search(text)
                        for text in (thought, action))
                 or _OTHER_COMMITMENT_ACTOR.search(action)):
             continue
@@ -5747,38 +5751,122 @@ def _v3_commitment_distinction_candidates(source, material):
     return candidates
 
 
-def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False):
+def _v3_commitment_reply_predicate_span(sentence, split, reply):
+    start = sentence.rfind(split)
+    reply_start = sentence.rfind(reply)
+    # The entire past-tense reply has already been verified in the original.
+    # A source selection can omit its ending if it contains the split and
+    # at least the complete lexical reply stem.
+    return start, reply_start + 2, reply_start + len(reply)
+
+
+def _v3_commitment_reply_anchor(selected, sentence, split, reply):
+    if not selected or sentence.count(selected) != 1:
+        return False
+    start, minimum_end, _ = _v3_commitment_reply_predicate_span(sentence, split, reply)
+    offset = sentence.index(selected)
+    return offset <= start and offset + len(selected) >= minimum_end
+
+
+def _v3_commitment_reply_touched(selected, sentence, split, reply):
+    if not selected or sentence.count(selected) != 1:
+        return False
+    start, minimum_end, _ = _v3_commitment_reply_predicate_span(sentence, split, reply)
+    offset = sentence.index(selected)
+    end = offset + len(selected)
+    return ((offset <= start and end >= start + len(split))
+            or (offset <= minimum_end - 2 and end >= minimum_end))
+
+
+def _v3_commitment_reply_has_unknown(unit, number, sentence, split, reply):
+    start, _, end = _v3_commitment_reply_predicate_span(sentence, split, reply)
+    for unknown in unit['unknowns']:
+        if unknown['source_field'] != number:
+            continue
+        quote = unknown['source_quote']
+        if quote and quote in sentence:
+            # Unknowns about the request contents can coexist with the
+            # observed reply. Do not override an unknown on the reply itself.
+            if any(match.start() < end and match.end() > start
+                   for match in re.finditer(re.escape(quote), sentence)):
+                return True
+        elif _UNCERTAIN_COMMITMENT_REPLY.search(quote):
+            return True
+    return False
+
+
+def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False, diagnostics=None):
     cases = {}
     for node, unit, field, selected in origins:
         number = field['field']
-        if (number not in candidates or node['perspective'] != 'SELF'
-                or unit['source_mode'] != 'RECORDED' or unit['unknowns']):
+        if number not in candidates:
+            continue
+        if diagnostics is not None:
+            diagnostics['leaf_action_anchors'] = diagnostics.get('leaf_action_anchors', 0) + 1
+        if (node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
+                or (not from_leaf and unit['unknowns'])):
+            if diagnostics is not None:
+                diagnostics['leaf_role_rejected'] = diagnostics.get('leaf_role_rejected', 0) + 1
             continue
         context, replies = candidates[number]
-        matches = [sentence for sentence, split, reply in replies if (
-            selected in (sentence, sentence.removesuffix('。')) if from_leaf
-            else selected in sentence and split in selected and reply in selected)]
+        matches = []
+        for sentence, split, reply in replies:
+            if from_leaf:
+                if not _v3_commitment_reply_anchor(selected, sentence, split, reply):
+                    if diagnostics is not None:
+                        diagnostics['leaf_quote_rejected'] = diagnostics.get('leaf_quote_rejected', 0) + 1
+                    continue
+                if _v3_commitment_reply_has_unknown(unit, number, sentence, split, reply):
+                    if diagnostics is not None:
+                        diagnostics['leaf_reply_unknown'] = diagnostics.get('leaf_reply_unknown', 0) + 1
+                    continue
+            elif selected not in sentence or split not in selected or reply not in selected:
+                continue
+            matches.append(sentence)
         if len(matches) == 1:
             cases.setdefault((number, matches[0]), (None if from_leaf else node['node_id'], context,
                 [dict(field=number, quote=matches[0])]))
     return cases
 
 
-def _v3_commitment_distinction_case(prepared, material, nodes):
+def _v3_commitment_distinction_case(prepared, material, nodes, *, diagnostics=None):
     """Use a shown own reply, optionally independently selected in a verified leaf."""
     source = _semantic_v4_view(prepared)
     if source.active_source_updates or source.map_correction_sources_json:
+        if diagnostics is not None:
+            diagnostics['active_source_updates'] = True
         return None
     candidates = _v3_commitment_distinction_candidates(source, material)
+    if diagnostics is not None:
+        diagnostics['literal_pairs'] = len(candidates)
     if not candidates:
         return None
     origins = list(_primary_structure_origins(material, nodes).values())
     cases = _v3_witnessed_commitment_replies(origins, candidates)
+    if diagnostics is not None:
+        diagnostics['final_reply_matches'] = len(cases)
     stage = getattr(source, 'history_merge_stage', None)
     if not cases and stage is not None:
-        # Do not override an action field the final author actually selected.
-        selected = {field['field'] for _, _, field, _ in origins}
-        remaining = candidates.keys() - selected
+        # Unrelated excerpts don't describe the completed reply. A conflicting
+        # final read of the same reply may not be overridden by a leaf.
+        conflicts = set()
+        for node, unit, field, selected in origins:
+            number = field['field']
+            if number not in candidates:
+                continue
+            for sentence, split, reply in candidates[number][1]:
+                if (_v3_commitment_reply_touched(selected, sentence, split, reply)
+                        and (node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED'
+                             or _v3_commitment_reply_has_unknown(unit, number, sentence, split, reply))):
+                    conflicts.add(number)
+        originals = {number: text for number, text, *_ in source.fields}
+        complete = {field['field'] for field in material['fields'] if field['text'] == originals[field['field']]}
+        remaining = {number for number, (context, _) in candidates.items()
+                     if number in complete and number not in conflicts
+                     and all(root['field'] in complete for root in context)}
+        if diagnostics is not None:
+            diagnostics['final_reply_conflicts'] = len(conflicts)
+            diagnostics['complete_leaf_pairs'] = len(remaining)
         if remaining:
             for leaf, receipt in stage.leaves:
                 leaf_material = json.loads(leaf.material_json)
@@ -5790,7 +5878,9 @@ def _v3_commitment_distinction_case(prepared, material, nodes):
                 verified = json.loads(graph.meaning_review_json)['node_local_plan']['plan']
                 leaf_origins = _primary_structure_origins(leaf_material, verified['nodes']).values()
                 cases.update(_v3_witnessed_commitment_replies(leaf_origins,
-                    {number: candidates[number] for number in eligible}, from_leaf=True))
+                    {number: candidates[number] for number in eligible}, from_leaf=True, diagnostics=diagnostics))
+        if diagnostics is not None:
+            diagnostics['leaf_reply_matches'] = len(cases)
     if len(cases) != 1:
         return None
     case, = cases.values()
@@ -7793,12 +7883,14 @@ def semantic_node_local_v4_wire_messages(prepared, phase='PLAN', *, plan=None, n
     return wire
 
 
-def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodies, messages, *, wire_version):
+def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodies, messages, *, wire_version,
+                                                           diagnostics=None):
     """Bind the one-scene recovery to an eligible new MERGE receipt."""
     from analysis_merge_wire import legacy_messages, prepare_messages
 
     material = json.loads(prepared.material_json)
-    candidate = _v3_commitment_distinction_case(prepared, material, _semantic_v4_join(plan, bodies))
+    candidate = _v3_commitment_distinction_case(prepared, material, _semantic_v4_join(plan, bodies),
+                                                diagnostics=diagnostics)
     if candidate is None:
         return messages
     system, user = legacy_messages(messages)

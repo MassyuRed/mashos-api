@@ -341,9 +341,12 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
                     allow_commitment_distinction = False
+                    distinction_diagnostics = None
                     if phase == 'RELATIONS' and merge_source_reading:
+                        distinction_diagnostics = {}
                         distinction = core.semantic_node_local_v4_commitment_distinction_messages(
-                            prepared, plan, nodes, messages, wire_version=VERSION)
+                            prepared, plan, nodes, messages, wire_version=VERSION,
+                            diagnostics=distinction_diagnostics)
                         if (distinction is not messages
                                 and len(core.semantic_map_canonical(distinction).encode()) <= maximum):
                             messages, allow_commitment_distinction = distinction, True
@@ -504,6 +507,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         axes = value.get('primary_structures') if isinstance(value, dict) else None
                         proposed_axes = len(axes) if isinstance(axes, list) else None
                         diagnostics = {} if recoverable_relations else None
+                        if diagnostics is not None and distinction_diagnostics:
+                            diagnostics['commitment_distinction'] = distinction_diagnostics
                         relations = None
                         admitted = False
                         retained_axes = [] if allow_commitment_distinction else None
