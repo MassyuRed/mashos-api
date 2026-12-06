@@ -1574,7 +1574,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
 
         fresh = render(await service.ensure_map(OWNER, model_source=source))
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
-        if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
+        if variant not in ('authored', 'fallback', 'past_reason', 'future_purpose', 'wrong_object', 'different_condition_polite',
                            'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
                            'availability_opposite', 'availability_timing', 'deadline_opposite',
                            'remaining_opposite', 'remaining_amount', 'voucher_opposite', 'voucher_partial',
@@ -1593,6 +1593,16 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert fresh['meta'] == latest['meta'] == monthly['meta'] == detail['content_json']['watashiMap']
         assert notify.await_count == 1 and phases == ['PLAN', 'NODES', 'RELATIONS']
         (axis,) = fresh['meta']['overview']['primary_structures']
+        if variant == 'future_purpose':
+            assert axis['scope'] == 'across_records'
+            assert '交換部品があるか確かめるため、手回し時計を買った' in axis['description']
+            assert '交換部品がなかったため、手回し時計を買わなかった' in axis['description']
+            assert '交換部品があるかどうかで' not in fresh['content_text']
+            assert '交換部品があるときは手回し時計を買いました' not in fresh['content_text']
+            edge, = fresh['meta']['edges']
+            assert edge['relation_kind'] == 'CONTEXT_CONTRAST' and '手回し時計' in edge['label']
+            assert '交換部品' not in edge['label']
+            return
         assert subject in axis['description'] and f'{item}を買いませんでした' in axis['description']
         assert '工具' not in axis['description']
         (edge,) = fresh['meta']['edges']
