@@ -94,6 +94,24 @@ def test_quota_returns_exact_save_contract_with_only_preview_enabled(harness, ti
     assert len(state['calls']) == 1 and state['auth'] == ['Bearer synthetic-owner']
 
 
+@pytest.mark.parametrize('tier,count,header,limit,remaining,can_save', [
+    ('free', 8, '1', 5, 0, False),
+    ('free', 8, '2', None, None, True),
+    ('plus', 31, '1', None, None, True),
+    ('plus', 31, '2', None, None, True),
+    ('premium', 40, '2', None, None, True),
+])
+def test_image_quota_version_preserves_usage_and_negotiates_unlimited_display(
+        harness, tier, count, header, limit, remaining, can_save):
+    call, state = harness
+    state['snapshot'].update(subscription_tier=tier, saved_count=count)
+    response = call(headers={'Authorization': 'Bearer synthetic-owner', 'X-Piece-Image-Quota': header})
+    assert response.status_code == 200
+    assert response.json() == {'contract_version': 'piece.quota_consumption.v1',
+        'subscription_tier': tier, 'month_key': '2026-10', 'save_limit': limit,
+        'saved_count': count, 'remaining_count': remaining, 'can_save': can_save}
+
+
 def test_quota_reads_current_plan_and_usage_on_every_call(harness):
     call, state = harness
     assert call().json()['remaining_count'] == 3

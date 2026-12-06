@@ -104,9 +104,11 @@ def _response(value: dict, status: int = 200) -> JSONResponse:
 
 
 def _piece_quota_display(request: Request, quota: dict) -> dict:
-    # Legacy clients require the finite Plus response shape.
-    if (request.headers.getlist('x-piece-image-quota') == ['1']
-            and quota['subscription_tier'] == 'plus'):
+    # Preserve the historical display for older previews. The requested
+    # response version does not participate in image-use admission.
+    quota_version = request.headers.getlist('x-piece-image-quota')
+    if (quota_version == ['2']
+            or (quota_version == ['1'] and quota['subscription_tier'] == 'plus')):
         return dict(quota, save_limit=None, remaining_count=None, can_save=True)
     return quota
 
