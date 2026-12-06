@@ -7606,6 +7606,30 @@ def semantic_node_local_v4_nodes_retry_messages(messages, *, wire_version=None):
     return prepare_messages(retry, version=wire_version) if wire_version is not None else retry
 
 
+def semantic_node_local_v4_relations_retry_messages(prepared, plan, bodies, messages, *, wire_version):
+    """Re-author an unsupported MERGE conclusion within the admitted sources."""
+    from analysis_merge_wire import legacy_messages, prepare_messages
+
+    material = json.loads(prepared.material_json)
+    sentences = _semantic_display_sentences(material)
+    origins = _primary_structure_origins(material, _semantic_v4_join(plan, bodies))
+    anchors = [anchor for anchor, origin in origins.items()
+               if origin[2]['source_role'] == 'ORIGINAL_INPUT' and _choice_from_origin(origin, sentences)]
+    if not anchors:
+        return None
+
+    system, user = legacy_messages(messages)
+    retry = [dict(system, content=system['content'] + (
+        '\n主要構造の候補を根拠に戻って検討し直します。二記録で本人の実際の選択とそれぞれの条件を照合できない場合は、'
+        '本人が一つの原記録に明記した条件と実際の選択を一つだけ選び、scopeをin_this_recordにします。'
+        '対応する既存のanchorを使い、case_readingでは元の条件と選択を同じ文の中でつなぎ、'
+        '選択の対象と肯定・否定を保った敬語にします。criterionとcase_readingには同じ具体的なdecision_factorを入れます。'
+        '仮定・希望・他者の行為を本人の実際の選択に変えず、原文から条件と選択のつながりを確認できなければ'
+        'primary_structuresは[]にします。条件と実際の選択が一文にある出典の例は '
+        + ', '.join(anchors[:12]) + ' です。')), user]
+    return prepare_messages(retry, version=wire_version)
+
+
 def assemble_semantic_node_local_v4(prepared, packet, *, retained_axes=None):
     joined, _ = assemble_semantic_node_local_v4_with_node_choices(prepared, packet, retained_axes=retained_axes)
     return joined
@@ -7653,10 +7677,15 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             wire_options['merge_source_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
         if phase == 'RELATIONS' and merge_choice_groups and row['messages_sha256'] != semantic_map_hash(messages):
-            # Existing receipts bind the earlier RELATIONS instruction and its original projection.
-            merge_choice_groups = False
-            wire_options['merge_choice_groups'] = False
-            messages = make_messages(prepared, phase, plan=plan, nodes=nodes, **wire_options)
+            repaired = semantic_node_local_v4_relations_retry_messages(
+                prepared, plan, nodes, messages, wire_version=packet['merge_wire_version'])
+            if repaired is not None and row['messages_sha256'] == semantic_map_hash(repaired):
+                messages = repaired
+            else:
+                # Existing receipts bind the earlier RELATIONS instruction and its original projection.
+                merge_choice_groups = False
+                wire_options['merge_choice_groups'] = False
+                messages = make_messages(prepared, phase, plan=plan, nodes=nodes, **wire_options)
         if phase == 'PLAN' and direct_structure_reading and row['messages_sha256'] != semantic_map_hash(messages):
             # The PLAN binding fixes which guidance authored the direct artifact.
             wire_options['direct_structure_reading'] = False
