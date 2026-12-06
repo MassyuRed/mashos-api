@@ -5951,7 +5951,7 @@ def _primary_structure_text_key(text):
     return ''.join(char for char in unicodedata.normalize('NFKC', text) if char.isalnum())
 
 
-def _primary_structure_v3_has_conclusion(axis, factor, quotes):
+def _primary_structure_v3_conclusion_rejection(axis, factor, quotes):
     sentences = [axis[key] for key in ('criterion', 'case_reading')]
     heading = axis['heading']
     sentence_keys = [_primary_structure_text_key(text) for text in sentences]
@@ -5960,17 +5960,28 @@ def _primary_structure_v3_has_conclusion(axis, factor, quotes):
     if axis['scope'] == 'across_records' and any(
             sentence_keys[1] == ''.join(parts) for size in range(2, len(quote_keys) + 1)
             for parts in permutations(quote_keys, size)):
-        return False
+        return 'joined_source_quotes'
     # Stronger terms also change the meaning when used only in the heading.
     claims = _PRIMARY_STRUCTURE_STRONG_CLAIM.findall(' '.join([heading, *sentences]))
-    return (all(any(claim in quote for quote in quotes) for claim in claims)
-        and len(factor) >= 2 and all(factor in key for key in sentence_keys)
-        and len(set([_primary_structure_text_key(heading), *sentence_keys])) == 3
-        and all(re.search(r'(?:です|ます|ません|でした|ました)\s*[。．.]$', text) for text in sentences)
-        and not any(re.search(r'[\r\n\t]', text) or
-                    _PRIMARY_STRUCTURE_PRIVATE_REF.search(unicodedata.normalize('NFKC', text))
-                    for text in [heading, *sentences])
-        and not set(sentence_keys) & set(quote_keys))
+    if not all(any(claim in quote for quote in quotes) for claim in claims):
+        return 'unwitnessed_strong_claim'
+    if len(factor) < 2 or not all(factor in key for key in sentence_keys):
+        return 'factor_missing_from_required_text'
+    if len(set([_primary_structure_text_key(heading), *sentence_keys])) != 3:
+        return 'repeated_conclusion'
+    if not all(re.search(r'(?:です|ます|ません|でした|ました)\s*[。．.]$', text) for text in sentences):
+        return 'conclusion_sentence_form'
+    if any(re.search(r'[\r\n\t]', text) or
+           _PRIMARY_STRUCTURE_PRIVATE_REF.search(unicodedata.normalize('NFKC', text))
+           for text in [heading, *sentences]):
+        return 'conclusion_internal_reference_or_break'
+    if set(sentence_keys) & set(quote_keys):
+        return 'copied_source_quote'
+    return None
+
+
+def _primary_structure_v3_has_conclusion(axis, factor, quotes):
+    return _primary_structure_v3_conclusion_rejection(axis, factor, quotes) is None
 
 
 def _v3_single_choice_matches(axis, factor, origins, sentences, *, allow_written_negative):
@@ -6056,7 +6067,7 @@ def _check_public_primary_structures(axes, node_refs):
 
 def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                              allow_written_negative=False, allow_unbound_merge_anchors=False,
-                             literal_conditions=False):
+                             literal_conditions=False, diagnostics=None):
     """Resolve decision structures using the already admitted PLAN/NODES for this snapshot."""
     reason = 'analysis_primary_structure_unbound'
     _semantic_map_require(prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -6075,8 +6086,20 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
     keys = {'anchors', 'scope', 'heading', *parts}
     if independently_compared:
         keys.add('decision_factor')
+    if diagnostics is not None:
+        stage_choices = [origin[2] for origin in origins.values()
+                         if _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative)]
+        diagnostics.update(records=len(records), shown_fields=len(material['fields']), anchored_fields=len({
+            origin[2]['field'] for origin in origins.values()}), omitted_ranges=len(material.get('omitted_ranges', ())),
+            choice_anchors=len(stage_choices), choice_records=len({field['record'] for field in stage_choices}),
+            retry_choice_anchors=sum(field['source_role'] == 'ORIGINAL_INPUT' for field in stage_choices), proposals=[])
     for axis in axes:
         _semantic_map_require(_semantic_map_keys(axis, keys), reason)
+        trace = None
+        if diagnostics is not None:
+            scope = axis['scope']
+            trace = dict(scope=scope if isinstance(scope, str) and scope in _PRIMARY_STRUCTURE_SCOPES else 'invalid')
+            diagnostics['proposals'].append(trace)
         anchors = axis['anchors']
         anchored = (_semantic_map_strings(anchors, maximum=4, text_maximum=15)
                     and bool(anchors) and set(anchors) <= origins.keys())
@@ -6092,6 +6115,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                 and _semantic_map_text(axis['criterion'], 160)
                 and _semantic_map_text(axis['case_reading'], 200), reason)
         if not anchored and independently_compared and (allow_unbound_merge_anchors or not material.get('history_stage')):
+            if trace is not None:
+                trace['result'] = 'unbound_anchors'
             unbound_proposal = True
             continue
         _semantic_map_require(anchored, reason)
@@ -6108,6 +6133,10 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
         # A map correction can span several records and is not an independent origin.
         owners = {field.get('record') for _, _, field, _ in selected}
         _semantic_map_require(owners <= records.keys(), reason)
+        if trace is not None:
+            trace.update(anchors=len(anchors), records=len(owners), choice_anchors=sum(
+                _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative) is not None
+                for origin in selected))
         mental = [(field['record'], quote) for node, unit, field, quote in selected
                   if node['perspective'] == 'SELF' and (field['source_role'] == 'ORIGINAL_INPUT'
                       and field['field_path'] == 'memo' or field['source_role'] in {
@@ -6115,12 +6144,18 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
         if (independently_compared and not mental
                 and (axis['scope'] == 'self_report' or not any(_choice_from_origin(origin, sentences,
                     allow_written_negative=allow_written_negative) for origin in selected))):
+            if trace is not None:
+                trace['result'] = 'no_self_judgment_or_completed_choice'
             continue
         _semantic_map_require(independently_compared or bool(mental), reason)
         if axis['scope'] == 'across_records' and independently_compared:
             decisions = tuple(_choice_pairs(selected, sentences, allow_written_negative=allow_written_negative,
                                             allow_same_action=True))
+            if trace is not None:
+                trace['choice_pairs'] = len(decisions)
             if not decisions:
+                if trace is not None:
+                    trace['result'] = 'no_independent_choice_pair'
                 continue
             action_field = any(field['field_path'] == 'memo_action' for _, _, field, _ in selected)
         elif axis['scope'] == 'across_records':
@@ -6134,11 +6169,15 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
         elif axis['scope'] == 'self_report':
             stated_self_insight = len(owners) == 1 and owners <= self_insight
             if independently_compared and not stated_self_insight:
+                if trace is not None:
+                    trace['result'] = 'missing_stated_self_insight'
                 continue
             _semantic_map_require(stated_self_insight, reason)
         else:
             _semantic_map_require(axis['scope'] == 'in_this_record', reason)
             if independently_compared and len(owners) != 1:
+                if trace is not None:
+                    trace['result'] = 'not_one_record'
                 continue
             _semantic_map_require(len(owners) == 1, reason)
         quotes = [quote for *_, quote in selected]
@@ -6164,17 +6203,27 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                              if (left_object := _named_choice_object(left)) is not None
                              and (right_object := _named_choice_object(right)) is not None
                              and left_object[0] == right_object[0]]
-            if (factor in factors or root_set in admitted_roots
-                    or not _primary_structure_v3_has_conclusion(axis, factor, quotes)
-                    or (axis['scope'] == 'across_records' and not any(
+                if trace is not None:
+                    trace['same_object_pairs'] = len(decisions)
+            rejection = ('duplicate_factor_or_anchors' if factor in factors or root_set in admitted_roots
+                         else _primary_structure_v3_conclusion_rejection(axis, factor, quotes))
+            if rejection is None:
+                if axis['scope'] == 'across_records' and not any(
                         _choice_comparison_covers(axis['case_reading'], left, right,
                             literal_conditions=literal_conditions, literal_actions=action_field)
-                        for left, right in decisions))
-                    or (axis['scope'] == 'in_this_record' and not _v3_single_choice_matches(
-                        axis, factor, selected, sentences, allow_written_negative=allow_written_negative))
-                    or (axis['scope'] == 'self_report' and not _v3_self_report_matches(axis, factor, selected,
-                        sentences, allow_written_negative=allow_written_negative))
-                    or any(axis['heading'] == prior['title'] or description == prior['description'] for prior in public)):
+                        for left, right in decisions):
+                    rejection = 'case_does_not_match_choice_pair'
+                elif axis['scope'] == 'in_this_record' and not _v3_single_choice_matches(
+                        axis, factor, selected, sentences, allow_written_negative=allow_written_negative):
+                    rejection = 'case_does_not_match_written_choice'
+                elif axis['scope'] == 'self_report' and not _v3_self_report_matches(axis, factor, selected,
+                        sentences, allow_written_negative=allow_written_negative):
+                    rejection = 'case_does_not_match_self_insight'
+                elif any(axis['heading'] == prior['title'] or description == prior['description'] for prior in public):
+                    rejection = 'duplicate_display'
+            if rejection is not None:
+                if trace is not None:
+                    trace['result'] = rejection
                 continue
             factors.add(factor)
             admitted_roots.add(root_set)
@@ -6186,6 +6235,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
             display['criterion'] = axis['criterion']
         public.append(display)
         admitted.append(axis)
+        if trace is not None:
+            trace['result'] = 'admitted'
     if unbound_proposal and not public:
         raise _UnboundPrimaryStructures(reason)
     _check_public_primary_structures(public, {node['node_id'] for node in nodes})
@@ -6202,7 +6253,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
 
 
 def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_titles=False, retained_axes=None,
-        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False):
+        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False, diagnostics=None):
     semantic_node_local_v4_nodes(prepared, plan, bodies, ordered_titles=ordered_titles)
     nodes = _semantic_v4_join(plan, bodies)
     ids = {node['node_id'] for node in nodes}
@@ -6353,7 +6404,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             axes = _read_primary_structures(
                 prepared, material, nodes, packet['primary_structures'], retained=bindings,
                 allow_unbound_merge_anchors=merge_witnesses_enabled and derive_contrast_edges,
-                literal_conditions=merge_witnesses_enabled and merge_choice_groups)
+                literal_conditions=merge_witnesses_enabled and merge_choice_groups, diagnostics=diagnostics)
         except _UnboundPrimaryStructures as exc:
             if merge_witnesses_enabled:
                 binding_error, axes = exc, []
@@ -6376,6 +6427,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                     comparison_outcomes.setdefault(target, []).append((condition, outcome))
             rejected = _v3_unshown_choice_conflicts(material, nodes, bindings, comparison_outcomes)
             if rejected:
+                if diagnostics is not None:
+                    diagnostics['unshown_conflicts'] = len(rejected)
                 def comparison_units(raw):
                     return frozenset(anchor.rsplit('.', 1)[0] for anchor in raw['anchors'])
 
