@@ -12,7 +12,7 @@ from test_piece_saved_appearance import migrate
 
 @pytest.fixture(scope='module')
 def unlimited_image_db(image_quota_db):
-    migrate(image_quota_db, '20261206021500_piece_remove_free_image_limit.sql')
+    migrate(image_quota_db, '20261206022026_piece_remove_free_image_limit.sql')
     return image_quota_db
 
 
