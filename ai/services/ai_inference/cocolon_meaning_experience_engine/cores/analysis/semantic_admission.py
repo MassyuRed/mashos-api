@@ -5702,6 +5702,21 @@ _SEPARATE_COMMITMENT_SCENE = re.compile(r'(?:別件で|別の(?:依頼|件|話)(
 _UNCERTAIN_COMMITMENT_REPLY = re.compile(
     r'(?:返事|返答|回答|返し)(?:を)?(?:した|しました|た)?(?:か|かどうか)(?:は|が)?'
     r'(?:まだ)?(?:覚えていな|覚えがな|定かでな|思い出せな|確かでな|不明)')
+_COMMITMENT_REPLY_TOPIC = re.compile(
+    r'引き受け(?:てい)?た(?:分|部分|範囲|ところ|こと|作業|件)'
+    r'|(?:追加で|あとから|後から)(?:頼まれ|依頼され|お願いされ)|追加の(?:依頼|お願い)')
+_COMMITMENT_REPLY_SOURCE_CONFLICT = re.compile(
+    r'(?:返事|返答|回答)(?:を|は|も)?'
+    r'(?:しなかった|しませんでした|していない|していません|しない|しません'
+    r'|する予定|するつもり|したのは(?!私|わたし|自分|僕|俺)'
+    r'|した(?:覚え|記憶)(?:は|が)?(?:ない|なかった)|したか(?:分から|わから)ない)'
+    r'|返(?:さなかった|していない|さない|す予定|すつもり'
+    r'|したのは(?!私|わたし|自分|僕|俺))'
+    r'|したのは(?:私|わたし|自分|僕|俺)(?:では|じゃ)(?:ない|なかった)'
+    r'|(?:実際には|最終的には|実は|結局)[^。！？]{0,20}(?:まとめて|一緒に|区別せず|分けずに)'
+    r'(?:(?:返事|返答|回答)(?:を)?(?:した|しました)|返した|返しました)'
+    r'|(?:兄|姉|弟|妹|父|母|彼|彼女|友人|相手|同僚|先輩|後輩|別の人)(?:が|は)'
+    r'[^。！？]{0,20}(?:返事|返答|回答)(?:を)?(?:した|しました)')
 
 
 def _v3_commitment_distinction_candidates(source, material):
@@ -5795,7 +5810,23 @@ def _v3_commitment_reply_has_unknown(unit, number, sentence, split, reply):
     return False
 
 
-def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False, diagnostics=None):
+def _v3_commitment_reply_resolves_model_conflict(node, unit, field, selected, sentence, context):
+    """Independently bind a verified first-person leaf to the exact original reply."""
+    if (field['text'] != sentence or node.get('node_kind') != 'CHOICE_OUTPUT'
+            or unit['unknowns'] or node.get('title') not in (sentence, sentence.removesuffix('。'))
+            or len(selected) < 7 or sentence.count(selected) != 1
+            or _COMMITMENT_REPLY_TOPIC.search(selected) is None):
+        return False
+    number = field['field']
+    roots = unit['evidence']
+    # The candidate context was already bound to the full original memo of
+    # this exact record. Require the admitted unit to cite that same field.
+    return ({root['field'] for root in roots} == {number, context[0]['field']}
+            and [root['quote'] for root in roots if root['field'] == number] == [selected])
+
+
+def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False, resolving_conflict=False,
+                                     diagnostics=None):
     cases = {}
     for node, unit, field, selected in origins:
         number = field['field']
@@ -5811,7 +5842,12 @@ def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False, di
         context, replies = candidates[number]
         matches = []
         for sentence, split, reply in replies:
-            if from_leaf:
+            if resolving_conflict:
+                if not _v3_commitment_reply_resolves_model_conflict(node, unit, field, selected, sentence, context):
+                    if diagnostics is not None:
+                        diagnostics['leaf_conflict_proof_rejected'] = diagnostics.get('leaf_conflict_proof_rejected', 0) + 1
+                    continue
+            elif from_leaf:
                 if not _v3_commitment_reply_anchor(selected, sentence, split, reply):
                     if diagnostics is not None:
                         diagnostics['leaf_quote_rejected'] = diagnostics.get('leaf_quote_rejected', 0) + 1
@@ -5826,6 +5862,24 @@ def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False, di
         if len(matches) == 1:
             cases.setdefault((number, matches[0]), (None if from_leaf else node['node_id'], context,
                 [dict(field=number, quote=matches[0])]))
+    return cases
+
+
+def _v3_commitment_reply_leaf_cases(stage, candidates, eligible_fields, *, resolving_conflict=False, diagnostics=None):
+    cases = {}
+    if eligible_fields:
+        for leaf, receipt in stage.leaves:
+            leaf_material = json.loads(leaf.material_json)
+            eligible = eligible_fields & {field['field'] for field in leaf_material['fields']}
+            if not eligible:
+                continue
+            author, response = semantic_history_merge_leaf(leaf, receipt)
+            _, graph = _semantic_history_leaf_packet(author, response)
+            verified = json.loads(graph.meaning_review_json)['node_local_plan']['plan']
+            leaf_origins = _primary_structure_origins(leaf_material, verified['nodes']).values()
+            cases.update(_v3_witnessed_commitment_replies(leaf_origins,
+                {number: candidates[number] for number in eligible}, from_leaf=True,
+                resolving_conflict=resolving_conflict, diagnostics=diagnostics))
     return cases
 
 
@@ -5848,7 +5902,7 @@ def _v3_commitment_distinction_case(prepared, material, nodes, *, diagnostics=No
     stage = getattr(source, 'history_merge_stage', None)
     if not cases and stage is not None:
         # Unrelated excerpts don't describe the completed reply. A conflicting
-        # final read of the same reply may not be overridden by a leaf.
+        # final read requires the stricter independently verified leaf proof below.
         conflicts = set()
         for node, unit, field, selected in origins:
             number = field['field']
@@ -5861,24 +5915,24 @@ def _v3_commitment_distinction_case(prepared, material, nodes, *, diagnostics=No
                     conflicts.add(number)
         originals = {number: text for number, text, *_ in source.fields}
         complete = {field['field'] for field in material['fields'] if field['text'] == originals[field['field']]}
-        remaining = {number for number, (context, _) in candidates.items()
-                     if number in complete and number not in conflicts
-                     and all(root['field'] in complete for root in context)}
+        complete_pairs = {number for number, (context, _) in candidates.items()
+                          if number in complete and all(root['field'] in complete for root in context)}
+        remaining = complete_pairs - conflicts
         if diagnostics is not None:
             diagnostics['final_reply_conflicts'] = len(conflicts)
             diagnostics['complete_leaf_pairs'] = len(remaining)
-        if remaining:
-            for leaf, receipt in stage.leaves:
-                leaf_material = json.loads(leaf.material_json)
-                eligible = remaining & {field['field'] for field in leaf_material['fields']}
-                if not eligible:
-                    continue
-                author, response = semantic_history_merge_leaf(leaf, receipt)
-                _, graph = _semantic_history_leaf_packet(author, response)
-                verified = json.loads(graph.meaning_review_json)['node_local_plan']['plan']
-                leaf_origins = _primary_structure_origins(leaf_material, verified['nodes']).values()
-                cases.update(_v3_witnessed_commitment_replies(leaf_origins,
-                    {number: candidates[number] for number in eligible}, from_leaf=True, diagnostics=diagnostics))
+        cases = _v3_commitment_reply_leaf_cases(stage, candidates, remaining, diagnostics=diagnostics)
+        if not cases and conflicts & complete_pairs:
+            eligible = {number for number in conflicts & complete_pairs
+                        if not _COMMITMENT_REPLY_SOURCE_CONFLICT.search(originals[number])
+                        and all(not _COMMITMENT_REPLY_SOURCE_CONFLICT.search(originals[root['field']])
+                                for root in candidates[number][0])}
+            if diagnostics is not None:
+                diagnostics['source_reply_conflicts'] = len((conflicts & complete_pairs) - eligible)
+            cases = _v3_commitment_reply_leaf_cases(stage, candidates, eligible, resolving_conflict=True,
+                                                   diagnostics=diagnostics)
+            if diagnostics is not None:
+                diagnostics['leaf_conflict_resolved'] = len(cases)
         if diagnostics is not None:
             diagnostics['leaf_reply_matches'] = len(cases)
     if len(cases) != 1:
