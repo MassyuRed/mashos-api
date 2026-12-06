@@ -340,6 +340,13 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
+                    allow_commitment_distinction = False
+                    if phase == 'RELATIONS' and merge_source_reading:
+                        distinction = core.semantic_node_local_v4_commitment_distinction_messages(
+                            prepared, plan, nodes, messages, wire_version=VERSION)
+                        if (distinction is not messages
+                                and len(core.semantic_map_canonical(distinction).encode()) <= maximum):
+                            messages, allow_commitment_distinction = distinction, True
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
                         if (phase != 'PLAN' and type(prepared) is core.AnalysisSemanticMapInput
@@ -496,16 +503,27 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     else:
                         axes = value.get('primary_structures') if isinstance(value, dict) else None
                         proposed_axes = len(axes) if isinstance(axes, list) else None
+                        diagnostics = {} if recoverable_relations else None
+                        relations = None
                         try:
                             relations = core.semantic_node_local_v4_relations(prepared, plan, nodes, value,
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
-                                merge_choice_groups=merge_source_reading)
+                                merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
+                                allow_commitment_distinction=allow_commitment_distinction)
                         except core.AnalysisSemanticMapError:
                             if original_relations is None:
                                 raise
                             # A second author pass cannot replace the first verified empty result
                             # with a structurally or semantically invalid receipt.
                             relations = None
+                        finally:
+                            if diagnostics and (relations is None or not relations['overview']['primary_structures']):
+                                diagnostics['retry_fresh'] = not (reused or using_repair)
+                                diagnostics['retry_token_room'] = 2 * completion <= tokens
+                                diagnostics['retry_time_room'] = loop.time() + SEMANTIC_V4_RESPONSE_RESERVE_SECONDS < phase_end
+                                logger.info('analysis_primary_structure_diagnostics mode=merge pass=%s outcome=%s counts=%s',
+                                    'retry' if using_repair else 'original', 'invalid' if relations is None else 'empty',
+                                    json.dumps(diagnostics, sort_keys=True, separators=(',', ':')))
                         if recoverable_relations and (relations is None or not relations['overview']['primary_structures']):
                             if original_relations is not None:
                                 receipt, completion, proposed_axes = original_relations

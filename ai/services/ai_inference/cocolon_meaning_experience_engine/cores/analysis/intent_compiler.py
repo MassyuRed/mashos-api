@@ -4611,7 +4611,7 @@ def _semantic_node_local_review(graph, prepared, original, expanded):
 
 
 def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, criterion=None,
-        source_roots=False, contrast_label='提出と作業の順番の違い', self_report=None):
+        source_roots=False, contrast_label='提出と作業の順番の違い', self_report=None, scene_connection=None):
     """Publish only proven scenes to the map, the question, and the IF route."""
     from .semantic_admission import (_primary_structure_origins, _semantic_map_evidence,
         semantic_map_canonical)
@@ -4629,6 +4629,8 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
         mapped.update(refs)
         title = summary if contrast or criterion or source_roots else origins[selected[0]][3]
         kind = 'SELF_POSITION' if (criterion and index == 1) or (self_report and index == len(scenes)) else 'CHOICE_OUTPUT'
+        if scene_connection and index == 1:
+            kind = 'STATE_CONTEXT'
         nodes.append(dict(node_ref=f'n{index}', node_kind=kind, perspective='SELF', title=title,
             summary=summary, explanation=description, context=[], unknowns=[], evidence_badge_count=len(refs),
             record_refs=refs, evidence_refs=[root for _, root in roots]))
@@ -4639,6 +4641,10 @@ def _witnessed_scene_graph(graph, prepared, joined, scenes, *, contrast=None, cr
                       relation_kind='CRITERION_EXPRESSION', label='担える範囲が選び方に表れる',
                       explanation=node['explanation'])
                  for i, node in enumerate(nodes[1:], 1)]
+    if scene_connection:
+        label, explanation = scene_connection
+        edges = [dict(edge_ref='e1', from_ref='n1', to_ref='n2', relation_kind='SHARED_MEANING',
+                      label=label, explanation=explanation)]
     if self_report:
         edges.append(dict(edge_ref='e2', from_ref='n2', to_ref='n3', relation_kind='SHARED_MEANING',
                           label='自分で引き受ける範囲を選ぶ',
@@ -4711,6 +4717,8 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                       if raw.get('witnessed_portion_order') and visible in axes]
             scoped = [(visible, raw['witnessed_scoped_commitment']) for visible, raw in retained_axes
                       if raw.get('witnessed_scoped_commitment') and visible in axes]
+            distinctions = [(visible, raw['witnessed_commitment_distinction']) for visible, raw in retained_axes
+                            if raw.get('witnessed_commitment_distinction') and visible in axes]
             assignments = [(visible, raw) for visible, raw in retained_axes
                            if raw.get('witnessed_original_assignment') and visible in axes]
             grouped = next((raw['witnessed_grouped_merge_choices'] for visible, raw in retained_axes
@@ -4758,6 +4766,15 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                 review['original_scoped_commitment_roots'] = [
                     [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
                     for roots, _, _ in cases]
+            elif distinctions:
+                (visible, scenes), = distinctions
+                graph = _witnessed_scene_graph(graph, prepared, joined, scenes, source_roots=True,
+                    scene_connection=('先に伝えた範囲と、分けて返事をした内容', visible['criterion']))
+                axes = [dict(visible, node_refs=['n1', 'n2'])]
+                overview.update(title=visible['title'], summary=visible['criterion'])
+                review['original_scoped_commitment_roots'] = [
+                    [_semantic_map_evidence(prepared, root)[1]['evidence_id'] for root in roots]
+                    for roots, _, _ in scenes]
             overview['primary_structures'] = axes
             from .structure_continuity import (ADDITIONAL_SCOPES_KEY, POOL_KEY, REVIEW_KEY,
                 SCOPED_CHOICE_BRANCHES_KEY, SCOPED_CHOICE_ITEMS_KEY, SCOPED_CHOICE_OVERFLOW_KEY,
@@ -4771,7 +4788,7 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             elif axes and (proof := witnessed_axes(prepared, joined['nodes'], retained_axes, axes,
                                                    additional_scopes=additional_scopes)):
                 review[REVIEW_KEY] = proof
-                if not (assignments or orders or bounded or scoped):
+                if not (assignments or orders or bounded or scoped or distinctions):
                     candidates = [visible for visible, _ in retained_axes if visible not in axes
                                   and rejected_text.isdisjoint((visible['title'], visible['description'], visible.get('criterion')))]
                     if candidates and (proofs := witnessed_axes(prepared, joined['nodes'], retained_axes, candidates,
