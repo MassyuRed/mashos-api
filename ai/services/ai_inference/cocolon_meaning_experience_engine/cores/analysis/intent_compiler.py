@@ -4718,7 +4718,8 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             scoped = [(visible, raw['witnessed_scoped_commitment']) for visible, raw in retained_axes
                       if raw.get('witnessed_scoped_commitment') and visible in axes]
             distinctions = [(visible, raw['witnessed_commitment_distinction']) for visible, raw in retained_axes
-                            if raw.get('witnessed_commitment_distinction') and visible in axes]
+                            if raw.get('witnessed_commitment_distinction')
+                            and (visible in axes or (not axes and raw.get('commitment_distinction_from_leaf')))]
             assignments = [(visible, raw) for visible, raw in retained_axes
                            if raw.get('witnessed_original_assignment') and visible in axes]
             grouped = next((raw['witnessed_grouped_merge_choices'] for visible, raw in retained_axes

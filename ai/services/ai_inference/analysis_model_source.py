@@ -505,11 +505,15 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         proposed_axes = len(axes) if isinstance(axes, list) else None
                         diagnostics = {} if recoverable_relations else None
                         relations = None
+                        admitted = False
+                        retained_axes = [] if allow_commitment_distinction else None
                         try:
                             relations = core.semantic_node_local_v4_relations(prepared, plan, nodes, value,
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
                                 merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
-                                allow_commitment_distinction=allow_commitment_distinction)
+                                allow_commitment_distinction=allow_commitment_distinction, retained_axes=retained_axes)
+                            admitted = bool(relations['overview'].get('primary_structures')) or any(
+                                raw.get('commitment_distinction_from_leaf') for _, raw in retained_axes or ())
                         except core.AnalysisSemanticMapError:
                             if original_relations is None:
                                 raise
@@ -517,14 +521,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             # with a structurally or semantically invalid receipt.
                             relations = None
                         finally:
-                            if diagnostics and (relations is None or not relations['overview']['primary_structures']):
+                            if diagnostics and not admitted:
                                 diagnostics['retry_fresh'] = not (reused or using_repair)
                                 diagnostics['retry_token_room'] = 2 * completion <= tokens
                                 diagnostics['retry_time_room'] = loop.time() + SEMANTIC_V4_RESPONSE_RESERVE_SECONDS < phase_end
                                 logger.info('analysis_primary_structure_diagnostics mode=merge pass=%s outcome=%s counts=%s',
                                     'retry' if using_repair else 'original', 'invalid' if relations is None else 'empty',
                                     json.dumps(diagnostics, sort_keys=True, separators=(',', ':')))
-                        if recoverable_relations and (relations is None or not relations['overview']['primary_structures']):
+                        if recoverable_relations and not admitted:
                             if original_relations is not None:
                                 receipt, completion, proposed_axes = original_relations
                             elif (not using_repair and not reused and proposed_axes and 2 * completion <= tokens
@@ -570,11 +574,13 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:
                 artifact['merge_wire_version'] = VERSION
+            replay_axes = [] if allow_commitment_distinction else None
             if per_phase:
                 async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
-                    joined = await asyncio.to_thread(core.assemble_semantic_node_local_v4, prepared, artifact)
+                    joined = await asyncio.to_thread(core.assemble_semantic_node_local_v4,
+                        prepared, artifact, retained_axes=replay_axes)
             else:
-                joined = core.assemble_semantic_node_local_v4(prepared, artifact)
+                joined = core.assemble_semantic_node_local_v4(prepared, artifact, retained_axes=replay_axes)
             if end is not None and loop.time() >= end:
                 raise TimeoutError('analysis_model_source_timeout')
             raw = core.semantic_map_canonical(artifact)
@@ -586,6 +592,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 raise TimeoutError('analysis_model_source_timeout')
             if proposed_axes is not None:
                 assembled_axes = len(joined['overview']['primary_structures'])
+                assembled_axes += sum(bool(raw.get('commitment_distinction_from_leaf')) for _, raw in replay_axes or ())
                 logger.info('analysis_primary_structure_assembly mode=%s proposed=%s assembled=%s',
                     'merge' if compact_merge else 'direct', proposed_axes, assembled_axes)
             return result
