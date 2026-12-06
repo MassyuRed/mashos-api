@@ -6,6 +6,7 @@ The normal application remains finite unless its own server setting opts in.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
@@ -268,7 +269,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
 
         All unmodified raw/finish/message hashes survive in the final private
         artifact. A worker can reuse admitted v24 phases on a later queue attempt.
-        Failure or cancellation ends the current attempt.
+        Only a repeated v24 NODES reading gets one source-bound regeneration.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
         core.require(semantic_analysis_input_fits(prepared), 'analysis_semantic_history_capacity_exceeded')
@@ -313,19 +314,27 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         rate_limited, provider_limit_reason = None, None
         prompt_bytes = request_bytes = None
         proposed_axes = None
+        pending_phases = deque(core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES)
+        retrying_nodes = False
+        rejected_tokens = 0
         try:
             async with asyncio.timeout_at(end), httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False) as client:
-                for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
+                while pending_phases:
+                    phase = pending_phases.popleft()
                     stage, status = 'token_budget', None
                     prompt_bytes = request_bytes = None
                     if per_phase:
                         if asyncio.current_task().cancelling():
                             raise asyncio.CancelledError
-                        phase_end = loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS
-                    if remaining_tokens <= 0:
+                        if not retrying_nodes:
+                            phase_end = loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS
+                    # Rejected output spends this invocation's budget. Resuming
+                    # accepted receipts later costs only their accepted tokens.
+                    phase_tokens = remaining_tokens
+                    tokens = phase_tokens - rejected_tokens
+                    if tokens <= 0:
                         raise RuntimeError('analysis_model_source_token_budget_exhausted')
-                    tokens = remaining_tokens
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
@@ -339,21 +348,42 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE):
                             raise AnalysisLeafPhasePromptTooLarge('analysis_semantic_history_capacity_exceeded')
                         raise core.AnalysisSemanticError('analysis_semantic_history_capacity_exceeded')
+                    stage = 'resume_phase'
                     messages_hash = core.semantic_map_hash(messages)
                     logical_messages_hash = core.semantic_map_hash(legacy_messages(messages)) if compact_merge else None
-                    stage = 'resume_phase'
                     cached = phase_responses.get(phase) if phase_responses is not None else None
-                    receipt = cached[1] if cached and cached[0] == tokens else None
-                    reused = (receipt is not None and receipt['messages_sha256'] == messages_hash
-                        and receipt.get('logical_messages_sha256') == logical_messages_hash
-                        and hashlib.sha256(receipt['raw'].encode()).hexdigest() == receipt['raw_sha256'])
+                    receipt = cached[1] if cached and cached[0] == phase_tokens else None
+                    if receipt is not None and (not 1 <= receipt['completion_tokens'] <= tokens
+                            or hashlib.sha256(receipt['raw'].encode()).hexdigest() != receipt['raw_sha256']):
+                        receipt = None
+                    using_repair = retrying_nodes
+                    recoverable_nodes = (phase == 'NODES'
+                        and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+                    if recoverable_nodes and (retrying_nodes or (
+                            receipt is not None and receipt['messages_sha256'] != messages_hash)):
+                        repaired_messages = core.semantic_node_local_v4_nodes_retry_messages(messages,
+                            wire_version=VERSION if compact_merge else None)
+                        repaired_hash = core.semantic_map_hash(repaired_messages)
+                        repaired_logical_hash = (core.semantic_map_hash(legacy_messages(repaired_messages))
+                            if compact_merge else None)
+                        if retrying_nodes or (receipt['messages_sha256'] == repaired_hash
+                                and receipt.get('logical_messages_sha256') == repaired_logical_hash):
+                            messages, messages_hash = repaired_messages, repaired_hash
+                            logical_messages_hash = repaired_logical_hash
+                            using_repair = True
+                            prompt_bytes = len(core.semantic_map_canonical(messages).encode())
+                            if prompt_bytes > maximum:
+                                stage = 'prompt_bytes'
+                                raise RuntimeError('analysis_model_source_unavailable')
+                    reused = (not retrying_nodes and receipt is not None and receipt['messages_sha256'] == messages_hash
+                        and receipt.get('logical_messages_sha256') == logical_messages_hash)
                     if reused:
                         raw, completion = receipt['raw'], receipt['completion_tokens']
                     else:
                         if cached is not None:
                             phase_responses.pop(phase)
                         stage = 'deadline'
-                        if not per_phase:
+                        if not per_phase and not retrying_nodes:
                             phase_end = min(end, loop.time() + SEMANTIC_HTTP_TIMEOUT_SECONDS)
                         remaining = phase_end - loop.time()
                         if remaining <= SEMANTIC_V4_RESPONSE_RESERVE_SECONDS:
@@ -420,8 +450,6 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             completion_tokens=completion)
                         if compact_merge:
                             receipt['logical_messages_sha256'] = logical_messages_hash
-                    remaining_tokens -= completion
-                    receipts.append(receipt)
                     stage = 'phase_json'
                     value = core._load(raw)
                     if compact_merge:
@@ -440,20 +468,38 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         fresh_leaf = (prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
                                       and getattr(prepared, 'kind', None) == 'LEAF'
                                       and single_original_leaf(json.loads(prepared.material_json)))
-                        nodes = core.admit_semantic_node_local_v4_nodes_response(
-                            prepared, plan, value, bound_titles=compact_merge or fresh_leaf, ordered_titles=compact_merge)
+                        try:
+                            nodes = core.admit_semantic_node_local_v4_nodes_response(
+                                prepared, plan, value, bound_titles=compact_merge or fresh_leaf, ordered_titles=compact_merge)
+                        except core.AnalysisSemanticMapError as error:
+                            if (not recoverable_nodes or using_repair or reused
+                                    or str(error) != core.SEMANTIC_REPEATED_AUTHORED_READING):
+                                if reused:
+                                    phase_responses.pop(phase)
+                                raise
+                            from analysis_job_progress import check_map_job_owner
+
+                            await check_map_job_owner()
+                            logger.info('analysis_model_retry phase=NODES reason=%s', error)
+                            rejected_tokens += completion
+                            retrying_nodes = True
+                            pending_phases.appendleft(phase)
+                            continue
+                        retrying_nodes = False
                     else:
                         axes = value.get('primary_structures') if isinstance(value, dict) else None
                         proposed_axes = len(axes) if isinstance(axes, list) else None
                         core.semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=compact_merge,
                             merge_source_reading=merge_source_reading, merge_choice_groups=merge_source_reading)
+                    remaining_tokens -= completion
+                    receipts.append(receipt)
                     if per_phase:
                         stage = 'checkpoint'
                         if loop.time() >= phase_end:
                             raise TimeoutError('analysis_model_source_timeout')
                         if not reused:
                             from analysis_job_progress import checkpoint_v24_phase
-                            retained = ((tokens, receipt) if phase_responses is not None
+                            retained = ((phase_tokens, receipt) if phase_responses is not None
                                 and len(raw.encode()) <= 65536 else None)
                             async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
                                 await checkpoint_v24_phase(merge_phase=retained if compact_merge else None)
@@ -462,7 +508,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             if retained is not None:
                                 phase_responses[phase] = retained
                     elif phase_responses is not None and not reused and len(raw.encode()) <= 65536:
-                        phase_responses[phase] = (tokens, receipt)
+                        phase_responses[phase] = (phase_tokens, receipt)
             phase, stage, status = 'ASSEMBLE', 'artifact', None
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:

@@ -3103,6 +3103,9 @@ def _semantic_unit_fact(unit):
     return ''.join(parts[key] for key in sorted(parts))
 
 
+SEMANTIC_REPEATED_AUTHORED_READING = 'analysis_semantic_repeated_authored_reading'
+
+
 def _semantic_occurrence_check_nodes(nodes, plan=None):
     readings = {}
     for node_id, node in nodes.items():
@@ -3127,7 +3130,7 @@ def _semantic_occurrence_check_nodes(nodes, plan=None):
             key = (node['node_kind'], node['perspective'], node['title'], node['meaning'])
             previous = readings.setdefault(key, [])
             _semantic_map_require(all(not (roots <= other or other <= roots) for other in previous),
-                'analysis_semantic_repeated_authored_reading')
+                SEMANTIC_REPEATED_AUTHORED_READING)
             previous.append(roots)
 
 
@@ -7586,6 +7589,23 @@ def semantic_node_local_v4_wire_messages(prepared, phase='PLAN', *, plan=None, n
     return wire
 
 
+def semantic_node_local_v4_nodes_retry_messages(messages, *, wire_version=None):
+    """Keep the admitted PLAN intact and ask for source-specific readings once."""
+    if wire_version is not None:
+        from analysis_merge_wire import legacy_messages, prepare_messages
+
+        messages = legacy_messages(messages)
+    system, user = messages
+    retry = [dict(system, content=system['content'] + (
+        '\n同じ引用を含む複数のnodeで、同じtitleとmeaningを繰り返さないでください。'
+        'PLANのnode、unitと引用はそのまま使い、各node固有の発言者・条件・実際の選択など、'
+        '引用で確かめられる違いを言葉にしてください。'
+        '引用が別の読みを支えず空文字が認められる場合は、そのnodeのmeaningを空にして記録上の事実を残してください。'
+        '同じ意味の言い換え、引用にない違いの追加、重複を避けるためだけのnode_kindやperspectiveの変更は'
+        'しないでください。')), user]
+    return prepare_messages(retry, version=wire_version) if wire_version is not None else retry
+
+
 def assemble_semantic_node_local_v4(prepared, packet, *, retained_axes=None):
     joined, _ = assemble_semantic_node_local_v4_with_node_choices(prepared, packet, retained_axes=retained_axes)
     return joined
@@ -7641,6 +7661,10 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             # The PLAN binding fixes which guidance authored the direct artifact.
             wire_options['direct_structure_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
+        if (phase == 'NODES' and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+                and row['messages_sha256'] != semantic_map_hash(messages)):
+            messages = semantic_node_local_v4_nodes_retry_messages(messages,
+                wire_version=wire_options.get('wire_version'))
         if compact:
             r(row['logical_messages_sha256'] == semantic_map_hash(legacy_messages(messages)), reason)
         r(row['messages_sha256'] == semantic_map_hash(messages), reason)
