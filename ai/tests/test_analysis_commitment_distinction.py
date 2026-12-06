@@ -85,6 +85,7 @@ def test_current_merge_preserves_the_actual_reply_and_only_its_reported_context(
     (THOUGHT, '同僚は最初に引き受けた作業と後から依頼された件について、それぞれに回答した。', {}, False),
     (THOUGHT, ACTION + '先ほどの記述は例文だった。', {}, False),
     (THOUGHT, '別件で連絡した。' + ACTION, {}, False),
+    (THOUGHT, ACTION + '実際に返事をしたかは覚えていない。', {}, False),
     (THOUGHT, ACTION, {'perspective': 'OBSERVED_INTERACTION'}, False),
     (THOUGHT, ACTION, {'source_mode': 'DECIDED_PLAN'}, False),
     (THOUGHT, ACTION, {'active_source_updates': True}, False),
@@ -179,3 +180,53 @@ def test_verified_leaf_reply_recovers_omitted_merge_action_without_aliasing_node
     assert edge['relation_kind'] == 'SHARED_MEANING'
     roots = artifact.private_evidence()['graph']['meaning_review']['original_scoped_commitment_roots']
     assert roots[1] == [core._semantic_map_evidence(stage.parent, dict(field=action_field, quote=ACTION))[1]['evidence_id']]
+
+
+@pytest.mark.parametrize(('selected', 'mode', 'unknown', 'eligible'), [
+    ('後から依頼された件について、それぞれに回答', 'RECORDED', None, True),
+    ('それぞれに回答', 'RECORDED', '後から依頼された件', True),
+    ('それぞれに回答', 'RECORDED', '回答した', False),
+    ('それぞれに回答', 'PERSON_WISH', None, False),
+    ('後から依頼された件', 'RECORDED', None, False),
+    ('それぞれに回', 'RECORDED', None, False),
+])
+def test_leaf_excerpt_retains_literal_reply_with_only_unrelated_unknowns(selected, mode, unknown, eligible):
+    match = core._COMMITMENT_REPLY.fullmatch(ACTION)
+    candidate = {
+        2: ([dict(field=1, quote=THOUGHT)], [(ACTION, match['split'], match['reply'])]),
+    }
+    node = dict(node_id='n1', perspective='SELF')
+    unit = dict(source_mode=mode, unknowns=[dict(source_field=2, source_quote=unknown)] if unknown else [])
+    stats = {}
+    result = core._v3_witnessed_commitment_replies([(node, unit, dict(field=2), selected)], candidate,
+                                                   from_leaf=True, diagnostics=stats)
+    assert bool(result) is eligible
+    assert stats['leaf_action_anchors'] == 1
+    if eligible:
+        (_, _, roots), = result.values()
+        assert roots == [dict(field=2, quote=ACTION)]
+    assert all(isinstance(count, int) for count in stats.values())
+
+
+@pytest.mark.parametrize(('selected', 'mode', 'eligible'), [
+    ('後から依頼された件', 'OBSERVED_INTERACTION', True),
+    ('それぞれに回答', 'OBSERVED_INTERACTION', False),
+    ('回答した', 'OBSERVED_INTERACTION', False),
+])
+def test_final_reply_conflict_is_distinct_from_same_field_other_excerpt(selected, mode, eligible):
+    snapshot = source_snapshot(2, tier='plus')
+    snapshot['members'][0]['original'].update(
+        memo='対応できる範囲は先に伝えたあと、追加の依頼も担当する前提で話が進められていた。', memo_action=ACTION)
+    snapshot['members'][1]['original'].update(memo='日が差してきて気持ちがよかった。', memo_action='窓を開けた。')
+    stage = _merge_snapshot(snapshot)
+    material = json.loads(stage.material_json)
+    action_field, = [field['field'] for field in material['fields'] if field['text'] == ACTION]
+    nodes = [dict(node_id='n1', perspective=mode,
+                  units=[dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=action_field, quote=selected)])])]
+    stats = {}
+    result = core._v3_commitment_distinction_case(stage, material, nodes, diagnostics=stats)
+    assert (result is not None) is eligible
+    assert stats['literal_pairs'] == 1
+    assert stats['final_reply_conflicts'] == int(not eligible)
+    if eligible:
+        assert result[0] is None and stats['leaf_reply_matches'] == 1
