@@ -5973,8 +5973,91 @@ def _primary_structure_v3_has_conclusion(axis, factor, quotes):
         and not set(sentence_keys) & set(quote_keys))
 
 
-def _v3_single_choice_matches(axis, factor, origins, sentences, *, allow_written_negative):
+_WRITTEN_CHOICE_PURPOSE = re.compile(
+    r'(?P<condition>[^。．.!！?？、，,\r\n]{2,96}?)'
+    r'(?P<link>(?<=[うくぐすつぬぶむる])ために|(?<=たく)て)[、，,]?[ \t　]*'
+    r'(?P<action>[^。．.!！?？\r\n]+?)[。．.]?')
+
+
+def _written_purpose_context(prepared, material):
+    source = _semantic_v4_view(prepared)
+    if source.active_source_updates or source.map_correction_sources_json:
+        return {}
+    original = json.loads(source.complete_choice_source_json) if source.complete_choice_source_json else material
+    contexts = {}
+    for field in original['fields']:
+        if field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] in {'memo', 'memo_action'}:
+            contexts.setdefault(field['record'], {})[field['field_path']] = field['text']
+    return contexts
+
+
+def _written_purpose_choice(origin, sentences, context):
+    """Bind a stated purpose to the author's complete past choice in one sentence."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+    from .intent_compiler import _proposition
+
+    node, unit, field, quote = origin
+    if (node['perspective'] != 'SELF' or field.get('source_role') != 'ORIGINAL_INPUT'
+            or field.get('field_path') not in {'memo', 'memo_action'}
+            or unit['source_mode'] not in {'RECORDED', 'PERSON_JUDGMENT'} or unit['unknowns']
+            or context.get(field['field_path'], '').count(quote) != 1):
+        return None
+    if quote not in sentences.get(field['field'], ()) and (quote != field['text'] or quote not in
+            _semantic_display_sentences({'fields': [field]}, include_unpunctuated=True).get(field['field'], ())):
+        return None
+    written = _WRITTEN_CHOICE_PURPOSE.fullmatch(quote)
+    if (written is None or not _CHOICE_SELF_ACTOR.match(written['action'])
+            or not source_context_allows_finite_hints(*context.values())
+            or any(_OTHER_COMMITMENT_ACTOR.search(text) or _NONFACTUAL_COMMITMENT.search(text)
+                   for text in context.values())):
+        return None
+    choice = _read_choice_clauses(written['condition'], written['action'], causal=True)
+    if choice is None:
+        return None
+    condition, action, forms, _ = choice
+    ending = next((form for form in forms if action.endswith(form)), '')
+    plain_action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
+    argument = plain_action[:-len(ending)] if ending else ''
+    if not re.fullmatch(_CHOICE_OBJECT_NOUN + 'を', argument):
+        return None
+    # Keep the decision reading to the existing explicit choice verbs. Do not
+    # read a subsequent reversal on the same object as a settled choice.
+    verb = next((row for row in _CHOICE_ACTION if ending in row[1:]), None)
+    if verb is None:
+        return None
+    forms, opposite_forms = (verb[1:3], verb[3:]) if ending in verb[1:3] else (verb[3:], verb[1:3])
+    if written['link'] == 'て' and not condition.endswith('したく'):
+        # A spelling like 「冷たくて」 is not necessarily an expression of intent.
+        wish = _proposition('私は' + condition[:-1] + 'い')
+        if wish is None or (wish.actor, wish.modality) != ('SELF', 'wish'):
+            return None
+    remainders = (text.replace(quote, '', 1) if path == field['field_path'] else text for path, text in context.items())
+    if any(argument + form in rest for rest in remainders for form in opposite_forms):
+        return None
+    return condition, written['link'], argument, forms
+
+
+def _v3_written_purpose_matches(axis, factor, origin, sentences, context):
+    choice = _written_purpose_choice(origin, sentences, context)
+    if choice is None:
+        return False
+    condition, link, argument, forms = choice
+    if factor not in _primary_structure_text_key(condition):
+        return False
+    plain, polite = (re.escape(argument + form) for form in forms)
+    line = rf'{re.escape(condition + link)}[、，, ]*{polite}[。．.]'
+    basis = condition + 'こと' if link == 'ために' else condition[:-1] + 'いという気持ち'
+    criterion = rf'(?:この日は|この場面では|そのときは)[、，, ]*{re.escape(basis)}が選択の理由でした[。．.]'
+    return (re.fullmatch(line, axis['case_reading']) is not None
+        and re.fullmatch(criterion, axis['criterion']) is not None
+        and re.fullmatch(rf'{plain}(?:日|場面|理由|とき|時)', axis['heading']) is not None)
+
+
+def _v3_single_choice_matches(axis, factor, origins, sentences, *, allow_written_negative,
+                              purpose_context=None):
     for origin in origins:
+        if purpose_context and _v3_written_purpose_matches(axis, factor, origin, sentences, purpose_context):
+            return True
         choice = _choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative)
         node, unit, field, quote = origin
         if (choice is None and axis['scope'] == 'self_report' and node['perspective'] == 'SELF'
@@ -6056,7 +6139,7 @@ def _check_public_primary_structures(axes, node_refs):
 
 def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                              allow_written_negative=False, allow_unbound_merge_anchors=False,
-                             literal_conditions=False):
+                             literal_conditions=False, allow_written_purpose=False):
     """Resolve decision structures using the already admitted PLAN/NODES for this snapshot."""
     reason = 'analysis_primary_structure_unbound'
     _semantic_map_require(prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -6071,6 +6154,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
     unbound_proposal = False
     conclusion_first = version in ('karen.v2', 'karen.v3')
     sentences = _semantic_display_sentences(material) if independently_compared else {}
+    purpose_contexts = _written_purpose_context(prepared, material) if allow_written_purpose else {}
     parts = ('criterion', 'case_reading') if conclusion_first else ('reading',)
     keys = {'anchors', 'scope', 'heading', *parts}
     if independently_compared:
@@ -6112,9 +6196,12 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                   if node['perspective'] == 'SELF' and (field['source_role'] == 'ORIGINAL_INPUT'
                       and field['field_path'] == 'memo' or field['source_role'] in {
                           'SUPPLEMENTAL_ANSWER', 'USER_INTERPRETATION_CORRECTION', 'USER_DEEP_INSIGHT_ANSWER'})]
+        purpose_context = purpose_contexts.get(next(iter(owners))) if (
+            axis['scope'] == 'in_this_record' and len(owners) == 1) else None
         if (independently_compared and not mental
                 and (axis['scope'] == 'self_report' or not any(_choice_from_origin(origin, sentences,
-                    allow_written_negative=allow_written_negative) for origin in selected))):
+                    allow_written_negative=allow_written_negative)
+                    or (purpose_context and _written_purpose_choice(origin, sentences, purpose_context)) for origin in selected))):
             continue
         _semantic_map_require(independently_compared or bool(mental), reason)
         if axis['scope'] == 'across_records' and independently_compared:
@@ -6171,7 +6258,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                             literal_conditions=literal_conditions, literal_actions=action_field)
                         for left, right in decisions))
                     or (axis['scope'] == 'in_this_record' and not _v3_single_choice_matches(
-                        axis, factor, selected, sentences, allow_written_negative=allow_written_negative))
+                        axis, factor, selected, sentences, allow_written_negative=allow_written_negative,
+                        purpose_context=purpose_context))
                     or (axis['scope'] == 'self_report' and not _v3_self_report_matches(axis, factor, selected,
                         sentences, allow_written_negative=allow_written_negative))
                     or any(axis['heading'] == prior['title'] or description == prior['description'] for prior in public)):
@@ -6202,7 +6290,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
 
 
 def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_titles=False, retained_axes=None,
-        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False):
+        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False,
+        allow_written_purpose=False):
     semantic_node_local_v4_nodes(prepared, plan, bodies, ordered_titles=ordered_titles)
     nodes = _semantic_v4_join(plan, bodies)
     ids = {node['node_id'] for node in nodes}
@@ -6353,7 +6442,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
             axes = _read_primary_structures(
                 prepared, material, nodes, packet['primary_structures'], retained=bindings,
                 allow_unbound_merge_anchors=merge_witnesses_enabled and derive_contrast_edges,
-                literal_conditions=merge_witnesses_enabled and merge_choice_groups)
+                literal_conditions=merge_witnesses_enabled and merge_choice_groups,
+                allow_written_purpose=allow_written_purpose)
         except _UnboundPrimaryStructures as exc:
             if merge_witnesses_enabled:
                 binding_error, axes = exc, []
@@ -7589,6 +7679,36 @@ def semantic_node_local_v4_wire_messages(prepared, phase='PLAN', *, plan=None, n
     return wire
 
 
+def semantic_node_local_v4_written_purpose_messages(prepared, plan, bodies, messages, *, wire_version=None):
+    """Bind this limited admission rule to new RELATIONS receipts only."""
+    material = json.loads(prepared.material_json)
+    if (prepared.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            or material.get('primary_structure_reading') != 'karen.v3'
+            or _semantic_received_answer_plan(material)):
+        return messages
+    sentences = _semantic_display_sentences(material)
+    origins = _primary_structure_origins(material, _semantic_v4_join(plan, bodies))
+    contexts = _written_purpose_context(prepared, material)
+    anchors = [anchor for anchor, origin in origins.items()
+               if _written_purpose_choice(origin, sentences, contexts.get(origin[2]['record'], {}))]
+    if not anchors:
+        return messages
+    if wire_version is not None:
+        from analysis_merge_wire import legacy_messages, prepare_messages
+
+        messages = legacy_messages(messages)
+    system, user = messages
+    guidance = ('\n次の出典では、本人が理由と実際の選択を一文でつないでいます。in_this_recordだけに使います。'
+        'case_readingでは原文の理由・つなぎ方・選択を保ち、本人の主語を省いて丁寧な過去形にします。'
+        'criterionは「この場面では、」に続けて、ためにの場合は「〜することが選択の理由でした。」、'
+        'たくての場合は「〜したいという気持ちが選択の理由でした。」と、具体的な理由を述べます。'
+        '選んだ内容はcase_readingで伝えます。見出しは実際の選択の普通形に「とき」などを添えます。'
+        '原文にない結果や別の理由を加えません。出典: '
+        + ', '.join(anchors[:12]))
+    bound = [dict(system, content=system['content'] + guidance), user]
+    return prepare_messages(bound, version=wire_version) if wire_version is not None else bound
+
+
 def semantic_node_local_v4_nodes_retry_messages(messages, *, wire_version=None):
     """Keep the admitted PLAN intact and ask for source-specific readings once."""
     if wire_version is not None:
@@ -7659,6 +7779,7 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
         and packet['schema_version'] == semantic_node_local_v4_artifact_schema(prepared)
         and type(packet['phases']) is list and len(packet['phases']) == 3, reason)
     plan = nodes = joined = authored_nodes = None
+    allow_written_purpose = False
     used_tokens = 0
     for phase, row in zip(SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, packet['phases'], strict=True):
         r(_semantic_map_keys(row, phase_keys)
@@ -7676,6 +7797,17 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             merge_choice_groups = False
             wire_options['merge_source_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
+        if (phase == 'RELATIONS' and row['messages_sha256'] != semantic_map_hash(messages)
+                and (merge_choice_groups or direct_structure_reading and wire_options.get('direct_structure_reading', True))):
+            wire_version = wire_options.get('wire_version')
+            purpose = semantic_node_local_v4_written_purpose_messages(prepared, plan, nodes, messages,
+                wire_version=wire_version)
+            if purpose is not messages:
+                if merge_choice_groups and row['messages_sha256'] != semantic_map_hash(purpose):
+                    purpose = semantic_node_local_v4_relations_retry_messages(prepared, plan, nodes, purpose,
+                        wire_version=wire_version)
+                if purpose is not None and row['messages_sha256'] == semantic_map_hash(purpose):
+                    messages, allow_written_purpose = purpose, True
         if phase == 'RELATIONS' and merge_choice_groups and row['messages_sha256'] != semantic_map_hash(messages):
             repaired = semantic_node_local_v4_relations_retry_messages(
                 prepared, plan, nodes, messages, wire_version=packet['merge_wire_version'])
@@ -7721,7 +7853,8 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             joined = semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=ordered_titles,
                 retained_axes=retained_axes, direct_structure_reading=direct_structure_reading
                 and wire_options.get('direct_structure_reading', True),
-                merge_source_reading=merge_source_reading, merge_choice_groups=merge_choice_groups)
+                merge_source_reading=merge_source_reading, merge_choice_groups=merge_choice_groups,
+                allow_written_purpose=allow_written_purpose)
     return joined, authored_nodes
 
 
