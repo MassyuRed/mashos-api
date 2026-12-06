@@ -10,7 +10,9 @@ import analysis_merge_wire as wire
 import analysis_model_source as sources
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER, source_snapshot
+import test_analysis_merge_scoped_commitments as merge_tests
 from test_analysis_merge_scoped_commitments import _merge_snapshot, merge_artifact, response
+from test_analysis_v24_direct_capacity_recovery import bind_reply
 
 
 THOUGHT = ('対応できる範囲は先に伝えた。'
@@ -100,3 +102,80 @@ def test_commitment_distinction_requires_recorded_scope_and_reply(thought, actio
                 evidence=[dict(field=2, quote=action)])
     node = dict(node_id='n1', perspective=origin_options.get('perspective', 'SELF'), units=[unit])
     assert (core._v3_commitment_distinction_case(prepared, dict(fields=fields), [node]) is not None) is eligible
+
+
+@pytest.mark.parametrize('leaf_mode', ['RECORDED', 'PERSON_WISH'])
+def test_verified_leaf_reply_recovers_omitted_merge_action_without_aliasing_nodes(monkeypatch, caplog, leaf_mode):
+    snapshot = source_snapshot(2, tier='plus')
+    snapshot['members'][0]['original'].update(
+        memo='対応できる範囲は先に伝えたあと、追加の依頼も担当する前提で話が進められていた。',
+        memo_action=ACTION)
+    snapshot['members'][1]['original'].update(memo='日が差してきて気持ちがよかった。', memo_action='窓を開けた。')
+
+    def leaf_authored(messages):
+        kind, phase, packet = bind_reply(messages)
+        if phase == 'NODES':
+            material = json.loads(messages[1]['content'])
+            for node in material['plan']['nodes']:
+                for index, unit in enumerate(node['units'], 1):
+                    if any(root['quote'] == ACTION for root in unit['evidence']):
+                        packet['nodes'][node['node_id']]['units'][f'u{index}']['source_mode'] = leaf_mode
+        return kind, phase, packet
+
+    monkeypatch.setattr(merge_tests, 'bind_reply', leaf_authored)
+    stage = _merge_snapshot(snapshot)
+    material = json.loads(stage.material_json)
+    action_field, = [field['field'] for field in material['fields'] if field['text'] == ACTION]
+    calls = []
+
+    def model_request(request):
+        data = json.loads(request.content)
+        messages = data['messages']
+        kind, phase, packet = bind_reply(messages)
+        calls.append(phase)
+        assert kind == 'MERGE'
+        system, user = wire.legacy_messages(messages)
+        if phase == 'PLAN':
+            codec = wire.response_codec(messages)
+            logical = codec.decode(packet)
+            logical['nodes'] = [node for node in logical['nodes']
+                                if node['units'][0]['evidence'][0]['field'] != action_field]
+            for index, node in enumerate(logical['nodes'], 1):
+                node['node_id'] = f'n{index}'
+            packet = codec.encode(logical)
+        elif phase == 'RELATIONS':
+            registry = json.loads(user['content'])['candidate_nodes']
+            assert all(root['field'] != action_field for node in registry for unit in node['units']
+                       for root in unit['evidence'])
+            assert ('分割時に選んだ実際の返事' in system['content']) is (leaf_mode == 'RECORDED')
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=data['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=wire.compact_json(packet)))]))
+
+    model = sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model='synthetic', api_key='synthetic', transport=httpx.MockTransport(model_request),
+        semantic_prompt_version=stage.prompt_version)
+    with caplog.at_level('INFO', logger='analysis_model_source'):
+        current = asyncio.run(model(stage))
+    assert calls == ['PLAN', 'NODES', 'RELATIONS']
+    retained = []
+    joined = core.assemble_semantic_node_local_v4(stage, json.loads(current.raw), retained_axes=retained)
+    assert joined['overview']['primary_structures'] == []
+    assert all(root['field'] != action_field for node in joined['nodes'] for unit in node['units']
+               for root in unit['evidence'])
+    assembled = 1 if leaf_mode == 'RECORDED' else 0
+    assert f'proposed=0 assembled={assembled}' in caplog.text
+    artifact = core.build_semantic_stage(stage, current).artifact
+    projection = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    if leaf_mode != 'RECORDED':
+        assert not retained and not projection['overview']['primary_structures']
+        return
+    raw_axis, proof = retained[0]
+    assert raw_axis['node_refs'] == [] and proof['commitment_distinction_from_leaf']
+    axis, = projection['overview']['primary_structures']
+    assert axis['node_refs'] == ['n1', 'n2'] and axis['scope'] == 'in_this_record'
+    assert [node['title'] for node in projection['nodes']] == ['先に伝えた範囲', '二つを分けた返事']
+    edge, = projection['edges']
+    assert edge['relation_kind'] == 'SHARED_MEANING'
+    roots = artifact.private_evidence()['graph']['meaning_review']['original_scoped_commitment_roots']
+    assert roots[1] == [core._semantic_map_evidence(stage.parent, dict(field=action_field, quote=ACTION))[1]['evidence_id']]

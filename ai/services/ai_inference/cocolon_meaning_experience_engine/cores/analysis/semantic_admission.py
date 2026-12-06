@@ -2785,7 +2785,8 @@ def _semantic_v4_view(prepared):
     request_ref = (prepared.request_ref if prepared.prompt_version in {SEMANTIC_MAP_OCCURRENCE_V11_PROFILE, *SEMANTIC_MAP_FACT_REFERENCE_PROFILES}
                    else prepared.parent.request_ref)
     return replace(prepared.parent, material_json=prepared.material_json, request_ref=request_ref,
-                   complete_choice_source_json=prepared.parent.material_json if prepared.kind == 'MERGE' else '')
+                   complete_choice_source_json=prepared.parent.material_json if prepared.kind == 'MERGE' else '',
+                   history_merge_stage=prepared if prepared.kind == 'MERGE' else None)
 
 
 def _semantic_independent_correction_fields(material):
@@ -5700,27 +5701,21 @@ _THOUGHT_COMMITMENT_SEQUENCE = re.compile(_DECLARED_COMMITMENT_LIMIT
 _SEPARATE_COMMITMENT_SCENE = re.compile(r'(?:別件で|別の(?:依頼|件|話)(?:で|では)|別の日|翌日に|別の場面)')
 
 
-def _v3_commitment_distinction_case(prepared, material, nodes):
-    """Keep a witnessed reply that distinguished agreed work from a new request."""
+def _v3_commitment_distinction_candidates(source, material):
+    """Locate the complete original scope and reply in the displayed material."""
     from ...natural_reply_cognition import source_context_allows_finite_hints
 
-    source = _semantic_v4_view(prepared)
-    if source.active_source_updates or source.map_correction_sources_json:
-        return None
     full_fields = {number: text for number, text, *_ in source.fields}
     shown_by_record = {}
     for field in material['fields']:
         if field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] in ('memo', 'memo_action'):
             shown_by_record.setdefault(field['record'], {})[field['field_path']] = field
 
-    cases = {}
-    for node, unit, action_field, selected in _primary_structure_origins(material, nodes).values():
-        if (action_field['field_path'] != 'memo_action' or action_field['source_role'] != 'ORIGINAL_INPUT'
-                or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED' or unit['unknowns']):
-            continue
-        siblings = shown_by_record[action_field['record']]
+    candidates = {}
+    for siblings in shown_by_record.values():
         thought_field = siblings.get('memo')
-        if thought_field is None:
+        action_field = siblings.get('memo_action')
+        if thought_field is None or action_field is None:
             continue
         thought, action = (full_fields[field['field']] for field in (thought_field, action_field))
         # This one request noun is literal, rather than an optative use of 願.
@@ -5729,12 +5724,6 @@ def _v3_commitment_distinction_case(prepared, material, nodes):
                 or any(_NONFACTUAL_COMMITMENT.search(text) or _SEPARATE_COMMITMENT_SCENE.search(text)
                        for text in (thought, action))
                 or _OTHER_COMMITMENT_ACTOR.search(action)):
-            continue
-        replies = [sentence for sentence in _semantic_qualification_spans(action)
-                   if (reply := _COMMITMENT_REPLY.fullmatch(sentence)) is not None
-                   and sentence in action_field['text'] and action.count(sentence) == 1
-                   and selected in sentence and reply['split'] in selected and reply['reply'] in selected]
-        if len(replies) != 1:
             continue
         # Only a first-person limit already stated in this original thought
         # can contextualize the reply. The added commitment is reported as
@@ -5750,8 +5739,58 @@ def _v3_commitment_distinction_case(prepared, material, nodes):
         if any(quote not in thought_field['text'] or thought.count(quote) != 1 for quote in passages):
             continue
         roots = [dict(field=thought_field['field'], quote=quote) for quote in passages]
-        cases.setdefault(action_field['record'], (node['node_id'], roots,
-            [dict(field=action_field['field'], quote=replies[0])]))
+        replies = [(sentence, reply['split'], reply['reply']) for sentence in _semantic_qualification_spans(action)
+                   if (reply := _COMMITMENT_REPLY.fullmatch(sentence)) is not None
+                   and sentence in action_field['text'] and action.count(sentence) == 1]
+        if replies:
+            candidates[action_field['field']] = (roots, replies)
+    return candidates
+
+
+def _v3_witnessed_commitment_replies(origins, candidates, *, from_leaf=False):
+    cases = {}
+    for node, unit, field, selected in origins:
+        number = field['field']
+        if (number not in candidates or node['perspective'] != 'SELF'
+                or unit['source_mode'] != 'RECORDED' or unit['unknowns']):
+            continue
+        context, replies = candidates[number]
+        matches = [sentence for sentence, split, reply in replies if (
+            selected in (sentence, sentence.removesuffix('。')) if from_leaf
+            else selected in sentence and split in selected and reply in selected)]
+        if len(matches) == 1:
+            cases.setdefault((number, matches[0]), (None if from_leaf else node['node_id'], context,
+                [dict(field=number, quote=matches[0])]))
+    return cases
+
+
+def _v3_commitment_distinction_case(prepared, material, nodes):
+    """Use a shown own reply, optionally independently selected in a verified leaf."""
+    source = _semantic_v4_view(prepared)
+    if source.active_source_updates or source.map_correction_sources_json:
+        return None
+    candidates = _v3_commitment_distinction_candidates(source, material)
+    if not candidates:
+        return None
+    origins = list(_primary_structure_origins(material, nodes).values())
+    cases = _v3_witnessed_commitment_replies(origins, candidates)
+    stage = getattr(source, 'history_merge_stage', None)
+    if not cases and stage is not None:
+        # Do not override an action field the final author actually selected.
+        selected = {field['field'] for _, _, field, _ in origins}
+        remaining = candidates.keys() - selected
+        if remaining:
+            for leaf, receipt in stage.leaves:
+                leaf_material = json.loads(leaf.material_json)
+                eligible = remaining & {field['field'] for field in leaf_material['fields']}
+                if not eligible:
+                    continue
+                author, response = semantic_history_merge_leaf(leaf, receipt)
+                _, graph = _semantic_history_leaf_packet(author, response)
+                verified = json.loads(graph.meaning_review_json)['node_local_plan']['plan']
+                leaf_origins = _primary_structure_origins(leaf_material, verified['nodes']).values()
+                cases.update(_v3_witnessed_commitment_replies(leaf_origins,
+                    {number: candidates[number] for number in eligible}, from_leaf=True))
     if len(cases) != 1:
         return None
     case, = cases.values()
@@ -5761,19 +5800,23 @@ def _v3_commitment_distinction_case(prepared, material, nodes):
 def _v3_read_witnessed_commitment_distinction(prepared, material, nodes, retained):
     case = _v3_commitment_distinction_case(prepared, material, nodes)
     if case is None:
-        return []
+        return None, False
     node, context, action = case
     title = '引き受けた分と追加の依頼への返事'
     criterion = 'この場面では、引き受けた分と追加で頼まれた分を分けて返事をしました。'
     reading = '対応できる範囲を伝えたあと、残りも引き受けた前提で話が進んでいたと記録しています。'
     visible = dict(scope='in_this_record', title=title, criterion=criterion,
-                   description=criterion + reading, node_refs=[node])
-    _check_public_primary_structures([visible], {node})
+                   description=criterion + reading, node_refs=[node] if node is not None else [])
+    if node is not None:
+        _check_public_primary_structures([visible], {node})
     _semantic_v14_visible_text(prepared, (title, visible['description']), (root['quote'] for root in (*context, *action)))
     if retained is not None:
         scenes = [(context, '先に伝えた範囲', reading), (action, '二つを分けた返事', criterion)]
-        retained.append((visible, dict(witnessed_commitment_distinction=scenes)))
-    return [visible]
+        retained.append((visible, dict(witnessed_commitment_distinction=scenes,
+                                      commitment_distinction_from_leaf=node is None)))
+    # A selected leaf root cannot serve as a node reference in the author's
+    # joined MERGE. The compiler allocates both scene nodes from the roots.
+    return visible if node is not None else None, node is None
 
 
 def _assignment_contrast_case(original):
@@ -6623,9 +6666,13 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                         grouped_merge_choices = True
                 if retained_axes is not None:
                     retained_axes.extend(recovered)
+            leaf_distinction = False
             if not axes and merge_witnesses_enabled and merge_choice_groups and allow_commitment_distinction:
-                axes = _v3_read_witnessed_commitment_distinction(prepared, material, nodes, retained_axes)
-            if binding_error is not None and not axes:
+                distinction, leaf_distinction = _v3_read_witnessed_commitment_distinction(
+                    prepared, material, nodes, retained_axes)
+                if distinction is not None:
+                    axes.append(distinction)
+            if binding_error is not None and not (axes or leaf_distinction):
                 raise binding_error
             derived = None if grouped_merge_choices else _v3_source_contrast_edge(material, nodes, axes, edges)
             if derived is not None:
@@ -7751,13 +7798,16 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
     from analysis_merge_wire import legacy_messages, prepare_messages
 
     material = json.loads(prepared.material_json)
-    if _v3_commitment_distinction_case(prepared, material, _semantic_v4_join(plan, bodies)) is None:
+    candidate = _v3_commitment_distinction_case(prepared, material, _semantic_v4_join(plan, bodies))
+    if candidate is None:
         return messages
     system, user = legacy_messages(messages)
     guided = [dict(system, content=system['content'] + (
         '\n本人が先に示した範囲と、実際に分けて返事をした内容が両方の原文で確認できる場合は、'
         'この場面の返事の区別として読みます。追加の依頼を了承・断念したか、相手に任せたかは、'
-        '本人がそこまで明記していない場合は決めません。')), user]
+        '本人がそこまで明記していない場合は決めません。'
+        + ('分割時に選んだ実際の返事も、表示済みの同じ記録の原文に戻って確かめます。'
+           if candidate[0] is None else ''))), user]
     return prepare_messages(guided, version=wire_version)
 
 
@@ -8086,6 +8136,7 @@ class AnalysisSemanticMapInput:
     recover_witnessed_structures: bool = False
     # Private admission input. Transport always uses material_json.
     complete_choice_source_json: str = ''
+    history_merge_stage: AnalysisSemanticMapStageInput | None = None
 
     def messages(self, *, _lesson_stage=None):
         if self.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES:
