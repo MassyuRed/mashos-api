@@ -340,6 +340,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
+                    original_messages = messages
+                    allow_written_purpose = False
+                    if phase == 'RELATIONS' and (merge_source_reading or type(prepared) is core.AnalysisSemanticMapInput):
+                        purpose_messages = core.semantic_node_local_v4_written_purpose_messages(
+                            prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None)
+                        if (purpose_messages is not messages
+                                and len(core.semantic_map_canonical(purpose_messages).encode()) <= maximum):
+                            messages, allow_written_purpose = purpose_messages, True
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
                         if (phase != 'PLAN' and type(prepared) is core.AnalysisSemanticMapInput
@@ -362,6 +370,22 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     recoverable_nodes = (phase == 'NODES'
                         and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
                     recoverable_relations = phase == 'RELATIONS' and merge_source_reading
+                    if allow_written_purpose and receipt is not None and not using_repair:
+                        legacy_prompt = original_messages
+                        legacy_hash = core.semantic_map_hash(legacy_prompt)
+                        if recoverable_relations and receipt['messages_sha256'] != legacy_hash:
+                            legacy_prompt = core.semantic_node_local_v4_relations_retry_messages(
+                                prepared, plan, nodes, original_messages, wire_version=VERSION)
+                            legacy_hash = core.semantic_map_hash(legacy_prompt) if legacy_prompt is not None else None
+                        if legacy_prompt is not None and receipt['messages_sha256'] == legacy_hash:
+                            legacy_logical_hash = (core.semantic_map_hash(legacy_messages(legacy_prompt))
+                                                   if compact_merge else None)
+                            if receipt.get('logical_messages_sha256') == legacy_logical_hash:
+                                messages, messages_hash = legacy_prompt, legacy_hash
+                                logical_messages_hash = legacy_logical_hash
+                                prompt_bytes = len(core.semantic_map_canonical(messages).encode())
+                                allow_written_purpose = False
+                                using_repair = legacy_prompt is not original_messages
                     if (recoverable_nodes or recoverable_relations) and (retrying_phase is not None or (
                             receipt is not None and receipt['messages_sha256'] != messages_hash)):
                         if recoverable_nodes:
@@ -499,7 +523,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         try:
                             relations = core.semantic_node_local_v4_relations(prepared, plan, nodes, value,
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
-                                merge_choice_groups=merge_source_reading)
+                                merge_choice_groups=merge_source_reading, allow_written_purpose=allow_written_purpose)
                         except core.AnalysisSemanticMapError:
                             if original_relations is None:
                                 raise
