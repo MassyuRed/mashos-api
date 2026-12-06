@@ -340,6 +340,13 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
+                    allow_commitment_distinction = False
+                    if phase == 'RELATIONS' and merge_source_reading:
+                        distinction = core.semantic_node_local_v4_commitment_distinction_messages(
+                            prepared, plan, nodes, messages, wire_version=VERSION)
+                        if (distinction is not messages
+                                and len(core.semantic_map_canonical(distinction).encode()) <= maximum):
+                            messages, allow_commitment_distinction = distinction, True
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
                         if (phase != 'PLAN' and type(prepared) is core.AnalysisSemanticMapInput
@@ -501,7 +508,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         try:
                             relations = core.semantic_node_local_v4_relations(prepared, plan, nodes, value,
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
-                                merge_choice_groups=merge_source_reading, diagnostics=diagnostics)
+                                merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
+                                allow_commitment_distinction=allow_commitment_distinction)
                         except core.AnalysisSemanticMapError:
                             if original_relations is None:
                                 raise

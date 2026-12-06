@@ -5675,6 +5675,107 @@ def _v3_read_witnessed_scoped_commitments(prepared, material, nodes, retained):
     return [visible]
 
 
+_COMMITMENT_REPLY = re.compile(
+    r'(?:(?:その後|そのあと|あとで|後で|その日のうちに)[、，])?'
+    r'(?:(?:私|わたし|自分|僕|俺)(?:は|が)[、，]?)?'
+    r'(?:先に|最初に|すでに|既に)?引き受け(?:てい)?た(?:分|部分|範囲|ところ|こと|作業|件)'
+    r'と[、，]?(?:(?:追加で|あとから|後から)(?:頼まれた|依頼された|お願いされた)'
+    r'(?:分|部分|範囲|ところ|こと|作業|件)|追加の(?:依頼|お願い))'
+    r'(?:を|は|について)[、，]?(?P<split>分けて|区別して|別々に|それぞれに?)[、，]?'
+    r'(?P<reply>(?:(?:返事|返答|回答)(?:を)?(?:した|しました)|返した|返しました))。')
+_DECLARED_COMMITMENT_LIMIT = (
+    r'(?:(?:私|わたし|自分|僕|俺)(?:は|が)[、，]?)?'
+    r'(?:(?:先に|最初に|まず)[、，]?)?(?:自分が|こちらが)?'
+    r'(?:手伝える|引き受けられる|担当できる|対応できる|できる)(?:範囲|部分|分|ところ)(?:を|は)'
+    r'(?:(?:先に|最初に)[、，]?)?(?:伝え|話し|返事し|答え)た')
+_ASSUMED_ADDITIONAL_COMMITMENT = (
+    r'(?:(?:相手|先方|周囲)(?:は|が)[、，]?)?'
+    r'(?:残り|追加(?:分|の(?:分|部分|依頼|作業))|それ以外(?:の(?:分|部分))?)(?:も|まで)'
+    r'(?:引き受けた|了承した|引き受ける|担当する)(?:ものとして|前提で|ことになって)[、，]?'
+    r'(?:話が(?:進んでいた|進んだ|進められていた)|扱われ(?:た|ていた))。')
+_THOUGHT_COMMITMENT_LIMIT = re.compile(_DECLARED_COMMITMENT_LIMIT + r'。')
+_THOUGHT_ADDITIONAL_COMMITMENT = re.compile(_ASSUMED_ADDITIONAL_COMMITMENT)
+_THOUGHT_COMMITMENT_SEQUENCE = re.compile(_DECLARED_COMMITMENT_LIMIT
+    + r'(?:(?:あと|後)(?:で|に)?|ところ|が|けれど)[、，]?' + _ASSUMED_ADDITIONAL_COMMITMENT)
+_SEPARATE_COMMITMENT_SCENE = re.compile(r'(?:別件で|別の(?:依頼|件|話)(?:で|では)|別の日|翌日に|別の場面)')
+
+
+def _v3_commitment_distinction_case(prepared, material, nodes):
+    """Keep a witnessed reply that distinguished agreed work from a new request."""
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+
+    source = _semantic_v4_view(prepared)
+    if source.active_source_updates or source.map_correction_sources_json:
+        return None
+    full_fields = {number: text for number, text, *_ in source.fields}
+    shown_by_record = {}
+    for field in material['fields']:
+        if field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] in ('memo', 'memo_action'):
+            shown_by_record.setdefault(field['record'], {})[field['field_path']] = field
+
+    cases = {}
+    for node, unit, action_field, selected in _primary_structure_origins(material, nodes).values():
+        if (action_field['field_path'] != 'memo_action' or action_field['source_role'] != 'ORIGINAL_INPUT'
+                or node['perspective'] != 'SELF' or unit['source_mode'] != 'RECORDED' or unit['unknowns']):
+            continue
+        siblings = shown_by_record[action_field['record']]
+        thought_field = siblings.get('memo')
+        if thought_field is None:
+            continue
+        thought, action = (full_fields[field['field']] for field in (thought_field, action_field))
+        # This one request noun is literal, rather than an optative use of 願.
+        if (not source_context_allows_finite_hints(thought, action.replace('追加のお願い', '追加の依頼')
+                                                   .replace('お願いされた', '依頼された'))
+                or any(_NONFACTUAL_COMMITMENT.search(text) or _SEPARATE_COMMITMENT_SCENE.search(text)
+                       for text in (thought, action))
+                or _OTHER_COMMITMENT_ACTOR.search(action)):
+            continue
+        replies = [sentence for sentence in _semantic_qualification_spans(action)
+                   if (reply := _COMMITMENT_REPLY.fullmatch(sentence)) is not None
+                   and sentence in action_field['text'] and action.count(sentence) == 1
+                   and selected in sentence and reply['split'] in selected and reply['reply'] in selected]
+        if len(replies) != 1:
+            continue
+        # Only a first-person limit already stated in this original thought
+        # can contextualize the reply. The added commitment is reported as
+        # someone else's assumption, so do not promote it to an agreement.
+        sentences = tuple(_semantic_qualification_spans(thought))
+        if sentences and _THOUGHT_COMMITMENT_SEQUENCE.fullmatch(sentences[0]):
+            passages = sentences[:1]
+        elif (len(sentences) >= 2 and _THOUGHT_COMMITMENT_LIMIT.fullmatch(sentences[0])
+                and _THOUGHT_ADDITIONAL_COMMITMENT.fullmatch(sentences[1])):
+            passages = sentences[:2]
+        else:
+            continue
+        if any(quote not in thought_field['text'] or thought.count(quote) != 1 for quote in passages):
+            continue
+        roots = [dict(field=thought_field['field'], quote=quote) for quote in passages]
+        cases.setdefault(action_field['record'], (node['node_id'], roots,
+            [dict(field=action_field['field'], quote=replies[0])]))
+    if len(cases) != 1:
+        return None
+    case, = cases.values()
+    return case
+
+
+def _v3_read_witnessed_commitment_distinction(prepared, material, nodes, retained):
+    case = _v3_commitment_distinction_case(prepared, material, nodes)
+    if case is None:
+        return []
+    node, context, action = case
+    title = '引き受けた分と追加の依頼への返事'
+    criterion = 'この場面では、引き受けた分と追加で頼まれた分を分けて返事をしました。'
+    reading = '対応できる範囲を伝えたあと、残りも引き受けた前提で話が進んでいたと記録しています。'
+    visible = dict(scope='in_this_record', title=title, criterion=criterion,
+                   description=criterion + reading, node_refs=[node])
+    _check_public_primary_structures([visible], {node})
+    _semantic_v14_visible_text(prepared, (title, visible['description']), (root['quote'] for root in (*context, *action)))
+    if retained is not None:
+        scenes = [(context, '先に伝えた範囲', reading), (action, '二つを分けた返事', criterion)]
+        retained.append((visible, dict(witnessed_commitment_distinction=scenes)))
+    return [visible]
+
+
 def _assignment_contrast_case(original):
     if declined := _DID_NOT_ACCEPT_ASSIGNMENT.fullmatch(original):
         sentence = re.sub(r'もらった。$', 'もらいました。', original)
@@ -6253,7 +6354,8 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
 
 
 def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_titles=False, retained_axes=None,
-        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False, diagnostics=None):
+        merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False, diagnostics=None,
+        allow_commitment_distinction=False):
     semantic_node_local_v4_nodes(prepared, plan, bodies, ordered_titles=ordered_titles)
     nodes = _semantic_v4_join(plan, bodies)
     ids = {node['node_id'] for node in nodes}
@@ -6521,6 +6623,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                         grouped_merge_choices = True
                 if retained_axes is not None:
                     retained_axes.extend(recovered)
+            if not axes and merge_witnesses_enabled and merge_choice_groups and allow_commitment_distinction:
+                axes = _v3_read_witnessed_commitment_distinction(prepared, material, nodes, retained_axes)
             if binding_error is not None and not axes:
                 raise binding_error
             derived = None if grouped_merge_choices else _v3_source_contrast_edge(material, nodes, axes, edges)
@@ -7642,6 +7746,21 @@ def semantic_node_local_v4_wire_messages(prepared, phase='PLAN', *, plan=None, n
     return wire
 
 
+def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodies, messages, *, wire_version):
+    """Bind the one-scene recovery to an eligible new MERGE receipt."""
+    from analysis_merge_wire import legacy_messages, prepare_messages
+
+    material = json.loads(prepared.material_json)
+    if _v3_commitment_distinction_case(prepared, material, _semantic_v4_join(plan, bodies)) is None:
+        return messages
+    system, user = legacy_messages(messages)
+    guided = [dict(system, content=system['content'] + (
+        '\n本人が先に示した範囲と、実際に分けて返事をした内容が両方の原文で確認できる場合は、'
+        'この場面の返事の区別として読みます。追加の依頼を了承・断念したか、相手に任せたかは、'
+        '本人がそこまで明記していない場合は決めません。')), user]
+    return prepare_messages(guided, version=wire_version)
+
+
 def semantic_node_local_v4_nodes_retry_messages(messages, *, wire_version=None):
     """Keep the admitted PLAN intact and ask for source-specific readings once."""
     if wire_version is not None:
@@ -7712,6 +7831,7 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
         and packet['schema_version'] == semantic_node_local_v4_artifact_schema(prepared)
         and type(packet['phases']) is list and len(packet['phases']) == 3, reason)
     plan = nodes = joined = authored_nodes = None
+    allow_commitment_distinction = False
     used_tokens = 0
     for phase, row in zip(SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, packet['phases'], strict=True):
         r(_semantic_map_keys(row, phase_keys)
@@ -7729,6 +7849,11 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             merge_choice_groups = False
             wire_options['merge_source_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
+        if phase == 'RELATIONS' and merge_choice_groups and row['messages_sha256'] != semantic_map_hash(messages):
+            distinction = semantic_node_local_v4_commitment_distinction_messages(
+                prepared, plan, nodes, messages, wire_version=packet['merge_wire_version'])
+            if distinction is not messages and row['messages_sha256'] == semantic_map_hash(distinction):
+                messages, allow_commitment_distinction = distinction, True
         if phase == 'RELATIONS' and merge_choice_groups and row['messages_sha256'] != semantic_map_hash(messages):
             repaired = semantic_node_local_v4_relations_retry_messages(
                 prepared, plan, nodes, messages, wire_version=packet['merge_wire_version'])
@@ -7774,7 +7899,8 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             joined = semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=ordered_titles,
                 retained_axes=retained_axes, direct_structure_reading=direct_structure_reading
                 and wire_options.get('direct_structure_reading', True),
-                merge_source_reading=merge_source_reading, merge_choice_groups=merge_choice_groups)
+                merge_source_reading=merge_source_reading, merge_choice_groups=merge_choice_groups,
+                allow_commitment_distinction=allow_commitment_distinction)
     return joined, authored_nodes
 
 
