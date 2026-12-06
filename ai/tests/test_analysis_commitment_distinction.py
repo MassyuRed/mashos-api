@@ -230,3 +230,63 @@ def test_final_reply_conflict_is_distinct_from_same_field_other_excerpt(selected
     assert stats['final_reply_conflicts'] == int(not eligible)
     if eligible:
         assert result[0] is None and stats['leaf_reply_matches'] == 1
+
+
+@pytest.mark.parametrize(('variant', 'eligible'), [
+    ('exact', True),
+    ('abbreviated_cue', True),
+    ('different_title', False),
+    ('different_kind', False),
+    ('different_actor', False),
+    ('not_observed', False),
+    ('unknown', False),
+    ('memo_missing', False),
+    ('other_source', False),
+    ('multi_sentence', False),
+])
+def test_generated_actor_conflict_requires_the_exact_leaf_and_both_originals(variant, eligible):
+    action = '引き受けた範囲と、後から依頼された分を分けて返事をした。'
+    selected = action if variant != 'abbreviated_cue' else '引き受けた範囲と'
+    match = core._COMMITMENT_REPLY.fullmatch(action)
+    candidates = {2: ([dict(field=1, quote=THOUGHT)], [(action, match['split'], match['reply'])])}
+    node = dict(node_id='n1', perspective='SELF', node_kind='CHOICE_OUTPUT', title=action)
+    unit = dict(source_mode='RECORDED', unknowns=[], evidence=[
+        dict(field=2, quote=selected), dict(field=1, quote='対応できる範囲は先に伝えた。')])
+    field = dict(field=2, text=action)
+    if variant == 'different_title':
+        node['title'] = '二件へ返事をした'
+    elif variant == 'different_kind':
+        node['node_kind'] = 'STATE_CONTEXT'
+    elif variant == 'different_actor':
+        node['perspective'] = 'OBSERVED_INTERACTION'
+    elif variant == 'not_observed':
+        unit['source_mode'] = 'DECIDED_PLAN'
+    elif variant == 'unknown':
+        unit['unknowns'] = [dict(source_field=1, source_quote='対応できる範囲')]
+    elif variant == 'memo_missing':
+        unit['evidence'].pop()
+    elif variant == 'other_source':
+        unit['evidence'].append(dict(field=3, quote='別の日の原文。'))
+    elif variant == 'multi_sentence':
+        field['text'] += '荷物も運んだ。'
+    result = core._v3_witnessed_commitment_replies([(node, unit, field, selected)], candidates,
+        from_leaf=True, resolving_conflict=True)
+    assert bool(result) is eligible
+    if eligible:
+        (node_ref, _, evidence), = result.values()
+        assert node_ref is None and evidence == [dict(field=2, quote=action)]
+
+
+@pytest.mark.parametrize('source', [
+    'その返事をしたのは姉だった。',
+    '追加の件には返答していない。',
+    '実際にはまとめて返事をした。',
+    'まだ返事をする予定だった。',
+    '姉が代わりに返事をした。',
+    '返事をしたのは私ではなかった。',
+    '返事をした覚えはない。',
+    '返事したか分からない。',
+])
+def test_original_reply_conflict_survives_between_models(source):
+    assert core._COMMITMENT_REPLY_SOURCE_CONFLICT.search(source) is not None
+    assert core._COMMITMENT_REPLY_SOURCE_CONFLICT.search(THOUGHT) is None
