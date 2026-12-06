@@ -114,7 +114,7 @@ def alias_case(sql_db, monkeypatch):
     async def following(**kwargs):
         return {owner}
 
-    async def visible_owners(viewer_id, candidates):
+    async def visible_owners(viewer_id, candidates, *, received_only=False):
         assert viewer_id == state['viewer']
         return candidates & {state['viewer'], owner}
 

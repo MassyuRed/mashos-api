@@ -294,8 +294,9 @@ async def fetch_profiles_by_ids(user_ids: List[str]) -> Dict[str, Dict[str, Any]
     return out
 
 
-async def fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000,
-                                  require_available: bool = False) -> Set[str]:
+async def fetch_followed_owner_ids(
+    *, viewer_user_id: str, limit: int = 5000, require_available: bool = False, received_only: bool = False,
+) -> Set[str]:
     if not viewer_user_id:
         return set()
     try:
@@ -316,7 +317,7 @@ async def fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000,
         oid = str((r or {}).get("owner_user_id") or "").strip()
         if oid:
             out.add(oid)
-    return await filter_piece_visible_owner_ids(viewer_user_id, out)
+    return await filter_piece_visible_owner_ids(viewer_user_id, out, received_only=received_only)
 
 
 def _instance_alias_owners(

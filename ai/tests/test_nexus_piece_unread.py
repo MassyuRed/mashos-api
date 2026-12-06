@@ -32,7 +32,7 @@ def _native(public_id, owner, timestamp):
 
 
 def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch):
-    state = {"native_viewed": False, "legacy_viewed": False, "eligible": True, "fail": False}
+    state = {"native_viewed": False, "legacy_viewed": False, "eligible": True, "fail": False, "muted": False}
     previous = "2026-11-28T22:00:00+00:00"
     latest = "2026-11-28T23:00:00+00:00"
     legacy = _legacy("legacy", AUTHOR, previous)
@@ -40,12 +40,13 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
     async def resolve(token):
         return VIEWER if token == "test" else None
 
-    async def owners(**kwargs):
-        return {AUTHOR} if state["eligible"] else set()
+    async def owners(*, received_only=False, **kwargs):
+        return {AUTHOR} if state["eligible"] and not (received_only and state["muted"]) else set()
 
-    async def visible_owners(viewer, candidates):
+    async def visible_owners(viewer, candidates, *, received_only=False):
         assert viewer == VIEWER
-        return candidates & ({AUTHOR, VIEWER} if state["eligible"] else {VIEWER})
+        allowed = await owners(received_only=received_only)
+        return candidates & (allowed | {VIEWER})
 
     async def rows(owner, **kwargs):
         if owner == VIEWER:
@@ -58,7 +59,8 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
 
     async def fetch_native(**kwargs):
         assert kwargs["viewer_user_id"] == VIEWER
-        return [_native(PIECE, AUTHOR, latest)] if state["eligible"] else []
+        receive = not state["muted"] or kwargs["target_user_id"] == AUTHOR
+        return [_native(PIECE, AUTHOR, latest)] if state["eligible"] and receive else []
 
     async def fetch_reads(viewer, ids, **kwargs):
         assert viewer == VIEWER
@@ -77,7 +79,7 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
         if params["p_piece_ids"] is None:
             rows = [{"public_id": PIECE, "owner_user_id": AUTHOR,
                      "published_at": latest, "is_new": not state["native_viewed"]}]
-            return httpx.Response(200, json={"items": rows if state["eligible"] else []})
+            return httpx.Response(200, json={"items": rows if state["eligible"] and not state["muted"] else []})
         eligible = [PIECE] if state["eligible"] else []
         return httpx.Response(200, json={"eligible_ids": eligible,
                                         "unread_ids": [] if state["native_viewed"] else eligible})
@@ -132,6 +134,14 @@ def test_mixed_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch)
                 return {item["q_instance_id"]: item["viewer_state"]["is_new"] for item in feed.json()["items"]}
 
             assert await reader_states() == {LEGACY: True, PIECE: True, "reflection:own": False}
+            state["muted"] = True
+            assert await reader_states() == {"reflection:own": False}
+            status = (await client.get(status_url, headers=HEADERS)).json()
+            assert status["has_unread"] is False and status["latest_post_id"] is None
+            selected = await client.get(feed_url + f"&user_id={AUTHOR}", headers=HEADERS)
+            assert {item["q_instance_id"] for item in selected.json()["items"]} == {LEGACY, PIECE}
+            state["muted"] = False
+            assert await reader_states() == {LEGACY: True, PIECE: True, "reflection:own": False}
             state["fail"] = True
             assert (await client.put(native_mark, headers=HEADERS)).status_code == 503
             assert (await reader_states())[PIECE] is True
@@ -168,7 +178,8 @@ def test_legacy_feed_and_detail_hide_a_piece_when_access_is_withdrawn(monkeypatc
         assert owner == VIEWER
         return [_legacy("own", VIEWER, timestamp)]
 
-    async def visible_owners(viewer, candidates):
+    async def visible_owners(viewer, candidates, *, received_only=False):
+        assert received_only is True
         assert viewer == VIEWER and candidates == {AUTHOR, VIEWER} and state["withdrawn"]
         return {VIEWER}
 
@@ -233,6 +244,10 @@ def test_opt_in_badge_matches_legacy_feed_window_when_native_runtime_disabled(mo
     async def owners(**kwargs):
         return {AUTHOR}
 
+    async def visible_owners(viewer, candidates, *, received_only=False):
+        assert viewer == VIEWER and received_only is True
+        return candidates & {AUTHOR}
+
     async def rows(owner, **kwargs):
         if owner == AUTHOR:
             return [_legacy("before-visible-window", AUTHOR, "2026-11-28T22:00:00+00:00")]
@@ -251,6 +266,7 @@ def test_opt_in_badge_matches_legacy_feed_window_when_native_runtime_disabled(mo
     monkeypatch.setattr(api_nexus, "piece_feature_flags_for_app", lambda app: {"piece_v2_public_read_enabled": False})
     monkeypatch.setattr(pieces, "fetch_followed_owner_ids", owners)
     monkeypatch.setattr(pieces, "fetch_active_emotion_generated_reflections_for_owner", rows)
+    monkeypatch.setattr(pieces, "filter_piece_visible_owner_ids", visible_owners)
     monkeypatch.setattr(pieces, "fetch_reads", reads)
     monkeypatch.setattr(pieces, "fetch_native_piece_unread_state", native_unavailable)
 

@@ -68,7 +68,7 @@ def application(monkeypatch):
     async def no_active_user(_token):
         return None
 
-    async def followed_owners(*, viewer_user_id, limit):
+    async def followed_owners(*, viewer_user_id, limit, received_only=False):
         return {OWNER} if viewer_user_id == FOLLOWER else set()
 
     async def no_legacy_rows(*args, **kwargs):
@@ -221,7 +221,7 @@ def test_native_posts_and_legacy_display_share_sorting_only_for_opted_in_clients
         'viewer_state': {'is_new': True, 'is_resonated': False, 'can_resonate': True},
     }
 
-    async def legacy_items(*, viewer_user_id, rows):
+    async def legacy_items(*, viewer_user_id, rows, received_only=False):
         assert viewer_user_id == FOLLOWER
         return [legacy]
 

@@ -77,8 +77,10 @@ async def patch_author_follower_visibility(author_user_id: str, follower_user_id
     return row
 
 
-async def filter_piece_visible_owner_ids(viewer_user_id: str, owner_user_ids: set[str]) -> set[str]:
-    """Return only currently visible authors; never use stale allowed choices on failure."""
+async def filter_piece_visible_owner_ids(
+    viewer_user_id: str, owner_user_ids: set[str], *, received_only: bool = False,
+) -> set[str]:
+    """Require author permission and, for the receiving feed, the viewer's choice."""
     own = owner_user_ids & {viewer_user_id}
     other = owner_user_ids - own
     if not other:
@@ -86,7 +88,8 @@ async def filter_piece_visible_owner_ids(viewer_user_id: str, owner_user_ids: se
     try:
         requested = {canonical_user_id(owner) for owner in other}
         viewer = canonical_user_id(viewer_user_id)
-        rows = await _visibility_rpc("follow_piece_visible_owner_ids_v1", {
+        rpc = "follow_piece_receivable_owner_ids_v1" if received_only else "follow_piece_visible_owner_ids_v1"
+        rows = await _visibility_rpc(rpc, {
             "p_viewer_user_id": viewer,
             "p_owner_user_ids": sorted(requested),
         })

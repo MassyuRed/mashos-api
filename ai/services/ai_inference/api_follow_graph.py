@@ -53,6 +53,7 @@ from api_self_structure import (
 
 from follow_content_visibility import (
     CONTENT_VISIBILITY_FIELDS,
+    _visibility_rpc,
     NO_STORE,
     canonical_user_id,
     follower_sharing_enabled,
@@ -85,7 +86,16 @@ class FollowerContentVisibilityList(BaseModel):
     items: list[FollowerContentVisibilityItem]
 
 
-async def _require_sharing_author(request: Request) -> str:
+class FollowingContentReceptionItem(BaseModel):
+    owner_user_id: str
+    receive_piece_posts: bool
+    receive_emotion_notifications: bool
+
+
+_RECEPTION_FIELDS = {"receive_piece_posts", "receive_emotion_notifications"}
+
+
+async def _require_follow_content_user(request: Request) -> str:
     headers = request.headers.getlist("Authorization")
     access_token = _extract_bearer_token(headers[0]) if len(headers) == 1 else None
     if not access_token:
@@ -94,9 +104,33 @@ async def _require_sharing_author(request: Request) -> str:
         author_id = canonical_user_id(await _resolve_user_id_from_token(access_token))
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid bearer token", headers=NO_STORE) from None
+    return author_id
+
+
+async def _require_sharing_author(request: Request) -> str:
+    author_id = await _require_follow_content_user(request)
     if not follower_sharing_enabled():
         raise HTTPException(status_code=503, detail="Follower sharing unavailable", headers=NO_STORE)
     return author_id
+
+
+def _validate_reception_target(request: Request, viewer_id: str, owner_user_id: str) -> str:
+    try:
+        target_id = canonical_user_id(owner_user_id)
+        if target_id == viewer_id or request.query_params:
+            raise ValueError
+        return target_id
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid reception options", headers=NO_STORE) from None
+
+
+def _reception_response(row: object, target_id: str, changes: dict) -> JSONResponse:
+    if (type(row) is not dict or row.keys() != _RECEPTION_FIELDS | {"owner_user_id"}
+            or row["owner_user_id"] != target_id
+            or any(type(row[field]) is not bool for field in _RECEPTION_FIELDS)
+            or any(row[field] is not value for field, value in changes.items())):
+        raise HTTPException(status_code=503, detail="Reception settings unavailable", headers=NO_STORE)
+    return JSONResponse(row, headers=NO_STORE)
 
 
 def register_follow_graph_routes(app: FastAPI) -> None:
@@ -126,6 +160,40 @@ def register_follow_graph_routes(app: FastAPI) -> None:
 
             await _invalidate_emotion_log_receiver_caches([follower_id])
         return JSONResponse(row, headers=NO_STORE)
+
+    @app.get("/follow/following/{owner_user_id}/content-reception", response_model=FollowingContentReceptionItem)
+    async def get_following_content_reception(owner_user_id: str, request: Request) -> JSONResponse:
+        viewer_id = await _require_follow_content_user(request)
+        target_id = _validate_reception_target(request, viewer_id, owner_user_id)
+        row = await _visibility_rpc("follow_reception_get_v1", {
+            "p_viewer_user_id": viewer_id,
+            "p_owner_user_id": target_id,
+        })
+        return _reception_response(row, target_id, {})
+
+    @app.patch("/follow/following/{owner_user_id}/content-reception", response_model=FollowingContentReceptionItem)
+    async def patch_following_content_reception(owner_user_id: str, request: Request) -> JSONResponse:
+        viewer_id = await _require_follow_content_user(request)
+        target_id = _validate_reception_target(request, viewer_id, owner_user_id)
+        try:
+            changes = await request.json()
+            if (type(changes) is not dict or not changes or not changes.keys() <= _RECEPTION_FIELDS
+                    or any(type(value) is not bool for value in changes.values())):
+                raise ValueError
+        except (ValueError, UnicodeError):
+            raise HTTPException(status_code=400, detail="Invalid reception options", headers=NO_STORE) from None
+        row = await _visibility_rpc("follow_reception_patch_v1", {
+            "p_viewer_user_id": viewer_id,
+            "p_owner_user_id": target_id,
+            "p_receive_piece_posts": changes.get("receive_piece_posts"),
+            "p_receive_emotion_notifications": changes.get("receive_emotion_notifications"),
+        })
+        response = _reception_response(row, target_id, changes)
+        if "receive_emotion_notifications" in changes:
+            from api_emotion_submit import _invalidate_emotion_log_receiver_caches
+
+            await _invalidate_emotion_log_receiver_caches([viewer_id])
+        return response
 
     @app.post("/follow/create", response_model=MyProfileLinkActionResponse)
     async def follow_myprofile(

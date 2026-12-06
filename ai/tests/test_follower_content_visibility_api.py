@@ -21,6 +21,7 @@ FOLLOWER = "20000000-0000-4000-8000-000000000002"
 OTHER = "30000000-0000-4000-8000-000000000003"
 FOLLOWERS = "/follow/followers/content-visibility"
 CHOICE = "/follow/followers/" + FOLLOWER + "/content-visibility"
+RECEPTION = "/follow/following/" + AUTHOR + "/content-reception"
 LEGACY = "/account/visibility/me"
 POST_ID = "reflection:old-legacy"
 BODY = "限定された旧ピースの本文"
@@ -33,7 +34,7 @@ ROW = {
 
 @pytest.fixture
 def service(monkeypatch):
-    state = {"linked": True, "choices": {}, "calls": [], "invalidated": [], "read_failure": False}
+    state = {"linked": True, "choices": {}, "reception": {}, "calls": [], "invalidated": [], "read_failure": False}
     accounts = {"author": AUTHOR, "follower": FOLLOWER, "other": OTHER}
 
     async def resolve(token):
@@ -55,10 +56,21 @@ def service(monkeypatch):
                 if args["p_" + key] is not None:
                     state["choices"][key] = args["p_" + key]
             return httpx.Response(200, json=row_for(FOLLOWER))
-        if name == "follow_piece_visible_owner_ids_v1":
+        if name in {"follow_reception_get_v1", "follow_reception_patch_v1"}:
+            if not state["linked"] or (args["p_viewer_user_id"], args["p_owner_user_id"]) != (FOLLOWER, AUTHOR):
+                return httpx.Response(400, json={"code": "P0001", "message": "FOLLOW_RELATION_NOT_FOUND"})
+            for key in ("receive_piece_posts", "receive_emotion_notifications"):
+                value = args.get("p_" + key)
+                if value is not None:
+                    state["reception"][key] = value
+            return httpx.Response(200, json={"owner_user_id": AUTHOR, "receive_piece_posts": True,
+                "receive_emotion_notifications": True} | state["reception"])
+        if name in {"follow_piece_visible_owner_ids_v1", "follow_piece_receivable_owner_ids_v1"}:
             if state["read_failure"]:
                 return httpx.Response(500, json={"message": "PRIVATE DATABASE DIAGNOSTIC"})
             valid = state["linked"] and args["p_viewer_user_id"] == FOLLOWER and row_for(FOLLOWER)["can_view_pieces"]
+            if name == "follow_piece_receivable_owner_ids_v1":
+                valid = valid and state["reception"].get("receive_piece_posts", True)
             return httpx.Response(200, json=[AUTHOR] if valid and AUTHOR in args["p_owner_user_ids"] else [])
         raise AssertionError(name)
 
@@ -205,3 +217,33 @@ def test_existing_piece_content_and_unread_follow_live_permission_even_with_mana
     failure = send("GET", "/nexus/pieces", token="follower")
     assert failure.status_code == 503
     assert BODY not in failure.text and "PRIVATE DATABASE DIAGNOSTIC" not in failure.text
+
+
+def test_reception_is_owned_by_viewer_and_updates_one_setting_at_a_time(service, monkeypatch):
+    send, state = service
+    monkeypatch.setenv("FOLLOWER_SHARING_ENABLED", "true")
+    assert send("GET", RECEPTION, token=None).status_code == 401
+    assert send("GET", RECEPTION, token="other").status_code == 404
+    assert send("PATCH", RECEPTION, token="author", json={"receive_piece_posts": False}).status_code == 400
+    assert send("PATCH", RECEPTION, token="follower", json={"receive_piece_posts": "false"}).status_code == 400
+    assert send("PATCH", RECEPTION, token="follower", json={"can_view_pieces": True}).status_code == 400
+    old_emotion_choice = {"receive_emotion_notifications": False}
+    state["reception"] = old_emotion_choice.copy()
+    assert send("GET", RECEPTION, token="follower").json() == {
+        "owner_user_id": AUTHOR, "receive_piece_posts": True, "receive_emotion_notifications": False}
+    piece = send("PATCH", RECEPTION, token="follower", json={"receive_piece_posts": False})
+    assert piece.status_code == 200
+    assert piece.headers["cache-control"] == "private, no-store"
+    assert piece.json() == {
+        "owner_user_id": AUTHOR, "receive_piece_posts": False, "receive_emotion_notifications": False}
+    assert state["calls"][-1] == ("follow_reception_patch_v1", {
+        "p_viewer_user_id": FOLLOWER, "p_owner_user_id": AUTHOR,
+        "p_receive_piece_posts": False, "p_receive_emotion_notifications": None})
+    assert state["invalidated"] == []
+    emotion = send("PATCH", RECEPTION, token="follower", json={"receive_emotion_notifications": True})
+    assert emotion.json() == {
+        "owner_user_id": AUTHOR, "receive_piece_posts": False, "receive_emotion_notifications": True}
+    assert state["invalidated"] == [FOLLOWER]
+    assert send("GET", FOLLOWERS).json() == {"items": [state["get_row"](FOLLOWER)]}
+    state["linked"] = False
+    assert send("PATCH", RECEPTION, token="follower", json={"receive_piece_posts": True}).status_code == 404

@@ -141,7 +141,9 @@ async def _fetch_nexus_generated_rows(
     return sorted(merged.values(), key=generated_row_sort_key, reverse=not ascending)
 
 
-async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+async def _build_public_piece_items(
+    *, viewer_user_id: str, rows: List[Dict[str, Any]], received_only: bool = False,
+) -> List[Dict[str, Any]]:
     if not rows:
         return []
     owner_ids = {
@@ -160,7 +162,9 @@ async def _build_public_piece_items(*, viewer_user_id: str, rows: List[Dict[str,
     hidden_codes = await hidden_share_code_owner_ids(owner_ids - {viewer_user_id})
     # An author can withdraw access while the feed is loading. Check the actual
     # authors again before projecting either the post or its owner information.
-    visible_owner_ids = await filter_piece_visible_owner_ids(viewer_user_id, owner_ids)
+    visible_owner_ids = await filter_piece_visible_owner_ids(
+        viewer_user_id, owner_ids, received_only=received_only,
+    )
     items: List[Dict[str, Any]] = []
     for row in rows:
         iid = generated_public_id(row)
@@ -358,8 +362,10 @@ async def build_nexus_reflections_payload(
     viewer_id = str(viewer_user_id or "").strip()
     if not viewer_id:
         raise HTTPException(status_code=401, detail="Invalid token")
-    followed_owner_ids = await fetch_followed_owner_ids(viewer_user_id=viewer_id, limit=5000)
     owner_filter = str(target_user_id or "").strip()
+    followed_owner_ids = await fetch_followed_owner_ids(
+        viewer_user_id=viewer_id, limit=5000, received_only=not owner_filter,
+    )
     if owner_filter:
         if owner_filter != viewer_id and owner_filter not in followed_owner_ids:
             allowed = await has_myprofile_link(viewer_user_id=viewer_id, owner_user_id=owner_filter)
@@ -390,7 +396,9 @@ async def build_nexus_reflections_payload(
         rows, native_rows = await asyncio.gather(legacy_read, fetch_native_public_piece_posts(**native_query))
     else:
         rows = await legacy_read
-    items = await _build_public_piece_items(viewer_user_id=viewer_id, rows=rows)
+    items = await _build_public_piece_items(
+        viewer_user_id=viewer_id, rows=rows, received_only=not owner_filter,
+    )
     if include_piece_v2:
         if native_rows is None:
             native_rows = await fetch_native_public_piece_posts(**native_query)
@@ -596,7 +604,8 @@ async def build_qna_public_unread_status_payload(
     followed_owner_ids.discard(viewer_id)
     accessible_target_count = 1 + len(followed_owner_ids)
     limit = NEXUS_PUBLIC_FEED_DEFAULT_LIMIT
-    owners = followed_owner_ids | {viewer_id} if use_feed_window else followed_owner_ids
+    received_owner_ids = await filter_piece_visible_owner_ids(viewer_id, followed_owner_ids, received_only=True)
+    owners = received_owner_ids | {viewer_id} if use_feed_window else received_owner_ids
     generated = _fetch_nexus_generated_rows(owners, limit=max(limit * 3, 50) if use_feed_window else 500)
     if include_piece_v2:
         rows, native = await asyncio.gather(generated, fetch_native_piece_unread_state(viewer_id, limit=limit + 1))
