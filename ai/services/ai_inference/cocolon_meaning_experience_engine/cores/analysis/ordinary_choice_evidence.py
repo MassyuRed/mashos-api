@@ -1,0 +1,334 @@
+"""Source-bound choices written in ordinary diary language.
+
+The comparison stage can put these passages side by side. A passage alone
+does not establish a shared criterion, a general trait or an intended outcome.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import cache
+import json
+import re
+
+from ...natural_reply_cognition import source_context_allows_finite_hints
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class WrittenChoice:
+    record: int
+    roots: tuple[dict, ...]
+    condition: str
+    action: str
+    forms: tuple[str, ...]
+    kind: str
+
+    @property
+    def choice(self):
+        if self.kind == 'reason':
+            return self.condition, self.action, self.forms, ''
+        return None
+
+
+_STOPS = ' 、，,。．.\t'
+_SCENE_PREFIX = r'(?:(?:今日|昨日|その日|今朝|昨夜|夕方)(?:は|[、，,])[ \t]*)?'
+_START_OF_SCENE = re.compile(r'^' + _SCENE_PREFIX)
+_SELF = re.compile(r'^' + _SCENE_PREFIX + r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)[、，, ]*')
+_OTHER_ACTOR = re.compile(
+    r'(?:^|[、，,\sではにとも])(?:相手|彼女|彼|家族|子ども|子供|親|父|母|兄|姉|弟|妹|'
+    r'友達|友人|同僚|上司|部下|先輩|後輩|先生|店員|担当者|参加者|知人|'
+    r'みんな|皆|[^、，,はが]{1,12}(?:さん|さま|ちゃん|君|くん))(?:は|が|も)')
+_CORRECTION = re.compile(
+    r'(?:実際には|本当は|正しくは|前の記録|先の記録|その話|それは|というのは)'
+    r'[^。！？!?\r\n]{0,75}(?:事実では|別の話|誤り|嘘|うそ|間違|訂正|撤回|勘違)'
+    r'|(?:訂正します|書き間違え|誤って書|記録を訂正|例として書|架空の(?:話|例)|想像で書)'
+    r'|(?:これは|以下は|ここからは)[^。！？!?\r\n]{0,65}(?:仮定|もしもの|聞いた話|実際に起きたことでは)')
+_REVIEW_PREFIX = re.compile(r'^(?:実際には|本当は|正しくは)[、，, ]*')
+_NONACTUAL_TIME = re.compile(r'^(?:(?:これから|次回は?|次は|今度は?|明後日|明日|来週|来月|いつか)[、，,はに\s]|まだ[、，,\s])')
+_NONACTUAL_ACTION = re.compile(
+    r'(?:予定(?:だ|です|だった|でした)|つもり|候補として|もし|仮に|見込み|かもしれ|'
+    r'よう(?:と|か)|そうにな|ことにし|やりた(?:い|かった)|するはず|未定|未確認)')
+_CAUSAL = re.compile(
+    r'(?P<reason>ので(?!す|あれ|は|も)|(?<=[たいろるくすん])から(?=[、，,])|(?<=[たるい])ため(?=[、，,]))'
+    r'|(?P<purpose>たくて|ために|ように(?=[、，,]))')
+_REASON_FORMS = re.compile(r'(?:たい|たかった)$')
+_PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
+_ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
+_OUTCOME_BRIDGE = re.compile(r'^(?:そのあと|その後|それ(?:をした|を終えた)あと)[、，,]\s*')
+_TRAILING_REASON = re.compile(r'(.{2,120}?)(?:から|ため)です[。．.]?')
+_RETROSPECTIVE = re.compile(r'(?P<action>[^。]{2,120}?(?:した|いた|いだ|った|んだ|た))'
+                            r'(?P<link>ら|あと(?:で)?|後(?:で)?)[、，,]?')
+_RESULT_END = re.compile(
+    r'(?:できた|できました|できなかった|できませんでした|[えけげせぜてでねへべぺめれ]た|[えけげせぜてでねへべぺめれ]ました|'
+    r'なった|なりました|なくなった|なくなりました|落ち着いた|落ち着きました|'
+    r'安心した|安心しました|良かった|よかった|戻った|戻りました|減った|減りました|増えた|増えました|'
+    r'[一-鿿々ぁ-ゖァ-ヺー](?:だった|でした))$')
+_UNCONFIRMED_CONDITIONAL = re.compile(r'(?:(?:よ|良)かった(?:です)?|(?:もっと)?いい(?:のに)?|幸いです)')
+
+# Full surfaces keep negative actions negative. This vocabulary covers ordinary
+# actions, including compound verbs, and does not assign a motive or a topic.
+_PAST_FORMS = (
+    ('止めた', '止めました', '止めなかった', '止めませんでした'),
+    ('やめた', 'やめました', 'やめなかった', 'やめませんでした'),
+    ('空けた', '空けました', '空けなかった', '空けませんでした'),
+    ('遅らせた', '遅らせました', '遅らせなかった', '遅らせませんでした'),
+    ('減らした', '減らしました', '減らさなかった', '減らしませんでした'),
+    ('増やした', '増やしました', '増やさなかった', '増やしませんでした'),
+    ('変えた', '変えました', '変えなかった', '変えませんでした'),
+    ('替えた', '替えました', '替えなかった', '替えませんでした'),
+    ('入れた', '入れました', '入れなかった', '入れませんでした'),
+    ('伝えた', '伝えました', '伝えなかった', '伝えませんでした'),
+    ('頼んだ', '頼みました', '頼まなかった', '頼みませんでした'),
+    ('待った', '待ちました', '待たなかった', '待ちませんでした'),
+    ('送った', '送りました', '送らなかった', '送りませんでした'),
+    ('話した', '話しました', '話さなかった', '話しませんでした'),
+    ('聞いた', '聞きました', '聞かなかった', '聞きませんでした'),
+    ('読んだ', '読みました', '読まなかった', '読みませんでした'),
+    ('残した', '残しました', '残さなかった', '残しませんでした'),
+    ('撮った', '撮りました', '撮らなかった', '撮りませんでした'),
+    ('返した', '返しました', '返さなかった', '返しませんでした'),
+    ('取った', '取りました', '取らなかった', '取りませんでした'),
+    ('閉じた', '閉じました', '閉じなかった', '閉じませんでした'),
+    ('開いた', '開きました', '開かなかった', '開きませんでした'),
+    ('座った', '座りました', '座らなかった', '座りませんでした'),
+    ('帰った', '帰りました', '帰らなかった', '帰りませんでした'),
+    ('戻った', '戻りました', '戻らなかった', '戻りませんでした'),
+    ('寝た', '寝ました', '寝なかった', '寝ませんでした'),
+    ('休んだ', '休みました', '休まなかった', '休みませんでした'),
+    ('食べた', '食べました', '食べなかった', '食べませんでした'),
+    ('行った', '行きました', '行かなかった', '行きませんでした'),
+    ('歩いた', '歩きました', '歩かなかった', '歩きませんでした'),
+    ('分けた', '分けました', '分けなかった', '分けませんでした'),
+    ('任せた', '任せました', '任せなかった', '任せませんでした'),
+    ('外した', '外しました', '外さなかった', '外しませんでした'),
+    ('取り下げた', '取り下げました', '取り下げなかった', '取り下げませんでした'),
+    ('受け取った', '受け取りました', '受け取らなかった', '受け取りませんでした'),
+    ('確かめた', '確かめました', '確かめなかった', '確かめませんでした'),
+    ('切り上げた', '切り上げました', '切り上げなかった', '切り上げませんでした'),
+    ('答えた', '答えました', '答えなかった', '答えませんでした'),
+    ('振り返った', '振り返りました', '振り返らなかった', '振り返りませんでした'),
+    ('にした', 'にしました', 'にしなかった', 'にしませんでした'),
+)
+_SURU_ACTION = re.compile(
+    r'(?:電話|連絡|相談|検索|確認|調整|予約|変更|準備|整理|保存|提出|返信|休憩|休止|継続|再開|'
+    r'共有|説明|協力|参加|中止|延期|取り消し)(?:を)?'
+    r'(?P<form>した|しました|しなかった|しませんでした)$')
+_NESTED_SUBJECT = re.compile(
+    r'^(?:(?P<noun>[一-鿿々ァ-ヺー]{1,18})(?P<particle>が|は)|[^、，,]{1,24}(?:は|が)[、，,])')
+_OBJECT_TOPIC = frozenset(('予定', '作業', '仕事', '日程', '買い物', '会議', '予約', '電話', '連絡', '書類', '依頼', '役割'))
+_CONTINUING_PAST = re.compile(r'(?P<base>.+[てで])(?:いた|いました)$')
+_WITHOUT_ACTION_PAST = re.compile(r'(?P<base>.+ずに)(?:いた|いました)$')
+_PAST_TO_TE = {'った': 'って', 'いた': 'いて', 'いだ': 'いで', 'んだ': 'んで', 'た': 'て'}
+
+
+def _te_form(past):
+    for ending, te in _PAST_TO_TE.items():
+        if past.endswith(ending):
+            return past.removesuffix(ending) + te
+    return past
+
+
+@cache
+def _action_forms():
+    from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES
+    from .semantic_admission import _CHOICE_ACTION
+
+    endings = {}
+    for surface, lemma, polarity, modality, scope in (*_FINITE_PREDICATES, *_PAST_DECISION_PREDICATES):
+        if (modality, scope) == ('fact', 'past') and not surface.endswith('です'):
+            polite = surface.endswith(('ました', 'ませんでした'))
+            endings.setdefault(lemma, {})[polarity, polite] = surface
+    order = (('positive', False), ('positive', True), ('negative', False), ('negative', True))
+    compiled = tuple(tuple(forms[key] for key in order) for forms in endings.values())
+    return (*(row[1:] for row in _CHOICE_ACTION), *compiled, *_PAST_FORMS)
+
+
+def _past_forms(action, condition):
+    from .semantic_admission import _read_choice_clauses
+
+    if (_NONACTUAL_TIME.search(action) or _NONACTUAL_ACTION.search(action)
+            or not source_context_allows_finite_hints(action)):
+        return ()
+    subject = _SELF.match(action)
+    host = action[subject.end():] if subject else _START_OF_SCENE.sub('', action, count=1)
+    if _NONACTUAL_TIME.search(host) or _OTHER_ACTOR.search(host):
+        return ()
+    if not subject and (candidate := _NESTED_SUBJECT.match(host)):
+        if candidate['particle'] != 'は' or candidate['noun'] not in _OBJECT_TOPIC:
+            return ()
+    if _OTHER_ACTOR.search(condition) and not subject:
+        return ()
+    if existing := _read_choice_clauses(condition, action, causal=True):
+        return existing[2]
+    if match := _SURU_ACTION.search(host):
+        if match['form'] in ('した', 'しました'):
+            return 'した', 'しました'
+        return 'しなかった', 'しませんでした'
+    # Do not parse an unconsumed subordinate action or quotation as the host.
+    if host.count('、') + host.count(',') + host.count('，') > 1:
+        return ()
+    continuing = _CONTINUING_PAST.fullmatch(host)
+    omitted = _WITHOUT_ACTION_PAST.fullmatch(host)
+    for positive, polite, negative, negative_polite in _action_forms():
+        for forms in ((positive, polite), (negative, negative_polite)):
+            if host.endswith(forms) and not (positive == 'にした' and host in forms):
+                return forms
+        if continuing and continuing['base'].endswith(te := _te_form(positive)):
+            return te + 'いた', te + 'いました'
+        if omitted:
+            stem = negative.removesuffix('なかった')
+            if positive.endswith('した') and stem.endswith('し'):
+                stem = stem.removesuffix('し') + 'せ'
+            if omitted['base'].endswith(without := stem + 'ずに'):
+                return without + 'いた', without + 'いました'
+    return ()
+
+
+def _opposite_action(choice):
+    action = _SELF.sub('', choice.action, count=1)
+    for plain, polite, negative, negative_polite in _action_forms():
+        for forms, opposite in (((plain, polite), (negative, negative_polite)),
+                                ((negative, negative_polite), (plain, polite))):
+            if any(form in choice.forms for form in forms):
+                ending = next((form for form in forms if action.endswith(form)), '')
+                if ending:
+                    return tuple(action.removesuffix(ending) + form for form in opposite)
+    return ()
+
+
+def _source_conflicts(choice, all_sentences, record_choices):
+    opposite = _opposite_action(choice)
+    # An explicit reversal of the same action stays unresolved when the
+    # record does not provide different context for those two statements.
+    return any(_SELF.sub('', _REVIEW_PREFIX.sub('', sentence, count=1), count=1).strip(_STOPS) in opposite
+               for sentence in all_sentences) or any(
+        other.condition == choice.condition and _SELF.sub('', other.action, count=1) in opposite
+        for other in record_choices)
+
+
+def _reason_link(sentence):
+    """Return the exact condition and action of one written reason clause."""
+    links = list(_CAUSAL.finditer(sentence))
+    if len(links) != 1:
+        return None
+    link, = links
+    condition = sentence[:link.start()].strip(_STOPS)
+    if link['purpose']:
+        marker = link['purpose']
+        if marker == 'たくて' or _PURPOSE_RESULT.search(condition + marker):
+            condition += marker
+        else:
+            return None
+    action = sentence[link.end():].strip(_STOPS)
+    return condition, action
+
+
+def _reason_choice(record, roots, condition, action):
+    if not (2 <= len(condition) <= 120 and 2 <= len(action) <= 120
+            and source_context_allows_finite_hints(_REASON_FORMS.sub('', condition))):
+        return None
+    forms = _past_forms(action, condition)
+    if forms:
+        return WrittenChoice(record, roots, condition, action, forms, 'reason')
+    return None
+
+
+def _read_sentence(record, root):
+    sentence = root['quote']
+    split = _reason_link(sentence)
+    if split is not None and (reason := _reason_choice(record, (root,), *split)):
+        return reason
+    reading = _RETROSPECTIVE.match(sentence)
+    if reading is None:
+        return None
+    action = reading['action']
+    outcome = sentence[reading.end():].strip(_STOPS)
+    if reading['link'] == 'ら' and (action.endswith('なかった') or _UNCONFIRMED_CONDITIONAL.fullmatch(outcome)):
+        return None
+    return _observation_choice(record, (root,), action, outcome)
+
+
+def _observation_choice(record, roots, action, outcome):
+    if (not 2 <= len(outcome) <= 120 or not _RESULT_END.search(outcome)
+            or _NONACTUAL_TIME.search(outcome) or _NONACTUAL_ACTION.search(outcome) or _OTHER_ACTOR.search(outcome)
+            or not source_context_allows_finite_hints(outcome)):
+        return None
+    if forms := _past_forms(action, outcome):
+        return WrittenChoice(record, roots, outcome, action, forms, 'observed_after')
+    return None
+
+
+def _read_adjacent(record, reason, action):
+    action_text = action['quote'].strip(_STOPS)
+    reason_text = reason['quote'].strip(_STOPS)
+    if bridge := _ACTION_BRIDGE.match(action_text):
+        return _reason_choice(record, (reason, action), reason_text, action_text[bridge.end():])
+    if bridge := _OUTCOME_BRIDGE.match(action_text):
+        return _observation_choice(record, (reason, action), reason_text, action_text[bridge.end():])
+    if reason['field'] == action['field'] and (trailing := _TRAILING_REASON.fullmatch(action_text)):
+        return _reason_choice(record, (reason, action), trailing[1], reason_text)
+    return None
+
+
+def ordinary_choices(prepared, material):
+    """Read source passages offered to this stage, with exact evidence roots."""
+    from .semantic_admission import (
+        _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
+    )
+
+    view = _semantic_v4_view(prepared)
+    revised_refs = {ref for correction in json.loads(view.map_correction_sources_json or '[]')
+                    for ref in correction['cohort_refs']}
+    if view.active_source_updates:
+        from .intent_compiler import _active_sources
+
+        _, _, updates, _ = _active_sources(view.frozen)
+        revised_refs.update(update.record_ref for update in updates)
+    revised = {i for i, member in enumerate(view.frozen.members, 1) if member.saved_record_ref in revised_refs}
+    originals = {number: text for number, text, *_ in view.fields}
+    records = {}
+    for field in material['fields']:
+        if (field['record'] in revised or (field['source_role'], field['field_path']) not in
+                (('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action'))):
+            continue
+        number = field['field']
+        records.setdefault(field['record'], {})[field['field_path']] = field, originals[number]
+
+    choices = []
+    for record, fields in records.items():
+        if any(_CORRECTION.search(original) for _, original in fields.values()):
+            continue
+        all_sentences = []
+        record_choices = []
+        roots_by_path = {}
+        for path, (field, original) in fields.items():
+            roots_by_path[path] = roots = []
+            for sentence in _semantic_qualification_spans(original):
+                all_sentences.append(sentence)
+                if (len(sentence) <= 240 and sentence in field['text']
+                        and original.find(sentence) == original.rfind(sentence)):
+                    roots.append(dict(field=field['field'], quote=sentence))
+                else:
+                    roots.append(None)
+            for root in roots:
+                if root is not None and (choice := _read_sentence(record, root)):
+                    record_choices.append(choice)
+            for first, second in zip(roots, roots[1:]):
+                if first is None or second is None:
+                    continue
+                past_first = original.index(first['quote']) + len(first['quote'])
+                raw_gap = original[past_first:original.index(second['quote'])]
+                if not raw_gap.strip() and (choice := _read_adjacent(record, first, second)):
+                    record_choices.append(choice)
+        thoughts = roots_by_path.get('memo', ())
+        actions = roots_by_path.get('memo_action', ())
+        if len(thoughts) == len(actions) == 1 and thoughts[0] is not None and actions[0] is not None:
+            # A single explicit connective can identify one preceding reason.
+            # Separately saved fields do not normally imply a causal relationship.
+            if choice := _read_adjacent(record, thoughts[0], actions[0]):
+                record_choices.append(choice)
+        choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))
+
+    for choice in choices:
+        for root in choice.roots:
+            _semantic_map_evidence(view, root)
+    return tuple(choices)

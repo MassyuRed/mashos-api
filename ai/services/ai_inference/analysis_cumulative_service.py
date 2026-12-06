@@ -1567,6 +1567,21 @@ async def capture_due_monthly_maps():
     return captured
 
 
+def _adds_proven_map_comparison(current_projection, projection, ordinary_proofs):
+    """A verified comparison can improve a same-source map of individual scenes."""
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import valid_axis_proof
+
+    previous = _plan_structures(current_projection) or []
+    proposed = _plan_structures(projection) or []
+    if (not previous or any(axis['scope'] == 'across_records' for axis in previous)
+            or len(proposed) < len(previous)):
+        return False
+    compared_titles = {axis['title'] for axis in proposed if axis['scope'] == 'across_records'}
+    return any(witness.get('title') in compared_titles and witness.get('contrasts')
+               and valid_axis_proof({key: value for key, value in witness.items() if key != 'title'})
+               for witness in ordinary_proofs)
+
+
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
                       paid_only=False, include_branches=False, include_overflow=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
@@ -1763,18 +1778,25 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             if per_phase:
                 await check_map_job_owner()
                 _require_model_write_active()
-            # A bounded recovery can fill an empty current slot. The SQL lock
-            # preserves any map that already covers this source.
+            # Preserve a same-source map on a limited recovery. A verified
+            # cross-record improvement can replace a Plus map of isolated scenes.
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
                 'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots',
-                'original_assignment_contrast_roots', 'original_choice_group_roots'))
+                'original_assignment_contrast_roots', 'original_choice_group_roots',
+                'original_ordinary_structure_roots'))
+            improves_saved_scenes = bool(tier == 'plus' and force and current_row and not monthly
+                and _adds_proven_map_comparison(current_row['content_json']['watashiMap'], projection,
+                                                review.get('original_ordinary_structure_roots', ())))
+            if improves_saved_scenes:
+                expected_id = current_row['id']
             if paid_only and not await has_watashi_map_plan(owner):
                 return _response(None, monthly=monthly, tier='free')
             commit = dict(p_user_id=owner, p_guard=snapshot['guard'],
                 p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=projection,
                 p_text=text, p_start=snapshot['period_start'], p_end=snapshot['period_end'],
-                p_force=(force or refresh_category_policy) and not (bounded_scene or prefer_existing),
+                p_force=(force or refresh_category_policy) and not prefer_existing
+                and (not bounded_scene or improves_saved_scenes),
                 **({'p_existing_id': expected_id} if expected_id is not None else {}))
             try:
                 rid = await _rpc('analysis_cumulative_commit', commit)

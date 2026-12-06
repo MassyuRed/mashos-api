@@ -4690,6 +4690,78 @@ def _witnessed_grouped_choice_graph(graph, prepared, joined, group):
         proof[:shown_count] if proof else None)
 
 
+def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidates, review):
+    from .semantic_admission import (_check_public_primary_structures, _primary_structure_text_key,
+        semantic_map_canonical)
+    from .structure_continuity import REVIEW_KEY, valid_axis_proof
+
+    nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
+    proofs = review.get(REVIEW_KEY)
+    if proofs is None:
+        proofs = []
+        # A previously projected one-scene proof predates comparison continuity.
+        # Use only the exact roots already present in its admitted scene graph.
+        for axis in axes:
+            witnesses = [node for node in nodes if node['node_ref'] in axis['node_refs']]
+            roots = sorted({root['evidence_id'] for node in witnesses for root in node['evidence_refs']})
+            records = sorted({record for node in witnesses for record in node['record_refs']})
+            proof = dict(factor=_primary_structure_text_key(axis['title']), roots=roots, records=records, contrasts=[])
+            if axis['scope'] == 'across_records' or not valid_axis_proof(proof):
+                return graph, axes
+            proofs.append(proof)
+    if len(proofs) != len(axes) or json.loads(graph.grouped_choice_candidates_json):
+        return graph, axes
+
+    if not axes:
+        nodes, edges = [], []
+    axes, proofs = list(axes), list(proofs)
+    original_roots = []
+    for candidate in candidates:
+        visible = candidate['visible']
+        if (len(axes) >= 3 or any(visible['title'] == axis['title'] or visible['description'] == axis['description']
+                                  for axis in axes)):
+            continue
+        scene_graph = _witnessed_scene_graph(graph, prepared, joined, candidate['scenes'], source_roots=True)
+        scenes = json.loads(scene_graph.nodes_json)
+        if len(nodes) + len(scenes) > 24 or (candidate['connection'] and len(edges) >= 48):
+            continue
+        proofs_by_scene = [dict(records=node['record_refs'],
+                               roots=[root['evidence_id'] for root in node['evidence_refs']]) for node in scenes]
+        chosen_roots = sorted({root for scene in proofs_by_scene for root in scene['roots'][:2]})
+        records = sorted({record for scene in proofs_by_scene for record in scene['records']})
+        contrasts = []
+        connection = candidate['connection']
+        if connection:
+            if len(records) != 2 or any(len(scene['records']) != 1 for scene in proofs_by_scene):
+                continue
+            pair = sorted({scene['roots'][0] for scene in proofs_by_scene})
+            contrasts.append(dict(records=records, roots=pair, different_choices=candidate['comparison']))
+        elif len(records) != 1:
+            continue
+        proof = dict(factor=candidate['factor'], roots=chosen_roots, records=records, contrasts=contrasts)
+        if not valid_axis_proof(proof):
+            continue
+        refs = [f'n{len(nodes) + i}' for i in range(1, len(scenes) + 1)]
+        nodes.extend(dict(node, node_ref=ref) for node, ref in zip(scenes, refs, strict=True))
+        if connection:
+            relation, label = connection
+            edges.append(dict(edge_ref=f'e{len(edges) + 1}', from_ref=refs[0], to_ref=refs[1], relation_kind=relation,
+                              label=label, explanation=visible['criterion']))
+        axes.append(dict(visible, node_refs=refs))
+        proofs.append(proof)
+        original_roots.append(dict(proof, title=visible['title']))
+    if not original_roots:
+        return graph, axes
+    _check_public_primary_structures(axes, {node['node_ref'] for node in nodes})
+    coverage = json.loads(graph.coverage_json)
+    mapped = len({record for node in nodes for record in node['record_refs']})
+    coverage.update(mapped_count=mapped, unparsed_count=coverage['processed_count'] - mapped)
+    review['original_ordinary_structure_roots'] = original_roots
+    review[REVIEW_KEY] = proofs
+    return replace(graph, nodes_json=semantic_map_canonical(nodes), edges_json=semantic_map_canonical(edges),
+                   coverage_json=semantic_map_canonical(coverage)), axes
+
+
 def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_parent=None):
     from .semantic_admission import SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
     if getattr(prepared, 'prompt_version', None) in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES:
@@ -4828,10 +4900,18 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                     review[f'original_{kind}_roots'] = witnessed
             if not grouped and len(retained_axes) >= 2:
                 from .structure_relations import structure_relation_review
-                relations = structure_relation_review(prepared, source_parent or prepared,
-                    joined['nodes'], retained_axes, axes)
+                relations = structure_relation_review(prepared, source_parent or prepared, joined['nodes'],
+                    [(visible, raw) for visible, raw in retained_axes if not raw.get('witnessed_ordinary_structure')], axes)
                 if relations:
                     review['structure_relations'] = relations
+            ordinary = [raw['witnessed_ordinary_structure'] for visible, raw in retained_axes
+                        if raw.get('witnessed_ordinary_structure')
+                        and rejected_text.isdisjoint((visible['title'], visible['description'], visible['criterion']))]
+            if ordinary:
+                graph, axes = _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, ordinary, review)
+                if review.get('original_ordinary_structure_roots'):
+                    overview.update(title=axes[0]['title'] if len(axes) == 1 else '記録に表れた選び方',
+                                    summary=''.join(axis['criterion'] for axis in axes), primary_structures=axes)
         return replace(graph, meaning_review_json=semantic_map_canonical(review), overview_json=semantic_map_canonical(overview),
             source_ordered_detail=original.get('merge_wire_version') in ('cocolon.analysis.merge_wire.v4', 'cocolon.analysis.merge_wire.v5', 'cocolon.analysis.merge_wire.v6', 'cocolon.analysis.merge_wire.v7', 'cocolon.analysis.merge_wire.v8', 'cocolon.analysis.merge_wire.v9', 'cocolon.analysis.merge_wire.v10'),
             original_field_sections=original.get('merge_wire_version') in ('cocolon.analysis.merge_wire.v6', 'cocolon.analysis.merge_wire.v7', 'cocolon.analysis.merge_wire.v8', 'cocolon.analysis.merge_wire.v9', 'cocolon.analysis.merge_wire.v10'),

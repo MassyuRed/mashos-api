@@ -91,6 +91,10 @@ class AnalysisLeafPhasePromptTooLarge(RuntimeError):
     """A v24 LEAF phase still exceeds the local prompt limit after compaction."""
 
 
+def _is_recovered_analysis_structure(structure):
+    return bool(structure.get('commitment_distinction_from_leaf') or structure.get('witnessed_ordinary_structure'))
+
+
 class AnalysisModelRateLimited(RuntimeError):
     """The analysis provider has temporarily exhausted its capacity."""
 
@@ -319,6 +323,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         retrying_phase = None
         original_relations = None
         rejected_tokens = 0
+        track_retained_axes = False
         try:
             async with asyncio.timeout_at(end), httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False) as client:
@@ -340,8 +345,15 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     stage = 'prompt_bytes'
+                    cached = phase_responses.get(phase) if phase_responses is not None else None
+                    receipt = cached[1] if cached and cached[0] == phase_tokens else None
+                    if receipt is not None and (not 1 <= receipt['completion_tokens'] <= tokens
+                            or hashlib.sha256(receipt['raw'].encode()).hexdigest() != receipt['raw_sha256']):
+                        receipt = None
                     allow_commitment_distinction = False
+                    allow_ordinary_structures = False
                     distinction_diagnostics = None
+                    unextended_messages = messages
                     if phase == 'RELATIONS' and merge_source_reading:
                         distinction_diagnostics = {}
                         distinction = core.semantic_node_local_v4_commitment_distinction_messages(
@@ -350,6 +362,24 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         if (distinction is not messages
                                 and len(core.semantic_map_canonical(distinction).encode()) <= maximum):
                             messages, allow_commitment_distinction = distinction, True
+                    if phase == 'RELATIONS' and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE:
+                        # A running analysis can resume its previous RELATIONS receipt.
+                        # Fresh work binds the expanded reading to its own exact prompt.
+                        retained_hash = receipt['messages_sha256'] if receipt is not None and retrying_phase is None else None
+                        if retained_hash == core.semantic_map_hash(unextended_messages):
+                            messages, allow_commitment_distinction = unextended_messages, False
+                        retained_legacy_relations = retained_hash == core.semantic_map_hash(messages)
+                        if not retained_legacy_relations and retained_hash is not None and merge_source_reading:
+                            repaired_legacy = core.semantic_node_local_v4_relations_retry_messages(
+                                prepared, plan, nodes, messages, wire_version=VERSION)
+                            retained_legacy_relations = repaired_legacy is not None and (
+                                retained_hash == core.semantic_map_hash(repaired_legacy))
+                        if not retained_legacy_relations:
+                            expanded = core.semantic_node_local_v4_ordinary_structure_messages(
+                                prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None)
+                            if expanded is not messages and len(core.semantic_map_canonical(expanded).encode()) <= maximum:
+                                messages, allow_ordinary_structures = expanded, True
+                        track_retained_axes = allow_commitment_distinction or allow_ordinary_structures
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
                         if (phase != 'PLAN' and type(prepared) is core.AnalysisSemanticMapInput
@@ -363,11 +393,6 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     stage = 'resume_phase'
                     messages_hash = core.semantic_map_hash(messages)
                     logical_messages_hash = core.semantic_map_hash(legacy_messages(messages)) if compact_merge else None
-                    cached = phase_responses.get(phase) if phase_responses is not None else None
-                    receipt = cached[1] if cached and cached[0] == phase_tokens else None
-                    if receipt is not None and (not 1 <= receipt['completion_tokens'] <= tokens
-                            or hashlib.sha256(receipt['raw'].encode()).hexdigest() != receipt['raw_sha256']):
-                        receipt = None
                     using_repair = retrying_phase is not None
                     recoverable_nodes = (phase == 'NODES'
                         and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
@@ -511,14 +536,15 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             diagnostics['commitment_distinction'] = distinction_diagnostics
                         relations = None
                         admitted = False
-                        retained_axes = [] if allow_commitment_distinction else None
+                        retained_axes = [] if track_retained_axes else None
                         try:
                             relations = core.semantic_node_local_v4_relations(prepared, plan, nodes, value,
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
                                 merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
-                                allow_commitment_distinction=allow_commitment_distinction, retained_axes=retained_axes)
+                                allow_commitment_distinction=allow_commitment_distinction,
+                                allow_ordinary_structures=allow_ordinary_structures, retained_axes=retained_axes)
                             admitted = bool(relations['overview'].get('primary_structures')) or any(
-                                raw.get('commitment_distinction_from_leaf') for _, raw in retained_axes or ())
+                                _is_recovered_analysis_structure(raw) for _, raw in retained_axes or ())
                         except core.AnalysisSemanticMapError:
                             if original_relations is None:
                                 raise
@@ -579,7 +605,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
             artifact = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=receipts)
             if compact_merge:
                 artifact['merge_wire_version'] = VERSION
-            replay_axes = [] if allow_commitment_distinction else None
+            replay_axes = [] if track_retained_axes else None
             if per_phase:
                 async with asyncio.timeout(SEMANTIC_REQUEST_TIMEOUT_SECONDS):
                     joined = await asyncio.to_thread(core.assemble_semantic_node_local_v4,
@@ -597,7 +623,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 raise TimeoutError('analysis_model_source_timeout')
             if proposed_axes is not None:
                 assembled_axes = len(joined['overview']['primary_structures'])
-                assembled_axes += sum(bool(raw.get('commitment_distinction_from_leaf')) for _, raw in replay_axes or ())
+                assembled_axes += sum(_is_recovered_analysis_structure(raw) for _, raw in replay_axes or ())
                 logger.info('analysis_primary_structure_assembly mode=%s proposed=%s assembled=%s',
                     'merge' if compact_merge else 'direct', proposed_axes, assembled_axes)
             return result
