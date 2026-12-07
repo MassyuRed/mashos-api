@@ -847,6 +847,7 @@ class EmlisThreadService:
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
                  natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
+                 concise_free_initial_reply=False,
                  kokoro_comparison_source=None, watashi_map_source=None):
         if runtime_profile not in {RUNTIME_PROFILE, Q3_PROFILE}:
             raise ValueError("unsupported_thread_profile")
@@ -871,6 +872,7 @@ class EmlisThreadService:
         if type(initial_observation_follow_enabled) is not bool:
             raise ValueError("initial_observation_follow_setting_invalid")
         self.initial_observation_follow_enabled = initial_observation_follow_enabled
+        self.concise_free_initial_reply = concise_free_initial_reply
         if natural_meaning_profile not in {None, ACTIVE_MEANING_PROFILE}:
             raise ValueError('natural_reply_meaning_profile_invalid')
         self.natural_meaning_profile = natural_meaning_profile
@@ -1701,7 +1703,7 @@ class EmlisThreadService:
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
             ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
-            CURRENT_RECEPTION_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
+            CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
@@ -1892,6 +1894,8 @@ class EmlisThreadService:
                 and t['data'].get('started_tier') == snapshot['tier'] and (free_reception or concern_reception)
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             voice_version = CURRENT_RECEPTION_VOICE_VERSION
+            if free_reception and self.concise_free_initial_reply:
+                voice_version = FREE_SOURCE_BOUND_VOICE_VERSION
         if voice_version is not None and voice_version not in RECIPIENT_VOICE_VERSIONS:
             raise NaturalReplyError("natural_reply_writer_identity_changed")
         name_call = ""

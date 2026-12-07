@@ -1870,12 +1870,13 @@ def test_free_self_understanding_prioritizes_the_written_condition_over_the_note
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize(('scenario', 'tier', 'legacy'), [
-    ('concern', 'free', False), ('joy', 'free', False), ('concern', 'free', True), ('joy', 'plus', False),
+@pytest.mark.parametrize(('scenario', 'tier', 'legacy', 'concise'), [
+    ('concern', 'free', False, False), ('joy', 'free', False, False), ('concern', 'free', True, False),
+    ('joy', 'plus', False, False), ('concern', 'free', False, True), ('joy', 'plus', False, True),
 ])
-def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, qdb, monkeypatch, scenario, tier, legacy):
+def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, qdb, monkeypatch, scenario, tier, legacy, concise):
     from cocolon_meaning_experience_engine.natural_reply import (
-        CURRENT_RECEPTION_VOICE_VERSION, QWEN_9B_NATURAL_ALIAS, RECIPIENT_VOICE_VERSION,
+        CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, QWEN_9B_NATURAL_ALIAS, RECIPIENT_VOICE_VERSION,
     )
 
     if scenario == 'concern':
@@ -1897,6 +1898,7 @@ def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, 
         sent.append(messages)
         system, source = messages
         assert ('本人が今回大事にしている一点に沿って' in system['content']) is improved
+        assert ('今回の初回の返事は' in system['content']) is (improved and concise)
         if improved:
             for guidance in ('話を聞いたEmlisから本人に言葉を返', '語尾は丁寧な話し言葉',
                              '別の行動は、この気持ちや受け止めを伝えるのに必要な場合', '感覚、本人の理由'):
@@ -1910,6 +1912,7 @@ def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
     owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.concise_free_initial_reply = concise
     rolled_back = False
 
     async def rpc(name, payload, **kwargs):
@@ -1927,7 +1930,11 @@ def test_ordinary_free_reception_prompt_has_a_saved_voice_version(natural_case, 
     assert pending['can_retry'] and len(sent) == 1
     saved = run(owner.store.read(user, input_id=parent))
     receipt, = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
-    assert receipt['recipient_voice_version'] == (CURRENT_RECEPTION_VOICE_VERSION if improved else RECIPIENT_VOICE_VERSION)
+    expected_voice = RECIPIENT_VOICE_VERSION
+    if improved:
+        expected_voice = FREE_SOURCE_BOUND_VOICE_VERSION if concise else CURRENT_RECEPTION_VOICE_VERSION
+    assert receipt['recipient_voice_version'] == expected_voice
+    owner.concise_free_initial_reply = not concise  # A retry must keep the original writer contract.
     if tier == 'free':
         assert 'writer_context_version' not in receipt
     assert receipt['writer_messages_sha256'] == sha256(json.dumps(sent[0],

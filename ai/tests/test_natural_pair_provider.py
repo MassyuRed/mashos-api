@@ -1,0 +1,172 @@
+"""Exercise the ordinary HTTP wire with two independent callers and a fake model."""
+import concurrent.futures
+import importlib.util
+import json
+from pathlib import Path
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from http.server import ThreadingHTTPServer
+from urllib import error, request
+
+
+spec = importlib.util.spec_from_file_location("natural_pair_test_provider",
+    Path(__file__).parents[1] / "tools/serve_emlis_natural_reply.py")
+provider = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(provider)
+
+
+def writer(name):
+    return dict(schema_version='source_grounded_active_meaning.v1', user_frame_feedback=[], records=[dict(
+        scope='CURRENT_INPUT', metadata={'emotions': ['喜び']}, meaning_state='NOT_GENERATED',
+        active_state='RESOLVED', active_fields=[dict(source_role='ORIGINAL_INPUT', field_path='memo', text=name)],
+        source_duties=None, unknowns=[], conflicts=[], annotations=[], source_updates=[])])
+
+
+def authored_text(messages):
+    material = json.loads(messages[1]['content'])
+    return material['records'][0]['active_fields'][0]['text'] if 'records' in material else 'separate'
+
+
+class FakeGenerator:
+    def __init__(self):
+        self.pairs = []
+        self.singles = []
+        self.no_capacity = False
+        self.single_delay = 0
+
+    def __call__(self, messages, end, *, profile):
+        text = authored_text(messages)
+        self.singles.append(text)
+        if self.single_delay:
+            time.sleep(self.single_delay)
+        if text == 'invalid':
+            raise ValueError('synthetic_failure')
+        return text, 'stop'
+
+    def natural_pair(self, conversations, end):
+        if self.no_capacity:
+            raise provider._PairDoesNotFit()
+        self.pairs.append([authored_text(m) for m in conversations])
+        return [(authored_text(m), 'stop') for m in conversations]
+
+
+class NaturalPairProviderTest(unittest.TestCase):
+    def setUp(self):
+        self.generate = FakeGenerator()
+
+    def start(self, window, queue_seconds=210):
+        handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
+            deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
+            natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
+        server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.url = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
+
+    def post(self, name):
+        material = writer(name) if isinstance(name, str) else name
+        packet = dict(model=provider.QWEN_9B_NATURAL_ALIAS,
+            messages=[dict(role='system', content='synthetic'), dict(role='user', content=json.dumps(material))],
+            max_tokens=2048, temperature=0, stream=False, chat_template_kwargs=dict(enable_thinking=False))
+        req = request.Request(self.url, data=json.dumps(packet).encode(), headers={
+            'Authorization': 'Bearer natural-secret', 'Content-Type': 'application/json'})
+        try:
+            with request.urlopen(req, timeout=5) as response:
+                return response.status, response.headers, json.load(response)
+        except error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.headers, json.load(exc)
+
+    def parallel(self, first='input-1', second='input-2'):
+        barrier = threading.Barrier(2, timeout=4)
+        def send(name):
+            barrier.wait()
+            return self.post(name)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            return list(pool.map(send, [first, second]))
+
+    def test_two_distinct_http_callers_share_only_the_forward(self):
+        self.start(500)
+        results = self.parallel()
+        self.assertEqual(self.generate.singles, [])
+        self.assertEqual(len(self.generate.pairs), 1)
+        for name, (status, headers, body) in zip(('input-1', 'input-2'), results):
+            self.assertEqual(status, 200)
+            self.assertEqual(body['choices'][0]['message']['content'], name)
+            self.assertEqual(headers['X-Emlis-Batch-Size'], '2')
+            self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
+        self.assertRegex(results[0][1]['X-Emlis-Batch-Id'], r'^[0-9a-f]{32}$')
+        self.assertEqual(results[0][1]['X-Emlis-Batch-Id'], results[1][1]['X-Emlis-Batch-Id'])
+
+    def test_off_by_default_and_lone_request_use_original_generator(self):
+        self.start(0)
+        for status, headers, _ in self.parallel():
+            self.assertEqual(status, 200)
+            self.assertNotIn('X-Emlis-Batch-Id', headers)
+        self.assertCountEqual(self.generate.singles, ['input-1', 'input-2'])
+        self.start(2)
+        self.assertEqual(self.post('single')[0], 200)
+        self.assertEqual(self.generate.singles[-1], 'single')
+        self.assertFalse(self.generate.pairs)
+
+    def test_pair_memory_fallback_does_not_fail_a_valid_peer(self):
+        self.start(500)
+        self.generate.no_capacity = True
+        bad, good = self.parallel('invalid', 'valid')
+        self.assertEqual(bad[0], 503)
+        self.assertEqual(good[0], 200)
+        self.assertEqual(good[2]['choices'][0]['message']['content'], 'valid')
+        self.assertNotIn('X-Emlis-Batch-Id', good[1])
+
+    def test_completed_row_retains_its_eos_when_its_peer_times_out(self):
+        class Tokenizer:
+            def decode(self, tokens, **kwargs):
+                return ''.join(str(t) for t in tokens)
+        self.assertEqual(provider._natural_pair_results([[3, 9, 0], [6, 7, 8]], {9}, True, Tokenizer()),
+                         [('3', 'stop'), ('678', 'length')])
+
+    def test_fallback_cannot_start_second_forward_after_its_admission_expires(self):
+        self.start(500, queue_seconds=0.25)
+        self.generate.no_capacity = True
+        self.generate.single_delay = 0.5
+        responses = self.parallel()
+        self.assertCountEqual([r[0] for r in responses], [200, 429])
+        self.assertEqual(len(self.generate.singles), 1)
+        for status, headers, body in responses:
+            self.assertNotIn('X-Emlis-Batch-Id', headers)
+            if status == 429:
+                self.assertEqual(body, {'error': 'busy'})
+
+    def test_oom_after_pair_starts_preserves_original_decode_deadline(self):
+        def oom(*_):
+            raise provider._PairDoesNotFit(started=True)
+        self.generate.natural_pair = oom
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'))
+        tickets = [concurrent.futures.Future() for _ in range(2)]
+        with patch.object(provider.time, 'monotonic', return_value=100):
+            gate._run([([], ticket, 310) for ticket in tickets], 23)
+        self.assertEqual([ticket.result() for ticket in tickets], [(None, 123), (None, 123)])
+        with patch.object(provider.time, 'monotonic', return_value=124):
+            with self.assertRaisesRegex(ValueError, 'deadline'):
+                gate._single([], 23, 310, 123)
+        self.assertEqual(self.generate.singles, [])
+
+    def test_other_natural_requests_do_not_join_observation_pair(self):
+        self.start(50)
+        deep_insight = {'task': 'question_plan', 'source': 'テーマ'}
+        self.parallel('initial', deep_insight)
+        self.assertCountEqual(self.generate.singles, ['initial', 'separate'])
+        self.assertFalse(self.generate.pairs)
+        material = writer('current')
+        for variant in ({**material, 'response_purpose': {'stage': 'REFINED'}},
+                        {**material, 'records': material['records'] * 2}):
+            self.assertFalse(provider._initial_observation_pair_input([{}, {'content': json.dumps(variant)}]))
+
+
+if __name__ == '__main__':
+    unittest.main()

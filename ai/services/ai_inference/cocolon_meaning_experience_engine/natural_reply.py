@@ -85,7 +85,20 @@ REQUEST_SECONDS = 240
 ARTIFACT_SCHEMA = "cocolon.emlis.recipient_reply.v1"
 RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v1"
 CURRENT_RECEPTION_VOICE_VERSION = "emlis_recipient_voice.v2"
-RECIPIENT_VOICE_VERSIONS = frozenset({RECIPIENT_VOICE_VERSION, CURRENT_RECEPTION_VOICE_VERSION})
+FREE_INITIAL_VOICE_VERSION = "emlis_recipient_voice.v3"
+FREE_SOURCE_BOUND_VOICE_VERSION = "emlis_recipient_voice.v4"
+RECIPIENT_VOICE_VERSIONS = frozenset({
+    RECIPIENT_VOICE_VERSION, CURRENT_RECEPTION_VOICE_VERSION, FREE_INITIAL_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION,
+})
+_FREE_INITIAL_VOICE_MESSAGE = """
+今回の初回の返事は、丁寧な話し言葉で一文か二文に収めます。本人がどの場面でどう感じたかを受け止め、その話を聞いたEmlisから本人にひと言を届けてください。
+二文にするとき、二文目は出来事や行動をもう一度説明する文ではありません。本人の具体的な場面に沿って、一緒に喜ぶ気持ち、いたわり、または願いから、その人に今伝えたいものを一つだけ自然に表します。
+気持ちの強さは本文の本人の言い方に合わせます。選択欄の段階名を日本語に直して読み上げません。
+まだ起きていないことは未確定のまま受け止めます。新しい出来事や行動の提案を足さず、最後まで平叙文で返してください。問いかけは不要です。"""
+_FREE_SOURCE_BOUND_VOICE_MESSAGE = """
+今回の初回の返事は、一文目で、本人の言葉に明記された場面と気持ちを短く受け止めます。感情の強さを表す言葉は、本人が memo か memo_action に書いた言葉だけ使えます。本人が強さを言葉にしていなければ、感情名だけにします。選択欄の強度は照合にのみ使います。
+二文目は、話を聞いたEmlisがその人にいま届けたい喜び・いたわり・願いを一つ、本人に語りかける平叙文で返します。本人の行動の評価や、行動が気持ちに与えた影響を説明する文は書きません。
+気持ちの原因や変化を述べる場合は、その関係を本人自身が文章に書いているか確認し、書いていない関係は省いてください。本人が未確定としたことはそのままにします。助言、質問、次に起こる場面を足さず、長くても二文で終えます。"""
 _RECIPIENT_VOICE_MESSAGE = """
 話し手はEmlis、聞き手は記録を書いた本人です。自分を示す必要がある箇所では「Emlisも」「Emlisには」のように文の一部にし、冒頭や文頭で「Emlis、」と相手を呼ぶ形にしません。記録を説明し直す前置きは省き、今その人に伝えたいことから自然に話します。"""
 _CURRENT_RECEPTION_VOICE_MESSAGE = """
@@ -6418,8 +6431,12 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
             or any(isinstance(record, dict) and record.get("scope") == "PAST_RECORD"
                    for record in writer_material.get("records") or ()))):
         messages[0]["content"] += _RECIPIENT_HISTORY_MESSAGE
-    if request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION:
+    if request.recipient_voice_version in {CURRENT_RECEPTION_VOICE_VERSION, FREE_INITIAL_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION}:
         messages[0]["content"] += _CURRENT_RECEPTION_VOICE_MESSAGE
+    if request.recipient_voice_version == FREE_INITIAL_VOICE_VERSION:
+        messages[0]["content"] += _FREE_INITIAL_VOICE_MESSAGE
+    if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
+        messages[0]["content"] += _FREE_SOURCE_BOUND_VOICE_MESSAGE
     return messages
 
 
