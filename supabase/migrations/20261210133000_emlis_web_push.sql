@@ -48,12 +48,13 @@ create function public.web_push_register_subscription(
 declare
     existing public.web_push_subscriptions%rowtype;
 begin
-    -- Serialize both the per-owner device cap and an endpoint's account transfer.
+    -- Serialize the per-owner device cap and reserve an endpoint for one owner.
     perform pg_advisory_xact_lock(hashtextextended('web-push-owner:' || p_owner::text, 0));
     perform pg_advisory_xact_lock(hashtextextended('web-push-endpoint:' || p_endpoint, 0));
     select * into existing from public.web_push_subscriptions where endpoint=p_endpoint for update;
 
-    if found and (existing.p256dh <> p_p256dh or existing.auth_secret <> p_auth or existing.vapid_key_id <> p_key_id) then
+    if found and (existing.owner_id <> p_owner or existing.p256dh <> p_p256dh
+            or existing.auth_secret <> p_auth or existing.vapid_key_id <> p_key_id) then
         return jsonb_build_object('registered',false,'reason','endpoint_conflict');
     end if;
 
@@ -68,13 +69,22 @@ begin
     if existing.owner_id=p_owner then
         update public.web_push_subscriptions set expires_at=p_expires_at where id=existing.id;
     else
-        -- A new owner or browser subscription never inherits old pending deliveries.
-        delete from public.web_push_subscriptions where id=existing.id;
         insert into public.web_push_subscriptions(owner_id,endpoint,p256dh,auth_secret,vapid_key_id,expires_at)
             values(p_owner,p_endpoint,p_p256dh,p_auth,p_key_id,p_expires_at);
     end if;
     return jsonb_build_object('registered',true);
 end;
+$$;
+
+create function public.web_push_subscription_status(
+    p_owner uuid, p_endpoint text, p_p256dh text, p_auth text, p_key_id text
+) returns boolean language sql stable security invoker set search_path = '' as $$
+    select exists (
+        select 1 from public.web_push_subscriptions s
+        where s.owner_id=p_owner and s.endpoint=p_endpoint and s.p256dh=p_p256dh
+          and s.auth_secret=p_auth and s.vapid_key_id=p_key_id
+          and (s.expires_at is null or s.expires_at>statement_timestamp())
+    );
 $$;
 
 create function public.web_push_remove_subscription(p_owner uuid, p_endpoint text)
@@ -328,6 +338,7 @@ returns void language sql volatile security invoker set search_path = '' as $$
 $$;
 
 revoke all on function public.web_push_register_subscription(uuid,text,text,text,text,timestamptz),
+    public.web_push_subscription_status(uuid,text,text,text,text),
     public.web_push_remove_subscription(uuid,text), public.web_push_theme_eligible(uuid,uuid),
     public.web_push_event_metadata(uuid,uuid), public.web_push_enqueue_event(text,uuid,uuid,uuid),
     public.web_push_from_native_job(), public.web_push_from_emotion_log(),
@@ -336,6 +347,7 @@ revoke all on function public.web_push_register_subscription(uuid,text,text,text
     public.web_push_prune() from public, anon, authenticated;
 
 grant execute on function public.web_push_register_subscription(uuid,text,text,text,text,timestamptz),
+    public.web_push_subscription_status(uuid,text,text,text,text),
     public.web_push_remove_subscription(uuid,text), public.web_push_theme_eligible(uuid,uuid),
     public.web_push_event_metadata(uuid,uuid), public.web_push_enqueue_event(text,uuid,uuid,uuid),
     public.web_push_from_native_job(), public.web_push_from_emotion_log(),

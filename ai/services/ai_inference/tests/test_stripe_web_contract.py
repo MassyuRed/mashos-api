@@ -64,6 +64,7 @@ class StripeWebContract(unittest.IsolatedAsyncioTestCase):
             "EMLIS_STRIPE_WEBHOOK_SECRET": "whsec_fixture", "EMLIS_STRIPE_PLUS_PRICE_ID": "price_fixture",
             "EMLIS_STRIPE_PORTAL_CONFIGURATION_ID": "bpc_fixture", "EMLIS_STRIPE_WEB_ORIGIN": "https://emlis.app",
             "EMLIS_STRIPE_ACCOUNT_DELETE_GUARD": "false",
+            "EMLIS_STRIPE_TEST_ACCOUNT_IDS": OWNER,
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -104,6 +105,55 @@ class StripeWebContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["subscription_data[metadata][emlis_owner]"], OWNER)
         self.assertEqual(request["success_url"], "https://emlis.app/app/settings?billing=success")
 
+    async def test_test_checkout_and_portal_are_hidden_for_unlisted_owners(self):
+        with patch.dict(os.environ, {"EMLIS_STRIPE_TEST_ACCOUNT_IDS": OTHER_OWNER}), \
+                patch.object(billing, "stripe_request", new=AsyncMock()) as provider, \
+                patch.object(billing, "rpc", new=AsyncMock()) as store:
+            response = await self.client.get("/subscription/web/status", headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["checkout_available"])
+            self.assertIsNone(response.json()["billing_mode"])
+            for component in ("checkout", "portal"):
+                response = await self.client.post(f"/subscription/web/{component}", headers=self.headers)
+                self.assertEqual(response.status_code, 503)
+        provider.assert_not_awaited()
+        store.assert_not_awaited()
+
+    async def test_test_webhook_remains_available_after_testing_owner_removed(self):
+        body = json.dumps({
+            "id": "evt_fixture", "livemode": False, "type": "customer.subscription.updated",
+            "data": {"object": {"id": "sub_fixture"}},
+        }).encode()
+        with patch.dict(os.environ, {"EMLIS_STRIPE_TEST_ACCOUNT_IDS": ""}), \
+                patch.object(billing, "reconcile_event", new=AsyncMock(return_value="ok")) as reconcile:
+            response = await self.client.post(
+                "/subscription/web/webhook", content=body, headers={"Stripe-Signature": signature(body)},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(reconcile.await_args.args[1:], ("evt_fixture", "sub_fixture"))
+
+    async def test_payment_status_uses_bound_sandbox_data_even_if_canonical_tier_is_free(self):
+        customer = [{"customer_id": "cus_owner", "checkout_expires_at": billing.timestamp(int(time.time()) + 3600)}]
+        paid_through = billing.timestamp(int(time.time()) + 86400)
+        for status, subscriptions, pending, confirmed in (
+            ("no record", [], True, False),
+            ("incomplete", [{"stripe_status": "incomplete", "paid_through": paid_through}], True, False),
+            ("unpaid", [{"stripe_status": "active", "paid_through": None}], False, False),
+            ("paid", [{"stripe_status": "active", "paid_through": paid_through}], False, True),
+            ("expired", [{"stripe_status": "active", "paid_through": "2020-01-01T00:00:00Z"}], False, False),
+        ):
+            with self.subTest(status=status), \
+                    patch.object(billing, "fetch_rows", new=AsyncMock(side_effect=[customer, subscriptions])) as read, \
+                    patch.object(billing, "available_price", new=AsyncMock(return_value={"amount": 680})):
+                response = await self.client.get("/subscription/web/status", headers=self.headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["billing_mode"], "test")
+                self.assertIs(response.json()["checkout_pending"], pending)
+                self.assertIs(response.json()["payment_confirmed"], confirmed)
+                for call in read.await_args_list:
+                    self.assertEqual(call.kwargs["params"]["user_id"], f"eq.{OWNER}")
+                    self.assertEqual(call.kwargs["params"]["livemode"], "eq.false")
+
     async def test_existing_stripe_subscription_blocks_checkout_before_mutation(self):
         provider = AsyncMock(return_value={"has_more": False, "data": [{"status": "active"}]})
         reserve = AsyncMock(return_value={"status": "ok", "customer_id": "cus_owner", "key": "existing", "expires_at": 2000000000})
@@ -119,7 +169,7 @@ class StripeWebContract(unittest.IsolatedAsyncioTestCase):
                                                              "subscription_update": {"enabled": False}}},
             {"customer": "cus_owner", "livemode": False, "url": "https://billing.stripe.com/p/session?secret=fixture"},
         ])
-        with patch.object(billing, "web_account", new=AsyncMock(return_value=("cus_owner", "active"))), \
+        with patch.object(billing, "web_account", new=AsyncMock(return_value=billing.WebBillingAccount("cus_owner", "active"))), \
                 patch.object(billing, "stripe_request", new=provider):
             response = await self.client.post("/subscription/web/portal", headers=self.headers, json={"customer": "cus_wrong"})
         self.assertEqual(response.status_code, 200)

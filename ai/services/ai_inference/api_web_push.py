@@ -6,7 +6,15 @@ from typing import Optional
 from fastapi import FastAPI, Header, HTTPException, Response
 
 from api_account_lifecycle import _fetch_auth_user
-from web_push import eligible_notice, endpoint_origin, subscription_args, valid_uuid, web_push_config, web_push_rpc
+from web_push import (
+    eligible_notice,
+    endpoint_origin,
+    subscription_args,
+    valid_uuid,
+    web_push_config,
+    web_push_rpc,
+    web_push_user_allowed,
+)
 
 _NO_STORE = {"Cache-Control": "private, no-store"}
 
@@ -22,15 +30,37 @@ async def _owner(authorization: str | None) -> str:
 def register_web_push_routes(app: FastAPI) -> None:
     @app.get("/account/web-push/config")
     async def config(response: Response, authorization: Optional[str] = Header(default=None)):
-        await _owner(authorization)
+        user = await _owner(authorization)
         response.headers.update(_NO_STORE)
-        settings = web_push_config()
+        settings = web_push_config() if web_push_user_allowed(user) else None
         return {"enabled": settings is not None, "public_key": settings.public_key if settings else None}
+
+    @app.post("/account/web-push/subscriptions/status")
+    async def subscription_status(body: dict, response: Response, authorization: Optional[str] = Header(default=None)):
+        user = await _owner(authorization)
+        settings = web_push_config() if web_push_user_allowed(user) else None
+        if not settings:
+            raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
+        try:
+            arguments = subscription_args(body.get("subscription"))
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "Invalid browser subscription", headers=_NO_STORE) from None
+        arguments.pop("p_expires_at")
+        try:
+            registered = await web_push_rpc("web_push_subscription_status", {
+                **arguments, "p_owner": user, "p_key_id": settings.key_id,
+            })
+        except RuntimeError:
+            raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE) from None
+        if type(registered) is not bool:
+            raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
+        response.headers.update(_NO_STORE)
+        return {"registered": registered}
 
     @app.post("/account/web-push/subscriptions")
     async def register(body: dict, response: Response, authorization: Optional[str] = Header(default=None)):
         user = await _owner(authorization)
-        settings = web_push_config()
+        settings = web_push_config() if web_push_user_allowed(user) else None
         if not settings:
             raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
         try:

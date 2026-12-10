@@ -53,6 +53,20 @@ def valid_uuid(value: object) -> str:
     return value
 
 
+@lru_cache(maxsize=1)
+def _parse_allowed_users(raw: str) -> frozenset[str]:
+    try:
+        return frozenset(valid_uuid(value.strip()) for value in raw.split(","))
+    except ValueError:
+        return frozenset()
+
+
+def web_push_user_allowed(owner_id: str) -> bool:
+    """Keep a configured pilot limited to its authenticated account IDs."""
+    raw = os.getenv("EMLIS_WEB_PUSH_ALLOWED_USER_IDS")
+    return raw is None or owner_id in _parse_allowed_users(raw)
+
+
 def decode_base64url(value: object, length: int) -> bytes:
     if not isinstance(value, str) or len(value) != (length * 8 + 5) // 6 or not _BASE64URL.fullmatch(value):
         raise ValueError("Invalid key")
@@ -136,6 +150,8 @@ async def web_push_rpc(name: str, arguments: dict):
 
 
 async def eligible_notice(owner_id: str, event_id: str) -> dict | None:
+    if not web_push_user_allowed(owner_id):
+        return None
     event = await web_push_rpc("web_push_event_metadata", {"p_event": event_id, "p_owner": owner_id})
     if event is None:
         return None
@@ -241,6 +257,8 @@ async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
     if not config:
         return {"status": "disabled"}
     owner_id = valid_uuid(owner_id)
+    if not web_push_user_allowed(owner_id):
+        return {"status": "disabled"}
     event_id = valid_uuid(payload.get("event_id"))
     arguments = {"p_event": event_id, "p_owner": owner_id, "p_key_id": config.key_id}
     subscriptions = await web_push_rpc("web_push_pending_subscriptions", arguments)

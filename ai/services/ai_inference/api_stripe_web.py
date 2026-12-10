@@ -55,6 +55,34 @@ class StripeSettings:
     checkout_open: bool
 
 
+@dataclass(frozen=True)
+class WebBillingAccount:
+    customer_id: str | None = None
+    subscription_status: str | None = None
+    payment_confirmed: bool = False
+    checkout_pending: bool = False
+
+
+def owner_can_use_billing(owner: str, config: StripeSettings) -> bool:
+    if config.livemode:
+        return True
+    return owner in {
+        candidate.strip().lower()
+        for candidate in os.getenv("EMLIS_STRIPE_TEST_ACCOUNT_IDS", "").split(",")
+        if candidate.strip()
+    }
+
+
+def in_future(value: Any, now: datetime) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return date.tzinfo is not None and date > now
+    except (ValueError, OverflowError):
+        return False
+
+
 def settings(*, for_account_delete: bool = False) -> StripeSettings | None:
     if not for_account_delete and os.getenv("EMLIS_STRIPE_ENABLED") != "true":
         return None
@@ -147,21 +175,27 @@ async def guard_stripe_account_delete(user_id: str) -> None:
         raise
 
 
-async def web_account(user_id: str, config: StripeSettings) -> tuple[str | None, str | None]:
+async def web_account(user_id: str, config: StripeSettings) -> WebBillingAccount:
     owner = {"user_id": f"eq.{user_id}", "livemode": f"eq.{str(config.livemode).lower()}"}
     try:
-        customers = await fetch_rows("emlis_stripe_customers", params={**owner, "select": "customer_id", "limit": "1"})
+        customers = await fetch_rows("emlis_stripe_customers", params={
+            **owner, "select": "customer_id,checkout_expires_at", "limit": "1",
+        })
         if not customers:
-            return None, None
+            return WebBillingAccount()
         customer = stripe_id(customers[0].get("customer_id"), "cus_")
         subscriptions = await fetch_rows("emlis_stripe_subscriptions", params={
-            **owner, "select": "stripe_status", "order": "reconciled_at.desc", "limit": "50",
+            **owner, "select": "stripe_status,paid_through", "order": "reconciled_at.desc", "limit": "50",
         })
     except (httpx.HTTPError, ValueError, RuntimeError) as exc:
         raise fail(503, "billing_storage_unavailable") from exc
     states = [row["stripe_status"] for row in subscriptions]
     current = next((state for state in states if state not in TERMINAL), states[0] if states else None)
-    return customer, current
+    now = datetime.now(timezone.utc)
+    paid = any(row["stripe_status"] == "active" and in_future(row.get("paid_through"), now)
+               for row in subscriptions)
+    pending = current == "incomplete" or (current is None and in_future(customers[0].get("checkout_expires_at"), now))
+    return WebBillingAccount(customer, current, paid, pending)
 
 
 async def available_price(config: StripeSettings) -> dict:
@@ -334,24 +368,28 @@ def register_stripe_web_routes(app: FastAPI) -> None:
         owner = await _require_user_id(authorization)
         response.headers.update(NO_STORE)
         config = settings()
-        if not config:
-            return {"checkout_available": False, "portal_available": False, "subscription_status": None, "price": None}
-        customer, state = await web_account(owner, config)
+        if not config or not owner_can_use_billing(owner, config):
+            return {"checkout_available": False, "portal_available": False, "subscription_status": None, "price": None,
+                    "billing_mode": None, "payment_confirmed": False, "checkout_pending": False}
+        account = await web_account(owner, config)
         canonical = await build_subscription_state(owner)
         price = None
-        if config.checkout_open and canonical.subscription_tier == "free" and (state is None or state in TERMINAL):
+        if (config.checkout_open and canonical.subscription_tier == "free"
+                and (account.subscription_status is None or account.subscription_status in TERMINAL)):
             try:
                 price = await available_price(config)
             except HTTPException:
                 pass
-        return {"checkout_available": price is not None, "portal_available": customer is not None,
-                "subscription_status": state, "price": price}
+        return {"checkout_available": price is not None, "portal_available": account.customer_id is not None,
+                "subscription_status": account.subscription_status, "price": price,
+                "billing_mode": "live" if config.livemode else "test",
+                "payment_confirmed": account.payment_confirmed, "checkout_pending": account.checkout_pending}
 
     @app.post("/subscription/web/checkout")
     async def checkout(response: Response, authorization: str | None = Header(default=None)) -> dict:
         owner = await _require_user_id(authorization)
         config = settings()
-        if not config or not config.checkout_open:
+        if not config or not config.checkout_open or not owner_can_use_billing(owner, config):
             raise fail(503, "billing_checkout_unavailable")
         await available_price(config)
         reserved = await rpc("emlis_stripe_checkout_reserve", {
@@ -383,9 +421,9 @@ def register_stripe_web_routes(app: FastAPI) -> None:
     async def portal(response: Response, authorization: str | None = Header(default=None)) -> dict:
         owner = await _require_user_id(authorization)
         config = settings()
-        if not config:
+        if not config or not owner_can_use_billing(owner, config):
             raise fail(503, "billing_portal_unavailable")
-        customer, _ = await web_account(owner, config)
+        customer = (await web_account(owner, config)).customer_id
         if not customer:
             raise fail(409, "billing_customer_missing")
         portal_config = await stripe_request(config, "GET", f"billing_portal/configurations/{config.portal_configuration}")
