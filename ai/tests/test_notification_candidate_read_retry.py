@@ -62,12 +62,13 @@ def test_write_transport_failure_never_retries_even_with_read_override(monkeypat
 
 
 @pytest.mark.parametrize("failure", ("done_ack_lost", "done_not_written", "replacement_claim", "provider_failed"))
-def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkeypatch, failure):
+@pytest.mark.parametrize("job_type", ("send_fcm_push_v1", "send_web_push_v1"))
+def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkeypatch, failure, job_type):
     import astor_job_queue as queue
     import astor_worker as worker
 
     row = {
-        "job_key": "synthetic-notification", "job_type": "send_fcm_push_v1",
+        "job_key": "synthetic-notification", "job_type": job_type,
         "user_id": "00000000-0000-4000-8000-000000000001", "payload": {}, "status": "queued",
         "attempts": 0, "max_attempts": 5, "priority": 5, "run_after": "2026-11-30T09:00:00Z",
         "updated_at": "2026-11-30T09:00:00Z", "started_at": None, "worker_id": None,
@@ -100,7 +101,7 @@ def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkey
             raise httpx.ReadTimeout("synthetic lost completion response")
         return httpx.Response(200, json=[dict(row)] if prefer == "return=representation" else [])
 
-    async def send(*, user_id, payload):
+    async def send(user_id, payload):
         nonlocal provider_calls, delivery_count
         provider_calls += 1
         if failure == "provider_failed" and provider_calls == 1:
@@ -117,7 +118,8 @@ def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkey
     monkeypatch.setattr(queue.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(worker, "fetch_next_queued_job", get_next)
     monkeypatch.setattr(worker, "_run_worker_maintenance", AsyncMock())
-    monkeypatch.setattr(worker, "_handle_send_fcm_push_v1", send)
+    send_handler = "deliver_web_push_job" if job_type == "send_web_push_v1" else "_handle_send_fcm_push_v1"
+    monkeypatch.setattr(worker, send_handler, send)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(worker._worker_loop())
     assert delivery_count == 1

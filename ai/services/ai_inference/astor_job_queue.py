@@ -463,7 +463,7 @@ def _map_claim_params(job: AstorJob) -> Dict[str, str]:
 
 
 def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
-    if job.job_type != "send_fcm_push_v1":
+    if job.job_type not in ("send_fcm_push_v1", "send_web_push_v1"):
         return _map_claim_params(job)
     if not job.worker_id or job.attempts < 1 or not job.started_at or not job.updated_at:
         raise MapJobClaimUnavailable("push_claim_incomplete")
