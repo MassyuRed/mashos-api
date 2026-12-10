@@ -11,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from active_users_store import touch_active_user
+from api_stripe_web import register_stripe_web_routes
 from api_emotion_submit import _extract_bearer_token, _resolve_user_id_from_token
 from client_compat import extract_client_meta
 from subscription import SubscriptionTier, normalize_subscription_tier
@@ -461,6 +462,8 @@ async def _persist_or_conflict(user_id: str, verified_purchase: VerifiedPurchase
 
 
 def register_subscription_routes(app: FastAPI) -> None:
+    register_stripe_web_routes(app)
+
     @app.get("/subscription/bootstrap", response_model=SubscriptionBootstrapResponse)
     async def subscription_bootstrap(request: Request) -> SubscriptionBootstrapResponse:
         client_meta = extract_client_meta(request.headers)
@@ -718,3 +721,4 @@ def register_subscription_routes(app: FastAPI) -> None:
             pass
 
         return _response_from_snapshot(snapshot, updated=True, verification=verification_mode or "unknown")
+

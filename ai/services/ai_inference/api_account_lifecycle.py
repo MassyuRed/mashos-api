@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from api_account_visibility import _get_profile_row, _pick_row, _require_user_id
 from account_delete_service import execute_account_delete
+from api_stripe_web import guard_stripe_account_delete
 from supabase_client import sb_auth_headers, sb_get, sb_patch, sb_post
 
 logger = logging.getLogger("account_lifecycle_api")
@@ -405,6 +406,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
         me = await _require_user_id(authorization)
 
         try:
+            await guard_stripe_account_delete(me)
             result = await execute_account_delete(me)
         except HTTPException:
             raise
@@ -418,3 +420,4 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             failed_tables=[],
             sign_out_required=True,
         )
+
