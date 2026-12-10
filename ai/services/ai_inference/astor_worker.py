@@ -167,6 +167,7 @@ from follow_request_notifications import (
     FOLLOW_REQUEST_NOTIFICATION_BODY,
     follow_request_notification_data,
 )
+from web_push import WEB_PUSH_JOB_TYPE, deliver_web_push_job, enqueue_due_web_push
 
 # Generation lock (avoid concurrent snapshot generation per user/scope)
 from generation_lock import build_lock_key, make_owner_id, release_lock, try_acquire_lock  # type: ignore
@@ -424,6 +425,7 @@ _REQUIRED_WORKER_JOB_TYPES: List[str] = [
     "refresh_global_summary_v1",
     "inspect_global_summary_v1",
     "send_fcm_push_v1",
+    WEB_PUSH_JOB_TYPE,
     _DEEP_INSIGHT_RECORD_ASSESSMENT_JOB,
 ]
 
@@ -502,6 +504,7 @@ _WORKER_JOB_TYPE_PROFILES: Dict[str, List[str]] = {
     ],
     "notification": [
         "send_fcm_push_v1",
+        WEB_PUSH_JOB_TYPE,
     ],
 }
 
@@ -585,6 +588,14 @@ async def _run_worker_maintenance(
                 logger.info("DeepInsight theme reminders queued. count=%s", result["queued"])
         except Exception:
             logger.warning("DeepInsight theme reminder scheduling unavailable")
+
+    if WEB_PUSH_JOB_TYPE in job_types:
+        try:
+            queued = await enqueue_due_web_push()
+            if queued:
+                logger.info("Web Push theme notices queued. count=%s", queued)
+        except Exception:
+            logger.warning("Web Push theme notice scheduling unavailable")
 
     if stats_enabled:
         try:
@@ -4524,6 +4535,24 @@ async def _worker_loop() -> None:
                     )
                 else:
                     logger.info("Retired emotion report job settled. key=%s type=%s", claimed.job_key, claimed.job_type)
+
+            elif claimed.job_type == WEB_PUSH_JOB_TYPE:
+                result = await deliver_web_push_job(claimed.user_id, claimed.payload or {})
+                done = await mark_done_if_unchanged(
+                    job_key=claimed.job_key,
+                    worker_id=worker_id,
+                    expected_updated_at=claimed.updated_at,
+                    claim=claimed,
+                )
+                if not done:
+                    await requeue(
+                        job_key=claimed.job_key,
+                        worker_id=worker_id,
+                        error="updated_while_running",
+                        delay_seconds=1,
+                        claim=claimed,
+                    )
+                logger.info("Web Push job settled. result=%s", result)
 
             elif claimed.job_type == "send_fcm_push_v1":
                 push_res = await _handle_send_fcm_push_v1(
