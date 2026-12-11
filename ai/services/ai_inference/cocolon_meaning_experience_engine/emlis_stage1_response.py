@@ -14142,38 +14142,6 @@ def _compile_stage1_response_v2_candidate(
     )
 
 
-def _compile_stage1_response_v1_legacy(
-    *,
-    source: AdmittedTextSource,
-    grounded_graph: GroundedMeaningGraph,
-    parent_plan: ExperiencePlan,
-    grounded_plan: GroundedObservationPlan,
-) -> tuple[EmlisStage1Projection, tuple[RealizedSentenceUnit, ...]]:
-    """Retain the pre-cutover V1 compiler for isolated historical tests.
-
-    The active facade and runner never call this function.
-    """
-
-    projection = build_stage1_semantic_projection(
-        source=source,
-        grounded_graph=grounded_graph,
-        parent_plan=parent_plan,
-        grounded_plan=grounded_plan,
-    )
-    candidate_set = build_stage1_realization_candidate_set(
-        projection=projection,
-        grounded_graph=grounded_graph,
-        parent_plan=parent_plan,
-    )
-    selected = select_stage1_realization_candidate(
-        candidate_set,
-        projection=projection,
-        grounded_graph=grounded_graph,
-        parent_plan=parent_plan,
-    )
-    return projection, selected
-
-
 __all__ = [
     "CMEE_STAGE1_MICROGRAMMAR_INVENTORY_DOCS_BYTES",
     "CMEE_STAGE1_MICROGRAMMAR_INVENTORY_DOCS_SHA256",

@@ -508,6 +508,7 @@ class CMEENLSV3Batch001UnifiedStage1BridgeTest(unittest.TestCase):
                     patch.object(
                         response,
                         "_compile_stage1_response_v1_legacy",
+                        create=True,
                         side_effect=AssertionError("legacy Stage1 fallback reached"),
                     ) as legacy_compiler,
                     patch.object(

@@ -5,7 +5,6 @@ import ast
 from dataclasses import replace
 import inspect
 import hashlib
-from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -118,6 +117,7 @@ class CMEEGroundedSurfaceOwnerInheritanceTest(unittest.TestCase):
             {
                 "build_surface_composition_inputs",
                 "compose_stage1_from_projection",
+                "_compile_stage1_response_v1_legacy",
             }.isdisjoint(call_names)
         )
         adapter_source = inspect.getsource(
@@ -128,32 +128,7 @@ class CMEEGroundedSurfaceOwnerInheritanceTest(unittest.TestCase):
             hasattr(response, "_adapt_v2_composed_units_to_realized_units")
         )
         self.assertIn("compile_stage1_response", response.__all__)
-        self.assertNotIn(
-            "_compile_stage1_response_v1_legacy",
-            response.__all__,
-        )
-
-        module_tree = ast.parse(
-            Path(inspect.getsourcefile(response) or "").read_text(
-                encoding="utf-8"
-            )
-        )
-        legacy_node = next(
-            row
-            for row in module_tree.body
-            if isinstance(row, ast.FunctionDef)
-            and row.name == "_compile_stage1_response_v1_legacy"
-        )
-        self.assertEqual(
-            sum(
-                isinstance(row, ast.Call)
-                and isinstance(row.func, ast.Name)
-                and row.func.id == "_compile_stage1_response_v1_legacy"
-                for row in ast.walk(module_tree)
-            ),
-            0,
-        )
-        self.assertTrue(legacy_node.name.startswith("_"))
+        self.assertFalse(hasattr(response, "_compile_stage1_response_v1_legacy"))
 
     def test_exact8_use_canonical_recovery_candidates_and_trace_score(self) -> None:
         for case_id, memo, category, emotion, strength in EXACT8:
@@ -489,9 +464,9 @@ class CMEEGroundedSurfaceOwnerInheritanceTest(unittest.TestCase):
         self.assertIn("違い", reception)
         self.assertEqual(reception.count("願い"), 1)
 
-    def test_legacy_v1_compiler_is_schema_coherent_and_unreachable(self) -> None:
+    def test_historical_v1_projection_remains_schema_coherent(self) -> None:
         source, grounded_plan, graph, parent_plan = _inputs(*EXACT8[0])
-        projection, units = response._compile_stage1_response_v1_legacy(
+        projection = response.build_stage1_semantic_projection(
             source=source,
             grounded_graph=graph,
             parent_plan=parent_plan,
@@ -517,11 +492,6 @@ class CMEEGroundedSurfaceOwnerInheritanceTest(unittest.TestCase):
             projection,
             grounded_graph=graph,
             parent_plan=parent_plan,
-        )
-        self.assertTrue(units)
-        self.assertNotIn(
-            "_compile_stage1_response_v1_legacy",
-            inspect.getsource(response.compile_stage1_response),
         )
 
     def test_body_inverse_failure_makes_every_candidate_hard_invalid(self) -> None:

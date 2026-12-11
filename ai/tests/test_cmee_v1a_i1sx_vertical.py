@@ -6139,6 +6139,7 @@ class CMEEV1AI1SXVerticalTest(unittest.TestCase):
             patch.object(
                 stage1_response_module,
                 "_compile_stage1_response_v1_legacy",
+                create=True,
                 side_effect=AssertionError("legacy v1 compiler reached"),
             ) as legacy_v1_compiler,
             patch.object(
