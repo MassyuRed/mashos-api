@@ -199,3 +199,31 @@ def test_overdue_piece_passes_aged_compact_only_after_a_regular_turn_and_with_pl
     assert choice(52, 39.4, 34.1) is plus
     assert choice(52, 39.4, 34.1, include_plus=False) is piece
     assert choice(18, 15, 10, bounded=True) is choice(18, 15, 10, bounded=False)
+
+
+def test_one_turn_is_reserved_even_when_another_batch_fills_between_wakeups(monkeypatch):
+    # A wakes first and defers to B. A second Piece then arrives, so a new
+    # election would make B defer to A, leaving a free GPU with no notifier.
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    other = ticket('compact', 0, 12)
+    piece = [None]
+    q.waiting.append(other)
+    def check_turn(ready, _timeout):
+        assert not ready()
+        assert q.reserved is other
+        piece.append(None)
+        assert not ready()
+        return False
+    monkeypatch.setattr(q.condition, 'wait_for', check_turn)
+    monkeypatch.setattr(q, '_next', lambda: other if len(piece) == 1 else q.waiting[-1])
+    assert not q.acquire(lane='piece', cohort=piece, timeout=0.1)
+    assert q.reserved is other and q.waiting == [other]
+
+
+def test_plus_prefill_and_fallback_keep_the_same_total_budget():
+    import pytest
+    assert provider._wide_plus_options(4, 2048, 4 << 30, 32768) == (512, {'prefill_chunk_size': 1024})
+    for count, width, gib in [(4, 2049, 4), (4, 1600, 3), (5, 1024, 4)]:
+        with pytest.raises(provider._PairDoesNotFit) as rejected:
+            provider._wide_plus_options(count, width, gib << 30, 32768)
+        assert rejected.value.fallback_rows == 2
