@@ -4361,3 +4361,136 @@ def test_free_initial_keeps_authored_timing_and_speaker_scope(
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert saved['current_observation']['text'] == expected
     assert run(owner.get(user, parent)) == saved and len(calls) == 1
+
+
+@pytest.mark.parametrize('memo,emotions,action,eligible', [
+    ('庭で花が咲いて、うれしかったです。', ['喜び'], '郵便を受け取りました。', True),
+    ('明日の帰り道が暗くなるか少し不安です。', ['不安'], '窓を開けた。', True),
+    ('朝に連れが来なくて寂しかったです。', ['悲しみ'], '紙をそろえました。', True),
+    ('花壇でいつもの花を見かけなくて、少しさみしかったです。', ['悲しみ'], '靴をしまいました。', True),
+    ('来週の見学の集合場所が分かるかとても不安です。', ['不安'], 'タオルをたたみました。', True),
+    ('図書館で新しいカードを受け取れるか不安です。', ['不安'], '天気予報を見た。', True),
+    ('朝に連れが来なくて寂しかったです。昨日は楽しかったです。', ['悲しみ'], '紙をそろえました。', False),
+    ('朝に連れが来なくて寂しかったです。', ['悲しみ', '喜び'], '紙をそろえました。', False),
+    ('朝に連れが来なくて寂しかったです。', ['悲しみ'], '悲しみを落ち着けるために紙をそろえました。', False),
+    ('朝に連れが来なくて寂しかったです。', ['悲しみ'], '', False),
+    ('参加したいけれど、集合場所が分かるか不安です。', ['不安'], '天気予報を見た。', False),
+    ('隣の人は「集合場所が分かるか不安です」と話した。', ['不安'], '天気予報を見た。', False),
+    ('図書館で新しいカードを受け取れるか不安です。', ['自己理解'], '天気予報を見た。', False),
+])
+def test_compact_free_initial_requires_one_authored_feeling_and_completed_action(memo, emotions, action, eligible):
+    from cocolon_meaning_experience_engine.natural_reply import compact_free_initial_source
+
+    original = {'memo': memo, 'memo_action': action, 'emotions': emotions}
+    assert bool(compact_free_initial_source(original)) is eligible
+
+
+@pytest.mark.parametrize(('memo', 'action', 'raw', 'expected', 'issued'), [
+    ('写真の展示に誘われた際に少し寂しかった。', '古い額縁を棚に戻しました。',
+     '写真の展示に誘われたけれど、少し寂しく感じたこと、Emlisは受け止めました。'
+     'その気持ちのせいか、古い額縁を棚に戻したという行動も、何かを閉じ込めるような静かな決意のように読めますね。',
+     '写真の展示に誘われた際は、少し寂しかったんですね。古い額縁を棚に戻しましたね。', 1),
+    ('会議の順番を変更すると伝えられたとき、少し重かった。'
+     '重かったのは、先に資料を確認しておきたかったからです。', '見出しを三つ書きました。',
+     '会議の順番変更の知らせが少し重く感じたこと、Emlisはよく分かります。'
+     '先に資料を確認しておきたかったというその切実な気持ちと、実際に三つの見出しを書き進めた行動の間に、'
+     '少し距離が生まれてしまったような感覚が伝わってきます。',
+     '先に資料を確認しておきたかったから、会議の順番を変更すると伝えられたときは、少し重かったんですね。'
+     '見出しを三つ書きましたね。', 0),
+], ids=['unwritten-determination', 'unwritten-distance'])
+def test_plus_does_not_supply_a_relationship_between_separate_fields(
+        natural_case, qdb, monkeypatch, memo, action, raw, expected, issued):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, calls = natural_case
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    assert 'code' not in qdb.query('update public.emotions set memo=$2,memo_action=$3 where id=$1',
+                                  [parent, memo, action])
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    started = run(owner.start(user, parent))
+    assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
+    assert run(owner.get(user, parent)) == started
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('scene', ('timed_feelings', 'reported_speech'))
+def test_standard_free_pair_uses_the_existing_writer_with_tier_bound_admission(
+        natural_case, qdb, monkeypatch, tier, scene):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    if scene == 'timed_feelings':
+        memo = ('昨日、合唱の練習でいつもの席が空いていて寂しかったです。'
+                '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったです。')
+        action = '夜に玄関の箱へ手袋を入れました。'
+        details = [('悲しみ', 'weak'), ('喜び', 'medium')]
+        output = '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったのですね。'
+    else:
+        memo = ('展示会の準備で、係の人は「新しい会場が楽しみ」と話していました。'
+                '私は搬入口が分かるか不安です。')
+        action = ''
+        details = [('不安', 'strong')]
+        output = 'ご自身は搬入口が分かるか、とても不安なのですね。'
+    user, parent, _, _ = natural_case
+    assert 'code' not in qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo=$2, memo_action=$3, emotions=$4, emotion_details=$5 where id=$1',
+        [parent, memo, action, [emotion for emotion, _ in details],
+         json.dumps([dict(type=emotion, strength=strength) for emotion, strength in details])],
+    )
+    wires = []
+
+    def respond(request):
+        wires.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [{
+            'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': output}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint='https://model.invalid/v1/chat/completions', model=QWEN_9B_NATURAL_ALIAS,
+        api_key='synthetic-only', transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.natural_questions_enabled = False
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == output
+    assert run(owner.get(user, parent)) == saved
+    wire, = wires
+    assert bool(wire.get('emlis_batch_eligible')) is (tier == 'free')
+    assert '本人が今回残した記録を読み' not in wire['messages'][0]['content']
+    record, = json.loads(wire['messages'][-1]['content'])['records']
+    assert record['scope'] == 'CURRENT_INPUT'
+    assert record['active_fields'][0]['text'] == memo
+
+
+@pytest.mark.parametrize('memo,action,emotions,reply,expected', [
+    ('近所の人が引っ越して、寂しかったです。', '庭のホースを片づけました。', ['悲しみ'],
+     '近所の人が引っ越して、一緒に世話ができなくなったことが寂しいのですね。',
+     '近所の人が引っ越して、寂しかったのですね。'),
+    ('近所の人と一緒に世話ができなくなって寂しかったです。', '庭のホースを片づけました。', ['悲しみ'],
+     '近所の人と一緒に世話ができなくなったことが寂しいのですね。', None),
+    ('近所の人が引っ越して、寂しかったです。', '庭のホースを片づけました。', ['悲しみ'],
+     '近所の人が引っ越して、寂しかったのですね。', None),
+    ('来週の集合場所まで迷わず行けるかとても不安です。', 'タオルをたたみました。', ['不安'],
+     '集合場所が分かるか、タオルをたたむという行動をしながら不安に感じたのですね。',
+     '来週の集合場所まで迷わず行けるか、とても不安なのですね。'),
+    ('案内図を見ながら集合場所へ行けるかとても不安でした。', '案内図を見た。', ['不安'],
+     '案内図を見ながら、集合場所へ行けるかとても不安だったのですね。', None),
+    ('来週の集合場所まで迷わず行けるか少し不安でした。', 'タオルをたたみました。', ['不安'],
+     '集合場所が分かるか、タオルをたたむという行動をしながら少し不安に感じたのですね。',
+     '来週の集合場所まで迷わず行けるか、少し不安だったのですね。'),
+])
+def test_compact_free_only_repairs_unsupported_activity_and_anxiety(memo, action, emotions, reply, expected):
+    from cocolon_meaning_experience_engine.natural_reply import _repair_compact_free_observation
+
+    assert _repair_compact_free_observation(reply, memo, action, emotions) == expected

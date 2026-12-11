@@ -55,22 +55,36 @@ _FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '
 _RECEIVED_TIME_LINK = r"(?:とき|時)(?:に|は)?[、，,]"
 _RECEIVED_SCENE_SEPARATOR = re.compile(r"(?:のに|けれど|けど|が[、,]|[、,])")
 _RECEIVED_TIME_REACTION = re.compile(_RECEIVED_TIME_LINK)
-_RECEIVED_REACTION_FEELING = (
+_RECEIVED_REACTION_OPEN = (
     r"[ \t\u3000]*(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
-    rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
+    r"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?"
 )
+_RECEIVED_REACTION_FEELING = rf"{_RECEIVED_REACTION_OPEN}{_NAMED_FEELING}(?:です|んです)?"
 _RECEIVED_REACTION = re.compile(
     rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,]){_RECEIVED_REACTION_FEELING}"
 )
-_PLUS_RECEIVED_TIME_LINK = r"(?:とき|時|際|直後)(?:(?:には|に|は)[、，,]?|[、，,])"
+_PLUS_RECEIVED_TIME_LINK = r"(?:とき|時|際|直後|あと|後)(?:(?:には|に|は)[、，,]?|[、，,])"
 _PLUS_RECEIVED_TIME_REACTION = re.compile(_PLUS_RECEIVED_TIME_LINK)
 _PLUS_TIMED_RECEIVED_REACTION = re.compile(rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_FEELING}")
+_PLUS_TIMED_NOMINAL_REACTION = re.compile(
+    rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_OPEN}(?P<stem>不安)(?P<ending>だった|でした|です|だ)"
+)
+_PLUS_NOMINAL_REASON_LEAD = r"(?P<stem>不安)(?P<ending>だった|な)(?:のは|理由は)"
+_PLUS_NOMINAL_PERSONAL_REASON = re.compile(
+    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_PLUS_NOMINAL_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
+)
+_PLUS_NOMINAL_REASON_MENTION = re.compile(_PLUS_NOMINAL_REASON_LEAD)
 _NAMED_PERSONAL_REASON = re.compile(
     rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
 )
 _NAMED_REASON_MENTION = re.compile(_NAMED_REASON_LEAD)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
+_PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され)"
+_PLUS_RECEIVED_EVENT = re.compile(rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}")
+_PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}(?:た|ました)$")
+_PLUS_OWNED_RECEIPT = re.compile(
+    r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)の[^はがも、，,。．.!！?？「」『』\r\n]{1,30}に(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
 PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
 PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
@@ -533,6 +547,8 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
 def _same_named_feeling(first, second):
     first_stem = _FEELING_ALIASES.get(first['stem'], first['stem'])
     second_stem = _FEELING_ALIASES.get(second['stem'], second['stem'])
+    if first_stem == second_stem == '不安':
+        return second['ending'] == ('だった' if first['ending'] in {'だった', 'でした'} else 'な')
     return first_stem == second_stem and first['ending'] == second['ending']
 
 
@@ -551,7 +567,8 @@ def _states_received_reaction_reason(region, event, reason_text, *, allow_linked
         reason_text = reason_text[:sentence_end.end()]
     if allow_linked and _LINKED_PERSONAL_REASON.fullmatch(reason_text):
         return True
-    reason = _NAMED_PERSONAL_REASON.fullmatch(reason_text)
+    reason_pattern = _PLUS_NOMINAL_PERSONAL_REASON if reaction['stem'] == '不安' else _NAMED_PERSONAL_REASON
+    reason = reason_pattern.fullmatch(reason_text)
     return bool(reason and _same_named_feeling(reaction, reason))
 
 
@@ -620,8 +637,10 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
             continue
         # A polite negative can be classified as a factual state of not
         # knowing. The complete source clause still states an open focus.
-        polite_open_focus = (frame.modality == 'fact' and frame.time_scope in {'current_input', 'present'}
-                            and match['uncertainty'].endswith('ません'))
+        polite_open_focus = ((frame.modality == 'fact'
+                              or (frame.modality == 'feeling' and thread.control.capability_snapshot == 'Q3_PLUS'))
+                             and frame.time_scope in {'current_input', 'present'}
+                             and match['uncertainty'].endswith('ません'))
         if frame.modality == 'uncertain' or polite_open_focus:
             candidates.append((nucleus, span, match))
     if len(candidates) != 1:
@@ -651,6 +670,13 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
         f'「{match["focus"]}」について、思い当たる場面があれば聞かせてもらえますか？')
     return decision, question
+
+
+def _plus_received_by_current_user(nucleus, event):
+    if nucleus.semantic_frame.actor != 'current_user':
+        return False
+    remaining = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)', '', event)
+    return not re.search(r'[はがも]', remaining) or bool(_PLUS_OWNED_RECEIPT.fullmatch(remaining))
 
 
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
@@ -694,43 +720,54 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}
                       and set(row.source_fields) & {"memo", "memo_action"})
-    if not reactions:
+    plus_received = thread.control.capability_snapshot == "Q3_PLUS" and (respect_control or replay_received_target)
+    if not reactions and not plus_received:
         return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
+    received_event = _PLUS_RECEIVED_EVENT if plus_received else _RECEIVED_EVENT
     for nucleus in plan.nuclei:
         if not set(nucleus.source_fields) & {"memo", "memo_action"}:
             continue
         anchor = final_reception_source_anchor_text(nucleus.nucleus_id, index, resolver)
-        match = _RECEIVED_EVENT.search(anchor)
-        if not match or _NONFACT.search(anchor):
+        if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
         event = _RECEIVED_SCENE_SEPARATOR.split(anchor, maxsplit=1)[0]
+        factual_received = _FACTUAL_RECEIVED
         reaction_pattern = _RECEIVED_REACTION
-        if thread.control.capability_snapshot == "Q3_PLUS" and (respect_control or replay_received_target):
+        if plus_received:
             timing = next((match for match in _PLUS_RECEIVED_TIME_REACTION.finditer(anchor)
-                           if match.start() < len(event) and _FACTUAL_RECEIVED.search(anchor[:match.start()])), None)
+                           if match.start() < len(event) and _PLUS_FACTUAL_RECEIVED.search(anchor[:match.start()])), None)
             if timing is not None:
                 reaction_pattern = _PLUS_TIMED_RECEIVED_REACTION
                 reaction = reaction_pattern.fullmatch(anchor[timing.start():])
+                if reaction is None:
+                    reaction_pattern = _PLUS_TIMED_NOMINAL_REACTION
+                    reaction = reaction_pattern.fullmatch(anchor[timing.start():])
                 received = anchor[:timing.start()]
                 # A time link can establish context without stating the reason.
                 # Require the writer's own feeling and an unambiguous recipient.
-                remaining = re.sub(r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)", "", received)
-                if (nucleus.semantic_frame.actor != "current_user" or reaction is None
-                        or re.search(r"[はがも]", remaining)
+                if (reaction is None or not _plus_received_by_current_user(nucleus, received)
                         or (reaction["stem"] in {"嬉し", "うれし", "楽し"}
                             and reaction["ending"] in {"かった", "い"})):
                     continue
                 event = received
-        if (not event or not _FACTUAL_RECEIVED.search(event) or len(event) > 48
+                factual_received = _PLUS_FACTUAL_RECEIVED
+        if (not event or not factual_received.search(event) or len(event) > 48
                 or any(c in event for c in "「」『』\n")
                 or re.match(r"^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)", event)):
             continue
         bound_reactions = tuple(r for r in reactions
                                 if set(r.source_span_ids) & set(nucleus.source_span_ids))
         if not bound_reactions:
-            continue
+            # A required whole clause can use its field's event/action role
+            # while still explicitly containing the person's reaction.
+            explicit_reaction = reaction_pattern.fullmatch(anchor.removeprefix(event))
+            if (not plus_received or not explicit_reaction or not _plus_received_by_current_user(nucleus, event)
+                    or nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
+                    or len(nucleus.source_span_ids) != 1 or any(char in anchor for char in '「」『』')):
+                continue
+            bound_reactions = (nucleus,)
         region = " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
         if _PERSONAL_MEANING.search(region):
             continue
@@ -763,7 +800,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 preceding = source[:following.start_index].rstrip().rstrip("。．.")
                 preceding_sentence = re.split(r"[。．.!！?？\r\n]", preceding)[-1].strip()
                 reaction = reaction_pattern.fullmatch(reaction_region.removeprefix(event))
-                named_reason = _NAMED_REASON_MENTION.search(following.raw_text)
+                named_reason = (_NAMED_REASON_MENTION.search(following.raw_text)
+                                or (plus_received and _PLUS_NOMINAL_REASON_MENTION.search(following.raw_text)))
                 # A reason for a different feeling cannot explain this scene.
                 adjacent_reaction = preceding_sentence == reaction_region
                 requires_reason_binding = q3 and adjacent_reaction and reaction and named_reason

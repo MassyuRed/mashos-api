@@ -352,8 +352,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             or hashlib.sha256(receipt['raw'].encode()).hexdigest() != receipt['raw_sha256']):
                         receipt = None
                     allow_commitment_distinction = False
-                    allow_ordinary_structures = False
-                    allow_unpunctuated_reason = False
+                    ordinary_reading = None
                     distinction_diagnostics = None
                     unextended_messages = messages
                     if phase == 'RELATIONS' and merge_source_reading:
@@ -378,26 +377,24 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 retained_hash == core.semantic_map_hash(repaired_legacy))
                         if not retained_legacy_relations:
                             selected = None
-                            for wider in (True, False):
-                                expanded = core.semantic_node_local_v4_ordinary_structure_messages(
-                                    prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None,
-                                    allow_unpunctuated_reason=wider)
-                                if expanded is messages or len(core.semantic_map_canonical(expanded).encode()) > maximum:
+                            variants = core.semantic_node_local_v4_ordinary_structure_variants(
+                                prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None)
+                            for reading, expanded in variants:
+                                if len(core.semantic_map_canonical(expanded).encode()) > maximum:
                                     continue
-                                selected = selected or (expanded, wider)
+                                selected = selected or (expanded, reading)
                                 if retained_hash is None or retained_hash == core.semantic_map_hash(expanded):
-                                    selected = expanded, wider
+                                    selected = expanded, reading
                                     break
                                 if merge_source_reading:
                                     repaired = core.semantic_node_local_v4_relations_retry_messages(
                                         prepared, plan, nodes, expanded, wire_version=VERSION)
                                     if repaired is not None and retained_hash == core.semantic_map_hash(repaired):
-                                        selected = expanded, wider
+                                        selected = expanded, reading
                                         break
                             if selected is not None:
-                                messages, allow_unpunctuated_reason = selected
-                                allow_ordinary_structures = True
-                        track_retained_axes = allow_commitment_distinction or allow_ordinary_structures
+                                messages, ordinary_reading = selected
+                        track_retained_axes = allow_commitment_distinction or ordinary_reading is not None
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
                         if (phase != 'PLAN' and type(prepared) is core.AnalysisSemanticMapInput
@@ -562,8 +559,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
                                 merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
                                 allow_commitment_distinction=allow_commitment_distinction,
-                                allow_ordinary_structures=allow_ordinary_structures, retained_axes=retained_axes,
-                                allow_unpunctuated_reason=allow_unpunctuated_reason)
+                                ordinary_reading=ordinary_reading, retained_axes=retained_axes)
                             admitted = bool(relations['overview'].get('primary_structures')) or any(
                                 _is_recovered_analysis_structure(raw) for _, raw in retained_axes or ())
                         except core.AnalysisSemanticMapError:

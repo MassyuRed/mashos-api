@@ -162,6 +162,40 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize('tier, paragraphs, draft, action, eligible', [
+    ('plus', ['公園で花を見ました。', '売店には入りませんでした'],
+     ['公園で花を見ました。', '売店には入りませんでした。'], '帰宅後に窓を開けました。', True),
+    ('free', ['資料を読みました', '電気を消しました'],
+     ['資料を読みました。', '電気を消しました'], '窓を開けました。', True),
+    ('plus', ['公園で花を見ました。', '売店には入りませんでした'],
+     ['公園で花を見ました。', '売店には入りました。'], '帰宅後に窓を開けました。', False),
+    ('free', ['資料を読みました', '電気を消しました'],
+     ['電気を消しました', '資料を読みました'], '窓を開けました。', False),
+    ('free', ['資料を読みました', '電気を消さなかったので'],
+     ['資料を読みました', '電気を消さなかったので'], '窓を開けました。', False),
+    ('free', ['資料を読みました', '電気を消しました'],
+     ['資料を読みました', '電気を消しました'], '資料を閉めました。', False),
+])
+def test_piece_rereads_separate_complete_thought_paragraphs_with_untyped_stops(
+        saved_piece_db, monkeypatch, tier, paragraphs, draft, action, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    record = dict(id='separate-complete-thought-paragraphs',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n'.join(paragraphs), memo_action=action, category=['生活'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], draft,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if eligible:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == paragraphs
+        assert result['source_unchanged'] and result['emlis_unchanged']
+    else:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert len(seen) == 1
+
+
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):
     seen = []
     recorded = os.environ.get('PIECE_MODEL_RECORDED_DIR')

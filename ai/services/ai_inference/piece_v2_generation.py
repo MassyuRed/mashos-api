@@ -358,7 +358,9 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
             fallback = saved_original_short_memo_piece(source)
             if fallback is not None:
                 blocks = validate_piece_model_input(request, model_candidate)
-                if blocks in (fallback.body_blocks, (fallback.piece_text + '。',)):
+                if len(blocks) == len(fallback.body_blocks) and all(
+                        draft == written or not written.endswith('。') and draft == written + '。'
+                        for draft, written in zip(blocks, fallback.body_blocks, strict=True)):
                     return fallback.as_candidate()
         raise unavailable(outcome.reason_codes[0] if outcome.reason_codes else 'piece_content_unavailable')
     # A GENERATED result is not authority to attach another input's text to
@@ -474,10 +476,32 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
 
 
 _SHORT_MEMO_PAST_ACTION = re.compile(r'(?P<activity>[一-龥々]{2,8})し(?:た|なかった|ました|ませんでした)\Z')
+# Require the written case argument and a complete polite past form. A
+# paragraph break may delimit these readings without a typed full stop.
+_SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
+    r'(?P<argument>[一-龥々ぁ-んァ-ヴー]{1,24}?)(?:を(?:見|消し)|には?入り)(?:ました|ませんでした)\Z')
+
+
+def _short_memo_written_argument(paragraph):
+    """Recognize complete literal paragraphs without supplying a narrator."""
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    line = paragraph.removesuffix('。')
+    if (_DEPENDENT_START.search(line) or _REFERENCE.search(line)
+            or _OMITTED_ACCOUNT_QUESTION.search(line) or _OMITTED_LEXICAL_SCOPE.search(line)
+            or _has_unread_explicit_account_scope(line)):
+        return None
+    activity = _SHORT_MEMO_PAST_ACTION.fullmatch(line)
+    if activity is not None:
+        return activity['activity']
+    if _is_unpunctuated_account(line):
+        return line.rpartition('を')[0]
+    account = _SHORT_MEMO_PAST_WITH_ARGUMENT.fullmatch(line)
+    return account['argument'] if account else None
 
 
 def saved_original_short_memo_piece(source: PieceSourceSnapshot):
-    """Retain a complete short thought before a separately written action."""
+    """Retain complete short thought paragraphs before an independent action."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
     )
@@ -493,17 +517,22 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         if len(fields) != 2:
             return None
         memo, action = (part.strip() for part in parts)
-        activity = _SHORT_MEMO_PAST_ACTION.fullmatch(memo)
+        paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(memo)
+                           if (line := raw.strip()))
+        if not paragraphs or all(line.endswith('。') for line in paragraphs):
+            return None
+        arguments = tuple(_short_memo_written_argument(line) for line in paragraphs)
         # The other field has its own written object and finite action. A
         # reference across fields or repeated topic keeps its normal route.
-        if (activity is None or activity['activity'] in action or not action.endswith('。')
+        if (any(not argument or argument in action for argument in arguments) or not action.endswith('。')
                 or _DEPENDENT_START.search(action) or _REFERENCE.search(action) or _role_bindings(memo)
                 or _sentences(action, saved_paragraphs=True) != [action]
                 or not _is_unpunctuated_account(action[:-1])):
             return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)
-        artifact = PieceArtifact((memo,), memo, hashlib.sha256(memo.encode()).hexdigest(),
+        text = '\n\n'.join(paragraphs)
+        artifact = PieceArtifact(paragraphs, text, hashlib.sha256(text.encode()).hexdigest(),
                                  'short_essay', ('short_essay',))
         validate_candidate_text(artifact.content_payload())
         return artifact

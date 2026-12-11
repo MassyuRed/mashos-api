@@ -1705,7 +1705,7 @@ class EmlisThreadService:
             ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
-            compact_free_initial_source,
+            compact_free_initial_source, standard_free_initial_pair_source,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
@@ -1960,6 +1960,9 @@ class EmlisThreadService:
             and snapshot['original'].get('emotions') != ['自己理解']
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material = replace(material, recipient_voice_version=voice_version, recipient_display_name_call=name_call,
+            standard_free_initial_pair=(prior is None and free_reception and not current_only
+                and not correcting and not has_reply_history and voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                and standard_free_initial_pair_source(snapshot['original'])),
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),

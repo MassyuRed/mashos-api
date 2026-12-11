@@ -191,6 +191,41 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.assertEqual(self.generate.singles, ['current'])
         self.assertEqual(self.post('bad-limit', batch_eligible=False, deadline_seconds=True)[0], 400)
 
+    def test_priority_keeps_old_foreground_and_schedules_one_aged_map(self):
+        queue = provider._GenerationQueue()
+
+        def ticket(arrived, *, short=False, map_phase=False):
+            with patch.object(provider.time, 'monotonic', return_value=arrived):
+                return provider._GenerationTicket(short=short, map_phase=map_phase)
+
+        plus = ticket(0)
+        first_map = ticket(0, map_phase=True)
+        second_map = ticket(0, map_phase=True)
+        free = ticket(.1, short=True)
+        piece = ticket(.2, short=True)
+        queue.waiting = [plus, first_map, second_map, free, piece]
+        with patch.object(provider.time, 'monotonic', return_value=1):
+            self.assertIs(queue._next(), free)
+            queue.waiting.remove(free)
+            self.assertIs(queue._next(), piece)
+            queue.waiting.remove(piece)
+            self.assertIs(queue._next(), plus)
+        # A continuous stream of fresh short work cannot keep passing this Plus.
+        new_free = ticket(21, short=True)
+        queue.waiting.append(new_free)
+        with patch.object(provider.time, 'monotonic', return_value=22):
+            self.assertIs(queue._next(), plus)
+        with patch.object(provider.time, 'monotonic', return_value=41):
+            self.assertIs(queue._next(), first_map)
+            queue.waiting.remove(first_map)
+            queue.serving_map = True
+            queue.release()
+            self.assertIs(queue._next(), plus)
+            queue.waiting.remove(plus)
+            self.assertIs(queue._next(), new_free)
+            queue.waiting.remove(new_free)
+            self.assertIs(queue._next(), second_map)
+
     def test_map_waiter_has_a_turn_and_expired_waiter_is_removed(self):
         queue = provider._GenerationQueue()
         order = []
@@ -227,3 +262,24 @@ class NaturalPairProviderTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+def test_piece_pair_rows_keep_independent_parser_state_through_peer_eos():
+    prefixes = [object(), object()]
+    seen = []
+    def choices(prefix, batch, sent, blocked, invalid):
+        seen.append((prefixes.index(prefix), batch))
+        return [5, 9] if prefix is prefixes[0] else [6, 9]
+    allow = provider._piece_pair_prefix(prefixes, 2, {9}, {0})
+    with patch.object(provider, 'semantic_free_text_tokens', side_effect=choices):
+        assert allow(0, [10, 11]) == [5, 9]
+        assert allow(1, [12, 13]) == [6, 9]
+        assert allow(0, [10, 11, 9]) == [9]
+        assert allow(0, [10, 11, 9, 0]) == [9]
+        assert allow(1, [12, 13, 6]) == [6, 9]
+        try:
+            allow(1, [12, 13, 6, 5])
+        except provider._PairDoesNotFit as exc:
+            assert exc.started
+        else:
+            raise AssertionError('tokens admitted for another row must not pass')
+    assert seen == [(0, 0), (1, 0), (1, 0)]

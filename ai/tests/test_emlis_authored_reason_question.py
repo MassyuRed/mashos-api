@@ -461,3 +461,64 @@ def test_plus_initial_preserves_received_time_and_an_independent_action(
     assert started['original']['memo'] == memo and started['original']['memo_action'] == action
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'event'), [
+    ('plus', '合唱のまとめを頼まれたのに、少し重かった。', '', '合唱のまとめを頼まれた'),
+    ('plus', '予定の表を一枚印刷しました。', '手伝いに誘われた際に少し怖かった。', '手伝いに誘われた'),
+    ('plus', '係の交代を知らされた直後、少し寂しかった。', '', '係の交代を知らされた'),
+    ('plus', '展示を任されたとき、少し怖かった。', '', '展示を任された'),
+    ('plus', '来週の発表に誘われたあと、少し怖かった。', '', '来週の発表に誘われた'),
+    ('plus', '会議の担当を伝えられた直後、少し不安でした。', '', '会議の担当を伝えられた'),
+    ('plus', '私の手紙に返事が来たとき、悲しかった。', '', '私の手紙に返事が来た'),
+    ('plus', '妹の手紙に返事が来たとき、悲しかった。', '', None),
+    ('plus', 'お礼の手紙に返事が来たとき、悲しかった。', '', None),
+    ('plus', '会議の担当を伝えられた直後、少し不安でした。'
+     '不安だったのは、準備の時間がなかったからです。', '', None),
+    ('plus', '会議の担当を伝えられた直後、少し不安でした。',
+     '不安だったのは、準備の時間がなかったからです。', None),
+    ('plus', '妹は展示を任されたあと、少し怖かったそうです。', '', None),
+    ('plus', '役員が展示を任されたのに、少し怖かった。', '', None),
+    ('plus', '役員が合唱のまとめを頼まれたのに、少し重かった。', '', None),
+    ('plus', '展示を任されたあと、古い額縁を戻しました。', '', None),
+    ('free', '展示を任されたあと、少し怖かった。', '', None),
+], ids=['whole-reception-clause', 'action-field-reaction', 'informed', 'assigned', 'after-link', 'nominal-feeling',
+        'own-reply', 'someone-elses-reply', 'no-reply-recipient', 'nominal-reason-in-memo',
+        'nominal-reason-in-action', 'foreign-actor', 'other-actor-assignment', 'unclear-action-actor',
+        'no-feeling', 'free'])
+def test_plus_question_follows_an_authored_received_scene(natural_questions, qdb, monkeypatch, tier, memo, action, event):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+
+    async def provider(material):
+        return NaturalReply('聞かせてくださったことを受け取りました。',
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == int(event is not None)
+    if event:
+        assert started['pending_question']['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        received = 'その時は、準備の時間が短いと感じました。'
+        completed = run(answer(owner, user, started, received))
+        assert (completed['state'], completed['issued_count'], completed['pending_question']) == ('COMPLETED', 1, None)
+        assert run(owner.get(user, parent)) == completed
+    else:
+        assert started['pending_question'] is None and run(owner.get(user, parent)) == started
+
+
+def test_plus_questions_a_precise_polite_uncertainty(natural_questions, qdb, monkeypatch):
+    memo = '今は、どんな相手だと話したくなるか、自分でもまだ分かりません。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query("""update public.emotions set emotions=array['自己理解'],
+        emotion_details='[{"type":"自己理解","strength":"medium"}]' where id=$1""", [parent])
+
+    async def provider(material):
+        return NaturalReply('話したくなる相手について、考えているんですね。',
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == 1
+    assert started['pending_question']['text'] == '「どんな相手だと話したくなるか」について、思い当たる場面があれば聞かせてもらえますか？'
+    assert run(owner.get(user, parent)) == started

@@ -52,6 +52,7 @@ _CAUSAL = re.compile(
     r'|(?P<purpose>たくて|ために|ように(?=[、，,]))')
 _OPEN_REASON = re.compile(r'(?:ので|(?<=[たいろるくすん])から|(?<=[たるい])ため)[、，,]$')
 _OPEN_UNPUNCTUATED_REASON = re.compile(r'ので$')
+_WRITTEN_PAST_TIME = re.compile(r'(?P<condition>[^、，,。]{1,119}た)(?:とき|時)は[、，,]\s*')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -234,6 +235,20 @@ def _reason_choice(record, roots, condition, action):
     return None
 
 
+def _written_time_choice(record, root):
+    sentence = root['quote']
+    timing = _WRITTEN_PAST_TIME.match(sentence)
+    if not timing or not source_context_allows_finite_hints(sentence):
+        return None
+    condition = timing['condition']
+    action = sentence[timing.end():].strip(_STOPS)
+    if not (_SELF.match(action) and 2 <= len(action) <= 120) or _NONACTUAL_TIME.search(condition):
+        return None
+    if forms := _past_forms(action, condition):
+        return WrittenChoice(record, (root,), condition, action, forms, 'written_time')
+    return None
+
+
 def _read_sentence(record, root):
     sentence = root['quote']
     split = _reason_link(sentence)
@@ -271,7 +286,7 @@ def _read_adjacent(record, reason, action):
     return None
 
 
-def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False):
+def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -312,7 +327,12 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False):
                 else:
                     roots.append(None)
             for root in roots:
-                if root is not None and (choice := _read_sentence(record, root)):
+                if root is None:
+                    continue
+                choice = _read_sentence(record, root)
+                if choice is None and allow_written_time:
+                    choice = _written_time_choice(record, root)
+                if choice is not None:
                     record_choices.append(choice)
             for first, second in zip(roots, roots[1:]):
                 if first is None or second is None:
