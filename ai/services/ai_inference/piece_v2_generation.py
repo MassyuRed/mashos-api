@@ -319,7 +319,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
     from cocolon_meaning_experience_engine.engine import MeaningExperienceEngine
     from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
     from cocolon_meaning_experience_engine.piece_v1c import (
-        PieceGenerationRequest, PieceEngineOutcome, PieceArtifact,
+        PieceGenerationRequest, PieceEngineOutcome, PieceArtifact, MODEL_MEMO_SELECTION_PROFILE,
         compile_piece_artifact_plan, realize_piece_artifact,
     )
     from cocolon_meaning_experience_engine.contracts import EngineStatus
@@ -350,6 +350,16 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
         raise unavailable('piece_engine_outcome_type')
     if (outcome.status != EngineStatus.GENERATED or outcome.artifact is None
             or outcome.artifact_plan is None or outcome.source_meaning is None):
+        if (type(source) is PieceSourceSnapshot and model_candidate is not None
+                and layout_fit_max_characters is None and requested_format in (None, 'short_essay')
+                and outcome.reason_codes == ('source_line_mid_sentence',)
+                and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
+            from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
+            fallback = saved_original_short_memo_piece(source)
+            if fallback is not None:
+                blocks = validate_piece_model_input(request, model_candidate)
+                if blocks in (fallback.body_blocks, (fallback.piece_text + '。',)):
+                    return fallback.as_candidate()
         raise unavailable(outcome.reason_codes[0] if outcome.reason_codes else 'piece_content_unavailable')
     # A GENERATED result is not authority to attach another input's text to
     # this request. Rebind the returned meaning to the complete original,
@@ -461,6 +471,44 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
     except PieceContractError:
         return None
     return artifact
+
+
+_SHORT_MEMO_PAST_ACTION = re.compile(r'(?P<activity>[一-龥々]{2,8})し(?:た|なかった|ました|ませんでした)\Z')
+
+
+def saved_original_short_memo_piece(source: PieceSourceSnapshot):
+    """Retain a complete short thought before a separately written action."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+    )
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+    from piece_v2_content_policy import check_existing_detectors, validate_candidate_text
+    from piece_v2_contract import PieceContractError
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
+        return None
+    try:
+        _, parts, fields = _saved_field_bounds(source)
+        if len(fields) != 2:
+            return None
+        memo, action = (part.strip() for part in parts)
+        activity = _SHORT_MEMO_PAST_ACTION.fullmatch(memo)
+        # The other field has its own written object and finite action. A
+        # reference across fields or repeated topic keeps its normal route.
+        if (activity is None or activity['activity'] in action or not action.endswith('。')
+                or _DEPENDENT_START.search(action) or _REFERENCE.search(action) or _role_bindings(memo)
+                or _sentences(action, saved_paragraphs=True) != [action]
+                or not _is_unpunctuated_account(action[:-1])):
+            return None
+        _selected_feeling_bindings(source, (), ())
+        check_existing_detectors(source.original_text)
+        artifact = PieceArtifact((memo,), memo, hashlib.sha256(memo.encode()).hexdigest(),
+                                 'short_essay', ('short_essay',))
+        validate_candidate_text(artifact.content_payload())
+        return artifact
+    except PieceContractError:
+        return None
 
 
 def saved_original_adjusted_piece(source: PieceSourceSnapshot, text: str):

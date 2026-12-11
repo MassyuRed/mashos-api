@@ -3895,8 +3895,8 @@ def preserve_plus_initial_separate_action(reply, request):
     """Receive a written reaction and a separate action without linking them."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
     from .emlis_question import (
-        _FACTUAL_RECEIVED, _NAMED_PERSONAL_REASON, _NONFACT, _RECEIVED_REACTION,
-        _RECEIVED_TIME_REACTION, _same_named_feeling,
+        _FACTUAL_RECEIVED, _NAMED_PERSONAL_REASON, _NONFACT, _PLUS_RECEIVED_TIME_REACTION,
+        _PLUS_TIMED_RECEIVED_REACTION, _same_named_feeling,
     )
     from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -3916,19 +3916,23 @@ def preserve_plus_initial_separate_action(reply, request):
             or not source_context_allows_finite_hints(action)):
         return reply
     action_object = performed['object']
-    visible = _top_level_text(reply.text) or ''
-    if not re.search(rf'{re.escape(action_object)}を[^。！？\n]{{2,36}}?{_PLUS_INFERRED_ACTION_EFFECT}', visible):
-        return reply
     scene, _, explanation = (current.get('memo') or '').strip().partition('。')
-    timing = _RECEIVED_TIME_REACTION.search(scene)
+    timing = next((marker for marker in _PLUS_RECEIVED_TIME_REACTION.finditer(scene)
+                   if _FACTUAL_RECEIVED.search(scene[:marker.start()])), None)
     if (timing is None or action_object in scene + explanation
             or not source_context_allows_finite_hints(scene)
             or _WRITER_RELATIVE_REASON.search(scene)):
         return reply
     event = scene[:timing.start()]
-    reaction = _RECEIVED_REACTION.fullmatch(scene[timing.start():])
-    if (reaction is None or not _FACTUAL_RECEIVED.search(event)
-            or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event)):
+    reaction = _PLUS_TIMED_RECEIVED_REACTION.fullmatch(scene[timing.start():])
+    if reaction is None or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event):
+        return reply
+    action_mention = rf'{re.escape(action_object)}を[^。！？\n]{{2,36}}?'
+    feeling_noun = re.escape(reaction['stem'] + 'さ')
+    carried_feeling = (rf'その{feeling_noun}を抱えたまま[、，,]\s*{action_mention}'
+                       r'(?:その)?(?:一瞬|瞬間)の重み')
+    visible = _top_level_text(reply.text) or ''
+    if not re.search(rf'{action_mention}{_PLUS_INFERRED_ACTION_EFFECT}|{carried_feeling}', visible):
         return reply
     if explanation:
         named_reason = _NAMED_PERSONAL_REASON.fullmatch(explanation)
@@ -3946,7 +3950,9 @@ def preserve_plus_initial_separate_action(reply, request):
         event = event.removesuffix('ました') + 'た'
     feeling = scene[timing.end():].strip().removesuffix('んです').removesuffix('です')
     closing = 'ね。' if action.endswith('ました') else 'んですね。'
-    return replace(reply, text=f'{cause}{event}ときは、{feeling}んですね。{action}{closing}')
+    when = timing[0].rstrip('、，,').removesuffix('は').removesuffix('に')
+    link = '直後' if when == '直後' else f'{when}は'
+    return replace(reply, text=f'{cause}{event}{link}、{feeling}んですね。{action}{closing}')
 
 
 _WRITTEN_UNCONCERNED_REACTION = re.compile(

@@ -133,6 +133,35 @@ def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(sav
     assert result['source_unchanged'] and result['emlis_unchanged']
 
 
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'draft', 'expected'), [
+    ('free', '散歩した', '北側の窓を開けました。', '散歩した', '散歩した'),
+    ('plus', '散歩しなかった', '北側の窓を開けました。', '散歩しなかった。', '散歩しなかった'),
+    ('plus', '散歩しなかった', '北側の窓を開けました。', '散歩した', None),
+    ('plus', '資料を', '北側の窓を開けました。', '資料を', None),
+    ('plus', '散歩した', 'だから、北側の窓を開けました。', '散歩した', None),
+    ('plus', '散歩した', '午後の散歩を終えました。', '散歩した', None),
+])
+def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
+        saved_piece_db, monkeypatch, tier, memo, action, draft, expected):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    record = dict(id='short-independent-plain-memo',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], [draft],
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if expected is None:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    else:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['piece_text'] == expected
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+    assert len(seen) == 1
+
+
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):
     seen = []
     recorded = os.environ.get('PIECE_MODEL_RECORDED_DIR')

@@ -28,7 +28,9 @@ from piece_v2_contract import (
 from piece_v2_preview_service import (
     PreparedPiecePreview, _HANDOFF_TYPES, _model_source_request, _project_handoff_source, _source_texts,
 )
-from piece_v2_generation import saved_original_adjusted_piece, saved_original_literal_piece
+from piece_v2_generation import (
+    saved_original_adjusted_piece, saved_original_literal_piece, saved_original_short_memo_piece,
+)
 from piece_v2_safe_transform import review_piece_source_text
 from piece_v2_source_adapter import PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff
 from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
@@ -190,7 +192,8 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
                 _reject()
             return 'transformed' if ((meaning.original is not None and meaning.original.role_bindings)
                 or (meaning.supplemental is not None and meaning.supplemental.role_bindings)) else 'ready'
-        if type(handoff) is PieceSavedHandoff and saved_original_literal_piece(source) == artifact:
+        if type(handoff) is PieceSavedHandoff and (saved_original_literal_piece(source) == artifact
+                or saved_original_short_memo_piece(source) == artifact):
             # Same current saved field and every visible byte must match.
             return 'ready'
         owner = handoff.original.authenticated_owner_id

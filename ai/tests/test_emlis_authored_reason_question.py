@@ -424,3 +424,40 @@ def test_temporally_bound_received_appraisal_followup(natural_questions, qdb, mo
     else:
         assert started['pending_question'] is None
     assert len(calls) == 1 + issued
+
+
+DIRECT_MEMO = '担当の交代を伝えられた直後、少し寂しかった。'
+DIRECT_ACTION = '班の資料を机に置きました。'
+DIRECT_RAW = ('担当の交代を伝えられた直後、少し寂しかったという気持ち、Emlis は確かに受け取りました。'
+              'その寂しさを抱えたまま、班の資料を机に置いたその一瞬の重みも、あなたの記録から伝わってきます。')
+
+
+@pytest.mark.parametrize(('explanation', 'action', 'issued', 'expected'), [
+    ('', DIRECT_ACTION, 1,
+     '担当の交代を伝えられた直後、少し寂しかったんですね。班の資料を机に置きましたね。'),
+    ('寂しかったのは、今の班でもう一度発表したかったからです。', DIRECT_ACTION, 0,
+     '今の班でもう一度発表したかったから、担当の交代を伝えられた直後、少し寂しかったんですね。'
+     '班の資料を机に置きましたね。'),
+    ('', 'その寂しさを抱えたまま、班の資料を机に置きました。その一瞬は重かったです。', 1, DIRECT_RAW),
+], ids=['carried-feeling-unwritten', 'authored-cause', 'authored-continuity'])
+def test_plus_initial_preserves_received_time_and_an_independent_action(
+        natural_questions, qdb, monkeypatch, explanation, action, issued, expected):
+    memo = DIRECT_MEMO + explanation
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': DIRECT_RAW}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    started = run(owner.start(user, parent))
+    assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert started['original']['memo'] == memo and started['original']['memo_action'] == action
+    assert run(owner.get(user, parent)) == started
+    assert len(calls) == 1
