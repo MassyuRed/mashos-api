@@ -94,6 +94,7 @@ _PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITI
 _PLUS_OWNED_RECEIPT = re.compile(
     r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)の[^はがも、，,。．.!！?？「」『』\r\n]{1,30}に(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
+PERSONAL_EXPERIENCE_REASON = "PERSONAL_EXPERIENCE_REASON"
 PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
 PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
 _OPEN_SELF_UNDERSTANDING = re.compile(
@@ -713,11 +714,84 @@ def _next_received_reaction(nucleus, event, source, source_spans, source_positio
     return first, following, bound
 
 
+_EXPLICIT_OPEN_EXPERIENCE_REASON = re.compile(
+    r"その(?:理由|わけ|決め手)(?:は|が)[、，,]?[ \t　]*"
+    r"(?:(?:私|わたし|自分|僕|ぼく|俺|おれ)(?:でも|にも|には))?(?:まだ|よく|はっきり){0,2}"
+    r"(?:分かりません|わかりません|分からない|わからない)(?:です)?"
+)
+_WRITTEN_EXPERIENCE_CAUSE = re.compile(
+    r"(?:理由|わけ|決め手)(?:は|が)|(?:から|ので|ため)[、，,]|(?:た|だ|ない)(?:から|ので)|"
+    r"(?:おかげ|せい)で|だから|そのため"
+)
+_REPORTED_OR_HYPOTHETICAL_EXPERIENCE = re.compile(
+    r"もし|かもしれ|そうだ|らしい|ならば|によると|いわく|曰く|と(?:言|聞|話)|って(?:言|聞|話)"
+)
+
+
+def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, respect_control):
+    """Ask about a written experience or choice whose author left its reason open."""
+    from .cores.analysis.ordinary_choice_evidence import _past_forms
+
+    if respect_control and thread.answers:
+        return None
+    original = thread.original
+    fields = original.normalized_current_input
+    memo = fields.get('memo', '').strip()
+    if not memo or _top_level_text(memo) != memo or _source_prefix_opens_report(memo):
+        return None
+    resolver = thread.resolver()
+    spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo']
+    if len(spans) < 2:
+        return None
+    scene, uncertainty = spans[-2:]
+    if (not _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
+            or any(_EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(span.raw_text) for span in spans[:-1])
+            or memo[uncertainty.end_index:].strip('。．.！! \t　\r\n')
+            or not re.fullmatch(r'[。．.]\s*', memo[scene.end_index:uncertainty.start_index])
+            or not 2 <= len(scene.raw_text) <= 74
+            or _WRITTEN_EXPERIENCE_CAUSE.search(memo[:uncertainty.start_index])
+            or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(scene.raw_text)):
+        return None
+    rows = {span.span_id: tuple(row for row in plan.nuclei
+                                if row.source_fields == ('memo',) and row.source_span_ids == (span.span_id,)
+                                and row.grounding_kind == 'explicit' and row.retention in {'required', 'should'}
+                                and row.semantic_frame.actor == 'current_user')
+            for span in (scene, uncertainty)}
+    if any(len(matched) != 1 for matched in rows.values()):
+        return None
+    experienced, = rows[scene.span_id]
+    feeling = (experienced.semantic_frame.modality == 'feeling'
+               and experienced.kind in {'state', 'reaction', 'self_evaluation'})
+    choice = experienced.semantic_frame.modality == 'fact' and _past_forms(scene.raw_text, '')
+    if not (feeling or choice):
+        return None
+    action = fields.get('memo_action', '').strip().rstrip('。．.')
+    if action:
+        other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
+        if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
+                or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
+                or _WRITTEN_EXPERIENCE_CAUSE.search(action)):
+            return None
+    control = thread.control.question_control_context
+    target = identity('emlis-target', original.envelope.envelope_id, experienced.nucleus_id, 'personal_experience_reason')
+    if target in control.asked_target_refs:
+        return None
+    evidence = tuple(resolver.qualified_ref(span.span_id).evidence.evidence_id for span in (scene, uncertainty))
+    affected = (experienced.nucleus_id,)
+    decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_EXPERIENCE_REASON, evidence,
+        'personal_experience_reason', affected, affected,
+        control.asked_target_refs if respect_control else (), 'source_bound_experience_reason_explicitly_open')
+    return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
+        f'「{scene.raw_text}」という場面で、理由として思い当たることはありますか。')
+
+
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
                        allow_independent_self_understanding_action: bool = False,
-                       allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None):
+                       allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None,
+                       replay_experience_reason: bool = False):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -745,6 +819,11 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if (not thread.answers
         and _source_initial_personal_meaning_from_resolver(plan.nuclei, plan.relations, resolver)):
         return EmlisQuestionDecisionV1("END", decision_reason="source_bound_personal_meaning_already_stated"), None
+    if thread.control.capability_snapshot == 'Q3_PLUS' and (respect_control or replay_experience_reason):
+        open_reason = _explicit_experience_reason_candidate(thread, plan,
+            parent_request_id=parent_request_id, respect_control=respect_control)
+        if open_reason is not None:
+            return open_reason
     if allow_affect_question and q3:
         feeling = _feeling_circumstance_candidate(thread, plan,
             parent_request_id=parent_request_id, respect_control=respect_control)
@@ -908,7 +987,8 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
         allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
-        allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target)
+        allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target,
+        replay_experience_reason=question.decision.target_kind == PERSONAL_EXPERIENCE_REASON)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

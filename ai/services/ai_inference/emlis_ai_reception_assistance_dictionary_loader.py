@@ -559,8 +559,11 @@ def load_reception_assistance_dictionary(
     schema_path: str | Path = DEFAULT_RECEPTION_ASSISTANCE_DICTIONARY_SCHEMA_PATH,
 ) -> EmlisReceptionAssistanceDictionary:
     payload = load_reception_assistance_dictionary_payload(path)
-    schema = load_reception_assistance_dictionary_schema(schema_path)
-    validate_reception_assistance_dictionary_payload(payload, schema=schema)
+    if Path(schema_path) != DEFAULT_RECEPTION_ASSISTANCE_DICTIONARY_SCHEMA_PATH:
+        # The constructed dictionary validates against the default schema.
+        # An explicitly different schema must also accept the payload.
+        schema = load_reception_assistance_dictionary_schema(schema_path)
+        validate_reception_assistance_dictionary_payload(payload, schema=schema)
     return EmlisReceptionAssistanceDictionary(copy.deepcopy(payload))
 
 

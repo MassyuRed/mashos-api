@@ -1711,6 +1711,33 @@ def test_bare_action_reception_reads_strong_distress_from_the_selection_only():
         '窓を開けたんですね。あわせて伝えてくださった強い悲しみも、Emlisは大切に受け止めています。')
 
 
+@pytest.mark.parametrize('upgrade', (False, True))
+def test_initial_free_context_uses_owned_read_and_rechecks_tier_on_commit(natural_case, qdb, monkeypatch, upgrade):
+    user, parent, service, calls = natural_case
+    service = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    requests = []
+
+    async def observe_rpc(name, payload, **kwargs):
+        requests.append(name)
+        result = await qdb.rpc(name, payload, **kwargs)
+        if upgrade and requests == ['emlis_thread_read']:
+            qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+        return result
+
+    monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', observe_rpc)
+    if upgrade:
+        with pytest.raises(ThreadStoreError, match='thread_conflict'):
+            run(service.start(user, parent))
+        assert requests[:2] == ['emlis_thread_read', 'emlis_thread_commit']
+        assert run(service.store.read(user, input_id=parent))['thread'] is None
+        assert calls == []
+    else:
+        saved = run(service.start(user, parent))
+        assert saved['current_observation']['text'] == BODY
+        assert requests[0] == 'emlis_thread_read' and 'emlis_thread_related_context' not in requests
+        assert len(calls) == 1
+
+
 @pytest.mark.parametrize('mode', ('free', 'paid', 'downgraded'))
 def test_free_saved_reply_does_not_depend_on_a_related_context_lookup(natural_case, qdb, monkeypatch, mode):
     user, parent, service, calls = natural_case
@@ -4629,6 +4656,60 @@ def test_plus_keeps_the_authored_feeling_scope_for_separate_actions_and_past_rec
     owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
     assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
+    assert run(owner.get(user, parent)) == started
+    assert len(calls) == 1
+
+
+_PLUS_SEAT_SOURCE = '会場の窓が開いていたので、一番奥の席を選びました。受付の声が聞き取れて少し安心しました。'
+_PLUS_SEAT_PAST = '会場の窓が閉まっていたので、一番奥の席を選びませんでした。'
+_PLUS_SEAT_ACTION = '帰りに本を返却箱へ入れました。'
+_PLUS_GROUNDED_SEAT_REPLY = ('窓が開いていたので奥の席を選んだんですね。受付の声が聞き取れて少し安心したんですね。'
+                            '帰りに本を返却箱へ入れたことも受け取りました。')
+
+
+@pytest.mark.parametrize(('memo', 'action', 'emotion', 'past', 'draft', 'saved', 'issued'), [
+    (_PLUS_SEAT_SOURCE, _PLUS_SEAT_ACTION, '平穏', _PLUS_SEAT_PAST,
+     '窓が開いていたおかげで受付の声が聞き取れ、少し安心できたんですね。その違いで席を選んだんですね。',
+     '前の記録では、会場の窓が閉まっていたので、一番奥の席を選ばなかったんですね。'
+     '今回は、会場の窓が開いていたので、一番奥の席を選んだんですね。'
+     '受付の声が聞き取れて、少し安心したんですね。帰りに本を返却箱へ入れましたね。', 0),
+    (_PLUS_SEAT_SOURCE, _PLUS_SEAT_ACTION, '平穏', _PLUS_SEAT_PAST,
+     _PLUS_GROUNDED_SEAT_REPLY, _PLUS_GROUNDED_SEAT_REPLY, 0),
+    ('掲示板を見て会は来週だと思いました。友人は今週だと言っていました。どちらか確かめたいです。',
+     '帰りに空きびんを集積所へ持っていきました。', '不安', '',
+     '友人との日程の違いに少し不安を感じていたんですね。帰りに空きびんを集積所へ持っていきましたね。'
+     'その行動から、普段から環境に気を配る優しい心が伝わってきます。',
+     '掲示板を見て、会は来週だと思ったんですね。友人は今週だと言っていて、どちらか確かめたいんですね。'
+     '少し不安もあったんですね。帰りに空きびんを集積所へ持っていきましたね。', 0),
+    ('講座の途中で流れていた音楽が止まりました。窓側の机で前より落ち着いて読めました。'
+     'その理由は自分でもまだ分かりません。', '帰りにノートを引き出しに入れました。', '平穏', '',
+     'ノートを引き出しに入れたという行動は、あなたがその場面で何かを得たことを示しています。',
+     '講座の途中で流れていた音楽が止まりましたね。窓側の机で前より落ち着いて読めましたね。'
+     'その理由は自分でもまだ分からないんですね。\n\n帰りにノートを引き出しに入れましたね。', 1),
+], ids=['separate-reasons-with-history', 'grounded-provider-control', 'conflicting-reports', 'open-experience'])
+def test_plus_initial_reception_keeps_each_environment_report_and_action_with_its_source(
+        natural_case, qdb, monkeypatch, memo, action, emotion, past, draft, saved, issued):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, calls = natural_case
+    assert 'code' not in qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
+    assert 'code' not in qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=array[$4],'
+        'emotion_details=$5 where id=$1', [parent, memo, action, emotion, json.dumps([{'type': emotion, 'strength': 'weak'}])])
+    if past:
+        insert_past(qdb, user, past)
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    started = run(owner.start(user, parent))
+    assert (started['issued_count'], started['current_observation']['text']) == (issued, saved)
     assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1

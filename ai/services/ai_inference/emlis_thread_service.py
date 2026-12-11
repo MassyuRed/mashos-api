@@ -966,6 +966,11 @@ class EmlisThreadService:
                         user_id, snapshot, binding=saved_map['binding'])
             guards = None if fresh or t is None else t['data'].get('context_guards', [])
             context = snapshot.get('context') if viewing_history else None
+            if t is None and snapshot['tier'] == 'free' and self.enforce_application_policy:
+                # The owned initial snapshot establishes Free access. The
+                # related-context RPC returns empty material for that tier,
+                # and the initial commit rechecks source and access before generation.
+                context = {'history': [], 'feedback': [], 'frame_target_dependencies': []}
             comparison = next((e['payload']['kokoro_comparison'] for e in snapshot['events']
                                if e['kind'] == 'OBSERVATION' and e['payload'].get('kokoro_comparison')), None)
             if snapshot['tier'] in _KOKORO_REPLY_TIERS and comparison and comparison.get('source_id'):
@@ -1693,7 +1698,8 @@ class EmlisThreadService:
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
-            preserve_plus_initial_separate_action,
+            preserve_plus_initial_environment_and_reports, preserve_plus_initial_separate_action,
+            preserve_plus_open_experience_reason,
             preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
@@ -1720,7 +1726,7 @@ class EmlisThreadService:
             preserve_self_understanding_after_skip, preserve_self_understanding_answer_condition,
             preserve_self_understanding_opening_time)
         from cocolon_meaning_experience_engine.emlis_question import (
-            PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_SELF_UNDERSTANDING_FOCUS,
+            PERSONAL_EXPERIENCE_REASON, PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_SELF_UNDERSTANDING_FOCUS,
             PERSONAL_UNSPECIFIED_CONCERN, unspecified_concern_focus,
         )
         from cocolon_meaning_experience_engine.natural_reply_meaning import (
@@ -2092,6 +2098,7 @@ class EmlisThreadService:
                         repaired = preserve_initial_written_contrast_reason(
                             repaired, material, thread_request)
                         repaired = preserve_plus_initial_authored_reason_scope(repaired, material, thread_request)
+                        repaired = preserve_plus_initial_environment_and_reports(repaired, material)
                         if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION and has_reply_history:
                             repaired = preserve_self_understanding_separate_action(repaired, material)
                     if (not has_reply_history and writer_context in {
@@ -2116,6 +2123,8 @@ class EmlisThreadService:
                         and any(question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE for question in
                                 thread_request.emlis_thread.question_control_context.issued_questions)):
                     preserved = preserve_standalone_feeling_reception(candidate, snapshot['original'])
+                elif next_question and next_question.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+                    preserved = preserve_plus_open_experience_reason(candidate, material)
                 elif concern_anchor:
                     preserved = preserve_unspecified_concern_opening(candidate, snapshot['original'], concern_anchor)
                 elif writer_context == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:

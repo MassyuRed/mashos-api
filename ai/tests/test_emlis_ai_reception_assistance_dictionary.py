@@ -208,6 +208,8 @@ def test_phase3_dictionary_covers_phase1_fixture_signal_ids_from_shared_evidence
     case_id: str,
     expected_hints: tuple[str, ...],
 ) -> None:
+    from emlis_ai_reception_mode_resolver import MODE_STRUCTURE, _mode_policy
+
     dictionary = load_reception_assistance_dictionary()
     case = two_stage_reception_case_by_id(case_id)
     meta = build_emlis_shared_reception_evidence_meta(current_input_for_two_stage_reception_case(case))
@@ -222,7 +224,16 @@ def test_phase3_dictionary_covers_phase1_fixture_signal_ids_from_shared_evidence
         assert hint_id in meta["event_hint_ids"]
         assert hint_id in dictionary_hint_ids
     for mode_id in meta["reception_candidate_mode_ids"]:
-        assert mode_id in dictionary_mode_ids
+        if mode_id == MODE_STRUCTURE:
+            # Explicit structure questions use the resolver's own bounded policy.
+            assert meta["structure_question_requested"]
+            ratio, observation, _, forbidden, dictionary_owned = _mode_policy(dictionary, mode_id)
+            assert not dictionary_owned
+            assert ratio == "structure_question_observation_thickened"
+            assert observation["claim_strength"] == "single_input_soft"
+            assert "cause_overclaim" in forbidden
+        else:
+            assert mode_id in dictionary_mode_ids
 
 
 def test_phase3_dictionary_meta_contract_has_no_raw_or_public_surface_payload() -> None:

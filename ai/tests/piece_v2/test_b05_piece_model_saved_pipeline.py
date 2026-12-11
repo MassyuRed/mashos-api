@@ -238,6 +238,45 @@ def test_piece_rereads_a_concession_with_its_written_context(
         assert slot['preserve_source_surface'] is True and 'editorial_choices' not in slot
 
 
+@pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    ('free', '今日は一日中、どこか重たく感じている。', '', None, True),
+    ('plus', '一度やめた刺しゅうを、今はまた楽しんでいる。', '', None, True),
+    ('plus', '今日は庭の赤い花が気になっている。', '帰ってから、窓を開けました。', None, True),
+    ('free', '', '今週は展示の準備を続けている。', None, True),
+    ('free', '今日は一日中、どこか重たく感じている。', '',
+     '今日は一日中、どこか重たく感じていた。', False),
+    ('plus', '一度やめた刺しゅうを、今はまた楽しんでいる。', '',
+     '一度やめた刺しゅうを、今はまだ楽しんでいない。', False),
+    ('plus', '私は庭の赤い花が気になっている。', '',
+     '友人は庭の赤い花が気になっている。', False),
+    ('free', '庭で何を見ている？', '', None, False),
+    ('plus', '次の条件が整えば、会場で練習を続けている。', '', None, False),
+])
+def test_piece_rereads_written_current_aspect_without_changing_its_force(
+        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    record = dict(id='saved-written-current-aspect',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    literal = memo or action
+    seen = _provider(monkeypatch, record['id'], [draft or literal],
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if eligible:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == [literal]
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+        field = 'memo_0' if memo else 'memo_action_0'
+        slot = seen[0]['prepared']['control']['content_selection']['field_slots'][field]
+        assert slot['selected'][0]['operation'] == 'KEEP_COMPLETE_SOURCE_CONTEXT'
+    else:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert len(seen) == 1
+
+
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):
     seen = []
     recorded = os.environ.get('PIECE_MODEL_RECORDED_DIR')

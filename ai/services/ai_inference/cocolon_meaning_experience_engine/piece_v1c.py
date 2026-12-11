@@ -35,6 +35,10 @@ from .piece_source import (
 
 _WRITTEN_ACCOUNT_END = re.compile(
     r'(?:です|ます|でした|ました|ません|だった|ない|なかった|かった|しい|た|だ)[。！？!?]$')
+# Plain present aspect also finishes a written account. Require a written
+# verbal stem (including the voiced んで form), not a bare locative でいる.
+_WRITTEN_CURRENT_ACCOUNT = re.compile(
+    r'[^。！？!?「」『』"“”\r\n]*[一-龥々][ぁ-ん]{0,6}(?:て|んで)いる[。！!]')
 # A written current state is complete on its own or after a written return
 # or arrival. Keep the whole clause as context without inferring a reason,
 # replacing the subject, or turning a selected emotion into a sentence.
@@ -88,6 +92,21 @@ def _saved_memo_concessions(meaning: PieceSourceMeaning) -> dict[str, int]:
                 and not SAVED_PIECE_PARAGRAPH_BREAK.search(original[prior_span.source_end:span.source_start])):
             result[node.node_id] = marker.end()
     return result
+
+
+def _written_current_account(sentence: str) -> bool:
+    """Qualify the whole written state for the existing literal duty."""
+    from piece_v2_generation import (
+        _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE,
+        _has_unread_explicit_account_scope,
+    )
+
+    return bool(_WRITTEN_CURRENT_ACCOUNT.fullmatch(sentence) and not any(
+        guard.search(sentence) for guard in (
+            _DEPENDENT_START, _EMBEDDED_REPORT,
+            _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE,
+        )
+    ) and not _has_unread_explicit_account_scope(sentence))
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -401,7 +420,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         feeling_account = meaning.selected_feelings and any(
             _WRITTEN_ACCOUNT_END.search(node.value)
             or _PLAIN_SURU_ACCOUNT_END.search(node.value)
-            or (saved is not None and _is_unpunctuated_account(node.value))
+            or (saved is not None and (
+                _is_unpunctuated_account(node.value) or _written_current_account(node.value)))
             for node in text_nodes)
         written_state_account = saved is not None and (
             all(_WRITTEN_CALM_STATE.fullmatch(node.value) or _WRITTEN_MOOD_STATE.fullmatch(node.value)

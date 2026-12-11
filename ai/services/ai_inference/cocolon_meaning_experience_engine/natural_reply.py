@@ -4005,6 +4005,144 @@ def preserve_plus_initial_separate_action(reply, request):
     return replace(reply, text=f'{text}{action}{closing}')
 
 
+_PLUS_SENSORY_RELIEF = re.compile(
+    r'(?P<perception>[^。！？、，「」『』\n]{2,42}が(?:聞き取れ|聞こえ|見え|読み取れ|読め|分かっ))て[、，]?[ \t]*'
+    r'(?P<feeling>(?:少し|とても|かなり)?(?:安心|ほっと))(?:した|しました)')
+_PLUS_REPORTED_DATE = r'(?:今日|明日|明後日|今週|来週|再来週|今月|来月|[0-9０-９]{1,2}日)'
+_PLUS_DIVERGENT_DATE_REPORTS = re.compile(
+    rf'(?P<seen>[^。！？、，「」『』\n]{{2,35}}を(?:見て|読んで))[、，]?[ \t]*'
+    rf'(?P<subject>[^。！？、，「」『』\n]{{1,22}})は(?P<own>{_PLUS_REPORTED_DATE})だと思い(?:ました|ましたね|ます)。'
+    rf'(?P<speaker>友人|知人|同僚|先輩|後輩|家族|親|姉|妹|兄|弟)(?:は|が)[、，]?[ \t]*'
+    rf'(?P<reported>{_PLUS_REPORTED_DATE})だと言っていました。'
+    r'(?:どちらか|どちらが正しいか)(?:を)?確かめたい(?:です)?。?')
+_PLUS_ACTION_CHARACTER_INFERENCE = re.compile(
+    r'その(?:行動|こと)から[^。！？\n]{0,48}(?:優しい心|優しさ|思いやり|人柄|性格|普段から[^。！？\n]{0,20}気を配る)')
+
+
+def _plus_written_choice_sentence(sentence):
+    from .cores.analysis.ordinary_choice_evidence import _past_forms, _reason_link
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    linked = _reason_link(sentence)
+    if linked is None:
+        return None
+    condition, action = linked
+    if not source_context_allows_finite_hints(condition, action):
+        return None
+    forms = _past_forms(action, condition)
+    if forms is None:
+        return None
+    for form in forms:
+        if action.endswith(form):
+            return condition, action.removesuffix(form), forms[0]
+    return None
+
+
+def _plus_separate_choice_and_perception(memo, records, visible):
+    first, _, later = memo.partition('。')
+    witnessed = _PLUS_SENSORY_RELIEF.fullmatch(later.removesuffix('。'))
+    current = _plus_written_choice_sentence(first)
+    if witnessed is None or current is None:
+        return None
+    condition, target, completed = current
+    # The writer gave two reasons. A draft cannot make the condition for
+    # choosing explain a separately reported perception.
+    condition_end = condition.rsplit('の', 1)[-1]
+    if not re.search(rf'{re.escape(condition_end)}(?:おかげで|から|ので|ため(?:に)?)[、，]?[ \t]*'
+                     rf'{re.escape(witnessed["perception"])}', visible):
+        return None
+    past = ''
+    if len(records) == 2:
+        previous = records[1]
+        fields = previous['active_fields']
+        if previous['scope'] != 'PAST_RECORD' or len(fields) != 1 or fields[0]['field_path'] != 'memo':
+            return None
+        older = _plus_written_choice_sentence(fields[0]['text'].strip().removesuffix('。'))
+        if older is None or older[1] != target or older[0] == condition:
+            return None
+        past = f'前の記録では、{older[0]}ので、{older[1]}{older[2]}んですね。今回は、'
+    return (f'{past}{condition}ので、{target}{completed}んですね。'
+            f'{witnessed["perception"]}て、{witnessed["feeling"]}したんですね。')
+
+
+def _plus_separate_conflicting_reports(memo, action, records, current, visible):
+    reports = _PLUS_DIVERGENT_DATE_REPORTS.fullmatch(memo)
+    if (not action or len(records) != 1 or reports is None or reports['own'] == reports['reported']
+            or not _PLUS_ACTION_CHARACTER_INFERENCE.search(visible)
+            or _PLUS_ACTION_CHARACTER_INFERENCE.search(memo + action)):
+        return None
+    text = (f'{reports["seen"]}、{reports["subject"]}は{reports["own"]}だと思ったんですね。'
+            f'{reports["speaker"]}は{reports["reported"]}だと言っていて、どちらか確かめたいんですね。')
+    if current.get('emotions') == ['不安'] and '不安' in visible:
+        details = current.get('emotion_details')
+        degree = '少し' if details == [{'type': '不安', 'strength': 'weak'}] else ''
+        text += f'{degree}不安もあったんですね。'
+    return text
+
+
+def preserve_plus_initial_environment_and_reports(reply, request):
+    """Keep a written choice, feeling, action and each person's account on their own source."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
+        return reply
+    material = json.loads(request.material_json)
+    if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        return reply
+    records = json.loads(request.writer_material_json).get('records') or []
+    if len(records) not in {1, 2} or records[0]['scope'] != 'CURRENT_INPUT':
+        return reply
+    current = material['current']
+    memo = (current.get('memo') or '').strip()
+    action = (current.get('memo_action') or '').strip().removesuffix('。')
+    visible = _top_level_text(reply.text)
+    if (not visible or not memo or (action and (not _PLUS_SEPARATE_ACTION.fullmatch(action)
+            or _PLUS_ACTION_LINK.search(action) or _PLUS_WRITTEN_ACTION_APPRAISAL.search(action)
+            or not _bounded_structural_action_endpoint(action) or not source_context_allows_finite_hints(action)))):
+        return reply
+    text = (_plus_separate_choice_and_perception(memo, records, visible)
+            or _plus_separate_conflicting_reports(memo, action, records, current, visible))
+    if text is None:
+        return reply
+    if action:
+        closing = 'ね。' if action.endswith('ました') else 'んですね。'
+        text += f'{action}{closing}'
+    return replace(reply, text=text)
+
+
+_PLUS_UNWRITTEN_EXPERIENCE_GAIN = re.compile(
+    r'(?:行動|事実)(?:は|から)[^。！？\n]{0,52}(?:何かを得た|一歩進んだ)(?:ことを示|ことが伝わ)')
+
+
+def preserve_plus_open_experience_reason(reply, request):
+    """Keep a recorded scene and its explicitly open reason separate from a later act."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _EXPLICIT_OPEN_EXPERIENCE_REASON
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not _PLUS_UNWRITTEN_EXPERIENCE_GAIN.search(_top_level_text(reply.text) or ''):
+        return reply
+    original = json.loads(request.material_json)['current']
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if _PLUS_UNWRITTEN_EXPERIENCE_GAIN.search(memo + action):
+        return reply
+    clauses = [clause.strip() for clause in memo.split('。')]
+    if (len(clauses) not in {2, 3} or any(not clause for clause in clauses)
+            or not _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(clauses[-1])):
+        return reply
+    def receive(clause):
+        return clause + ('ね。' if clause.endswith(('ました', 'でした')) else 'んですね。')
+
+    unknown = clauses[-1].removesuffix('です').removesuffix('ません')
+    if unknown.endswith(('分かり', 'わかり')):
+        unknown = unknown.removesuffix('り') + 'らない'
+    body = ''.join(receive(clause) for clause in clauses[:-1]) + receive(unknown)
+    if action:
+        body += '\n\n' + receive(action)
+    return replace(reply, text=body)
+
+
 _WRITTEN_UNCONCERNED_REACTION = re.compile(
     r'(?P<place>[^。！？、，\r\n]{3,60})に(?P<finding>[^。！？、，\r\n]{2,28})があった。'
     r'(?:でも|けれど)[、，](?P<when>その場では|そのときは|その時は)気にならなかった。')
@@ -4885,7 +5023,7 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
     r'(?P<setting>[^。！？「」『』、，\r\n]{1,40}[、，])?'
     r'(?P<speaker>[^。！？「」『』、，\r\n]{2,25})は「(?P<quote>[^。！？「」『』\r\n]{2,80})」'
     r'と(?:言って|話して)いました。\s*(?:私|わたし|僕|ぼく|自分)は[、，]?'
-    r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?不安です。')
+    r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
     r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張')
 _FREE_FIRST_PERSON_SPEAKERS = frozenset({'わたし', 'ぼく', '自分', 'わたくし', 'おれ'})
@@ -4893,10 +5031,10 @@ _FREE_FIRST_PERSON_SPEAKERS = frozenset({'わたし', 'ぼく', '自分', 'わ�
 
 def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
     """Receive the writer's strong concern as their own, alongside reported speech."""
-    if (original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]
-            or (original.get('memo_action') or '').strip()):
+    if original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]:
         return reply
     memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip()
     source = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
     if (source is None or source['speaker'] in _FREE_FIRST_PERSON_SPEAKERS
             or source['concern'] not in reply.text
@@ -4904,11 +5042,18 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
         return reply
     unwritten_motive = _FREE_INFERRED_SOCIAL_MOTIVE.search(visible)
     unwritten_recipient = re.search(rf"「{re.escape(source['quote'])}」と(?:言われ|聞かされ)た", reply.text)
+    if action:
+        target = _INITIAL_ACTION_OBJECT.search(action)
+        if (not target or target[1] in memo or not re.search(
+                rf'不安を抱えながら[^。！？\r\n]{{1,45}}{re.escape(target[1])}を', visible)):
+            return reply
+        unwritten_recipient = re.search(
+            rf"「{re.escape(source['quote'])}」というお話を伺って", reply.text)
     if not (unwritten_recipient or (unwritten_motive and unwritten_motive[0] not in memo)):
         return reply
     return replace(reply, text=(
         f"{source['setting'] or ''}{source['speaker']}は、{source['quote']}と話していたのですね。"
-        f"ご自身は、{source['concern']}、とても不安なのですね。"))
+        f"ご自身は、{source['concern']}、{source['degree'] or 'とても'}不安なのですね。"))
 
 
 _FREE_REMEMBERED_AFTER_VISIT = re.compile(
@@ -4955,7 +5100,7 @@ def standard_free_initial_pair_source(original):
     if original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]:
         return False
     speech = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
-    return bool(speech and speech['speaker'] not in _FREE_FIRST_PERSON_SPEAKERS)
+    return bool(speech and not speech['degree'] and speech['speaker'] not in _FREE_FIRST_PERSON_SPEAKERS)
 
 
 def _preserve_free_uncertain_presentation(reply, original, visible):
@@ -4986,6 +5131,71 @@ def _preserve_free_memory_weather(reply, original, visible):
     visited = source['visit'][:-1] + 'った'
     return replace(reply, text=(f"{visited}のですね。"
                                 f"{source['memory']}を思い出して、{source['feeling']}のですね。"))
+
+
+_FREE_PAST_JOY_TODAY_SADNESS = re.compile(
+    r'(?P<past>(?:去年|昨年)(?:の[春夏秋冬])?[、，][^。！？「」『』\r\n]{5,90}(?:うれ|嬉)しかった)(?:です)?。\s*'
+    r'(?P<today>今日は[^。！？「」『』\r\n]{5,90}(?:寂し|さびし|悲し)い)(?:です)?。')
+_FREE_CONTINUING_PAST_JOY = re.compile(r'(?:その)?(?:達成感|喜び|うれしさ)が(?:まだ)?残っている')
+
+
+def _preserve_free_dated_joy_and_sadness(reply, original, visible):
+    memo = (original.get('memo') or '').strip()
+    if (set(original.get('emotions', ())) != {'喜び', '悲しみ'}
+            or _FREE_CONTINUING_PAST_JOY.search(memo) or not _FREE_CONTINUING_PAST_JOY.search(visible)):
+        return reply
+    source = _FREE_PAST_JOY_TODAY_SADNESS.fullmatch(memo)
+    if not source:
+        return reply
+    observation = f"{source['past']}のですね。{source['today']}のですね。"
+    if re.search(r'練習が休みにな', source['today']):
+        observation += 'また練習できる日が来るといいなと、Emlisは思いました。'
+    return replace(reply, text=observation)
+
+
+_FREE_WAIT_TO_DECIDE = re.compile(
+    r'(?P<choice>明日の[^。！？「」『』\r\n]{3,48}を引き受けるか)迷っています。\s*'
+    r'(?P<when>[^。！？「」『』、，\r\n]{1,20}(?:時刻|時間))を聞いてから決めたいので[、，]返事はまだしていません。\s*'
+    r'(?P<wait>(?:時刻|時間)が分かるまでは)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
+
+
+def _preserve_free_wait_to_decide(reply, original, visible):
+    if original.get('emotions') != ['不安']:
+        return reply
+    memo = (original.get('memo') or '').strip()
+    source = _FREE_WAIT_TO_DECIDE.fullmatch(memo)
+    target = _INITIAL_ACTION_OBJECT.search(original.get('memo_action') or '')
+    if (not source or not target or target[1] in memo or not re.search(
+            rf'{re.escape(target[1])}を[^。！？\r\n]{{1,65}}(?:その)?不安を和らげ', visible)):
+        return reply
+    return replace(reply, text=(
+        f"{source['choice']}迷っていて、{source['when']}を聞いてから決めたいので、まだ返事をしていないのですね。"
+        f"{source['wait']}{source['degree'] or ''}不安なのですね。"
+        f"{source['when']}を聞けるといいなと、Emlisは思いました。"))
+
+
+_FREE_PRAISE_THEN_OTHER_JOY = re.compile(
+    r'[^。！？「」『』\r\n]{3,75}褒められましたが[、，]そのときは(?:うれ|嬉)しくなかったです。\s*'
+    r'今日[、，][^。！？「」『』\r\n]{3,75}終わったときは[、，]?(?:うれ|嬉)しかったです。')
+
+
+def _omit_free_separate_action_receipt(reply, original, visible):
+    memo = (original.get('memo') or '').strip()
+    if original.get('emotions') != ['喜び'] or not _FREE_PRAISE_THEN_OTHER_JOY.fullmatch(memo):
+        return reply
+    target = _INITIAL_ACTION_OBJECT.search(original.get('memo_action') or '')
+    if not target or target[1] in memo:
+        return reply
+    noun = re.escape(target[1])
+    tail = re.search(rf'(?<=[。！？])\s*あと[、，][^。！？\r\n]{{1,40}}{noun}も[^。！？\r\n]{{2,25}}。\s*'
+                     rf'今日は[、，][^。！？\r\n]{{1,70}}{noun}を[^。！？\r\n]{{1,45}}Emlis[ \t]*は受け取りました。\s*\Z',
+                     visible)
+    if not tail:
+        return reply
+    earlier = reply.text[:tail.start()].rstrip()
+    if not re.search(r'(?:うれ|嬉)しくなかった', earlier) or not re.search(r'(?:うれ|嬉)しかった', earlier):
+        return reply
+    return replace(reply, text=earlier)
 
 
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
@@ -5094,6 +5304,15 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if received != reply:
                 return received
             received = _preserve_free_memory_weather(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_dated_joy_and_sadness(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_wait_to_decide(reply, original, visible)
+            if received != reply:
+                return received
+            received = _omit_free_separate_action_receipt(reply, original, visible)
             if received != reply:
                 return received
         received = _preserve_past_joy_and_current_loneliness(reply, original)

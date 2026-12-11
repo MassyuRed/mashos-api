@@ -5,9 +5,13 @@ import httpx
 import pytest
 
 from cocolon_meaning_experience_engine import emlis_question
+from cocolon_meaning_experience_engine.emlis_answer_update import (
+    build_updated_grounded_plan, prepare_emlis_meaning,
+)
 from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
 )
+from emlis_thread_service import _request
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner, insert_past
 from test_emlis_q2_application import answer, run
@@ -642,3 +646,60 @@ def test_plus_preserves_the_authored_goal_or_effort_in_history_verification(
     assert len(calls) == 1
     records = json.loads(calls[0]['messages'][-1]['content'])['records']
     assert [record['scope'] for record in records] == (['CURRENT_INPUT', 'PAST_RECORD'] if previous else ['CURRENT_INPUT'])
+
+
+OPEN_READING = ('講座の途中で流れていた音楽が止まりました。窓側の机で前より落ち着いて読めました。'
+                'その理由は自分でもまだ分かりません。')
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'witness'), [
+    ('plus', OPEN_READING, '帰りにノートを引き出しに入れました。', '窓側の机で前より落ち着いて読めました'),
+    ('plus', '会場に二種類の席がありました。奥の席を選びました。その決め手はまだ分かりません。', '', '奥の席を選びました'),
+    ('plus', 'その案内係を引き受けませんでした。その理由はまだ分からない。', '', None),
+    ('plus', '窓が開いていたので、奥の席を選びました。その理由はまだ分かりません。', '', None),
+    ('plus', '窓が開いていたから奥の席を選びました。その理由はまだ分かりません。', '', None),
+    ('plus', '窓が開きました。その理由は自分でもまだ分かりません。', '', None),
+    ('plus', '妹が窓側の席を選びました。その決め手は自分にもまだ分かりません。', '', None),
+    ('plus', '友人は「窓側の机で前より落ち着いて読めた」と言っていました。その理由はまだ分かりません。', '', None),
+    ('plus', OPEN_READING, '静かになったから落ち着いて読めました。', None),
+    ('plus', 'その理由は自分でもまだ分かりません。', '', None),
+    ('free', OPEN_READING, '帰りにノートを引き出しに入れました。', None),
+], ids=['felt-experience', 'performed-choice', 'choice-not-made', 'written-cause', 'written-cause-without-comma',
+        'external-fact', 'someone-elses-choice', 'reported-feeling', 'reason-in-action', 'no-premise', 'free'])
+def test_plus_asks_about_an_explicitly_open_experience_reason(
+        natural_questions, qdb, monkeypatch, tier, memo, action, witness):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.writer_material_json or material.material_json))
+        text = ('周りが静かになったからなんですね。' if len(calls) > 1
+                else '聞かせてくださったことを受け取りました。')
+        return NaturalReply(text, 'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == int(witness is not None)
+    assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
+    assert run(owner.get(user, parent)) == started
+    if witness is None:
+        assert started['state'] == 'COMPLETED' and len(calls) == 1
+        return
+    question = started['pending_question']
+    assert question['text'] == f'「{witness}」という場面で、理由として思い当たることはありますか。'
+    if memo == OPEN_READING:
+        explained = '周りが静かになったからです。'
+        completed = run(answer(owner, user, started, explained))
+        assert (completed['state'], completed['issued_count'], completed['pending_question']) == ('COMPLETED', 1, None)
+        entry, = [event for event in completed['timeline'] if event['kind'] == 'ANSWER']
+        assert (entry['question_id'], entry['text']) == (question['question_id'], explained)
+        assert completed['meaning_updated']
+        assert '静かになったから' in completed['current_observation']['text']
+        snapshot = run(owner.store.read(user, input_id=parent))
+        checkpoint, = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
+        prepared = prepare_emlis_meaning(_request(snapshot, checkpoint_ref=checkpoint['checkpoint_id']))
+        relation, = [row for row in build_updated_grounded_plan(prepared).relations if row.type == 'user_stated_cause']
+        assert relation.from_nucleus_id == prepared.accepted_nuclei[0].nucleus_id
+        assert relation.to_nucleus_id == prepared.thread.control.question_control_context.pending_question.decision.affected_meaning_refs[0]
+        assert run(owner.get(user, parent)) == completed

@@ -21,6 +21,7 @@ class WrittenChoice:
     action: str
     forms: tuple[str, ...]
     kind: str
+    role_appraisal: tuple[str, str] | None = None
 
     @property
     def choice(self):
@@ -55,7 +56,17 @@ _OPEN_UNPUNCTUATED_REASON = re.compile(r'ので$')
 _WRITTEN_PAST_TIME = re.compile(r'(?P<condition>[^、，,。]{1,119}た)(?:とき|時)は[、，,]\s*')
 _WRITTEN_RELATIVE_ORDER = re.compile(
     r'(?P<condition>[^、，,。]{1,116}(?:[るうくぐすつぬぶむ]前|[ただ](?:後|あと)))は[、，,]\s*')
-_UNCERTAIN_ORDER = re.compile(r'多分|たぶん|恐らく|おそらく|ひょっとすると')
+_UNCERTAIN_CONTEXT = re.compile(r'多分|たぶん|恐らく|おそらく|ひょっとすると')
+_WRITTEN_ROLE_APPRAISAL = re.compile(
+    r'(?P<scene>[^、，,。！？!?\r\n]{1,36}(?:では|で)[、，,]\s*)?'
+    r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)[、，, ]*'
+    r'(?P<role>[一-鿿々ぁ-ゖァ-ヺー]{1,24}(?:係|役|担当))を[、，, ]*'
+    r'(?P<interpretation>[^、，,。！？!?\r\n]{2,72}(?:役|係|担当))だと'
+    r'(?:思って(?:いた|いました)|考えて(?:いた|いました)|捉え(?:た|ました)|'
+    r'受け止め(?:た|ました)|理解し(?:た|ました))[。．.]?')
+_ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
+_DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
+_REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -267,11 +278,31 @@ def _written_order_choice(record, first, following=None):
     condition = order['condition']
     action = action.strip(_STOPS)
     if (not _SELF.match(action) or not 2 <= len(action) <= 120 or _NONACTUAL_TIME.search(condition)
-            or _UNCERTAIN_ORDER.search(condition) or _UNCERTAIN_ORDER.search(action)
+            or _UNCERTAIN_CONTEXT.search(condition) or _UNCERTAIN_CONTEXT.search(action)
             or not source_context_allows_finite_hints(*(root['quote'] for root in roots))):
         return None
     if forms := _past_forms(action, condition):
         return WrittenChoice(record, roots, condition, action, forms, 'written_order')
+    return None
+
+
+def _role_appraisal_choice(record, thought, action):
+    appraisal = _WRITTEN_ROLE_APPRAISAL.fullmatch(thought['quote'])
+    action_text = action['quote'].strip(_STOPS)
+    if not appraisal or not _SELF.match(action_text) or not 2 <= len(action_text) <= 120:
+        return None
+    scene, role, interpretation = appraisal.group('scene', 'role', 'interpretation')
+    # A scene noun can contain the same characters as a reported story.
+    # Keep the original quote, while screening qualifications around the noun.
+    scene_context = _DISCUSSION_SCENE.sub('会合', scene or '')
+    if (_REPORTED_ROLE_SCENE.search(scene_context)
+            or not source_context_allows_finite_hints(scene_context, role, interpretation, action_text)
+            or any(_UNCERTAIN_CONTEXT.search(text) for text in (scene_context, interpretation, action_text))
+            or not set(_ROLE_ARGUMENT.findall(interpretation)).intersection(_ROLE_ARGUMENT.findall(action_text))):
+        return None
+    if forms := _past_forms(action_text, interpretation):
+        return WrittenChoice(record, (thought, action), thought['quote'], action_text, forms, 'role_appraisal',
+                             (role, interpretation))
     return None
 
 
@@ -313,7 +344,7 @@ def _read_adjacent(record, reason, action):
 
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
-                     allow_written_order=False):
+                     allow_written_order=False, allow_role_appraisal=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -392,6 +423,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     choice = None
                 if choice is None and allow_written_order:
                     choice = _written_order_choice(record, thought, action)
+                if choice is None and allow_role_appraisal:
+                    choice = _role_appraisal_choice(record, thought, action)
                 if choice is not None:
                     record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))
