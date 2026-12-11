@@ -703,3 +703,35 @@ def test_plus_asks_about_an_explicitly_open_experience_reason(
         assert relation.from_nucleus_id == prepared.accepted_nuclei[0].nucleus_id
         assert relation.to_nucleus_id == prepared.thread.control.question_control_context.pending_question.decision.affected_meaning_refs[0]
         assert run(owner.get(user, parent)) == completed
+
+
+@pytest.mark.parametrize('tier,memo,action,expected', [
+    ('plus', '研究会で初めてまとめ役を任された時、胸が高鳴りました。', '',
+     '「まとめ役」と聞いて、どんなことをイメージしましたか？'),
+    ('plus', '地域の集まりで司会を頼まれて胸が高鳴った。', '',
+     '「司会」と聞いて、どんなことをイメージしましたか？'),
+    ('plus', '集会で司会を頼まれたとき少し不安だった。', '',
+     '「集会で司会を頼まれた」は、あなたにはどんな意味として届きましたか。'),
+    ('plus', '集会で司会を頼まれたとき少し不安だった。', '不安だったのは、原稿がなかったからです。', None),
+    ('plus', '家で姉が司会を頼まれて胸が高鳴った。', '', None),
+    ('plus', '会議で司会を頼まれて胸が高鳴った。', '自分にとって大事な機会だと思った。', None),
+    ('plus', 'もし会議で進行役を頼まれたら胸が高鳴ると思う。', '', None),
+    ('free', '会議で進行役を頼まれたとき、胸が高鳴った。', '', None),
+])
+def test_role_and_time_questions_survive_answer_and_reread(
+        natural_questions, qdb, monkeypatch, tier, memo, action, expected):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+
+    async def provider(material):
+        return NaturalReply('お話を聞かせていただきました。', 'synthetic-single-provider',
+                            material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == started
+    assert (started['pending_question'] or {}).get('text') == expected
+    if expected:
+        completed = run(answer(owner, user, started, '全員の発言をまとめる場面を想像しました。'))
+        assert completed['issued_count'] == 1 and completed['state'] == 'COMPLETED'
+        assert run(owner.get(user, parent)) == completed

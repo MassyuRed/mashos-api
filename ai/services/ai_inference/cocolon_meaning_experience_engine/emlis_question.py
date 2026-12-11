@@ -64,8 +64,16 @@ _RECEIVED_REACTION = re.compile(
     rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,]){_RECEIVED_REACTION_FEELING}"
 )
 _PLUS_RECEIVED_TIME_LINK = (
-    r"(?:(?:とき|時|際|直後|あと|後|瞬間|途端)(?:(?:には|に|は)[、，,]?|[、，,])"
-    r"|(?:あと|後|場面)で[、，,]?)"
+    r"(?:(?:あと|後|場面)で[、，,]?|(?:とき|時|際|直後|あと|後|瞬間|途端)(?:には|に|は)?[、，,]?)"
+)
+# A physical response alone does not say what the new role meant to the writer.
+_PLUS_ROLE_RESPONSE = re.compile(
+    r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
+    r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:で|の|から|に))?(?:初めて)?"
+    r"(?P<role>進行役|司会者?|案内役|まとめ役|代表|リーダー|進行係|案内係|責任者)を(?:頼まれ|任され))"
+    r"(?:た(?:とき|時|瞬間)(?:には|に|は)?|て)[、，,]?"
+    r"(?P<response>胸が高鳴(?:った|りました)|胸がどきどき(?:した|しました)|緊張で手が震え(?:た|ました))"
+    r"[。．.]?"
 )
 _PLUS_RECEIVED_DATE_PREFIX = re.compile(r"^(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*")
 _PLUS_NEXT_RECEIVED_TIME = re.compile(r"その(?:とき|時|直後)(?=[、，,には])")
@@ -846,6 +854,28 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
         source = original.normalized_current_input[nucleus.source_fields[0]]
+        if (plus_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
+                and not texts[1].strip() and nucleus.grounding_kind == "explicit"
+                and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
+            role = _PLUS_ROLE_RESPONSE.fullmatch(source.strip())
+            if role and _plus_received_by_current_user(nucleus, role["event"]):
+                target = identity("emlis-target", original.envelope.envelope_id,
+                                  nucleus.nucleus_id, "personal_role_image")
+                if target in control.asked_target_refs or replay_received_target not in (None, target):
+                    continue
+                evidence = (resolver.qualified_ref(nucleus.source_span_ids[0]).evidence.evidence_id,)
+                affected = (nucleus.nucleus_id,)
+                decision = EmlisQuestionDecisionV1(
+                    "ASK", target, "PERSONAL_RECEIVED_MEANING", evidence,
+                    "personal_received_meaning", affected, affected,
+                    control.asked_target_refs if respect_control else (),
+                    "source_bound_event_personal_meaning_missing",
+                )
+                return decision, EmlisClarificationV1(
+                    identity("emlis-question", thread.control.thread_id, target), parent_request_id,
+                    thread.control.thread_id, original.envelope.envelope_id, decision,
+                    f"「{role['role']}」と聞いて、どんなことをイメージしましたか？",
+                )
         received_pair = (_next_received_reaction(nucleus, anchor, source, source_spans, source_positions, reactions)
                          if plus_received and len(nucleus.source_fields) == 1 else None)
         evidence_spans = nucleus.source_span_ids
