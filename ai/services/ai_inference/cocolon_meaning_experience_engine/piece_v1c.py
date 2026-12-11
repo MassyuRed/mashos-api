@@ -71,6 +71,23 @@ _NOMINALIZED_RESERVATION = re.compile(
 # question do not establish this form.
 _PLAIN_SURU_ACCOUNT_END = re.compile(
     r'(?:[一-龥々]{2,}|[一-龥々ァ-ヴ][一-龥々ァ-ヴーぁ-ん]*を)する。$')
+_SAVED_MEMO_CONCESSIVE_START = re.compile(r'それでも[、，,]')
+
+
+def _saved_memo_concessions(meaning: PieceSourceMeaning) -> dict[str, int]:
+    """Locate a written connective inside a complete saved thought paragraph."""
+    if type(meaning) is not PieceSourceMeaning or meaning.saved_snapshot is None:
+        return {}
+    original = piece_source_text(meaning)
+    parts = tuple(zip(piece_text_nodes(meaning), meaning.sentences, meaning.evidence, strict=True))
+    result = {}
+    for (previous, prior_span, prior_evidence), (node, span, evidence) in zip(parts, parts[1:]):
+        marker = _SAVED_MEMO_CONCESSIVE_START.match(node.value)
+        if (marker and prior_evidence.field_path == evidence.field_path == 'memo'
+                and _WRITTEN_ACCOUNT_END.search(previous.value)
+                and not SAVED_PIECE_PARAGRAPH_BREAK.search(original[prior_span.source_end:span.source_start])):
+            result[node.node_id] = marker.end()
+    return result
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -299,6 +316,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
     focal = False
     has_calendar_time_context = False
     text_nodes = piece_text_nodes(meaning)
+    concessions = _saved_memo_concessions(meaning)
     keep_answered_self_understanding = (answered_self_understanding is not None
         and tuple(sentence.strip() for sentence in answered_self_understanding.original_sentences)
         == tuple(node.value for node in text_nodes))
@@ -323,9 +341,11 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
             temporal = (time_scope.scope_scalar_span[0] - semantic.source_start,
                         time_scope.scope_scalar_span[1] - len(time_scope.marker) - semantic.source_start)
         has_calendar_time_context = has_calendar_time_context or temporal is not None
-        if _DEICTIC.search(sentence) or any(
+        concessive_end = concessions.get(node.node_id, 0)
+        if (_DEICTIC.search(sentence) and not concessive_end) or any(
                 not (temporal is not None and temporal[0] == m.start() and m.end() <= temporal[1])
                 and not (semantic.source_start == linked_action_start and m.end() <= linked_marker_width)
+                and not (m.start() == 0 and m.end() <= concessive_end)
                 and not (
                     written_time is not None and written_time[0] <= m.start()
                     and m.end() <= written_time[1]) and not any(
@@ -1090,8 +1110,13 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         eligible = reference.eligible_formats if eligible is None else ('short_essay',)
         topics, omissions = _piece_model_topic_continuations(part, child)
         nodes = {node.node_id: node for node in piece_text_nodes(part)}
+        concessions = _saved_memo_concessions(part)
         for group, authored in zip(child.block_node_ids, reference.body_blocks, strict=True):
             raw = blocks[offset]
+            if not concessions.keys().isdisjoint(group):
+                result.append(raw)
+                offset += 1
+                continue
             with_quote = bool(_MODEL_JAPANESE_QUOTE.intersection(raw))
             before = _model_realization_clauses(raw, allow_japanese_quote=with_quote)
             after = _model_realization_clauses(authored, allow_japanese_quote=with_quote)

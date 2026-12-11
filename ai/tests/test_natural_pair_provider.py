@@ -8,7 +8,6 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from http.server import ThreadingHTTPServer
 from urllib import error, request
 
 
@@ -57,12 +56,13 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
             map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
+            compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
-        server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        server = provider._ServingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -70,13 +70,15 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 
-    def post(self, name, *, batch_eligible=True, deadline_seconds=None):
+    def post(self, name, *, batch_eligible=True, deadline_seconds=None, plus_initial=False, system="synthetic"):
         material = writer(name) if isinstance(name, str) else name
         packet = dict(model=provider.QWEN_9B_NATURAL_ALIAS,
-            messages=[dict(role='system', content='synthetic'), dict(role='user', content=json.dumps(material))],
+            messages=[dict(role='system', content=system), dict(role='user', content=json.dumps(material))],
             max_tokens=2048, temperature=0, stream=False, chat_template_kwargs=dict(enable_thinking=False))
         if batch_eligible:
             packet['emlis_batch_eligible'] = True
+        if plus_initial:
+            packet['emlis_plus_initial_pair'] = True
         if deadline_seconds is not None:
             packet['deadline_seconds'] = deadline_seconds
         req = request.Request(self.url, data=json.dumps(packet).encode(), headers={
@@ -110,6 +112,44 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.assertRegex(results[0][1]['X-Emlis-Batch-Id'], r'^[0-9a-f]{32}$')
         self.assertEqual(results[0][1]['X-Emlis-Batch-Id'], results[1][1]['X-Emlis-Batch-Id'])
 
+    def test_plus_pair_preserves_each_observation_and_its_own_history(self):
+        current, history = writer('cello'), writer('garden')
+        history_record = writer('seedlings')['records'][0]
+        history_record['scope'] = 'PAST_RECORD'
+        history['records'].append(history_record)
+        history.update(source_context_version='scoped_initial_history.v4', history_followup={'past': 'seedlings'})
+        current['source_context_version'] = 'bound_field_and_answer_context.v1'
+        signatures = {
+            hashlib.sha256(system.encode()).hexdigest(): (material['source_context_version'], None)
+            for system, material in [('current writer', current), ('history writer', history)]}
+        def generate(conversations, end):
+            return [('/'.join(r['active_fields'][0]['text'] for r in json.loads(m[1]['content'])['records']), 'stop')
+                    for m in conversations]
+        self.generate.natural_pair = generate
+        self.start(500, map_phase_wait_seconds=65, plus_initial_pair=True)
+        with patch.object(provider, '_PLUS_INITIAL_WRITERS', signatures):
+            barrier = threading.Barrier(2, timeout=2)
+            def send(args):
+                system, material = args
+                barrier.wait()
+                return self.post(material, batch_eligible=False, plus_initial=True, system=system)
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(send, [('current writer', current), ('history writer', history)]))
+            self.assertEqual([r[2]['choices'][0]['message']['content'] for r in results], ['cello', 'garden/seedlings'])
+            self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in results}, {'2'})
+            self.assertEqual(len({r[1]['X-Emlis-Batch-Id'] for r in results}), 1)
+            self.assertEqual({r[1]['X-Emlis-Batch-Row'] for r in results}, {'0', '1'})
+            for invalid in ({**current, 'response_purpose': {'stage': 'REFINED'}},
+                            {**current, 'user_frame_feedback': ['corrected']},
+                            {**current, 'records': history['records']}):
+                self.assertFalse(provider._plus_initial_pair_input(
+                    [{'content': 'current writer'}, {'content': json.dumps(invalid)}]))
+            self.assertFalse(provider._plus_initial_pair_input(
+                [{'content': 'deep question'}, {'content': json.dumps(current)}]))
+            history_record['active_fields'][0]['source_role'] = 'SUPPLEMENTAL_ANSWER'
+            self.assertFalse(provider._plus_initial_pair_input(
+                [{'content': 'history writer'}, {'content': json.dumps(history)}]))
+
     def test_wider_forward_is_scoped_and_keeps_four_http_owners_distinct(self):
         self.start(500, compact_free_four=True)
         names = ['paper', 'drums', 'telescope', 'garden']
@@ -134,6 +174,50 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertEqual(headers['X-Emlis-Batch-Size'], '4')
             self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
             self.assertEqual(body['choices'][0]['message']['content'], name)
+
+    def test_eight_compact_http_owners_and_only_pairs_for_standard_prompts(self):
+        self.start(500, compact_free_max_rows=8)
+        names = [f'owner-{i}' for i in range(8)]
+        def send_group():
+            barrier = threading.Barrier(8, timeout=4)
+            def send(name):
+                barrier.wait()
+                return self.post(name)
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                return list(pool.map(send, names))
+
+        self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in send_group()}, {'2'})
+        self.generate.pairs.clear()
+        with patch.object(provider, '_COMPACT_FREE_WRITER_SHA256', hashlib.sha256(b'synthetic').hexdigest()):
+            responses = send_group()
+        self.assertEqual(len(self.generate.pairs), 1)
+        self.assertEqual(len({r[1]['X-Emlis-Batch-Id'] for r in responses}), 1)
+        for name, (status, headers, body) in zip(names, responses):
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['X-Emlis-Batch-Size'], '8')
+            self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
+            self.assertEqual(body['choices'][0]['message']['content'], name)
+
+    def test_eight_oom_or_prefill_rejection_preserves_each_owner_and_time_limit(self):
+        for started, sizes in [(True, [8, 4, 2, 2, 4, 2, 2]), (False, [8, 6, 2])]:
+            with self.subTest(started=started):
+                calls = []
+                def generate(rows, end):
+                    calls.append((len(rows), end))
+                    if started and len(rows) > 2:
+                        raise provider._PairDoesNotFit(started=True)
+                    if len(rows) == 8:
+                        raise provider._PairDoesNotFit(fallback_rows=7)
+                    return [(str(row), 'stop') for row in rows]
+                self.generate.natural_pair = generate
+                gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'), max_rows=8)
+                tickets = [concurrent.futures.Future() for _ in range(8)]
+                with patch.object(provider.time, 'monotonic', side_effect=range(100, 200)):
+                    gate._run([(i, future, 310) for i, future in enumerate(tickets)], 23)
+                self.assertEqual([size for size, _ in calls], sizes)
+                if started:
+                    self.assertEqual({end for _, end in calls}, {124})
+                self.assertEqual([ticket.result()[0][0] for ticket in tickets], [str(i) for i in range(8)])
 
     def test_wide_oom_splits_into_pairs_under_original_decode_deadline(self):
         calls = []
@@ -177,9 +261,33 @@ class NaturalPairProviderTest(unittest.TestCase):
             output = provider._compact_free_decode_budget(count, width, 2 * 1024 ** 3)
             self.assertLessEqual(count * (width + output), 8192)
             self.assertLessEqual(count * width, 4096)
-        for count, width, free in [(3, 2000, 3 * 1024 ** 3), (4, 400, 1000), (5, 400, 3 * 1024 ** 3)]:
+        for count, width, free in [(3, 2000, 3 * 1024 ** 3), (4, 400, 1000), (9, 400, 3 * 1024 ** 3)]:
             with self.assertRaises(provider._PairDoesNotFit):
                 provider._compact_free_decode_budget(count, width, free)
+
+    def test_eight_prefill_and_decode_bounds_change_with_physical_headroom(self):
+        gib = 1024 ** 3
+        for count, width, headroom in [(8, 588, 7*gib//2), (8, 600, 4*gib),
+                                       (7, 585, 3*gib), (6, 588, 3*gib), (5, 800, 3*gib)]:
+            budget = provider._compact_free_decode_budget(count, width, headroom)
+            self.assertLessEqual(count * (width + budget), 8192)
+            self.assertLessEqual(count * width, 4800 if headroom >= 7*gib//2 else 4096)
+            self.assertGreater(budget, 0)
+        for count, width, headroom, fits in [(8, 601, 4*gib, 7), (8, 588, 3*gib, 6),
+                                             (6, 588, 3*gib-1, 4), (4, 588, 2*gib-1, 2)]:
+            with self.assertRaises(provider._PairDoesNotFit) as failure:
+                provider._compact_free_decode_budget(count, width, headroom)
+            self.assertEqual(failure.exception.fallback_rows, fits)
+
+    def test_eight_rows_keep_each_eos_and_owner_through_peer_timeout(self):
+        class Tokenizer:
+            def decode(self, tokens, **kwargs):
+                return ''.join(map(str, tokens))
+        rows = [[9, 0, 0], [1, 9, 0], [2, 2, 9], [3, 3, 3], [4, 9, 0],
+                [5, 8, 0], [6, 6, 8], [7, 7, 7]]
+        results = provider._natural_pair_results(rows, {8, 9}, True, Tokenizer(), expected_count=8)
+        self.assertEqual(results, [('', 'stop'), ('1', 'stop'), ('22', 'length'), ('333', 'length'),
+                                   ('4', 'stop'), ('5', 'stop'), ('66', 'length'), ('777', 'length')])
 
     def test_four_row_end_tokens_are_independent(self):
         class Tokenizer:
@@ -305,6 +413,47 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertIs(queue._next(), new_free)
             queue.waiting.remove(new_free)
             self.assertIs(queue._next(), second_map)
+
+    def test_plus_reserves_only_needed_turns_and_keeps_an_intervening_short_turn(self):
+        queue = provider._GenerationQueue(foreground_deadlines=True)
+        def ticket(lane, arrived):
+            with patch.object(provider.time, 'monotonic', return_value=arrived):
+                return provider._GenerationTicket(short=lane in {'free', 'piece'}, map_phase=lane == 'map', lane=lane)
+        free = ticket('free', 0)
+        pieces = [ticket('piece', 0.1), ticket('piece', 0.2)]
+        plus = [ticket('plus', t) for t in (0.2, 0.4, 0.6, 0.8)]
+        queue.waiting = [free, *pieces, *plus]
+        with patch.object(provider.time, 'monotonic', return_value=16):
+            self.assertIs(queue._next(), free) # The next short forward still fits.
+        for row, now in zip(plus[:2], (19, 27)):
+            with patch.object(provider.time, 'monotonic', return_value=now):
+                self.assertIs(queue._next(), row)
+                queue.waiting.remove(row)
+                queue.serving_lane = 'plus'
+                queue.release()
+        with patch.object(provider.time, 'monotonic', return_value=36):
+            self.assertIs(queue._next(), pieces[0])
+            queue.waiting.remove(pieces[0])
+            queue.serving_lane = 'piece'
+            queue.release()
+        with patch.object(provider.time, 'monotonic', return_value=43):
+            self.assertIs(queue._next(), plus[2])
+            queue.waiting.remove(plus[2])
+        with patch.object(provider.time, 'monotonic', return_value=50):
+            self.assertIs(queue._next(), plus[3])
+            queue.waiting.append(ticket('map', 0))
+            self.assertTrue(queue._next().map_phase)
+
+    def test_single_waiting_plus_keeps_short_fifo_until_headroom_is_needed(self):
+        queue = provider._GenerationQueue(foreground_deadlines=True)
+        with patch.object(provider.time, 'monotonic', return_value=0):
+            free = provider._GenerationTicket(short=True, map_phase=False)
+            plus = provider._GenerationTicket(short=False, map_phase=False, lane='plus')
+            queue.waiting = [free, plus]
+        with patch.object(provider.time, 'monotonic', return_value=35):
+            self.assertIs(queue._next(), free)
+        with patch.object(provider.time, 'monotonic', return_value=46):
+            self.assertIs(queue._next(), plus)
 
     def test_map_waiter_has_a_turn_and_expired_waiter_is_removed(self):
         queue = provider._GenerationQueue()

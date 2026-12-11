@@ -2854,8 +2854,9 @@ def _correction_target_context_messages_valid(messages):
 class _PairDoesNotFit(Exception):
     """The independent, unchanged single-request path can serve these inputs."""
 
-    def __init__(self, *, started=False):
+    def __init__(self, *, started=False, fallback_rows=None):
         self.started = started
+        self.fallback_rows = fallback_rows
         super().__init__()
 
 
@@ -2871,16 +2872,21 @@ _MAP_PHASE_PRIORITY_AGE_SECONDS = 40
 
 
 class _GenerationTicket:
-    def __init__(self, *, short, map_phase):
+    def __init__(self, *, short, map_phase, lane=None):
         self.arrived = time.monotonic()
         self.short = short
+        self.lane = lane
         self.map_phase = map_phase
 
 
 class _GenerationQueue:
     """Serialize GPU forwards with bounded foreground and background priority."""
 
-    def __init__(self):
+    def __init__(self, *, foreground_deadlines=False):
+        self.foreground_deadlines = foreground_deadlines
+        self.serving_lane = None
+        self.consecutive_plus = 0
+        self.last_piece_finished = float('-inf')
         self.condition = threading.Condition()
         self.waiting = []
         self.held = False
@@ -2894,24 +2900,45 @@ class _GenerationQueue:
             map_age = time.monotonic() - max(oldest_map.arrived, self.last_map_finished)
             if not foreground or map_age >= _MAP_PHASE_PRIORITY_AGE_SECONDS:
                 return oldest_map
+        if self.foreground_deadlines:
+            now = time.monotonic()
+            plus = [row for row in foreground if row.lane == 'plus']
+            if plus:
+                # Estimate a paired Plus forward at nine seconds. Allow one
+                # short turn after every two Plus forwards and a boundary margin.
+                reserve = 9 * len(plus) + 6 * ((len(plus) - 1) // 2) + 6
+                other = [row for row in foreground if row.lane != 'plus']
+                short_still_fits = any(row.short and now + 3 <= row.arrived + 20 for row in other)
+                if (now >= plus[0].arrived + 60 - reserve
+                        and (now >= plus[0].arrived + 20 or not short_still_fits)):
+                    if self.consecutive_plus < 2 or not other:
+                        return plus[0]
+                    foreground = other
+            # After the initial twenty-second window, an overdue Piece gets
+            # a turn, with room between forwards for waiting Free observations.
+            piece = next((row for row in foreground if row.lane == 'piece'), None)
+            if piece and now - piece.arrived >= 20 and now - self.last_piece_finished >= 8:
+                return piece
         return min(foreground, key=lambda row:
             row.arrived + (0 if row.short else _FOREGROUND_PRIORITY_SECONDS))
 
-    def acquire(self, blocking=True, timeout=None, *, map_phase=False, short=False):
+    def acquire(self, blocking=True, timeout=None, *, map_phase=False, short=False, lane=None):
         with self.condition:
             if not blocking:
                 if self.held or self.waiting:
                     return False
                 self.held = True
                 self.serving_map = map_phase
+                self.serving_lane = lane
                 return True
-            ticket = _GenerationTicket(short=short, map_phase=map_phase)
+            ticket = _GenerationTicket(short=short, map_phase=map_phase, lane=lane)
             self.waiting.append(ticket)
             try:
                 if not self.condition.wait_for(lambda: not self.held and self._next() is ticket, timeout):
                     return False
                 self.held = True
                 self.serving_map = map_phase
+                self.serving_lane = lane
                 return True
             finally:
                 self.waiting.remove(ticket)
@@ -2920,6 +2947,11 @@ class _GenerationQueue:
 
     def release(self):
         with self.condition:
+            if self.foreground_deadlines:
+                self.consecutive_plus = self.consecutive_plus + 1 if self.serving_lane == 'plus' else 0
+                if self.serving_lane == 'piece':
+                    self.last_piece_finished = time.monotonic()
+                self.serving_lane = None
             if self.serving_map:
                 self.last_map_finished = time.monotonic()
                 self.serving_map = False
@@ -2938,10 +2970,13 @@ def _initial_observation_pair_input(messages):
             or material['user_frame_feedback'] != [] or type(material['records']) is not list
             or len(material['records']) != 1):
         return False
-    record = material['records'][0]
+    return _original_observation_record(material['records'][0], 'CURRENT_INPUT')
+
+
+def _original_observation_record(record, scope):
     if (type(record) is not dict or set(record) != {'scope', 'metadata', 'meaning_state', 'active_state',
             'active_fields', 'source_duties', 'unknowns', 'conflicts', 'annotations', 'source_updates'}
-            or record['scope'] != 'CURRENT_INPUT' or record['active_state'] != 'RESOLVED'
+            or record['scope'] != scope or record['active_state'] != 'RESOLVED'
             or record['source_updates'] != [] or type(record['metadata']) is not dict):
         return False
     emotions = record['metadata'].get('emotions')
@@ -2953,15 +2988,56 @@ def _initial_observation_pair_input(messages):
         for field in fields))
 
 
+# Bound to ordinary Plus initial final/pre-question writers and one scoped history.
+# A changed writer uses the same normal single path until its paired output is checked.
+_PLUS_INITIAL_WRITERS = {
+    '9cd553312d343042237acbfc4bad85face2ee3edffc22f1eccc8833514a5aa00': ('bound_field_and_answer_context.v1', None),
+    'bbe467606db38b17f42dbe70ae84ab23936d06fdf1704ca74a5a25e911f09985': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
+    '4677b0cf524070012ea7d57932ced0ca943861d892f7cae67158e44acb5eedf4': ('scoped_initial_history.v4', None),
+}
+
+
+def _plus_initial_pair_input(messages):
+    signature = hashlib.sha256(messages[0]['content'].encode()).hexdigest()
+    if signature not in _PLUS_INITIAL_WRITERS:
+        return False
+    version, stage = _PLUS_INITIAL_WRITERS[signature]
+    try:
+        material = json.loads(messages[1]['content'])
+    except (ValueError, RecursionError):
+        return False
+    keys = {'schema_version', 'records', 'user_frame_feedback', 'source_context_version'}
+    scopes = ['CURRENT_INPUT']
+    if stage:
+        keys.add('response_purpose')
+    if version == 'scoped_initial_history.v4':
+        keys.add('history_followup')
+        scopes.append('PAST_RECORD')
+    return (type(material) is dict and set(material) == keys
+        and material['schema_version'] == 'source_grounded_active_meaning.v1'
+        and material['source_context_version'] == version and material['user_frame_feedback'] == []
+        and (not stage or material['response_purpose'] == {'stage': stage})
+        and type(material['records']) is list and len(material['records']) == len(scopes)
+        and all(_original_observation_record(record, scope) for record, scope in zip(material['records'], scopes)))
+
+
 # Only the previously measured short Free writer is eligible for a wider forward.
 _COMPACT_FREE_WRITER_SHA256 = 'ad9db8e0aadd5ead69b399fd8ed3fde8035aa68b39993775f64aa414cc969b7b'
 
 
 def _compact_free_decode_budget(count, width, free_bytes):
-    # Bound padded input and total cached tokens to the existing pair envelope.
-    # Reserve physical CUDA headroom for the additional linear-attention states.
-    if count not in (3, 4) or width > 1024 or count * width > 4096 or free_bytes < 2 * 1024 ** 3:
-        raise _PairDoesNotFit()
+    # Four rows use the released natural prefill limit. Extra rows keep
+    # below the Piece pair's 2 x 2560 input ceiling, with extra headroom
+    # for per-row linear-attention state. Total cached tokens stay <= 8192.
+    gib = 1024 ** 3
+    if not 3 <= count <= 8 or not 0 < width <= 1024 or free_bytes < 2 * gib:
+        raise _PairDoesNotFit(fallback_rows=2)
+    prefill_tokens = 4800 if free_bytes >= 7 * gib // 2 else 4096
+    max_rows = min(8, prefill_tokens // width)
+    if free_bytes < 3 * gib:
+        max_rows = min(4, max_rows)
+    if count > max_rows:
+        raise _PairDoesNotFit(fallback_rows=max_rows)
     return min(2048, 8192 // count - width)
 
 
@@ -2983,13 +3059,13 @@ def _natural_pair_results(token_rows, eos, expired, tokenizer, *, expected_count
 class _NaturalPairGate:
     """Rendezvous for independent requests using the same generation profile."""
 
-    def __init__(self, generate, gpu_lock, window, queue_seconds, deadline, *, profile='natural', max_rows=2):
+    def __init__(self, generate, gpu_lock, window, queue_seconds, deadline, *, profile='natural', max_rows=2, short=True, lane=None):
         self.generate = generate
         self.profile = profile
         self.max_rows = max_rows
         self.generate_pair = generate.piece_pair if profile == 'piece' else generate.natural_pair
         self.gpu_lock = gpu_lock
-        self.acquire = (partial(gpu_lock.acquire, short=True) if isinstance(gpu_lock, _GenerationQueue)
+        self.acquire = (partial(gpu_lock.acquire, short=short, lane=lane) if isinstance(gpu_lock, _GenerationQueue)
                         else gpu_lock.acquire)
         self.window = window
         self.queue_seconds = queue_seconds
@@ -3075,7 +3151,12 @@ class _NaturalPairGate:
                     # A started forward consumes the original decode budget.
                     limit = end
                 if len(group) > 2:
-                    for subset in (group[:2], group[2:]):
+                    size = exc.fallback_rows or (4 if len(group) > 4 else 2)
+                    if size > 3 and len(group) % size == 1:
+                        # Keep both portions batched (e.g. 6+2 instead of 7+1).
+                        size -= 1
+                    for start in range(0, len(group), size):
+                        subset = group[start:start + size]
                         try:
                             self._run(subset, seconds, limit)
                         except Exception as error:
@@ -3094,7 +3175,7 @@ class _NaturalPairGate:
                 for index, ((_, ticket, _), result) in enumerate(zip(group, results)):
                     if result[1] == 'batch_output_limit':
                         if time.monotonic() < end:
-                            # Only this row exhausted the smaller four-row token
+                            # Only this row exhausted the smaller multi-row token
                             # budget. Reenter at its original single decode limit.
                             ticket.set_result((None, end))
                             continue
@@ -3106,11 +3187,17 @@ class _NaturalPairGate:
             pending.set_result((None, limit))
 
 
+class _ServingHTTPServer(ThreadingHTTPServer):
+    # Accept a burst of connections independently of GPU forward admission.
+    request_queue_size = 128
+
+
 def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  max_new_tokens=2048, request_seconds=23, max_request_bytes=65536,
                  natural_reply=None, natural_queue_seconds=210, piece_revision=None,
                  correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0,
-                 map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False):
+                 map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
+                 plus_initial_pair=False, foreground_deadlines=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3125,7 +3212,9 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     # contract for v24 are shared across checkpoints.
     event_plan_contract = (OCCURRENCE_V24_MODEL if event_plan_model == OCCURRENCE_V24_9B_MODEL
                            else event_plan_model)
-    lock = _GenerationQueue() if map_phase_wait_seconds else threading.Lock()
+    if foreground_deadlines and not (map_phase_wait_seconds and plus_initial_pair):
+        raise ValueError('foreground_deadlines_require_plus_pair_queue')
+    lock = _GenerationQueue(foreground_deadlines=foreground_deadlines) if map_phase_wait_seconds else threading.Lock()
     if (type(natural_pair_window_ms) is not int or not 0 <= natural_pair_window_ms <= 1000
             or natural_pair_window_ms and (max_requests or not natural_reply
                                            or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
@@ -3133,17 +3222,24 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
         raise ValueError('natural_pair_configuration_invalid')
     pair_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds, deadline)
                  if natural_pair_window_ms else None)
-    if compact_free_four and pair_gate is None:
+    if type(plus_initial_pair) is not bool or (plus_initial_pair and not pair_gate):
+        raise ValueError('plus_initial_pair_requires_natural_pairing')
+    plus_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
+                                  deadline, short=False, lane='plus') if plus_initial_pair else None)
+    if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, 4, 5, 6, 7, 8):
+        raise ValueError('compact_free_max_rows_invalid')
+    compact_rows = compact_free_max_rows or (4 if compact_free_four else 0)
+    if compact_rows and pair_gate is None:
         raise ValueError('compact_free_four_requires_natural_pairing')
     compact_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
-                                     deadline, max_rows=4) if compact_free_four else None)
+                                     deadline, max_rows=compact_rows) if compact_rows else None)
     if (type(piece_pair_window_ms) is not int or not 0 <= piece_pair_window_ms <= 1000
             or piece_pair_window_ms and (max_requests or not natural_reply
                 or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
                 or not callable(getattr(generate, 'piece_pair', None)))):
         raise ValueError('piece_pair_configuration_invalid')
     piece_gate = (_NaturalPairGate(generate, lock, piece_pair_window_ms / 1000, natural_queue_seconds, deadline,
-                                  profile='piece') if piece_pair_window_ms else None)
+                                  profile='piece', lane='piece') if piece_pair_window_ms else None)
     served = 0
 
     class Handler(BaseHTTPRequestHandler):
@@ -3290,6 +3386,9 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                             and control.get('format_type') == 'short_essay'
                             and len(messages[1]['content']) <= 7500):
                         gate = piece_gate
+                elif (not piece and plus_gate is not None and ordinary_messages
+                        and request.get('emlis_plus_initial_pair') is True and _plus_initial_pair_input(messages)):
+                    gate = plus_gate
                 elif (not piece and request.get('emlis_batch_eligible') is True and ordinary_messages
                         and _initial_observation_pair_input(messages)):
                     gate = pair_gate
@@ -3578,7 +3677,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
         rows = [encode(conversation) for conversation in messages]
-        if len(rows) not in ((2,) if piece else (2, 3, 4)) or any(
+        if len(rows) not in ((2,) if piece else range(2, 9)) or any(
                 set(row) != {'input_ids', 'attention_mask'} for row in rows):
             raise _PairDoesNotFit()
         width = max(row['input_ids'].shape[1] for row in rows)
@@ -3809,6 +3908,12 @@ def main():
                         help='Use the pinned Qwen3.5-9B base for every profile on this process.')
     parser.add_argument('--natural-pair-window-ms', type=int, default=0,
                         help='Wait up to this many milliseconds for a second ordinary natural request (0 disables).')
+    parser.add_argument('--foreground-deadlines', action='store_true',
+                        help='Reserve turns for queued Plus initial observations and overdue Pieces.')
+    parser.add_argument('--plus-initial-pair', action='store_true',
+                        help='Pair two independently admitted ordinary Plus initial observations.')
+    parser.add_argument('--compact-free-max-rows', type=int, choices=(4, 5, 6, 7, 8), default=0,
+                        help='Maximum fixed batch size for the verified short Free writer.')
     parser.add_argument('--compact-free-four', action='store_true',
                         help='Allow up to four short Free writers in one bounded fixed batch.')
     parser.add_argument("--piece-pair-window-ms", type=int, default=0)
@@ -3839,8 +3944,12 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.natural_pair_window_ms <= 1000 or args.natural_pair_window_ms and not args.qwen_9b:
         parser.error('natural pairing requires the pinned 9B service and a window of 0 to 1000 ms')
-    if args.compact_free_four and not args.natural_pair_window_ms:
-        parser.error('compact Free four-row mode requires natural pairing')
+    if args.foreground_deadlines and not args.plus_initial_pair:
+        parser.error('foreground deadlines require Plus initial pairing')
+    if args.plus_initial_pair and not args.natural_pair_window_ms:
+        parser.error('Plus initial batching requires natural pairing')
+    if (args.compact_free_four or args.compact_free_max_rows) and not args.natural_pair_window_ms:
+        parser.error('compact Free batching requires natural pairing')
     if args.qwen_9b:
         if (not args.analysis_service or not args.semantic_json
                 or (args.model_name, args.natural_reply_model, args.event_plan_model)
@@ -3941,7 +4050,8 @@ def main():
                 parser.error(f'missing map provider dependency: {filename}')
         runtime_options['qwen_9b'] = True
     generator = load_generator(args.adapter, stop, **identity_options, **runtime_options, **piece_options, **event_plan_options)
-    server = ThreadingHTTPServer((args.bind, args.port), make_handler(generator,
+    server_class = _ServingHTTPServer if args.analysis_service else ThreadingHTTPServer
+    server = server_class((args.bind, args.port), make_handler(generator,
         api_key=key, model_name=args.model_name, deadline=deadline,
         max_requests=0 if args.analysis_service else args.max_requests,
         max_new_tokens=max_new_tokens, request_seconds=request_seconds,
@@ -3950,6 +4060,8 @@ def main():
         correction_target_context=args.natural_reply_correction_target_context,
         natural_pair_window_ms=args.natural_pair_window_ms, piece_pair_window_ms=args.piece_pair_window_ms,
         map_phase_wait_seconds=65 if args.qwen_9b else 0, compact_free_four=args.compact_free_four,
+        compact_free_max_rows=args.compact_free_max_rows, plus_initial_pair=args.plus_initial_pair,
+        foreground_deadlines=args.foreground_deadlines,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))
     server.timeout = 1
     try:

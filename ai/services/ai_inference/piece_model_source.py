@@ -113,6 +113,7 @@ def _piece_content_selection(parts, plans, sources, slots, *, include_editorial_
     from cocolon_meaning_experience_engine.piece_source import (
         _IMMEDIATE_FUTURE_TIME_ADVERB, _calendar_time_adverb_span, piece_source_text,
     )
+    from cocolon_meaning_experience_engine.piece_v1c import _saved_memo_concessions
 
     fields, relations, context = {}, [], []
     for part, plan, source in zip(parts, plans, sources, strict=True):
@@ -222,6 +223,11 @@ def _piece_content_selection(parts, plans, sources, slots, *, include_editorial_
                         for key in memo_slots for row in fields[key]['selected'])):
             for key in memo_slots:
                 fields[key]['preserve_source_surface'] = True
+        if source['role'] == 'ORIGINAL_INPUT' and not part.role_bindings:
+            for node_id in _saved_memo_concessions(part):
+                field = fields[node_slots[node_id]]
+                field['preserve_source_surface'] = True
+                field.pop('editorial_choices', None)
         for group in plan.block_node_ids:
             group_slots = {node_slots[node_id] for node_id in group}
             for key in slots:

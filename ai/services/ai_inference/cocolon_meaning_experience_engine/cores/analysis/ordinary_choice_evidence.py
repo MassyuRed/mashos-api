@@ -53,6 +53,9 @@ _CAUSAL = re.compile(
 _OPEN_REASON = re.compile(r'(?:ので|(?<=[たいろるくすん])から|(?<=[たるい])ため)[、，,]$')
 _OPEN_UNPUNCTUATED_REASON = re.compile(r'ので$')
 _WRITTEN_PAST_TIME = re.compile(r'(?P<condition>[^、，,。]{1,119}た)(?:とき|時)は[、，,]\s*')
+_WRITTEN_RELATIVE_ORDER = re.compile(
+    r'(?P<condition>[^、，,。]{1,116}(?:[るうくぐすつぬぶむ]前|[ただ](?:後|あと)))は[、，,]\s*')
+_UNCERTAIN_ORDER = re.compile(r'多分|たぶん|恐らく|おそらく|ひょっとすると')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -249,6 +252,29 @@ def _written_time_choice(record, root):
     return None
 
 
+def _written_order_choice(record, first, following=None):
+    source = first['quote']
+    order = _WRITTEN_RELATIVE_ORDER.match(source)
+    if not order:
+        return None
+    action = source[order.end():]
+    roots = (first,)
+    if following is not None:
+        if action:
+            return None
+        action = following['quote']
+        roots = (first, following)
+    condition = order['condition']
+    action = action.strip(_STOPS)
+    if (not _SELF.match(action) or not 2 <= len(action) <= 120 or _NONACTUAL_TIME.search(condition)
+            or _UNCERTAIN_ORDER.search(condition) or _UNCERTAIN_ORDER.search(action)
+            or not source_context_allows_finite_hints(*(root['quote'] for root in roots))):
+        return None
+    if forms := _past_forms(action, condition):
+        return WrittenChoice(record, roots, condition, action, forms, 'written_order')
+    return None
+
+
 def _read_sentence(record, root):
     sentence = root['quote']
     split = _reason_link(sentence)
@@ -286,7 +312,8 @@ def _read_adjacent(record, reason, action):
     return None
 
 
-def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False):
+def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
+                     allow_written_order=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -332,6 +359,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 choice = _read_sentence(record, root)
                 if choice is None and allow_written_time:
                     choice = _written_time_choice(record, root)
+                if choice is None and allow_written_order:
+                    choice = _written_order_choice(record, root)
                 if choice is not None:
                     record_choices.append(choice)
             for first, second in zip(roots, roots[1:]):
@@ -361,6 +390,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     choice = _read_adjacent(record, thought, action)
                 else:
                     choice = None
+                if choice is None and allow_written_order:
+                    choice = _written_order_choice(record, thought, action)
                 if choice is not None:
                     record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))

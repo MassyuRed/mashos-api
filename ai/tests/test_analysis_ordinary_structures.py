@@ -12,6 +12,7 @@ import analysis_merge_wire as wire
 import analysis_semantic_map as maps
 from analysis_cumulative_service import ensure_map, map_projection_for_plan, map_response_for_renderer
 from analysis_model_source import SEMANTIC_OCCURRENCE_V24_9B_MODEL, SelfHostedSemanticAnalysisModelSource
+from analysis_plan_source_choices import restore_view
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY, valid_axis_proof
 from test_analysis_commitment_distinction import ACTION
@@ -23,6 +24,8 @@ from test_analysis_v24_direct_capacity_recovery import bind_reply
 
 WRITTEN_TIMES = ('窓口が開いていたときは、私は手渡しを選びました。',
                  '午後に窓口が閉まっていた時は、私は手渡しを選びませんでした。')
+WRITTEN_ORDERS = (('掲示を確かめる前は、', '私は夕方の枠を選びませんでした。'),
+                  ('掲示を確かめた後は、', '私は夕方の枠を選びました。'))
 
 
 def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, ordinary_reading='original'):
@@ -149,28 +152,50 @@ def test_written_time_keeps_existing_action_qualification_guards(text):
     assert not ordinary_choices(prepared, json.loads(prepared.material_json), allow_written_time=True)
 
 
-@pytest.mark.parametrize('read_written_time', [False, True], ids=['prior-guidance', 'written-time-guidance'])
+@pytest.mark.parametrize(('thought', 'action'), (
+    ('もし掲示を確かめた後は、', '私は夕方の枠を選びました。'),
+    ('たぶん掲示を確かめた後は、', '私は夕方の枠を選びました。'),
+    ('掲示を確かめた後は。別の出来事も思い出した。', '私は夕方の枠を選びました。'),
+    ('掲示を確かめた後は、', '別の人も来ました。私は夕方の枠を選びました。'),
+    ('掲示を確かめた後は、', '同僚は夕方の枠を選びました。'),
+    ('掲示を確かめた後は、', '私は夕方の枠を選ぶつもりでした。'),
+))
+def test_written_order_requires_same_source_boundary_and_actual_self_choice(thought, action):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row in snapshot['members']:
+        row['original'].update(memo=thought, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    assert not ordinary_choices(prepared, json.loads(prepared.material_json), allow_written_order=True)
+
+
+@pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('written_time', tuple((text, '') for text in WRITTEN_TIMES), '時点の条件から理由や動機を決めません。'),
+    ('written_order', WRITTEN_ORDERS, '前後の違いから理由や動機を決めません。'),
+))
+@pytest.mark.parametrize('read_temporal_connection', [False, True], ids=['prior-guidance', 'new-guidance'])
 def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
-        choice_sql_source, monkeypatch, read_written_time):
+        choice_sql_source, monkeypatch, reading, records, guidance, read_temporal_connection):
     db = choice_sql_source
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
-    for i, text in enumerate(WRITTEN_TIMES, 1):
+    for i, (thought, action) in enumerate(records, 1):
         result = db.query('''insert into public.emotions values ($1,$2,
-            (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,'',$5,$6,$7)''',
-            [str(UUID(int=920 + i)), OWNER, 3 - i, text, ['趣味'], ['平穏'],
+            (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
+            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], ['平穏'],
              json.dumps([dict(type='平穏', strength='medium')], ensure_ascii=False)])
         assert 'code' not in result, result
 
-    if not read_written_time:
+    if not read_temporal_connection:
         variants = core.semantic_node_local_v4_ordinary_structure_variants
 
         def previous_guidance(*args, **kwargs):
-            yield from ((reading, messages) for reading, messages in variants(*args, **kwargs)
-                        if reading != 'written_time')
+            yield from ((name, messages) for name, messages in variants(*args, **kwargs) if name != reading)
 
         monkeypatch.setattr(core, 'semantic_node_local_v4_ordinary_structure_variants', previous_guidance)
     seen = []
@@ -179,8 +204,17 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         body = json.loads(request.content)
         _, phase, authored = bind_reply(body['messages'])
         seen.append(phase)
+        if phase == 'PLAN' and reading == 'written_order':
+            view, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
+            aliases = {(field, quote): cue for (field, cue), quote in choices.items()}
+            by_record = {}
+            for field in view['fields']:
+                number, quote = field['field'], field['text']
+                by_record.setdefault(field['record'], []).append(
+                    dict(evidence=[dict(field=number, quote=aliases.get((number, quote), quote))]))
+            authored['nodes'] = [dict(node_id=f'n{i}', units=units) for i, units in enumerate(by_record.values(), 1)]
         if phase == 'RELATIONS':
-            assert ('時点の条件から理由や動機を決めません。' in body['messages'][0]['content']) is read_written_time
+            assert (guidance in body['messages'][0]['content']) is read_temporal_connection
             authored.setdefault('primary_structures', [])
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(authored)))]))
@@ -191,7 +225,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 
     async def check():
         saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
-        if not read_written_time:
+        if not read_temporal_connection:
             assert saved['report_id'] is None and not saved['has_visible_content']
             assert saved['skip_reason'] == 'analysis_primary_structure_unavailable'
             return
@@ -199,11 +233,21 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         assert saved['map_context']['mapped_count'] == 2
         axis, = saved['meta']['overview']['primary_structures']
         assert axis['scope'] == 'across_records'
-        for original in WRITTEN_TIMES:
+        for original in (''.join(record) for record in records):
             assert original.replace('時は', 'ときは').replace('私は', '') in axis['description']
         assert 'ため' not in axis['description']
         edge, = saved['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+        if reading == 'written_order':
+            stored, = db.query("select private_evidence->'graph' as graph from public.analysis_observed_artifacts "
+                'where id=$1 and user_id=$2', [saved['report_id'], OWNER])['rows']
+            for i, (thought, action) in enumerate(records, 1):
+                record = str(UUID(int=920 + i))
+                node, = (node for node in stored['graph']['nodes'] if record in node['record_refs'])
+                assert {root['field_path']: root['literal_sha256'] for root in node['evidence_refs']} == {
+                    'memo': hashlib.sha256(thought.encode()).hexdigest(),
+                    'memo_action': hashlib.sha256(action.encode()).hexdigest(),
+                }
         reread = map_response_for_renderer(await ensure_map(OWNER, ensure=False, paid_only=True), 'semantic.v3')
         assert reread['report_id'] == saved['report_id']
         assert reread['content_text'] == saved['content_text'] and reread['meta'] == saved['meta']
@@ -213,7 +257,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 
 
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
-    ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'),
+    ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -222,8 +266,10 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         ('外の工事音が続いていたので', '私は窓側の席を選びませんでした。'),
         ('手帳を閉じたら、心拍が落ち着いた。', ''),
     )
-    if fresh_reading == 'written_time':
+    if fresh_reading in ('written_time', 'written_order'):
         records += tuple((text, '') for text in WRITTEN_TIMES)
+    if fresh_reading == 'written_order':
+        records += WRITTEN_ORDERS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)

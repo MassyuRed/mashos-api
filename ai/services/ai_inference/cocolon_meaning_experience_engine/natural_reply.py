@@ -509,6 +509,7 @@ class NaturalReplyInput:
     self_understanding_question_recovery: str | None = None
     recover_question_in_final_reply: bool = False
     standard_free_initial_pair: bool = False
+    plus_initial_pair: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -3149,7 +3150,8 @@ _PLUS_PRAISED_DIRECTIONS = re.compile(
 _PLUS_LOCATION_DIRECTION_REASON = re.compile(
     r'[^、，。！？\r\n]{2,24}にも[^、，。！？\r\n]{1,24}場所が伝わるか(?:確かめ|確認し)たかった')
 _PLUS_INFERRED_VERIFICATION_DRIVE = re.compile(
-    r'自分自身への厳しさ|完成度に対してどれほど真剣に向き合っているかという証')
+    r'自分自身への(?:厳しさ|期待や不安)|(?:技術や)?完成度への確認欲求|'
+    r'完成度に対してどれほど真剣に向き合っているかという証')
 
 
 def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
@@ -3891,13 +3893,59 @@ _PLUS_INFERRED_ACTION_EFFECT = (
     r'[^。！？\n]{0,40}(?:(?:気持ち|状況|考え)を整理|(?:安心|落ち着く)ため|(?:安心|落ち着く)ことができ)')
 
 
-def preserve_plus_initial_separate_action(reply, request):
-    """Receive a written reaction and a separate action without linking them."""
-    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+def _plus_initial_timed_feeling(scene):
     from .emlis_question import (
-        _FACTUAL_RECEIVED, _NAMED_PERSONAL_REASON, _NONFACT, _PLUS_RECEIVED_TIME_REACTION,
-        _PLUS_TIMED_RECEIVED_REACTION, _same_named_feeling,
+        _NONFACT, _PLUS_FACTUAL_RECEIVED, _PLUS_RECEIVED_TIME_REACTION,
+        _PLUS_TIMED_NOMINAL_REACTION, _PLUS_TIMED_RECEIVED_REACTION,
     )
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if _WRITER_RELATIVE_REASON.search(scene):
+        return None
+    timing = next((marker for marker in _PLUS_RECEIVED_TIME_REACTION.finditer(scene)
+                   if _PLUS_FACTUAL_RECEIVED.search(scene[:marker.start()])), None)
+    if timing is None:
+        return None
+    event = scene[:timing.start()]
+    reaction = (_PLUS_TIMED_RECEIVED_REACTION.fullmatch(scene[timing.start():])
+                or _PLUS_TIMED_NOMINAL_REACTION.fullmatch(scene[timing.start():]))
+    if reaction is None or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event):
+        return None
+    # Retain an explicit report as the occasion the writer received it.
+    message = re.fullmatch(r'(?P<text>[^「」『』、，,。！？\n]{1,36})と伝えられ(?:た|ました)', event)
+    if (not source_context_allows_finite_hints(scene)
+            and not (message and source_context_allows_finite_hints(message['text'], reaction[0]))):
+        return None
+    if event.endswith('ました'):
+        event = event.removesuffix('ました') + 'た'
+    surface = timing[0].rstrip('、，,')
+    when = surface.removesuffix('は').removesuffix('に')
+    if when in {'とき', '時', '際', 'あと', '後'}:
+        surface = f'{when}は'
+    feeling = scene[timing.end():].strip()
+    if feeling.endswith('でした'):
+        feeling = feeling.removesuffix('でした') + 'だった'
+    elif feeling.endswith('ました'):
+        feeling = feeling.removesuffix('ました') + 'た'
+    elif reaction['stem'] == '不安' and reaction['ending'] in {'です', 'だ'}:
+        feeling = feeling.removesuffix(reaction['ending']) + 'な'
+    else:
+        feeling = feeling.removesuffix('んです').removesuffix('です')
+    return reaction, f'{event}{surface}、{feeling}んですね。'
+
+
+_PLUS_APPRAISAL_NOUN = r'(?:不安|緊張|寂しさ|悲しさ|怖さ|重さ|喜び|嬉しさ|(?:寂しい|悲しい|怖い|不安な)?気持ち)'
+_PLUS_APPRAISAL_ACTION_BRIDGE = (
+    rf'(?:その)?{_PLUS_APPRAISAL_NOUN}(?:や{_PLUS_APPRAISAL_NOUN}){{0,2}}'
+    r'(?:を抱え(?:たまま|ながらも?|て)|の隙間から)[、，,]?\s*'
+)
+_PLUS_WRITTEN_ACTION_APPRAISAL = re.compile(r'不安|緊張|寂し|悲し|怖[いさく]|気持ち|抱え')
+
+
+def preserve_plus_initial_separate_action(reply, request):
+    """Receive the person's distinct reactions and independently written action."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .emlis_question import _NAMED_PERSONAL_REASON, _PLUS_NOMINAL_PERSONAL_REASON, _same_named_feeling
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
@@ -3911,59 +3959,47 @@ def preserve_plus_initial_separate_action(reply, request):
     current = material['current']
     action = (current.get('memo_action') or '').strip().removesuffix('。')
     performed = _PLUS_SEPARATE_ACTION.fullmatch(action)
-    if (performed is None or _PLUS_ACTION_LINK.search(action)
-            or not _bounded_structural_action_endpoint(action)
-            or not source_context_allows_finite_hints(action)):
+    if (performed is None or _PLUS_ACTION_LINK.search(action) or _PLUS_WRITTEN_ACTION_APPRAISAL.search(action)
+            or not _bounded_structural_action_endpoint(action) or not source_context_allows_finite_hints(action)):
         return reply
     action_object = performed['object']
-    scene, _, explanation = (current.get('memo') or '').strip().partition('。')
-    timing = next((marker for marker in _PLUS_RECEIVED_TIME_REACTION.finditer(scene)
-                   if _FACTUAL_RECEIVED.search(scene[:marker.start()])), None)
-    if timing is None or action_object in scene + explanation or _WRITER_RELATIVE_REASON.search(scene):
+    memo = (current.get('memo') or '').strip()
+    scene, _, remaining = memo.partition('。')
+    if action_object in memo:
         return reply
-    event = scene[:timing.start()]
-    reaction = _PLUS_TIMED_RECEIVED_REACTION.fullmatch(scene[timing.start():])
-    if reaction is None or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event):
+    primary = _plus_initial_timed_feeling(scene)
+    if primary is None:
         return reply
-    # A quoted fact remains a report. This writer received the message, and
-    # repeating that whole verbatim event need not adopt what was reported.
-    notification = re.fullmatch(r'(?P<message>[^「」『』、，,。！？\n]{1,36})と伝えられ(?:た|ました)', event)
-    if (not source_context_allows_finite_hints(scene)
-            and not (notification and source_context_allows_finite_hints(notification['message'], reaction[0]))):
-        return reply
-    action_mention = rf'{re.escape(action_object)}を[^。！？\n]{{2,36}}?'
-    feeling_noun = re.escape(reaction['stem'] + 'さ')
-    carried_feeling = (rf'その{feeling_noun}を抱えたまま[、，,]\s*{action_mention}'
-                       r'(?:その)?(?:一瞬|瞬間)の重み')
-    visible = _top_level_text(reply.text) or ''
-    inferred_action = [rf'{action_mention}{_PLUS_INFERRED_ACTION_EFFECT}', carried_feeling]
-    source_text = scene + explanation + action
-    if '決意' not in source_text:
-        inferred_action.append(rf'その気持ちのせいか[、，,]\s*{action_mention}という行動も[、，,]'
-                               r'[^。！？\n]{0,30}静かな決意')
-    if explanation and '距離' not in source_text:
-        inferred_action.append(rf'{action_mention}行動の間に[、，,]?\s*(?:少し)?距離が生まれ')
-    if not any(re.search(claim, visible) for claim in inferred_action):
-        return reply
-    if explanation:
-        named_reason = _NAMED_PERSONAL_REASON.fullmatch(explanation)
-        reason = re.fullmatch(
-            rf'{re.escape(reaction["stem"] + reaction["ending"])}(?:のは|理由は)' + _HISTORY_REASON_CLAUSE,
-            explanation)
+    reaction, text = primary
+    secondary = _plus_initial_timed_feeling(remaining.removesuffix('。')) if remaining else None
+    if secondary:
+        text += secondary[1]
+    elif remaining:
+        nominal = reaction['stem'] in {'不安', '緊張'}
+        reason_pattern = _PLUS_NOMINAL_PERSONAL_REASON if nominal else _NAMED_PERSONAL_REASON
+        named_reason = reason_pattern.fullmatch(remaining)
+        reason = re.fullmatch((r'[^、，,。！？\n]{2,32}(?:のは|理由は)' if nominal else
+                               rf'{re.escape(reaction["stem"] + reaction["ending"])}(?:のは|理由は)')
+                              + _HISTORY_REASON_CLAUSE, remaining)
         if (named_reason is None or reason is None or not _same_named_feeling(reaction, named_reason)
                 or _WRITER_RELATIVE_REASON.search(reason['reason'])
                 or not source_context_allows_finite_hints(reason['reason'])):
             return reply
-        cause = reason['reason'] + 'から、'
-    else:
-        cause = ''
-    if event.endswith('ました'):
-        event = event.removesuffix('ました') + 'た'
-    feeling = scene[timing.end():].strip().removesuffix('んです').removesuffix('です')
+        text = reason['reason'] + 'から、' + text
+    action_mention = rf'{re.escape(action_object)}を[^。！？\n]{{2,36}}?'
+    visible = _top_level_text(reply.text) or ''
+    inferred_action = [rf'{action_mention}{_PLUS_INFERRED_ACTION_EFFECT}',
+                       rf'{_PLUS_APPRAISAL_ACTION_BRIDGE}{action_mention}']
+    source_text = memo + action
+    if '決意' not in source_text:
+        inferred_action.append(rf'その気持ちのせいか[、，,]\s*{action_mention}という行動も[、，,]'
+                               r'[^。！？\n]{0,30}静かな決意')
+    if remaining and secondary is None and '距離' not in source_text:
+        inferred_action.append(rf'{action_mention}行動の間に[、，,]?\s*(?:少し)?距離が生まれ')
+    if not any(re.search(claim, visible) for claim in inferred_action):
+        return reply
     closing = 'ね。' if action.endswith('ました') else 'んですね。'
-    when = timing[0].rstrip('、，,').removesuffix('は').removesuffix('に')
-    link = '直後' if when == '直後' else f'{when}は'
-    return replace(reply, text=f'{cause}{event}{link}、{feeling}んですね。{action}{closing}')
+    return replace(reply, text=f'{text}{action}{closing}')
 
 
 _WRITTEN_UNCONCERNED_REACTION = re.compile(
@@ -4872,8 +4908,24 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
         f"ご自身は、{source['concern']}、とても不安なのですね。"))
 
 
+_FREE_REMEMBERED_AFTER_VISIT = re.compile(
+    r'(?P<visit>[^。！？、，「」『』がはもを\r\n]{2,60}[にへ](?:立ち寄り|寄り|行き))ました。\s*'
+    r'(?P<memory>[^。！？「」『』を\r\n]{3,80})を思い出して[、，]?'
+    r'(?P<feeling>(?:少し|とても|かなり)?(?:寂し|さびし|悲し)かった)(?:です)?。')
+_FREE_UNCERTAIN_PRESENTATION = re.compile(
+    r'(?P<occasion>[^。！？、，\r\n]{1,30}(?:共有会|報告会|発表会|振り返り会)で)'
+    r'(?P<waiting>(?:話す順番|発表の順番|発言の順番)が来るまで)不安でした。\s*'
+    r'(?P<question>[^。！？、，\r\n]{1,45}(?:伝えられ|話せ|説明でき|発表でき)たか)はまだ分かりません。')
+_FREE_MEMORY_WEATHER = re.compile(r'(?P<time>雨の日|雪の日|晴れた日|風の強い日)に')
+_FREE_PRESENTATION_ADDED_REACTION = re.compile(
+    r'不確かさが心に残|(?:勇気ある|勇気のある)行動|'
+    r'不安を抱えながらも?[、，]?\s*(?:発表|報告|説明|発言)に臨ん|'
+    r'Emlis[ \t]*は[、，]?[ \t]*しっかり記録しました')
+
+
 def standard_free_initial_pair_source(original):
     """Keep the ordinary writer for short, explicitly timed or attributed feelings."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     memo = (original.get('memo') or '').strip()
@@ -4885,27 +4937,52 @@ def standard_free_initial_pair_source(original):
         return bool(feelings and _FREE_EVENING_ACTION.fullmatch(action)
                     and not _INITIAL_AUTHORED_CALM.search(memo + action)
                     and source_context_allows_finite_hints(*feelings.groups(), action))
-    if (original.get('emotions') != ['不安'] or action
-            or original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]):
+    if action:
+        return False
+    if original.get('emotions') == ['悲しみ']:
+        visit = _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo)
+        return bool(visit and source_context_allows_finite_hints(visit['visit'], visit['memory']))
+    if original.get('emotions') != ['不安']:
+        return False
+    presentation = _FREE_UNCERTAIN_PRESENTATION.fullmatch(memo)
+    if (presentation and _top_level_text(memo) == memo
+            and not re.search(r'[がはもを]', presentation['occasion'])
+            and source_context_allows_finite_hints(presentation['occasion'])):
+        return True
+    if original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]:
         return False
     speech = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
     return bool(speech and speech['speaker'] not in _FREE_FIRST_PERSON_SPEAKERS)
-
-
-_FREE_UNCERTAIN_PRESENTATION = re.compile(
-    r'(?P<occasion>[^。！？、，\r\n]{1,30}(?:共有会|報告会|発表会)で)'
-    r'(?P<waiting>話す順番が来るまで)不安でした。\s*'
-    r'(?P<question>[^。！？、，\r\n]{1,45}伝えられたか)はまだ分かりません。')
 
 
 def _preserve_free_uncertain_presentation(reply, original, visible):
     if original.get('emotions') != ['不安'] or (original.get('memo_action') or '').strip():
         return reply
     source = _FREE_UNCERTAIN_PRESENTATION.fullmatch((original.get('memo') or '').strip())
-    if not source or not re.search(r'不確かさが心に残|(?:勇気ある|勇気のある)行動', visible):
+    if not source or not _FREE_PRESENTATION_ADDED_REACTION.search(visible):
         return reply
     return replace(reply, text=(f"{source['occasion']}{source['waiting']}不安だったのですね。"
                                 f"{source['question']}は、まだ分からないのですね。"))
+
+
+def _preserve_free_memory_weather(reply, original, visible):
+    """Keep a remembered day's weather at the authored occasion."""
+    if original.get('emotions') != ['悲しみ'] or (original.get('memo_action') or '').strip():
+        return reply
+    memo = (original.get('memo') or '').strip()
+    source = _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo)
+    if not source or not source['visit'].startswith('帰り道に'):
+        return reply
+    remembered = _FREE_MEMORY_WEATHER.match(source['memory'])
+    if not remembered:
+        return reply
+    moved_weather = f"{remembered['time']}の帰り道"
+    if moved_weather not in visible or moved_weather in memo:
+        return reply
+    # 寄り・立ち寄り・行き all end in った in the plain past form.
+    visited = source['visit'][:-1] + 'った'
+    return replace(reply, text=(f"{visited}のですね。"
+                                f"{source['memory']}を思い出して、{source['feeling']}のですね。"))
 
 
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
@@ -5011,6 +5088,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if received != reply:
                 return received
             received = _preserve_free_uncertain_presentation(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_memory_weather(reply, original, visible)
             if received != reply:
                 return received
         received = _preserve_past_joy_and_current_loneliness(reply, original)
@@ -7030,6 +7110,8 @@ class SelfHostedNaturalReplySource:
                     and (request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION
                          or request.standard_free_initial_pair)
                 ) else {}
+                if self.model == QWEN_9B_NATURAL_ALIAS and request.plus_initial_pair:
+                    batch_option = {"emlis_plus_initial_pair": True}
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
                     json={"model": self.model, "messages": build_natural_reply_messages(

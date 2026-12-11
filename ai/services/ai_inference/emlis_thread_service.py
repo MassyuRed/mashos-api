@@ -1710,8 +1710,8 @@ class EmlisThreadService:
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
-            SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
-            SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION,
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION,
             SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
@@ -1963,6 +1963,11 @@ class EmlisThreadService:
             standard_free_initial_pair=(prior is None and free_reception and not current_only
                 and not correcting and not has_reply_history and voice_version == CURRENT_RECEPTION_VOICE_VERSION
                 and standard_free_initial_pair_source(snapshot['original'])),
+            plus_initial_pair=(prior is None and (plus_initial_reply or plus_question_opening)
+                and not correcting and not t['issued_count'] and not t.get('latest_answer_event_id')
+                and not t['data'].get('natural_question_stop')
+                and writer_context in {SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}
+                and '自己理解' not in (snapshot['original'].get('emotions') or ())),
             pre_question_concern_anchor=concern_anchor,
             pre_question_standalone_feeling=(plus_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),

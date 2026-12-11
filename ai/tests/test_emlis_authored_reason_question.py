@@ -522,3 +522,61 @@ def test_plus_questions_a_precise_polite_uncertainty(natural_questions, qdb, mon
     assert started['issued_count'] == 1
     assert started['pending_question']['text'] == '「どんな相手だと話したくなるか」について、思い当たる場面があれば聞かせてもらえますか？'
     assert run(owner.get(user, parent)) == started
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'event'), [
+    ('plus', '稽古の代役を頼まれた瞬間に、少し怖かった。', '', '稽古の代役を頼まれた'),
+    ('plus', '放送の当番を頼まれた後で、少し怖かった。', '', '放送の当番を頼まれた'),
+    ('plus', '見学の担当を知らされた場面で、少し寂しかった。', '', '見学の担当を知らされた'),
+    ('plus', '送迎を引き受けるよう頼まれた途端に少し怖かった。', '', '送迎を引き受けるよう頼まれた'),
+    ('plus', '模擬店の会計を依頼されたとき、少し怖かった。', '', '模擬店の会計を依頼された'),
+    ('plus', '放送の進行係に指名された直後、少し不安でした。', '', '放送の進行係に指名された'),
+    ('plus', '発表順の変更を知らされた際、少し緊張しました。', '', '発表順の変更を知らされた'),
+    ('plus', '同僚に訪問を頼まれたとき、少し不安になりました。', '', '同僚に訪問を頼まれた'),
+    ('plus', '先週、勉強会の発表を頼まれたとき、少し怖かった。', '', '先週、勉強会の発表を頼まれた'),
+    ('plus', '展示会の司会を任された。そのとき、少し怖かった。', '', '展示会の司会を任された'),
+    ('plus', '清掃の当番を頼まれた。そのとき、少し寂しかった。', '本を棚に戻しました。', '清掃の当番を頼まれた'),
+    ('plus', '駅の案内係を任された途端、少し怖かった。怖かったのは、駅で案内するのが初めてだったからです。', '', None),
+    ('plus', '同僚に訪問を頼まれたとき、少し不安になりました。不安になったのは、面会したことがないからです。', '', None),
+    ('plus', '発表順の変更を知らされた際、少し緊張しました。', '緊張したのは、話す時間が短くなったからです。', None),
+    ('plus', '展示会の司会を任された。そのとき、少し怖かった。'
+     '怖かったのは、最初に話す内容が決まっていなかったからです。', '', None),
+    ('plus', '展示会の司会を任された。そのとき、少し怖かった。', '怖かったのは、原稿が手元にないからです。', None),
+    ('plus', '展示会の司会を任された。帰宅してから、少し怖かった。', '', None),
+    ('plus', '妹は展示会の司会を任された。そのとき、少し怖かったそうです。', '', None),
+    ('plus', '部長が作業の進行係に指名された直後、少し不安だったそうです。', '', None),
+    ('plus', 'もし稽古の代役を頼まれた瞬間に、少し怖くなったらどうするか考えた。', '', None),
+    ('plus', '放送の当番を頼まれた瞬間、放送室の場所を書き留めました。', '', None),
+    ('free', '稽古の代役を頼まれた瞬間に、少し怖かった。', '', None),
+], ids=['moment', 'after', 'occasion', 'onset', 'requested', 'nominated', 'nervous', 'became-anxious',
+        'authored-date', 'separate-reaction', 'separate-reaction-and-action', 'timed-known',
+        'anxiety-known', 'nerves-known', 'paired-reason-in-memo', 'paired-reason-in-action',
+        'separate-time', 'reported-actor', 'third-party', 'hypothetical', 'action-only', 'free'])
+def test_plus_uses_the_authored_time_and_reaction_to_choose_a_question(
+        natural_questions, qdb, monkeypatch, tier, memo, action, event):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply('聞かせてくださったことを受け取りました。',
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == int(event is not None)
+    assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
+    assert run(owner.get(user, parent)) == started
+    if event is None:
+        assert started['state'] == 'COMPLETED' and started['pending_question'] is None and len(calls) == 1
+        return
+    question = started['pending_question']
+    assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+    answered = 'その時は、準備の時間が足りるか分からなかったです。'
+    completed = run(answer(owner, user, started, answered))
+    assert (completed['state'], completed['issued_count'], completed['pending_question']) == ('COMPLETED', 1, None)
+    entry, = [event for event in completed['timeline'] if event['kind'] == 'ANSWER']
+    assert (entry['question_id'], entry['text']) == (question['question_id'], answered)
+    assert run(owner.get(user, parent)) == completed
+    assert len(calls) == 2

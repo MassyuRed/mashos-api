@@ -196,6 +196,48 @@ def test_piece_rereads_separate_complete_thought_paragraphs_with_untyped_stops(
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize('tier, paragraphs, action, draft, eligible', [
+    ('free', ['予定したベンチが空いていなかった。それでも、駅前で少し休みました。'],
+     '', None, True),
+    ('plus', ['電車が遅れて本は読めなかった。それでも、イヤホンで音楽を聴きました。'],
+     '帰宅後に傘を干しました。', None, True),
+    ('plus', ['私は次の朗読も続けたい。練習では声が出なかった。それでも、最後まで会場にいました。'],
+     '', None, True),
+    ('plus', ['練習ではうまく歌えなかった。それでも、最後まで歌いました。'],
+     '', ['練習ではうまく歌えなかった。だから、最後まで歌いました。'], False),
+    ('plus', ['電車が遅れて本は読めなかった。それでも、イヤホンで音楽を聴きました。'],
+     '', ['電車が遅れて本は読めた。それでも、イヤホンで音楽を聴きました。'], False),
+    ('free', ['練習ではうまく歌えなかった。それでも、最後まで歌いました。'],
+     '', ['最後まで歌いました。練習ではうまく歌えなかった。'], False),
+    ('free', ['駅前で少し休みました。それでも、それで予定を決めました。'],
+     '', None, False),
+    ('free', ['それでも、駅前で少し休みました。'], '', None, False),
+    ('plus', ['駅前で少し休めなかった。', 'それでも、電車に乗りました。'], '', None, False),
+])
+def test_piece_rereads_a_concession_with_its_written_context(
+        saved_piece_db, monkeypatch, tier, paragraphs, action, draft, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    record = dict(id='saved-thought-concessive',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n'.join(paragraphs), memo_action=action, category=['生活'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], draft or paragraphs,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if eligible:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == paragraphs
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+    else:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert len(seen) == 1
+    if eligible:
+        slot = seen[0]['prepared']['control']['content_selection']['field_slots']['memo_0']
+        assert slot['preserve_source_surface'] is True and 'editorial_choices' not in slot
+
+
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):
     seen = []
     recorded = os.environ.get('PIECE_MODEL_RECORDED_DIR')

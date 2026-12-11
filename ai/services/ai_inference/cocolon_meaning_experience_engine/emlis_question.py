@@ -63,13 +63,21 @@ _RECEIVED_REACTION_FEELING = rf"{_RECEIVED_REACTION_OPEN}{_NAMED_FEELING}(?:で�
 _RECEIVED_REACTION = re.compile(
     rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,]){_RECEIVED_REACTION_FEELING}"
 )
-_PLUS_RECEIVED_TIME_LINK = r"(?:とき|時|際|直後|あと|後)(?:(?:には|に|は)[、，,]?|[、，,])"
+_PLUS_RECEIVED_TIME_LINK = (
+    r"(?:(?:とき|時|際|直後|あと|後|瞬間|途端)(?:(?:には|に|は)[、，,]?|[、，,])"
+    r"|(?:あと|後|場面)で[、，,]?)"
+)
+_PLUS_RECEIVED_DATE_PREFIX = re.compile(r"^(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*")
+_PLUS_NEXT_RECEIVED_TIME = re.compile(r"その(?:とき|時|直後)(?=[、，,には])")
 _PLUS_RECEIVED_TIME_REACTION = re.compile(_PLUS_RECEIVED_TIME_LINK)
 _PLUS_TIMED_RECEIVED_REACTION = re.compile(rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_FEELING}")
 _PLUS_TIMED_NOMINAL_REACTION = re.compile(
-    rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_OPEN}(?P<stem>不安)(?P<ending>だった|でした|です|だ)"
+    rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_OPEN}"
+    r"(?P<stem>不安(?=だ|で|に)|緊張(?=し))(?P<ending>になりました|になった|だった|でした|です|だ|しました|した)"
 )
-_PLUS_NOMINAL_REASON_LEAD = r"(?P<stem>不安)(?P<ending>だった|な)(?:のは|理由は)"
+_PLUS_NOMINAL_REASON_LEAD = (
+    r"(?P<stem>不安(?=だ|な|に)|緊張(?=し))(?P<ending>になった|だった|な|した)(?:のは|理由は)"
+)
 _PLUS_NOMINAL_PERSONAL_REASON = re.compile(
     rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_PLUS_NOMINAL_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
 )
@@ -80,7 +88,7 @@ _NAMED_PERSONAL_REASON = re.compile(
 _NAMED_REASON_MENTION = re.compile(_NAMED_REASON_LEAD)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
-_PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され)"
+_PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され|依頼され|指名され)"
 _PLUS_RECEIVED_EVENT = re.compile(rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}")
 _PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}(?:た|ました)$")
 _PLUS_OWNED_RECEIPT = re.compile(
@@ -548,7 +556,10 @@ def _same_named_feeling(first, second):
     first_stem = _FEELING_ALIASES.get(first['stem'], first['stem'])
     second_stem = _FEELING_ALIASES.get(second['stem'], second['stem'])
     if first_stem == second_stem == '不安':
-        return second['ending'] == ('だった' if first['ending'] in {'だった', 'でした'} else 'な')
+        past = first['ending'] in {'だった', 'でした', 'になった', 'になりました'}
+        return (second['ending'] != 'な') == past
+    if first_stem == second_stem == '緊張':
+        return first['ending'] in {'した', 'しました'} and second['ending'] == 'した'
     return first_stem == second_stem and first['ending'] == second['ending']
 
 
@@ -567,7 +578,7 @@ def _states_received_reaction_reason(region, event, reason_text, *, allow_linked
         reason_text = reason_text[:sentence_end.end()]
     if allow_linked and _LINKED_PERSONAL_REASON.fullmatch(reason_text):
         return True
-    reason_pattern = _PLUS_NOMINAL_PERSONAL_REASON if reaction['stem'] == '不安' else _NAMED_PERSONAL_REASON
+    reason_pattern = _PLUS_NOMINAL_PERSONAL_REASON if reaction['stem'] in {'不安', '緊張'} else _NAMED_PERSONAL_REASON
     reason = reason_pattern.fullmatch(reason_text)
     return bool(reason and _same_named_feeling(reaction, reason))
 
@@ -679,6 +690,29 @@ def _plus_received_by_current_user(nucleus, event):
     return not re.search(r'[はがも]', remaining) or bool(_PLUS_OWNED_RECEIPT.fullmatch(remaining))
 
 
+def _next_received_reaction(nucleus, event, source, source_spans, source_positions, reactions):
+    # A separate sentence can pin the author's reaction to the immediately
+    # preceding event by explicitly saying "そのとき" or "その直後".
+    if (nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
+            or len(nucleus.source_span_ids) != 1 or not _PLUS_FACTUAL_RECEIVED.search(event)
+            or not _plus_received_by_current_user(nucleus, event)):
+        return None
+    position = source_positions[nucleus.source_span_ids[0]]
+    if position + 1 == len(source_spans):
+        return None
+    first, following = source_spans[position:position + 2]
+    if (first.raw_text != event or following.source_field != first.source_field
+            or not re.fullmatch(r'[。．.]\s*', source[first.end_index:following.start_index])
+            or not _PLUS_NEXT_RECEIVED_TIME.match(following.raw_text)):
+        return None
+    bound = tuple(r for r in reactions if r.source_span_ids == (following.span_id,)
+                  and r.grounding_kind == 'explicit' and r.retention == 'required'
+                  and r.semantic_frame.actor == 'current_user')
+    if len(bound) != 1:
+        return None
+    return first, following, bound
+
+
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
@@ -724,15 +758,27 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if not reactions and not plus_received:
         return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
     received_event = _PLUS_RECEIVED_EVENT if plus_received else _RECEIVED_EVENT
+    source_spans = tuple(resolver.resolve(s) for s in resolver.span_ids)
+    source_positions = {span.span_id: index for index, span in enumerate(source_spans)}
     for nucleus in plan.nuclei:
         if not set(nucleus.source_fields) & {"memo", "memo_action"}:
             continue
         anchor = final_reception_source_anchor_text(nucleus.nucleus_id, index, resolver)
         if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
+        source = original.normalized_current_input[nucleus.source_fields[0]]
+        received_pair = (_next_received_reaction(nucleus, anchor, source, source_spans, source_positions, reactions)
+                         if plus_received and len(nucleus.source_fields) == 1 else None)
+        evidence_spans = nucleus.source_span_ids
+        if received_pair:
+            first, following, _ = received_pair
+            anchor += following.raw_text.removeprefix('その')
+            evidence_spans = (first.span_id, following.span_id)
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
-        event = _RECEIVED_SCENE_SEPARATOR.split(anchor, maxsplit=1)[0]
+        date = _PLUS_RECEIVED_DATE_PREFIX.match(anchor) if plus_received else None
+        start = date.end() if date else 0
+        event = anchor[:start] + _RECEIVED_SCENE_SEPARATOR.split(anchor[start:], maxsplit=1)[0]
         factual_received = _FACTUAL_RECEIVED
         reaction_pattern = _RECEIVED_REACTION
         if plus_received:
@@ -757,8 +803,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 or any(c in event for c in "「」『』\n")
                 or re.match(r"^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)", event)):
             continue
-        bound_reactions = tuple(r for r in reactions
-                                if set(r.source_span_ids) & set(nucleus.source_span_ids))
+        bound_reactions = (received_pair[2] if received_pair else tuple(
+            r for r in reactions if set(r.source_span_ids) & set(nucleus.source_span_ids)))
         if not bound_reactions:
             # A required whole clause can use its field's event/action role
             # while still explicitly containing the person's reaction.
@@ -768,7 +814,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                     or len(nucleus.source_span_ids) != 1 or any(char in anchor for char in '「」『』')):
                 continue
             bound_reactions = (nucleus,)
-        region = " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
+        region = anchor if received_pair else " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
         if _PERSONAL_MEANING.search(region):
             continue
         # The two fields can describe the same reaction. A reason before the
@@ -776,23 +822,26 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         # Keep already issued questions canonical when validating an answer.
         check_new_reason = q3 and respect_control
         reaction_region = region.strip().rstrip("。．.")
+        authored_region = reaction_end = reaction_region
+        if received_pair:
+            authored_region = source[first.start_index:following.end_index]
+            reaction_end = following.raw_text
         if check_new_reason:
             if (nucleus.source_fields == ("memo",)
-                    and reaction_region == texts[0].strip().rstrip("。．.")
+                    and authored_region == texts[0].strip().rstrip("。．.")
                     and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
                          or _states_received_reaction_reason(reaction_region, event, texts[1].strip(),
                                                             reaction_pattern=reaction_pattern))):
                 continue
             if (nucleus.source_fields == ("memo_action",)
-                    and reaction_region == texts[1].strip().rstrip("。．.")
+                    and authored_region == texts[1].strip().rstrip("。．.")
                     and _states_received_reaction_reason(reaction_region, event, texts[0].strip(),
                                                          allow_linked=False, reaction_pattern=reaction_pattern)):
                 continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
         # occasions cannot suppress it merely by sharing an input field.
-        source_spans = tuple(resolver.resolve(s) for s in resolver.span_ids)
-        last = max(i for i, s in enumerate(source_spans) if s.span_id in nucleus.source_span_ids)
+        last = max(source_positions[span] for span in evidence_spans)
         if last + 1 < len(source_spans):
             following = source_spans[last + 1]
             if following.source_field in nucleus.source_fields:
@@ -803,7 +852,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 named_reason = (_NAMED_REASON_MENTION.search(following.raw_text)
                                 or (plus_received and _PLUS_NOMINAL_REASON_MENTION.search(following.raw_text)))
                 # A reason for a different feeling cannot explain this scene.
-                adjacent_reaction = preceding_sentence == reaction_region
+                adjacent_reaction = preceding_sentence == reaction_end
                 requires_reason_binding = q3 and adjacent_reaction and reaction and named_reason
                 if (not requires_reason_binding and _PERSONAL_MEANING.search(following.raw_text)
                         and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
@@ -818,7 +867,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             continue
         if (respect_control or q3) and target in control.asked_target_refs:
             continue
-        evidence = tuple(resolver.qualified_ref(s).evidence.evidence_id for s in nucleus.source_span_ids)
+        evidence = tuple(resolver.qualified_ref(s).evidence.evidence_id for s in evidence_spans)
         affected = tuple(dict.fromkeys((nucleus.nucleus_id, *(r.nucleus_id for r in bound_reactions))))
         decision = EmlisQuestionDecisionV1(
             "ASK", target, "PERSONAL_RECEIVED_MEANING", evidence,

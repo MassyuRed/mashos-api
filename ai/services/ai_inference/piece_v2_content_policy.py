@@ -746,7 +746,7 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
     full; an unchanged opaque substring is not a general semantic admission.
     """
     from collections import Counter
-    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact, _saved_memo_concessions
     from cocolon_meaning_experience_engine.piece_refined import (
         PieceRefinedMeaning, PieceRefinedPlan, PieceCorrectedSourceSnapshot, refined_source_ref,
         refined_meaning_parts, refined_source_roles, validate_feeling_circumstance_body,
@@ -800,6 +800,12 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
         offset += len(source_blocks)
         if len(blocks) != len(source_blocks):
             raise unavailable('piece_model_block_partition')
+        # Keep both clauses and their written connective together through
+        # model review and through the final editorial realization.
+        concessions = _saved_memo_concessions(part)
+        if concessions and any(source != output and any(node_id in concessions for node_id in group)
+                for group, source, output in zip(child_plan.block_node_ids, source_blocks, blocks, strict=True)):
+            raise unavailable('piece_model_meaning_unassessed_or_changed')
         exact_answer = (type(part) is PieceDeepInsightAnswerMeaning and part.bound_complete_clause
                         or type(meaning) is PieceRefinedMeaning and part is meaning.supplemental
                         and bool(answered_wish_clauses(meaning.source)))
