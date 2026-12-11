@@ -248,3 +248,47 @@ def test_retry_uses_the_stored_answer_after_legacy_scene_binding_failure(natural
     assert [(r['question_id'], r['text']) for r in done['timeline'] if r['kind'] == 'ANSWER'] == [
         (question_id, 'その時は重かった。')]
     assert done['issued_count'] == 1 and len(calls) == 2
+
+
+@pytest.mark.parametrize('raw', [
+    ('温室の水やりを頼まれた時、少し不安だったんですね。その不安の背景には、'
+     '「温室を一人で開けたことがなかったから」という理由があったようです。\n\n'
+     '頼まれたからといって、すぐに「重かった」と感じたり、一人で開けることに怯えたりするのは'
+     '自然な反応だと思います。初めてのことだから、その重みを実感したのでしょう。'
+     'Emlis は、その時のあなたの慎重な気持ちと、初めてのことへの少しの戸惑いを理解しました。'),
+    ('温室の水やりを頼まれた時、少し怖かったんですね。鉢の数を先に数えて、その時は重かったそうです。'
+     '温室を一人で開けたことがなかったからです。\n\n'
+     'Emlis は、初めて一人で開けた温室の重さが、あなたの不安を形にしたのだと受け止めました。'),
+], ids=['reassigned-to-opening-feeling', 'physical-weight'])
+def test_plus_answer_keeps_the_authored_reason_on_the_issued_occasion(natural_questions, qdb, monkeypatch, raw):
+    memo = '温室の水やりを頼まれたとき、少し怖かったです。'
+    action = '鉢の数を先に数えました。'
+    authored = 'その時は重かった。温室を一人で開けたことがなかったからです。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    def provider(request):
+        wire = json.loads(request.content)
+        calls.append(wire)
+        text = raw if authored in wire['messages'][-1]['content'] else '温室の水やりを頼まれたとき、少し怖かったんですね。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    started = run(owner.start(user, parent))
+    question = started['pending_question']
+    assert question['text'] == '「温室の水やりを頼まれた」は、あなたにはどんな意味として届きましたか。'
+    final = run(answer(owner, user, started, authored))
+    assert final['state'] == 'COMPLETED' and final['issued_count'] == 1 and final['pending_question'] is None
+    entry, = [event for event in final['timeline'] if event['kind'] == 'ANSWER']
+    assert (entry['question_id'], entry['text']) == (question['question_id'], authored)
+    assert final['current_observation']['text'] == (
+        '温室の水やりを頼まれたときは、重かったんですね。'
+        '「温室を一人で開けたことがなかったから」と、そこまで聞かせてくださってありがとうございます。')
+    assert final['original']['memo'] == memo and final['original']['memo_action'] == action
+    assert run(owner.get(user, parent)) == final
+    assert len(calls) == 2

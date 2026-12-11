@@ -1704,6 +1704,7 @@ class EmlisThreadService:
             ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
             CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
+            compact_free_initial_source,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
@@ -1895,10 +1896,8 @@ class EmlisThreadService:
                 and t['data'].get('started_tier') == snapshot['tier'] and (free_reception or concern_reception)
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             voice_version = CURRENT_RECEPTION_VOICE_VERSION
-            current = snapshot['original']
             if (free_reception and self.concise_free_initial_reply
-                    and len(current.get('emotions') or ()) == 1
-                    and sum(len(current.get(field) or '') for field in ('memo', 'memo_action')) <= 180):
+                    and compact_free_initial_source(snapshot['original'])):
                 voice_version = FREE_SOURCE_BOUND_VOICE_VERSION
         if voice_version is not None and voice_version not in RECIPIENT_VOICE_VERSIONS:
             raise NaturalReplyError("natural_reply_writer_identity_changed")
@@ -2050,7 +2049,7 @@ class EmlisThreadService:
                     preserved = preserve_received_choice_with_history(
                         preserved, material, prepared_meaning, thread_request)
                 if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
-                    preserved = preserve_received_answer_reason(preserved, material)
+                    preserved = preserve_received_answer_reason(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)

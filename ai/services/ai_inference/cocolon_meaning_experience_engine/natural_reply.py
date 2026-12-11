@@ -6184,16 +6184,46 @@ _RECEIVED_ANSWER_REASON = re.compile(
     r'(?P<occasion>[^。！？、，\r\n]+?)(?:とき|時)は[、，]?[ \t]*'
     r'(?P<feeling>[一-鿿々ぁ-ゖ]{1,16}かった)(?:です)?。\s*'
     r'(?P<reason>[^。！？\r\n]{1,80})からです。?')
+_BOUND_OCCASION_ANSWER_REASON = re.compile(
+    r'その(?:時|とき)は[、，]?[ \t]*'
+    r'(?P<feeling>[一-鿿々ぁ-ゖ]{1,16}かった)(?:です)?。[ \t]*'
+    r'(?P<reason>[^。！？\r\n]{1,80})からです。?')
+_RECEIVED_QUESTION_SCENE = re.compile(
+    r'「(?P<scene>[^。！？「」『』\r\n]{1,48})」は、あなたにはどんな意味として届きましたか。')
 _UNWRITTEN_RECEIVED_ANSWER = re.compile(r'プレッシャー|未練|喜びを遮る壁')
 
 
-def preserve_received_answer_reason(reply, request):
-    """Use an explicitly answered reason when the draft invents an interpretation."""
+def preserve_received_answer_reason(reply, request, prepared=None):
+    """Keep an explicitly answered reason with what was felt in the issued scene."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_answer_update import _FEELING
 
     if reply.model != QWEN_9B_NATURAL_ALIAS:
         return reply
+    if prepared is not None:
+        thread = prepared.thread
+        control = thread.control
+        questions = control.question_control_context
+        question = questions.pending_question
+        if (question is not None and questions.issued_questions == (question,)
+                and question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
+                and len(thread.answers) == 1 and not control.admitted_history
+                and not control.interpretation_corrections and not control.frame_feedback_sources):
+            answer, = thread.answers
+            written = answer.source.answer_text_private.strip()
+            scene = _RECEIVED_QUESTION_SCENE.fullmatch(question.prompt_private)
+            reaction = _BOUND_OCCASION_ANSWER_REASON.fullmatch(written)
+            # The previously validated question names the referent of 「その時」.
+            # Preserve the author's exact wording of the feeling and reason.
+            if (answer.source.question_id == question.question_id and scene is not None
+                    and reaction is not None and _FEELING.fullmatch(reaction['feeling'])
+                    and _top_level_text(written) == written):
+                response = (f'{scene["scene"]}ときは、{reaction["feeling"]}んですね。'
+                            f'「{reaction["reason"]}から」と、そこまで聞かせてくださってありがとうございます。')
+                try:
+                    return validate_reply(replace(reply, text=response), request)
+                except NaturalReplyError:
+                    return reply
     additions = _UNWRITTEN_RECEIVED_ANSWER.findall(_top_level_text(reply.text) or '')
     if not additions:
         return reply
@@ -6420,6 +6450,24 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
     if check_initial_availability:
         _validate_initial_availability_reply(reply.text, json.loads(request.material_json), writer)
     return reply
+
+
+def compact_free_initial_source(original):
+    """Use the short writer for a single explicit feeling and a separate completed action."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if (not memo or not action or len(memo) + len(action) > 178
+            or re.search(r'[。．.!！？?\r\n「」『』]', memo + action)
+            or _top_level_text(memo) != memo or _top_level_text(action) != action
+            or re.search(r'のに|けれど|けど|一方|思っていたより|(?:原因|理由)', memo)
+            or re.search(r'[いただ]から|ために|ので|安心|不安|気持ち|悲し|嬉し|うれし|したい', action)
+            or not re.search(r'(?:ました|した|見た|めた|すいだ|聞いた|置いた|開けた)\Z', action)):
+        return False
+    emotions = original.get('emotions')
+    return ((emotions == ['喜び'] and re.search(r'(?:て|で|から|ので)[、，,]?(?:嬉し|うれし)かった(?:です)?\Z', memo))
+            or (emotions == ['不安'] and re.search(r'か[、，,]?(?:少し|ちょっと)不安(?:です|でした|だった)?\Z', memo)))
 
 
 def _compact_free_reception(text, request):
