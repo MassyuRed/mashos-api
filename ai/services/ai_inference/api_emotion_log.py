@@ -22,7 +22,7 @@ from api_follow import (
     _emotion_log_feed_head_created_at_for_viewer,
     _extract_bearer_token,
     _fetch_last_read_at,
-    _fetch_live_emotion_log_feed_rows,
+    _fetch_live_emotion_log_read_state,
     _has_newer_iso,
     _invalidate_friend_api_caches,
     _parse_iso_utc,
@@ -54,8 +54,8 @@ def register_emotion_log_routes(app: FastAPI) -> None:
         if response is not None:
             response.headers["Cache-Control"] = "private, no-store"
         # A READY projection can predate the author's latest cutoff.
-        rows = await _fetch_live_emotion_log_feed_rows(me, limit=20)
-        return {"status": "ok", "items": _build_friend_feed_response_items(rows)}
+        feed = await _fetch_live_emotion_log_read_state(me, limit=20)
+        return {"status": "ok", "items": _build_friend_feed_response_items(feed["items"])}
 
     @app.get("/emotion-log/unread-status", response_model=FriendUnreadStatusResponse)
     async def get_friend_unread_status(

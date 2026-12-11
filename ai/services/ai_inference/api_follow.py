@@ -46,7 +46,7 @@ from api_emotion_submit import (
     _resolve_user_id_from_token,
     _fetch_profile_display_name,
 )
-from emotion_follower_visibility import fetch_visible_emotion_log_feed
+from emotion_follower_visibility import fetch_emotion_log_feed_with_read_state, fetch_visible_emotion_log_feed
 from response_microcache import get_or_compute, invalidate_prefix
 from supabase_client import sb_count, sb_delete, sb_get, sb_patch, sb_post
 
@@ -388,35 +388,31 @@ async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Op
 async def get_friend_unread_status_payload_for_user(user_id: str) -> Dict[str, Any]:
     uid = str(user_id or "").strip()
 
-    feed_last_read_at, requests_last_read_at, latest_feed_created_at, pending_request_head = await asyncio.gather(
-        _fetch_last_read_at("friend_feed_reads", uid),
+    feed, requests_last_read_at, pending_request_head = await asyncio.gather(
+        _fetch_live_emotion_log_read_state(uid, limit=1),
         _fetch_last_read_at("friend_request_reads", uid),
-        _emotion_log_feed_head_created_at_for_viewer(uid),
         _fetch_latest_pending_request_head_and_count(uid),
     )
 
     latest_request_created_at, incoming_pending_count = pending_request_head
 
     response = FriendUnreadStatusResponse(
-        feed_unread=_has_newer_iso(latest_feed_created_at, feed_last_read_at),
+        feed_unread=feed["has_unread"],
         requests_unread=_has_newer_iso(latest_request_created_at, requests_last_read_at),
         incoming_pending_count=int(incoming_pending_count or 0),
-        feed_head_created_at=latest_feed_created_at,
+        feed_head_created_at=feed["items"][0]["created_at"] if feed["items"] else None,
         requests_head_created_at=latest_request_created_at,
-        feed_last_read_at=feed_last_read_at,
+        feed_last_read_at=feed["last_read_at"],
         requests_last_read_at=requests_last_read_at,
     )
     return jsonable_encoder(response)
 
 
 async def get_current_emotion_log_unread_for_user(user_id: str) -> Dict[str, Any]:
-    last_read_at, feed_head = await asyncio.gather(
-        _fetch_last_read_at("friend_feed_reads", user_id),
-        _latest_emotion_log_feed_created_at(user_id),
-    )
+    feed = await _fetch_live_emotion_log_read_state(user_id, limit=1)
     return {
-        "feed_unread": _has_newer_iso(feed_head, last_read_at),
-        "feed_last_read_at": last_read_at,
+        "feed_unread": feed["has_unread"],
+        "feed_last_read_at": feed["last_read_at"],
     }
 
 
@@ -608,16 +604,17 @@ def _build_emotion_log_feed_response_items(rows: List[Dict[str, Any]]) -> List[D
         feed_id = row.get("id")
         owner_name = str(row.get("owner_name") or row.get("ownerName") or "").strip() or "Friend"
         created_at = row.get("created_at") or row.get("createdAt")
-        items.append(
-            {
-                "id": feed_id,
-                "ownerName": owner_name,
-                "items": _normalize_emotion_log_feed_items(row.get("items")),
-                "timeLabel": _format_emotion_log_feed_time_label(created_at),
-                "createdAt": created_at,
-                "created_at": created_at,
-            }
-        )
+        item = {
+            "id": feed_id,
+            "ownerName": owner_name,
+            "items": _normalize_emotion_log_feed_items(row.get("items")),
+            "timeLabel": _format_emotion_log_feed_time_label(created_at),
+            "createdAt": created_at,
+            "created_at": created_at,
+        }
+        if "is_read" in row:
+            item["is_read"] = row["is_read"]
+        items.append(item)
     return items
 
 
@@ -658,6 +655,13 @@ async def _emotion_log_feed_head_created_at_for_viewer(user_id: str) -> Optional
 async def _fetch_live_emotion_log_feed_rows(viewer_user_id: str, *, limit: int = 20) -> List[Dict[str, Any]]:
     try:
         return await fetch_visible_emotion_log_feed(viewer_user_id, limit=max(1, min(int(limit or 20), 50)))
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Failed to query emotion log feed") from None
+
+
+async def _fetch_live_emotion_log_read_state(viewer_user_id: str, *, limit: int) -> Dict[str, Any]:
+    try:
+        return await fetch_emotion_log_feed_with_read_state(viewer_user_id, limit=limit)
     except RuntimeError:
         raise HTTPException(status_code=503, detail="Failed to query emotion log feed") from None
 

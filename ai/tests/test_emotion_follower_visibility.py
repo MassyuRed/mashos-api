@@ -18,6 +18,7 @@ import api_emotion_log as log
 import api_emotion_submit as submit
 import api_follow as follow
 import api_nexus as nexus
+import api_web_push as browser_push
 import astor_worker as worker
 import emotion_follower_visibility as visibility
 import startup_snapshot_store as startup
@@ -40,14 +41,18 @@ FEED_ITEM = {
 
 def test_feed_unread_and_nexus_compat_recheck_current_owner_choices(monkeypatch):
     monkeypatch.delenv("FOLLOWER_SHARING_ENABLED", raising=False)
-    state = {"allowed": True, "unavailable": False}
+    state = {"allowed": True, "unavailable": False, "item_read": False}
 
     async def post_rpc(function, args, **_):
-        assert function == "emotion_log_feed_for_viewer"
+        assert function == "emotion_log_feed_with_read_state"
         assert args["p_viewer_user_id"] == VIEWER and args["p_limit"] in (1, 20)
         if state["unavailable"]:
             return httpx.Response(500, text="PRIVATE DATABASE DIAGNOSTIC")
-        return httpx.Response(200, json=[FEED_ITEM] if state["allowed"] else [])
+        return httpx.Response(200, json={
+            "items": [{**FEED_ITEM, "is_read": state["item_read"]}] if state["allowed"] else [],
+            "last_read_at": None,
+            "has_unread": state["allowed"],
+        })
 
     monkeypatch.setattr(visibility, "sb_post_rpc", post_rpc)
     monkeypatch.setattr(log, "_resolve_user_id_from_token", AsyncMock(return_value=VIEWER))
@@ -69,6 +74,9 @@ def test_feed_unread_and_nexus_compat_recheck_current_owner_choices(monkeypatch)
             unread = await http.get("/emotion-log/unread-status")
             assert unread.headers["cache-control"] == "private, no-store"
             assert unread.json()["feed_unread"] and unread.json()["feed_head_created_at"] == HEAD
+            state["item_read"] = True
+            assert (await http.get("/emotion-log/feed")).json()["items"][0]["is_read"] is True
+            assert (await http.get("/emotion-log/unread-status")).json()["feed_unread"] is True
             state["allowed"] = False
             assert (await http.get("/emotion-log/feed")).json()["items"] == []
             for alias in ("/nexus/emotion-log", "/friends/feed"):
@@ -111,6 +119,68 @@ def test_emotion_read_rejects_invalid_or_unavailable_timestamps_and_preserves_la
             response = await http.post(endpoint, json={"last_seen_created_at": HEAD})
             assert response.status_code == 409
             assert save.await_count == 1
+
+    asyncio.run(flow())
+
+
+def test_web_push_opens_only_the_permitted_emotion_item_and_reads_that_row(monkeypatch):
+    event = "aa000000-0000-4000-8000-000000000001"
+    notice = f"/account/web-push/notices/{event}"
+    viewer_headers = {"Authorization": "viewer"}
+    other_headers = {"Authorization": "other"}
+    state = {"type": "emotion_log", "available": True, "read": False}
+
+    async def auth(authorization):
+        if authorization is None:
+            return {}
+        return {"id": VIEWER if authorization == "viewer" else SECOND_VIEWER}
+
+    async def eligible(owner, event_id):
+        if owner == VIEWER and event_id == event and state["available"]:
+            return {"type": state["type"]}
+        return None
+
+    async def rpc(name, arguments):
+        assert name == "web_push_emotion_feed_item"
+        assert arguments["p_event"] == event and arguments["p_owner"] == VIEWER
+        if arguments["p_mark_read"]:
+            state["read"] = True
+        return {**FEED_ITEM, "is_read": state["read"], "private_body": "never exposed"}
+
+    monkeypatch.setattr(browser_push, "_fetch_auth_user", auth)
+    monkeypatch.setattr(browser_push, "eligible_notice", eligible)
+    access = AsyncMock(side_effect=rpc)
+    monkeypatch.setattr(browser_push, "web_push_rpc", access)
+    app = FastAPI()
+    browser_push.register_web_push_routes(app)
+
+    async def flow():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test.invalid") as http:
+            assert (await http.get(notice)).status_code == 401
+            assert (await http.post(notice + "/read")).status_code == 401
+            assert (await http.get(notice, headers=other_headers)).status_code == 404
+            assert (await http.post(notice + "/read", headers=other_headers)).status_code == 404
+            access.assert_not_awaited()
+
+            result = await http.get(notice, headers=viewer_headers)
+            assert result.headers["cache-control"] == "private, no-store"
+            info = result.json()
+            assert info["feed_item_id"] == "9"
+            assert info["feed_item"]["id"] == 9 and info["feed_item"]["is_read"] is False
+            assert info["feed_item"]["items"] == FEED_ITEM["items"]
+            assert "never exposed" not in result.text and not state["read"]
+
+            for _ in range(2):
+                result = await http.post(notice + "/read", headers=viewer_headers)
+                assert result.json() == {"read": True}
+            assert (await http.get(notice, headers=viewer_headers)).json()["feed_item"]["is_read"] is True
+
+            state["type"] = "follow_request"
+            assert (await http.get(notice, headers=viewer_headers)).json() == {"type": "follow_request"}
+            assert (await http.post(notice + "/read", headers=viewer_headers)).status_code == 404
+            state["available"] = False
+            assert (await http.get(notice, headers=viewer_headers)).status_code == 404
+            assert [call.args[1]["p_mark_read"] for call in access.await_args_list] == [False, True, True, False]
 
     asyncio.run(flow())
 

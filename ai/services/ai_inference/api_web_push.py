@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import FastAPI, Header, HTTPException, Response
 
 from api_account_lifecycle import _fetch_auth_user
+from api_follow import _build_friend_feed_response_items
 from web_push import (
     eligible_notice,
     endpoint_origin,
@@ -25,6 +26,35 @@ async def _owner(authorization: str | None) -> str:
         return valid_uuid(user.get("id"))
     except ValueError:
         raise HTTPException(401, "Authentication required", headers=_NO_STORE) from None
+
+
+async def _account_notice(owner: str, event_id: str) -> dict:
+    try:
+        valid_uuid(event_id)
+    except ValueError:
+        raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE) from None
+    try:
+        event = await eligible_notice(owner, event_id)
+    except Exception:
+        raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE) from None
+    if event is None:
+        raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE)
+    return event
+
+
+async def _emotion_feed_item(owner: str, event_id: str, *, mark_read: bool) -> dict:
+    try:
+        item = await web_push_rpc("web_push_emotion_feed_item", {
+            "p_event": event_id, "p_owner": owner, "p_mark_read": mark_read,
+        })
+    except RuntimeError:
+        raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE) from None
+    if item is None:
+        raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE)
+    if (type(item) is not dict or type(item.get("id")) is not int or type(item.get("is_read")) is not bool
+            or (mark_read and not item["is_read"])):
+        raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
+    return _build_friend_feed_response_items([item])[0]
 
 
 def register_web_push_routes(app: FastAPI) -> None:
@@ -100,15 +130,19 @@ def register_web_push_routes(app: FastAPI) -> None:
     @app.get("/account/web-push/notices/{event_id}")
     async def notice(event_id: str, response: Response, authorization: Optional[str] = Header(default=None)):
         user = await _owner(authorization)
-        try:
-            event_id = valid_uuid(event_id)
-        except ValueError:
-            raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE) from None
-        try:
-            event = await eligible_notice(user, event_id)
-        except Exception:
-            raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE) from None
-        if event is None:
-            raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE)
+        event = await _account_notice(user, event_id)
         response.headers.update(_NO_STORE)
+        if event["type"] == "emotion_log":
+            item = await _emotion_feed_item(user, event_id, mark_read=False)
+            return {"type": event["type"], "feed_item_id": str(item["id"]), "feed_item": item}
         return {"type": event["type"]}
+
+    @app.post("/account/web-push/notices/{event_id}/read")
+    async def mark_notice_read(event_id: str, response: Response, authorization: Optional[str] = Header(default=None)):
+        user = await _owner(authorization)
+        event = await _account_notice(user, event_id)
+        if event["type"] != "emotion_log":
+            raise HTTPException(404, "Notice is unavailable", headers=_NO_STORE)
+        await _emotion_feed_item(user, event_id, mark_read=True)
+        response.headers.update(_NO_STORE)
+        return {"read": True}

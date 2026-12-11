@@ -19,17 +19,22 @@ def _canonical_uuid(value: object) -> str | None:
     return str(parsed) if parsed.int else None
 
 
-async def _query_rows(function: str, arguments: dict) -> list:
+async def _query_result(function: str, arguments: dict):
     try:
         response = await sb_post_rpc(function, arguments, timeout=5.0)
         if response.status_code == 200:
-            rows = response.json()
-            if type(rows) is list:
-                return rows
+            return response.json()
     except Exception:
         pass
     # Never use an older unfiltered query or expose a raw diagnostic.
     raise RuntimeError("EmotionLog visibility unavailable")
+
+
+async def _query_rows(function: str, arguments: dict) -> list:
+    rows = await _query_result(function, arguments)
+    if type(rows) is not list:
+        raise RuntimeError("EmotionLog visibility unavailable")
+    return rows
 
 
 async def permitted_emotion_recipients(owner_user_id: str, viewer_user_ids: Iterable[str]) -> list[str]:
@@ -67,12 +72,35 @@ async def fetch_visible_emotion_log_feed(viewer_user_id: str, *, limit: int) -> 
         "p_viewer_user_id": viewer,
         "p_limit": max_rows,
     })
-    if len(rows) > max_rows or any(
-        type(row) is not dict or set(row) != _FEED_FIELDS
+    _validate_feed_rows(rows, viewer, max_rows)
+    return rows
+
+
+def _validate_feed_rows(rows, viewer: str, max_rows: int, *, with_read_state: bool = False) -> None:
+    fields = _FEED_FIELDS | {"is_read"} if with_read_state else _FEED_FIELDS
+    if type(rows) is not list or len(rows) > max_rows or any(
+        type(row) is not dict or set(row) != fields
         or row["viewer_user_id"] != viewer
         or row["owner_user_id"] in (None, viewer)
         or _canonical_uuid(row["owner_user_id"]) != row["owner_user_id"]
+        or (with_read_state and type(row["is_read"]) is not bool)
         for row in rows
     ):
         raise RuntimeError("EmotionLog visibility unavailable")
-    return rows
+
+
+async def fetch_emotion_log_feed_with_read_state(viewer_user_id: str, *, limit: int) -> dict:
+    viewer = _canonical_uuid(viewer_user_id)
+    if not viewer:
+        raise RuntimeError("EmotionLog visibility unavailable")
+    max_rows = max(1, min(limit, 50))
+    result = await _query_result("emotion_log_feed_with_read_state", {
+        "p_viewer_user_id": viewer,
+        "p_limit": max_rows,
+    })
+    if (type(result) is not dict or set(result) != {"items", "has_unread", "last_read_at"}
+            or type(result["has_unread"]) is not bool
+            or (result["last_read_at"] is not None and not isinstance(result["last_read_at"], str))):
+        raise RuntimeError("EmotionLog visibility unavailable")
+    _validate_feed_rows(result["items"], viewer, max_rows, with_read_state=True)
+    return result
