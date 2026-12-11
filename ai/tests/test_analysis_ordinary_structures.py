@@ -1,22 +1,31 @@
 import asyncio
 import hashlib
 import json
+from unittest.mock import AsyncMock
+from uuid import UUID
 
 import httpx
 import pytest
 
 import analysis_job_progress
 import analysis_merge_wire as wire
-from analysis_cumulative_service import map_projection_for_plan
-from analysis_model_source import SelfHostedSemanticAnalysisModelSource
+import analysis_semantic_map as maps
+from analysis_cumulative_service import ensure_map, map_projection_for_plan, map_response_for_renderer
+from analysis_model_source import SEMANTIC_OCCURRENCE_V24_9B_MODEL, SelfHostedSemanticAnalysisModelSource
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY, valid_axis_proof
 from test_analysis_commitment_distinction import ACTION
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_merge_scoped_commitments import _merge_snapshot, merge_artifact, response
+from test_analysis_cumulative_model_source import sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import _merge_snapshot, choice_sql_source, merge_artifact, response  # noqa: F401
+from test_analysis_v24_direct_capacity_recovery import bind_reply
 
 
-def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, allow_unpunctuated_reason=False):
+WRITTEN_TIMES = ('窓口が開いていたときは、私は手渡しを選びました。',
+                 '午後に窓口が閉まっていた時は、私は手渡しを選びませんでした。')
+
+
+def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, ordinary_reading='original'):
     version = artifact['merge_wire_version']
     plan = nodes = None
     for receipt in artifact['phases']:
@@ -37,10 +46,9 @@ def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, allow_
                 assert bound is not messages
                 messages = bound
             if ordinary:
-                bound = core.semantic_node_local_v4_ordinary_structure_messages(stage, plan, nodes, messages,
-                    wire_version=version, allow_unpunctuated_reason=allow_unpunctuated_reason)
-                assert bound is not messages
-                messages = bound
+                variants = dict(core.semantic_node_local_v4_ordinary_structure_variants(stage, plan, nodes, messages,
+                                                                                         wire_version=version))
+                messages = variants[ordinary_reading]
             receipt['messages_sha256'] = core.semantic_map_hash(messages)
             receipt['logical_messages_sha256'] = core.semantic_map_hash(wire.legacy_messages(messages))
             receipt['raw'] = wire.compact_json(wire.response_codec(messages).encode(packet))
@@ -92,7 +100,7 @@ def test_watashi_map_compares_completed_choices_split_across_the_input_fields(pu
     older = merge_artifact(stage, source_reading=True)
     assert not core.assemble_semantic_node_local_v4(stage, older)['overview']['primary_structures']
     artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True),
-                                allow_unpunctuated_reason=not punctuated)
+                                ordinary_reading='original' if punctuated else 'unpunctuated_reason')
     result = core.build_semantic_stage(stage, response(stage, artifact))
     projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
     axis, = projection['overview']['primary_structures']
@@ -122,18 +130,106 @@ def test_unpunctuated_reason_does_not_join_unqualified_action_or_unconnected_fie
     assert not ordinary_choices(stage, json.loads(stage.material_json), allow_unpunctuated_reason=True)
 
 
-def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(monkeypatch):
-    snapshot = source_snapshot(3, tier='plus')
+@pytest.mark.parametrize('text', (
+    'もし窓口が開いていたときは、私は手渡しを選びました。',
+    '窓口が開いているときは、私は手渡しを選びます。',
+    '窓口が開いていたときは、私は手渡しを選ぶつもりでした。',
+    '窓口が開いていたときは、友人は手渡しを選びました。',
+    '窓口が開いていたときは、手渡しを選びました。',
+    '以下は架空の例です。窓口が開いていたときは、私は手渡しを選びました。',
+))
+def test_written_time_keeps_existing_action_qualification_guards(text):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row in snapshot['members']:
+        row['original'].update(memo=text, memo_action='')
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    assert not ordinary_choices(prepared, json.loads(prepared.material_json), allow_written_time=True)
+
+
+@pytest.mark.parametrize('read_written_time', [False, True], ids=['prior-guidance', 'written-time-guidance'])
+def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
+        choice_sql_source, monkeypatch, read_written_time):
+    db = choice_sql_source
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
+    for i, text in enumerate(WRITTEN_TIMES, 1):
+        result = db.query('''insert into public.emotions values ($1,$2,
+            (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,'',$5,$6,$7)''',
+            [str(UUID(int=920 + i)), OWNER, 3 - i, text, ['趣味'], ['平穏'],
+             json.dumps([dict(type='平穏', strength='medium')], ensure_ascii=False)])
+        assert 'code' not in result, result
+
+    if not read_written_time:
+        variants = core.semantic_node_local_v4_ordinary_structure_variants
+
+        def previous_guidance(*args, **kwargs):
+            yield from ((reading, messages) for reading, messages in variants(*args, **kwargs)
+                        if reading != 'written_time')
+
+        monkeypatch.setattr(core, 'semantic_node_local_v4_ordinary_structure_variants', previous_guidance)
+    seen = []
+
+    def provider(request):
+        body = json.loads(request.content)
+        _, phase, authored = bind_reply(body['messages'])
+        seen.append(phase)
+        if phase == 'RELATIONS':
+            assert ('時点の条件から理由や動機を決めません。' in body['messages'][0]['content']) is read_written_time
+            authored.setdefault('primary_structures', [])
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(authored)))]))
+
+    source = SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model=SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='test', transport=httpx.MockTransport(provider),
+        semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+
+    async def check():
+        saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
+        if not read_written_time:
+            assert saved['report_id'] is None and not saved['has_visible_content']
+            assert saved['skip_reason'] == 'analysis_primary_structure_unavailable'
+            return
+        assert saved['refreshed'] and saved['report_id']
+        assert saved['map_context']['mapped_count'] == 2
+        axis, = saved['meta']['overview']['primary_structures']
+        assert axis['scope'] == 'across_records'
+        for original in WRITTEN_TIMES:
+            assert original.replace('時は', 'ときは').replace('私は', '') in axis['description']
+        assert 'ため' not in axis['description']
+        edge, = saved['meta']['edges']
+        assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+        reread = map_response_for_renderer(await ensure_map(OWNER, ensure=False, paid_only=True), 'semantic.v3')
+        assert reread['report_id'] == saved['report_id']
+        assert reread['content_text'] == saved['content_text'] and reread['meta'] == saved['meta']
+
+    asyncio.run(check())
+    assert seen == ['PLAN', 'NODES', 'RELATIONS']
+
+
+@pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
+    ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'),
+))
+def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
+        monkeypatch, prior_reading, fresh_reading):
     records = (
         ('外の音が小さかったので', '私は窓側の席を選びました。'),
         ('外の工事音が続いていたので', '私は窓側の席を選びませんでした。'),
         ('手帳を閉じたら、心拍が落ち着いた。', ''),
     )
+    if fresh_reading == 'written_time':
+        records += tuple((text, '') for text in WRITTEN_TIMES)
+    snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
     stage = _merge_snapshot(snapshot)
-    old = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True))
-    new = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), allow_unpunctuated_reason=True)
+    old = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=prior_reading)
+    new = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=fresh_reading)
     assert old['phases'][-1]['messages_sha256'] != new['phases'][-1]['messages_sha256']
 
     cache = {}

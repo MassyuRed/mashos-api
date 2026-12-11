@@ -6559,7 +6559,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
 
 def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_titles=False, retained_axes=None,
         merge_source_reading=False, direct_structure_reading=True, merge_choice_groups=False, diagnostics=None,
-        allow_commitment_distinction=False, allow_ordinary_structures=False, allow_unpunctuated_reason=False):
+        allow_commitment_distinction=False, ordinary_reading=None):
     semantic_node_local_v4_nodes(prepared, plan, bodies, ordered_titles=ordered_titles)
     nodes = _semantic_v4_join(plan, bodies)
     ids = {node['node_id'] for node in nodes}
@@ -6834,7 +6834,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 if distinction is not None:
                     axes.append(distinction)
             ordinary = []
-            if allow_ordinary_structures and not received_plan and stage != 'LEAF' and len(axes) + leaf_distinction < 3:
+            if ordinary_reading is not None and not received_plan and stage != 'LEAF' and len(axes) + leaf_distinction < 3:
                 from .ordinary_structure_evidence import ordinary_structure_candidates
 
                 origins = _primary_structure_origins(material, nodes)
@@ -6848,7 +6848,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                                     for root in roots if root['field'] in records)
                 known_titles = {axis['title'] for axis in axes}
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
-                                consumed=occupied, allow_unpunctuated_reason=allow_unpunctuated_reason)
+                                consumed=occupied, allow_unpunctuated_reason=ordinary_reading != 'original',
+                                allow_written_time=ordinary_reading == 'written_time')
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
                 if retained_axes is not None:
                     retained_axes.extend((entry['visible'], dict(witnessed_ordinary_structure=entry))
@@ -7996,36 +7997,43 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
     return prepare_messages(guided, version=wire_version)
 
 
-def semantic_node_local_v4_ordinary_structure_messages(prepared, plan, bodies, messages, *, wire_version=None,
-                                                        allow_unpunctuated_reason=False):
-    """Bind the wider exact-source comparison to the current RELATIONS receipt."""
+def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, messages, *, wire_version=None):
+    """Offer source-bound RELATIONS guidance newest first, with older receipts reproducible."""
     if prepared.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE:
-        return messages
+        return
     material = json.loads(prepared.material_json)
     if (material.get('primary_structure_reading') != 'karen.v3'
             or material.get('history_stage', {}).get('kind') == 'LEAF' or _semantic_received_answer_plan(material)):
-        return messages
+        return
     from analysis_merge_wire import legacy_messages, prepare_messages
     from .ordinary_structure_evidence import ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
-    candidates = ordinary_structure_candidates(prepared, material, nodes)
-    extra_guidance = ''
-    if allow_unpunctuated_reason:
-        expanded = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True)
-        if expanded == candidates:
-            return messages
-        candidates = expanded
-        extra_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
-                          'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。')
-    if not candidates:
-        return messages
+    original = ordinary_structure_candidates(prepared, material, nodes)
+    unpunctuated = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True)
+    timed = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
+                                          allow_written_time=True)
+    if not (original or unpunctuated or timed):
+        return
+    unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
+                              'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
+                              if unpunctuated != original else '')
+    timed_guidance = ('「ときは」「時は」で過去の場面と実際の選択が結ばれている場合は、'
+                       'その場面の条件と選択を残します。時点の条件から理由や動機を決めません。')
     system, user = legacy_messages(messages) if wire_version is not None else messages
-    guided = [dict(system, content=system['content'] + (
+
+    prefix = system['content'] + (
         '\n理由を述べる文型がなくても、本人がすでに取った行動とその後に記した出来事を、順序を保った場面として読みます。'
         '目的が書かれていればその言葉を残します。別々の記録に同じ話題の選択があれば、実際の行動と場面を比べ、'
-        '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。' + extra_guidance)), user]
-    return prepare_messages(guided, version=wire_version) if wire_version is not None else guided
+        '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
+    for reading, admitted, guidance in (
+        ('written_time', timed and timed != unpunctuated, unpunctuated_guidance + timed_guidance),
+        ('unpunctuated_reason', unpunctuated and unpunctuated_guidance, unpunctuated_guidance),
+        ('original', original, ''),
+    ):
+        if admitted:
+            guided = [dict(system, content=prefix + guidance), user]
+            yield reading, prepare_messages(guided, version=wire_version) if wire_version is not None else guided
 
 
 def semantic_node_local_v4_nodes_retry_messages(messages, *, wire_version=None):
@@ -8099,8 +8107,7 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
         and type(packet['phases']) is list and len(packet['phases']) == 3, reason)
     plan = nodes = joined = authored_nodes = None
     allow_commitment_distinction = False
-    allow_ordinary_structures = False
-    allow_unpunctuated_reason = False
+    ordinary_reading = None
     used_tokens = 0
     for phase, row in zip(SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, packet['phases'], strict=True):
         r(_semantic_map_keys(row, phase_keys)
@@ -8120,28 +8127,26 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             messages = make_messages(prepared, phase, **wire_options)
         if phase == 'RELATIONS' and row['messages_sha256'] != semantic_map_hash(messages):
             wire_version = wire_options.get('wire_version')
-            variants = [(messages, False, False, False)]
+            variants = [(messages, False, None)]
             if merge_choice_groups:
                 distinction = semantic_node_local_v4_commitment_distinction_messages(
                     prepared, plan, nodes, messages, wire_version=wire_version)
                 if distinction is not messages:
-                    variants.append((distinction, True, False, False))
+                    variants.append((distinction, True, None))
             if merge_choice_groups or direct_structure_reading:
-                for base, commitment, _, _ in tuple(variants):
-                    for wider in (False, True):
-                        guided = semantic_node_local_v4_ordinary_structure_messages(prepared, plan, nodes, base,
-                            wire_version=wire_version, allow_unpunctuated_reason=wider)
-                        if guided is not base:
-                            variants.append((guided, commitment, True, wider))
+                for base, commitment, _ in tuple(variants):
+                    variants.extend((guided, commitment, reading) for reading, guided in
+                        semantic_node_local_v4_ordinary_structure_variants(prepared, plan, nodes, base,
+                                                                           wire_version=wire_version))
             if merge_choice_groups:
-                for base, commitment, ordinary, wider in tuple(variants):
+                for base, commitment, reading in tuple(variants):
                     repaired = semantic_node_local_v4_relations_retry_messages(prepared, plan, nodes, base,
                                                                                wire_version=wire_version)
                     if repaired is not None:
-                        variants.append((repaired, commitment, ordinary, wider))
+                        variants.append((repaired, commitment, reading))
             match = next((option for option in variants if row['messages_sha256'] == semantic_map_hash(option[0])), None)
             if match:
-                messages, allow_commitment_distinction, allow_ordinary_structures, allow_unpunctuated_reason = match
+                messages, allow_commitment_distinction, ordinary_reading = match
             elif merge_choice_groups:
                 # Existing receipts bind the earlier RELATIONS instruction and its original projection.
                 merge_choice_groups = False
@@ -8186,7 +8191,7 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
                 and wire_options.get('direct_structure_reading', True),
                 merge_source_reading=merge_source_reading, merge_choice_groups=merge_choice_groups,
                 allow_commitment_distinction=allow_commitment_distinction,
-                allow_ordinary_structures=allow_ordinary_structures, allow_unpunctuated_reason=allow_unpunctuated_reason)
+                ordinary_reading=ordinary_reading)
     return joined, authored_nodes
 
 
