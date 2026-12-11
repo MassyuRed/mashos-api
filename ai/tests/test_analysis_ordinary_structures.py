@@ -182,6 +182,8 @@ def test_written_order_requires_same_source_boundary_and_actual_self_choice(thou
     (WRITTEN_ROLE_APPRAISALS[0][0], '父は質問に一人で答えました。'),
     ('展示室では、案内係はすべての質問に答える役と決まっていました。', '私は質問に一人で答えました。'),
     ('もし展示室では、私は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
+    ('架空の話し合いでは、私は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
+    ('上司から聞いた話では、私は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
 ))
 def test_role_appraisal_requires_the_writers_own_view_and_reported_action_on_the_same_topic(thought, action):
     from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
@@ -199,12 +201,12 @@ def test_role_appraisal_can_compare_different_written_views_with_the_same_action
     from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
 
     snapshot = source_snapshot(2, tier='plus')
-    first = '私は記録係を、経過を詳しく書く役だと思っていました。'
-    second = '私は記録係を、経過をあとで共有する役だと捉えました。'
+    first = '午前の話し合いでは、私は記録係を、経過を詳しく書く役だと思っていました。'
+    second = '夕方の話し合いでは、私は記録係を、経過をあとで共有する役だと捉えました。'
     if difference == 'label':
         second = second.replace('記録係', '当番係')
     if difference == 'expression':
-        second = first.replace('思っていました', '捉えました')
+        second = first.replace('午前', '夕方').replace('思っていました', '捉えました')
     for row, thought in zip(snapshot['members'], (first, second), strict=True):
         row['original'].update(memo=thought, memo_action='私は経過をノートに書きました。')
     prepared = maps.prepare_semantic_map(OWNER, snapshot,

@@ -65,6 +65,8 @@ _WRITTEN_ROLE_APPRAISAL = re.compile(
     r'(?:思って(?:いた|いました)|考えて(?:いた|いました)|捉え(?:た|ました)|'
     r'受け止め(?:た|ました)|理解し(?:た|ました))[。．.]?')
 _ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
+_DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
+_REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -290,8 +292,12 @@ def _role_appraisal_choice(record, thought, action):
     if not appraisal or not _SELF.match(action_text) or not 2 <= len(action_text) <= 120:
         return None
     scene, role, interpretation = appraisal.group('scene', 'role', 'interpretation')
-    if (not source_context_allows_finite_hints(scene or '', role, interpretation, action_text)
-            or any(_UNCERTAIN_CONTEXT.search(text) for text in (scene or '', interpretation, action_text))
+    # A scene noun can contain the same characters as a reported story.
+    # Keep the original quote, while screening qualifications around the noun.
+    scene_context = _DISCUSSION_SCENE.sub('会合', scene or '')
+    if (_REPORTED_ROLE_SCENE.search(scene_context)
+            or not source_context_allows_finite_hints(scene_context, role, interpretation, action_text)
+            or any(_UNCERTAIN_CONTEXT.search(text) for text in (scene_context, interpretation, action_text))
             or not set(_ROLE_ARGUMENT.findall(interpretation)).intersection(_ROLE_ARGUMENT.findall(action_text))):
         return None
     if forms := _past_forms(action_text, interpretation):
