@@ -442,8 +442,14 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
         return None
     text = source.original_text.strip()
     word = text[:-1] if text.endswith('。') else text
+    from piece_v2_expression import _REFERENCE
     short_label = len(word) < ENVELOPES['quote'][0] and word.isalnum()
-    if (not text or (not short_label and re.search(r'[。！？!?]', text))
+    # A written wish remains a wish with or without its final full stop.
+    literal_wish = (text.endswith('。') and word.isalnum()
+                    and re.search(r'[一-龥々][ぁ-ん]{0,6}たい(?:です)?\Z', word)
+                    and not _REFERENCE.search(word) and not _has_unread_explicit_account_scope(word)
+                    and not _OMITTED_LEXICAL_SCOPE.search(word))
+    if (not text or (not (short_label or literal_wish) and re.search(r'[。！？!?]', text))
             or not any(character.isalpha() for character in text)
             or any(character in text for character in '\r\n「」『』"“”')
             or _DEICTIC.search(text) or _DEPENDENT_START.search(text)
@@ -497,7 +503,15 @@ def _short_memo_written_argument(paragraph):
     if _is_unpunctuated_account(line):
         return line.rpartition('を')[0]
     account = _SHORT_MEMO_PAST_WITH_ARGUMENT.fullmatch(line)
-    return account['argument'] if account else None
+    if account:
+        return account['argument']
+    from cocolon_meaning_experience_engine.piece_v1c import _written_current_account
+    # Only classify the ending. A punctuation mark used here is never
+    # inserted into the saved or rendered paragraph.
+    if (_written_current_account(line + '。')
+            or re.fullmatch(r'[^。！？!?「」『』"“”\r\n]*[一-龥々][ぁ-ん]{0,6}(?:かった|ていない|んでいない|だった)', line)):
+        return line
+    return None
 
 
 def saved_original_short_memo_piece(source: PieceSourceSnapshot):
@@ -524,10 +538,13 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         arguments = tuple(_short_memo_written_argument(line) for line in paragraphs)
         # The other field has its own written object and finite action. A
         # reference across fields or repeated topic keeps its normal route.
-        if (any(not argument or argument in action for argument in arguments) or not action.endswith('。')
+        obj = re.search(r'([一-龥々ァ-ヴー]{1,24})[ \t　]*を', action)
+        if (any(not argument or argument in action for argument in arguments)
+                or (obj and obj[1] in memo and any(arg == line.removesuffix('。')
+                                                   for arg, line in zip(arguments, paragraphs)))
                 or _DEPENDENT_START.search(action) or _REFERENCE.search(action) or _role_bindings(memo)
-                or _sentences(action, saved_paragraphs=True) != [action]
-                or not _is_unpunctuated_account(action[:-1])):
+                or _sentences(action, saved_paragraphs=True, allow_unpunctuated_account=True) != [action]
+                or not _is_unpunctuated_account(action.removesuffix('。'))):
             return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)

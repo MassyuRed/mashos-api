@@ -27,6 +27,7 @@ from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_re
     ('今日は少し悲しかった', '', '今日は少し悲しかった'),
     ('', '疲れた', '疲れた'),
     ('朝', '', '朝'),
+    ('また海を見に行きたい。', '', 'また海を見に行きたい。'),
 ])
 def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
         saved_piece_db, monkeypatch, memo, action, expected):
@@ -49,6 +50,7 @@ def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
 @pytest.mark.parametrize(('memo', 'action'), [
     ('今朝は資料を', ''),
     ('それを読む', ''),
+    ('それを読みたい。', ''),
     ('明日どこに行きますか', ''),
     ('友人の田中さんに連絡した', ''),
     ('test@example.test', ''),
@@ -134,6 +136,11 @@ def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(sav
 
 
 @pytest.mark.parametrize(('tier', 'memo', 'action', 'draft', 'expected'), [
+    ('free', '一人で海を眺めている', '帰宅後に窓を開けました。', '一人で海を眺めている', '一人で海を眺めている'),
+    ('plus', '手芸の時間を楽しんでいる', '昼食後に手紙を読みました', '手芸の時間を楽しんでいる。', '手芸の時間を楽しんでいる'),
+    ('free', '今朝は少し寂しかった', '玄関の鍵を開けました。', '今朝は少し寂しかった', '今朝は少し寂しかった'),
+    ('plus', '駅前で夜桜を見ました', '案内の手紙を読みました', '駅前で夜桜を見ました', '駅前で夜桜を見ました'),
+    ('plus', '今朝は少し寂しかった', '玄関の鍵を開けました', '今朝はとても寂しかった', None),
     ('free', '散歩した', '北側の窓を開けました。', '散歩した', '散歩した'),
     ('plus', '散歩しなかった', '北側の窓を開けました。', '散歩しなかった。', '散歩しなかった'),
     ('plus', '散歩しなかった', '北側の窓を開けました。', '散歩した', None),

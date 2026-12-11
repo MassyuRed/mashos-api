@@ -494,3 +494,33 @@ def test_completed_acquisition_is_shared_until_the_first_issuance_acknowledgemen
         assert await first == await second == {'synthetic_ack': True}
         assert not preview._MODEL_INFLIGHT
     asyncio.run(run())
+
+
+def test_hundred_owners_queue_once_and_cancel_without_crossing_the_provider_limit():
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+        async def source(item):
+            calls.append(item)
+            if len(calls) == 32:
+                started.set()
+            await release.wait()
+            return item
+        def submit(i):
+            return asyncio.create_task(preview._shared_model_receipt(str(i), 'key', 'same', source, i))
+        requests = [submit(i) for i in range(100)]
+        await asyncio.wait_for(started.wait(), 2)
+        retry = submit(99)
+        await asyncio.sleep(0)
+        assert len(calls) == 32
+        with pytest.raises(PieceContractError) as full:
+            await submit(100)
+        assert full.value.code == 'PIECE_TEMPORARILY_UNAVAILABLE'
+        requests[98].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await requests[98]
+        release.set()
+        assert await asyncio.gather(*requests[:98], requests[99], retry) == [*range(98), 99, 99]
+        assert sorted(calls) == [*range(98), 99]
+        assert not preview._MODEL_INFLIGHT
+    asyncio.run(run())

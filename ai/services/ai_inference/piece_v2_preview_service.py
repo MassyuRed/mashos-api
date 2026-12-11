@@ -80,7 +80,8 @@ _APPLICATION_MODEL = object()
 # Request-private acquisition only. Entries disappear when the last waiter
 # exits; this is neither a persisted preview reservation nor a result cache.
 _MODEL_INFLIGHT = {}
-_MAX_MODEL_INFLIGHT = 32
+_MAX_MODEL_INFLIGHT = 100
+_MAX_PROVIDER_CALLS = 32
 _MODEL_UNAVAILABLE = frozenset({'TIMEOUT', 'TOKEN_LIMIT', 'PROVIDER_ERROR',
                               'EMPTY', 'INVALID_FORMAT', 'UNKNOWN_FINISH'})
 
@@ -97,12 +98,28 @@ async def _shared_model_receipt(owner, key, fingerprint, source, prepared, *,
     else:
         if len(_MODEL_INFLIGHT) >= _MAX_MODEL_INFLIGHT:
             raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
-        task = loop.create_task(call_piece_model_source(source, prepared,
-            source_request=source_request))
+        # Wait for a provider slot only after coalescing owner-bound retries.
+        # All entries in this loop share the same slots until the last release.
+        from piece_model_source import REQUEST_SECONDS
+        slots = next((live['slots'] for (active_loop, _, _), live in _MODEL_INFLIGHT.items()
+                      if active_loop is loop), None)
+        if slots is None:
+            slots = asyncio.Semaphore(_MAX_PROVIDER_CALLS)
+        end = loop.time() + REQUEST_SECONDS
+
+        async def acquire():
+            try:
+                async with asyncio.timeout_at(end):
+                    async with slots:
+                        return await call_piece_model_source(source, prepared, source_request=source_request)
+            except TimeoutError:
+                raise _error('PIECE_TEMPORARILY_UNAVAILABLE') from None
+
+        task = loop.create_task(acquire())
         # Consume an exception even when all callers cancel. A provider task
         # owns no save/RPC and cannot publish a late result on its own.
         task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
-        entry = dict(fingerprint=fingerprint, source=source, task=task, waiters=0)
+        entry = dict(fingerprint=fingerprint, source=source, task=task, waiters=0, slots=slots)
         _MODEL_INFLIGHT[slot] = entry
     entry['waiters'] += 1
     held = False
