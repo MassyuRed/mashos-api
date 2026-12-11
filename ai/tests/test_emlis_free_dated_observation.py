@@ -75,3 +75,25 @@ def test_free_receives_split_locator_without_inventing_a_social_motive(claim):
     grounded = NaturalReply(received.text + '入口が分かりやすいといいなと、Emlisは思いました。',
                             QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
     assert preserve_initial_request_and_time(grounded, request, free_reception=True) == grounded
+
+
+@pytest.mark.parametrize('readout', ('その不安は中程度の強さで感じられていたのですね。',
+                                     'その不安は中程度の強さで感じられていたようです。'))
+def test_free_receives_a_past_uncertainty_without_reading_out_the_control_value(readout):
+    memo = '仕事の共有会で話す順番が来るまで不安でした。内容を伝えられたかはまだ分かりません。'
+    current = {'memo': memo, 'memo_action': '', 'emotions': ['不安'],
+               'emotion_details': [dict(type='不安', strength='medium')]}
+    request = NaturalReplyInput('source', json.dumps({'current': current, 'past_user_records': []}))
+    draft = ('共有会で話す順番が来るまで、不安だったんですね。' + readout +
+             '内容を伝えられたかどうかはまだ分からないという、その不確かさの中で過ごされた時間、'
+             'Emlis は受け止めました。')
+    reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    received = preserve_initial_request_and_time(reply, request, free_reception=True)
+    assert received.text == ('仕事の共有会で話す順番が来るまで不安だったのですね。'
+                             '内容を伝えられたかは、まだ分からないのですね。')
+    grounded = NaturalReply(received.text + '伝わったかどうか聞けるといいなと、Emlisは思いました。',
+                            QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert preserve_initial_request_and_time(grounded, request, free_reception=True) == grounded
+    quoted = NaturalReply(received.text + f'「{readout}」',
+                          QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert preserve_initial_request_and_time(quoted, request, free_reception=True) == quoted

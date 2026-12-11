@@ -50,3 +50,31 @@ def test_compact_reception_preserves_author_and_emlis_roles(memo, action, emotio
     material = {'records': [{'active_fields': fields, 'metadata': {'emotions': [emotion]}}]}
     request = NaturalReplyInput('test-source', '{}', writer_material_json=json.dumps(material))
     assert _compact_free_reception(draft, request) == expected
+
+
+@pytest.mark.parametrize(('draft', 'expected'), [
+    ('最初から最後まで練習していたギターを弾けてうれしかったですね。\n'
+     'Emlis は、その達成感と、駅前の店で傘を買ったという新しい出来事を知って、あなたの今日を温かく感じています。',
+     '練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。'
+     '最初から最後まで弾けたと聞いて、Emlisもうれしいです。'),
+    ('最初から最後まで練習していたギターの曲を弾けてうれしかったですね。\n'
+     'Emlisは、弾けたと聞いてうれしいです。',
+     '練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。\n'
+     'Emlisは、弾けたと聞いてうれしいです。'),
+    ('練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。\n'
+     'Emlis は、その達成感と、傘を買ったという日々の出来事をお聞きして、穏やかな気持ちになりました。',
+     '練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。\n'
+     'Emlis は、その達成感と、傘を買ったという日々の出来事をお聞きして、穏やかな気持ちになりました。'),
+    ('練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。\n'
+     'Emlisも、またその曲を弾けたらいいなと思いました。',
+     '練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。\n'
+     'Emlisも、またその曲を弾けたらいいなと思いました。'),
+])
+def test_compact_free_keeps_the_extent_of_playing_and_a_grounded_emlis_follow(draft, expected):
+    fields = [
+        {'field_path': 'memo', 'text': '練習していたギターの曲を最初から最後まで弾けてうれしかったです。'},
+        {'field_path': 'memo_action', 'text': '駅前の店で傘を買いました。'},
+    ]
+    material = {'records': [{'active_fields': fields, 'metadata': {'emotions': ['喜び']}}]}
+    request = NaturalReplyInput('test-source', '{}', writer_material_json=json.dumps(material))
+    assert _compact_free_reception(draft, request) == expected

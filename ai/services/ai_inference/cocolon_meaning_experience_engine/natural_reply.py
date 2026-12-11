@@ -5027,7 +5027,27 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
     r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張|'
     r'誰かの役に立てるかどうか[^。！？\r\n]{0,32}(?:責任感|気にしているその心遣い)')
-_FREE_FIRST_PERSON_SPEAKERS = frozenset({'わたし', 'ぼく', '自分', 'わたくし', 'おれ'})
+_FREE_FIRST_PERSON_SPEAKERS = frozenset({'私', 'わたし', '僕', 'ぼく', '自分', 'わたくし', '俺', 'おれ'})
+_FREE_UNCERTAIN_LOCATOR = re.compile(r'(?P<place>[^。！？、，がは\r\n]{1,24})が(?:分か|わか)るか')
+
+
+def _free_asserts_unwritten_locator_difficulty(visible, memo, place):
+    # An embedded question leaves the location open. A negative predicate
+    # used as the cause of anxiety instead claims that the difficulty exists.
+    claims = re.finditer(
+        rf'(?P<fact>{re.escape(place)}[がは](?:分か|わか)(?:り(?:にく|づら)|らな)(?:い|かった))'
+        r'(?=こと(?:が|で|への)|という(?:事実|ことで|ことへの)|ので|ため|[。！？])', visible)
+    return any(claim['fact'] not in memo for claim in claims)
+
+
+def _free_grounded_locator_wish(visible, place):
+    location = re.escape(place)
+    outcome = (rf'(?:{location}が(?:分か|わか)(?:る|りやすい)|'
+               rf'{location}を見つけ(?:られる|やすい))といいな')
+    wish = re.search(
+        rf'(?:\A|(?<=[。！？\r\n]))[ \t]*(?:{outcome}と[、，]?[ \t]*Emlis[ \t]*(?:は|も)思いました。|'
+        rf'Emlis[ \t]*(?:は|も)[、，]?[ \t]*{outcome}と思いました。)', visible)
+    return wish[0].lstrip() if wish else ''
 
 
 def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
@@ -5037,8 +5057,16 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
     memo = (original.get('memo') or '').strip()
     action = (original.get('memo_action') or '').strip()
     source = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
-    if (source is None or source['speaker'] in _FREE_FIRST_PERSON_SPEAKERS
-            or f"「{source['quote']}」" not in reply.text):
+    if source is None or source['speaker'].removesuffix('自身') in _FREE_FIRST_PERSON_SPEAKERS:
+        return reply
+    locator = _FREE_UNCERTAIN_LOCATOR.fullmatch(source['concern'])
+    asserts_difficulty = (locator and not action
+                          and _free_asserts_unwritten_locator_difficulty(visible, memo, locator['place']))
+    speech = f"{source['setting'] or ''}{source['speaker']}は、{source['quote']}と話していたのですね。"
+    concern = f"ご自身は、{source['concern']}、{source['degree'] or 'とても'}不安なのですね。"
+    if asserts_difficulty:
+        return replace(reply, text=speech + concern + _free_grounded_locator_wish(visible, locator['place']))
+    if f"「{source['quote']}」" not in reply.text:
         return reply
     unwritten_motive = _FREE_INFERRED_SOCIAL_MOTIVE.search(visible)
     adds_motive = bool(unwritten_motive and unwritten_motive[0] not in memo)
@@ -5046,9 +5074,9 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
     if source['concern'] not in reply.text:
         # A draft can split the place from the writer's question. Both pieces
         # must refer to the original concern before repairing this variant.
-        place = re.fullmatch(r'([^。！？、，がは\r\n]{1,24})が分かるか', source['concern'])
-        if (action or not unwritten_recipient or not adds_motive or not place or not re.search(
-                rf'{re.escape(place[1])}(?:の案内)?について[、，][^。！？\r\n]{{0,24}}「分かるか不安」と', reply.text)):
+        if (action or not unwritten_recipient or not adds_motive or not locator or not re.search(
+                rf"{re.escape(locator['place'])}(?:の案内)?について[、，][^。！？\r\n]{{0,24}}「(?:分か|わか)るか不安」と",
+                reply.text)):
             return reply
     if action:
         target = _INITIAL_ACTION_OBJECT.search(action)
@@ -5059,9 +5087,8 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
             rf"「{re.escape(source['quote'])}」というお話を伺って", reply.text)
     if not (unwritten_recipient or adds_motive):
         return reply
-    return replace(reply, text=(
-        f"{source['setting'] or ''}{source['speaker']}は、{source['quote']}と話していたのですね。"
-        f"ご自身は、{source['concern']}、{source['degree'] or 'とても'}不安なのですね。"))
+    follow = _free_grounded_locator_wish(visible, locator['place']) if locator else ''
+    return replace(reply, text=speech + concern + follow)
 
 
 _FREE_REMEMBERED_AFTER_VISIT = re.compile(
@@ -5077,6 +5104,9 @@ _FREE_PRESENTATION_ADDED_REACTION = re.compile(
     r'不確かさが心に残|(?:勇気ある|勇気のある)行動|'
     r'不安を抱えながらも?[、，]?\s*(?:発表|報告|説明|発言)に臨ん|'
     r'Emlis[ \t]*は[、，]?[ \t]*しっかり記録しました')
+_FREE_PRESENTATION_STRENGTH_READOUT = re.compile(
+    r'(?:\A|(?<=[。！？\r\n]))[ \t]*(?:その)?不安は中程度の(?:強さ|強度)で'
+    r'感じられていた(?:のですね|ようです)。')
 
 
 def standard_free_initial_pair_source(original):
@@ -5115,7 +5145,12 @@ def _preserve_free_uncertain_presentation(reply, original, visible):
     if original.get('emotions') != ['不安'] or (original.get('memo_action') or '').strip():
         return reply
     source = _FREE_UNCERTAIN_PRESENTATION.fullmatch((original.get('memo') or '').strip())
-    if not source or not _FREE_PRESENTATION_ADDED_REACTION.search(visible):
+    if not source:
+        return reply
+    reads_selected_strength = (original.get('emotion_details') == [{'type': '不安', 'strength': 'medium'}]
+                               and '中程度' not in source[0]
+                               and _FREE_PRESENTATION_STRENGTH_READOUT.search(visible))
+    if not reads_selected_strength and not _FREE_PRESENTATION_ADDED_REACTION.search(visible):
         return reply
     return replace(reply, text=(f"{source['occasion']}{source['waiting']}不安だったのですね。"
                                 f"{source['question']}は、まだ分からないのですね。"))
@@ -6960,6 +6995,11 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
 
 
 _COMPACT_FREE_JOY = re.compile(r'(?:て|で|から|ので)[、，,]?(?:嬉し|うれし)かった(?:です)?\Z')
+_COMPACT_FREE_COMPLETED_PERFORMANCE = re.compile(
+    r'練習していた(?P<piece>[^。！？、，「」『』\r\n]{2,30}?)を最初から最後まで'
+    r'(?P<played>弾け|吹け|演奏でき)て[、，]?(?:うれ|嬉)しかった(?:です)?')
+_COMPACT_FREE_DAY_RECEPTION = re.compile(
+    r'(?:あなた|ご自身|ご本人)の(?:今日|一日)(?:全体)?を[^。！？\r\n]{1,24}感じ')
 _COMPACT_FREE_SADNESS = re.compile(
     r'(?:て|で|から|ので)[、，,]?(?:少し|ちょっと|とても|かなり)?'
     r'(?:寂し|さびし|さみし|悲し|かなし)かった(?:です)?\Z')
@@ -6967,7 +7007,8 @@ _COMPACT_FREE_ANXIETY = re.compile(
     r'(?P<concern>[^。！？\r\n]+か)[、，,]?(?P<degree>少し|ちょっと|とても|かなり)?'
     r'不安(?P<tense>です|でした|だった)?\Z')
 _COMPACT_FREE_INFERRED_LOSS = re.compile(r'一緒に[^。！？\r\n]{0,25}(?:でき|出来)なくな')
-_COMPACT_FREE_ACTION_LINK = re.compile(r'不安(?:な気持ち)?を抱え(?:ながら|つつ|て)|寂しい気持ちを抱え(?:ながら|つつ|て)')
+_COMPACT_FREE_ACTION_LINK = re.compile(
+    r'(?:不安(?:な気持ち)?|寂しい気持ち)を抱(?:え(?:ながら|つつ|て)|いて(?!い))')
 _COMPACT_FREE_ACTION_OBJECT_KANA = re.compile(r'[一-鿿々][にでの]([ぁ-ゖー]{2,16})を')
 _COMPACT_FREE_HELD_WORK = re.compile(
     r'(?P<work>(?:昔|以前|前に)(?:つく|作)った[^。！？、，を\r\n]{1,22})を'
@@ -7052,6 +7093,25 @@ def _repair_compact_separate_joy(observation, source, target, follow):
     return source.removesuffix('です') + 'のですね。' + (shared[0] if shared else '')
 
 
+def _repair_compact_completed_performance(observation, source, target, follow):
+    performance = _COMPACT_FREE_COMPLETED_PERFORMANCE.fullmatch(source)
+    if not performance:
+        return None
+    moved_extent = re.search(
+        rf"最初から最後まで練習していた(?:{re.escape(performance['piece'])}|"
+        rf"{re.escape(performance['piece'].removesuffix('の曲'))})を{performance['played']}て",
+        observation)
+    generalizes_day = (target and target not in source and f'{target}を' in follow
+                       and _COMPACT_FREE_DAY_RECEPTION.search(follow))
+    if not moved_extent and not generalizes_day:
+        return None
+    if moved_extent:
+        observation = source.removesuffix('です') + 'のですね。'
+    if generalizes_day:
+        follow = f"最初から最後まで{performance['played']}たと聞いて、Emlisもうれしいです。"
+    return observation + follow
+
+
 def _repair_compact_free_observation(observation, memo, action, emotions, *, follow=''):
     """Keep the authored feeling when a draft moves it to an unsupported event or action."""
     source = memo.removesuffix('。')
@@ -7065,6 +7125,9 @@ def _repair_compact_free_observation(observation, memo, action, emotions, *, fol
         separate_joy = _repair_compact_separate_joy(observation, source, target, follow)
         if separate_joy:
             return separate_joy
+        completed = _repair_compact_completed_performance(observation, source, target, follow)
+        if completed:
+            return completed
         held = _COMPACT_FREE_HELD_WORK.search(source)
         if held:
             shifted_actor = f"{held['holder']}が{held['work']}を"
