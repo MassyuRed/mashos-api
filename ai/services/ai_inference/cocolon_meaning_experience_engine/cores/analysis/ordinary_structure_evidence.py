@@ -34,9 +34,10 @@ def _reading(choice):
     context = choice.condition.rstrip('。')
     if choice.kind == 'observed_after':
         return f'{action}あと、{context}と記録しています。'
-    if choice.kind == 'written_time':
+    if choice.kind in ('written_time', 'written_order'):
         ending = '' if action.endswith(('ました', 'ませんでした')) else 'と記録しています'
-        return f'{context}ときは、{action}{ending}。'
+        timing = 'とき' if choice.kind == 'written_time' else ''
+        return f'{context}{timing}は、{action}{ending}。'
     link = '' if context.endswith(('たくて', 'ために', 'ように')) else 'ため'
     if action.endswith(('ました', 'ませんでした')):
         return f'{context}{link}、{action}。'
@@ -118,8 +119,9 @@ def _structure(comparison, choices):
                 context = choice.condition.rstrip('。')
                 if choice.kind == 'observed_after':
                     cases.append(f'その後、{context}と記録した場面があります。')
-                elif choice.kind == 'written_time':
-                    cases.append(f'{context}ときにも、そうしたと書いています。')
+                elif choice.kind in ('written_time', 'written_order'):
+                    timing = 'とき' if choice.kind == 'written_time' else ''
+                    cases.append(f'{context}{timing}にも、そうしたと書いています。')
                 else:
                     link = '' if context.endswith(('たくて', 'ために', 'ように')) else 'ため'
                     cases.append(f'{context}{link}、そうしたと書いた場面があります。')
@@ -140,6 +142,8 @@ def _structure(comparison, choices):
         context = choices[0].condition.rstrip('。')
         lead = 'その後、' if choices[0].kind == 'observed_after' else 'そのとき、'
         description = criterion + f'{lead}{context}と記録しています。'
+        if choices[0].kind == 'written_order':
+            description = scenes[0][2]
     if len(title) > 60 or len(description) > 360:
         return None
     visible = dict(title=title, criterion=criterion, description=description, scope=scope, node_refs=[])
@@ -149,7 +153,7 @@ def _structure(comparison, choices):
 
 
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
-                                  allow_written_time=False):
+                                  allow_written_time=False, allow_written_order=False):
     from .ordinary_choice_evidence import ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -169,7 +173,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
 
     choices, novel_paths = [], set()
     for choice in ordinary_choices(source, source_material, allow_unpunctuated_reason=allow_unpunctuated_reason,
-                                   allow_written_time=allow_written_time):
+                                   allow_written_time=allow_written_time, allow_written_order=allow_written_order):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

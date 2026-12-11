@@ -6849,7 +6849,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 known_titles = {axis['title'] for axis in axes}
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, allow_unpunctuated_reason=ordinary_reading != 'original',
-                                allow_written_time=ordinary_reading == 'written_time')
+                                allow_written_time=ordinary_reading in ('written_time', 'written_order'),
+                                allow_written_order=ordinary_reading == 'written_order')
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
                 if retained_axes is not None:
                     retained_axes.extend((entry['visible'], dict(witnessed_ordinary_structure=entry))
@@ -8013,13 +8014,19 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     unpunctuated = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True)
     timed = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
                                           allow_written_time=True)
-    if not (original or unpunctuated or timed):
+    ordered = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
+                                            allow_written_time=True, allow_written_order=True)
+    if not (original or unpunctuated or timed or ordered):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
                               if unpunctuated != original else '')
     timed_guidance = ('「ときは」「時は」で過去の場面と実際の選択が結ばれている場合は、'
-                       'その場面の条件と選択を残します。時点の条件から理由や動機を決めません。')
+                       'その場面の条件と選択を残します。時点の条件から理由や動機を決めません。'
+                       if timed != unpunctuated else '')
+    ordered_guidance = ('原文が「前は」や「後は」で行動の時点を示した場合は、その順序を残します。'
+                        '思考欄の末尾から行動欄の冒頭へその文が続く場合も、同じ記録内で照合します。'
+                        '前後の違いから理由や動機を決めません。')
     system, user = legacy_messages(messages) if wire_version is not None else messages
 
     prefix = system['content'] + (
@@ -8027,7 +8034,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         '目的が書かれていればその言葉を残します。別々の記録に同じ話題の選択があれば、実際の行動と場面を比べ、'
         '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
     for reading, admitted, guidance in (
-        ('written_time', timed and timed != unpunctuated, unpunctuated_guidance + timed_guidance),
+        ('written_order', ordered and ordered != timed, unpunctuated_guidance + timed_guidance + ordered_guidance),
+        ('written_time', timed and timed_guidance, unpunctuated_guidance + timed_guidance),
         ('unpunctuated_reason', unpunctuated and unpunctuated_guidance, unpunctuated_guidance),
         ('original', original, ''),
     ):
