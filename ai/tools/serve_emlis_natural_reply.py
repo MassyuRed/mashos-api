@@ -2953,8 +2953,20 @@ def _initial_observation_pair_input(messages):
         for field in fields))
 
 
-def _natural_pair_results(token_rows, eos, expired, tokenizer):
-    if len(token_rows) != 2:
+# Only the previously measured short Free writer is eligible for a wider forward.
+_COMPACT_FREE_WRITER_SHA256 = 'ad9db8e0aadd5ead69b399fd8ed3fde8035aa68b39993775f64aa414cc969b7b'
+
+
+def _compact_free_decode_budget(count, width, free_bytes):
+    # Bound padded input and total cached tokens to the existing pair envelope.
+    # Reserve physical CUDA headroom for the additional linear-attention states.
+    if count not in (3, 4) or width > 1024 or count * width > 4096 or free_bytes < 2 * 1024 ** 3:
+        raise _PairDoesNotFit()
+    return min(2048, 8192 // count - width)
+
+
+def _natural_pair_results(token_rows, eos, expired, tokenizer, *, expected_count=2):
+    if len(token_rows) != expected_count:
         raise ValueError('natural_pair_rows_invalid')
     results = []
     for tokens in token_rows:
@@ -2969,11 +2981,12 @@ def _natural_pair_results(token_rows, eos, expired, tokenizer):
 
 
 class _NaturalPairGate:
-    """Rendezvous for up to two ordinary natural requests under one GPU lock."""
+    """Rendezvous for independent requests using the same generation profile."""
 
-    def __init__(self, generate, gpu_lock, window, queue_seconds, deadline, *, profile='natural'):
+    def __init__(self, generate, gpu_lock, window, queue_seconds, deadline, *, profile='natural', max_rows=2):
         self.generate = generate
         self.profile = profile
+        self.max_rows = max_rows
         self.generate_pair = generate.piece_pair if profile == 'piece' else generate.natural_pair
         self.gpu_lock = gpu_lock
         self.acquire = (partial(gpu_lock.acquire, short=True) if isinstance(gpu_lock, _GenerationQueue)
@@ -2994,7 +3007,7 @@ class _NaturalPairGate:
                 group = []
                 self.open_group = group
             group.append((messages, ticket, admit_by))
-            if not leader:
+            if len(group) == self.max_rows:
                 self.open_group = None
                 self.condition.notify_all()
         if leader:
@@ -3003,7 +3016,7 @@ class _NaturalPairGate:
                 acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()))
                 with self.condition:
                     if acquired:
-                        self.condition.wait_for(lambda: len(group) == 2,
+                        self.condition.wait_for(lambda: len(group) == self.max_rows,
                             min(self.window, max(0, admit_by - time.monotonic())))
                     if self.open_group is group:
                         self.open_group = None
@@ -3046,30 +3059,48 @@ class _NaturalPairGate:
             raise ValueError('context_or_deadline_exceeded')
         return self.generate(messages, min(limit, now + seconds), profile=self.profile), {}
 
-    def _run(self, group, seconds):
+    def _run(self, group, seconds, limit=None):
+        if limit is None:
+            limit = self.deadline
         if len(group) == 1:
             messages, ticket, admit_by = group[0]
-            ticket.set_result(self._single(messages, seconds, admit_by, self.deadline))
+            ticket.set_result(self._single(messages, seconds, admit_by, limit))
             return
-        limit = self.deadline
-        if time.monotonic() < min(admit_by for _, _, admit_by in group):
-            end = min(self.deadline, time.monotonic() + seconds)
+        if time.monotonic() < min(limit, *(admit_by for _, _, admit_by in group)):
+            end = min(limit, time.monotonic() + seconds)
             try:
                 results = self.generate_pair([messages for messages, _, _ in group], end)
             except _PairDoesNotFit as exc:
                 if exc.started:
-                    # Allocation/decoding already used part of both budgets.
+                    # A started forward consumes the original decode budget.
                     limit = end
+                if len(group) > 2:
+                    for subset in (group[:2], group[2:]):
+                        try:
+                            self._run(subset, seconds, limit)
+                        except Exception as error:
+                            for _, ticket, _ in subset:
+                                if not ticket.done():
+                                    ticket.set_exception(error)
+                    return
             else:
-                if len(results) != 2 or any(type(text) is not str or finish not in ('stop', 'length')
-                                            for text, finish in results):
+                valid = ('stop', 'length', 'batch_output_limit') if len(group) > 2 else ('stop', 'length')
+                if len(results) != len(group) or any(type(text) is not str or finish not in valid
+                                                     for text, finish in results):
                     raise ValueError('natural_pair_result_invalid')
                 batch_id = uuid.uuid4().hex
                 print(json.dumps(dict(event='emlis_' + self.profile + '_pair_completed', batch_id=batch_id,
-                    size=2, rows=[0, 1], finish_reasons=[finish for _, finish in results])), flush=True)
+                    size=len(group), rows=list(range(len(group))), finish_reasons=[finish for _, finish in results])), flush=True)
                 for index, ((_, ticket, _), result) in enumerate(zip(group, results)):
-                    ticket.set_result((result, {'X-Emlis-Batch-Size': '2', 'X-Emlis-Batch-Id': batch_id,
-                                                'X-Emlis-Batch-Row': str(index)}))
+                    if result[1] == 'batch_output_limit':
+                        if time.monotonic() < end:
+                            # Only this row exhausted the smaller four-row token
+                            # budget. Reenter at its original single decode limit.
+                            ticket.set_result((None, end))
+                            continue
+                        result = result[0], 'length'
+                    ticket.set_result((result, {'X-Emlis-Batch-Size': str(len(group)),
+                        'X-Emlis-Batch-Id': batch_id, 'X-Emlis-Batch-Row': str(index)}))
                 return
         for _, pending, _ in group:
             pending.set_result((None, limit))
@@ -3079,7 +3110,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  max_new_tokens=2048, request_seconds=23, max_request_bytes=65536,
                  natural_reply=None, natural_queue_seconds=210, piece_revision=None,
                  correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0,
-                 map_phase_wait_seconds=0, piece_pair_window_ms=0):
+                 map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3102,6 +3133,10 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
         raise ValueError('natural_pair_configuration_invalid')
     pair_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds, deadline)
                  if natural_pair_window_ms else None)
+    if compact_free_four and pair_gate is None:
+        raise ValueError('compact_free_four_requires_natural_pairing')
+    compact_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
+                                     deadline, max_rows=4) if compact_free_four else None)
     if (type(piece_pair_window_ms) is not int or not 0 <= piece_pair_window_ms <= 1000
             or piece_pair_window_ms and (max_requests or not natural_reply
                 or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
@@ -3258,6 +3293,9 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                 elif (not piece and request.get('emlis_batch_eligible') is True and ordinary_messages
                         and _initial_observation_pair_input(messages)):
                     gate = pair_gate
+                    if (compact_gate is not None and
+                            hashlib.sha256(messages[0]['content'].encode()).hexdigest() == _COMPACT_FREE_WRITER_SHA256):
+                        gate = compact_gate
             if gate is not None:
                 try:
                     (text, finish), headers = gate.submit(messages, selected_seconds)
@@ -3540,7 +3578,8 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
         rows = [encode(conversation) for conversation in messages]
-        if len(rows) != 2 or any(set(row) != {'input_ids', 'attention_mask'} for row in rows):
+        if len(rows) not in ((2,) if piece else (2, 3, 4)) or any(
+                set(row) != {'input_ids', 'attention_mask'} for row in rows):
             raise _PairDoesNotFit()
         width = max(row['input_ids'].shape[1] for row in rows)
         max_width = 2560 if piece else 2048
@@ -3549,6 +3588,10 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             raise _PairDoesNotFit()
         if process_stop.is_set() or time.monotonic() >= end:
             raise ValueError('context_or_deadline_exceeded')
+        output_tokens = 2048
+        if len(rows) > 2:
+            free_bytes, _ = torch.cuda.mem_get_info(model.device)
+            output_tokens = _compact_free_decode_budget(len(rows), width, free_bytes)
         stopping = Deadline(end)
         eos_ids = tokenizer_data.eos_token_id if piece else model.generation_config.eos_token_id
         eos = set(eos_ids if isinstance(eos_ids, list) else [eos_ids])
@@ -3566,14 +3609,18 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                     batch[name] = torch.cat([torch.nn.functional.pad(
                         row[name], (width - row[name].shape[1], 0), value=pad) for row in rows]).to(model.device)
                 result = model.generate(**batch, do_sample=False, num_beams=1, use_cache=True,
-                    max_new_tokens=2048, stopping_criteria=StoppingCriteriaList([stopping]), **options)
+                    max_new_tokens=output_tokens, stopping_criteria=StoppingCriteriaList([stopping]), **options)
                 tokens = result[:, width:].tolist()
         except torch.cuda.OutOfMemoryError:
             # Exit the exception before clearing cached allocations, so the
             # generate traceback cannot hold its intermediate tensors alive.
             pass
         else:
-            return _natural_pair_results(tokens, eos, stopping.expired, tokenizer)
+            results = _natural_pair_results(tokens, eos, stopping.expired, tokenizer, expected_count=len(rows))
+            if output_tokens < 2048 and not stopping.expired:
+                return [(text, 'batch_output_limit' if finish == 'length' else finish)
+                        for text, finish in results]
+            return results
         batch.clear()
         torch.cuda.empty_cache()
         raise _PairDoesNotFit(started=True)
@@ -3762,6 +3809,8 @@ def main():
                         help='Use the pinned Qwen3.5-9B base for every profile on this process.')
     parser.add_argument('--natural-pair-window-ms', type=int, default=0,
                         help='Wait up to this many milliseconds for a second ordinary natural request (0 disables).')
+    parser.add_argument('--compact-free-four', action='store_true',
+                        help='Allow up to four short Free writers in one bounded fixed batch.')
     parser.add_argument("--piece-pair-window-ms", type=int, default=0)
     parser.add_argument("--adapter")
     parser.add_argument("--adapter-weights-sha256")
@@ -3790,6 +3839,8 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.natural_pair_window_ms <= 1000 or args.natural_pair_window_ms and not args.qwen_9b:
         parser.error('natural pairing requires the pinned 9B service and a window of 0 to 1000 ms')
+    if args.compact_free_four and not args.natural_pair_window_ms:
+        parser.error('compact Free four-row mode requires natural pairing')
     if args.qwen_9b:
         if (not args.analysis_service or not args.semantic_json
                 or (args.model_name, args.natural_reply_model, args.event_plan_model)
@@ -3898,7 +3949,7 @@ def main():
         natural_reply=natural_reply, event_plan_model=args.event_plan_model,
         correction_target_context=args.natural_reply_correction_target_context,
         natural_pair_window_ms=args.natural_pair_window_ms, piece_pair_window_ms=args.piece_pair_window_ms,
-        map_phase_wait_seconds=65 if args.qwen_9b else 0,
+        map_phase_wait_seconds=65 if args.qwen_9b else 0, compact_free_four=args.compact_free_four,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))
     server.timeout = 1
     try:

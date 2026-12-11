@@ -4892,6 +4892,22 @@ def standard_free_initial_pair_source(original):
     return bool(speech and speech['speaker'] not in _FREE_FIRST_PERSON_SPEAKERS)
 
 
+_FREE_UNCERTAIN_PRESENTATION = re.compile(
+    r'(?P<occasion>[^。！？、，\r\n]{1,30}(?:共有会|報告会|発表会)で)'
+    r'(?P<waiting>話す順番が来るまで)不安でした。\s*'
+    r'(?P<question>[^。！？、，\r\n]{1,45}伝えられたか)はまだ分かりません。')
+
+
+def _preserve_free_uncertain_presentation(reply, original, visible):
+    if original.get('emotions') != ['不安'] or (original.get('memo_action') or '').strip():
+        return reply
+    source = _FREE_UNCERTAIN_PRESENTATION.fullmatch((original.get('memo') or '').strip())
+    if not source or not re.search(r'不確かさが心に残|(?:勇気ある|勇気のある)行動', visible):
+        return reply
+    return replace(reply, text=(f"{source['occasion']}{source['waiting']}不安だったのですね。"
+                                f"{source['question']}は、まだ分からないのですね。"))
+
+
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -4992,6 +5008,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if received != reply:
                 return received
             received = _preserve_free_reported_speech_and_anxiety(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_uncertain_presentation(reply, original, visible)
             if received != reply:
                 return received
         received = _preserve_past_joy_and_current_loneliness(reply, original)
@@ -6630,6 +6649,7 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
     return reply
 
 
+_COMPACT_FREE_JOY = re.compile(r'(?:て|で|から|ので)[、，,]?(?:嬉し|うれし)かった(?:です)?\Z')
 _COMPACT_FREE_SADNESS = re.compile(
     r'(?:て|で|から|ので)[、，,]?(?:少し|ちょっと|とても|かなり)?'
     r'(?:寂し|さびし|さみし|悲し|かなし)かった(?:です)?\Z')
@@ -6637,6 +6657,17 @@ _COMPACT_FREE_ANXIETY = re.compile(
     r'(?P<concern>[^。！？\r\n]+か)[、，,]?(?P<degree>少し|ちょっと|とても|かなり)?'
     r'不安(?P<tense>です|でした|だった)?\Z')
 _COMPACT_FREE_INFERRED_LOSS = re.compile(r'一緒に[^。！？\r\n]{0,25}(?:でき|出来)なくな')
+_COMPACT_FREE_ACTION_LINK = re.compile(r'不安(?:な気持ち)?を抱え(?:ながら|つつ|て)|寂しい気持ちを抱え(?:ながら|つつ|て)')
+_COMPACT_FREE_ACTION_OBJECT_KANA = re.compile(r'[一-鿿々][にで]([ぁ-ゖー]{2,16})を')
+_COMPACT_FREE_HELD_WORK = re.compile(
+    r'(?P<work>(?:昔|以前|前に)(?:つく|作)った[^。！？、，を\r\n]{1,22})を'
+    r'(?P<holder>[^。！？、，が\r\n]{1,20})が今も[^。！？\r\n]{1,24}持っていて')
+_COMPACT_FREE_MADE_GIFT = re.compile(
+    r'(?P<planting>[^。！？、，\r\n]{1,30}育てた)(?P<plant>[^。！？、，を\r\n]{1,20})を'
+    r'[^。！？、，が\r\n]{1,20}が[^。！？、，\r\n]{1,20}にしてくれて[、，]?(?:うれ|嬉)しかった(?:です)?')
+_COMPACT_FREE_FORMED_COLOR = re.compile(
+    r'焼き上がった(?P<item>[^。！？、，\r\n]{1,18})の色が(?:想像していた|思っていた)通りで')
+_COMPACT_FREE_CLOSURE_TIME = re.compile(r'(?P<time>今月|来月|今年|来年)で(?:閉まる|終わる)と(?:聞い|知っ)て')
 
 
 def compact_free_initial_source(original):
@@ -6653,22 +6684,51 @@ def compact_free_initial_source(original):
             or not re.search(r'(?:ました|した|見た|めた|すいだ|聞いた|置いた|開けた)\Z', action)):
         return False
     emotions = original.get('emotions')
-    return ((emotions == ['喜び'] and re.search(r'(?:て|で|から|ので)[、，,]?(?:嬉し|うれし)かった(?:です)?\Z', memo))
+    return ((emotions == ['喜び'] and _COMPACT_FREE_JOY.search(memo))
             or (emotions == ['悲しみ'] and _COMPACT_FREE_SADNESS.search(memo))
             or (emotions == ['不安'] and _COMPACT_FREE_ANXIETY.fullmatch(memo)))
 
 
-def _repair_compact_free_observation(observation, memo, action, emotions):
-    """Keep the authored feeling when the first sentence assigns an unsupported change or action."""
+def _compact_free_unwritten_action_link(text, source, target):
+    return bool(target and target not in source and target in text and _COMPACT_FREE_ACTION_LINK.search(text))
+
+
+def _repair_compact_free_observation(observation, memo, action, emotions, *, follow=''):
+    """Keep the authored feeling when a draft moves it to an unsupported event or action."""
     source = memo.removesuffix('。')
-    if (emotions == ['悲しみ'] and _COMPACT_FREE_SADNESS.search(source)
-            and _COMPACT_FREE_INFERRED_LOSS.search(observation)
-            and not _COMPACT_FREE_INFERRED_LOSS.search(memo + action)):
-        return source.removesuffix('です') + 'のですね。'
+    match = _INITIAL_ACTION_OBJECT.search(action) or _COMPACT_FREE_ACTION_OBJECT_KANA.search(action)
+    target = match[1] if match else ''
+    moved = _compact_free_unwritten_action_link(observation, source, target)
+    if emotions == ['喜び'] and _COMPACT_FREE_JOY.search(source):
+        held = _COMPACT_FREE_HELD_WORK.search(source)
+        if held:
+            shifted_actor = f"{held['holder']}が{held['work']}を"
+            if shifted_actor in observation and shifted_actor not in source:
+                return source.removesuffix('です') + 'のですね。'
+        planted = _COMPACT_FREE_MADE_GIFT.fullmatch(source)
+        if planted and re.search(rf"{re.escape(planted['plant'])}を[、，]?"
+                rf"{re.escape(planted['planting'])}こと[をが](?:うれ|嬉)", observation):
+            return source.removesuffix('です') + 'のですね。'
+        color = _COMPACT_FREE_FORMED_COLOR.search(source)
+        if color:
+            inferred_view = f"{color['item']}を見て" in observation and observation.endswith('うれしく思いました。')
+            generic_receipt = ('想像通りの色に焼き上がり' in observation
+                               and observation.endswith('出来事を受け止めました。'))
+            if inferred_view or generic_receipt:
+                return source.removesuffix('です') + 'のですね。'
+    if emotions == ['悲しみ'] and _COMPACT_FREE_SADNESS.search(source):
+        closure = _COMPACT_FREE_CLOSURE_TIME.search(source)
+        lost_together = (_COMPACT_FREE_INFERRED_LOSS.search(observation)
+                         and not _COMPACT_FREE_INFERRED_LOSS.search(memo + action))
+        shifted_realization = ('と気づいて' in source and 'いなくて寂しいと感じています' in observation)
+        shifted_closure = bool(closure and re.search(rf"{closure['time']}で[、，]?(?:寂|悲)", observation))
+        if moved or lost_together or shifted_realization or shifted_closure:
+            return source.removesuffix('です') + 'のですね。'
     anxiety = _COMPACT_FREE_ANXIETY.fullmatch(source) if emotions == ['不安'] else None
-    target = _INITIAL_ACTION_OBJECT.search(action)
-    if (anxiety and target and target[1] not in source and '不安' in observation
-            and re.search(rf'{re.escape(target[1])}を[^。！？\r\n]{{2,45}}(?:ながら|ことで)', observation)):
+    if not anxiety or not target or target in source or '不安' not in observation:
+        return None
+    tied_to_action = re.search(rf'{re.escape(target)}を[^。！？\r\n]{{2,45}}(?:ながら|ことで)', observation)
+    if moved or tied_to_action or _compact_free_unwritten_action_link(follow, source, target):
         ending = 'だったのですね。' if anxiety['tense'] in {'でした', 'だった'} else 'なのですね。'
         return f"{anxiety['concern']}、{anxiety['degree'] or ''}不安{ending}"
     return None
@@ -6699,14 +6759,35 @@ def _compact_free_reception(text, request):
     record = writer['records'][0]
     fields = {field['field_path']: field['text'].strip() for field in record['active_fields']}
     original = fields.get('memo', '')
+    action = fields.get('memo_action', '')
+    emotions = record.get('metadata', {}).get('emotions')
     repaired = _repair_compact_free_observation(
-        observation, original, fields.get('memo_action', ''), record.get('metadata', {}).get('emotions'))
+        observation, original, action, emotions, follow=follow)
     if repaired:
         return repaired
-    if (re.search(r'(?:嬉し|うれし|悲し|寂し|悔し|怖|つら|楽し)かった。\Z', observation)
+    if (emotions == ['喜び'] and '偶然の出会い' in follow and '偶然' not in original
+            and re.search(r'注文していた|取り寄せを頼んでいた', original)
+            and _COMPACT_FREE_JOY.search(original.removesuffix('。'))):
+        return original.removesuffix('。').removesuffix('です') + 'のですね。'
+    target = _INITIAL_ACTION_OBJECT.search(action)
+    if (emotions == ['不安'] and target and target[1] not in original and target[1] in follow
+            and re.search(r'を[^。！？\r\n]{1,24}てください。\s*\Z', follow)):
+        follow = ''
+    if (re.search(r'(?:嬉し|うれし|悲し|寂し|悔し|怖|つら|楽し)かった(?:です)?。\Z', observation)
             and re.sub(r'[、，,]', '', observation) == re.sub(r'[、，,]', '', original)
             and not _WRITER_RELATIVE_REASON.search(original)):
-        observation = original[:-1] + 'のですね。'
+        observation = original[:-1].removesuffix('です') + 'のですね。'
+    elif (emotions == ['喜び'] and _COMPACT_FREE_JOY.search(original.removesuffix('。'))
+            and re.search(r'(?:うれし|嬉し)かったです。\Z', observation) and 'Emlis' not in observation):
+        observation = observation.removesuffix('です。') + 'のですね。'
+    elif (emotions == ['悲しみ'] and _COMPACT_FREE_SADNESS.search(original.removesuffix('。'))
+            and observation.endswith('寂しく感じました。') and 'Emlis' not in observation):
+        observation = observation.removesuffix('寂しく感じました。') + '寂しかったのですね。'
+    elif emotions == ['不安'] and observation == original:
+        anxiety = _COMPACT_FREE_ANXIETY.fullmatch(original.removesuffix('。'))
+        if anxiety:
+            ending = 'だったのですね。' if anxiety['tense'] in {'でした', 'だった'} else 'なのですね。'
+            observation = f"{anxiety['concern']}、{anxiety['degree'] or ''}不安{ending}"
     return observation + follow
 
 

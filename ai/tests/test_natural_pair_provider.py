@@ -1,6 +1,7 @@
 """Exercise the ordinary HTTP wire with two independent callers and a fake model."""
 import concurrent.futures
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -56,10 +57,10 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
-            map_phase_wait_seconds=map_phase_wait_seconds,
+            map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -108,6 +109,85 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
         self.assertRegex(results[0][1]['X-Emlis-Batch-Id'], r'^[0-9a-f]{32}$')
         self.assertEqual(results[0][1]['X-Emlis-Batch-Id'], results[1][1]['X-Emlis-Batch-Id'])
+
+    def test_wider_forward_is_scoped_and_keeps_four_http_owners_distinct(self):
+        self.start(500, compact_free_four=True)
+        names = ['paper', 'drums', 'telescope', 'garden']
+
+        def send_four():
+            barrier = threading.Barrier(4, timeout=4)
+            def send(name):
+                barrier.wait()
+                return self.post(name)
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                return list(pool.map(send, names))
+
+        # An ordinary (different prompt) batch remains a pair.
+        self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in send_four()}, {'2'})
+        self.generate.pairs.clear()
+        with patch.object(provider, '_COMPACT_FREE_WRITER_SHA256', hashlib.sha256(b'synthetic').hexdigest()):
+            results = send_four()
+        self.assertEqual(len(self.generate.pairs), 1)
+        self.assertEqual(len({r[1]['X-Emlis-Batch-Id'] for r in results}), 1)
+        for name, (status, headers, body) in zip(names, results):
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['X-Emlis-Batch-Size'], '4')
+            self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
+            self.assertEqual(body['choices'][0]['message']['content'], name)
+
+    def test_wide_oom_splits_into_pairs_under_original_decode_deadline(self):
+        calls = []
+        def generate(rows, end):
+            calls.append((len(rows), end))
+            if len(rows) > 2:
+                raise provider._PairDoesNotFit(started=True)
+            return [(str(row), 'stop') for row in rows]
+        self.generate.natural_pair = generate
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'), max_rows=4)
+        tickets = [concurrent.futures.Future() for _ in range(4)]
+        with patch.object(provider.time, 'monotonic', side_effect=[100, 100, 101, 101, 105, 105]):
+            gate._run([(i, future, 310) for i, future in enumerate(tickets)], 23)
+        self.assertEqual(calls, [(4, 123), (2, 123), (2, 123)])
+        self.assertEqual([t.result()[0][0] for t in tickets], ['0', '1', '2', '3'])
+        self.assertEqual({t.result()[1]['X-Emlis-Batch-Size'] for t in tickets}, {'2'})
+
+    def test_only_token_capped_wide_row_retries_with_original_deadline(self):
+        calls = []
+        def generate(rows, end):
+            calls.append((len(rows), end))
+            return [('ok-0', 'stop'), ('partial', 'batch_output_limit'), ('ok-2', 'stop'), ('ok-3', 'stop')]
+        self.generate.natural_pair = generate
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'), max_rows=4)
+        tickets = [concurrent.futures.Future() for _ in range(4)]
+        with patch.object(provider.time, 'monotonic', return_value=100):
+            gate._run([(i, future, 310) for i, future in enumerate(tickets)], 23)
+        self.assertEqual(calls, [(4, 123)])
+        self.assertEqual(tickets[1].result(), (None, 123))
+        for index in (0, 2, 3):
+            result, headers = tickets[index].result()
+            self.assertEqual(result, (f'ok-{index}', 'stop'))
+            self.assertEqual(int(headers['X-Emlis-Batch-Row']), index)
+        with patch.object(provider.time, 'monotonic', return_value=120), patch.object(gate, 'generate') as single:
+            single.return_value = ('full', 'stop')
+            self.assertEqual(gate._single('capped', 23, 310, tickets[1].result()[1]), (('full', 'stop'), {}))
+            single.assert_called_once_with('capped', 123, profile='natural')
+
+    def test_wide_prefill_and_decode_budget(self):
+        for count, width in [(3, 1024), (4, 1024), (4, 120)]:
+            output = provider._compact_free_decode_budget(count, width, 2 * 1024 ** 3)
+            self.assertLessEqual(count * (width + output), 8192)
+            self.assertLessEqual(count * width, 4096)
+        for count, width, free in [(3, 2000, 3 * 1024 ** 3), (4, 400, 1000), (5, 400, 3 * 1024 ** 3)]:
+            with self.assertRaises(provider._PairDoesNotFit):
+                provider._compact_free_decode_budget(count, width, free)
+
+    def test_four_row_end_tokens_are_independent(self):
+        class Tokenizer:
+            def decode(self, tokens, **kwargs):
+                return ''.join(str(t) for t in tokens)
+        rows = [[1, 9, 0], [2, 2, 9], [3, 9, 0], [4, 4, 4]]
+        self.assertEqual(provider._natural_pair_results(rows, {9}, False, Tokenizer(), expected_count=4),
+                         [('1', 'stop'), ('22', 'stop'), ('3', 'stop'), ('444', 'length')])
 
     def test_off_by_default_and_lone_request_use_original_generator(self):
         self.start(0)
