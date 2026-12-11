@@ -155,7 +155,11 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     from piece_v2_content_policy import ENVELOPES
     from piece_v2_generation import _contains_only_written_label_quotes, _sentences
 
-    if not memo or len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]:
+    if not memo:
+        return None
+    paragraphs = tuple(re.finditer(r'[^\r\n\u2028\u2029]+', memo))
+    if (len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]
+            and sum(bool(paragraph.group().strip()) for paragraph in paragraphs) <= 3):
         return None
     # Use the saved text's quote boundaries, including across pasted lines.
     quotes, balanced = _body_primary_quote_spans(memo,
@@ -165,7 +169,7 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     focal_paragraphs = []
     written_choices = []
     implicit_choices = []
-    for paragraph in re.finditer(r'[^\r\n\u2028\u2029]+', memo):
+    for paragraph in paragraphs:
         literal = paragraph.group()
         start, end = paragraph.span()
         paragraph_quotes = [(quote_start - 1, quote_end + 1) for quote_start, quote_end in quotes

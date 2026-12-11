@@ -69,6 +69,46 @@ def test_literal_piece_requires_an_eligible_single_saved_line(memo, action):
     assert saved_original_literal_piece(source) is None
 
 
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+def test_piece_preserves_indented_thought_paragraphs(saved_piece_db, monkeypatch, tier):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    paragraphs = [
+        '先に受付の人数を数えた。',
+        '並んでいる人が増えたので助っ人を頼めてほっとした。',
+        '次は看板を先に置きたい。',
+    ]
+    indented = [paragraphs[0], '\u3000' + paragraphs[1], '\u3000\u3000' + paragraphs[2]]
+    record = dict(id='indented-thought',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n'.join(indented), memo_action='入口の看板はまだ出していない。',
+        category=['生活'], emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    _provider(monkeypatch, record['id'], indented, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert result['detail']['content_payload']['body_blocks'] == paragraphs
+    assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
+    assert result['source_unchanged'] and result['emlis_unchanged']
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
+def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(saved_piece_db, monkeypatch, tier):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    focus = ('私が今回の記録に残したいのは、帰る時刻を聞いてから合唱会の案内を引き受けたいことです。'
+             'まだ、返事はしていません。')
+    paragraphs = ['朝は窓を開けました。', focus, '練習用の譜面を受け取りました。', '会場の入口を確かめました。']
+    record = dict(id='four-short-thought-paragraphs',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n\n'.join(paragraphs), memo_action='', category=['趣味'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], [focus],
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert seen[0]['prepared']['control']['field_slots']['memo_0']['literal'] == focus
+    assert result['detail']['piece_text'] == focus
+    assert result['source_unchanged'] and result['emlis_unchanged']
+
+
 def _provider(monkeypatch, case_id, default_blocks, *, realization_profile=None, qwen9b=False):
     seen = []
     recorded = os.environ.get('PIECE_MODEL_RECORDED_DIR')
