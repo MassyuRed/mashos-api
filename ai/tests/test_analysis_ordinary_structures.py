@@ -26,6 +26,10 @@ WRITTEN_TIMES = ('窓口が開いていたときは、私は手渡しを選び�
                  '午後に窓口が閉まっていた時は、私は手渡しを選びませんでした。')
 WRITTEN_ORDERS = (('掲示を確かめる前は、', '私は夕方の枠を選びませんでした。'),
                   ('掲示を確かめた後は、', '私は夕方の枠を選びました。'))
+WRITTEN_ROLE_APPRAISALS = (
+    ('展示室では、私は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
+    ('資料室では、私は案内係を、質問を担当者につなぐ役だと捉えました。', '私は質問を担当者に伝えました。'),
+)
 
 
 def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, ordinary_reading='original'):
@@ -171,9 +175,55 @@ def test_written_order_requires_same_source_boundary_and_actual_self_choice(thou
     assert not ordinary_choices(prepared, json.loads(prepared.material_json), allow_written_order=True)
 
 
+@pytest.mark.parametrize(('thought', 'action'), (
+    ('展示室では、同僚は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
+    (WRITTEN_ROLE_APPRAISALS[0][0], '私は廊下を掃除しました。'),
+    (WRITTEN_ROLE_APPRAISALS[0][0], '私は質問に答えるつもりでした。'),
+    (WRITTEN_ROLE_APPRAISALS[0][0], '父は質問に一人で答えました。'),
+    ('展示室では、案内係はすべての質問に答える役と決まっていました。', '私は質問に一人で答えました。'),
+    ('もし展示室では、私は案内係を、すべての質問に答える役だと思っていました。', '私は質問に一人で答えました。'),
+))
+def test_role_appraisal_requires_the_writers_own_view_and_reported_action_on_the_same_topic(thought, action):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row in snapshot['members']:
+        row['original'].update(memo=thought, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    assert not ordinary_choices(prepared, json.loads(prepared.material_json), allow_role_appraisal=True)
+
+
+@pytest.mark.parametrize('difference', ('view', 'label', 'expression'))
+def test_role_appraisal_can_compare_different_written_views_with_the_same_action(difference):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    first = '私は記録係を、経過を詳しく書く役だと思っていました。'
+    second = '私は記録係を、経過をあとで共有する役だと捉えました。'
+    if difference == 'label':
+        second = second.replace('記録係', '当番係')
+    if difference == 'expression':
+        second = first.replace('思っていました', '捉えました')
+    for row, thought in zip(snapshot['members'], (first, second), strict=True):
+        row['original'].update(memo=thought, memo_action='私は経過をノートに書きました。')
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    candidates = ordinary_structure_candidates(prepared, json.loads(prepared.material_json), [],
+                                               allow_role_appraisal=True)
+    if difference == 'view':
+        comparison, = candidates
+        assert comparison['visible']['scope'] == 'across_records'
+        assert comparison['comparison'] is False
+        assert first in comparison['visible']['description'] and second in comparison['visible']['description']
+    else:
+        assert not candidates
+
+
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
     ('written_time', tuple((text, '') for text in WRITTEN_TIMES), '時点の条件から理由や動機を決めません。'),
     ('written_order', WRITTEN_ORDERS, '前後の違いから理由や動機を決めません。'),
+    ('role_appraisal', WRITTEN_ROLE_APPRAISALS, '場面と本人の捉え方、実際の行動をそれぞれ残します。'),
 ))
 @pytest.mark.parametrize('read_temporal_connection', [False, True], ids=['prior-guidance', 'new-guidance'])
 def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
@@ -204,7 +254,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         body = json.loads(request.content)
         _, phase, authored = bind_reply(body['messages'])
         seen.append(phase)
-        if phase == 'PLAN' and reading == 'written_order':
+        if phase == 'PLAN' and any(action for _, action in records):
             view, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
             aliases = {(field, quote): cue for (field, cue), quote in choices.items()}
             by_record = {}
@@ -233,12 +283,15 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         assert saved['map_context']['mapped_count'] == 2
         axis, = saved['meta']['overview']['primary_structures']
         assert axis['scope'] == 'across_records'
-        for original in (''.join(record) for record in records):
-            assert original.replace('時は', 'ときは').replace('私は', '') in axis['description']
+        for thought, action in records:
+            expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
+            if reading != 'role_appraisal':
+                expected = expected.replace('私は', '')
+            assert expected in axis['description']
         assert 'ため' not in axis['description']
         edge, = saved['meta']['edges']
         assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
-        if reading == 'written_order':
+        if any(action for _, action in records):
             stored, = db.query("select private_evidence->'graph' as graph from public.analysis_observed_artifacts "
                 'where id=$1 and user_id=$2', [saved['report_id'], OWNER])['rows']
             for i, (thought, action) in enumerate(records, 1):
@@ -258,6 +311,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
+    ('written_order', 'role_appraisal'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -270,6 +324,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records += tuple((text, '') for text in WRITTEN_TIMES)
     if fresh_reading == 'written_order':
         records += WRITTEN_ORDERS
+    if fresh_reading == 'role_appraisal':
+        records = WRITTEN_ORDERS + WRITTEN_ROLE_APPRAISALS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
