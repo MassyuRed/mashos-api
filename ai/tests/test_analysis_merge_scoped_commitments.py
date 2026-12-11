@@ -1578,7 +1578,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
                            'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
                            'availability_opposite', 'availability_timing', 'deadline_opposite',
                            'remaining_opposite', 'remaining_amount', 'voucher_opposite', 'voucher_partial',
-                           'reason_after_choice'):
+                           'reason_after_choice', 'future_purpose'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
             assert fresh['report_id'] is None and notify.await_count == 0
             assert db.query('select count(*) from public.analysis_observed_artifacts')['rows'][0]['count'] == 0
@@ -1593,6 +1593,16 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert fresh['meta'] == latest['meta'] == monthly['meta'] == detail['content_json']['watashiMap']
         assert notify.await_count == 1 and phases == ['PLAN', 'NODES', 'RELATIONS']
         (axis,) = fresh['meta']['overview']['primary_structures']
+        if variant == 'future_purpose':
+            # A written purpose and the completed purchase are evidence.
+            # Whether the parts were available in that scene is still open.
+            (edge,) = fresh['meta']['edges']
+            assert edge['relation_kind'] == 'CONTEXT_CONTRAST' and axis['scope'] == 'across_records'
+            assert '交換部品があるか確かめるため、手回し時計を買った' in axis['description']
+            assert '交換部品がなかったため、手回し時計を買わなかった' in axis['description']
+            for text in (fresh['content_text'], edge['label'], edge['explanation']):
+                assert '交換部品があった' not in text and '交換部品があるとき' not in text
+            return
         assert subject in axis['description'] and f'{item}を買いませんでした' in axis['description']
         assert '工具' not in axis['description']
         (edge,) = fresh['meta']['edges']

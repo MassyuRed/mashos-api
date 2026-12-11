@@ -222,7 +222,33 @@ def test_role_appraisal_can_compare_different_written_views_with_the_same_action
         assert not candidates
 
 
+FIELD_TIMES = (
+    ('舞台袖が空いていたときは、', '私は照明の点検を引き受けました。'),
+    ('舞台袖に機材が積まれていた時は、', '私は照明の点検を引き受けませんでした。'),
+)
+
+
+@pytest.mark.parametrize('thought, action, expected', [
+    ('空きがあったときは', '私は受付を引き受けました。', 1),
+    ('搬入が始まる前は', '私は受付を引き受けました。', 1),
+    ('空きがあった。', '私は受付を引き受けました。', 0),
+    ('空きがあったときは、', '父は受付を引き受けました。', 0),
+    ('空きがあったときは、', '私は受付を引き受けたいです。', 0),
+    ('たぶん空きがあったときは、', '私は受付を引き受けました。', 0),
+])
+def test_field_boundary_timing_needs_an_open_clause_and_completed_personal_action(thought, action, expected):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
+    snapshot = source_snapshot(2, tier='plus')
+    for member in snapshot['members']:
+        member['original'].update(memo=thought, memo_action=action)
+    stage = _merge_snapshot(snapshot)
+    found = ordinary_choices(stage, json.loads(stage.material_json), allow_field_time=True)
+    assert len(found) == expected * 2
+    assert all(len(entry.roots) == 2 for entry in found)
+
+
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('field_time', FIELD_TIMES, '両欄の言葉を同じ記録内で照合します。'),
     ('written_time', tuple((text, '') for text in WRITTEN_TIMES), '時点の条件から理由や動機を決めません。'),
     ('written_order', WRITTEN_ORDERS, '前後の違いから理由や動機を決めません。'),
     ('role_appraisal', WRITTEN_ROLE_APPRAISALS, '場面と本人の捉え方、実際の行動をそれぞれ残します。'),
@@ -313,7 +339,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
-    ('written_order', 'role_appraisal'),
+    ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -328,6 +354,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records += WRITTEN_ORDERS
     if fresh_reading == 'role_appraisal':
         records = WRITTEN_ORDERS + WRITTEN_ROLE_APPRAISALS
+    if fresh_reading == 'field_time':
+        records = WRITTEN_ROLE_APPRAISALS + FIELD_TIMES
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)

@@ -6849,9 +6849,10 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 known_titles = {axis['title'] for axis in axes}
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, allow_unpunctuated_reason=ordinary_reading != 'original',
-                                allow_written_time=ordinary_reading in ('written_time', 'written_order', 'role_appraisal'),
-                                allow_written_order=ordinary_reading in ('written_order', 'role_appraisal'),
-                                allow_role_appraisal=ordinary_reading == 'role_appraisal')
+                                allow_written_time=ordinary_reading in ('written_time', 'written_order', 'role_appraisal', 'field_time'),
+                                allow_written_order=ordinary_reading in ('written_order', 'role_appraisal', 'field_time'),
+                                allow_role_appraisal=ordinary_reading in ('role_appraisal', 'field_time'),
+                                allow_field_time=ordinary_reading == 'field_time')
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
                 if retained_axes is not None:
                     retained_axes.extend((entry['visible'], dict(witnessed_ordinary_structure=entry))
@@ -8020,7 +8021,10 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     appraised = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
                                               allow_written_time=True, allow_written_order=True,
                                               allow_role_appraisal=True)
-    if not (original or unpunctuated or timed or ordered or appraised):
+    field_time = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
+                                                allow_written_time=True, allow_written_order=True,
+                                                allow_role_appraisal=True, allow_field_time=True)
+    if not (original or unpunctuated or timed or ordered or appraised or field_time):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8041,6 +8045,11 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         '目的が書かれていればその言葉を残します。別々の記録に同じ話題の選択があれば、実際の行動と場面を比べ、'
         '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
     for reading, admitted, guidance in (
+        ('field_time', field_time and field_time != appraised,
+         unpunctuated_guidance + timed_guidance + ordered_guidance
+         + (appraisal_guidance if appraised != ordered else '')
+         + '思考欄の末尾が「ときは」「時は」「前は」「後は」で、行動欄の冒頭に本人の行動が続く場合は、'
+           '両欄の言葉を同じ記録内で照合します。時点を理由に置き換えず、行動の肯定と否定を保ちます。'),
         ('role_appraisal', appraised and appraised != ordered,
          unpunctuated_guidance + timed_guidance + ordered_guidance + appraisal_guidance),
         ('written_order', ordered and ordered_guidance, unpunctuated_guidance + timed_guidance + ordered_guidance),
