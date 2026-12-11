@@ -35,6 +35,8 @@ def _reading(choice):
     if choice.kind == 'observed_after':
         return f'{action}あと、{context}と記録しています。'
     link = '' if context.endswith(('たくて', 'ために', 'ように')) else 'ため'
+    if action.endswith(('ました', 'ませんでした')):
+        return f'{context}{link}、{action}。'
     return f'{context}{link}、{action}と記録しています。'
 
 

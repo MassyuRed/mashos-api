@@ -3107,9 +3107,13 @@ def _semantic_unit_fact(unit):
 SEMANTIC_REPEATED_AUTHORED_READING = 'analysis_semantic_repeated_authored_reading'
 
 
-def _semantic_occurrence_check_nodes(nodes, plan=None):
+def _semantic_occurrence_check_nodes(nodes, plan=None, *, optional_meanings=()):
     readings = {}
-    for node_id, node in nodes.items():
+    ordered = nodes.items()
+    if optional_meanings:
+        # Keep required readings before optional duplicates, in PLAN order.
+        ordered = sorted(ordered, key=lambda pair: (pair[0] in optional_meanings, int(pair[0][1:])))
+    for node_id, node in ordered:
         roots = set()
         for unit_id, unit in node['units'].items():
             if plan is None:
@@ -3130,8 +3134,12 @@ def _semantic_occurrence_check_nodes(nodes, plan=None):
             # repeats that reading. A shared topic or citation alone is valid.
             key = (node['node_kind'], node['perspective'], node['title'], node['meaning'])
             previous = readings.setdefault(key, [])
-            _semantic_map_require(all(not (roots <= other or other <= roots) for other in previous),
-                SEMANTIC_REPEATED_AUTHORED_READING)
+            if any(roots <= other or other <= roots for other in previous):
+                _semantic_map_require(node_id in optional_meanings, SEMANTIC_REPEATED_AUTHORED_READING)
+                # The first identical reading and all of the independently
+                # validated facts remain. The native receipt is kept verbatim.
+                node['meaning'] = ''
+                continue
             previous.append(roots)
 
 
@@ -3224,7 +3232,8 @@ def _semantic_fact_sentence_choices(plan, material, profile=None):
     return options
 
 
-def admit_semantic_node_local_v4_nodes_response(prepared, plan, packet, *, bound_titles=False, ordered_titles=False):
+def admit_semantic_node_local_v4_nodes_response(prepared, plan, packet, *, bound_titles=False, ordered_titles=False,
+                                               preserve_repeated_facts=False):
     if prepared.prompt_version not in SEMANTIC_MAP_FACT_REFERENCE_PROFILES:
         return semantic_node_local_v4_nodes(prepared, plan, packet)
     semantic_node_local_v4_plan(prepared, plan)
@@ -3256,7 +3265,8 @@ def admit_semantic_node_local_v4_nodes_response(prepared, plan, packet, *, bound
             except (KeyError, TypeError):
                 raise AnalysisSemanticMapError(reason) from None
     canonical['plan_sha256'] = semantic_map_hash(plan)
-    return semantic_node_local_v4_nodes(prepared, plan, canonical, bound_titles=bound_titles, ordered_titles=ordered_titles)
+    return semantic_node_local_v4_nodes(prepared, plan, canonical, bound_titles=bound_titles,
+        ordered_titles=ordered_titles, preserve_repeated_facts=preserve_repeated_facts)
 
 
 def _semantic_v14_visible_text(prepared, texts, quotes):
@@ -3267,7 +3277,8 @@ def _semantic_v14_visible_text(prepared, texts, quotes):
             'analysis_semantic_authored_serialization_residue')
 
 
-def semantic_node_local_v4_nodes(prepared, plan, packet, *, bound_titles=False, ordered_titles=False):
+def semantic_node_local_v4_nodes(prepared, plan, packet, *, bound_titles=False, ordered_titles=False,
+                                preserve_repeated_facts=False):
     """Freeze every ID/unit/root; classifications and prose remain authored."""
     semantic_node_local_v4_plan(prepared, plan)
     r, reason = _semantic_map_require, 'analysis_semantic_node_local_v4_nodes_invalid'
@@ -3287,6 +3298,8 @@ def semantic_node_local_v4_nodes(prepared, plan, packet, *, bound_titles=False, 
     received_nodes = _semantic_received_answer_scope(source_material, plan)
     received_plan = _semantic_received_answer_plan(source_material)
     fields = {field['field']: field for field in source_material['fields']} if received_nodes else {}
+    recover_repeats = preserve_repeated_facts and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+    optional_meanings = set()
     for planned in plan['nodes']:
         node_id = planned['node_id']
         node = packet['nodes'][node_id]
@@ -3337,6 +3350,8 @@ def semantic_node_local_v4_nodes(prepared, plan, packet, *, bound_titles=False, 
                 if single_original_leaf(source_material):
                     choices = leaf_meanings(source_material['fields'], planned['units'], display_sentences)
             r(not choices or node['meaning'] in choices, 'analysis_semantic_node_meaning_not_in_source')
+            if recover_repeats and (not choices or '' in choices):
+                optional_meanings.add(node_id)
         _semantic_v14_visible_text(prepared, (node['title'], node['meaning']),
             (root['quote'] for unit in planned['units'] for root in unit['evidence']))
         for i, roots in enumerate(planned['units'], 1):
@@ -3415,7 +3430,9 @@ def semantic_node_local_v4_nodes(prepared, plan, packet, *, bound_titles=False, 
                     'analysis_semantic_node_local_unknown_unbound')
                 seen.add(pair)
     if prepared.prompt_version in {SEMANTIC_MAP_OCCURRENCE_V3_PROFILE, SEMANTIC_MAP_OCCURRENCE_V4_PROFILE, *_SEMANTIC_COMPACT_UNIT_PROFILES}:
-        _semantic_occurrence_check_nodes(packet['nodes'], plan if prepared.prompt_version in _SEMANTIC_COMPACT_UNIT_PROFILES else None)
+        _semantic_occurrence_check_nodes(packet['nodes'],
+            plan if prepared.prompt_version in _SEMANTIC_COMPACT_UNIT_PROFILES else None,
+            optional_meanings=optional_meanings)
     return packet
 
 
@@ -8120,8 +8137,9 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
             # The PLAN binding fixes which guidance authored the direct artifact.
             wire_options['direct_structure_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
-        if (phase == 'NODES' and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
-                and row['messages_sha256'] != semantic_map_hash(messages)):
+        repaired_nodes = (phase == 'NODES' and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+                          and row['messages_sha256'] != semantic_map_hash(messages))
+        if repaired_nodes:
             messages = semantic_node_local_v4_nodes_retry_messages(messages,
                 wire_version=wire_options.get('wire_version'))
         if compact:
@@ -8145,7 +8163,8 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
                 attributed_context_sources=compact and uses_attributed_context(packet['merge_wire_version']))
         elif phase == 'NODES':
             nodes = admit_semantic_node_local_v4_nodes_response(prepared, plan, value,
-                bound_titles=compact and packet['merge_wire_version'] in TITLE_VERSIONS, ordered_titles=ordered_titles)
+                bound_titles=compact and packet['merge_wire_version'] in TITLE_VERSIONS,
+                ordered_titles=ordered_titles, preserve_repeated_facts=repaired_nodes)
             authored_nodes = value
         else:
             joined = semantic_node_local_v4_relations(prepared, plan, nodes, value, ordered_titles=ordered_titles,
