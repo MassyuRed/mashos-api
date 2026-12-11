@@ -432,9 +432,9 @@ class NaturalPairProviderTest(unittest.TestCase):
                 queue.serving_lane = 'plus'
                 queue.release()
         with patch.object(provider.time, 'monotonic', return_value=36):
-            self.assertIs(queue._next(), pieces[0])
-            queue.waiting.remove(pieces[0])
-            queue.serving_lane = 'piece'
+            self.assertIs(queue._next(), free)
+            queue.waiting.remove(free)
+            queue.serving_lane = 'ordinary'
             queue.release()
         with patch.object(provider.time, 'monotonic', return_value=43):
             self.assertIs(queue._next(), plus[2])
@@ -443,6 +443,32 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertIs(queue._next(), plus[3])
             queue.waiting.append(ticket('map', 0))
             self.assertTrue(queue._next().map_phase)
+
+    def test_heavy_initial_wave_alternates_ready_compact_and_piece_without_sustained_bypass(self):
+        queue = provider._GenerationQueue(foreground_deadlines=True)
+        with patch.object(provider.time, 'monotonic', return_value=0):
+            regular = provider._GenerationTicket(short=True, map_phase=False)
+            compact = [provider._GenerationTicket(short=True, map_phase=False, lane='compact', cohort=[None]*8)
+                       for _ in range(4)]
+            pieces = [provider._GenerationTicket(short=True, map_phase=False, lane='piece', cohort=[None]*2)
+                      for _ in range(4)]
+            incomplete = provider._GenerationTicket(short=True, map_phase=False, lane='compact', cohort=[None])
+            queue.waiting = [regular, incomplete, *compact, *pieces]
+            self.assertIs(queue._next(), compact[0])
+        with patch.object(provider.time, 'monotonic', return_value=4):
+            queue.serving_lane = 'compact'
+            queue.release()
+            self.assertIs(queue._next(), pieces[0])
+        with patch.object(provider.time, 'monotonic', return_value=8):
+            queue.serving_lane = 'piece'
+            queue.release()
+            self.assertIs(queue._next(), compact[0])
+        with patch.object(provider.time, 'monotonic', return_value=22):
+            # A fresh Piece just completed. The aged regular now wins FIFO,
+            # even with a full backlog of new compact observations.
+            queue.serving_lane = 'piece'
+            queue.release()
+            self.assertIs(queue._next(), regular)
 
     def test_single_waiting_plus_keeps_short_fifo_until_headroom_is_needed(self):
         queue = provider._GenerationQueue(foreground_deadlines=True)

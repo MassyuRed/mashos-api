@@ -580,3 +580,65 @@ def test_plus_uses_the_authored_time_and_reaction_to_choose_a_question(
     assert (entry['question_id'], entry['text']) == (question['question_id'], answered)
     assert run(owner.get(user, parent)) == completed
     assert len(calls) == 2
+
+
+BASKET_APPRAISAL = '竹の籠の編み目を講師に褒められたのに、嬉しくなかった。'
+BASKET_PRIOR = '竹の籠の編み目を講師に褒められたのに、寂しかった。'
+BASKET_CHECK = '持ち手を自分で直せるか先に確かめたかった'
+BASKET_WRITTEN_EFFORT = '何度も編み直した持ち手を自分で直せるか先に確かめたかった'
+BASKET_WRITTEN_GOAL = '完成度に対する確実性を求めて、持ち手を自分で直せるか先に確かめたかった'
+BASKET_OPENING = '竹の籠の編み目を講師に褒められたのに、嬉しくなかったんですね。'
+BASKET_GROUNDED_GOAL = (BASKET_OPENING + '完成度に対する確実性を求めて、'
+                       '持ち手を自分で直せるか先に確かめたかったことも聞かせてくださいましたね。')
+
+
+@pytest.mark.parametrize(('previous', 'reason', 'draft', 'repair'), [
+    (BASKET_PRIOR, BASKET_CHECK,
+     '前回は「寂しかった」と感じ、今回は「嬉しくなかった」と記録されていますね。'
+     '完成度に対する確実性を求める思いが働いて、内なる問いが、その瞬間の感情を覆い隠しているのかもしれません。'
+     'Emlis は、その「確かめたい」という強い意欲を尊重します。', True),
+    (BASKET_PRIOR, BASKET_CHECK,
+     '昨日の寂しさは誰かと共有したいという切なさだったのに対し、'
+     '今回は自分自身の技術への確信や完成への欲求が優先されていたように受け取れます。', True),
+    ('', BASKET_CHECK,
+     '褒められたこと自体は嬉しいはずなのに、持ち手を自分で直せるか先に確かめたいという'
+     '不安や焦りが、その喜びを覆い隠していたのですね。', True),
+    (BASKET_PRIOR, BASKET_WRITTEN_EFFORT,
+     '今回は、何度も編み直した持ち手を自分で直せるか確かめたかったのですね。'
+     'その場の不安や焦りがあなたの喜びを覆い隠していたのでしょう。', True),
+    ('', BASKET_WRITTEN_GOAL, BASKET_GROUNDED_GOAL, False),
+    (BASKET_PRIOR, BASKET_WRITTEN_GOAL,
+     BASKET_GROUNDED_GOAL + '自分の技術への不安や確認への焦りがあったようですね。', True),
+], ids=['paired-response', 'legacy-response', 'current-record-only', 'authored-effort',
+        'authored-goal', 'authored-goal-with-unwritten-feeling'])
+def test_plus_preserves_the_authored_goal_or_effort_in_history_verification(
+        natural_questions, qdb, monkeypatch, previous, reason, draft, repair):
+    memo = BASKET_APPRAISAL + f'嬉しくなかったのは、{reason}からです。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    if previous:
+        insert_past(qdb, user, previous)
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    text = saved['current_observation']['text']
+    if repair:
+        prior = '前の記録には「寂しかった」と書いていましたね。今回は' if previous else ''
+        assert text == (prior + BASKET_OPENING + f'\n\n{reason}と聞いて、'
+                        '実際にどうだったか分かる機会があるといいなと、Emlisは思いました。')
+    else:
+        assert text == draft
+    assert saved['original']['memo'] == memo
+    assert saved['issued_count'] == 0 and saved['pending_question'] is None
+    assert run(owner.get(user, parent)) == saved
+    assert len(calls) == 1
+    records = json.loads(calls[0]['messages'][-1]['content'])['records']
+    assert [record['scope'] for record in records] == (['CURRENT_INPUT', 'PAST_RECORD'] if previous else ['CURRENT_INPUT'])

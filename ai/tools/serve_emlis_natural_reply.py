@@ -2872,10 +2872,11 @@ _MAP_PHASE_PRIORITY_AGE_SECONDS = 40
 
 
 class _GenerationTicket:
-    def __init__(self, *, short, map_phase, lane=None):
+    def __init__(self, *, short, map_phase, lane=None, cohort=None):
         self.arrived = time.monotonic()
         self.short = short
         self.lane = lane
+        self.cohort = cohort
         self.map_phase = map_phase
 
 
@@ -2887,6 +2888,7 @@ class _GenerationQueue:
         self.serving_lane = None
         self.consecutive_plus = 0
         self.last_piece_finished = float('-inf')
+        self.last_compact_finished = float('-inf')
         self.condition = threading.Condition()
         self.waiting = []
         self.held = False
@@ -2908,21 +2910,36 @@ class _GenerationQueue:
                 # short turn after every two Plus forwards and a boundary margin.
                 reserve = 9 * len(plus) + 6 * ((len(plus) - 1) // 2) + 6
                 other = [row for row in foreground if row.lane != 'plus']
+                if self.consecutive_plus >= 2 and other:
+                    # The interleaved turn goes to the oldest waiting work,
+                    # including an ordinary Free pair delayed by the initial wave.
+                    return min(other, key=self._foreground_rank)
                 short_still_fits = any(row.short and now + 3 <= row.arrived + 20 for row in other)
                 if (now >= plus[0].arrived + 60 - reserve
                         and (now >= plus[0].arrived + 20 or not short_still_fits)):
-                    if self.consecutive_plus < 2 or not other:
-                        return plus[0]
-                    foreground = other
+                    return plus[0]
+            oldest_arrival = min(row.arrived for row in foreground)
+            if len(foreground) >= 8 and now - oldest_arrival < 20:
+                compact = next((row for row in foreground if row.lane == 'compact'
+                                and row.cohort is not None and len(row.cohort) >= 4), None)
+                ready_piece = next((row for row in foreground if row.lane == 'piece'
+                                    and row.cohort is not None and len(row.cohort) == 2), None)
+                if compact and ready_piece:
+                    if self.last_compact_finished < oldest_arrival or now - self.last_piece_finished < 3:
+                        return compact
+                    return ready_piece
             # After the initial twenty-second window, an overdue Piece gets
             # a turn, with room between forwards for waiting Free observations.
             piece = next((row for row in foreground if row.lane == 'piece'), None)
             if piece and now - piece.arrived >= 20 and now - self.last_piece_finished >= 8:
                 return piece
-        return min(foreground, key=lambda row:
-            row.arrived + (0 if row.short else _FOREGROUND_PRIORITY_SECONDS))
+        return min(foreground, key=self._foreground_rank)
 
-    def acquire(self, blocking=True, timeout=None, *, map_phase=False, short=False, lane=None):
+    @staticmethod
+    def _foreground_rank(row):
+        return row.arrived + (0 if row.short else _FOREGROUND_PRIORITY_SECONDS)
+
+    def acquire(self, blocking=True, timeout=None, *, map_phase=False, short=False, lane=None, cohort=None):
         with self.condition:
             if not blocking:
                 if self.held or self.waiting:
@@ -2931,7 +2948,7 @@ class _GenerationQueue:
                 self.serving_map = map_phase
                 self.serving_lane = lane
                 return True
-            ticket = _GenerationTicket(short=short, map_phase=map_phase, lane=lane)
+            ticket = _GenerationTicket(short=short, map_phase=map_phase, lane=lane, cohort=cohort)
             self.waiting.append(ticket)
             try:
                 if not self.condition.wait_for(lambda: not self.held and self._next() is ticket, timeout):
@@ -2951,6 +2968,8 @@ class _GenerationQueue:
                 self.consecutive_plus = self.consecutive_plus + 1 if self.serving_lane == 'plus' else 0
                 if self.serving_lane == 'piece':
                     self.last_piece_finished = time.monotonic()
+                elif self.serving_lane == 'compact':
+                    self.last_compact_finished = time.monotonic()
                 self.serving_lane = None
             if self.serving_map:
                 self.last_map_finished = time.monotonic()
@@ -3089,7 +3108,10 @@ class _NaturalPairGate:
         if leader:
             acquired = False
             try:
-                acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()))
+                # While the leader waits, other requests may complete this
+                # group. Scheduling reads only its current size.
+                hints = {'cohort': group} if isinstance(self.gpu_lock, _GenerationQueue) else {}
+                acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()), **hints)
                 with self.condition:
                     if acquired:
                         self.condition.wait_for(lambda: len(group) == self.max_rows,
@@ -3232,7 +3254,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     if compact_rows and pair_gate is None:
         raise ValueError('compact_free_four_requires_natural_pairing')
     compact_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
-                                     deadline, max_rows=compact_rows) if compact_rows else None)
+                                     deadline, max_rows=compact_rows, lane='compact') if compact_rows else None)
     if (type(piece_pair_window_ms) is not int or not 0 <= piece_pair_window_ms <= 1000
             or piece_pair_window_ms and (max_requests or not natural_reply
                 or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
