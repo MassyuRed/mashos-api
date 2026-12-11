@@ -101,6 +101,8 @@ class StripeWebContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.call_args.kwargs["idempotency_key"], "emlis-checkout-existing")
         request = provider.call_args.kwargs["data"]
         self.assertEqual(request["customer"], "cus_owner")
+        self.assertEqual(request["allowed_payment_method_types[0]"], "card")
+        self.assertFalse(any(key.startswith("payment_method_types") for key in request))
         self.assertEqual(request["line_items[0][price]"], "price_fixture")
         self.assertEqual(request["subscription_data[metadata][emlis_owner]"], OWNER)
         self.assertEqual(request["success_url"], "https://emlis.app/app/settings?billing=success")
