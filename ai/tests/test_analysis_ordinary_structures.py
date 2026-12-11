@@ -72,6 +72,31 @@ def test_completed_actions_under_distinct_ordinary_conditions_compile_as_a_plus_
     assert len(proof['records']) == 2
 
 
+def test_watashi_map_compares_completed_choices_split_across_the_input_fields():
+    snapshot = source_snapshot(2, tier='plus')
+    records = (
+        ('窓際で音の変化を確かめたかった。外の音が小さかったので、',
+         '私は窓側の席を選びました。そこで録音を聞き直しました。'),
+        ('録音の小さい音も拾って聞きたい。外の工事音が続いていたため、',
+         '私は窓側の席を選びませんでした。入口側で録音を聞きました。'),
+    )
+    for row, (thought, action) in zip(snapshot['members'], records, strict=True):
+        row['original'].update(memo=thought, memo_action=action)
+    stage = _merge_snapshot(snapshot)
+    artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True))
+    result = core.build_semantic_stage(stage, response(stage, artifact))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    axis, = projection['overview']['primary_structures']
+    assert axis['scope'] == 'across_records'
+    assert '外の音が小さかったため、窓側の席を選びました。' in axis['description']
+    assert '外の工事音が続いていたため、窓側の席を選びませんでした。' in axis['description']
+    assert 'そこで録音を聞き直し' not in axis['description']
+    assert projection['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'
+    proof, = result.artifact.private_evidence()['graph']['meaning_review'][REVIEW_KEY]
+    assert valid_axis_proof(proof)
+    assert len(proof['records']) == 2
+
+
 def test_preserves_existing_commitment_and_appends_a_separately_supported_comparison():
     snapshot = source_snapshot(3, tier='plus')
     snapshot['members'][0]['original'].update(memo='対応できる範囲は先に伝えたあと、追加の依頼も担当する前提で話が進められていた。',

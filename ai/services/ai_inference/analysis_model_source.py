@@ -513,7 +513,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                       and single_original_leaf(json.loads(prepared.material_json)))
                         try:
                             nodes = core.admit_semantic_node_local_v4_nodes_response(
-                                prepared, plan, value, bound_titles=compact_merge or fresh_leaf, ordered_titles=compact_merge)
+                                prepared, plan, value, bound_titles=compact_merge or fresh_leaf,
+                                ordered_titles=compact_merge, preserve_repeated_facts=using_repair)
                         except core.AnalysisSemanticMapError as error:
                             if (not recoverable_nodes or using_repair or reused
                                     or str(error) != core.SEMANTIC_REPEATED_AUTHORED_READING):

@@ -62,8 +62,9 @@ def _authored_nodes(prepared, plan, *, repeated):
         nodes=nodes)
 
 
-@pytest.mark.parametrize('outcome', ['recovered', 'duplicate', 'provider_error', 'interrupted', 'original'])
+@pytest.mark.parametrize('outcome', ['recovered', 'duplicate', 'invalid_facts', 'provider_error', 'interrupted', 'original'])
 def test_v24_only_retries_an_admission_failure_for_a_repeated_reading(outcome, caplog, monkeypatch):
+    caplog.set_level('INFO', logger=sources.__name__)
     monkeypatch.setattr(structure_dict, 'load_structure_dict', lambda: {
         '役割': {'sections': {'定義': '場面における役割。', '注記（Mash視点）': 'テスト用の注記。'}}})
     prepared, plan_reply = _prepared_plan()
@@ -73,6 +74,9 @@ def test_v24_only_retries_an_admission_failure_for_a_repeated_reading(outcome, c
         core.admit_semantic_node_local_v4_nodes_response(prepared, plan, duplicate)
     valid = _authored_nodes(prepared, plan, repeated=False)
     nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, valid)
+    if outcome == 'duplicate':
+        nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, duplicate,
+            preserve_repeated_facts=True)
     node_messages = core.semantic_node_local_v4_wire_messages(prepared, 'NODES', plan=plan)
     repaired_messages = core.semantic_node_local_v4_nodes_retry_messages(node_messages)
     relation_messages = core.semantic_node_local_v4_wire_messages(prepared, 'RELATIONS', plan=plan, nodes=nodes)
@@ -92,6 +96,11 @@ def test_v24_only_retries_an_admission_failure_for_a_repeated_reading(outcome, c
         if messages == repaired_messages:
             requests.append(('NODES', True))
             assert body['max_tokens'] == 4056
+            if outcome == 'invalid_facts':
+                conflicting = deepcopy(duplicate)
+                parts = conflicting['nodes']['n2']['units']['u1']['fact_parts']
+                parts[next(iter(parts))] = '架空の行動を追加した。'
+                return conflicting
             return duplicate if outcome == 'duplicate' else valid
         if messages == relation_messages:
             requests.append(('RELATIONS', False))
@@ -120,18 +129,27 @@ def test_v24_only_retries_an_admission_failure_for_a_repeated_reading(outcome, c
             model='test-model', api_key='synthetic-only', semantic_prompt_version=prepared.prompt_version,
             transport=httpx.MockTransport(handler))
         with progress.map_job_progress(check, check, history=progress.MapHistoryProgress()):
-            if outcome in {'duplicate', 'provider_error', 'interrupted'}:
+            if outcome in {'invalid_facts', 'provider_error', 'interrupted'}:
                 with pytest.raises(RuntimeError, match='analysis_model_source_unavailable'):
                     await source(prepared)
-            if outcome not in {'duplicate', 'provider_error'}:
+            if outcome not in {'invalid_facts', 'provider_error'}:
                 result = await source(prepared)
                 artifact = json.loads(result.raw)
                 assert [row['phase'] for row in artifact['phases']] == ['PLAN', 'NODES', 'RELATIONS']
                 expected = node_messages if outcome == 'original' else repaired_messages
                 assert artifact['phases'][1]['messages_sha256'] == core.semantic_map_hash(expected)
-                assert json.loads(artifact['phases'][1]['raw']) == valid
+                assert json.loads(artifact['phases'][1]['raw']) == (duplicate if outcome == 'duplicate' else valid)
                 joined = core.assemble_semantic_node_local_v4(prepared, artifact)
-                assert [node['title'] for node in joined['nodes']] == [FIRST, SECOND]
+                if outcome == 'duplicate':
+                    first, second = joined['nodes']
+                    assert [first['meaning'], second['meaning']] == [READING, '']
+                    assert [unit['fact'] for unit in first['units']] == [FIRST, SECOND]
+                    assert [unit['fact'] for unit in second['units']] == [SECOND]
+                    saved_map, coverage = maps.build_semantic_map(prepared, result)
+                    assert coverage['mapped_count'] == 1
+                    assert len(saved_map.safe_projection(authenticated_owner_scope=OWNER)['nodes']) == 2
+                else:
+                    assert [node['title'] for node in joined['nodes']] == [FIRST, SECOND]
                 wrong = deepcopy(artifact)
                 wrong['phases'][1]['messages_sha256'] = '0' * 64
                 with pytest.raises(core.AnalysisSemanticMapError, match='lineage_invalid'):
@@ -141,7 +159,7 @@ def test_v24_only_retries_an_admission_failure_for_a_repeated_reading(outcome, c
     expected = [('PLAN', False), ('NODES', False)]
     if outcome not in {'provider_error', 'original'}:
         expected.append(('NODES', True))
-    if outcome not in {'duplicate', 'provider_error'}:
+    if outcome not in {'invalid_facts', 'provider_error'}:
         expected.append(('RELATIONS', False))
     if outcome == 'interrupted':
         expected.append(('RELATIONS', False))

@@ -50,6 +50,7 @@ _NONACTUAL_ACTION = re.compile(
 _CAUSAL = re.compile(
     r'(?P<reason>ので(?!す|あれ|は|も)|(?<=[たいろるくすん])から(?=[、，,])|(?<=[たるい])ため(?=[、，,]))'
     r'|(?P<purpose>たくて|ために|ように(?=[、，,]))')
+_OPEN_REASON = re.compile(r'(?:ので|(?<=[たいろるくすん])から|(?<=[たるい])ため)[、，,]$')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -321,11 +322,22 @@ def ordinary_choices(prepared, material):
                     record_choices.append(choice)
         thoughts = roots_by_path.get('memo', ())
         actions = roots_by_path.get('memo_action', ())
-        if len(thoughts) == len(actions) == 1 and thoughts[0] is not None and actions[0] is not None:
-            # A single explicit connective can identify one preceding reason.
-            # Separately saved fields do not normally imply a causal relationship.
-            if choice := _read_adjacent(record, thoughts[0], actions[0]):
-                record_choices.append(choice)
+        if thoughts and actions and thoughts[-1] is not None and actions[0] is not None:
+            thought, action = thoughts[-1], actions[0]
+            thought_text, action_text = thought['quote'], action['quote']
+            # The only cross-field witnesses are explicit connectives at the
+            # actual field boundary. Later actions are independent of this link.
+            if (fields['memo'][1].strip().endswith(thought_text)
+                    and fields['memo_action'][1].strip().startswith(action_text)):
+                if ending := _OPEN_REASON.search(thought_text):
+                    condition = thought_text[:ending.start()].strip(_STOPS)
+                    choice = _reason_choice(record, (thought, action), condition, action_text.strip(_STOPS))
+                elif fields['memo'][1].strip() == thought_text:
+                    choice = _read_adjacent(record, thought, action)
+                else:
+                    choice = None
+                if choice is not None:
+                    record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))
 
     for choice in choices:
