@@ -1,0 +1,195 @@
+"""Wide Piece keeps schema, source, completion, and fallback per request."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from hashlib import sha256
+import http.client
+import json
+import threading
+import time
+
+import pytest
+
+from test_natural_pair_provider import provider
+
+
+SYSTEM = "synthetic frozen Piece writer"
+
+
+def piece_packet(owner, *, slots=1, deadline=None):
+    block = {f"memo_{i}": dict(source_id=owner, source_role="ORIGINAL_INPUT",
+             field_path="memo", literal=f"{owner} wrote field {i}") for i in range(slots)}
+    material = {"core": "piece", "task": "PIECE_MODEL_BODY",
+                "control": {"realization_profile": "piece.cmee_realization.v3",
+                    "source_stage": "normal_observation", "format_type": "short_essay",
+                    "requested_format": None, "content_selection": {}, "field_slots": block},
+                "sources": [{"role": "ORIGINAL_INPUT", "source_id": owner, "parent_record_id": None}]}
+    packet = dict(model=provider.QWEN_9B_NATURAL_ALIAS, stream=False, max_tokens=2048, temperature=0,
+                 candidate_format=provider.PIECE_CANDIDATE_FORMAT,
+                 chat_template_kwargs={"enable_thinking": False},
+                 messages=[dict(role="system", content=SYSTEM),
+                           dict(role="user", content=json.dumps(material))])
+    if deadline is not None:
+        packet["deadline_seconds"] = deadline
+    return packet
+
+
+def source_body(messages):
+    control = json.loads(messages[1]["content"])["control"]
+    return json.dumps({"field_blocks": {key: value["literal"]
+                                        for key, value in control["field_slots"].items()}})
+
+
+class FakePiece:
+    def __init__(self, exhaust=None):
+        self.exhaust = exhaust
+        self.batches = []
+        self.single = []
+
+    def __call__(self, messages, end, *, profile):
+        assert profile == "piece" and time.monotonic() < end
+        answer = source_body(messages)
+        self.single.append(answer)
+        return answer, "stop"
+
+    def piece_pair(self, messages, end):
+        rows = [source_body(row) for row in messages]
+        self.batches.append(rows)
+        return [(row, "batch_output_limit" if len(rows) > 2 and self.exhaust
+                  and self.exhaust in row else "stop") for row in rows]
+
+
+def send(port, packet):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        conn.request("POST", "/v1/chat/completions", json.dumps(packet), {
+            "Authorization": "Bearer natural-test", "Content-Type": "application/json"})
+        res = conn.getresponse()
+        return res.status, dict(res.getheaders()), json.loads(res.read())
+    finally:
+        conn.close()
+
+
+def parallel(port, packets):
+    start = threading.Barrier(len(packets), timeout=2)
+
+    def submit(packet):
+        start.wait()
+        return send(port, packet)
+
+    with ThreadPoolExecutor(max_workers=len(packets)) as executor:
+        return list(executor.map(submit, packets))
+
+
+def assert_bodies(packets, responses):
+    for packet, (status, _, reply) in zip(packets, responses, strict=True):
+        assert status == 200
+        assert reply["candidate_format"] == provider.PIECE_CANDIDATE_FORMAT
+        choice, = reply["choices"]
+        assert choice["finish_reason"] == "stop"
+        assert choice["message"]["content"] == source_body(packet["messages"])
+
+
+@pytest.mark.parametrize(("wide", "expected"), [(False, [2, 2]), (True, [4])])
+def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide, expected):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    gen = FakePiece()
+    options = dict(api_key="analysis-test", model_name="analysis", deadline=float("inf"),
+                   max_requests=0, piece_pair_window_ms=150, piece_four=wide,
+                   natural_reply={"model_name": provider.QWEN_9B_NATURAL_ALIAS, "api_key": "natural-test"})
+    handler = provider.make_handler(gen, **options)
+    server = provider._ServingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        packets = [piece_packet(f"owner-{i}", slots=1 + i % 2) for i in range(4)]
+        responses = parallel(server.server_port, packets)
+        assert_bodies(packets, responses)
+        assert [len(batch) for batch in gen.batches] == expected
+        for _, headers, _ in responses:
+            assert int(headers["X-Emlis-Batch-Size"]) == expected[0]
+        explicit = piece_packet("owner-explicit-deadline", deadline=2)
+        assert_bodies([explicit], [send(server.server_port, explicit)])
+        assert gen.single == [source_body(explicit["messages"])]
+    finally:
+        server.shutdown()
+        thread.join(2)
+        server.server_close()
+
+
+def test_source_stage_and_prefill_admission(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    messages = piece_packet("owner-1", slots=2)["messages"]
+    material = json.loads(messages[1]["content"])
+    assert provider._wide_piece_source_id(messages, material) == "owner-1"
+    for name, override in (("source_stage", "pre_question_observation"), ("layout_fit_max_characters", 30),
+                           ("authoring_constraints", {}), ("original_memo_only", True)):
+        changed = deepcopy(material)
+        changed["control"][name] = override
+        assert not provider._wide_piece_source_id(messages, changed)
+    changed = deepcopy(material)
+    changed["control"]["field_slots"]["memo_1"]["source_id"] = "owner-2"
+    assert not provider._wide_piece_source_id(messages, changed)
+
+    gib = 1024 ** 3
+    budget, options = provider._wide_piece_options(4, 2304, 4 * gib, 8192)
+    assert 4 * (2304 + budget) == 10240 and 4 * options["prefill_chunk_size"] == 4096
+    for shape in [(5, 1800, 4 * gib, 8192), (4, 2305, 4 * gib, 8192),
+                  (4, 1800, 3 * gib, 8192), (4, 1800, 4 * gib, 1900)]:
+        with pytest.raises(provider._PairDoesNotFit) as blocked:
+            provider._wide_piece_options(*shape)
+        assert blocked.value.fallback_rows == 2 and not blocked.value.started
+
+
+def test_quartet_parser_padding_and_timeout_do_not_change_peer_completion(monkeypatch):
+    prefixes = [object() for _ in range(4)]
+    visible = [[0, 20], [21, 22], [0, 23], [24, 25]]
+    seen = []
+
+    def choices(prefix, batch, sent, blocked, invalid):
+        index = prefixes.index(prefix)
+        assert batch == 0 and sent[:2] == visible[index]
+        seen.append(index)
+        return [index + 1, 9]
+
+    monkeypatch.setattr(provider, "semantic_free_text_tokens", choices)
+    allow = provider._piece_pair_prefix(prefixes, 2, {9}, {0})
+    for i, prompt in enumerate(visible):
+        assert allow(i, prompt) == [i + 1, 9]
+    assert allow(0, visible[0] + [9]) == [9]
+    assert allow(1, visible[1] + [2]) == [2, 9]
+    assert allow(2, visible[2] + [3]) == [3, 9]
+    assert allow(3, visible[3] + [4]) == [4, 9]
+    assert allow(0, visible[0] + [9, 0]) == [9]
+    assert allow(2, visible[2] + [3, 9]) == [9]
+    with pytest.raises(provider._PairDoesNotFit) as wrong_row_token:
+        allow(1, visible[1] + [2, 4])
+    assert wrong_row_token.value.started
+    assert seen == [0, 1, 2, 3, 1, 2, 3]
+
+    class Decoder:
+        def decode(self, tokens, **options):
+            return "".join(str(token) for token in tokens)
+
+    rows = [[1, 9, 0], [2, 2, 2], [3, 9, 0], [4, 4, 9]]
+    assert provider._natural_pair_results(rows, {9}, True, Decoder(), expected_count=4) == [
+        ("1", "stop"), ("222", "length"), ("3", "stop"), ("44", "length")]
+
+
+def test_quartet_output_budget_retries_only_that_piece():
+    gen = FakePiece(exhaust="owner-2")
+    gate = provider._NaturalPairGate(gen, threading.Lock(), .2, 1.5, float("inf"),
+                                    profile="piece", max_rows=4)
+    packets = [piece_packet(f"owner-{i}") for i in range(4)]
+    barrier = threading.Barrier(4, timeout=2)
+
+    def submit(packet):
+        barrier.wait()
+        return gate.submit(packet["messages"], 1)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outputs = list(pool.map(submit, packets))
+    assert [len(batch) for batch in gen.batches] == [4]
+    assert gen.single == [source_body(packets[2]["messages"])]
+    for i, ((visible, finish), headers) in enumerate(outputs):
+        assert (visible, finish) == (source_body(packets[i]["messages"]), "stop")
+        assert headers == {} if i == 2 else headers["X-Emlis-Batch-Size"] == "4"

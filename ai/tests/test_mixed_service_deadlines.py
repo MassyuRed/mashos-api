@@ -1,0 +1,183 @@
+from pathlib import Path
+import importlib.util
+
+p = Path(__file__).resolve().parents[1] / 'tools' / 'serve_emlis_natural_reply.py'
+spec = importlib.util.spec_from_file_location('mixed_service_provider', p)
+provider = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(provider)
+
+
+def ticket(lane, arrived=0.0, count=4):
+    row = provider._GenerationTicket(short=lane != 'plus', map_phase=lane == 'map',
+                                     lane=lane, cohort=[None] * count)
+    row.arrived = arrived
+    return row
+
+
+def test_mixed_burst_keeps_an_early_turn_for_all_three_products(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    q.waiting = ([ticket('compact', count=12) for _ in range(4)] + [ticket('ordinary_free') for _ in range(2)]
+                 + [ticket('piece') for _ in range(2)] + [ticket('plus', count=2) for _ in range(4)])
+    cost = {'compact': 4.25, 'ordinary_free': 5.77, 'piece': 4.85, 'plus': 6.42}
+    observed = []
+    while q.waiting:
+        row = q._next()
+        q.waiting.remove(row)
+        q.serving_lane = row.lane
+        q.held = True
+        clock[0] += cost[row.lane]
+        q.release()
+        observed.append((row.lane, clock[0]))
+    assert [lane for lane, when in observed if when <= 20] == ['compact', 'piece', 'ordinary_free', 'compact']
+    assert max(when for lane, when in observed if lane == 'plus') <= 60
+    assert all([entry[0] for entry in observed[i:i+3]] != ['plus'] * 3 for i in range(len(observed)-2))
+
+
+def test_individual_plus_deadlines_and_oldest_regular_turn(monkeypatch):
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    old = ticket('ordinary_free', 0)
+    current = ticket('plus', 25)
+    late = ticket('plus', 36)
+    q.waiting = [old, current, late, ticket('compact', 42, 12)]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: 44)
+    assert q._next() is old
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: 77)
+    assert q._next() is current
+    q.consecutive_plus = 2
+    assert q._next() is old
+
+
+def test_aged_map_precedes_every_foreground_deadline(monkeypatch):
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    background = ticket('map', 0, 1)
+    q.waiting = [ticket('plus', 0), ticket('piece', 0), background]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: 58)
+    assert q._next() is background
+
+
+def test_first_piece_turn_uses_a_full_quartet_without_waiting_or_skipping_an_aged_owner(monkeypatch):
+    clock = [4.5]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True,
+                                  prefer_ready_piece_four=True)
+    compact = ticket('compact', 0, 12)
+    pair = ticket('piece', 0.1, 2)
+    group = ticket('piece', 0.3, 3)
+    quartet = ticket('piece', 0.5, 4)
+    q.last_compact_finished = 4.49
+    q.waiting = [compact, pair, group, quartet]
+    assert q._next() is quartet
+    q.prefer_ready_piece_four = False
+    assert q._next() is pair
+    q.prefer_ready_piece_four = True
+    q.waiting.remove(quartet)
+    assert q._next() is pair
+    q.waiting.append(quartet)
+    clock[0] = 8.11
+    assert q._next() is pair
+    clock[0] = 4.9
+    q.last_piece_finished = 4.75
+    assert q._next() is compact
+
+
+class CudaMemory:
+    def __init__(self, free, reserved_idle, after):
+        self.free = free
+        self.reserved_idle = reserved_idle
+        self.after = after
+        self.flushes = 0
+
+    def mem_get_info(self, _):
+        return self.free, 24 << 30
+
+    def memory_allocated(self, _):
+        return 19 << 30
+
+    def memory_reserved(self, device):
+        return self.memory_allocated(device) + self.reserved_idle
+
+    def empty_cache(self):
+        self.flushes += 1
+        self.free = self.after
+
+
+def test_only_eligible_wide_cohorts_reclaim_and_require_real_headroom():
+    from functools import partial
+    import pytest
+    gib = 1 << 30
+    compact = provider._COMPACT_FREE_WRITER_SHA256
+    ordinary = provider._ORDINARY_FREE_WRITER_SHA256
+    cases = [
+        (4, partial(provider._wide_free_options, 4, 588, compact), 2 * gib),
+        (8, partial(provider._wide_free_options, 8, 585, compact), 7 * gib // 2),
+        (12, partial(provider._wide_free_options, 12, 588, compact), 15 * gib // 4),
+        (4, partial(provider._wide_free_options, 4, 1322, ordinary), 7 * gib // 2),
+        (4, partial(provider._wide_piece_options, 4, 1661, context_tokens=8192), 7 * gib // 2),
+    ]
+    for rows, check, target in cases:
+        marker = provider._wide_reclaim_used.set(False)
+        try:
+            cuda = CudaMemory(target - 1, 4096, target)
+            assert provider._wide_batch_options(cuda, 0, check, rows=rows, reclaim=True) == check(target)
+            assert cuda.flushes == 1
+            cuda.free = target - 1
+            with pytest.raises(provider._PairDoesNotFit):
+                provider._wide_batch_options(cuda, 0, check, rows=rows, reclaim=True)
+            assert cuda.flushes == 1
+        finally:
+            provider._wide_reclaim_used.reset(marker)
+    check = cases[2][1]
+    target = cases[2][2]
+    for free, idle, after, enabled, flushes in [
+        (target-10, 9, target, True, 0), (target-10, 50, target-1, True, 1),
+        (target-10, 50, target, False, 0),
+    ]:
+        marker = provider._wide_reclaim_used.set(False)
+        try:
+            cuda = CudaMemory(free, idle, after)
+            with pytest.raises(provider._PairDoesNotFit):
+                provider._wide_batch_options(cuda, 0, check, rows=12, reclaim=enabled)
+            assert cuda.flushes == flushes
+        finally:
+            provider._wide_reclaim_used.reset(marker)
+    cuda = CudaMemory(4*gib, gib, 5*gib)
+    assert provider._wide_batch_options(cuda, 0, check, rows=12, reclaim=True) == check(4*gib)
+    illegal = partial(provider._wide_free_options, 12, 800, compact)
+    with pytest.raises(provider._PairDoesNotFit):
+        provider._wide_batch_options(cuda, 0, illegal, rows=12, reclaim=True)
+    assert cuda.flushes == 0
+
+
+def test_heavy_burst_protects_second_compact_only_when_both_cannot_finish():
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True,
+                                  prefer_ready_piece_four=True)
+    compact = ticket('compact', 0.1, 12)
+    second = ticket('compact', 0.3, 12)
+    ordinary = ticket('ordinary_free', 0.2, 4)
+    plus = [ticket('plus', 0.2 + 0.05 * i, 2) for i in range(4)]
+    foreground = [compact, second, ordinary, *plus]
+    def choice(rows, now=11.28, quartet=11.25, last_compact=4.9):
+        return provider._mixed_deadline_turn(rows, now, 0, last_compact, quartet, float('-inf'),
+            prefer_ready_piece_four=True, completed_quartet=quartet)
+    assert choice(foreground) is compact
+    assert choice([compact, ordinary, *plus]) is ordinary
+    assert choice(foreground, now=8, quartet=7.9) is ordinary
+    assert choice(foreground, quartet=float('-inf')) is ordinary
+    assert choice(foreground, quartet=11.01, last_compact=11.22) is ordinary
+    assert choice(foreground, now=21) is plus[0]
+
+
+def test_piece_quartet_progress_requires_all_four_complete(monkeypatch):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: 10.0)
+    queue = provider._GenerationQueue(foreground_deadlines=True)
+    for finishes in [('stop', 'stop'), ('stop', 'stop', 'length', 'stop'), ('stop',) * 4]:
+        fake = SimpleNamespace(piece_pair=lambda messages, end: [('x', finish) for finish in finishes])
+        gate = provider._NaturalPairGate(fake, queue, 0.1, 65, 180, profile='piece', max_rows=4)
+        group = [([{}], Future(), 100) for _ in finishes]
+        gate._run(group, 30)
+        assert all(request.done() for _, request, _ in group)
+        assert queue.completed_piece_quartet == (10 if finishes == ('stop',) * 4 else float('-inf'))

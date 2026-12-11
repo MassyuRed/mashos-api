@@ -56,11 +56,11 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
             map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
-            compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair,
+            compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair, ordinary_free_four=ordinary_free_four,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = provider._ServingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -197,6 +197,55 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertEqual(headers['X-Emlis-Batch-Size'], '8')
             self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
             self.assertEqual(body['choices'][0]['message']['content'], name)
+
+    def test_chunked_width_is_scoped_to_independent_ordinary_and_compact_owners(self):
+        self.start(500, compact_free_max_rows=12, ordinary_free_four=True)
+        def digest(system):
+            return hashlib.sha256(system.encode()).hexdigest()
+        with patch.object(provider, '_COMPACT_FREE_WRITER_SHA256', digest('short')), \
+             patch.object(provider, '_ORDINARY_FREE_WRITER_SHA256', digest('ordinary')):
+            for system, size, expected in [('short', 12, 12), ('ordinary', 4, 4), ('other', 4, 2)]:
+                with self.subTest(system=system):
+                    names = [f'{system}-{i}' for i in range(size)]
+                    barrier = threading.Barrier(size, timeout=4)
+                    def send(name):
+                        barrier.wait()
+                        return self.post(name, system=system)
+                    with concurrent.futures.ThreadPoolExecutor(size) as pool:
+                        responses = list(pool.map(send, names))
+                    self.assertEqual({r[0] for r in responses}, {200})
+                    self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in responses}, {str(expected)})
+                    self.assertEqual([r[2]['choices'][0]['message']['content'] for r in responses], names)
+
+    def test_native_chunking_preserves_prefill_and_total_cache_envelopes(self):
+        compact, ordinary = provider._COMPACT_FREE_WRITER_SHA256, provider._ORDINARY_FREE_WRITER_SHA256
+        gib = 1024**3
+        for count,width,writer in [(4,1322,ordinary),(3,1322,ordinary),(12,588,compact),(10,588,compact)]:
+            output,options = provider._wide_free_options(count,width,writer,4*gib)
+            self.assertLessEqual(count * min(width, options.get('prefill_chunk_size',width)),4096)
+            self.assertLessEqual(count * (width+output),8192)
+            self.assertGreaterEqual(output,64)
+        self.assertEqual(provider._wide_free_options(12,588,compact,4*gib), (94, {'prefill_chunk_size': 320}))
+        for count,width,writer,headroom,fallback in [(12,588,compact,3*gib,8),(12,640,compact,4*gib,8),
+                         (4,1700,ordinary,4*gib,2),(4,1322,ordinary,3*gib,2),(4,1322,'changed prompt',4*gib,2)]:
+            with self.assertRaises(provider._PairDoesNotFit) as error:
+                provider._wide_free_options(count,width,writer,headroom)
+            self.assertEqual(error.exception.fallback_rows,fallback)
+
+    def test_twelve_row_oom_falls_back_to_eight_and_four_at_original_deadline(self):
+        calls = []
+        def generate(rows, end):
+            calls.append((len(rows), end))
+            if len(rows) > 8:
+                raise provider._PairDoesNotFit(started=True)
+            return [(str(row), 'stop') for row in rows]
+        self.generate.natural_pair = generate
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'), max_rows=12)
+        tickets = [concurrent.futures.Future() for _ in range(12)]
+        with patch.object(provider.time, 'monotonic', side_effect=range(100,200)):
+            gate._run([(i,t,310) for i,t in enumerate(tickets)],23)
+        self.assertEqual(calls, [(12,124),(8,124),(4,124)])
+        self.assertEqual([t.result()[0][0] for t in tickets],[str(i) for i in range(12)])
 
     def test_eight_oom_or_prefill_rejection_preserves_each_owner_and_time_limit(self):
         for started, sizes in [(True, [8, 4, 2, 2, 4, 2, 2]), (False, [8, 6, 2])]:
