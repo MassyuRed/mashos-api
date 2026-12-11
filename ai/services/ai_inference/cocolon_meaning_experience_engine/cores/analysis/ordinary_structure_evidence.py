@@ -143,7 +143,7 @@ def _structure(comparison, choices):
                 comparison=len({_action_text(choice) for choice in choices}) == 2)
 
 
-def ordinary_structure_candidates(prepared, material, nodes, *, consumed=()):
+def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False):
     from .ordinary_choice_evidence import ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -162,7 +162,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=()):
             blocked[field['field']].append(quote)
 
     choices, novel_paths = [], set()
-    for choice in ordinary_choices(source, source_material):
+    for choice in ordinary_choices(source, source_material, allow_unpunctuated_reason=allow_unpunctuated_reason):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

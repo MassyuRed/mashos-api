@@ -1,10 +1,14 @@
+import asyncio
 import hashlib
 import json
 
+import httpx
 import pytest
 
+import analysis_job_progress
 import analysis_merge_wire as wire
 from analysis_cumulative_service import map_projection_for_plan
+from analysis_model_source import SelfHostedSemanticAnalysisModelSource
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY, valid_axis_proof
 from test_analysis_commitment_distinction import ACTION
@@ -12,7 +16,7 @@ from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_merge_scoped_commitments import _merge_snapshot, merge_artifact, response
 
 
-def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True):
+def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True, allow_unpunctuated_reason=False):
     version = artifact['merge_wire_version']
     plan = nodes = None
     for receipt in artifact['phases']:
@@ -34,7 +38,7 @@ def _bind_ordinarily(stage, artifact, *, commitment=False, ordinary=True):
                 messages = bound
             if ordinary:
                 bound = core.semantic_node_local_v4_ordinary_structure_messages(stage, plan, nodes, messages,
-                                                                                wire_version=version)
+                    wire_version=version, allow_unpunctuated_reason=allow_unpunctuated_reason)
                 assert bound is not messages
                 messages = bound
             receipt['messages_sha256'] = core.semantic_map_hash(messages)
@@ -72,18 +76,23 @@ def test_completed_actions_under_distinct_ordinary_conditions_compile_as_a_plus_
     assert len(proof['records']) == 2
 
 
-def test_watashi_map_compares_completed_choices_split_across_the_input_fields():
+@pytest.mark.parametrize('punctuated', [True, False])
+def test_watashi_map_compares_completed_choices_split_across_the_input_fields(punctuated):
     snapshot = source_snapshot(2, tier='plus')
+    first_marker, second_marker = ('ので、', 'ため、') if punctuated else ('ので', 'ので')
     records = (
-        ('窓際で音の変化を確かめたかった。外の音が小さかったので、',
+        (f'窓際で音の変化を確かめたかった。外の音が小さかった{first_marker}',
          '私は窓側の席を選びました。そこで録音を聞き直しました。'),
-        ('録音の小さい音も拾って聞きたい。外の工事音が続いていたため、',
+        (f'録音の小さい音も拾って聞きたい。外の工事音が続いていた{second_marker}',
          '私は窓側の席を選びませんでした。入口側で録音を聞きました。'),
     )
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
     stage = _merge_snapshot(snapshot)
-    artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True))
+    older = merge_artifact(stage, source_reading=True)
+    assert not core.assemble_semantic_node_local_v4(stage, older)['overview']['primary_structures']
+    artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True),
+                                allow_unpunctuated_reason=not punctuated)
     result = core.build_semantic_stage(stage, response(stage, artifact))
     projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
     axis, = projection['overview']['primary_structures']
@@ -95,6 +104,65 @@ def test_watashi_map_compares_completed_choices_split_across_the_input_fields():
     proof, = result.artifact.private_evidence()['graph']['meaning_review'][REVIEW_KEY]
     assert valid_axis_proof(proof)
     assert len(proof['records']) == 2
+
+
+@pytest.mark.parametrize('thought, action', [
+    ('外の音が小さかった。', '私は窓側の席を選びました。'),
+    ('外の音が小さかったので。録音の時刻を確認した。', '私は窓側の席を選びました。'),
+    ('外の音が小さかったので', '姉が窓側の席を選びました。'),
+    ('外の音が小さかったので', '私は窓側の席を選ぶつもりでした。'),
+])
+def test_unpunctuated_reason_does_not_join_unqualified_action_or_unconnected_fields(thought, action):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import ordinary_choices
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row in snapshot['members']:
+        row['original'].update(memo=thought, memo_action=action)
+    stage = _merge_snapshot(snapshot)
+    assert not ordinary_choices(stage, json.loads(stage.material_json), allow_unpunctuated_reason=True)
+
+
+def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(monkeypatch):
+    snapshot = source_snapshot(3, tier='plus')
+    records = (
+        ('外の音が小さかったので', '私は窓側の席を選びました。'),
+        ('外の工事音が続いていたので', '私は窓側の席を選びませんでした。'),
+        ('手帳を閉じたら、心拍が落ち着いた。', ''),
+    )
+    for row, (thought, action) in zip(snapshot['members'], records, strict=True):
+        row['original'].update(memo=thought, memo_action=action)
+    stage = _merge_snapshot(snapshot)
+    old = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True))
+    new = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), allow_unpunctuated_reason=True)
+    assert old['phases'][-1]['messages_sha256'] != new['phases'][-1]['messages_sha256']
+
+    cache = {}
+    remaining = core.SEMANTIC_MAP_NODE_LOCAL_V4_TOKEN_BUDGET
+    for receipt in old['phases']:
+        cache[receipt['phase']] = (remaining, receipt)
+        remaining -= receipt['completion_tokens']
+
+    async def read_cache(source, prepared):
+        return cache
+
+    monkeypatch.setattr(analysis_job_progress, 'map_merge_phase_responses', read_cache)
+    calls = []
+
+    def provider(request):
+        receipt = new['phases'][len(calls)]
+        assert core.semantic_map_hash(json.loads(request.content)['messages']) == receipt['messages_sha256']
+        calls.append(receipt['phase'])
+        return httpx.Response(200, json=dict(model='test-map-model', usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=receipt['raw']))]))
+
+    transport = SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+        model='test-map-model', api_key='test', transport=httpx.MockTransport(provider),
+        semantic_prompt_version=stage.prompt_version)
+    resumed = asyncio.run(transport(stage, per_phase=True))
+    assert json.loads(resumed.raw) == old and not calls
+    cache.clear()
+    acquired = asyncio.run(transport(stage, per_phase=True))
+    assert json.loads(acquired.raw) == new and calls == ['PLAN', 'NODES', 'RELATIONS']
 
 
 def test_preserves_existing_commitment_and_appends_a_separately_supported_comparison():
