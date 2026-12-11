@@ -8,6 +8,7 @@ fallback, or automatic request retry occur in either mode.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache, partial
 import hashlib
@@ -22,6 +23,7 @@ import re
 import signal
 import threading
 import time
+import uuid
 
 MODEL = "Qwen/Qwen3.5-4B"
 REVISION = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
@@ -539,11 +541,12 @@ def _if_output_schema(material):
     def object_tuple(items):
         return dict(type='array', prefixItems=items, items=False,
             minItems=len(items), maxItems=len(items))
+    constraint_ids = [f'constraint_{i}' for i in range(1, len(constraints) + 1)]
     if constraints:
         scenario['properties']['required_conditions'] = object_tuple([
-            obj(dict(condition_id=quoted('constraint_' + str(i)), text=quoted(field['text']),
+            obj(dict(condition_id=quoted(condition_id), text=quoted(field['text']),
                 source_refs=array(dict(type='integer', enum=[field['field']]), 1, 1)))
-            for i, field in enumerate(constraints, 1)])
+            for condition_id, field in zip(constraint_ids, constraints)])
 
     def fixed_node(node_id, kind, origin, body, anchor, sources, reasons):
         value = node_variant(origin, body, anchor, sources, reasons)
@@ -554,9 +557,12 @@ def _if_output_schema(material):
         'OBSERVED_ANCHOR', quoted(anchor['visible_label']), quoted(anchor['node_ref']),
         empty, array(text(200), maximum=0))
         for i, anchor in enumerate(material['anchors'], 1)]
+    edge_condition_refs = (array(dict(type='string', enum=constraint_ids), maximum=len(constraint_ids))
+                           if constraint_ids else array(text(100), maximum=12))
+
     def fixed_edge(edge_id, start, end):
         return obj({'edge_id': quoted(edge_id), 'from': quoted(start), 'to': quoted(end),
-            'condition_refs': array(text(100), maximum=12)})
+            'condition_refs': edge_condition_refs})
 
     edges = [fixed_edge('anchor_' + str(i) + '_to_choice', 'anchor_' + str(i), 'choice')
         for i in range(1, len(anchor_nodes) + 1)]
@@ -2820,10 +2826,166 @@ def _correction_target_context_messages_valid(messages):
         return False
 
 
+class _PairDoesNotFit(Exception):
+    """The independent, unchanged single-request path can serve these inputs."""
+
+    def __init__(self, *, started=False):
+        self.started = started
+        super().__init__()
+
+
+class _GenerationBusy(Exception):
+    pass
+
+
+def _initial_observation_pair_input(messages):
+    """Recognize the current-only Emlis writer contract, shared credentials notwithstanding."""
+    try:
+        material = json.loads(messages[1]['content'])
+    except (ValueError, RecursionError):
+        return False
+    if (type(material) is not dict or set(material) != {'schema_version', 'records', 'user_frame_feedback'}
+            or material['schema_version'] != 'source_grounded_active_meaning.v1'
+            or material['user_frame_feedback'] != [] or type(material['records']) is not list
+            or len(material['records']) != 1):
+        return False
+    record = material['records'][0]
+    if (type(record) is not dict or set(record) != {'scope', 'metadata', 'meaning_state', 'active_state',
+            'active_fields', 'source_duties', 'unknowns', 'conflicts', 'annotations', 'source_updates'}
+            or record['scope'] != 'CURRENT_INPUT' or record['active_state'] != 'RESOLVED'
+            or record['source_updates'] != [] or type(record['metadata']) is not dict):
+        return False
+    emotions = record['metadata'].get('emotions')
+    if type(emotions) is not list or not emotions or '自己理解' in emotions:
+        return False
+    fields = record['active_fields']
+    return (type(fields) is list and bool(fields) and all(type(field) is dict
+        and field.get('source_role') == 'ORIGINAL_INPUT' and field.get('field_path') in ('memo', 'memo_action')
+        for field in fields))
+
+
+def _natural_pair_results(token_rows, eos, expired, tokenizer):
+    if len(token_rows) != 2:
+        raise ValueError('natural_pair_rows_invalid')
+    results = []
+    for tokens in token_rows:
+        stop_at = next((i for i, token in enumerate(tokens) if token in eos), None)
+        # Once a row finishes, generate pads the remaining steps while its
+        # peer continues. A timeout on that peer must not undo the first EOS.
+        stopped = stop_at is not None and (not expired or stop_at < len(tokens) - 1)
+        visible_tokens = tokens if stop_at is None else tokens[:stop_at]
+        text = tokenizer.decode(visible_tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        results.append((text, 'stop' if stopped else 'length'))
+    return results
+
+
+class _NaturalPairGate:
+    """Rendezvous for up to two ordinary natural requests under one GPU lock."""
+
+    def __init__(self, generate, gpu_lock, window, queue_seconds, deadline):
+        self.generate = generate
+        self.gpu_lock = gpu_lock
+        self.window = window
+        self.queue_seconds = queue_seconds
+        self.deadline = deadline
+        self.condition = threading.Condition()
+        self.open_group = None
+
+    def submit(self, messages, seconds):
+        ticket = Future()
+        admit_by = min(self.deadline, time.monotonic() + self.queue_seconds)
+        with self.condition:
+            group = self.open_group
+            leader = group is None
+            if leader:
+                group = []
+                self.open_group = group
+            group.append((messages, ticket, admit_by))
+            if not leader:
+                self.open_group = None
+                self.condition.notify_all()
+        if leader:
+            acquired = False
+            try:
+                acquired = self.gpu_lock.acquire(timeout=max(0, admit_by - time.monotonic()))
+                with self.condition:
+                    if acquired:
+                        self.condition.wait_for(lambda: len(group) == 2,
+                            min(self.window, max(0, admit_by - time.monotonic())))
+                    if self.open_group is group:
+                        self.open_group = None
+                if acquired:
+                    self._run(group, seconds)
+                else:
+                    # A later arrival may still have its own time left.
+                    for _, pending, _ in group:
+                        pending.set_result((None, self.deadline))
+            except Exception as exc:
+                with self.condition:
+                    if self.open_group is group:
+                        self.open_group = None
+                    for _, pending, _ in group:
+                        if not pending.done():
+                            pending.set_exception(exc)
+            finally:
+                if acquired:
+                    self.gpu_lock.release()
+        result, info = ticket.result()
+        if result is not None:
+            return result, info
+        # Fallbacks reenter the original GPU lock independently. An early
+        # reply can return while a peer waits, and an expired peer cannot run.
+        remaining = min(admit_by, info) - time.monotonic()
+        if remaining <= 0 or not self.gpu_lock.acquire(timeout=remaining):
+            if info < admit_by:
+                raise ValueError('context_or_deadline_exceeded')
+            raise _GenerationBusy()
+        try:
+            return self._single(messages, seconds, admit_by, info)
+        finally:
+            self.gpu_lock.release()
+
+    def _single(self, messages, seconds, admit_by, limit):
+        now = time.monotonic()
+        if now >= admit_by:
+            raise _GenerationBusy()
+        if now >= limit:
+            raise ValueError('context_or_deadline_exceeded')
+        return self.generate(messages, min(limit, now + seconds), profile='natural'), {}
+
+    def _run(self, group, seconds):
+        if len(group) == 1:
+            messages, ticket, admit_by = group[0]
+            ticket.set_result(self._single(messages, seconds, admit_by, self.deadline))
+            return
+        limit = self.deadline
+        if time.monotonic() < min(admit_by for _, _, admit_by in group):
+            end = min(self.deadline, time.monotonic() + seconds)
+            try:
+                results = self.generate.natural_pair([messages for messages, _, _ in group], end)
+            except _PairDoesNotFit as exc:
+                if exc.started:
+                    # Allocation/decoding already used part of both budgets.
+                    limit = end
+            else:
+                if len(results) != 2 or any(type(text) is not str or finish not in ('stop', 'length')
+                                            for text, finish in results):
+                    raise ValueError('natural_pair_result_invalid')
+                batch_id = uuid.uuid4().hex
+                print(json.dumps(dict(event='emlis_natural_pair_completed', batch_id=batch_id,
+                    size=2, rows=[0, 1], finish_reasons=[finish for _, finish in results])), flush=True)
+                for index, ((_, ticket, _), result) in enumerate(zip(group, results)):
+                    ticket.set_result((result, {'X-Emlis-Batch-Size': '2', 'X-Emlis-Batch-Id': batch_id,
+                                                'X-Emlis-Batch-Row': str(index)}))
+                return
+        for _, pending, _ in group:
+            pending.set_result((None, limit))
+
+
 def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  max_new_tokens=2048, request_seconds=23, max_request_bytes=65536,
                  natural_reply=None, natural_queue_seconds=210, piece_revision=None,
-                 correction_target_context=False, event_plan_model=None):
+                 correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -2839,18 +3001,27 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     event_plan_contract = (OCCURRENCE_V24_MODEL if event_plan_model == OCCURRENCE_V24_9B_MODEL
                            else event_plan_model)
     lock = threading.Lock()
+    if (type(natural_pair_window_ms) is not int or not 0 <= natural_pair_window_ms <= 1000
+            or natural_pair_window_ms and (max_requests or not natural_reply
+                                           or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
+                                           or not callable(getattr(generate, 'natural_pair', None)))):
+        raise ValueError('natural_pair_configuration_invalid')
+    pair_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds, deadline)
+                 if natural_pair_window_ms else None)
     served = 0
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass  # Never log request headers, source, or generated text.
 
-        def reply(self, status, body):
+        def reply(self, status, body, headers=None):
             encoded = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(encoded)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             try:
                 self.wfile.write(encoded)
@@ -2967,6 +3138,21 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                     piece_output_schema(messages)
             except Exception:
                 return self.reply(400, {"error": "request_invalid"})
+            if (pair_gate is not None and natural and request.get('emlis_batch_eligible') is True
+                    and ordinary_messages and not piece
+                    and _initial_observation_pair_input(messages)):
+                try:
+                    (text, finish), headers = pair_gate.submit(messages, selected_seconds)
+                    if not isinstance(text, str) or finish not in {'stop', 'length'}:
+                        raise ValueError('natural_result_invalid')
+                    return self.reply(200, {"model": selected_model, "choices": [{
+                        "index": 0, "finish_reason": finish, "message": {"role": "assistant", "content": text}}]},
+                        headers)
+                except _GenerationBusy:
+                    return self.reply(429, {"error": "busy"})
+                except Exception as exc:
+                    generation_failure(exc)
+                    return self.reply(503, {"error": "generation_unavailable"})
             admitted = lock.acquire(timeout=natural_queue_seconds) if natural else lock.acquire(blocking=False)
             if not admitted:
                 return self.reply(429, {"error": "busy"})
@@ -3206,6 +3392,45 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             self.expired = process_stop.is_set() or time.monotonic() >= self.end
             return self.expired
 
+    def encode(selected):
+        return tokenizer.apply_chat_template(selected, enable_thinking=False,
+            add_generation_prompt=True, tokenize=True, return_dict=True,
+            return_tensors="pt", truncation=False)
+
+    def natural_pair(messages, end):
+        # This path is installed only on the pinned, adapter-free 9B model.
+        # Encode each conversation separately before adding left padding.
+        rows = [encode(conversation) for conversation in messages]
+        if len(rows) != 2 or any(set(row) != {'input_ids', 'attention_mask'} for row in rows):
+            raise _PairDoesNotFit()
+        width = max(row['input_ids'].shape[1] for row in rows)
+        if width > 2048 or tokenizer.pad_token_id is None:
+            # Longer legal prompts retain the complete ordinary context.
+            raise _PairDoesNotFit()
+        if process_stop.is_set() or time.monotonic() >= end:
+            raise ValueError('context_or_deadline_exceeded')
+        stopping = Deadline(end)
+        eos = model.generation_config.eos_token_id
+        eos = set(eos if isinstance(eos, list) else [eos])
+        try:
+            with torch.inference_mode():
+                batch = {}
+                for name, pad in (('input_ids', tokenizer.pad_token_id), ('attention_mask', 0)):
+                    batch[name] = torch.cat([torch.nn.functional.pad(
+                        row[name], (width - row[name].shape[1], 0), value=pad) for row in rows]).to(model.device)
+                result = model.generate(**batch, do_sample=False, num_beams=1, use_cache=True,
+                    max_new_tokens=2048, stopping_criteria=StoppingCriteriaList([stopping]))
+                tokens = result[:, width:].tolist()
+        except torch.cuda.OutOfMemoryError:
+            # Exit the exception before clearing cached allocations, so the
+            # generate traceback cannot hold its intermediate tensors alive.
+            pass
+        else:
+            return _natural_pair_results(tokens, eos, stopping.expired, tokenizer)
+        batch.clear()
+        torch.cuda.empty_cache()
+        raise _PairDoesNotFit(started=True)
+
     def generate(messages, end, *, profile=None, output_tokens=None):
         if (piece_adapter is not None or event_plan_adapter is not None) and process_stop.is_set():
             raise ValueError('generation_stopping')
@@ -3236,11 +3461,6 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             base_inference_context(model) if (base_profile or profile == 'event_plan_base') and adapter else nullcontext())
         if use_semantic_json:
             generation_stage('tokenize')
-        def encode(selected):
-            return tokenizer.apply_chat_template(selected, enable_thinking=False,
-                add_generation_prompt=True, tokenize=True, return_dict=True,
-                return_tensors="pt", truncation=False)
-
         encoded = encode(messages)
         count = encoded["input_ids"].shape[-1]
         if (count + output_budget > context_budget and qwen_9b and output_tokens is not None
@@ -3382,6 +3602,8 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         if output_tokens is not None:
             return text, finish, dict(prompt_tokens=count, completion_tokens=len(tokens), total_tokens=count + len(tokens))
         return text, finish
+    if qwen_9b:
+        generate.natural_pair = natural_pair
     return generate
 
 
@@ -3389,6 +3611,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qwen-9b', action='store_true',
                         help='Use the pinned Qwen3.5-9B base for every profile on this process.')
+    parser.add_argument('--natural-pair-window-ms', type=int, default=0,
+                        help='Wait up to this many milliseconds for a second ordinary natural request (0 disables).')
     parser.add_argument("--adapter")
     parser.add_argument("--adapter-weights-sha256")
     parser.add_argument("--adapter-config-sha256")
@@ -3414,6 +3638,8 @@ def main():
     parser.add_argument("--context-tokens", type=int)
     parser.add_argument("--request-seconds", type=int)
     args = parser.parse_args()
+    if not 0 <= args.natural_pair_window_ms <= 1000 or args.natural_pair_window_ms and not args.qwen_9b:
+        parser.error('natural pairing requires the pinned 9B service and a window of 0 to 1000 ms')
     if args.qwen_9b:
         if (not args.analysis_service or not args.semantic_json
                 or (args.model_name, args.natural_reply_model, args.event_plan_model)
@@ -3514,6 +3740,7 @@ def main():
         max_request_bytes=262144 if args.analysis_service else 65536,
         natural_reply=natural_reply, event_plan_model=args.event_plan_model,
         correction_target_context=args.natural_reply_correction_target_context,
+        natural_pair_window_ms=args.natural_pair_window_ms,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))
     server.timeout = 1
     try:

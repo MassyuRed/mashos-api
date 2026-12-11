@@ -847,6 +847,7 @@ class EmlisThreadService:
                  recipient_display_name_source=None,
                  natural_meaning_profile=ACTIVE_MEANING_PROFILE, natural_context_update_enabled=True,
                  natural_context_update_paid_only=False, initial_observation_follow_enabled=False,
+                 concise_free_initial_reply=False,
                  kokoro_comparison_source=None, watashi_map_source=None):
         if runtime_profile not in {RUNTIME_PROFILE, Q3_PROFILE}:
             raise ValueError("unsupported_thread_profile")
@@ -871,6 +872,7 @@ class EmlisThreadService:
         if type(initial_observation_follow_enabled) is not bool:
             raise ValueError("initial_observation_follow_setting_invalid")
         self.initial_observation_follow_enabled = initial_observation_follow_enabled
+        self.concise_free_initial_reply = concise_free_initial_reply
         if natural_meaning_profile not in {None, ACTIVE_MEANING_PROFILE}:
             raise ValueError('natural_reply_meaning_profile_invalid')
         self.natural_meaning_profile = natural_meaning_profile
@@ -1701,12 +1703,13 @@ class EmlisThreadService:
             INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION, INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS,
             ISSUED_ANSWER_RECEPTION_VERSION,
             QWEN_9B_NATURAL_ALIAS,
-            CURRENT_RECEPTION_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
+            CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS, SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+            SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION,
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION,
             SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS,
             SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSIONS,
@@ -1867,7 +1870,7 @@ class EmlisThreadService:
             scope_feeling_answer_observation=(new_plus_answer
                 or context_version == SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION),
             scope_initial_history=(context_version if context_version in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS
-                else SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION if (
+                else SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION if (
                     prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
                     and self.paid_question_policy and response_stage == 'FINAL' and t['issued_count'] == 0
                     and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
@@ -1892,6 +1895,11 @@ class EmlisThreadService:
                 and t['data'].get('started_tier') == snapshot['tier'] and (free_reception or concern_reception)
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             voice_version = CURRENT_RECEPTION_VOICE_VERSION
+            current = snapshot['original']
+            if (free_reception and self.concise_free_initial_reply
+                    and len(current.get('emotions') or ()) == 1
+                    and sum(len(current.get(field) or '') for field in ('memo', 'memo_action')) <= 180):
+                voice_version = FREE_SOURCE_BOUND_VOICE_VERSION
         if voice_version is not None and voice_version not in RECIPIENT_VOICE_VERSIONS:
             raise NaturalReplyError("natural_reply_writer_identity_changed")
         name_call = ""
@@ -2157,7 +2165,8 @@ class EmlisThreadService:
             # with the receipt so a response-save retry has the same scope.
             initial_original_only = (initial_final and not correcting and not current_only and not next_question
                 and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
-                and writer_context == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+                and writer_context in {SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+                                       SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION}
                 and [row['scope'] for row in writer_material['records']] == ['CURRENT_INPUT']
                 and not writer_material['user_frame_feedback'] and not history_line
                 and not t['data'].get('context_feedback') and not t['data'].get('frame_target_dependencies')

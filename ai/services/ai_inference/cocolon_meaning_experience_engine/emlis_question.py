@@ -52,8 +52,11 @@ _NAMED_FEELING = (
 )
 _NAMED_REASON_LEAD = rf"{_NAMED_FEELING}(?:のは|理由は)"
 _FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '寂し', '辛': 'つら', 'こわ': '怖'}
+_RECEIVED_TIME_LINK = r"(?:とき|時)(?:に|は)?[、，,]"
+_RECEIVED_SCENE_SEPARATOR = re.compile(r"(?:のに|けれど|けど|が[、,]|[、,])")
+_RECEIVED_TIME_REACTION = re.compile(_RECEIVED_TIME_LINK)
 _RECEIVED_REACTION = re.compile(
-    r"(?:(?:のに|けれども?|けど|が)[、，,]?|[、，,])[ \t\u3000]*"
+    rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,])[ \t\u3000]*"
     r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
     rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
 )
@@ -696,7 +699,21 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             continue
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
-        event = re.split(r"(?:のに|けれど|けど|が[、,]|[、,])", anchor, maxsplit=1)[0]
+        event = _RECEIVED_SCENE_SEPARATOR.split(anchor, maxsplit=1)[0]
+        if thread.control.capability_snapshot == "Q3_PLUS" and (respect_control or replay_received_target):
+            timing = _RECEIVED_TIME_REACTION.search(anchor)
+            if timing is not None and timing.start() < len(event):
+                reaction = _RECEIVED_REACTION.fullmatch(anchor[timing.start():])
+                received = anchor[:timing.start()]
+                # A time link can establish context without stating the reason.
+                # Require the writer's own feeling and an unambiguous recipient.
+                remaining = re.sub(r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)", "", received)
+                if (nucleus.semantic_frame.actor != "current_user" or reaction is None
+                        or re.search(r"[はがも]", remaining)
+                        or (reaction["stem"] in {"嬉し", "うれし", "楽し"}
+                            and reaction["ending"] in {"かった", "い"})):
+                    continue
+                event = received
         if (not event or not _FACTUAL_RECEIVED.search(event) or len(event) > 48
                 or any(c in event for c in "「」『』\n")
                 or re.match(r"^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)", event)):

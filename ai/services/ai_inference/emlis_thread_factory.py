@@ -40,6 +40,7 @@ def application_thread_service():
                               natural_context_update_paid_only=context_update_mode == "paid",
                               kokoro_comparison_source=build_emlis_kokoro_comparison,
                               watashi_map_source=read_emlis_watashi_map_context,
+                              concise_free_initial_reply=os.getenv("EMLIS_CONCISE_FREE_INITIAL_REPLY", "true") == "true",
                               initial_observation_follow_enabled=
                                   os.getenv("COCOLON_EMLIS_INITIAL_OBSERVATION_FOLLOW") == "true")
 

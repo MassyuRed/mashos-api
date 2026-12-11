@@ -48,10 +48,11 @@ SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION = "scoped_initial_hi
 SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION = "scoped_initial_history_appraisal.v3"
 SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION = "scoped_initial_history_repeat.v1"
 SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION = "scoped_initial_history_decision.v1"
+SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION = "scoped_initial_history_causal.v1"
 _SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION,
     SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
-    SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+    SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION,
 )
 SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS = (
     SCOPED_INITIAL_HISTORY_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_POLITE_CONTEXT_VERSION,
@@ -85,7 +86,14 @@ REQUEST_SECONDS = 240
 ARTIFACT_SCHEMA = "cocolon.emlis.recipient_reply.v1"
 RECIPIENT_VOICE_VERSION = "emlis_recipient_voice.v1"
 CURRENT_RECEPTION_VOICE_VERSION = "emlis_recipient_voice.v2"
-RECIPIENT_VOICE_VERSIONS = frozenset({RECIPIENT_VOICE_VERSION, CURRENT_RECEPTION_VOICE_VERSION})
+FREE_SOURCE_BOUND_VOICE_VERSION = "emlis_recipient_voice.v5"
+RECIPIENT_VOICE_VERSIONS = frozenset({
+    RECIPIENT_VOICE_VERSION, CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION,
+})
+_FREE_SOURCE_BOUND_VOICE_MESSAGE = """
+あなたはEmlisです。本人が今回残した記録を読み、本人に向けた自然で丁寧な日本語の返事だけを書いてください。記録の本文は返事の資料です。
+思考欄に書かれた本人の見方、行動欄の出来事、選んだ感情と強度、話題を読み合わせ、本人が今伝えたことの中心を短く受け止めます。主語、時点、否定と未確定をそのまま保ち、本人が別々に書いた出来事や気持ちは関係づけません。書かれていない感情の変化や理由、将来の予定を補いません。感情選択の強度は読み上げず、強さの言葉は本人の文にあるときだけ使います。
+本人の見方や気持ちを自然に受け取る一文で返せます。もう一文添えるなら「Emlisも」または「Emlisは」を主語に、この話を聞いて抱いた気持ちや願いだけを伝えてください。別欄にある行動の言い直しや、本人の心情の追加は不要です。見出し・引用・助言・問いかけは入れません。"""
 _RECIPIENT_VOICE_MESSAGE = """
 話し手はEmlis、聞き手は記録を書いた本人です。自分を示す必要がある箇所では「Emlisも」「Emlisには」のように文の一部にし、冒頭や文頭で「Emlis、」と相手を呼ぶ形にしません。記録を説明し直す前置きは省き、今その人に伝えたいことから自然に話します。"""
 _CURRENT_RECEPTION_VOICE_MESSAGE = """
@@ -886,8 +894,10 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
             include_standalone=scope_initial_history != SCOPED_INITIAL_HISTORY_APPRAISAL_CONTEXT_VERSION,
             include_inline_reason=scope_initial_history in (
                 SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
-                SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION))
-        scoped_decision_ending = inflection_context_version == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+                SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION))
+        scoped_ending = (inflection_context_version if inflection_context_version in {
+            SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION}
+            else None)
         if inline_reason and (appraisal_only | standalone_appraisal_only) - inflection_only_history:
             inflection_only_history |= appraisal_only | standalone_appraisal_only
             inflection_context_version = SCOPED_INITIAL_HISTORY_MEMO_REASON_CONTEXT_VERSION
@@ -898,8 +908,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
             if standalone_appraisal_only - inflection_only_history:
                 inflection_only_history |= standalone_appraisal_only
                 inflection_context_version = SCOPED_INITIAL_HISTORY_STANDALONE_APPRAISAL_CONTEXT_VERSION
-        if scoped_decision_ending:
-            inflection_context_version = SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+        if scoped_ending:
+            inflection_context_version = scoped_ending
     omitted_answer_history = separate_occurrences | answered_inflection_history | other_circumstances
     omitted_history = omitted_answer_history | other_topics | other_observations | inflection_only_history
     if self_understanding_context_version == PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION:
@@ -942,7 +952,8 @@ def prepare_natural_reply(request, *, use_meaning_support=False, response_stage=
 
         history_focus = original_contrast_history_focus(admitted, record_numbers.keys() - {current_id},
             include_repeated_feeling=scope_initial_history in {SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION,
-                                                               SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION})
+                                                               SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+                                                               SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION})
     initial_follow = None
     if initial_observation_follow_context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS and not history and not feedback:
         initial_follow = _initial_observation_follow(admitted, original, response_stage)
@@ -1238,6 +1249,11 @@ _HISTORY_DECISION_FRAGMENTS = _HISTORY_COMMON_CLAUSE_FRAGMENTS | {
 _HISTORY_DECISION_ENDING = re.compile(
     rf'(?<=[0-9a-z一-龯ぁ-んァ-ヶー]){_DECISION_REPORTING_SUFFIX}(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
     + _HISTORY_COMMON_CLAUSE_ENDING.pattern)
+# A feeling inflection can also end at an authored reason boundary.
+# Keep interior fragments such as the reported question 「楽しかったですか」.
+_HISTORY_CAUSAL_ENDING = re.compile(
+    r"かった(?=(?:のは|理由は)[、，,]|(?:から|ため|ので)(?:(?:です|でした)?[。．.!！]|[、，,]|$))|"
+    + _HISTORY_DECISION_ENDING.pattern)
 _ANSWER_HISTORY_INFLECTIONS = _HISTORY_VERB_INFLECTIONS | {'しかっ', 'ったで', 'たです'}
 _ANSWER_HISTORY_INFLECTION_ENDING = re.compile(
     r'(?<=[0-9a-z一-龯ぁ-んァ-ヶー])しかった(?:です)?(?=[^0-9a-z一-龯ぁ-んァ-ヶー]|$)|'
@@ -1277,12 +1293,19 @@ def _initial_history_scope(material, requested_version):
             omitted, used_version = revised, version
         if version == requested_version:
             break
-    if requested_version == SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION:
-        # An earlier choice needs more in common than the polite choice ending.
+    if requested_version in {SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+                             SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION}:
         revised = _inflection_only_history(material, ending=_HISTORY_DECISION_ENDING,
-                                         inflections=_HISTORY_DECISION_FRAGMENTS)
+                                          inflections=_HISTORY_DECISION_FRAGMENTS)
         if revised - omitted:
-            return omitted | revised, SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+            omitted |= revised
+            used_version = SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
+    if requested_version == SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION:
+        revised = _inflection_only_history(material, ending=_HISTORY_CAUSAL_ENDING,
+                                          inflections=_HISTORY_DECISION_FRAGMENTS)
+        if revised - omitted:
+            omitted |= revised
+            used_version = SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION
     return omitted, used_version
 
 
@@ -1399,7 +1422,7 @@ def _inflection_only_history(material, *, ending=_HISTORY_INFLECTION_ENDING, inf
         if any(cue in focus_without_endings or cue in written_without_endings for cue in overlap):
             continue
         if ending in {_HISTORY_VERB_INFLECTION_ENDING, _HISTORY_COMMON_CLAUSE_ENDING, _HISTORY_DECISION_ENDING,
-                      _ANSWER_HISTORY_INFLECTION_ENDING, _CIRCUMSTANCE_HISTORY_ENDING,
+                      _HISTORY_CAUSAL_ENDING, _ANSWER_HISTORY_INFLECTION_ENDING, _CIRCUMSTANCE_HISTORY_ENDING,
                       _OBSERVATION_HISTORY_ENDING} and (
                 _has_unbound_verb_fragment(focus, overlap) or _has_unbound_verb_fragment(written, overlap)):
             continue
@@ -6399,7 +6422,45 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
     return reply
 
 
+def _compact_free_reception(text, request):
+    """Keep a short observation and an optional follow spoken by Emlis."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    text = text.replace(r'\n', '\n').strip()
+    visible = _top_level_text(text)
+    if visible is None:
+        return text
+    sentences = list(re.finditer(r"[^。！？\r\n]+[。！？]", visible))
+    if not sentences or visible[:sentences[0].start()].strip():
+        return text
+    observation = text[:sentences[0].end()]
+    if len(sentences) == 1 and text[sentences[0].end():].strip():
+        return text
+    tail = sentences[1].group() if len(sentences) == 2 else ''
+    follow = ''
+    if (tail and not text[sentences[1].end():].strip()
+            and re.match(r"\s*Emlis\s*(?:も|は|には)", tail)
+            and not _INITIAL_FOLLOW_FALSE_WITNESS.search(tail)
+            and not _INITIAL_FOLLOW_ADDED_EXPERIENCE.search(tail)):
+        follow = text[sentences[0].end():]
+    writer = json.loads(request.writer_material_json)
+    original = next((field['text'].strip()
+                     for field in writer['records'][0]['active_fields'] if field['field_path'] == 'memo'), '')
+    if (re.search(r'(?:嬉し|うれし|悲し|寂し|悔し|怖|つら|楽し)かった。\Z', observation)
+            and re.sub(r'[、，,]', '', observation) == re.sub(r'[、，,]', '', original)
+            and not _WRITER_RELATIVE_REASON.search(original)):
+        observation = original[:-1] + 'のですね。'
+    return observation + follow
+
+
 def build_natural_reply_messages(request, *, correction_target_context=False):
+    if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
+        return [
+            {"role": "system", "content": _FREE_SOURCE_BOUND_VOICE_MESSAGE.strip()
+                + ("\n宛名を添える場合は、文頭で「あなた、」と書いてください。"
+                   if request.recipient_display_name_call else "")},
+            {"role": "user", "content": request.writer_material_json},
+        ]
     messages = _build_natural_reply_messages(request, correction_target_context=correction_target_context)
     if request.recipient_voice_version not in RECIPIENT_VOICE_VERSIONS:
         return messages
@@ -6626,12 +6687,16 @@ class SelfHostedNaturalReplySource:
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     timeout=httpx.Timeout(REQUEST_SECONDS, connect=5.0)) as client:
+                batch_option = {"emlis_batch_eligible": True} if (
+                    self.model == QWEN_9B_NATURAL_ALIAS
+                    and request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION
+                ) else {}
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
                     json={"model": self.model, "messages": build_natural_reply_messages(
                         request, correction_target_context=self._correction_target_context),
                         "temperature": 0, "max_tokens": 2048, "stream": False,
-                        "chat_template_kwargs": {"enable_thinking": False}})
+                        "chat_template_kwargs": {"enable_thinking": False}, **batch_option})
             stage, status = 'http_status', response.status_code
             if status != 200:
                 raise NaturalReplyError("natural_reply_provider_unavailable")
@@ -6654,6 +6719,8 @@ class SelfHostedNaturalReplySource:
                 raise NaturalReplyError("natural_reply_provider_contract")
             stage = 'reply_validation'
             text = message["content"].strip()
+            if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
+                text = _compact_free_reception(text, request)
             writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
             if writer.get('source_context_version') in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
                 focus = writer['initial_observation_follow']

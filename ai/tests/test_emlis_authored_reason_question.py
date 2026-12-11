@@ -14,6 +14,7 @@ from test_emlis_q2_application import answer, run
 
 
 SCENE = '紙漉きの体験に誘われたのに、寂しかった。'
+TIMED_SCENE = '紙漉きの体験に誘われたとき、寂しかった。'
 REASON = '寂しかったのは、前に一緒に紙を漉いた姉が今月は来られないからです。'
 FINISHED = ('紙漉きに誘われたとき、前に一緒に紙を漉いたお姉さんが今月は来られなくて寂しかったんですね。'
             'また一緒に紙を漉ける日があるといいなと、Emlisも思っています。')
@@ -40,13 +41,19 @@ OPENED = '紙漉きに誘われたとき、寂しさがあったんですね。'
     ('plus', SCENE + REASON + 'これは私ではなく妹の理由です。', '', 1),
     ('plus', SCENE + '妹が寂しかったのは、姉が今月は来られないからです。', '', 1),
     ('plus', SCENE + '昨日寂しかった理由は、姉が紙を漉けなかったからです。', '', 1),
+    ('plus', TIMED_SCENE, '', 1),
+    ('plus', TIMED_SCENE, REASON, 0),
+    ('plus', TIMED_SCENE + REASON, '', 0),
+    ('plus', TIMED_SCENE + '妹が寂しかったのは、姉が今月は来られないからです。', '', 1),
+    ('free', TIMED_SCENE, '', 0),
     ('free', REASON, SCENE, 0),
     ('free', SCENE + REASON + 'ただ、その理由は私には当てはまりません。', '', 0),
 ], ids=['thought-reason', 'thought-first-person', 'action-reason', 'same-field-reason',
         'other-actor', 'different-time', 'different-feeling', 'quote', 'withdrawn', 'before-scene',
         'same-field-withdrawn', 'same-field-quote', 'same-field-named', 'same-field-named-withdrawn',
         'same-field-named-attributed', 'same-field-named-other-actor', 'same-field-named-other-time',
-        'free', 'free-withdrawn'])
+        'temporal-link', 'temporal-link-action-reason', 'temporal-link-thought-reason',
+        'temporal-link-foreign-reason', 'temporal-link-free', 'free', 'free-withdrawn'])
 def test_first_question_uses_authored_reason(natural_questions, qdb, monkeypatch, tier, memo, action, issued):
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
     assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])

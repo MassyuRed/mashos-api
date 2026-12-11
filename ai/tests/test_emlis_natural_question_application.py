@@ -3665,7 +3665,7 @@ def test_plus_history_separates_shared_appraisal_from_authored_memo_reason(
 @pytest.mark.parametrize('history_kind', [
     'none', 'related', 'related-reinterpretation', 'related-merged-occasion',
     'related-merged-memo-reason', 'related-merged-action-reason',
-    'related-clock-same-occasion', 'related-saved-legacy', 'unrelated', 'other-owner',
+    'related-clock-same-occasion', 'related-saved-legacy', 'unrelated', 'unrelated-causal-inflection', 'other-owner',
 ])
 def test_plus_initial_history_focus_changes_ordinary_saved_followup(
         natural_questions, qdb, monkeypatch, history_kind):
@@ -3680,9 +3680,12 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     if history_kind == 'related-clock-same-occasion':
         event = '自分で直した時計を友人に褒められた'
         reason = '翌朝も時計が止まらないか確かめたかった'
+    if history_kind == 'unrelated-causal-inflection':
+        event = '竹の籠の編み目を講師に褒められた'
+        reason = '持ち手を自分で直せるか先に確かめたかった'
     memo = event + 'のに、嬉しくなかった。'
     action = f'その理由は、{reason}からです。'
-    if history_kind == 'related-merged-memo-reason':
+    if history_kind in {'related-merged-memo-reason', 'unrelated-causal-inflection'}:
         memo += f'嬉しくなかったのは、{reason}からです。'
         action = ''
     elif history_kind == 'related-merged-action-reason':
@@ -3691,6 +3694,9 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     earlier = f'{event}のに、{earlier_feeling}。'
     unrelated = '空が晴れたので洗濯物を外に干した。'
     current_only = '説明の仕方まで見てほしかったのですね。そこまで聞けて、Emlisには今回の言葉が伝わりました。'
+    if history_kind == 'unrelated-causal-inflection':
+        unrelated = '商店街の福引きが終わっていて、寂しかった。'
+        current_only = '持ち手を自分で直せるか、先に確かめたかったんですね。その思いをEmlisも聞いています。'
     with_prior = ('前は見取り図を褒められても悲しかったと話していましたね。今回は嬉しくなかったことと、'
                   '説明の仕方まで見てほしかったという思いを、Emlisはその違いも含めて聞いています。')
     reinterpreted = (
@@ -3739,7 +3745,7 @@ def test_plus_initial_history_focus_changes_ordinary_saved_followup(
     if related:
         past_id = insert_past(qdb, user, earlier)
         insert_past(qdb, user, '別の部屋で見取り図を貼り直した。')
-    elif history_kind == 'unrelated':
+    elif history_kind in {'unrelated', 'unrelated-causal-inflection'}:
         insert_past(qdb, user, unrelated)
     elif history_kind == 'other-owner':
         different_owner, _, _, _ = natural_questions(tier='plus', memo=unrelated)
