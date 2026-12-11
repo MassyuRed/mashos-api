@@ -5025,7 +5025,8 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
     r'と(?:言って|話して)いました。\s*(?:私|わたし|僕|ぼく|自分)は[、，]?'
     r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
-    r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張')
+    r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張|'
+    r'誰かの役に立てるかどうか[^。！？\r\n]{0,32}(?:責任感|気にしているその心遣い)')
 _FREE_FIRST_PERSON_SPEAKERS = frozenset({'わたし', 'ぼく', '自分', 'わたくし', 'おれ'})
 
 
@@ -5037,11 +5038,18 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
     action = (original.get('memo_action') or '').strip()
     source = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
     if (source is None or source['speaker'] in _FREE_FIRST_PERSON_SPEAKERS
-            or source['concern'] not in reply.text
             or f"「{source['quote']}」" not in reply.text):
         return reply
     unwritten_motive = _FREE_INFERRED_SOCIAL_MOTIVE.search(visible)
+    adds_motive = bool(unwritten_motive and unwritten_motive[0] not in memo)
     unwritten_recipient = re.search(rf"「{re.escape(source['quote'])}」と(?:言われ|聞かされ)た", reply.text)
+    if source['concern'] not in reply.text:
+        # A draft can split the place from the writer's question. Both pieces
+        # must refer to the original concern before repairing this variant.
+        place = re.fullmatch(r'([^。！？、，がは\r\n]{1,24})が分かるか', source['concern'])
+        if (action or not unwritten_recipient or not adds_motive or not place or not re.search(
+                rf'{re.escape(place[1])}(?:の案内)?について[、，][^。！？\r\n]{{0,24}}「分かるか不安」と', reply.text)):
+            return reply
     if action:
         target = _INITIAL_ACTION_OBJECT.search(action)
         if (not target or target[1] in memo or not re.search(
@@ -5049,7 +5057,7 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
             return reply
         unwritten_recipient = re.search(
             rf"「{re.escape(source['quote'])}」というお話を伺って", reply.text)
-    if not (unwritten_recipient or (unwritten_motive and unwritten_motive[0] not in memo)):
+    if not (unwritten_recipient or adds_motive):
         return reply
     return replace(reply, text=(
         f"{source['setting'] or ''}{source['speaker']}は、{source['quote']}と話していたのですね。"

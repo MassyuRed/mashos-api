@@ -50,3 +50,28 @@ def test_written_concern_degree_does_not_expand_pair_admission():
     original = {'memo': memo, 'memo_action': '', 'emotions': ['不安'],
                 'emotion_details': [dict(type='不安', strength='strong')]}
     assert not standard_free_initial_pair_source(original)
+
+
+@pytest.mark.parametrize('claim', (
+    '誰かの役に立てるかどうか、あるいはスムーズに回せるかという責任感から、不安が強いのかもしれません。',
+    '誰かの役に立てるかどうかを気にしているその心遣い、Emlisは大切に受け止めました。',
+))
+def test_free_receives_split_locator_without_inventing_a_social_motive(claim):
+    memo = ('町内会の準備で、隣の人は「初めての会場だけど楽しみ」と言っていました。'
+            '私は入口が分かるか不安です。')
+    current = {'memo': memo, 'memo_action': '', 'emotions': ['不安'],
+               'emotion_details': [dict(type='不安', strength='strong')]}
+    request = NaturalReplyInput('source', json.dumps({'current': current, 'past_user_records': []}))
+    draft = ('隣の人から「初めての会場だけど楽しみ」と言われたその言葉を受け止めました。'
+             '入口の案内について、あなたが「分かるか不安」と感じているのですね。' + claim)
+
+    reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    received = preserve_initial_request_and_time(reply, request, free_reception=True)
+    assert received.text == ('町内会の準備で、隣の人は、初めての会場だけど楽しみと話していたのですね。'
+                             'ご自身は、入口が分かるか、とても不安なのですね。')
+    other_target = NaturalReply(draft.replace('入口の案内', '出口の案内'), QWEN_9B_NATURAL_ALIAS,
+                                request.source_prefix_ref)
+    assert preserve_initial_request_and_time(other_target, request, free_reception=True) == other_target
+    grounded = NaturalReply(received.text + '入口が分かりやすいといいなと、Emlisは思いました。',
+                            QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+    assert preserve_initial_request_and_time(grounded, request, free_reception=True) == grounded
