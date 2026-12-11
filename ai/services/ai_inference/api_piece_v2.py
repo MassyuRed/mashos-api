@@ -252,13 +252,14 @@ async def owner_history(request: Request) -> JSONResponse:
         pairs = list(request.query_params.multi_items())
         query = dict(pairs)
         posted_only = query.get('posted_only')
-        if (len(query) != len(pairs) or set(query) - {'limit', 'cursor', 'posted_only'}
+        if (len(query) != len(pairs) or set(query) - {'limit', 'cursor', 'posted_only', 'sort'}
                 or posted_only not in (None, '1', 'true')
                 or await request.body()):
             raise PieceContractError('PIECE_REQUEST_INVALID')
         features.require()
         result = await PieceOwnerService(load_records=features.wrap(load_saved_records)).history(authenticated_user_id=owner,
             limit=query.get('limit', '20'), cursor=query.get('cursor'), posted_only=posted_only is not None,
+            sort=query.get('sort', 'latest'),
             **_owner_visual_options(request))
         features.require()
         return _response(result)

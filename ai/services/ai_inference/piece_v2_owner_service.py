@@ -66,14 +66,20 @@ def _boundary(row: dict) -> tuple[datetime, str]:
     return _timestamp(row['saved_at']), row['id']
 
 
-def _cursor(owner: str, row: dict, *, posted_only: bool = False) -> str:
+def _history_cursor_mode(posted_only: bool, oldest: bool) -> int:
+    # Modes 1 and 2 retain the existing cursor format for native clients.
+    return (3 if oldest else 1) + int(posted_only)
+
+
+def _cursor(owner: str, row: dict, *, posted_only: bool = False, oldest: bool = False) -> str:
     # A continuation boundary, never an authorization token. Every read still
     # filters by the freshly authenticated owner. No signing secret is needed.
-    value = [2 if posted_only else 1, owner, _timestamp(row['saved_at']).isoformat(), row['id']]
+    value = [_history_cursor_mode(posted_only, oldest), owner, _timestamp(row['saved_at']).isoformat(), row['id']]
     return base64.urlsafe_b64encode(canonical_json_bytes(value)).decode('ascii').rstrip('=')
 
 
-def _history_request(owner: str, limit: object, cursor: object, *, posted_only: bool) -> tuple[int, tuple | None]:
+def _history_request(owner: str, limit: object, cursor: object, *,
+                     posted_only: bool, oldest: bool) -> tuple[int, tuple | None]:
     if type(limit) is not str or not re.fullmatch(r'[1-9][0-9]{0,2}', limit) or int(limit) > 100:
         _fail('PIECE_REQUEST_INVALID')
     if cursor is None:
@@ -84,12 +90,13 @@ def _history_request(owner: str, limit: object, cursor: object, *, posted_only: 
         data = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
         value = json.loads(data)
         if (type(value) is not list or len(value) != 4 or type(value[0]) is not int
-                or value[0] != (2 if posted_only else 1) or value[1] != owner):
+                or value[0] != _history_cursor_mode(posted_only, oldest) or value[1] != owner):
             raise ValueError
         stamp = _timestamp(value[2])
         pid = _uuid(value[3], 'PIECE_REQUEST_INVALID')
         # Reject alternate encodings and normalize all filter values locally.
-        if cursor != _cursor(owner, {'id': pid, 'saved_at': stamp.isoformat()}, posted_only=posted_only):
+        if cursor != _cursor(owner, {'id': pid, 'saved_at': stamp.isoformat()},
+                             posted_only=posted_only, oldest=oldest):
             raise ValueError
         return int(limit), (stamp, pid)
     except (ValueError, TypeError, UnicodeError, binascii.Error, OverflowError, RecursionError):
@@ -292,7 +299,7 @@ class PieceOwnerService:
             _fail()
 
     async def history(self, *, authenticated_user_id: str, limit: str = '20',
-                      cursor: str | None = None, posted_only: bool = False,
+                      cursor: str | None = None, posted_only: bool = False, sort: str = 'latest',
                       theme_ids: tuple[str, ...] | None = None,
                       subscriber_customization: bool = True, visual_editor: bool = True,
                       visual_alignment: bool = True, visual_text_size: bool = True,
@@ -301,9 +308,13 @@ class PieceOwnerService:
                       visual_plus_editor: bool = False, fixed_image_format: bool = True) -> dict:
         try:
             owner = _uuid(authenticated_user_id, 'PIECE_AUTH_REQUIRED')
-            size, boundary = _history_request(owner, limit, cursor, posted_only=posted_only)
+            if sort not in ('latest', 'oldest'):
+                _fail('PIECE_REQUEST_INVALID')
+            oldest = sort == 'oldest'
+            size, boundary = _history_request(owner, limit, cursor, posted_only=posted_only, oldest=oldest)
+            direction = 'asc' if oldest else 'desc'
             params = {'select': ','.join(_COLUMNS), 'owner_user_id': 'eq.' + owner,
-                'lifecycle_status': 'eq.saved', 'order': 'saved_at.desc,id.desc',
+                'lifecycle_status': 'eq.saved', 'order': f'saved_at.{direction},id.{direction}',
                 'limit': str(size + 1),
                 **_visual_filter(theme_ids, subscriber_customization=subscriber_customization,
                                  visual_editor=visual_editor, visual_alignment=visual_alignment,
@@ -315,7 +326,8 @@ class PieceOwnerService:
                 params['visibility_scope'] = 'eq.public'
             if boundary is not None:
                 stamp, pid = boundary[0].isoformat(), boundary[1]
-                params['or'] = f'(saved_at.lt.{stamp},and(saved_at.eq.{stamp},id.lt.{pid}))'
+                comparison = 'gt' if oldest else 'lt'
+                params['or'] = f'(saved_at.{comparison}.{stamp},and(saved_at.eq.{stamp},id.{comparison}.{pid}))'
             rows = await self._read(params)
             if type(rows) is not list or len(rows) > size + 1:
                 _fail()
@@ -338,8 +350,10 @@ class PieceOwnerService:
                                               fixed_image_format=fixed_image_format):
                         _fail()
                     current = _boundary(row)
-                    if previous is not None and current >= previous:
-                        _fail()
+                    if previous is not None:
+                        advances = previous < current if oldest else current < previous
+                        if not advances:
+                            _fail()
                     previous = current
                     items.append(item)
                 except PieceContractError:
@@ -349,7 +363,8 @@ class PieceOwnerService:
             return {
                 'api_contract_version': PIECE_V2_CONTRACT_VERSIONS['api_contract_version'],
                 'items': items[:size],
-                'next_cursor': _cursor(owner, rows[size-1], posted_only=posted_only) if len(rows) > size else None,
+                'next_cursor': _cursor(owner, rows[size-1], posted_only=posted_only, oldest=oldest)
+                    if len(rows) > size else None,
             }
         except PieceContractError as exc:
             _fail(exc.code if exc.code in OWNER_READ_STATUS else 'PIECE_TEMPORARILY_UNAVAILABLE')

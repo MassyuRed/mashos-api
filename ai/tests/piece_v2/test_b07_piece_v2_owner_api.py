@@ -55,7 +55,11 @@ def _boundary(params):
         return None
     # This translates the observed PostgREST keyset predicate, not the opaque
     # client cursor. The database below performs the actual ordering/filter.
-    match = re.fullmatch(r'\(saved_at\.lt\.([^,]+),and\(saved_at\.eq\.([^,]+),id\.lt\.([0-9a-f-]+)\)\)', expression)
+    comparison = 'gt' if params['order'] == 'saved_at.asc,id.asc' else 'lt'
+    match = re.fullmatch(
+        rf'\(saved_at\.{comparison}\.([^,]+),and\(saved_at\.eq\.([^,]+),id\.{comparison}\.([0-9a-f-]+)\)\)',
+        expression,
+    )
     assert match and match[1] == match[2]
     return match[1], match[3]
 
@@ -121,10 +125,14 @@ def _memory_rows(rows, params):
     if 'id' in params:
         rows = [r for r in rows if r['id'] == params['id'][3:]]
     else:
-        rows = sorted(rows, key=lambda r: (_stamp(r['saved_at']), r['id']), reverse=True)
+        oldest = params['order'] == 'saved_at.asc,id.asc'
+        def key(row):
+            return _stamp(row['saved_at']), row['id']
+        rows = sorted(rows, key=key, reverse=not oldest)
         boundary = _boundary(params)
         if boundary:
-            rows = [r for r in rows if (_stamp(r['saved_at']), r['id']) < (_stamp(boundary[0]), boundary[1])]
+            anchor = _stamp(boundary[0]), boundary[1]
+            rows = [r for r in rows if (anchor < key(r) if oldest else key(r) < anchor)]
     columns = params['select'].split(',')
     return [{k: r[k] for k in columns} for r in rows[:int(params['limit'])]]
 
@@ -173,7 +181,7 @@ def harness(monkeypatch):
         if 'id' in params:
             assert params['limit'] == '2'
         else:
-            assert params['order'] == 'saved_at.desc,id.desc'
+            assert params['order'] in ('saved_at.desc,id.desc', 'saved_at.asc,id.asc')
             assert 'offset' not in params
         state['reads'].append(params)
         if state['handler']:
@@ -249,7 +257,7 @@ def test_read_auth_is_required_before_backend_access(harness, headers):
 @pytest.mark.parametrize('query', [{'limit':'0'}, {'limit':'101'}, {'limit':'1.5'},
     {'limit':'not-a-number'}, [('limit','1'),('limit','2')], {'user_id':VIEWER},
     {'cursor':PRIVATE}, [('cursor','a'),('cursor','b')], {'posted_only':'yes'},
-    [('posted_only','1'),('posted_only','true')]])
+    [('posted_only','1'),('posted_only','true')], {'sort':'newest'}, {'sort':''}, [('sort','latest'),('sort','oldest')]])
 def test_history_rejects_untrusted_query_before_backend_read(harness, query):
     call, state = harness
     _error(call(query=query), 400, 'PIECE_REQUEST_INVALID')
@@ -339,6 +347,58 @@ def test_cursor_is_owner_bound_and_continuation_reauthenticates(harness):
     assert len(state['auth']) == 3
 
 
+@pytest.mark.parametrize('posted_only', [False, True])
+def test_oldest_history_paginates_at_the_true_start_and_keeps_cursor_scope(harness, posted_only):
+    call, state = harness
+    first_date = '2026-10-03T00:00:00+00:00'
+    saved = [dict(_row(stamp=first_date), visibility_scope='public') for _ in range(2)]
+    saved += [dict(_row(stamp='2026-10-04T00:00:00+00:00'), visibility_scope='public')]
+    state['rows'] = [saved[2], _row(stamp='2026-10-02T00:00:00+00:00'), saved[1],
+        _row(owner=VIEWER, stamp=first_date), _row(state='preview_draft', stamp=first_date), saved[0]]
+    expected = sorted(saved if posted_only else [*saved, state['rows'][1]],
+        key=lambda row: (_stamp(row['saved_at']), row['id']))
+    visibility = {'posted_only': '1'} if posted_only else {}
+    base = {'limit': '2', **visibility}
+    latest_default = call(query=base)
+    latest_explicit = call(query={**base, 'sort': 'latest'})
+    assert latest_default.status_code == 200
+    assert latest_explicit.json() == latest_default.json()
+    assert [item['piece_id'] for item in latest_default.json()['items']] == [row['id'] for row in expected[-1:-3:-1]]
+    assert state['reads'][-1]['order'] == 'saved_at.desc,id.desc'
+
+    oldest = {**base, 'sort': 'oldest'}
+    page = call(query=oldest)
+    assert page.status_code == 200
+    body = page.json()
+    assert set(body) == {'api_contract_version', 'items', 'next_cursor'}
+    assert [item['piece_id'] for item in body['items']] == [r['id'] for r in expected[:2]]
+    assert state['reads'][-1]['order'] == 'saved_at.asc,id.asc'
+    assert state['reads'][-1]['limit'] == '3'
+    cursor = body['next_cursor']
+    latest_cursor = latest_default.json()['next_cursor']
+    assert cursor and latest_cursor and cursor != latest_cursor
+
+    read_count = len(state['reads'])
+    _error(call(query={**base, 'cursor': cursor}), 400, 'PIECE_REQUEST_INVALID')
+    _error(call(query={**oldest, 'cursor': latest_cursor}), 400, 'PIECE_REQUEST_INVALID')
+    _error(call(query={**oldest, 'cursor': cursor}, headers={'Authorization':'Bearer synthetic-viewer'}),
+        400, 'PIECE_REQUEST_INVALID')
+    wrong_mode = {'sort': 'oldest', 'cursor': cursor}
+    if not posted_only:
+        wrong_mode['posted_only'] = '1'
+    _error(call(query=wrong_mode), 400, 'PIECE_REQUEST_INVALID')
+    assert len(state['reads']) == read_count
+
+    continuation = call(query={**oldest, 'cursor': cursor})
+    assert continuation.status_code == 200
+    assert continuation.json()['next_cursor'] is None
+    assert [item['piece_id'] for item in continuation.json()['items']] == [r['id'] for r in expected[2:]]
+    assert _boundary(state['reads'][-1])[1] == expected[1]['id']
+
+    state['handler'] = lambda params: httpx.Response(200, json=list(reversed(_memory_rows(state['rows'], params))))
+    _error(call(query=oldest), 503, 'PIECE_TEMPORARILY_UNAVAILABLE')
+
+
 def test_posted_history_filters_before_keyset_limit_and_binds_cursor_to_mode(harness):
     call, state = harness
     private = [_row(stamp='2026-10-10T00:00:00+00:00') for _ in range(25)]
@@ -385,6 +445,7 @@ def _native_connect(state, database):
         columns = params['select'].split(',')
         where = ['owner_user_id=%s', 'lifecycle_status=%s']
         values = [params['owner_user_id'][3:], params['lifecycle_status'][3:]]
+        oldest = params.get('order') == 'saved_at.asc,id.asc'
         theme_key = 'visual_recipe->theme->>theme_id'
         if theme_key in params:
             assert params[theme_key] == 'in.(soft_paper,quiet_night)'
@@ -405,10 +466,14 @@ def _native_connect(state, database):
         else:
             boundary = _boundary(params)
             if boundary:
-                where.append('(saved_at,id)<(%s::timestamptz,%s::uuid)'); values.extend(boundary)
+                op = '>' if oldest else '<'
+                where.append(f'(saved_at,id){op}(%s::timestamptz,%s::uuid)')
+                values.extend(boundary)
         values.append(int(params['limit']))
-        query = sql.SQL('SELECT to_jsonb(r) FROM (SELECT {} FROM public.piece_records WHERE {} ORDER BY saved_at DESC,id DESC LIMIT %s) r').format(
-            sql.SQL(',').join(sql.Identifier(k) for k in columns), sql.SQL(' AND '.join(where)))
+        direction = sql.SQL('ASC' if oldest else 'DESC')
+        query = sql.SQL('SELECT to_jsonb(r) FROM (SELECT {} FROM public.piece_records '
+            'WHERE {} ORDER BY saved_at {},id {} LIMIT %s) r').format(
+            sql.SQL(',').join(sql.Identifier(k) for k in columns), sql.SQL(' AND '.join(where)), direction, direction)
         with conn.transaction():
             conn.execute('SET LOCAL ROLE service_role')
             rows = [r[0] for r in conn.execute(query, values).fetchall()]
@@ -460,14 +525,16 @@ def test_native_detail_and_history_reflect_visibility_and_physical_deletion(data
     assert call().json()['items'] == [] and _B4['_used'](conn) == 1
 
 
-def test_native_history_keyset_handles_ties_deleted_boundary_and_new_head(database, harness):
+@pytest.mark.parametrize('oldest', [False, True])
+def test_native_history_keyset_handles_ties_deleted_boundary_and_new_head(database, harness, oldest):
     conn, _, _ = database; call, state = harness
     conn.execute("UPDATE public.profiles SET subscription_tier='premium'")
     rows = [_native_save(conn) for _ in range(5)]
     conn.execute("UPDATE public.piece_records SET saved_at='2026-10-05T00:00:00+00:00'")
-    ids = sorted((r['id'] for r in rows), reverse=True)
+    ids = sorted((r['id'] for r in rows), reverse=not oldest)
+    query = {'limit': '2', **({'sort': 'oldest'} if oldest else {})}
     _native_connect(state, database)
-    first = call(query={'limit':'2'})
+    first = call(query=query)
     assert first.status_code == 200
     assert [r['piece_id'] for r in first.json()['items']] == ids[:2]
     cursor = first.json()['next_cursor']; assert cursor
@@ -475,12 +542,13 @@ def test_native_history_keyset_handles_ties_deleted_boundary_and_new_head(databa
     _B4['_rpc'](conn, 'piece_delete_v2', {'p_owner_user_id':OWNER, 'p_piece_id':boundary['id'],
         'p_expected_row_version':boundary['row_version'], 'p_idempotency_key_hash':hashlib.sha256(b'delete-boundary').hexdigest()})
     added = _native_save(conn)
-    conn.execute("UPDATE public.piece_records SET saved_at='2026-10-06T00:00:00+00:00' WHERE id=%s", (added['id'],))
+    added_stamp = '2026-10-04T00:00:00+00:00' if oldest else '2026-10-06T00:00:00+00:00'
+    conn.execute('UPDATE public.piece_records SET saved_at=%s WHERE id=%s', (added_stamp, added['id']))
     before = _native_state(conn)
-    second = call(query={'limit':'2','cursor':cursor})
+    second = call(query={**query, 'cursor': cursor})
     assert second.status_code == 200
     assert [r['piece_id'] for r in second.json()['items']] == ids[2:4]
-    third = call(query={'limit':'2','cursor':second.json()['next_cursor']})
+    third = call(query={**query, 'cursor': second.json()['next_cursor']})
     assert third.status_code == 200 and third.json()['next_cursor'] is None
     assert [r['piece_id'] for r in third.json()['items']] == ids[4:]
     assert _native_state(conn) == before
