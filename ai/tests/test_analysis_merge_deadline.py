@@ -126,8 +126,35 @@ def test_merge_429_logs_only_bounded_provider_reason_and_keeps_retry(
         with pytest.raises(sources.AnalysisModelRateLimited, match='analysis_model_rate_limited') as error:
             await asyncio.wait_for(source(stage), timeout=1)
         assert error.value.retry_after == 180
+        assert error.value.provider_busy is (expected_reason == 'provider_busy')
 
     asyncio.run(scenario())
     assert len(calls) == 1 and read is should_read and closed
     assert f'phase=PLAN stage=http_status http_status=429 reason={expected_reason} ' in caplog.text
     assert 'private-value' not in caplog.text
+
+
+@pytest.mark.parametrize('body, expected_error', [
+    ({'error': 'busy'}, service.AnalysisMapProviderBusy),
+    ({'error': 'probe_limit'}, service.HTTPException),
+    ({'error': 'busy', 'extra': True}, service.HTTPException),
+])
+def test_native_capacity_error_keeps_the_map_http_contract(monkeypatch, body, expected_error):
+    stage, _ = planned()
+    monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
+
+    async def scenario():
+        async def handler(_request):
+            return httpx.Response(429, json=body, headers={'Retry-After': '5'})
+
+        source = sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://test.invalid/chat/completions',
+            api_key='synthetic', model='test-model', semantic_prompt_version=stage.prompt_version,
+            transport=httpx.MockTransport(handler))
+        with pytest.raises(expected_error) as captured:
+            await service._model_response(source, stage)
+        error = captured.value
+        assert type(error) is expected_error
+        assert (error.status_code, error.detail, error.headers) == (
+            429, 'analysis_model_rate_limited', {'Retry-After': '5'})
+
+    asyncio.run(scenario())

@@ -101,6 +101,7 @@ class AnalysisModelRateLimited(RuntimeError):
     def __init__(self, retry_after):
         super().__init__('analysis_model_rate_limited')
         self.retry_after = 0
+        self.provider_busy = False
         if retry_after:
             retry_after = retry_after.strip()
             try:
@@ -446,6 +447,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             if status == 429:
                                 rate_limited = AnalysisModelRateLimited(response.headers.get('Retry-After'))
                                 provider_limit_reason = await _provider_rate_limit_reason(response, phase_end)
+                                rate_limited.provider_busy = provider_limit_reason == 'provider_busy'
                                 raise rate_limited
                             if status != 200:
                                 raise RuntimeError('analysis_model_source_unavailable')

@@ -1,5 +1,6 @@
 """Exercise worker lease changes against a conditional, in-memory PostgREST row."""
 import asyncio
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -123,6 +124,26 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
         candidate = queue._row_to_job(self.row)
         got = await queue.claim_job(job_key=self.job.job_key, worker_id='B', attempts=1, candidate=candidate)
         self.assertIsNone(got)
+        self.assertEqual((self.row['status'], self.row['attempts']), ('failed', 1))
+
+    async def test_native_busy_reuses_even_the_last_attempt_but_real_failure_still_exhausts_it(self):
+        self.row['max_attempts'] = self.job.max_attempts = 1
+        last_claim = self.job
+        for _ in range(3):
+            await queue.requeue(job_key=last_claim.job_key, claim=last_claim,
+                error=queue.MAP_MODEL_PROVIDER_BUSY, delay_seconds=5)
+            self.assertEqual((self.row['status'], self.row['attempts']), ('queued', 1))
+            queued = queue._row_to_job(self.row)
+            reclaimed = await queue.claim_job(job_key=queued.job_key, worker_id=last_claim.worker_id,
+                                               attempts=queued.attempts, candidate=queued)
+            self.assertEqual((reclaimed.status, reclaimed.attempts, reclaimed.last_error),
+                             ('running', 1, queue.MAP_MODEL_PROVIDER_BUSY))
+            self.assertNotEqual(reclaimed.started_at, last_claim.started_at)
+            await queue.requeue(job_key=last_claim.job_key, claim=last_claim,
+                error=queue.MAP_MODEL_PROVIDER_BUSY)
+            self.assertEqual((self.row['status'], self.row['started_at']), ('running', reclaimed.started_at))
+            last_claim = reclaimed
+        await queue.requeue(job_key=last_claim.job_key, claim=last_claim, error='unavailable')
         self.assertEqual((self.row['status'], self.row['attempts']), ('failed', 1))
 
     async def test_old_queued_snapshot_cannot_replace_new_revision_or_reset_attempts(self):
@@ -298,6 +319,51 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                 await worker._worker_loop()
         self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 180)
         self.assertEqual(requeue.await_args.kwargs['error'], 'analysis_model_rate_limited')
+
+    async def test_native_provider_busy_reschedules_with_short_jitter_after_retry_after(self):
+        import astor_worker as worker
+
+        limited = worker.AnalysisMapProviderBusy(429, 'analysis_model_rate_limited', headers={'Retry-After': '12'})
+        with patch.object(worker, '_run_map_job', AsyncMock(side_effect=limited)), \
+                patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
+                patch.object(worker, 'fetch_next_queued_job', AsyncMock(side_effect=[self.job, asyncio.CancelledError()])), \
+                patch.object(worker, 'claim_job', AsyncMock(return_value=self.job)), \
+                patch.object(worker, 'randrange', return_value=2) as jitter, \
+                patch.object(worker, 'requeue', AsyncMock()) as requeue:
+            with self.assertRaises(asyncio.CancelledError):
+                await worker._worker_loop()
+        jitter.assert_called_once_with(4)
+        self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 14)
+        self.assertEqual(requeue.await_args.kwargs['error'], queue.MAP_MODEL_PROVIDER_BUSY)
+
+    async def test_native_provider_busy_resumes_first_attempt_progress_and_enables_durable_restore(self):
+        import astor_worker as worker
+
+        limited = worker.AnalysisMapProviderBusy(429, 'analysis_model_rate_limited')
+        contexts = []
+
+        @contextmanager
+        def progress(*args, history, restore, save):
+            contexts.append((history, restore))
+            yield
+
+        async def handler(**kwargs):
+            history, restore = contexts[-1]
+            if len(contexts) == 1:
+                self.assertIsNone(restore)
+                history.direct_phases['PLAN'] = 'accepted'
+                raise limited
+            self.assertEqual(history.direct_phases, {'PLAN': 'accepted'})
+            self.assertIsNotNone(restore)
+            return 'finished'
+
+        self.job.max_attempts = self.job.attempts = 1
+        with patch.object(worker, '_map_history_retries', {}), patch.object(worker, 'map_job_progress', progress):
+            with self.assertRaises(worker.AnalysisMapProviderBusy):
+                await worker._run_map_job(self.job, handler)
+            self.job.last_error = queue.MAP_MODEL_PROVIDER_BUSY
+            self.assertEqual(await worker._run_map_job(self.job, handler), 'finished')
+        self.assertIs(contexts[0][0], contexts[1][0])
 
     async def test_revised_map_gets_fresh_budget_after_existing_provider_wait(self):
         from fastapi import HTTPException

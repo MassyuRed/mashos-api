@@ -44,6 +44,7 @@ import types
 from collections import Counter, defaultdict
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from random import randrange
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -122,8 +123,10 @@ def _install_optional_perf_runtime_stubs() -> None:
 _install_optional_perf_runtime_stubs()
 
 from analysis_job_progress import MapHistoryProgress, MapJobClaimChanged, MapJobClaimUnavailable, map_job_progress
+from analysis_cumulative_service import AnalysisMapProviderBusy
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
+    MAP_MODEL_PROVIDER_BUSY,
     map_history_checkpoint, prune_map_history_checkpoints,
     fetch_next_queued_job,
     claim_job,
@@ -3701,18 +3704,20 @@ async def _run_map_job(claimed, handler, **kwargs):
     previous = _map_history_retries.pop(key, None)
     history = MapHistoryProgress()
     if previous is not None:
-        attempts, payload, saved, expiry = previous
+        next_attempt, payload, saved, expiry = previous
         expiry.cancel()
-        if claimed.attempts == attempts + 1 and claimed.payload == payload:
+        if claimed.attempts == next_attempt and claimed.payload == payload:
             history = saved
     try:
         store = partial(map_history_checkpoint, claimed)
+        restore = claimed.attempts > 1 or claimed.last_error == MAP_MODEL_PROVIDER_BUSY
         with map_job_progress(partial(renew_map_job_progress, claimed),
                               partial(check_map_job_owner, claimed), history=history,
-                              restore=store if claimed.attempts > 1 else None, save=store):
+                              restore=store if restore else None, save=store):
             return await handler(user_id=claimed.user_id, **kwargs)
     except HTTPException as exc:
-        if (history.can_resume and claimed.attempts < claimed.max_attempts
+        next_attempt = claimed.attempts if isinstance(exc, AnalysisMapProviderBusy) else claimed.attempts + 1
+        if (history.can_resume and next_attempt <= claimed.max_attempts
                 and (exc.status_code, exc.detail) in ((429, 'analysis_model_rate_limited'),
                     (503, 'analysis_model_source_unavailable'), (504, 'analysis_model_source_timeout'))):
             if len(_map_history_retries) == _map_history_retry_limit:
@@ -3720,7 +3725,7 @@ async def _run_map_job(claimed, handler, **kwargs):
                 expiry.cancel()
             expiry = asyncio.get_running_loop().call_later(_map_history_retry_ttl_seconds,
                 _map_history_retries.pop, key, None)
-            _map_history_retries[key] = claimed.attempts, claimed.payload, history, expiry
+            _map_history_retries[key] = next_attempt, claimed.payload, history, expiry
         raise
 
 
@@ -4624,6 +4629,12 @@ async def _worker_loop() -> None:
                 max_attempts = int(claimed.max_attempts or 0) or 8
                 model_limited = map_claim is not None and isinstance(exc, HTTPException) and (
                     exc.status_code == 429 and exc.detail == 'analysis_model_rate_limited')
+                if model_limited and isinstance(exc, AnalysisMapProviderBusy):
+                    provider_delay = int((exc.headers or {}).get('Retry-After') or 0)
+                    await requeue(job_key=claimed.job_key, worker_id=worker_id, claim=map_claim,
+                                  error=MAP_MODEL_PROVIDER_BUSY, delay_seconds=max(provider_delay, 5) + randrange(4))
+                    logger.info('MAP waiting for provider capacity. type=%s', claimed.job_type)
+                    continue
                 last_error = exc.detail if model_limited else str(exc)
                 if attempts >= max_attempts and not model_limited:
                     try:
