@@ -404,7 +404,8 @@ def register_stripe_web_routes(app: FastAPI) -> None:
             raise fail(409, "already_subscribed")
         result = await stripe_request(config, "POST", "checkout/sessions", idempotency_key=f"emlis-checkout-{reserved['key']}", data={
             "mode": "subscription", "customer": customer, "client_reference_id": owner,
-            "allowed_payment_method_types[0]": "card", "line_items[0][price]": config.price, "line_items[0][quantity]": "1",
+            "managed_payments[enabled]": "false", "allowed_payment_method_types[0]": "card",
+            "line_items[0][price]": config.price, "line_items[0][quantity]": "1",
             "subscription_data[metadata][emlis_owner]": owner, "subscription_data[metadata][emlis_product]": "plus",
             "subscription_data[metadata][emlis_price_id]": config.price,
             "success_url": f"{config.origin}/app/settings?billing=success",
