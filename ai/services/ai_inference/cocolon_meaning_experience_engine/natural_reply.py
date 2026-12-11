@@ -5107,6 +5107,9 @@ _FREE_PRESENTATION_ADDED_REACTION = re.compile(
 _FREE_PRESENTATION_STRENGTH_READOUT = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t]*(?:その)?不安は中程度の(?:強さ|強度)で'
     r'感じられていた(?:のですね|ようです)。')
+_FREE_PRESENTATION_MALFORMED_RECEIPT = re.compile(
+    r'(?:\A|(?<=[。！？\r\n]))[ \t]*(?:[^。！？、，「」『』\r\n]{0,28}の)?'
+    r'(?:その気持ち|(?:その)?不安)[、，][ \t]*Emlis[ \t]*は[、，]?[ \t]*(?:ちゃんと|確かに)?伝わりました。')
 
 
 def standard_free_initial_pair_source(original):
@@ -5151,6 +5154,13 @@ def _preserve_free_uncertain_presentation(reply, original, visible):
                                and '中程度' not in source[0]
                                and _FREE_PRESENTATION_STRENGTH_READOUT.search(visible))
     if not reads_selected_strength and not _FREE_PRESENTATION_ADDED_REACTION.search(visible):
+        receipt = _FREE_PRESENTATION_MALFORMED_RECEIPT.search(visible)
+        text = reply.text
+        if receipt and receipt[0] == text[receipt.start():receipt.end()]:
+            # Emlis received the anxiety. Whether the report reached its
+            # audience remains open.
+            return replace(reply, text=(text[:receipt.start()] + '順番を待つ間の不安は、Emlisに伝わりました。'
+                                        + text[receipt.end():]))
         return reply
     return replace(reply, text=(f"{source['occasion']}{source['waiting']}不安だったのですね。"
                                 f"{source['question']}は、まだ分からないのですね。"))

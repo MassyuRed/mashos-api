@@ -181,3 +181,21 @@ def test_piece_quartet_progress_requires_all_four_complete(monkeypatch):
         gate._run(group, 30)
         assert all(request.done() for _, request, _ in group)
         assert queue.completed_piece_quartet == (10 if finishes == ('stop',) * 4 else float('-inf'))
+
+
+def test_overdue_piece_passes_aged_compact_only_after_a_regular_turn_and_with_plus_slack():
+    compact = ticket('compact', 0.0, 12)
+    piece = ticket('piece', 0.3, 2)
+    plus = ticket('plus', 0.5, 2)
+    later = ticket('piece', 0.6, 4)
+    def choice(now, last_compact, last_piece, include_plus=True, bounded=True):
+        rows = [compact, piece, later] + ([plus] if include_plus else [])
+        return provider._mixed_deadline_turn(rows, now, 0, last_compact, last_piece, float('-inf'),
+            prefer_ready_piece_four=True, completed_quartet=10.6, bound_piece_wait=bounded)
+    assert choice(43.2, 39.4, 34.1) is piece
+    assert choice(43.2, 39.4, 34.1, bounded=False) is compact
+    assert choice(43.2, 20, 34.1) is compact
+    assert choice(43.2, 42, 36) is compact
+    assert choice(52, 39.4, 34.1) is plus
+    assert choice(52, 39.4, 34.1, include_plus=False) is piece
+    assert choice(18, 15, 10, bounded=True) is choice(18, 15, 10, bounded=False)

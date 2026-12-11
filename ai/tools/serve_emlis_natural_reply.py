@@ -2882,7 +2882,7 @@ class _GenerationTicket:
 
 
 def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_piece, last_ordinary,
-                         *, prefer_ready_piece_four=False, completed_quartet=float('-inf')):
+                         *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False):
     """Choose a legal cohort at a forward boundary using the observed 9B service times."""
     plus = [row for row in foreground if row.lane == 'plus']
     waiting = [row for row in foreground if row.lane != 'plus']
@@ -2938,12 +2938,28 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
             pick = ordinary
         elif piece and now - piece.arrived >= 20 and now - last_piece >= 8:
             pick = piece
+    past_due = None
+    if bound_piece_wait:
+        past_due = next((row for row in waiting if row.lane == 'piece' and row.cohort is not None
+                         and len(row.cohort) >= 2 and now - row.arrived >= 28), None)
+        if past_due is not None:
+            non_piece = [row for row in waiting if row.lane != 'piece']
+            # After an overdue Piece, the oldest waiting regular work gets a
+            # turn before another such promotion. Keep the Plus reserve below.
+            regular_waiting = any(row.lane in ('compact', 'ordinary_free') for row in non_piece)
+            if now - last_piece >= 8 and (last_compact > last_piece
+                    or last_piece < oldest.arrived or not regular_waiting):
+                pick = past_due
+            elif non_piece and last_compact <= last_piece and non_piece[0].arrived <= last_piece:
+                pick = non_piece[0]
     if not plus or consecutive_plus >= 2:
         return pick
     # The longest measured Plus pair took 7.01 s, native ordinary4 8.42 s
     # and compact12 4.72 s. Include one forced non-Plus turn per two Plus.
     # Handle each arrival's own deadline, including later overlapping waves.
     service = {'compact': 5.0, 'ordinary_free': 8.5, 'piece': 6.5}.get(pick.lane, 8.5)
+    if pick is past_due:
+        service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     for count, row in enumerate(plus, 1):
         interleaves = (count - 1 + consecutive_plus) // 2
         if now + service + 7.5 * count + 8.5 * interleaves + 1.5 >= row.arrived + 60:
@@ -2984,7 +3000,8 @@ class _GenerationQueue:
                                             self.last_piece_finished, self.last_ordinary_finished,
                                             prefer_ready_piece_four=self.prefer_ready_piece_four,
                                             completed_quartet=self.completed_piece_quartet
-                                            if self.prefer_ready_piece_four else float('-inf'))
+                                            if self.prefer_ready_piece_four else float('-inf'),
+                                            bound_piece_wait=self.prefer_ready_piece_four)
             plus = [row for row in foreground if row.lane == 'plus']
             if plus:
                 # Estimate a paired Plus forward at nine seconds. Allow one

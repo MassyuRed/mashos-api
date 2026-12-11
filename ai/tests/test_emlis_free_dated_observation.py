@@ -97,3 +97,24 @@ def test_free_receives_a_past_uncertainty_without_reading_out_the_control_value(
     quoted = NaturalReply(received.text + f'「{readout}」',
                           QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
     assert preserve_initial_request_and_time(quoted, request, free_reception=True) == quoted
+
+
+def test_free_distinguishes_emlis_receiving_the_anxiety_from_the_report_reaching_its_audience():
+    memo = '仕事の共有会で話す順番が来るまで不安でした。内容を伝えられたかはまだ分かりません。'
+    current = {'memo': memo, 'memo_action': '', 'emotions': ['不安'],
+               'emotion_details': [dict(type='不安', strength='medium')]}
+    request = NaturalReplyInput('source', json.dumps({'current': current, 'past_user_records': []}))
+    main = ('共有会で話す順番が来るまで、不安だったんですね。その不安の強さ、Emlis もよく分かります。\n'
+            '内容を伝えられたかどうかはまだ分からないとのことですが、その「まだ分からない」という状態を、'
+            'Emlis は受け止めます。\n')
+    raw_receipt = '仕事という場面でのその気持ち、Emlis はちゃんと伝わりました。'
+    fixed_receipt = '順番を待つ間の不安は、Emlisに伝わりました。'
+    wish = ' 共有会での話がどう伝わったか分かる機会があるといいなと、Emlisは思いました。'
+    for tail in ('', wish):
+        reply = NaturalReply(main + raw_receipt + tail, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        received = preserve_initial_request_and_time(reply, request, free_reception=True)
+        assert received.text == main + fixed_receipt + tail
+
+    for receipt in ('その気持ちは、Emlisには伝わりました。', f'「{raw_receipt}」'):
+        grounded = NaturalReply(main + receipt + wish, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        assert preserve_initial_request_and_time(grounded, request, free_reception=True) == grounded
