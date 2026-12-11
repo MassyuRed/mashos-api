@@ -2660,11 +2660,6 @@ def _is_emotion_generated_row(row: Dict[str, Any]) -> bool:
     return _row_source_type(row) == EMOTION_GENERATED_SOURCE_TYPE
 
 
-def _is_legacy_generated_row(row: Dict[str, Any]) -> bool:
-    source_type = _row_source_type(row)
-    return source_type == "generated" or not source_type
-
-
 def _generated_lookup_values(q_instance_id: str) -> Set[str]:
     raw = str(q_instance_id or "").strip()
     if not raw:
