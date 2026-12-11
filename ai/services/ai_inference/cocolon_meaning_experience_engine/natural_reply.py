@@ -6759,6 +6759,8 @@ _COMPACT_FREE_SHARED_JOY = re.compile(
     r'Emlis[ \t]*(?:も|は)[、，]?[ \t]*(?:その)?(?:喜び|うれしさ|嬉しさ)を'
     r'(?:共有しています|一緒に感じています|感じました)。\Z')
 _COMPACT_FREE_ACTION_RELIEF = re.compile(r'その(?:瞬間|とき|時)に[、，]?[^。！？\r\n]{0,18}心が軽く')
+_COMPACT_FREE_ACTION_WITNESS = re.compile(
+    r'その(?:一瞬|瞬間|とき|時)を[、，]?(?:静かに|そっと)?見守って(?:います|いました)')
 _COMPACT_FREE_CLOSURE_TIME = re.compile(r'(?P<time>今月|来月|今年|来年)で(?:閉まる|終わる)と(?:聞い|知っ)て')
 
 
@@ -6865,8 +6867,9 @@ def _repair_compact_free_observation(observation, memo, action, emotions, *, fol
     if not anxiety or not target or target in source or '不安' not in observation:
         return None
     tied_to_action = re.search(rf'{re.escape(target)}を[^。！？\r\n]{{2,45}}(?:ながら|ことで)', observation)
-    witnessed_relief = target in follow and _COMPACT_FREE_ACTION_RELIEF.search(follow)
-    if moved or tied_to_action or witnessed_relief or _compact_free_unwritten_action_link(follow, source, target):
+    witnessed_action = target in follow and (_COMPACT_FREE_ACTION_RELIEF.search(follow)
+                                             or _COMPACT_FREE_ACTION_WITNESS.search(follow))
+    if moved or tied_to_action or witnessed_action or _compact_free_unwritten_action_link(follow, source, target):
         ending = 'だったのですね。' if anxiety['tense'] in {'でした', 'だった'} else 'なのですね。'
         return f"{anxiety['concern']}、{anxiety['degree'] or ''}不安{ending}"
     return None
