@@ -4269,9 +4269,10 @@ def test_paid_initial_history_does_not_use_only_the_common_decision_ending(
             original_scope = natural_reply._initial_history_scope
 
             def previous_initial_history_scope(material, requested):
-                return original_scope(material, natural_reply.SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION
-                                      if requested == natural_reply.SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION
-                                      else requested)
+                if requested in {natural_reply.SCOPED_INITIAL_HISTORY_DECISION_CONTEXT_VERSION,
+                                 natural_reply.SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION}:
+                    requested = natural_reply.SCOPED_INITIAL_HISTORY_REPEAT_CONTEXT_VERSION
+                return original_scope(material, requested)
 
             prior_version.setattr(natural_reply, '_initial_history_scope', previous_initial_history_scope)
         pending = run(owner.start(user, parent))

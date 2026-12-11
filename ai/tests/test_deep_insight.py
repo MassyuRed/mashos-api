@@ -100,6 +100,51 @@ def test_model_transport_accepts_queued_bridge_heartbeat_within_issuance_budget(
     assert timeouts == [budget]
 
 
+def test_model_transport_forwards_each_issuance_remaining_deadline(monkeypatch):
+    monkeypatch.setenv("EMLIS_NATURAL_REPLY_ENDPOINT", "https://model.invalid/v1/chat/completions")
+    monkeypatch.setenv("EMLIS_NATURAL_REPLY_MODEL", "test-natural-4b")
+    monkeypatch.setenv("EMLIS_NATURAL_REPLY_API_KEY", "unit-test-key")
+    budgets = {"short": [], "long": []}
+    real_client = httpx.AsyncClient
+
+    async def capture(request):
+        payload = json.loads(request.content)
+        case = json.loads(payload["messages"][1]["content"])["case"]
+        provider_deadline = payload["deadline_seconds"]
+        assert provider_deadline < request.extensions["timeout"]["read"]
+        budgets[case].append(provider_deadline)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json={"model": "test-natural-4b", "choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": '{"decision":"skip"}'}}]})
+
+    async def generate_question(prepared, sources, *, material, generate):
+        await generate(PLAN_SYSTEM_MESSAGE, material)
+        await asyncio.sleep(0.01)
+        await generate(PLAN_SYSTEM_MESSAGE, material)
+        return api.QuestionRun(None, "no_merit")
+
+    monkeypatch.setattr(api.httpx, "AsyncClient",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(capture), **kwargs))
+    monkeypatch.setattr(api, "generate_question", generate_question)
+
+    async def exercise():
+        now = asyncio.get_running_loop().time()
+        command = api.QuestionCommand(lane="records")
+        await asyncio.gather(
+            api._issue_candidate("owner-short", command, {"case": "short"}, {}, (), now + 12),
+            api._issue_candidate("owner-long", command, {"case": "long"}, {}, (), now + 30),
+        )
+        with pytest.raises(HTTPException) as result:
+            await api._issue_candidate("owner-expired", command, {"case": "short"}, {}, (), now)
+        assert result.value.status_code == 503
+        assert api._ISSUANCE_DEADLINE.get() is None
+
+    asyncio.run(exercise())
+    assert 0 < budgets["short"][1] < budgets["short"][0] <= 11
+    assert 12 < budgets["long"][1] < budgets["long"][0] <= 29
+    assert all(len(stages) == 2 for stages in budgets.values())
+
+
 @pytest.fixture
 def api_harness(monkeypatch):
     calls = []

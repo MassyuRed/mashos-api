@@ -2838,6 +2838,51 @@ class _GenerationBusy(Exception):
     pass
 
 
+_MAP_PHASE_PRIORITY_AGE_SECONDS = 4
+
+
+class _GenerationQueue:
+    """Run one forward at a time and give a waiting map phase a turn."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.waiting = []
+        self.held = False
+
+    def acquire(self, blocking=True, timeout=None, *, map_phase=False):
+        with self.condition:
+            if not blocking:
+                if self.held or self.waiting:
+                    return False
+                self.held = True
+                return True
+            started = time.monotonic()
+            ticket = (object(), map_phase, started)
+            self.waiting.append(ticket)
+            try:
+                def ready():
+                    if self.held:
+                        return False
+                    now = time.monotonic()
+                    oldest_map = next((row for row in self.waiting
+                                       if row[1] and now - row[2] >= _MAP_PHASE_PRIORITY_AGE_SECONDS), None)
+                    return ticket is (oldest_map or self.waiting[0])
+
+                if not self.condition.wait_for(ready, timeout):
+                    return False
+                self.held = True
+                return True
+            finally:
+                self.waiting.remove(ticket)
+                if not self.held:
+                    self.condition.notify_all()
+
+    def release(self):
+        with self.condition:
+            self.held = False
+            self.condition.notify_all()
+
+
 def _initial_observation_pair_input(messages):
     """Recognize the current-only Emlis writer contract, shared credentials notwithstanding."""
     try:
@@ -2985,7 +3030,8 @@ class _NaturalPairGate:
 def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  max_new_tokens=2048, request_seconds=23, max_request_bytes=65536,
                  natural_reply=None, natural_queue_seconds=210, piece_revision=None,
-                 correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0):
+                 correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0,
+                 map_phase_wait_seconds=0):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3000,7 +3046,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     # contract for v24 are shared across checkpoints.
     event_plan_contract = (OCCURRENCE_V24_MODEL if event_plan_model == OCCURRENCE_V24_9B_MODEL
                            else event_plan_model)
-    lock = threading.Lock()
+    lock = _GenerationQueue() if map_phase_wait_seconds else threading.Lock()
     if (type(natural_pair_window_ms) is not int or not 0 <= natural_pair_window_ms <= 1000
             or natural_pair_window_ms and (max_requests or not natural_reply
                                            or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
@@ -3046,6 +3092,8 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
             selected_bytes = 65536 if natural else max_request_bytes
             if self.path != "/v1/chat/completions":
                 return self.reply(404, {"error": "not_found"})
+            request_started = time.monotonic()
+            request_deadline = deadline
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= selected_bytes or self.headers.get("Transfer-Encoding"):
@@ -3054,6 +3102,11 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                 request = json.loads(self.rfile.read(length))
                 messages = request["messages"]
                 piece = 'candidate_format' in request
+                if natural and 'deadline_seconds' in request:
+                    duration = request['deadline_seconds']
+                    if type(duration) not in (int, float) or not 0 < duration <= 240:
+                        raise ValueError
+                    request_deadline = min(deadline, request_started + duration)
                 event_plan = bool(not natural and event_plan_model is not None
                     and request.get('model') == event_plan_model)
                 event_plan_base = event_plan and event_plan_model in {
@@ -3138,7 +3191,8 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                     piece_output_schema(messages)
             except Exception:
                 return self.reply(400, {"error": "request_invalid"})
-            if (pair_gate is not None and natural and request.get('emlis_batch_eligible') is True
+            if (pair_gate is not None and natural and 'deadline_seconds' not in request
+                    and request.get('emlis_batch_eligible') is True
                     and ordinary_messages and not piece
                     and _initial_observation_pair_input(messages)):
                 try:
@@ -3153,16 +3207,30 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                 except Exception as exc:
                     generation_failure(exc)
                     return self.reply(503, {"error": "generation_unavailable"})
-            admitted = lock.acquire(timeout=natural_queue_seconds) if natural else lock.acquire(blocking=False)
+            map_phase = map_phase_wait_seconds and staged and event_plan_model == OCCURRENCE_V24_9B_MODEL
+            if map_phase:
+                # The shared phase budget includes queue time. Leave useful
+                # time for generation and let a timed-out worker retry later.
+                request_deadline = min(deadline, request_started + selected_seconds)
+                wait = min(map_phase_wait_seconds, request_deadline - time.monotonic() - 8)
+                admitted = lock.acquire(timeout=wait, map_phase=True) if wait > 0 else lock.acquire(blocking=False)
+            elif natural:
+                wait = min(natural_queue_seconds, request_deadline - time.monotonic())
+                admitted = wait > 0 and lock.acquire(timeout=wait)
+            else:
+                admitted = lock.acquire(blocking=False)
             if not admitted:
                 return self.reply(429, {"error": "busy"})
             try:
                 if (max_requests and served >= max_requests) or time.monotonic() >= deadline:
                     return self.reply(429, {"error": "probe_limit"})
+                started = time.monotonic()
+                if started >= request_deadline:
+                    return self.reply(429, {"error": "busy"})
                 served += 1
                 if not max_requests:
                     generation_stage('admitted')
-                end = min(deadline, time.monotonic() + selected_seconds)
+                end = min(request_deadline, started + selected_seconds)
                 generated = (generate(messages, end, profile='event_plan', output_tokens=selected_tokens)
                                 if staged else generate(messages, end, profile="piece" if piece else "natural")
                                 if natural else generate(messages, end,
@@ -3731,6 +3799,13 @@ def main():
     if args.semantic_json:
         runtime_options['semantic_json'] = True
     if args.qwen_9b:
+        # Native map profiles load these matching wire modules from this release.
+        # Check the provider layout before starting a process that serves maps.
+        analysis_support = Path(__file__).resolve().parents[1] / 'services/ai_inference'
+        for filename in ('analysis_plan_source_choices.py', 'analysis_merge_wire.py',
+                         'analysis_merge_response_parser.py'):
+            if not (analysis_support / filename).is_file():
+                parser.error(f'missing map provider dependency: {filename}')
         runtime_options['qwen_9b'] = True
     generator = load_generator(args.adapter, stop, **identity_options, **runtime_options, **piece_options, **event_plan_options)
     server = ThreadingHTTPServer((args.bind, args.port), make_handler(generator,
@@ -3741,6 +3816,7 @@ def main():
         natural_reply=natural_reply, event_plan_model=args.event_plan_model,
         correction_target_context=args.natural_reply_correction_target_context,
         natural_pair_window_ms=args.natural_pair_window_ms,
+        map_phase_wait_seconds=12 if args.qwen_9b else 0,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))
     server.timeout = 1
     try:

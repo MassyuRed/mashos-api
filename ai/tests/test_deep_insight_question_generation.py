@@ -1331,6 +1331,25 @@ def test_work_theme_distinguishes_reversibility_from_comparison_items():
     assert comparison["history"] == [{"id": 1, "question": previous}]
 
 
+@pytest.mark.parametrize("reading", [{"verdict": "accept"}, {"verdict": "reject", "reason": "angle"}])
+def test_work_theme_recovers_the_comparison_item_omitted_by_the_writer(reading):
+    raw = '{"question":"慣れたやり方と比べておきますか？"}\n'
+    result, calls = theme_run(
+        "仕事・学び", raw, raw_write=True, reading=reading,
+        choose_theme=select_theme_angle("new_method", "cue"),
+    )
+    body = "慣れたやり方と何を比べておきますか？"
+    assert "今回はformを校正" in calls[0][0] and calls[0][1]["form"] == body
+    assert calls[1][0].startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert calls[1][1]["body"] == body
+    assert calls[1][1]["answer_kind"] == "cue"
+    if reading["verdict"] == "accept":
+        assert len(calls) == 2
+        assert result.candidate.text == "仕事や勉強で新しいやり方を試す前に、" + body
+    else:
+        assert result.candidate is None
+
+
 def test_theme_repairs_the_observed_awkward_exercise_outcome_after_independent_review():
     theme = "日々の過ごし方"
     scene = "体を動かそうと思って日常の予定に組み込むとき"

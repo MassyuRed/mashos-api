@@ -4308,3 +4308,56 @@ def test_free_preserves_the_time_of_past_joy_and_current_sadness(natural_case, q
     assert saved["state"] == "COMPLETED" and saved["issued_count"] == 0
     assert saved["current_observation"]["text"] == expected
     assert run(owner.get(user, parent)) == saved and len(calls) == 1
+
+
+@pytest.mark.parametrize('scene', ('timed_feelings', 'reported_speech'))
+@pytest.mark.parametrize('provider_grounded', (False, True), ids=('ungrounded', 'already-grounded'))
+def test_free_initial_keeps_authored_timing_and_speaker_scope(
+        natural_case, qdb, monkeypatch, scene, provider_grounded):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    if scene == 'timed_feelings':
+        memo = ('昨日、合唱の練習でいつもの席が空いていて寂しかったです。'
+                '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったです。')
+        action = '夜に玄関の箱へ手袋を入れました。'
+        details = [('悲しみ', 'weak'), ('喜び', 'medium')]
+        grounded = '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったのですね。'
+        raw = ('今朝録音した音源で寂しさがうれしさに変わったのですね。'
+               '夜に箱へ手袋を入れたことも、一日の締めくくりとして穏やかに感じられたようです。')
+        repaired = ('昨日は、合唱の練習でいつもの席が空いていて寂しかったのですね。'
+                    '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったと聞いて、'
+                    'その喜びがEmlisにも伝わってきました。\n\n夜に玄関の箱へ手袋を入れたのですね。')
+    else:
+        memo = ('展示会の準備で、係の人は「新しい会場が楽しみ」と話していました。'
+                '私は搬入口が分かるか不安です。')
+        action = ''
+        details = [('不安', 'strong')]
+        grounded = '係の方は新しい会場を楽しみにしていて、ご自身は搬入口が分かるか不安なのですね。'
+        raw = ('係の人から「新しい会場が楽しみ」と言われたのですね。'
+               '搬入口が分かるかという不安は、皆を想うあなたの優しさの表れです。')
+        repaired = ('展示会の準備で、係の人は、新しい会場が楽しみと話していたのですね。'
+                    'ご自身は、搬入口が分かるか、とても不安なのですね。')
+    reply_text = grounded if provider_grounded else raw
+    expected = grounded if provider_grounded else repaired
+    user, parent, _, _ = natural_case
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo=$2, memo_action=$3, emotions=$4, emotion_details=$5 where id=$1',
+        [parent, memo, action, [emotion for emotion, _ in details],
+         json.dumps([dict(type=emotion, strength=strength) for emotion, strength in details])],
+    )
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [{
+            'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': reply_text}}]})
+
+    source = SelfHostedNaturalReplySource(
+        endpoint='https://model.invalid/v1/chat/completions', model=QWEN_9B_NATURAL_ALIAS,
+        api_key='synthetic-only', transport=httpx.MockTransport(respond),
+    )
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    assert saved['current_observation']['text'] == expected
+    assert run(owner.get(user, parent)) == saved and len(calls) == 1

@@ -1229,10 +1229,13 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
             # The saved-source reader already separates horizontal paragraph
             # padding from the first and last written clauses in each block.
             # Recover an exact source match without accepting a wording edit.
+            # Unicode space separators can appear in text pasted into a memo.
+            horizontal_padding = (' \t\u00a0\u1680\u2000\u2001\u2002\u2003\u2004'
+                                  '\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000')
             source_blocks = (_piece_model_source_blocks(meaning, plan)
                              if type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None
                              else ())
-            if source_blocks and tuple(block.strip(' \t\u3000') for block in body_blocks) == source_blocks:
+            if source_blocks and tuple(block.strip(horizontal_padding) for block in body_blocks) == source_blocks:
                 admitted_blocks = source_blocks
             else:
                 duplicate = _remove_duplicated_original_action(meaning, plan, body_blocks)

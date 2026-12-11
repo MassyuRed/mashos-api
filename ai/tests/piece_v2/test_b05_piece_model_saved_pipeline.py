@@ -91,6 +91,30 @@ def test_piece_preserves_indented_thought_paragraphs(saved_piece_db, monkeypatch
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
+@pytest.mark.parametrize('changed', [False, True])
+def test_piece_recovers_copied_paste_padding_but_preserves_the_written_words(saved_piece_db, monkeypatch, tier, changed):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    first, second = '昨日は雨でした。', '道で友達に会いました。'
+    original = [first, '\u00a0' + second + '\u2009']
+    record = dict(id='pasted-paragraph-padding',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='\n'.join(original), memo_action='', category=['生活'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    model_blocks = [first, '\u00a0道で友達に会いませんでした。\u2009'] if changed else original
+    seen = _provider(monkeypatch, record['id'], model_blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if changed:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    else:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == [first, second]
+        assert result['source_unchanged'] and result['emlis_unchanged']
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus'])
 def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(saved_piece_db, monkeypatch, tier):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 

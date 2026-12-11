@@ -453,6 +453,19 @@ def test_storage_rejects_revised_claim_and_material_and_deletes_expired_leaves(s
         await rpc('purge_analysis_map_stage_resume_v1', {})
         assert db.query('select job_key from analysis_history_internal.map_stage_resume')['rows'] == []
         assert await checkpoint(**write) == {}
+
+        # Capacity deferral retains this attempt number, so the real storage
+        # trigger retains admitted leaves. A new lease is still mandatory.
+        for attempt_at in ('2026-11-28T21:00:05+00:00', '2026-11-28T21:00:10+00:00'):
+            assert 'code' not in db.query('''update public.astor_jobs set status='queued', run_after=$1,
+                last_error='analysis_model_provider_busy' ''', [attempt_at])
+            assert await checkpoint() is None
+            assert 'code' not in db.query('''update public.astor_jobs set status='running', worker_id='next',
+                started_at=$1, updated_at=$1, run_after=$1''', [attempt_at])
+            assert await checkpoint() is None
+            read.update(p_worker_id='next', p_started_at=attempt_at, p_updated_at=attempt_at, p_run_after=attempt_at)
+            assert (await checkpoint())['leaves'][leaf]['raw'] == body
+
         assert 'code' not in db.query(
             "update public.astor_jobs set last_error='map_updated_while_running'")
         assert await checkpoint(**write) is None

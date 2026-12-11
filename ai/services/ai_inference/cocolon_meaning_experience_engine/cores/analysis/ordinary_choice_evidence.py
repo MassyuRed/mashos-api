@@ -51,6 +51,7 @@ _CAUSAL = re.compile(
     r'(?P<reason>ので(?!す|あれ|は|も)|(?<=[たいろるくすん])から(?=[、，,])|(?<=[たるい])ため(?=[、，,]))'
     r'|(?P<purpose>たくて|ために|ように(?=[、，,]))')
 _OPEN_REASON = re.compile(r'(?:ので|(?<=[たいろるくすん])から|(?<=[たるい])ため)[、，,]$')
+_OPEN_UNPUNCTUATED_REASON = re.compile(r'ので$')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
 _PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
@@ -270,7 +271,7 @@ def _read_adjacent(record, reason, action):
     return None
 
 
-def ordinary_choices(prepared, material):
+def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -329,7 +330,11 @@ def ordinary_choices(prepared, material):
             # actual field boundary. Later actions are independent of this link.
             if (fields['memo'][1].strip().endswith(thought_text)
                     and fields['memo_action'][1].strip().startswith(action_text)):
-                if ending := _OPEN_REASON.search(thought_text):
+                ending = _OPEN_REASON.search(thought_text)
+                if ending is None and allow_unpunctuated_reason:
+                    # The end of this original field delimits an explicit connective.
+                    ending = _OPEN_UNPUNCTUATED_REASON.search(thought_text)
+                if ending is not None:
                     condition = thought_text[:ending.start()].strip(_STOPS)
                     choice = _reason_choice(record, (thought, action), condition, action_text.strip(_STOPS))
                 elif fields['memo'][1].strip() == thought_text:

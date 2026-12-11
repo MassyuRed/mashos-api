@@ -1693,6 +1693,7 @@ class EmlisThreadService:
             preserve_distinct_received_answer_occasions,
             preserve_initial_mirrored_source, preserve_initial_request_and_time,
             preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
+            preserve_plus_initial_separate_action,
             preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
             preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
@@ -2143,6 +2144,7 @@ class EmlisThreadService:
                 recovered = receive_initial_separate_appraisals(candidate, material, thread_request)
                 if snapshot['tier'] == 'plus':
                     recovered = receive_plus_practice_steps(recovered, material, separate_appraisals=recovered != candidate)
+                    recovered = preserve_plus_initial_separate_action(recovered, material)
                 if recovered != candidate:
                     try:
                         recovered = validate_reply(recovered, material)

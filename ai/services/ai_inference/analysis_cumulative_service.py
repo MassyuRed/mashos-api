@@ -42,6 +42,10 @@ if TYPE_CHECKING:
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import AnalysisModelQuotedParentUnitsInput
 
 
+class AnalysisMapProviderBusy(HTTPException):
+    """The native provider reported that this phase could not start."""
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisModelInputBudget:
     """Explicit CPU measurements, not an output or execution-time guarantee."""
@@ -1323,7 +1327,8 @@ async def _model_response(model_source, prepared, *, merge_deadline=None, per_ph
     except TimeoutError:
         raise HTTPException(504, 'analysis_model_source_timeout') from None
     except AnalysisModelRateLimited as exc:
-        raise HTTPException(429, str(exc), headers={'Retry-After': str(exc.retry_after)}) from None
+        error = AnalysisMapProviderBusy if exc.provider_busy else HTTPException
+        raise error(429, str(exc), headers={'Retry-After': str(exc.retry_after)}) from None
     except AnalysisLeafPhasePromptTooLarge:
         raise AnalysisMapHistoryCapacityExceeded() from None
     except AnalysisDirectHistoryPromptTooLarge:

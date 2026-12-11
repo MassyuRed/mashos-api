@@ -101,6 +101,7 @@ class AnalysisModelRateLimited(RuntimeError):
     def __init__(self, retry_after):
         super().__init__('analysis_model_rate_limited')
         self.retry_after = 0
+        self.provider_busy = False
         if retry_after:
             retry_after = retry_after.strip()
             try:
@@ -352,6 +353,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         receipt = None
                     allow_commitment_distinction = False
                     allow_ordinary_structures = False
+                    allow_unpunctuated_reason = False
                     distinction_diagnostics = None
                     unextended_messages = messages
                     if phase == 'RELATIONS' and merge_source_reading:
@@ -375,10 +377,26 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             retained_legacy_relations = repaired_legacy is not None and (
                                 retained_hash == core.semantic_map_hash(repaired_legacy))
                         if not retained_legacy_relations:
-                            expanded = core.semantic_node_local_v4_ordinary_structure_messages(
-                                prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None)
-                            if expanded is not messages and len(core.semantic_map_canonical(expanded).encode()) <= maximum:
-                                messages, allow_ordinary_structures = expanded, True
+                            selected = None
+                            for wider in (True, False):
+                                expanded = core.semantic_node_local_v4_ordinary_structure_messages(
+                                    prepared, plan, nodes, messages, wire_version=VERSION if compact_merge else None,
+                                    allow_unpunctuated_reason=wider)
+                                if expanded is messages or len(core.semantic_map_canonical(expanded).encode()) > maximum:
+                                    continue
+                                selected = selected or (expanded, wider)
+                                if retained_hash is None or retained_hash == core.semantic_map_hash(expanded):
+                                    selected = expanded, wider
+                                    break
+                                if merge_source_reading:
+                                    repaired = core.semantic_node_local_v4_relations_retry_messages(
+                                        prepared, plan, nodes, expanded, wire_version=VERSION)
+                                    if repaired is not None and retained_hash == core.semantic_map_hash(repaired):
+                                        selected = expanded, wider
+                                        break
+                            if selected is not None:
+                                messages, allow_unpunctuated_reason = selected
+                                allow_ordinary_structures = True
                         track_retained_axes = allow_commitment_distinction or allow_ordinary_structures
                     prompt_bytes = len(core.semantic_map_canonical(messages).encode())
                     if prompt_bytes > maximum:
@@ -446,6 +464,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             if status == 429:
                                 rate_limited = AnalysisModelRateLimited(response.headers.get('Retry-After'))
                                 provider_limit_reason = await _provider_rate_limit_reason(response, phase_end)
+                                rate_limited.provider_busy = provider_limit_reason == 'provider_busy'
                                 raise rate_limited
                             if status != 200:
                                 raise RuntimeError('analysis_model_source_unavailable')
@@ -543,7 +562,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                                 ordered_titles=compact_merge, merge_source_reading=merge_source_reading,
                                 merge_choice_groups=merge_source_reading, diagnostics=diagnostics,
                                 allow_commitment_distinction=allow_commitment_distinction,
-                                allow_ordinary_structures=allow_ordinary_structures, retained_axes=retained_axes)
+                                allow_ordinary_structures=allow_ordinary_structures, retained_axes=retained_axes,
+                                allow_unpunctuated_reason=allow_unpunctuated_reason)
                             admitted = bool(relations['overview'].get('primary_structures')) or any(
                                 _is_recovered_analysis_structure(raw) for _, raw in retained_axes or ())
                         except core.AnalysisSemanticMapError:

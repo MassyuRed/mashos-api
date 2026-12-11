@@ -9,7 +9,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
 )
 from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _active_application_owner, insert_past
 from test_emlis_q2_application import answer, run
 
 
@@ -292,3 +292,135 @@ def test_plus_answer_keeps_the_authored_reason_on_the_issued_occasion(natural_qu
     assert final['original']['memo'] == memo and final['original']['memo_action'] == action
     assert run(owner.get(user, parent)) == final
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize('written_reason,action,raw,changed', [
+    ('', '鉢の数を先に数えました。',
+     '温室の水やりを頼まれたとき、少し怖かったんですね。'
+     'その不安な気持ちを抱えながら、まずは鉢の数を数えるという行動で、状況を整理しようとしたのを感じます。'
+     '\n\nEmlisには、その「少しの不安」が、未知の作業に対する自然な防衛反応として、とてもよく理解できます。'
+     '数えることで、少しは安心できたかもしれませんね。', True),
+    ('怖かったのは、温室を一人で開けたことがなかったからです。', '鉢の数を先に数えました。',
+     '温室の水やりを頼まれたとき、一人で開けることがなかった温室に少し怖かったけれど、'
+     '鉢の数を先に数えることで気持ちを整理したんですね。'
+     'その「数える」という行動が、不安を前にしてあなたが取った最初のステップとして、とても大切に受け止めました。', True),
+    ('', '気持ちを整理するために鉢の数を先に数えました。',
+     '温室の水やりを頼まれたとき、少し怖かったんですね。鉢の数を先に数えることで気持ちを整理したんですね。', False),
+    ('', '鉢の数を先に数えました。',
+     '温室の水やりを頼まれたとき、少し怖かったんですね。鉢の数を先に数えたことも聞かせてくださり、ありがとうございます。', False),
+], ids=['open-recorded', 'closed-recorded', 'authored-purpose', 'grounded'])
+def test_plus_initial_preserves_action_without_unwritten_motive(
+        natural_questions, qdb, monkeypatch, written_reason, action, raw, changed):
+    memo = '温室の水やりを頼まれたとき、少し怖かったです。' + written_reason
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    if changed:
+        cause = '温室を一人で開けたことがなかったから、' if written_reason else ''
+        assert saved['current_observation']['text'] == (
+            f'{cause}温室の水やりを頼まれたときは、少し怖かったんですね。鉢の数を先に数えましたね。')
+    else:
+        assert saved['current_observation']['text'] == raw
+    assert saved['issued_count'] == (0 if written_reason else 1)
+    assert (saved['original']['memo'], saved['original']['memo_action']) == (memo, action)
+    assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('related,raw', [
+    (True, '講師から編み目を褒められたという出来事ですが、その時感じたのは「寂しさ」から「嬉しさ」ではなく'
+           '「嬉しくなかった」という複雑な気持ちでしたね。\n\n昨日は褒められた事実自体が寂しさを呼び、'
+           '今日は褒められたことへの期待が「持ち手を自分で直せるか先に確かめたい」という不安や焦りへと変わりました。'
+           'どちらも褒められたことに対する、自分自身への厳しさや、まだ完成していないことへの懸念が表れているように感じます。'),
+    (False, '竹の籠の編み目を褒められた時、嬉しくなかったという気持ち、Emlisは確かに受け取りました。'
+            '講師の言葉が嬉しくない理由が「持ち手を自分で直せるか先に確かめたかったから」ということですね。'
+            '褒められる喜びよりも、自分の技術や完成度を自分で確かめたいという、より大きな欲求や焦りが先に立っていたのですね。'
+            'その「嬉しくない」感情の裏側にある、自分自身への厳しさや、まだ手放せない想いを感じます。'),
+], ids=['related-recorded', 'unrelated-recorded'])
+def test_plus_initial_keeps_a_written_verification_without_inventing_a_trait(
+        natural_questions, qdb, monkeypatch, related, raw):
+    event = '竹の籠の編み目を講師に褒められた'
+    reason = '持ち手を自分で直せるか先に確かめたかった'
+    memo = f'{event}のに、嬉しくなかった。嬉しくなかったのは、{reason}からです。'
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    insert_past(qdb, user, f'{event}のに、寂しかった。' if related else '商店街の福引きが終わっていて、寂しかった。')
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    saved = run(owner.start(user, parent))
+    assert saved['issued_count'] == 0
+    assert saved['original']['memo'] == memo
+    text = saved['current_observation']['text']
+    assert f'{event}のに、嬉しくなかったんですね。' in text
+    assert reason in text
+    assert ('前の記録には「寂しかった」' in text) is related
+    assert all(word not in text for word in ('厳しさ', '焦り', '期待', '福引き'))
+    assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
+    assert len(calls) == 1
+
+
+LATER_EVENT = '担当の交代を伝えられた'
+LATER_FEELING = LATER_EVENT + '直後、少し寂しかった。'
+
+
+@pytest.mark.parametrize(('tier', 'memo', 'action', 'issued'), [
+    ('plus', LATER_FEELING, '', 1),
+    ('plus', LATER_EVENT + '直後に少し寂しかった。', '', 1),
+    ('plus', LATER_EVENT + '際に少し寂しかった。', '', 1),
+    ('plus', LATER_EVENT + 'ときに少し寂しかった。', '', 1),
+    ('plus', '受付の際に' + LATER_EVENT + 'とき、少し寂しかった。', '', 1),
+    ('plus', LATER_FEELING, '寂しかったのは、今の班でもう一度発表したかったからです。', 0),
+    ('plus', LATER_FEELING + '寂しかったのは、今の班でもう一度発表したかったからです。', '', 0),
+    ('plus', '妹は' + LATER_EVENT + '直後、少し寂しかったそうです。', '', 0),
+    ('plus', LATER_EVENT + '直後、机を片づけた。', '', 0),
+    ('plus', LATER_EVENT + '直後、少し嬉しかった。', '', 0),
+    ('free', LATER_FEELING, '', 0),
+], ids=['plus-open', 'plus-without-comma', 'occasion-without-comma', 'time-without-comma', 'nested-time',
+        'explicit-reason-in-action', 'explicit-reason-in-memo', 'reported-appraisal',
+        'action-without-appraisal', 'positive-appraisal', 'free'])
+def test_temporally_bound_received_appraisal_followup(natural_questions, qdb, monkeypatch, tier, memo, action, issued):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        return NaturalReply('そのときのことを聞かせてくださり、ありがとうございます。',
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == issued
+    assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
+    assert run(owner.get(user, parent)) == started
+    if issued:
+        question = started['pending_question']
+        event = memo.partition('伝えられた')[0] + '伝えられた'
+        assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        written = '今の班で最後まで発表したかったので、寂しかったです。'
+        done = run(answer(owner, user, started, written))
+        assert (done['state'], done['issued_count'], done['pending_question']) == ('COMPLETED', 1, None)
+        assert any(event['kind'] == 'ANSWER' and event['text'] == written for event in done['timeline'])
+        assert run(owner.get(user, parent)) == done
+    else:
+        assert started['pending_question'] is None
+    assert len(calls) == 1 + issued

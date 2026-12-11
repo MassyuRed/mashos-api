@@ -2879,7 +2879,7 @@ _HISTORY_AUTHORED_TIME = re.compile(r'以前|前回|先日|昨日|今日|その(
 _HISTORY_REASON_CLAUSE = r'[、,\s]*(?P<reason>[^「」『』。．.!！?？\r\n]+?)(?:から|ため)です[。．.]?'
 _HISTORY_CURRENT_REASON = re.compile(r'(?:その理由は|そう感じたのは)' + _HISTORY_REASON_CLAUSE)
 _HISTORY_OPEN_VERIFICATION = re.compile(
-    r'[^「」『』。．.!！?？\r\n]{2,100}か(?:確かめ|確認し)たかった')
+    r'[^「」『』。．.!！?？\r\n]{2,100}か(?:先に)?(?:確かめ|確認し)たかった')
 _NEGATIVE_PRAISE_FEELING = r'(?:(?:嬉|うれ)しく(?:は)?なかった|(?:嬉|うれ)しいとは思わなかった|喜べなかった)'
 _HISTORY_PRAISE_APPRAISAL = re.compile(
     r'(?P<event>[^「」『』。．.!！?？\r\n]{2,100}を(?:[^「」『』、，。．.!！?？\r\n]{1,24}に)?褒められた)'
@@ -3147,6 +3147,8 @@ _PLUS_PRAISED_DIRECTIONS = re.compile(
     r'(?P<self>自分で)?(?P<event>作った[^、，。！？\r\n]{0,36}案内を[^、，。！？がはもを\r\n]{1,24}に褒められた)')
 _PLUS_LOCATION_DIRECTION_REASON = re.compile(
     r'[^、，。！？\r\n]{2,24}にも[^、，。！？\r\n]{1,24}場所が伝わるか(?:確かめ|確認し)たかった')
+_PLUS_INFERRED_VERIFICATION_DRIVE = re.compile(
+    r'自分自身への厳しさ|完成度に対してどれほど真剣に向き合っているかという証')
 
 
 def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
@@ -3159,7 +3161,8 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
     visible = _top_level_text(reply.text)
     if not visible or not any(pattern.search(visible) for pattern in (
             _PLUS_REASON_INFERRED_FEELING, _PLUS_REASON_INFERRED_PRIORITY,
-            _HISTORY_INFERRED_APPRAISAL, _CURRENT_PRAISE_POSITIVE_FEELING)):
+            _HISTORY_INFERRED_APPRAISAL, _CURRENT_PRAISE_POSITIVE_FEELING,
+            _PLUS_INFERRED_VERIFICATION_DRIVE)):
         return reply
     writer = json.loads(request.writer_material_json)
     material = json.loads(request.material_json)
@@ -3168,7 +3171,11 @@ def preserve_plus_initial_authored_reason_scope(reply, request, thread_request):
             or any(material.get(key) for key in (
                 'current_answers', 'user_frame_feedback', 'interpretation_corrections'))):
         return reply
-    repaired = _preserve_history_open_verification(reply, request, writer, material, visible)
+    inferred_drive = (_PLUS_INFERRED_VERIFICATION_DRIVE.search(visible)
+        and not any(_PLUS_INFERRED_VERIFICATION_DRIVE.search(field['text'])
+                    for record in writer['records'] for field in record['active_fields']))
+    repaired = _preserve_history_open_verification(
+        reply, request, writer, material, visible, linked_reason=bool(inferred_drive))
     if repaired != reply:
         return repaired
     if context not in (SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
@@ -3873,6 +3880,73 @@ def _preserve_separate_action_cause(text, original):
         if proposed_use.fullmatch(_top_level_text(tail) or '') and proposed_use.fullmatch(tail):
             tail = ''
     return text[:start] + written_action + closing + tail
+
+
+_PLUS_SEPARATE_ACTION = re.compile(
+    r'(?P<object>(?:[一-鿿々ァ-ヺー]{1,16}の){0,2}[一-鿿々ァ-ヺー]{1,16})を'
+    r'[^。．.!！？?、，,\s]{2,30}')
+_PLUS_ACTION_LINK = re.compile(r'[はがも]|ため|ので|から|ように|たく|たい')
+_PLUS_INFERRED_ACTION_EFFECT = (
+    r'(?:ことで|という(?:具体的な)?(?:行動|作業)で)[、，,]?\s*'
+    r'[^。！？\n]{0,40}(?:(?:気持ち|状況|考え)を整理|(?:安心|落ち着く)ため|(?:安心|落ち着く)ことができ)')
+
+
+def preserve_plus_initial_separate_action(reply, request):
+    """Receive a written reaction and a separate action without linking them."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .emlis_question import (
+        _FACTUAL_RECEIVED, _NAMED_PERSONAL_REASON, _NONFACT, _RECEIVED_REACTION,
+        _RECEIVED_TIME_REACTION, _same_named_feeling,
+    )
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS or not request.writer_material_json:
+        return reply
+    material = json.loads(request.material_json)
+    if any(material.get(key) for key in ('current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        return reply
+    records = json.loads(request.writer_material_json).get('records')
+    if not records or len(records) != 1 or records[0]['scope'] != 'CURRENT_INPUT':
+        return reply
+    current = material['current']
+    action = (current.get('memo_action') or '').strip().removesuffix('。')
+    performed = _PLUS_SEPARATE_ACTION.fullmatch(action)
+    if (performed is None or _PLUS_ACTION_LINK.search(action)
+            or not _bounded_structural_action_endpoint(action)
+            or not source_context_allows_finite_hints(action)):
+        return reply
+    action_object = performed['object']
+    visible = _top_level_text(reply.text) or ''
+    if not re.search(rf'{re.escape(action_object)}を[^。！？\n]{{2,36}}?{_PLUS_INFERRED_ACTION_EFFECT}', visible):
+        return reply
+    scene, _, explanation = (current.get('memo') or '').strip().partition('。')
+    timing = _RECEIVED_TIME_REACTION.search(scene)
+    if (timing is None or action_object in scene + explanation
+            or not source_context_allows_finite_hints(scene)
+            or _WRITER_RELATIVE_REASON.search(scene)):
+        return reply
+    event = scene[:timing.start()]
+    reaction = _RECEIVED_REACTION.fullmatch(scene[timing.start():])
+    if (reaction is None or not _FACTUAL_RECEIVED.search(event)
+            or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event)):
+        return reply
+    if explanation:
+        named_reason = _NAMED_PERSONAL_REASON.fullmatch(explanation)
+        reason = re.fullmatch(
+            rf'{re.escape(reaction["stem"] + reaction["ending"])}(?:のは|理由は)' + _HISTORY_REASON_CLAUSE,
+            explanation)
+        if (named_reason is None or reason is None or not _same_named_feeling(reaction, named_reason)
+                or _WRITER_RELATIVE_REASON.search(reason['reason'])
+                or not source_context_allows_finite_hints(reason['reason'])):
+            return reply
+        cause = reason['reason'] + 'から、'
+    else:
+        cause = ''
+    if event.endswith('ました'):
+        event = event.removesuffix('ました') + 'た'
+    feeling = scene[timing.end():].strip().removesuffix('んです').removesuffix('です')
+    closing = 'ね。' if action.endswith('ました') else 'んですね。'
+    return replace(reply, text=f'{cause}{event}ときは、{feeling}んですね。{action}{closing}')
 
 
 _WRITTEN_UNCONCERNED_REACTION = re.compile(
@@ -4720,6 +4794,66 @@ def _preserve_past_joy_and_current_loneliness(reply, original):
     return replace(reply, text=f"{source['past']}、{past_joy}{reception}")
 
 
+_FREE_TIMED_FEELINGS = re.compile(
+    r'昨日[、，](?P<past>[^。！？「」『』\r\n]{2,80}寂しかった)(?:です)?。\s*'
+    r'今朝[、，](?P<activity>[^。！？「」『』、，\r\n]{2,70})たら[、，]'
+    r'(?P<result>[^。！？「」『』\r\n]{2,60}(?:うれ|嬉)しかった)(?:です)?。')
+_FREE_EVENING_ACTION = re.compile(
+    r'(?P<action>夜[には][一-鿿々ぁ-ゖァ-ヺー]{1,55}を(?:入れ|並べ))ました')
+_FREE_INFERRED_EVENING_CALM = re.compile(
+    r'(?:\A|[。！？\r\n])\s*夜[には][^。！？\r\n]{1,70}(?:穏やか|落ち着|ほっと|安心)'
+    r'[^。！？\r\n]{1,30}。')
+
+
+def _preserve_free_timed_feelings_and_evening_action(reply, original, visible):
+    """Retain authored timing and keep an unrelated evening action unemotional."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if set(original.get('emotions', ())) != {'悲しみ', '喜び'}:
+        return reply
+    memo = (original.get('memo') or '').strip()
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    feelings = _FREE_TIMED_FEELINGS.fullmatch(memo)
+    evening = _FREE_EVENING_ACTION.fullmatch(action)
+    if (feelings is None or evening is None or _INITIAL_AUTHORED_CALM.search(memo + action)
+            or not source_context_allows_finite_hints(*feelings.groups(), action)
+            or not _FREE_INFERRED_EVENING_CALM.search(visible)):
+        return reply
+    return replace(reply, text=(
+        f"昨日は、{feelings['past']}のですね。今朝、{feelings['activity']}たら、"
+        f"{feelings['result']}と聞いて、その喜びがEmlisにも伝わってきました。\n\n"
+        f"{evening['action']}たのですね。"))
+
+
+_FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
+    r'(?P<setting>[^。！？「」『』、，\r\n]{1,40}[、，])?'
+    r'(?P<speaker>[^。！？「」『』、，\r\n]{2,25})は「(?P<quote>[^。！？「」『』\r\n]{2,80})」'
+    r'と(?:言って|話して)いました。\s*(?:私|わたし|僕|ぼく|自分)は[、，]?'
+    r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?不安です。')
+_FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
+    r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張')
+
+
+def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
+    """Receive the writer's strong concern as their own, alongside reported speech."""
+    if (original.get('emotion_details') != [{'type': '不安', 'strength': 'strong'}]
+            or (original.get('memo_action') or '').strip()):
+        return reply
+    memo = (original.get('memo') or '').strip()
+    source = _FREE_REPORTED_SPEECH_SELF_ANXIETY.fullmatch(memo)
+    if (source is None or source['speaker'] in {'わたし', 'ぼく', '自分', 'わたくし', 'おれ'}
+            or source['concern'] not in reply.text
+            or f"「{source['quote']}」" not in reply.text):
+        return reply
+    unwritten_motive = _FREE_INFERRED_SOCIAL_MOTIVE.search(visible)
+    unwritten_recipient = re.search(rf"「{re.escape(source['quote'])}」と(?:言われ|聞かされ)た", reply.text)
+    if not (unwritten_recipient or (unwritten_motive and unwritten_motive[0] not in memo)):
+        return reply
+    return replace(reply, text=(
+        f"{source['setting'] or ''}{source['speaker']}は、{source['quote']}と話していたのですね。"
+        f"ご自身は、{source['concern']}、とても不安なのですね。"))
+
+
 def _preserve_initial_feeling_boundaries(text, original, written, source_text, *, free_reception):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -4814,6 +4948,12 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
         visible = _top_level_text(reply.text)
         if visible is not None:
             received = _receive_standalone_joy(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_timed_feelings_and_evening_action(reply, original, visible)
+            if received != reply:
+                return received
+            received = _preserve_free_reported_speech_and_anxiety(reply, original, visible)
             if received != reply:
                 return received
         received = _preserve_past_joy_and_current_loneliness(reply, original)

@@ -54,6 +54,8 @@ MAP_JOB_TYPES = frozenset({'myprofile_latest_refresh_v1', 'analyze_self_structur
                            'analyze_self_structure_deep_v1'})
 MAP_MATERIAL_CHANGE_TRIGGERS = frozenset({"emlis_answer", "emotion_history_delete", "emotion_submit"})
 MAP_MODEL_RATE_LIMITED = "analysis_model_rate_limited"
+MAP_MODEL_PROVIDER_BUSY = "analysis_model_provider_busy"
+_MAP_PROVIDER_WAIT_ERRORS = frozenset({MAP_MODEL_RATE_LIMITED, MAP_MODEL_PROVIDER_BUSY})
 
 
 class AstorQueueTemporarilyUnavailable(RuntimeError):
@@ -128,6 +130,7 @@ class AstorJob:
     worker_id: Optional[str]
     updated_at: Optional[str]
     started_at: Optional[str]
+    last_error: Optional[str] = None
 
 
 def _row_to_job(row: Dict[str, Any]) -> AstorJob:
@@ -144,6 +147,7 @@ def _row_to_job(row: Dict[str, Any]) -> AstorJob:
         worker_id=row.get("worker_id"),
         updated_at=row.get("updated_at"),
         started_at=row.get("started_at"),
+        last_error=row.get("last_error"),
     )
 
 
@@ -192,7 +196,7 @@ async def _enqueue_map_refresh(row, now_dt):
             pending = found[0]
             status = pending.get("status")
             if status == "queued":
-                if pending.get("last_error") == MAP_MODEL_RATE_LIMITED:
+                if pending.get("last_error") in _MAP_PROVIDER_WAIT_ERRORS:
                     return  # Keep the existing deadline and same-source checkpoints.
                 payload = pending.get("payload")
                 forced = isinstance(payload, dict) and payload.get("force") is True
@@ -374,7 +378,7 @@ async def fetch_next_queued_job(
     now_iso = _now_iso_z()
 
     params: Dict[str, str] = {
-        "select": "job_key,job_type,user_id,payload,status,priority,run_after,attempts,max_attempts,worker_id,updated_at,started_at",
+        "select": "job_key,job_type,user_id,payload,status,priority,run_after,attempts,max_attempts,worker_id,updated_at,started_at,last_error",
         "status": "eq.queued",
         "run_after": f"lte.{now_iso}",
         "order": "priority.desc,updated_at.asc",
@@ -428,7 +432,13 @@ async def claim_job(
             return None
         params.update(attempts=f'eq.{candidate.attempts}', max_attempts=f'eq.{candidate.max_attempts}',
                       updated_at='eq.' + candidate.updated_at if candidate.updated_at else 'is.null')
-        if candidate.attempts >= candidate.max_attempts:
+        if (candidate.last_error == MAP_MODEL_PROVIDER_BUSY
+                and 0 < candidate.attempts <= candidate.max_attempts):
+            # Capacity deferral is the same attempt, with a new lease. Keep
+            # its number so storage retains previously admitted checkpoints.
+            params['last_error'] = 'eq.' + MAP_MODEL_PROVIDER_BUSY
+            patch.update(run_after=now_iso, last_error=MAP_MODEL_PROVIDER_BUSY, attempts=candidate.attempts)
+        elif candidate.attempts >= candidate.max_attempts:
             # An exhausted legacy queued row terminates without acquiring a model.
             patch = dict(status='failed', last_error='map_attempts_exhausted',
                          finished_at=now_iso, updated_at=now_iso)
@@ -602,7 +612,9 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     # Settle only the revision which ran. A new input (same still-owned claim,
     # different revision) gets its own budget without undoing a replacement claim.
     owner = _settlement_claim_params(job)
-    if job.attempts >= job.max_attempts:
+    provider_wait = (job.job_type in MAP_JOB_TYPES and patch.get('status') == 'queued'
+                     and patch.get('last_error') == MAP_MODEL_PROVIDER_BUSY)
+    if job.attempts >= job.max_attempts and not provider_wait:
         patch.update(status='failed', finished_at=now)
     response = await _patch_claim_settlement(patch=patch,
         params={**owner, 'updated_at': 'eq.' + job.updated_at, 'select': 'job_key'},
@@ -615,10 +627,10 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     if not rows:
         run_after = now
         retry_error = None
-        if job.job_type in MAP_JOB_TYPES and patch.get('last_error') == MAP_MODEL_RATE_LIMITED:
+        if job.job_type in MAP_JOB_TYPES and patch.get('last_error') in _MAP_PROVIDER_WAIT_ERRORS:
             # A new source starts a fresh generation within the provider's existing wait.
             run_after = patch.get('run_after', now)
-            retry_error = MAP_MODEL_RATE_LIMITED
+            retry_error = patch['last_error']
         response = await _patch_claim_settlement(
             patch=dict(status='queued', attempts=0, run_after=run_after, updated_at=now, last_error=retry_error),
             params={**owner, 'updated_at': 'neq.' + job.updated_at}, prefer='return=minimal')

@@ -56,9 +56,10 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
+            map_phase_wait_seconds=map_phase_wait_seconds,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -68,13 +69,15 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
 
-    def post(self, name, *, batch_eligible=True):
+    def post(self, name, *, batch_eligible=True, deadline_seconds=None):
         material = writer(name) if isinstance(name, str) else name
         packet = dict(model=provider.QWEN_9B_NATURAL_ALIAS,
             messages=[dict(role='system', content='synthetic'), dict(role='user', content=json.dumps(material))],
             max_tokens=2048, temperature=0, stream=False, chat_template_kwargs=dict(enable_thinking=False))
         if batch_eligible:
             packet['emlis_batch_eligible'] = True
+        if deadline_seconds is not None:
+            packet['deadline_seconds'] = deadline_seconds
         req = request.Request(self.url, data=json.dumps(packet).encode(), headers={
             'Authorization': 'Bearer natural-secret', 'Content-Type': 'application/json'})
         try:
@@ -172,6 +175,54 @@ class NaturalPairProviderTest(unittest.TestCase):
         for variant in ({**material, 'response_purpose': {'stage': 'REFINED'}},
                         {**material, 'records': material['records'] * 2}):
             self.assertFalse(provider._initial_observation_pair_input([{}, {'content': json.dumps(variant)}]))
+
+    def test_queued_request_cannot_run_after_its_total_deadline(self):
+        self.start(50, map_phase_wait_seconds=12)
+        self.generate.single_delay = .25
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            occupied = pool.submit(self.post, 'current', batch_eligible=False)
+            until = time.monotonic() + 1
+            while not self.generate.singles and time.monotonic() < until:
+                time.sleep(.005)
+            self.assertEqual(self.generate.singles, ['current'])
+            status, _, data = self.post('expired', batch_eligible=False, deadline_seconds=.05)
+            self.assertEqual((status, data), (429, {'error': 'busy'}))
+            self.assertEqual(occupied.result()[0], 200)
+        self.assertEqual(self.generate.singles, ['current'])
+        self.assertEqual(self.post('bad-limit', batch_eligible=False, deadline_seconds=True)[0], 400)
+
+    def test_map_waiter_has_a_turn_and_expired_waiter_is_removed(self):
+        queue = provider._GenerationQueue()
+        order = []
+
+        def forward(label, *, for_map=False):
+            self.assertTrue(queue.acquire(timeout=1, map_phase=for_map))
+            order.append(label)
+            queue.release()
+
+        def wait_for_queue(count):
+            until = time.monotonic() + .5
+            while time.monotonic() < until:
+                with queue.condition:
+                    if len(queue.waiting) >= count:
+                        return
+                time.sleep(.005)
+            self.fail("test request did not reach queue")
+
+        self.assertTrue(queue.acquire(blocking=False))
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            first = pool.submit(forward, 'natural')
+            wait_for_queue(1)
+            second = pool.submit(forward, 'map', for_map=True)
+            wait_for_queue(2)
+            self.assertFalse(queue.acquire(timeout=.01))
+            with patch.object(provider, '_MAP_PHASE_PRIORITY_AGE_SECONDS', 0):
+                queue.release()
+                second.result()
+            first.result()
+        self.assertEqual(order, ['map', 'natural'])
+        self.assertTrue(queue.acquire(blocking=False))
+        queue.release()
 
 
 if __name__ == '__main__':

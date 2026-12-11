@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64decode, urlsafe_b64encode
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
@@ -37,6 +38,8 @@ logger = logging.getLogger(__name__)
 Lane = Literal["records", "theme"]
 QuestionStatus = Literal["issued", "existing", "no_question", "daily_limit"]
 _GENERATION_BUDGET_SECONDS = 96
+_MODEL_REPLY_MARGIN_SECONDS = 1.0
+_ISSUANCE_DEADLINE: ContextVar[float | None] = ContextVar("deep_insight_issuance_deadline", default=None)
 _STORAGE_RPC_SECONDS = 8.0
 _ISSUE_CONFIRMATION_SECONDS = _STORAGE_RPC_SECONDS
 _NO_MERIT_CACHE_SECONDS = 15 * 60
@@ -226,15 +229,22 @@ async def _generate_candidate(system: str, material: dict) -> str:
             {"role": "system", "content": system},
             {"role": "user", "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))},
         ]
-        # The shared provider can finish a Map phase before it accepts this request.
-        # Keep the issuance deadline across all phases, including time spent queued.
-        async with asyncio.timeout(_GENERATION_BUDGET_SECONDS):
+        request_body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": 2048,
+                        "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
+        timeout = float(_GENERATION_BUDGET_SECONDS)
+        deadline = _ISSUANCE_DEADLINE.get()
+        if deadline is not None:
+            timeout = min(timeout, deadline - asyncio.get_running_loop().time())
+            if timeout <= _MODEL_REPLY_MARGIN_SECONDS:
+                raise TimeoutError
+            # The GPU can be busy with a Map phase. Do not let a stage keep
+            # its place in the model queue after its issuance window passes.
+            request_body["deadline_seconds"] = timeout - _MODEL_REPLY_MARGIN_SECONDS
+        async with asyncio.timeout(timeout):
             async with httpx.AsyncClient(follow_redirects=False,
-                    timeout=httpx.Timeout(float(_GENERATION_BUDGET_SECONDS), connect=5.0)) as client:
-                async with client.stream("POST", endpoint, headers={"Authorization": "Bearer " + key}, json={
-                    "model": model, "messages": messages, "temperature": 0, "max_tokens": 2048,
-                    "stream": False, "chat_template_kwargs": {"enable_thinking": False},
-                }) as response:
+                    timeout=httpx.Timeout(timeout, connect=min(5.0, timeout))) as client:
+                async with client.stream("POST", endpoint, headers={"Authorization": "Bearer " + key},
+                                         json=request_body) as response:
                     response.raise_for_status()
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -286,7 +296,11 @@ def _release_question_lock_in_background(lease) -> None:
 
 async def _issue_candidate(owner, command, material, prepared, sources, deadline, *, retained_candidate=None):
     if retained_candidate is None:
-        run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+        token = _ISSUANCE_DEADLINE.set(deadline)
+        try:
+            run = await generate_question(prepared, sources, material=material, generate=_generate_candidate)
+        finally:
+            _ISSUANCE_DEADLINE.reset(token)
     else:
         run = QuestionRun(retained_candidate, "selected")
     if (command.lane == "theme" and run.candidate is not None

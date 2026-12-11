@@ -55,11 +55,16 @@ _FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '
 _RECEIVED_TIME_LINK = r"(?:とき|時)(?:に|は)?[、，,]"
 _RECEIVED_SCENE_SEPARATOR = re.compile(r"(?:のに|けれど|けど|が[、,]|[、,])")
 _RECEIVED_TIME_REACTION = re.compile(_RECEIVED_TIME_LINK)
-_RECEIVED_REACTION = re.compile(
-    rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,])[ \t\u3000]*"
-    r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
+_RECEIVED_REACTION_FEELING = (
+    r"[ \t\u3000]*(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
     rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
 )
+_RECEIVED_REACTION = re.compile(
+    rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,]){_RECEIVED_REACTION_FEELING}"
+)
+_PLUS_RECEIVED_TIME_LINK = r"(?:とき|時|際|直後)(?:(?:には|に|は)[、，,]?|[、，,])"
+_PLUS_RECEIVED_TIME_REACTION = re.compile(_PLUS_RECEIVED_TIME_LINK)
+_PLUS_TIMED_RECEIVED_REACTION = re.compile(rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_FEELING}")
 _NAMED_PERSONAL_REASON = re.compile(
     rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
 )
@@ -531,9 +536,10 @@ def _same_named_feeling(first, second):
     return first_stem == second_stem and first['ending'] == second['ending']
 
 
-def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True):
+def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True,
+                                     reaction_pattern=_RECEIVED_REACTION):
     """Read an opening reason whose wording binds it to the recorded reaction."""
-    reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
+    reaction = reaction_pattern.fullmatch(region.removeprefix(event))
     if not reaction:
         return False
     sentence_end = re.search(r'[。．.]', reason_text)
@@ -700,10 +706,13 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
         event = _RECEIVED_SCENE_SEPARATOR.split(anchor, maxsplit=1)[0]
+        reaction_pattern = _RECEIVED_REACTION
         if thread.control.capability_snapshot == "Q3_PLUS" and (respect_control or replay_received_target):
-            timing = _RECEIVED_TIME_REACTION.search(anchor)
-            if timing is not None and timing.start() < len(event):
-                reaction = _RECEIVED_REACTION.fullmatch(anchor[timing.start():])
+            timing = next((match for match in _PLUS_RECEIVED_TIME_REACTION.finditer(anchor)
+                           if match.start() < len(event) and _FACTUAL_RECEIVED.search(anchor[:match.start()])), None)
+            if timing is not None:
+                reaction_pattern = _PLUS_TIMED_RECEIVED_REACTION
+                reaction = reaction_pattern.fullmatch(anchor[timing.start():])
                 received = anchor[:timing.start()]
                 # A time link can establish context without stating the reason.
                 # Require the writer's own feeling and an unambiguous recipient.
@@ -734,12 +743,13 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             if (nucleus.source_fields == ("memo",)
                     and reaction_region == texts[0].strip().rstrip("。．.")
                     and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
-                         or _states_received_reaction_reason(reaction_region, event, texts[1].strip()))):
+                         or _states_received_reaction_reason(reaction_region, event, texts[1].strip(),
+                                                            reaction_pattern=reaction_pattern))):
                 continue
             if (nucleus.source_fields == ("memo_action",)
                     and reaction_region == texts[1].strip().rstrip("。．.")
                     and _states_received_reaction_reason(reaction_region, event, texts[0].strip(),
-                                                         allow_linked=False)):
+                                                         allow_linked=False, reaction_pattern=reaction_pattern)):
                 continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
@@ -752,7 +762,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 source = original.normalized_current_input[following.source_field]
                 preceding = source[:following.start_index].rstrip().rstrip("。．.")
                 preceding_sentence = re.split(r"[。．.!！?？\r\n]", preceding)[-1].strip()
-                reaction = _RECEIVED_REACTION.fullmatch(reaction_region.removeprefix(event))
+                reaction = reaction_pattern.fullmatch(reaction_region.removeprefix(event))
                 named_reason = _NAMED_REASON_MENTION.search(following.raw_text)
                 # A reason for a different feeling cannot explain this scene.
                 adjacent_reaction = preceding_sentence == reaction_region
@@ -761,7 +771,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                         and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
                     continue
                 if (check_new_reason and adjacent_reaction
-                        and _states_received_reaction_reason(reaction_region, event, source[following.start_index:])):
+                        and _states_received_reaction_reason(reaction_region, event, source[following.start_index:],
+                                                             reaction_pattern=reaction_pattern)):
                     continue
         target = identity("emlis-target", original.envelope.envelope_id,
                           nucleus.nucleus_id, "personal_received_meaning")
