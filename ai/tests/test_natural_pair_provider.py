@@ -56,11 +56,12 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False, plus_initial_four=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
             map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
-            compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair, ordinary_free_four=ordinary_free_four,
+            compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair,
+            ordinary_free_four=ordinary_free_four, plus_initial_four=plus_initial_four,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = provider._ServingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -111,6 +112,37 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertEqual(self.generate.pairs[0][int(headers['X-Emlis-Batch-Row'])], name)
         self.assertRegex(results[0][1]['X-Emlis-Batch-Id'], r'^[0-9a-f]{32}$')
         self.assertEqual(results[0][1]['X-Emlis-Batch-Id'], results[1][1]['X-Emlis-Batch-Id'])
+
+    def test_four_addressed_plus_inputs_preserve_individual_history_and_stage(self):
+        from cocolon_meaning_experience_engine import natural_reply as reply
+        self.start(600, plus_initial_pair=True, plus_initial_four=True)
+        inputs = []
+        for i in range(4):
+            material = writer(str(i))
+            material['source_context_version'] = reply.SOURCE_CONTEXT_VERSION
+            if i == 1:
+                material['response_purpose'] = {'stage': 'PRE_QUESTION'}
+            if i == 2:
+                material.update(source_context_version=reply.SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
+                                history_followup={})
+                previous = writer('past')['records'][0]
+                previous['scope'] = 'PAST_RECORD'
+                material['records'].append(previous)
+            prompt = reply.NaturalReplyInput('ref', '{}', meaning_profile=reply.ACTIVE_MEANING_PROFILE,
+                writer_material_json=json.dumps(material), recipient_voice_version=reply.RECIPIENT_VOICE_VERSION,
+                recipient_display_name_call='楓さん')
+            system = reply.build_natural_reply_messages(prompt)[0]['content']
+            self.assertNotIn('楓', system)
+            inputs.append((system, material))
+
+        def send(args):
+            return self.post(args[1], batch_eligible=False, plus_initial=True, system=args[0])
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(send, inputs))
+        self.assertEqual([r[2]['choices'][0]['message']['content'] for r in results], list('0123'))
+        self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in results}, {'4'})
+        self.assertEqual(len({r[1]['X-Emlis-Batch-Id'] for r in results}), 1)
+        self.assertEqual({r[1]['X-Emlis-Batch-Row'] for r in results}, set('0123'))
 
     def test_plus_pair_preserves_each_observation_and_its_own_history(self):
         current, history = writer('cello'), writer('garden')

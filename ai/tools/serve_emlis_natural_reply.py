@@ -2960,9 +2960,12 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
     service = {'compact': 5.0, 'ordinary_free': 8.5, 'piece': 6.5}.get(pick.lane, 8.5)
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
+    plus_seconds = 0.0
     for count, row in enumerate(plus, 1):
+        # Reserve the cost of both pairs if a four-row group has to split.
+        plus_seconds += 15.0 if row.cohort is not None and len(row.cohort) > 2 else 7.5
         interleaves = (count - 1 + consecutive_plus) // 2
-        if now + service + 7.5 * count + 8.5 * interleaves + 1.5 >= row.arrived + 60:
+        if now + service + plus_seconds + 8.5 * interleaves + 1.5 >= row.arrived + 60:
             return plus[0]
     return pick
 
@@ -2982,6 +2985,7 @@ class _GenerationQueue:
         self.last_compact_finished = float('-inf')
         self.condition = threading.Condition()
         self.waiting = []
+        self.reserved = None
         self.held = False
         self.serving_map = False
         self.last_map_finished = float('-inf')
@@ -3052,14 +3056,26 @@ class _GenerationQueue:
                 return True
             ticket = _GenerationTicket(short=short, map_phase=map_phase, lane=lane, cohort=cohort)
             self.waiting.append(ticket)
+
+            def ready():
+                # Cohort sizes and ages can change between wakeups. Pick once
+                # per free slot so contenders cannot each defer to the other.
+                if self.held:
+                    return False
+                if self.reserved is None:
+                    self.reserved = self._next()
+                return self.reserved is ticket
+
             try:
-                if not self.condition.wait_for(lambda: not self.held and self._next() is ticket, timeout):
+                if not self.condition.wait_for(ready, timeout):
                     return False
                 self.held = True
                 self.serving_map = map_phase
                 self.serving_lane = lane
                 return True
             finally:
+                if self.reserved is ticket:
+                    self.reserved = None
                 self.waiting.remove(ticket)
                 if not self.held:
                     self.condition.notify_all()
@@ -3114,6 +3130,10 @@ def _original_observation_record(record, scope):
 # Bound to ordinary Plus initial final/pre-question writers and one scoped history.
 # A changed writer uses the same normal single path until its paired output is checked.
 _PLUS_INITIAL_WRITERS = {
+    # The alternate public instructions use a placeholder for the addressee.
+    '951b8bcd91c49102dcd91abe1f39c38baed92769f3fb77d591421ee0081fa4c5': ('bound_field_and_answer_context.v1', None),
+    'dc5865edd6bf119efdc06405b1c1cf4df5eedef6c190acaf06f5fcb5e2fbbc90': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
+    '45c879e2f661a4e26dcd0b9dddc96e331f65d0567fb2f89616678b39ed9e937c': ('scoped_initial_history.v4', None),
     '9cd553312d343042237acbfc4bad85face2ee3edffc22f1eccc8833514a5aa00': ('bound_field_and_answer_context.v1', None),
     'bbe467606db38b17f42dbe70ae84ab23936d06fdf1704ca74a5a25e911f09985': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
     '4677b0cf524070012ea7d57932ced0ca943861d892f7cae67158e44acb5eedf4': ('scoped_initial_history.v4', None),
@@ -3150,18 +3170,36 @@ _ORDINARY_FREE_WRITER_SHA256 = '3c540056a3c78a27d9212bba0b67950cafe0e9a3a8f49552
 _PIECE_WIDE_WRITER_SHA256 = 'cc896e3e38f9bd241243beeaa5df15c32ac9648c14f84f385be5a2fe1bfe85f0'
 
 
+_COMPACT_ADDRESSED_SHA256 = '1b0e24f38c00f3e5fa550d5dbb4ca7de83e1b24817f4880b5cd84244105e1c64'
+_ORDINARY_ADDRESSED_SHA256 = '812d6bc7db379c0ed3b4acf7ef83abc696229cb4724f307010963131d352c521'
+_PIECE_MEMO_ONLY_SHA256 = 'f0ef164d12eccd1d90d8a475932d3ad92aee245788c3e6febdb5d58f8a553e7a'
+
+
+def _free_writer_group(system):
+    digest = hashlib.sha256(system.encode()).hexdigest()
+    if digest == _COMPACT_ADDRESSED_SHA256:
+        return _COMPACT_FREE_WRITER_SHA256
+    if digest == _ORDINARY_ADDRESSED_SHA256:
+        return _ORDINARY_FREE_WRITER_SHA256
+    return digest
+
+
 def _wide_piece_source_id(messages, material):
     """Keep the wide lane on the frozen original-memo writer and source stage."""
-    if hashlib.sha256(messages[0]['content'].encode()).hexdigest() != _PIECE_WIDE_WRITER_SHA256:
-        return None
+    signature = hashlib.sha256(messages[0]['content'].encode()).hexdigest()
     control, sources = material['control'], material.get('sources')
+    if signature == _PIECE_MEMO_ONLY_SHA256:
+        if control.get('original_memo_only') is not True:
+            return None
+    elif signature != _PIECE_WIDE_WRITER_SHA256 or 'original_memo_only' in control:
+        return None
     if (control.get('realization_profile') != 'piece.cmee_realization.v3'
             or control.get('source_stage') != 'normal_observation'
             or control.get('format_type') != 'short_essay'
             or 'requested_format' not in control or control['requested_format'] is not None
             or not isinstance(control.get('content_selection'), dict)
             or any(key in control for key in (
-                'layout_fit_max_characters', 'original_memo_only', 'long_memo_selection',
+                'layout_fit_max_characters', 'long_memo_selection',
                 'interpretation_correction', 'effective_round_sources', 'authoring_constraints'))
             or type(sources) is not list or len(sources) != 1 or type(sources[0]) is not dict):
         return None
@@ -3170,7 +3208,7 @@ def _wide_piece_source_id(messages, material):
     slots = control['field_slots']
     if (type(source_id) is not str or not source_id or source.get('role') != 'ORIGINAL_INPUT'
             or source.get('parent_record_id') is not None
-            or not 1 <= len(slots) <= 2
+            or not 1 <= len(slots) <= (2 if signature == _PIECE_MEMO_ONLY_SHA256 else 3)
             or any(key != f'memo_{index}' or slot.get('field_path') != 'memo'
                    or slot.get('source_id') != source_id or slot.get('source_role') != 'ORIGINAL_INPUT'
                    or type(slot.get('literal')) is not str or not 1 <= len(slot['literal']) <= 128
@@ -3211,17 +3249,39 @@ def _wide_batch_options(cuda, device, check, *, rows, reclaim):
     return check(measured)
 
 
-def _wide_piece_options(count, width, free_bytes, context_tokens):
+def _wide_piece_check(messages, width, context_tokens):
+    sources = set()
+    three_slots = False
+    for conversation in messages:
+        material = json.loads(conversation[1]['content'])
+        source_id = _wide_piece_source_id(conversation, material)
+        if source_id is None or source_id in sources:
+            raise _PairDoesNotFit(fallback_rows=2)
+        sources.add(source_id)
+        three_slots |= len(material['control']['field_slots']) == 3
+    return partial(_wide_piece_options, len(messages), width, context_tokens=context_tokens,
+                   three_slots=three_slots)
+
+
+def _wide_piece_options(count, width, free_bytes, context_tokens, *, three_slots=False):
     # Bound per-row full context and the aggregate cache, independently of the
     # largest new activation block admitted by native chunked prefill.
     gib = 1024 ** 3
-    if not 3 <= count <= 4 or not 0 < width <= 2304 or free_bytes < 7 * gib // 2:
+    width_limit = 2432 if three_slots else 2304
+    if not 3 <= count <= 4 or not 0 < width <= width_limit or free_bytes < 7 * gib // 2:
         raise _PairDoesNotFit(fallback_rows=2)
     budget = min(2048, 10240 // count - width, context_tokens - width)
     if budget < 128:
         raise _PairDoesNotFit(fallback_rows=2)
     chunk = 64 * (4096 // (64 * count))
     return budget, {'prefill_chunk_size': chunk} if width > chunk else {}
+
+
+def _wide_plus_options(count, width, free_bytes, context_tokens):
+    # Use the same aggregate cache and activation limits as a Piece quartet.
+    if width > 2048:
+        raise _PairDoesNotFit(fallback_rows=2)
+    return _wide_piece_options(count, width, free_bytes, context_tokens)
 
 
 def _compact_free_decode_budget(count, width, free_bytes):
@@ -3428,7 +3488,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  natural_reply=None, natural_queue_seconds=210, piece_revision=None,
                  correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
-                 plus_initial_pair=False, foreground_deadlines=False, ordinary_free_four=False,
+                 plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
                  piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
@@ -3462,8 +3522,10 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  if natural_pair_window_ms else None)
     if type(plus_initial_pair) is not bool or (plus_initial_pair and not pair_gate):
         raise ValueError('plus_initial_pair_requires_natural_pairing')
+    if type(plus_initial_four) is not bool or (plus_initial_four and not plus_initial_pair):
+        raise ValueError('plus_initial_four_requires_plus_pair')
     plus_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
-                                  deadline, short=False, lane='plus') if plus_initial_pair else None)
+                                  deadline, max_rows=4 if plus_initial_four else 2, short=False, lane='plus') if plus_initial_pair else None)
     if type(ordinary_free_four) is not bool or (ordinary_free_four and not pair_gate):
         raise ValueError('ordinary_free_four_requires_natural_pairing')
     ordinary_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
@@ -3640,7 +3702,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                 elif (not piece and request.get('emlis_batch_eligible') is True and ordinary_messages
                         and _initial_observation_pair_input(messages)):
                     gate = pair_gate
-                    signature = hashlib.sha256(messages[0]['content'].encode()).hexdigest()
+                    signature = _free_writer_group(messages[0]['content'])
                     if compact_gate is not None and signature == _COMPACT_FREE_WRITER_SHA256:
                         gate = compact_gate
                     elif ordinary_gate is not None and signature == _ORDINARY_FREE_WRITER_SHA256:
@@ -3863,7 +3925,7 @@ class _OrdinaryFreeSystemCache:
         if not self.enabled:
             return None
         system = messages[0][0]['content']
-        if (hashlib.sha256(system.encode()).hexdigest() != _ORDINARY_FREE_WRITER_SHA256
+        if (_free_writer_group(system) != _ORDINARY_FREE_WRITER_SHA256
                 or any(conversation[0]['content'] != system for conversation in messages)):
             return None
         if self.frozen is None:
@@ -4028,7 +4090,10 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             add_generation_prompt=True, tokenize=True, return_dict=True,
             return_tensors="pt", truncation=False)
 
-    public_cache = _OrdinaryFreeSystemCache(model, torch, encode) if ordinary_free_system_cache and qwen_9b else None
+    # At most two CPU snapshots, one per exact public template.
+    public_caches = {key: _OrdinaryFreeSystemCache(model, torch, encode)
+                     for key in (_ORDINARY_FREE_WRITER_SHA256, _ORDINARY_ADDRESSED_SHA256)
+                     if ordinary_free_system_cache and qwen_9b}
 
     def generate_pair(messages, end, *, piece=False):
         # This path is installed only on the pinned, adapter-free 9B model.
@@ -4048,14 +4113,11 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         options = {}
         if len(rows) > 2:
             if piece:
-                sources = {_wide_piece_source_id(conversation, json.loads(conversation[1]['content']))
-                           for conversation in messages}
-                if None in sources or len(sources) != len(rows):
-                    raise _PairDoesNotFit(fallback_rows=2)
-                check = partial(_wide_piece_options, len(rows), width, context_tokens=context_tokens)
+                check = _wide_piece_check(messages, width, context_tokens)
+            elif all(_plus_initial_pair_input(conversation) for conversation in messages):
+                check = partial(_wide_plus_options, len(rows), width, context_tokens=context_tokens)
             else:
-                writers = {hashlib.sha256(conversation[0]['content'].encode()).hexdigest()
-                           for conversation in messages}
+                writers = {_free_writer_group(conversation[0]['content']) for conversation in messages}
                 if len(writers) != 1:
                     raise _PairDoesNotFit(fallback_rows=2)
                 check = partial(_wide_free_options, len(rows), width, writers.pop())
@@ -4078,6 +4140,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                 for name, pad in (('input_ids', tokenizer.pad_token_id), ('attention_mask', 0)):
                     batch[name] = torch.cat([torch.nn.functional.pad(
                         row[name], (width - row[name].shape[1], 0), value=pad) for row in rows]).to(model.device)
+                public_cache = public_caches.get(hashlib.sha256(messages[0][0]['content'].encode()).hexdigest())
                 if not piece and public_cache is not None and 3 <= len(rows) <= 4:
                     cached = public_cache.prepare(messages, rows, batch['attention_mask'], end)
                     if cached is not None:
@@ -4293,6 +4356,8 @@ def main():
                         help='Reserve turns for queued Plus initial observations and overdue Pieces.')
     parser.add_argument('--plus-initial-pair', action='store_true',
                         help='Pair two independently admitted ordinary Plus initial observations.')
+    parser.add_argument('--plus-initial-four', action='store_true',
+                        help='Allow up to four separately validated Plus initial requests per forward.')
     parser.add_argument('--ordinary-free-system-cache', action='store_true',
                         help='Reuse only the fixed public ordinary Free instruction during quartet prefill.')
     parser.add_argument('--reclaim-wide-headroom', action='store_true',
@@ -4345,6 +4410,8 @@ def main():
         parser.error('mixed service deadlines require foreground deadlines')
     if args.foreground_deadlines and not args.plus_initial_pair:
         parser.error('foreground deadlines require Plus initial pairing')
+    if args.plus_initial_four and not args.plus_initial_pair:
+        parser.error('Plus quartets require Plus initial pairing')
     if args.plus_initial_pair and not args.natural_pair_window_ms:
         parser.error('Plus initial batching requires natural pairing')
     if args.piece_four and not (args.qwen_9b and args.piece_pair_window_ms):
@@ -4466,6 +4533,7 @@ def main():
         natural_pair_window_ms=args.natural_pair_window_ms, piece_pair_window_ms=args.piece_pair_window_ms,
         map_phase_wait_seconds=65 if args.qwen_9b else 0, compact_free_four=args.compact_free_four,
         compact_free_max_rows=args.compact_free_max_rows, plus_initial_pair=args.plus_initial_pair,
+        plus_initial_four=args.plus_initial_four,
         foreground_deadlines=args.foreground_deadlines, ordinary_free_four=args.ordinary_free_four,
         piece_four=args.piece_four, mixed_service_deadlines=args.mixed_service_deadlines,
         prefer_ready_piece_four=args.prefer_ready_piece_four,

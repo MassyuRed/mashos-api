@@ -101,7 +101,7 @@ def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide,
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        packets = [piece_packet(f"owner-{i}", slots=1 + i % 2) for i in range(4)]
+        packets = [piece_packet(f"owner-{i}", slots=1 + i % 3) for i in range(4)]
         responses = parallel(server.server_port, packets)
         assert_bodies(packets, responses)
         assert [len(batch) for batch in gen.batches] == expected
@@ -137,6 +137,45 @@ def test_source_stage_and_prefill_admission(monkeypatch):
                   (4, 1800, 3 * gib, 8192), (4, 1800, 4 * gib, 1900)]:
         with pytest.raises(provider._PairDoesNotFit) as blocked:
             provider._wide_piece_options(*shape)
+        assert blocked.value.fallback_rows == 2 and not blocked.value.started
+
+
+def test_three_memo_slots_keep_source_identity_and_existing_memo_only_limit(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    messages = piece_packet("owner-3", slots=3)["messages"]
+    material = json.loads(messages[1]["content"])
+    assert provider._wide_piece_source_id(messages, material) == "owner-3"
+    for field, bad in (("source_id", "other"), ("source_role", "SUPPLEMENTAL_ANSWER"),
+                       ("field_path", "memo_action"), ("literal", ""), ("literal", "文" * 129)):
+        changed = deepcopy(material)
+        changed["control"]["field_slots"]["memo_2"][field] = bad
+        assert provider._wide_piece_source_id(messages, changed) is None
+    changed = deepcopy(material)
+    slots = changed["control"]["field_slots"]
+    slots["memo_3"] = slots.pop("memo_2")
+    assert provider._wide_piece_source_id(messages, changed) is None
+    messages[0]["content"] = "alternate memo only"
+    monkeypatch.setattr(provider, "_PIECE_MEMO_ONLY_SHA256", sha256(messages[0]["content"].encode()).hexdigest())
+    material["control"]["original_memo_only"] = True
+    assert provider._wide_piece_source_id(messages, material) is None
+    del material["control"]["field_slots"]["memo_2"]
+    assert provider._wide_piece_source_id(messages, material) == "owner-3"
+
+
+def test_three_slot_quartet_preserves_decode_budget_and_pair_fallback(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    rows = [piece_packet(f"owner-{i}", slots=slots)["messages"] for i, slots in enumerate((1, 2, 3, 1))]
+    free = 7 * 1024 ** 3 // 2
+    for width, expected in ((2371, 189), (2432, 128)):
+        budget, options = provider._wide_piece_check(rows, width, 8192)(free)
+        assert budget == expected and len(rows) * (width + budget) == 10240
+        assert len(rows) * options["prefill_chunk_size"] == 4096
+    for group, width, context, memory in (
+            (rows, 2433, 8192, free), (rows[:3], 2433, 8192, free),
+            (rows, 2371, 2498, free), (rows, 2371, 8192, free - 1),
+            (rows[:2] + rows[3:], 2371, 8192, free), (rows[:3] + rows[:1], 2371, 8192, free)):
+        with pytest.raises(provider._PairDoesNotFit) as blocked:
+            provider._wide_piece_check(group, width, context)(memory)
         assert blocked.value.fallback_rows == 2 and not blocked.value.started
 
 
