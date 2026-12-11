@@ -56,6 +56,9 @@ _OPEN_UNPUNCTUATED_REASON = re.compile(r'ので$')
 _WRITTEN_PAST_TIME = re.compile(r'(?P<condition>[^、，,。]{1,119}た)(?:とき|時)は[、，,]\s*')
 _WRITTEN_RELATIVE_ORDER = re.compile(
     r'(?P<condition>[^、，,。]{1,116}(?:[るうくぐすつぬぶむ]前|[ただ](?:後|あと)))は[、，,]\s*')
+_FIELD_END_TIME = re.compile(r'(?P<condition>[^、，,。！？!?\r\n]{1,119}た)(?:とき|時)は[、，,]?')
+_FIELD_END_ORDER = re.compile(
+    r'(?P<condition>[^、，,。！？!?\r\n]{1,116}(?:[るうくぐすつぬぶむ]前|[ただ](?:後|あと)))は')
 _UNCERTAIN_CONTEXT = re.compile(r'多分|たぶん|恐らく|おそらく|ひょっとすると')
 _WRITTEN_ROLE_APPRAISAL = re.compile(
     r'(?P<scene>[^、，,。！？!?\r\n]{1,36}(?:では|で)[、，,]\s*)?'
@@ -263,6 +266,16 @@ def _written_time_choice(record, root):
     return None
 
 
+def _field_time_choice(record, thought, action):
+    # The end of the thought is itself a boundary, but only for an
+    # explicit open time clause. Never join two complete statements.
+    timing = _FIELD_END_TIME.fullmatch(thought['quote'])
+    order = timing or _FIELD_END_ORDER.fullmatch(thought['quote'])
+    if order:
+        return _completed_timed_action(record, (thought, action), order['condition'], action['quote'],
+                                       'written_time' if timing else 'written_order')
+
+
 def _written_order_choice(record, first, following=None):
     source = first['quote']
     order = _WRITTEN_RELATIVE_ORDER.match(source)
@@ -275,14 +288,17 @@ def _written_order_choice(record, first, following=None):
             return None
         action = following['quote']
         roots = (first, following)
-    condition = order['condition']
+    return _completed_timed_action(record, roots, order['condition'], action, 'written_order')
+
+
+def _completed_timed_action(record, roots, condition, action, kind):
     action = action.strip(_STOPS)
     if (not _SELF.match(action) or not 2 <= len(action) <= 120 or _NONACTUAL_TIME.search(condition)
             or _UNCERTAIN_CONTEXT.search(condition) or _UNCERTAIN_CONTEXT.search(action)
             or not source_context_allows_finite_hints(*(root['quote'] for root in roots))):
         return None
     if forms := _past_forms(action, condition):
-        return WrittenChoice(record, roots, condition, action, forms, 'written_order')
+        return WrittenChoice(record, roots, condition, action, forms, kind)
     return None
 
 
@@ -344,7 +360,7 @@ def _read_adjacent(record, reason, action):
 
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
-                     allow_written_order=False, allow_role_appraisal=False):
+                     allow_written_order=False, allow_role_appraisal=False, allow_field_time=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -423,6 +439,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     choice = None
                 if choice is None and allow_written_order:
                     choice = _written_order_choice(record, thought, action)
+                if choice is None and allow_field_time:
+                    choice = _field_time_choice(record, thought, action)
                 if choice is None and allow_role_appraisal:
                     choice = _role_appraisal_choice(record, thought, action)
                 if choice is not None:
