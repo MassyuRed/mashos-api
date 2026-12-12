@@ -847,7 +847,11 @@ _CONVERSATION_REACTION = re.compile(
     r'(?P<unexplained>なぜか|なぜだか|なんだか|なんとなく|何となく|どういうわけか)?[、，,]?'
     r'(?:少し|ちょっと|とても|すごく|かなり|まだ|今も)?'
     r'(?:(?:不安|心配|複雑)(?:です|だ|でした|だった|になった|になりました)?|'
-    r'(?:緊張|もやもや|モヤモヤ|困惑|がっかり|動揺)(?:している|しています|した|しました)|'
+    r'(?:緊張|もやもや|モヤモヤ|そわそわ|ソワソワ|ざわざわ|困惑|がっかり|動揺)'
+    r'(?:する|している|しています|した|しました)|'
+    r'(?:すっきりし|スッキリし|気が晴れ|気持ちが晴れ|安心でき|喜べ|割り切れ|納得でき)'
+    r'(?:(?:ない|なかった)(?:んです|です)?|ません(?:でした)?)|'
+    r'落ち着(?:か(?:ない|なかった)(?:んです|です)?|きません(?:でした)?)|'
     r'戸惑(?:った|いました|っている|っています)|(?:気が重|寂し|さびし|さみし|悲し|つら|辛|怖|こわ|苦し)'
     r'(?:い|かった)(?:んです|です)?|(?:嬉し|うれし|楽し)く(?:ない|なかった|ありません)(?:です)?|'
     r'(?:引っかか|気にな)(?:った|りました|っている|っています))')
@@ -915,16 +919,26 @@ _DECISION_VERB = (
     r'会う|会おう|話す|話そう|送る|送ろう|断る|断ろう|書く|書こう|働く|働こう|'
     r'(?:伝え|始め|続け|やめ|辞め|引き受け|受け|変え|出|見)(?:る|よう))')
 _OPTION_END = re.compile(_DECISION_VERB + '$')
+# A negative ending must negate the same verb. In 連絡するかしないか
+# the second option shares the object, but it is not a separate action.
+_NEGATED_DECISION = {
+    'する': 'しない', '行く': '行かない', '来る': '来ない', '帰る': '帰らない',
+    '休む': '休まない', '歩く': '歩かない', '買う': '買わない', '会う': '会わない',
+    '話す': '話さない', '送る': '送らない', '断る': '断らない', '書く': '書かない',
+    '働く': '働かない', **{stem + 'る': stem + 'ない' for stem in (
+        '伝え', '始め', '続け', 'やめ', '辞め', '引き受け', '受け', '変え', '出', '見')},
+}
+_NEGATIVE_OPTION = '(?:' + '|'.join(_NEGATED_DECISION.values()) + ')'
 _UNBOUND_OPTION = re.compile(
     r'は|が|も|ので|から|ため|たら|なら|仮に|例えば|たとえば|という|そうだ|けど|けれど|'
     r'か(?:[一-鿿]|$)|らしい|と言|って言|と聞|の話|どう|どこ|どちら|どっち|どれ|どの|どんな|何|いつ|誰|だれ')
 _DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
-_OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|{_DECISION_VERB}か))'
+_OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|(?:{_DECISION_VERB}|{_NEGATIVE_OPTION})か))'
 _DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
 _DAILY_DECISION = re.compile(
     _DECISION_SELF +
     rf'(?:(?P<first>{_DECISION_OPTION})か{_OPTION_BOUNDARY})?'
-    rf'(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
+    rf'(?P<choice>{_DECISION_OPTION}|(?P<negative>{_NEGATIVE_OPTION}))' + _DECISION_STATE)
 _UNSPLIT_DECISION = re.compile(_DECISION_SELF + rf'(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
 
 
@@ -940,6 +954,11 @@ def _pending_decision(text, *, replay=False, legacy_unsplit=False):
     if not decision:
         return None
     first = decision.groupdict().get('first')
+    negative = decision.groupdict().get('negative')
+    if negative:
+        verb = first and _OPTION_END.search(first)
+        if not verb or _NEGATED_DECISION.get(verb[0]) != negative:
+            return None
     if decision['choice'] == first:
         return None
     for option in (first, decision['choice']):
@@ -959,6 +978,8 @@ def _pending_decision(text, *, replay=False, legacy_unsplit=False):
 def _choice_question(request, choice, categories):
     if choice:
         if choice.re is _DAILY_DECISION and choice['first']:
+            if choice['negative']:
+                return f'{choice["first"]}かどうかを決めるとき、何を大事にしたいですか？'
             return f'「{choice["first"]}」か「{choice["choice"]}」かを決めるとき、何を大事にしたいですか？'
         if choice['choice'].endswith('う'):
             return f'{choice["choice"]}かどうか、決めるうえで何が気になっていますか？'
@@ -1058,6 +1079,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     role = None
     if len(spans) == 2:
         role = _ASSIGNED_ROLE_RESPONSE.fullmatch(first + '。' + memo if linked else memo)
+    quoted = linked_contrast = False
     if role and role['separate']:
         # Retain both the assignment and the explicitly linked response.
         # The writer has named the emotion already. Only their view of the role is open.
@@ -1131,6 +1153,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if not reaction and not (received['quote'] and _QUOTED_WORD_REACTION.fullmatch(rest)):
             return None
         if received['quote']:
+            quoted = True
+            linked_contrast = len(spans) == 1 and received['link'] in ('のに', 'けど', 'けれど', 'けれども', 'が')
             prompt = f'「{received["quote"]}」という言葉を、どう受け取りましたか？'
         else:
             event = first[:received.start('ending')] + 'た'
@@ -1138,11 +1162,27 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             prompt = f'{occasion}、どんなことが心に残りましたか？'
         kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
         purpose = 'conversation_reaction'
+    # A self-reported reaction can be optional for the initial response
+    # while explicitly naming what the author has yet to understand.
+    # Keep the preceding scene mandatory and both original span IDs.
+    trailing = (len(spans) == 2 and not action and reflection and reflection['unexplained']
+                and (purpose == 'unexplained_reaction' or quoted))
+
+    def supports_span(row, span):
+        if row.grounding_kind == 'explicit':
+            return row.retention == 'required' or (
+                trailing and span is spans[-1] and row.retention == 'optional'
+                and row.allowed_claim_scope == 'explicit_current_input')
+        # The author can contrast a literal quotation with their reaction
+        # in one span. The question only asks about that quoted wording.
+        return (linked_contrast and row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
+                and row.allowed_claim_scope == 'source_bounded_relation')
+
     bound = []
     for span in spans:
         rows = [row for row in plan.nuclei if row.source_fields == (span.source_field,)
-                and row.source_span_ids == (span.span_id,) and row.grounding_kind == 'explicit'
-                and row.retention == 'required' and row.semantic_frame.actor == 'current_user']
+                and row.source_span_ids == (span.span_id,) and row.semantic_frame.actor == 'current_user'
+                and supports_span(row, span)]
         if len(rows) != 1:
             return None
         bound.append(rows[0].nucleus_id)
