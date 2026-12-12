@@ -3151,7 +3151,7 @@ _PLUS_PRAISED_DIRECTIONS = re.compile(
 _PLUS_LOCATION_DIRECTION_REASON = re.compile(
     r'[^、，。！？\r\n]{2,24}にも[^、，。！？\r\n]{1,24}場所が伝わるか(?:確かめ|確認し)たかった')
 _PLUS_INFERRED_VERIFICATION_DRIVE = re.compile(
-    r'確認できた事実|期待が裏切られ|(?:内側|根底)にある責任感|'
+    r'確認できた事実|期待が裏切られ|(?:内側|根底)にある責任感|責任を感じ|'
     r'(?:悲しみ|寂しさ|不安)から(?:嬉しさ|うれしさ|喜び)へ|'
     r'(?:期待|目的|願い)が(?:満たされ|達成され)|'
     r'自分自身への(?:厳しさ|期待や不安)|(?:技術や)?完成度への確認欲求|'
@@ -3959,7 +3959,7 @@ _PLUS_ACTION_INFERENCE = re.compile(
     r'(?:動き|行動)(?:から|に)[^。！？\n]{0,35}(?:慎重|真剣|前向き|姿勢)|'
     r'乗り越え|(?:状況|気持ち)を整理し|不安を和らげ|安心感に(?:つな|包まれ)|'
     r'穏やかな(?:行動|動き)|(?:自然に)?つなが(?:り|って)|平穏な日常|不安を感じながら')
-_PLUS_ROLE_INFERENCE = re.compile(r'前向き|期待|エネルギー|責任の重さ|意欲|緊張|やる気|楽しみ')
+_PLUS_ROLE_INFERENCE = re.compile(r'前向き|期待|エネルギー|責任の重さ|意欲|緊張|やる気|楽しみ|ワクワク|わくわく|任に就|鮮明|交錯')
 _PLUS_COMMITMENT_REASON = re.compile(
     r'(?P<choice>[^。！？、，「」『』はがも\r\n]{1,42}を)(?P<verb>断り|辞退し|見送り|取りやめ)ました。\s*'
     r'(?P<promise>[^。！？「」『』はが\r\n]{2,66}約束を(?:守り|果たし))たかったからです。')
@@ -4062,6 +4062,67 @@ def _open_event_reception(memo):
     return lead + re.sub(r'(不安|心配|複雑)だ?$', r'\1な', feeling) + 'のですね。'
 
 
+def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
+    """A heartbeat alone establishes neither the feeling nor what the role meant."""
+    from .emlis_question import _ASSIGNED_ROLE_EVENT, _ASSIGNED_ROLE_RESPONSE
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    emotions = metadata.get('emotions')
+    if emotions not in (['喜び'], ['不安']) or not visible.strip():
+        return None
+    event = _ASSIGNED_ROLE_EVENT.match(memo)
+    if not event or not source_context_allows_finite_hints(event[0]):
+        return None
+    lead = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', event['event'])
+    lead = memo[:event.start('event')] + lead
+    selected = emotions[0]
+    degree = _selected_emotion_degree(metadata, selected)
+    feeling = '不安だった' if selected == '不安' else 'うれしかった'
+    added = any(m[0] not in memo for pattern in (_PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING)
+                for m in pattern.finditer(visible))
+    tail = memo[event.end():]
+    conditional = re.fullmatch(
+        r'(たら[、，,]?(?:胸が高鳴る|(?:胸|心臓)が(?:ドキドキ|どきどき)する|手が震える))と思(?:う|います)。?', tail)
+    if conditional and (added or 'たら' not in visible):
+        return f'{lead}{conditional[1]}と思っているのですね。'
+    known = re.fullmatch(r'(?:た|ました)。\s*([^。！？「」『』はがも\r\n]{2,55}役)だと思(?:った|いました)。?', tail)
+    if known and added and source_context_allows_finite_hints(known[1]):
+        return (f'{lead}て、{known[1]}だと思ったのですね。'
+                f'{degree}{feeling}ことも、Emlisに伝わりました。')
+    role = _ASSIGNED_ROLE_RESPONSE.match(memo)
+    if not role or not source_context_allows_finite_hints(memo):
+        return None
+    rest = memo[role.end():].strip()
+    concern = re.fullmatch(r'([^。！？「」『』は\r\n]{2,60}か)[、，]?(少し|ちょっと|とても|かなり)?不安だからです。?', rest)
+    if rest and (not concern or selected != '不安' or not role[0].endswith('。')):
+        return None
+    joy = r'喜び|(?:うれ|嬉)し'
+    expected, contrary = ('不安', joy) if selected == '不安' else (joy, '不安')
+    if not (added or not re.search(expected, visible) or re.search(contrary, visible)
+            or re.search(r'Emlis\s*も伝わ|弱々し', visible)
+            or (degree and degree not in visible)
+            or (not degree and re.search(r'大きな|強い|とても|少し', visible))
+            or (before_question and re.search(r'[。！？]\s*\S', visible))):
+        return None
+    timing = memo[role.end('event'):role.start('response')].rstrip('、，,')
+    if role['separate']:
+        timing = 'た' + timing.split('その')[-1]
+    elif timing == 'て':
+        timing = 'たとき'
+    reaction = role['response']
+    for polite, plain in (('りました', 'った'), ('えました', 'えた'), ('しました', 'した')):
+        if reaction.endswith(polite):
+            reaction = reaction.removesuffix(polite) + plain
+            break
+    scene = f'{lead}{timing}、{reaction}'
+    if concern:
+        return (f'{scene}のですね。{concern[1]}、'
+                f'{concern[2] or degree}不安だったことがEmlisにも伝わりました。')
+    if before_question:
+        return f'{scene[:-1]}て、{degree}{feeling}のですね。'
+    return f'{scene}のですね。{degree}{feeling}ことも、Emlisに伝わりました。'
+
+
 def preserve_plus_initial_separate_action(reply, request):
     """Receive the person's distinct reactions and independently written action."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
@@ -4087,6 +4148,11 @@ def preserve_plus_initial_separate_action(reply, request):
                 and performed['object'] not in memo)
     if ((not action or separate) and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
             and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo)):
+        if not action:
+            received = _assigned_role_reception(
+                memo, current, visible, before_question=writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION')
+            if received:
+                return replace(reply, text=received)
         if (not action and current.get('emotions') == ['不安']
                 and writer.get('response_purpose', {}).get('stage', 'FINAL') == 'FINAL'):
             acknowledgement = _receive_written_request_scope(memo, visible)
@@ -4108,8 +4174,8 @@ def preserve_plus_initial_separate_action(reply, request):
                 return replace(reply, text=(
                     f"{promise['promise']}たくて、{promise['choice']}{verb[promise['verb']]}のですね。"
                     "その約束を果たせるといいなと、Emlisも思っています。"))
-        from .emlis_question import _PLUS_ROLE_RESPONSE
-        role = _PLUS_ROLE_RESPONSE.fullmatch(memo)
+        from .emlis_question import _ASSIGNED_ROLE_RESPONSE
+        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
         if role and source_context_allows_finite_hints(memo) and any(
                 m[0] not in memo + action for m in _PLUS_ROLE_INFERENCE.finditer(visible)):
             scene = memo.rstrip('。．.')
@@ -5325,6 +5391,7 @@ def _receive_shared_praise_before_question(reply, request):
 def standard_free_initial_pair_source(original):
     """Keep the ordinary writer for short, explicitly timed or attributed feelings."""
     from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _ASSIGNED_ROLE_RESPONSE
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     memo = (original.get('memo') or '').strip()
@@ -5338,6 +5405,8 @@ def standard_free_initial_pair_source(original):
                     and source_context_allows_finite_hints(*feelings.groups(), action))
     if action:
         return False
+    if original.get('emotions') in (['不安'], ['喜び']) and _ASSIGNED_ROLE_RESPONSE.fullmatch(memo):
+        return _top_level_text(memo) == memo and source_context_allows_finite_hints(memo)
     if original.get('emotions') == ['悲しみ']:
         visit = _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo)
         return bool(visit and source_context_allows_finite_hints(visit['visit'], visit['memory']))
@@ -5577,6 +5646,10 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if free_reception and not records:
         visible = _top_level_text(reply.text)
         if visible is not None:
+            if not (original.get('memo_action') or '').strip():
+                role = _assigned_role_reception((original.get('memo') or '').strip(), original, visible)
+                if role:
+                    return replace(reply, text=role)
             received = _receive_standalone_joy(reply, original, visible)
             if received != reply:
                 return received
@@ -7440,10 +7513,13 @@ def _repair_compact_free_observation(observation, memo, action, emotions, *, fol
                 and re.search(rf"{heard['feeling']}く感じて(?:いる|います)", observation)):
             degree = heard['degree'] or _selected_emotion_degree(metadata or {}, '悲しみ')
             return f"{heard['news']}、{degree}{heard['feeling']}かったのですね。"
-        if moved or lost_together or shifted_realization or shifted_closure:
+        attached_action = target and target not in source and f'かった{target}を' in observation
+        if moved or attached_action or lost_together or shifted_realization or shifted_closure:
             return source.removesuffix('です') + 'のですね。'
     anxiety = _COMPACT_FREE_ANXIETY.fullmatch(source) if emotions == ['不安'] else None
     if anxiety:
+        if target and target not in source and target in follow and '不安ですと書かれ' in observation:
+            return _compact_free_anxiety_receipt(anxiety, metadata or {})
         if (target and target not in source and target in observation and '不安なあなた' in observation
                 and re.search(r'その(?:とき|時|瞬間)', observation)):
             receipt = _compact_free_anxiety_receipt(anxiety, metadata or {})
@@ -7574,6 +7650,18 @@ def _compact_free_reception(text, request):
                     observation = re.sub(
                         rf"^((?:あなた、)?{re.escape(anxiety['concern'])}[、，,]?)(?=不安(?:なの|なん|だった|です))",
                         lambda m: m[1] + degree, observation)
+    if emotions == ['喜び'] and _COMPACT_FREE_JOY.search(original.removesuffix('。')):
+        # Add intensity only to the same first-person reaction. Keep specific
+        # follow-ups, but avoid announcing a second time that the joy is shared.
+        degree = _selected_emotion_degree(metadata, '喜び')
+        lead = original.removesuffix('。').removesuffix('です')
+        if (degree and (not follow or _COMPACT_FREE_SHARED_JOY.fullmatch(follow.strip()))
+                and not re.search(r'[はも「」『』。]', lead)
+                and ('が' not in lead or re.fullmatch(r'[^が]+自分の[^が]{1,12}が[^が]+', lead))
+                and re.fullmatch(rf'(?:あなた、)?{re.escape(lead)}(?:ん|の)?ですね。', observation)):
+            observation = re.sub(r'[、，,]?((?:嬉|うれ)しかった)(?:ん|の)?ですね。$',
+                                 rf'、{degree}\1のですね。', observation)
+            follow = ''
     return observation + follow
 
 

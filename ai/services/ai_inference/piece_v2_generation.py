@@ -489,14 +489,27 @@ _SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
 # A diary paragraph can end in a present feeling, a wish (including its
 # negative) or a contracted aspect. This only admits literal retention.
 # Require a stem so that a stranded particle or a bare たい cannot finish it.
+_SHORT_FEELING_STEM = r'(?:嬉|うれ|楽|たの|寂|さみ|さび|悲|かな|悔|くや|苦|くる)し'
 _SHORT_MEMO_PLAIN_END = re.compile(
-    r'(?:(?:嬉|うれ|楽|たの|寂|さみ|さび|悲|かな|悔|くや|苦|くる)しい|'
+    rf'(?:{_SHORT_FEELING_STEM}い|'
     r'気(?:持ち|分)が?(?:いい|良い|よい|悪い)|'
     r'(?:[見寝来着居出煮得]|[一-龥々][ぁ-ん]{0,5}[いきぎしじちにびみりえけげせぜてでねべめれ])(?:たい|たくない)'
     r')(?:です)?\Z')
 _SHORT_MEMO_CONTRACTION = re.compile(r'(?:て|んで)(?P<ending>る|ない)\Z')
 _SHORT_MEMO_BARE_END = re.compile(
     r'[はがもをにへと](?:[てで]?みたい|(?:て|んで)(?:る|ない))(?:です)?\Z')
+# In a diary a state can stand alone without a copula or final stop. Match
+# the whole statement, not a suffix on an unfinished object or a question.
+# This is limited to retaining written thoughts, never evidence of an action.
+_SHORT_MEMO_STATE = re.compile(
+    r'(?!.*(?:何|なに|なん)(?:が|は))'
+    r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
+    r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
+    r'(?:(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
+    r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
+    rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠|怖|こわ|つら|辛|しんど)'
+    r'(?:い|かった|くない|くなかった)(?:です)?'
+    r'|(?:疲れ|ほっとし)(?:た|ました))')
 
 
 def _short_memo_written_argument(sentence, *, thought=False):
@@ -536,7 +549,7 @@ def _short_memo_written_argument(sentence, *, thought=False):
         if (_FINITE_RESERVATION_QUESTION.search(line) or _EMBEDDED_REPORT.search(line)
                 or _SHORT_MEMO_BARE_END.search(line)):
             return None
-        if _SHORT_MEMO_PLAIN_END.search(line):
+        if _SHORT_MEMO_PLAIN_END.search(line) or _SHORT_MEMO_STATE.fullmatch(line):
             return line
         contracted = _SHORT_MEMO_CONTRACTION.search(line)
         # Use the existing stem check only. Neither the omitted い nor a

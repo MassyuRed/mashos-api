@@ -5,7 +5,7 @@ import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, NaturalReplyInput, QWEN_9B_NATURAL_ALIAS,
-    _compact_free_reception, preserve_initial_request_and_time,
+    _compact_free_reception, preserve_initial_request_and_time, standard_free_initial_pair_source,
 )
 
 
@@ -81,3 +81,37 @@ def test_a_remembered_sound_did_not_just_play():
     assert _ordinary(memo, draft, 'medium', '悲しみ') == expected
     assert _ordinary(memo, expected, 'medium', '悲しみ') == expected
     assert _ordinary(memo, '以前そこで聞こえてきたピアノの音ですね。', 'medium', '悲しみ') == '以前そこで聞こえてきたピアノの音ですね。'
+
+
+@pytest.mark.parametrize(('emotion', 'strength', 'feeling'), [
+    ('不安', 'strong', 'とても不安だった'),
+    ('不安', 'weak', '少し不安だった'),
+    ('喜び', 'strong', 'とてもうれしかった'),
+    ('喜び', 'medium', 'うれしかった'),
+])
+def test_one_heartbeat_does_not_override_the_writers_selection(emotion, strength, feeling):
+    memo = '会議で初めて進行役を頼まれて、胸が高鳴りました。'
+    current = dict(memo=memo, memo_action='', emotions=[emotion],
+                   emotion_details=[dict(type=emotion, strength=strength)])
+    assert standard_free_initial_pair_source(current)
+    assert not standard_free_initial_pair_source(dict(current, memo='姉が' + memo))
+    assert not standard_free_initial_pair_source(dict(current, memo_action='引き受けたいと思いました。'))
+    assert not standard_free_initial_pair_source(dict(current, emotions=['喜び', '不安']))
+    draft = '胸が高鳴るほどの喜びと少しの不安が混ざっていたのですね。'
+    expected = f'会議で初めて進行役を頼まれたとき、胸が高鳴ったのですね。{feeling}ことも、Emlisに伝わりました。'
+    assert _ordinary(memo, draft, strength, emotion) == expected
+    assert _ordinary(memo, expected, strength, emotion) == expected
+    assert _ordinary('姉が' + memo, draft, strength, emotion) == draft
+    assert _ordinary(memo + 'そのあと、期待も感じました。', draft, strength, emotion) == draft
+
+
+@pytest.mark.parametrize(('strength', 'degree'), [('strong', 'とても'), ('weak', '少し')])
+def test_short_free_can_acknowledge_the_selected_degree_of_joy(strength, degree):
+    memo = 'ずっと探していた絵本を見つけてうれしかったです。'
+    draft = 'あなた、ずっと探していた絵本を見つけてうれしかったんですね。Emlisもその喜びを共有しています。'
+    expected = f'あなた、ずっと探していた絵本を見つけて、{degree}うれしかったのですね。'
+    assert _compact(memo, draft, strength, '喜び') == expected
+    assert _compact(memo, expected, strength, '喜び') == expected
+    other = '母は' + memo
+    reported = '母は' + draft.removeprefix('あなた、')
+    assert _compact(other, reported, strength, '喜び') == reported

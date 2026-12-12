@@ -67,15 +67,19 @@ _PLUS_RECEIVED_TIME_LINK = (
     r"(?:(?:あと|後|場面)で[、，,]?|(?:とき|時|際|直後|あと|後|瞬間|途端)(?:には|に|は)?[、，,]?)"
 )
 # A physical response alone does not say what the new role meant to the writer.
-_PLUS_ROLE_RESPONSE = re.compile(
+_ASSIGNED_ROLE_EVENT = re.compile(
     r"(?:(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*)?"
     r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
     r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:で|の|から|に))?(?:初めて)?"
     r"(?P<role>進行役|司会者?|案内役|まとめ役|世話役|代表|リーダー|責任者|"
+    r"指揮者|発表者|実行委員|書記|幹事|審査員|委員長|議長|副代表|部長|主将|班長|座長|"
     r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))"
-    r"(?:を(?:頼まれ|任され|依頼され)|に指名され))"
-    r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て)[、，,]?"
-    r"(?P<response>胸が高鳴(?:った|りました)|(?:胸|心臓)が(?:どきどき|ドキドキ)(?:した|しました)|"
+    r"(?:を(?:頼まれ|任され|依頼され)|に指名され))")
+_ASSIGNED_ROLE_RESPONSE = re.compile(
+    _ASSIGNED_ROLE_EVENT.pattern +
+    r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て|"
+    r"(?P<separate>(?:た|ました)[。．.]\s*その(?:とき|時|瞬間|直後)(?:には|に|は)?))[、，,]?"
+    r"(?P<response>胸が高鳴(?:った|りました)|(?:胸|心臓)が(?:どきどき|ドキドキ|ばくばく|バクバク)(?:した|しました)|"
     r"(?:緊張で)?手が震え(?:た|ました))"
     r"[。．.]?"
 )
@@ -923,7 +927,17 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
     request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
     choice = _PENDING_CHOICE.fullmatch(first) if len(spans) == 1 else None
-    if request or choice:
+    role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo) if len(spans) == 2 else None
+    if role and role['separate']:
+        # Retain both the assignment and the explicitly linked response.
+        # The writer has named the emotion already. Only their view of the role is open.
+        if (role['role'] in action or 'たい' in action or not (respect_control or replay_received_target)
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(first) or re.search(r'仮に|例えば|たとえば', first)):
+            return None
+        prompt = f"「{role['role']}」と聞いて、どんなことをイメージしましたか？"
+        kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
+        purpose = 'personal_role_image'
+    elif request or choice:
         if action or not (respect_control or replay_experience_reason):
             return None
         prompt = _choice_question(request, choice, thread.original.categories)
@@ -1075,7 +1089,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if (plus_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
                 and nucleus.grounding_kind == "explicit"
                 and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
-            role = _PLUS_ROLE_RESPONSE.fullmatch(source.strip())
+            role = _ASSIGNED_ROLE_RESPONSE.fullmatch(source.strip())
             if role and texts[1].strip():
                 # A separate, completed action does not tell us what the role meant.
                 action = texts[1].strip().rstrip('。．.')
@@ -1085,7 +1099,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                         or role['role'] in action or _WRITTEN_EXPERIENCE_CAUSE.search(action)
                         or _PERSONAL_MEANING.search(action) or re.search(r'ために|ように|たい|気持ち|緊張|不安', action)):
                     role = None
-            if role and _plus_received_by_current_user(nucleus, role["event"]):
+            if role and not role["separate"] and _plus_received_by_current_user(nucleus, role["event"]):
                 target = identity("emlis-target", original.envelope.envelope_id,
                                   nucleus.nucleus_id, "personal_role_image")
                 if target in control.asked_target_refs or replay_received_target not in (None, target):

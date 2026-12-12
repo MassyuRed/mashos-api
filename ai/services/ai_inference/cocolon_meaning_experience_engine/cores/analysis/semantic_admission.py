@@ -7999,7 +7999,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 # The same ordered options select both the request and the interpretation
 # of its saved receipt. Earlier requests retain their prior reading.
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
-                             'field_time', 'shared_actor', 'wish_action', 'wish_contrast')
+                             'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast')
 
 
 def _ordinary_reading_options(reading):
@@ -8018,7 +8018,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             or material.get('history_stage', {}).get('kind') == 'LEAF' or _semantic_received_answer_plan(material)):
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
-    from .ordinary_structure_evidence import ordinary_structure_candidates
+    from .ordinary_structure_evidence import _selected_feeling, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
 
@@ -8042,7 +8042,12 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     contrast_fields = {root['field'] for root in self_roots if ('を' in root['quote'] or 'に' in root['quote'])
                        and re.search('たい|たかった|たくない|たくなかった|たくありません', root['quote'])}
     contrast = candidates('wish_contrast') if len(contrast_fields) >= 2 else wished
-    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished or contrast):
+    feelings = contrast
+    if len(contrast_fields) >= 2 and len({feeling for record in material.get('records', ())
+                                          if (feeling := _selected_feeling(record))}) >= 2:
+        feelings = candidates('feeling_contrast')
+    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
+            or contrast or feelings):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8072,10 +8077,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                      + (shared_guidance if shared != field_time else '')
                      + '同じ希望がある二つの記録では、行動欄で実際にしたこととしなかったことを比較します。'
                        '希望だけを実行の根拠にせず、行動が違った理由は書き足しません。')
+    contrast_guidance = (wish_guidance + '同じ行動が書かれた二つの記録では、したかったか、したくなかったかを'
+                                         '思考欄から確かめます。行動だけから本人の希望や動機を決めません。')
     for reading, admitted, guidance in (
-        ('wish_contrast', contrast and contrast != wished,
-         wish_guidance + '同じ行動が書かれた二つの記録では、したかったか、したくなかったかを'
-                         '思考欄から確かめます。行動だけから本人の希望や動機を決めません。'),
+        ('feeling_contrast', feelings and feelings != contrast,
+         contrast_guidance + '希望と実際の行動が同じでも、本人が場面ごとに示した感情や強さに違いがあれば比べます。'
+                             '感情の原因や行動の動機は決めません。'),
+        ('wish_contrast', contrast and contrast != wished, contrast_guidance),
         ('wish_action', wished and wished != shared, wish_guidance),
         ('shared_actor', shared and shared != field_time,
          unpunctuated_guidance + timed_guidance + ordered_guidance + appraisal_guidance
