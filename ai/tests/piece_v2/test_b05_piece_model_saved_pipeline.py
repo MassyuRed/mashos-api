@@ -170,6 +170,32 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    # A written physical state can end a thought. Neither the preceding
+    # event nor a selected feeling supplies its subject, polarity or cause.
+    ('free', '今朝はよく眠れた\n体が軽い', '', None, True),
+    ('plus', '朝から会議が続いた。頭が重い', '', ['朝から会議が続いた。頭が重い。'], True),
+    ('free', '書類の提出が終わった\n肩の荷が下りた', '', None, True),
+    ('plus', '初めて舞台に立った。今も胸がいっぱい', '', None, True),
+    ('free', 'たくさん歩いた\n足が痛い', '', None, True),
+    ('plus', 'ずっと練習してきた曲を弾けた。とても気分がいい', '', None, True),
+    ('free', '今日は早く帰れた。気持ちが軽い', '帰りにパンを買った。',
+     ['今日は早く帰れた。気持ちが軽い。'], True),
+    ('plus', '雨の中を歩いた\n手が冷たい', '夕方に本を読んだ。', None, True),
+    ('free', 'たっぷり眠れた\n今は頭が痛くない', '', None, True),
+    ('plus', '山道を歩いた\nまだ足が痛い', '', None, True),
+    ('free', 'たくさん走った\n今はもう足が痛くありません', '', None, True),
+    ('free', '朝から会議が続いた。頭が重い', '', ['朝から会議が続いたので頭が重い'], False),
+    ('plus', 'たくさん歩いた\n足が痛い', '', ['たくさん歩いた', '足が痛くない'], False),
+    ('free', '朝から会議が続いた。頭が重い', '', ['朝から会議が続いた。頭が痛い'], False),
+    ('plus', '昨日はよく眠れた\n体が軽い', '', ['昨日はよく眠れた', '体が軽かった'], False),
+    ('free', '雨の中を歩いた\n手が冷たい', '手を洗った。', None, False),
+    ('plus', '雨の中を歩いた\n手が冷たいので', '', None, False),
+    ('free', '雨の中を歩いた\nどこが痛い', '', None, False),
+    ('plus', '雨の中を歩いた\n手が冷たい？', '', None, False),
+    ('free', '雨の中を歩いた\n手が冷たいと聞いた', '', None, False),
+    ('plus', '雨の中を歩いた\n手が', '', None, False),
+    ('free', '雨の中を歩いた\n母の手が冷たい', '', None, False),
+    ('plus', 'たくさん\n足が痛い', '', None, False),
     # The selected thought remains complete even when an unrelated action
     # is present. Check *each* unselected sentence, including later lines.
     ('free', '午前中に陶芸教室へ行きました\n思っていたより楽しかったです', '帰りに駅で切符を買いました。', None, True),

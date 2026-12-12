@@ -535,7 +535,8 @@ _SHORT_MEMO_POLITE_PAST = re.compile(
     r'(?:[一-龥々]{1,8}(?:[いきぎしじちにびみりえけげせぜてねべめれ]|わり|ってき)|[見寝来着居出煮得])'
     r'(?:ました|ませんでした)\Z')
 _SHORT_MEMO_TIME_PAST = re.compile(
-    r'(?:今日|昨日|今朝|今夜|先日)(?:は|も)[、，,]?[ \t　]*(?:よく|たくさん|たっぷり|いっぱい)?'
+    r'(?:(?:今日|昨日|今朝|今夜|先日)(?:は|も)[、，,]?[ \t　]*(?:よく|たくさん|たっぷり|いっぱい)?'
+    r'|(?:たくさん|たっぷり|いっぱい))'
     + _SHORT_MEMO_PAST_VERB)
 # A diary paragraph can end in a present feeling, a wish (including its
 # negative) or a contracted aspect. This only admits literal retention.
@@ -569,6 +570,17 @@ _SHORT_MEMO_STATE = re.compile(
     r'(?!.*(?:何|なに|なん)(?:が|は))'
     r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
     + _SHORT_MEMO_STATE_PREDICATE)
+
+# A described sensation is a complete thought. Keep its subject and
+# inflection exactly as written, without treating it as the cause of an
+# action or inferring an emotion from a physical reaction.
+_SHORT_MEMO_SENSATION = re.compile(
+    r'(?:(?:今日|昨日|今朝|今夜|最近|今)(?:は|も)?[、，,]?[ \t　]*)?(?:まだ|もう|ずっと)?'
+    r'(?P<subject>体|身体|からだ|頭|胸|手|足|肩|腰|腕|背中|目|心|気分|気持ち)[はがも]'
+    + _SHORT_MEMO_DEGREE +
+    r'(?:(?:軽|重|痛|冷た|熱|温か|暖か|だる|かゆ|痒|苦し|つら|辛|重た)'
+    r'(?:(?:い|かった|くない|くなかった)(?:です)?|くありません(?:でした)?)'
+    r'|いっぱい(?:だ|です|だった|でした)?)…{0,2}')
 
 # A written evaluation can close the complete diary even if the predicate
 # is entirely in kana. No adjective, intensifier or target is inferred.
@@ -698,6 +710,9 @@ def _short_memo_written_argument(sentence, *, thought=False, memo_only=False):
                 polite = _SHORT_MEMO_POLITE_PAST.search(line)
                 if polite:
                     return polite['argument']
+                sensation = _SHORT_MEMO_SENSATION.fullmatch(line)
+                if sensation:
+                    return sensation['subject']
                 if (_SHORT_MEMO_TIME_PAST.fullmatch(line) or _SHORT_MEMO_IMPRESSION.fullmatch(line)
                         or _spoken_diary_ending(line)):
                     return line
