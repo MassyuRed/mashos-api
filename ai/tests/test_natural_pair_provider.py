@@ -123,7 +123,10 @@ class NaturalPairProviderTest(unittest.TestCase):
     def test_eight_plus_falls_back_to_a_smaller_batch_after_its_window(self):
         self.check_plus_inputs(4, eight=True)
 
-    def check_plus_inputs(self, count, eight):
+    def test_addressed_plus_one_past_batches_with_other_initial_stages(self):
+        self.check_plus_inputs(8, eight=True, one_past=True)
+
+    def check_plus_inputs(self, count, eight, one_past=False):
         from cocolon_meaning_experience_engine import natural_reply as reply
         inputs = []
         for i in range(count):
@@ -137,11 +140,27 @@ class NaturalPairProviderTest(unittest.TestCase):
                 previous = writer(f'past-{i}')['records'][0]
                 previous['scope'] = 'PAST_RECORD'
                 material['records'].append(previous)
+            if one_past and i % 4 == 3:
+                previous = writer(f'own-past-{i}')['records'][0]
+                previous['scope'] = 'PAST_RECORD'
+                material['records'].append(previous)
             prompt = reply.NaturalReplyInput('ref', '{}', meaning_profile=reply.ACTIVE_MEANING_PROFILE,
                 writer_material_json=json.dumps(material), recipient_voice_version=reply.RECIPIENT_VOICE_VERSION,
                 recipient_display_name_call='楓さん')
             system = reply.build_natural_reply_messages(prompt)[0]['content']
             self.assertNotIn('楓', system)
+            if one_past and i % 4 == 3:
+                def eligible(records, **extra):
+                    value = dict(material, records=records, **extra)
+                    return provider._plus_initial_pair_input([{'content': system}, {'content': json.dumps(value)}])
+                rows = material['records']
+                self.assertTrue(eligible(rows))
+                for invalid in (rows[:1], rows[::-1], rows + [previous]):
+                    self.assertFalse(eligible(invalid))
+                self.assertFalse(eligible(rows, response_purpose={'stage': 'REFINED'}))
+                self.assertFalse(eligible(rows, history_followup={}))
+                answer = dict(previous, active_fields=[dict(previous['active_fields'][0], source_role='SUPPLEMENTAL_ANSWER')])
+                self.assertFalse(eligible([rows[0], answer]))
             inputs.append((system, material))
 
         def echo(conversations, end):

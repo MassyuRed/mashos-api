@@ -2920,6 +2920,12 @@ def _compact_service_seconds(row):
     return 6.0 if size > 12 else 5.0
 
 
+def _mixed_ordinary_prefixes(cohort):
+    # The public system cache needs the same template for every row.
+    # Never read the user message when estimating service time.
+    return len({item[0][0]['content'] for item in cohort if item and item[0]}) > 1
+
+
 def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_piece, last_ordinary,
                          *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False,
                          last_quartet_seconds=float('inf')):
@@ -2997,6 +3003,20 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
             pick = ordinary
         elif piece and now - piece.arrived >= 20 and now - last_piece >= 8:
             pick = piece
+        # A wide Free group with different public templates cannot
+        # reuse one prefill. Its longer pass can push the second Piece
+        # quartet behind the Plus reserve. Use the gap after the second
+        # compact turn, only when neither wide Free turn can finish in
+        # the first 20s. The usual Plus and map bounds still apply.
+        if (bound_piece_wait and piece and len(piece.cohort) == 4
+                and ordinary and pick is ordinary and len(ordinary.cohort) > 4
+                and last_ordinary < ordinary.arrived and last_quartet_seconds < float('inf')
+                and piece.arrived <= completed_quartet <= last_piece < last_compact
+                and now < piece.arrived + 20 and now + 8.5 > ordinary.arrived + 20
+                and (not compact or now + _compact_service_seconds(compact) > compact.arrived + 20)
+                and _mixed_ordinary_prefixes(ordinary.cohort)):
+            pick = piece
+            followup_quartet = piece
         # During a burst the second quartet can be just under 20s old
         # when ordinary Free finishes. Do not spend that gap on a third
         # compact pass that cannot make its own deadline. Require a
@@ -3247,10 +3267,12 @@ def _original_observation_record(record, scope):
 # Bound to ordinary Plus initial final/pre-question writers and one scoped history.
 # A changed writer uses the same normal single path until its paired output is checked.
 _PLUS_ONE_PAST_WRITER = '5147157f31798aafb215ed80b3e4013698d115c5289a05799383f4ad3be9e69b'
+_PLUS_ONE_PAST_ADDRESSED_WRITER = '44afc3aab9697e2948a9612a98d2e58b7b700e41e0e2c4792d814450d2733f48'
 _PLUS_INITIAL_WRITERS = {
     'd78be62d5af84c6afde1df64671d63df568db6a01c8400c2cda6a6727dba382a': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
     _PLUS_ONE_PAST_WRITER: ('bound_field_and_answer_context.v1', None),
     # The alternate public instructions use a placeholder for the addressee.
+    _PLUS_ONE_PAST_ADDRESSED_WRITER: ('bound_field_and_answer_context.v1', None),
     '951b8bcd91c49102dcd91abe1f39c38baed92769f3fb77d591421ee0081fa4c5': ('bound_field_and_answer_context.v1', None),
     'dc5865edd6bf119efdc06405b1c1cf4df5eedef6c190acaf06f5fcb5e2fbbc90': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
     '45c879e2f661a4e26dcd0b9dddc96e331f65d0567fb2f89616678b39ed9e937c': ('scoped_initial_history.v4', None),
@@ -3276,7 +3298,7 @@ def _plus_initial_pair_input(messages):
     if version == 'scoped_initial_history.v4':
         keys.add('history_followup')
         scopes.append('PAST_RECORD')
-    elif signature == _PLUS_ONE_PAST_WRITER:
+    elif signature in (_PLUS_ONE_PAST_WRITER, _PLUS_ONE_PAST_ADDRESSED_WRITER):
         # This writer carries exactly one original record in addition to
         # the current one, without the scoped follow-up envelope.
         scopes.append('PAST_RECORD')
@@ -3573,6 +3595,12 @@ class _NaturalPairGate:
             # Close an idle, solitary request sooner. Do not split a Plus
             # cohort being collected while another foreground pass runs.
             quiet = .025 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
+            # An isolated addressed history request previously bypassed
+            # collection. Keep the full overlap window when the GPU is busy.
+            if (self.collect_before_lock and size == 1 and not self.gpu_lock.held
+                    and group[0][0] and hashlib.sha256(group[0][0][0]['content'].encode()).hexdigest()
+                    == _PLUS_ONE_PAST_ADDRESSED_WRITER):
+                quiet = .010
             if remaining <= 0 or not self.condition.wait_for(lambda: len(group) > size, min(quiet, remaining)):
                 break
 

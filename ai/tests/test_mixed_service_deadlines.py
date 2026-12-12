@@ -470,3 +470,34 @@ def test_one_generation_thread_isolates_each_owner_and_carries_reclaim_on_split(
     finally:
         provider._wide_reclaim_used.reset(marker)
         owner.reset(start)
+
+
+def test_mixed_ordinary_prefixes_protect_second_quartet_only_after_compact_turns():
+    ordinary, tail, short = ticket('ordinary_free', .04, 8), ticket('piece', .56), ticket('compact', .48, 20)
+    plus = ticket('plus', .15, 8)
+    def select(now, *, peer='other', last_short=15.5, duration=3.8, plus_rows=(plus,)):
+        ordinary.cohort = [([{'content': prefix}], None, None) for prefix in ['public', peer] * 4]
+        return provider._mixed_deadline_turn([short, ordinary, tail, *plus_rows], now, 0,
+            last_short, 9.7, float('-inf'), prefer_ready_piece_four=True, completed_quartet=9.69,
+            bound_piece_wait=True, last_quartet_seconds=duration)
+    assert select(15.55) is tail
+    assert select(15.55, peer='public') is ordinary
+    assert select(15.55, duration=float('inf')) is ordinary
+    assert select(15.55, last_short=6.1) is ordinary
+    assert select(12.5, last_short=12.49) is ordinary
+    assert select(15.55, plus_rows=(plus, ticket('plus', .7, 4))) is plus
+
+
+def test_idle_addressed_history_keeps_busy_overlap_window(monkeypatch):
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    def generate(*args, **kwargs):
+        return 'ok', 'stop'
+    generate.natural_pair = None
+    gate = provider._NaturalPairGate(generate, q, .5, 60, float('inf'), lane='plus', short=False)
+    timings = []
+    monkeypatch.setattr(gate.condition, 'wait_for', lambda pred, limit: timings.append(limit))
+    monkeypatch.setattr(provider, '_PLUS_ONE_PAST_ADDRESSED_WRITER', provider.hashlib.sha256(b'one').hexdigest())
+    for held, system in [(False, 'one'), (True, 'one'), (False, 'default')]:
+        q.held = held
+        gate._collect([([{'content': system}], None, None)], float('inf'))
+    assert timings == [.010, .080, .025]
