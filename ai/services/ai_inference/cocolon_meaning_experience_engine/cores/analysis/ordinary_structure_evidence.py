@@ -40,6 +40,8 @@ def _reading(choice):
     if choice.setting:
         return choice.roots[0]['quote'].rstrip('。．.') + '。'
     if choice.kind == 'wish_action':
+        if choice.roots[0]['field'] == choice.roots[1]['field']:
+            return context + '。' + action + '。'
         ending = '' if action.endswith(('ました', 'ませんでした')) else 'と書いています'
         return f'「{context}」という記録では、{action}{ending}。'
     if choice.kind in ('role_appraisal', 'role_in_setting'):
@@ -251,17 +253,20 @@ def _action_appraisal(topic, choices, records, scenes):
     return title, criterion, description, label, scenes
 
 
-def bind_distinct_strength_titles(nodes, comparisons):
-    """Distinguish repeated captions only for two verified, identical input pairs.
+def bind_distinct_scene_titles(nodes, comparisons):
+    """Distinguish repeated captions using the verified difference between two scenes.
 
-    The graph still rejects duplicate nodes. Match both original fields to
-    each scene so a label never migrates to another record or a partial quote.
+    The graph still rejects duplicate nodes. Match both original passages
+    to each scene so a label never migrates to another record or partial quote.
     """
     for entry in comparisons:
-        if not entry.get('different_strengths'):
-            continue
         scenes = entry['scenes']
-        if len(scenes) != 2 or scenes[0][2] != scenes[1][2] or scenes[0][1] == scenes[1][1]:
+        if len(scenes) != 2 or scenes[0][1] == scenes[1][1]:
+            continue
+        if entry.get('different_strengths'):
+            if scenes[0][2] != scenes[1][2]:
+                continue
+        elif not entry.get('memo_wish_outcomes'):
             continue
         matched = []
         for roots, title, _ in scenes:
@@ -270,9 +275,19 @@ def bind_distinct_strength_titles(nodes, comparisons):
                       and {(r['field'], r['quote']) for unit in node['units'] for r in unit['evidence']} == expected]
             if len(owners) != 1:
                 break
-            matched.append((owners[0], title))
+            # A copied shared wish is not a statement of what happened. Only
+            # replace that exact caption, and only when the same node cites
+            # both sentences of the original memo, including the outcome.
+            if (entry.get('memo_wish_outcomes')
+                    and owners[0]['title'].rstrip('。．.') != roots[0]['quote'].rstrip('。．.')):
+                break
+            matched.append((owners[0], title, roots))
         if len(matched) == 2 and matched[0][0]['title'] == matched[1][0]['title']:
-            for node, title in matched:
+            for node, title, roots in matched:
+                # An empty reading otherwise falls back to the first line
+                # (the wish), losing the separately recorded outcome again.
+                if entry.get('memo_wish_outcomes') and not node['meaning']:
+                    node['meaning'] = '\n'.join(r['quote'] for r in roots)
                 node['title'] = title
 
 
@@ -442,6 +457,15 @@ def _structure(comparison, choices, records=None):
             left, right = (choice.condition for choice in choices)
             description = criterion + f'一方では「{left}」、もう一方では「{right}」と書いています。'
             scenes = [(choice.roots, choice.condition, scene[2]) for choice, scene in zip(choices, scenes)]
+        elif mode == 'wish_action' and any(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
+            # The common wish is already stated in the criterion. Contrast
+            # only the two outcomes and each record's own complete selection.
+            selections = [records.get(c.record, (None, ()))[1] for c in choices]
+            if all(selections) and selections[0] != selections[1]:
+                x, y = (_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in selections)
+                description = criterion + f'「{actions[0]}」という記録には{x}が、「{actions[1]}」という記録には{y}があります。'
+            else:
+                description = criterion + f'一方では「{actions[0]}」、もう一方では「{actions[1]}」と書いています。'
         elif mode in ('topic', 'role_appraisal', 'wish_action'):
             if all(choice.kind == 'observed_after' and _CALM_OUTCOME.search(choice.condition) for choice in choices):
                 criterion += 'どちらの記録にも、その後の落ち着きが書かれています。'
@@ -469,6 +493,8 @@ def _structure(comparison, choices, records=None):
     if (comparison and mode == 'action_appraisal' and choices[0].condition == choices[1].condition
             and choices[0].action == choices[1].action):
         result['different_strengths'] = True
+    if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
+        result['memo_wish_outcomes'] = True
     return result
 
 
@@ -495,7 +521,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
-                                  allow_action_appraisal=False, allow_action_experience=False, pending_appraisals=()):
+                                  allow_action_appraisal=False, allow_action_experience=False,
+                                  allow_memo_experience=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -549,6 +576,18 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     if allow_shared_actor and blocked:
         self_passages = {passage for passage in self_passages if passage[0] not in blocked}
 
+    # A first sentence marked PERSON_WISH must not disqualify a separate
+    # recorded fact in that memo, or stand in for the fact itself.
+    memo_events = set()
+    if allow_memo_experience:
+        for number, quote in decision_passages & wish_passages:
+            # A completed action can be a prefix of a different standalone
+            # wish (参加した / 参加したかった). A disputed action or a
+            # disputed complete field must still block the event.
+            sentences = original_sentences.get(number, ())
+            if not any(other.strip(_STOPS) in quote or (quote in other and other not in sentences)
+                       for other in blocked[number]):
+                memo_events.add((number, quote))
     choices, novel_paths = [], set()
     for choice in ordinary_choices(source, source_material, allow_unpunctuated_reason=allow_unpunctuated_reason,
                                    allow_written_time=allow_written_time, allow_written_order=allow_written_order,
@@ -557,7 +596,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_wish_contrast=allow_wish_contrast, allow_role_in_setting=allow_role_in_setting,
                                    decision_passages=decision_passages & self_passages,
                                    allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
-                                   allow_action_experience=allow_action_experience):
+                                   allow_action_experience=allow_action_experience, memo_events=memo_events):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

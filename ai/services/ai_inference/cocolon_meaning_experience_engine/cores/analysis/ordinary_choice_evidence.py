@@ -466,6 +466,33 @@ def _action_experience(text):
         return 'action_reaction', reaction
 
 
+def _memo_reaction(record, root):
+    """A completed reaction can itself contain the act, e.g. 写真を見て嬉しかった."""
+    from .intent_compiler import _PAST_ARGUMENT
+
+    text = root['quote'].strip(_STOPS)
+    experience = _action_experience(text)
+    if (not experience or experience[0] != 'action_reaction' or not source_context_allows_finite_hints(text)
+            or _UNCERTAIN_CONTEXT.search(text) or _OTHER_ACTOR.search(text) or _NONACTUAL_TIME.search(text)):
+        return None
+    written = experience[1]['topic']
+    target = _PAST_ARGUMENT.match(written)
+    if not target or target['case'] not in ('を', 'に'):
+        return None
+    # Invert only an unambiguous affirmative て/で form of the original
+    # predicate. Keep the actual fragment as the evidence, never a new field.
+    predicate = written[target.end():]
+    forms = {(plain, polite) for plain, polite, *_ in _action_forms()
+             if plain != 'にした' and _te_form(plain) == predicate}
+    if predicate.endswith('して') and _SURU_ACTION.fullmatch(predicate[:-1] + 'た'):
+        forms.add((predicate[:-1] + 'た', predicate[:-1] + 'ました'))
+    if len(forms) != 1:
+        return None
+    pair, = forms
+    return WrittenChoice(record, (root,), text, written, pair, 'action_reaction',
+                         paired_topic=target[0] + pair[0])
+
+
 def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal=False,
                          allow_action_experience=False):
     """Only paired readings can use an unfinished reason or an independently described state."""
@@ -600,7 +627,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
-                     allow_action_experience=False):
+                     allow_action_experience=False, memo_events=()):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -665,6 +692,26 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     record_choices.append(choice)
         thoughts = roots_by_path.get('memo', ())
         actions = roots_by_path.get('memo_action', ())
+        if memo_events and 'memo_action' not in fields and len(thoughts) in (1, 2) and all(thoughts):
+            field, original = fields['memo']
+            number = field['field']
+            full = (number, original.strip(_STOPS))
+            # Do not let the sentence splitter omit a repeated, unquoted or
+            # oversized passage before treating the memo as a complete account.
+            complete = original.strip() == thoughts[0]['quote']
+            if len(thoughts) == 1 and complete and full in memo_events:
+                if reaction := _memo_reaction(record, thoughts[0]):
+                    record_choices.append(reaction)
+            if len(thoughts) == 2:
+                wish, act = thoughts
+                start = original.index(wish['quote']) + len(wish['quote'])
+                gap = original[start:original.index(act['quote'])]
+                complete = not gap.strip() and original.strip() == wish['quote'] + gap + act['quote']
+                separate = ((number, wish['quote'].strip(_STOPS)) in wish_passages
+                            and (number, act['quote'].strip(_STOPS)) in memo_events)
+                if complete and (full in memo_events or separate):
+                    if paired := _wish_with_action(record, wish, act, allow_wish_contrast=allow_wish_contrast):
+                        record_choices.append(paired)
         if thoughts and actions and thoughts[-1] is not None and actions[0] is not None:
             thought, action = thoughts[-1], actions[0]
             thought_text, action_text = thought['quote'], action['quote']
