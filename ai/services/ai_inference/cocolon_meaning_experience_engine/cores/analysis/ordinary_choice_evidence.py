@@ -22,6 +22,7 @@ class WrittenChoice:
     forms: tuple[str, ...]
     kind: str
     role_appraisal: tuple[str, str] | None = None
+    wish_and_performed: tuple[str, bool] | None = None
 
     @property
     def choice(self):
@@ -302,6 +303,38 @@ def _completed_timed_action(record, roots, condition, action, kind):
     return None
 
 
+_WISH_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
+
+
+def _wish_with_action(record, thought, action):
+    """Keep a written wish distinct from whether the person acted on it."""
+    from .intent_compiler import _ARGUMENT
+
+    context = thought['quote'].strip(_STOPS)
+    stated = action['quote'].strip(_STOPS)
+    wish = _SELF.sub('', _WISH_TIME.sub('', context, count=1), count=1)
+    actual = _SELF.sub('', stated, count=1)
+    argument = _ARGUMENT.match(actual)
+    if not argument or argument['case'] != 'を' or not wish.startswith(argument[0]):
+        return None
+    # The complete verb after the identical direct object must be attested
+    # in the past inventory. A shared noun or a wish alone never supplies it.
+    predicate = actual[argument.end():]
+    for plain, polite, negative, negative_polite in _action_forms():
+        if predicate not in (plain, polite, negative, negative_polite):
+            continue
+        stem = argument[0] + polite.removesuffix('ました')
+        if len(stem) > 36 or wish not in (stem + 'たい', stem + 'たいです', stem + 'たかった', stem + 'たかったです'):
+            continue
+        if not _past_forms(stated, ''):
+            return None
+        performed = predicate in (plain, polite)
+        forms = (plain, polite) if performed else (negative, negative_polite)
+        return WrittenChoice(record, (thought, action), context, stated, forms, 'wish_action',
+                             wish_and_performed=(stem + 'たい', performed))
+    return None
+
+
 def _same_role_work(interpretation, action_text):
     """An omitted actor needs the same complete argument and predicate, not a shared noun."""
     from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES
@@ -386,7 +419,7 @@ def _read_adjacent(record, reason, action):
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
-                     self_passages=()):
+                     self_passages=(), wish_passages=()):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -448,8 +481,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
         if thoughts and actions and thoughts[-1] is not None and actions[0] is not None:
             thought, action = thoughts[-1], actions[0]
             thought_text, action_text = thought['quote'], action['quote']
-            # The only cross-field witnesses are explicit connectives at the
-            # actual field boundary. Later actions are independent of this link.
+            # Connectives must be at the actual field boundary. Readings
+            # without one require independent evidence from both fields.
             if (fields['memo'][1].strip().endswith(thought_text)
                     and fields['memo_action'][1].strip().startswith(action_text)):
                 ending = _OPEN_REASON.search(thought_text)
@@ -474,6 +507,10 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                     all((root['field'], root['quote'].strip(_STOPS)) in self_passages
                                         for root in (thought, action)))
                     choice = _role_appraisal_choice(record, thought, action, shared_actor=shared_actor)
+                if (choice is None and wish_passages and len(thoughts) == len(actions) == 1
+                        and all((root['field'], root['quote'].strip(_STOPS)) in wish_passages
+                                for root in (thought, action))):
+                    choice = _wish_with_action(record, thought, action)
                 if choice is not None:
                     record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))

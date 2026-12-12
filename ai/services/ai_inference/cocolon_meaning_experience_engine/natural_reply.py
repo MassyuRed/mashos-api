@@ -3151,6 +3151,7 @@ _PLUS_PRAISED_DIRECTIONS = re.compile(
 _PLUS_LOCATION_DIRECTION_REASON = re.compile(
     r'[^、，。！？\r\n]{2,24}にも[^、，。！？\r\n]{1,24}場所が伝わるか(?:確かめ|確認し)たかった')
 _PLUS_INFERRED_VERIFICATION_DRIVE = re.compile(
+    r'確認できた事実|期待が裏切られ|(?:内側|根底)にある責任感|'
     r'(?:悲しみ|寂しさ|不安)から(?:嬉しさ|うれしさ|喜び)へ|'
     r'(?:期待|目的|願い)が(?:満たされ|達成され)|'
     r'自分自身への(?:厳しさ|期待や不安)|(?:技術や)?完成度への確認欲求|'
@@ -3918,7 +3919,7 @@ def _plus_initial_timed_feeling(scene):
     if reaction is None or _NONFACT.search(event) or _PLUS_ACTION_LINK.search(event):
         return None
     # Retain an explicit report as the occasion the writer received it.
-    message = re.fullmatch(r'(?P<text>[^「」『』、，,。！？\n]{1,36})と伝えられ(?:た|ました)', event)
+    message = re.fullmatch(r'(?P<text>[^「」『』、，,。！？\n]{1,36})(?:と伝えられ|を知らされ)(?:た|ました)', event)
     if (not source_context_allows_finite_hints(scene)
             and not (message and source_context_allows_finite_hints(message['text'], reaction[0]))):
         return None
@@ -3959,6 +3960,68 @@ _PLUS_ACTION_INFERENCE = re.compile(
     r'乗り越え|(?:状況|気持ち)を整理し|不安を和らげ|安心感に(?:つな|包まれ)|'
     r'穏やかな(?:行動|動き)|(?:自然に)?つなが(?:り|って)|平穏な日常|不安を感じながら')
 _PLUS_ROLE_INFERENCE = re.compile(r'前向き|期待|エネルギー|責任の重さ|意欲|緊張|やる気|楽しみ')
+_PLUS_COMMITMENT_REASON = re.compile(
+    r'(?P<choice>[^。！？、，「」『』はがも\r\n]{1,42}を)(?P<verb>断り|辞退し|見送り|取りやめ)ました。\s*'
+    r'(?P<promise>[^。！？「」『』はが\r\n]{2,66}約束を(?:守り|果たし))たかったからです。')
+_PLUS_ASSUMED_EMOTION_CAUSE = re.compile(
+    r'(?:優先する|優先した|大切にする)(?:気持ちで|ことで|ことから)[^。！？\r\n]{0,18}(?:平穏|安心|ほっと|落ち着)')
+_PLUS_PREEMPTED_MEANING = re.compile(
+    r'弱々しい|責任|期待|慰め|警戒|孤独感|関係性|距離|重み|証拠|本当は|からこそ|に違いない|かもしれません')
+
+
+def _open_event_reception(memo):
+    """Keep a pre-question opening within the reported occasion and reaction."""
+    from .emlis_question import (
+        _CONTRASTED_EVENT, _CONVERSATION_EVENT, _CONVERSATION_REACTION, _OPEN_REFLECTION, _REGRETTED_CHOICE,
+    )
+
+    source = memo.rstrip('。．.！!')
+    clauses = re.split(r'[。．.]\s*', source)
+    if len(clauses) not in (1, 2):
+        return None
+    choice = _REGRETTED_CHOICE.fullmatch(source)
+    reflection = _OPEN_REFLECTION.fullmatch(source)
+    if reflection:
+        thought = '思っている' if source.endswith(('思う', '思っている', '思っています')) else '思った'
+        return f'「{reflection["act"]}」と{thought}のですね。'
+    if choice:
+        tense = 'した' if source.endswith(('した', 'しました')) else 'している'
+        degree = choice['degree'] or ''
+        return f'「{choice["act"]}こと」を{degree}後悔{tense}のですね。'
+    event = _CONVERSATION_EVENT.match(clauses[0])
+    contrast = _CONTRASTED_EVENT.fullmatch(source)
+    if len(clauses) == 2:
+        lead, feeling = clauses
+    elif event:
+        lead, feeling = source[:event.end()], source[event.end():]
+    elif contrast:
+        feeling = contrast['response']
+        lead = source[:-len(feeling)]
+    else:
+        return None
+    reaction = _CONVERSATION_REACTION.fullmatch(feeling)
+    if not reaction or (not event and not reaction['unexplained']):
+        return None
+    if event and not event['quote'] and (event['link'] or '').startswith(('時', 'とき', '瞬間', '直後')):
+        return None  # The timed-event path retains any separate authored action.
+    if event and len(clauses) == 1 and not event['link'] and event['ending'] in ('た', 'ました'):
+        lead = lead[:event.start('ending')] + 'て、'
+    lead = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ)(?=[はがも])', 'ご自身', lead)
+    feeling = re.sub(r'^(?:私|わたし|僕|ぼく|自分)は[、，,]?', '', feeling)
+    for polite, plain in (('でした', 'だった'), ('戸惑いました', '戸惑った'), ('りました', 'った'),
+                          ('しました', 'した'), ('ています', 'ている'), ('ありません', 'ない'), ('んです', ''), ('です', '')):
+        if feeling.endswith(polite):
+            feeling = feeling[:-len(polite)] + plain
+            break
+    if len(clauses) == 2:
+        if event and event.end() == len(clauses[0]):
+            lead = lead.removesuffix(event['ending']) + 'て、'
+        elif reaction['unexplained']:
+            opening = lead + ('ね。' if lead.endswith('ました') else 'のですね。')
+            return opening + f'{feeling}という気持ちを、Emlisは受け取りました。'
+        else:
+            return None
+    return lead + re.sub(r'(不安|心配|複雑)だ?$', r'\1な', feeling) + 'のですね。'
 
 
 def preserve_plus_initial_separate_action(reply, request):
@@ -3985,11 +4048,27 @@ def preserve_plus_initial_separate_action(reply, request):
                 and _bounded_structural_action_endpoint(action) and source_context_allows_finite_hints(action)
                 and performed['object'] not in memo)
     if ((not action or separate) and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
-            and not material.get('past_user_records') and source_context_allows_finite_hints(memo)
-            and not re.search(r'もし|ならば|だったら', memo)):
+            and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo)):
+        if (writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+                and (re.search(r'[。！？]\s*\S', visible) or _PLUS_PREEMPTED_MEANING.search(visible))):
+            opening = _open_event_reception(memo)
+            if opening:
+                return replace(reply, text=opening)
+        if not action and '弱々しい' not in memo and re.search(r'弱々しい(?:悲しみ|不安|寂しさ|緊張)', visible):
+            timed = _plus_initial_timed_feeling(memo.rstrip('。．.'))
+            if timed:
+                return replace(reply, text=timed[1])
+        if not action and _PLUS_ASSUMED_EMOTION_CAUSE.search(visible) and source_context_allows_finite_hints(memo):
+            promise = _PLUS_COMMITMENT_REASON.fullmatch(memo)
+            if promise:
+                verb = {'断り': '断った', '辞退し': '辞退した', '見送り': '見送った', '取りやめ': '取りやめた'}
+                return replace(reply, text=(
+                    f"{promise['promise']}たくて、{promise['choice']}{verb[promise['verb']]}のですね。"
+                    "その約束を果たせるといいなと、Emlisも思っています。"))
         from .emlis_question import _PLUS_ROLE_RESPONSE
         role = _PLUS_ROLE_RESPONSE.fullmatch(memo)
-        if role and any(m[0] not in memo + action for m in _PLUS_ROLE_INFERENCE.finditer(visible)):
+        if role and source_context_allows_finite_hints(memo) and any(
+                m[0] not in memo + action for m in _PLUS_ROLE_INFERENCE.finditer(visible)):
             scene = memo.rstrip('。．.')
             if scene.endswith('りました'):
                 scene = scene[:-4] + 'った'
@@ -5051,7 +5130,7 @@ _FREE_TIMED_FEELINGS = re.compile(
 _FREE_EVENING_ACTION = re.compile(
     r'(?P<action>夜[には][一-鿿々ぁ-ゖァ-ヺー]{1,55}を(?:入れ|並べ))ました')
 _FREE_INFERRED_EVENING_CALM = re.compile(
-    r'(?:\A|[。！？\r\n])\s*夜[には][^。！？\r\n]{1,70}(?:穏やか|落ち着|ほっと|安心)'
+    r'(?:\A|[。！？\r\n])\s*夜[には][^。！？\r\n]{1,70}(?:穏やか|落ち着|ほっと|安心|気持ちを整理)'
     r'[^。！？\r\n]{1,30}。')
 
 
@@ -5069,10 +5148,12 @@ def _preserve_free_timed_feelings_and_evening_action(reply, original, visible):
             or not source_context_allows_finite_hints(*feelings.groups(), action)
             or not _FREE_INFERRED_EVENING_CALM.search(visible)):
         return reply
-    return replace(reply, text=(
-        f"昨日は、{feelings['past']}のですね。今朝、{feelings['activity']}たら、"
-        f"{feelings['result']}と聞いて、その喜びがEmlisにも伝わってきました。\n\n"
-        f"{evening['action']}たのですね。"))
+    received = (f"昨日は、{feelings['past']}のですね。今朝、{feelings['activity']}たら、"
+                f"{feelings['result']}と聞いて、その喜びがEmlisにも伝わってきました。")
+    # An invented purpose does not make a separate action part of the feeling.
+    if '気持ちを整理' not in visible or '気持ちを整理' in memo + action:
+        received += f"\n\n{evening['action']}たのですね。"
+    return replace(reply, text=received)
 
 
 _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
@@ -5081,6 +5162,7 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
     r'と(?:言って|話して)いました。\s*(?:私|わたし|僕|ぼく|自分)は[、，]?'
     r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
+    r'(?:との時間|との関係)を大切にしたいと(?:願|思)|'
     r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張|'
     r'誰かの役に立てるかどうか[^。！？\r\n]{0,32}(?:責任感|気にしているその心遣い)')
 _FREE_FIRST_PERSON_SPEAKERS = frozenset({'私', 'わたし', '僕', 'ぼく', '自分', 'わたくし', '俺', 'おれ'})
@@ -7092,6 +7174,8 @@ _COMPACT_FREE_COMPLETED_PERFORMANCE = re.compile(
     r'(?P<played>弾け|吹け|演奏でき)て[、，]?(?:うれ|嬉)しかった(?:です)?')
 _COMPACT_FREE_DAY_RECEPTION = re.compile(
     r'(?:あなた|ご自身|ご本人)の(?:今日|一日)(?:全体)?を[^。！？\r\n]{1,24}感じ')
+_COMPACT_FREE_ADDED_ACHIEVEMENT = re.compile(
+    r'(?:日常|毎日|未来|人生|新しい道)を(?:自ら|自分で)?切り(?:拓|開)')
 _COMPACT_FREE_SADNESS = re.compile(
     r'(?:て|で|から|ので)[、，,]?(?:少し|ちょっと|とても|かなり)?'
     r'(?:寂し|さびし|さみし|悲し|かなし)かった(?:です)?\Z')
@@ -7275,6 +7359,12 @@ def _repair_compact_free_observation(observation, memo, action, emotions, *, fol
             return source.removesuffix('です') + 'のですね。'
     anxiety = _COMPACT_FREE_ANXIETY.fullmatch(source) if emotions == ['不安'] else None
     if anxiety:
+        if (target and target not in source and target in observation and '不安なあなた' in observation
+                and re.search(r'その(?:とき|時|瞬間)', observation)):
+            receipt = _compact_free_anxiety_receipt(anxiety, metadata or {})
+            if re.search(r'お礼を(?:言え|伝えられ)るか$', anxiety['concern']):
+                receipt += 'Emlisも、お礼の気持ちが伝わるといいなと思っています。'
+            return receipt
         # The other field need not have an identifiable object. It cannot
         # complete an unfinished clause about the writer's anxiety.
         if (action and action.rstrip('。') not in source and action.rstrip('。') in observation
@@ -7334,6 +7424,13 @@ def _compact_free_reception(text, request):
                 or (_COMPACT_FREE_ORDERED_FIND.fullmatch(source)
                     and tail.strip() == '見つけてもらえたと聞いて、Emlisもうれしいです。')):
             follow = text[sentences[0].end():]
+    if (_COMPACT_FREE_ADDED_ACHIEVEMENT.search(follow)
+            and not _COMPACT_FREE_ADDED_ACHIEVEMENT.search(original + action)):
+        target = _INITIAL_ACTION_OBJECT.search(action) or _COMPACT_FREE_ACTION_OBJECT_KANA.search(action)
+        if target and target[1] not in original and f'{target[1]}を' in follow:
+            played = _COMPACT_FREE_COMPLETED_PERFORMANCE.fullmatch(original.removesuffix('。'))
+            follow = (f"最初から最後まで{played['played']}たと聞いて、Emlisもうれしいです。"
+                      if played and emotions == ['喜び'] else '')
     repaired = _repair_compact_free_observation(
         observation, original, action, emotions, follow=follow, metadata=metadata)
     if repaired:
@@ -7361,11 +7458,25 @@ def _compact_free_reception(text, request):
             and observation.endswith('寂しく感じました。') and 'Emlis' not in observation):
         observation = observation.removesuffix('寂しく感じました。') + '寂しかったのですね。'
     elif (emotions == ['悲しみ'] and _COMPACT_FREE_SADNESS.search(original.removesuffix('。'))
-            and 'Emlis' not in observation and _COMPACT_FREE_SADNESS_NARRATION.search(observation)):
+            and 'Emlis' not in observation and (_COMPACT_FREE_SADNESS_NARRATION.search(observation)
+                or re.search(r'(?:悲し|かなし|寂し|さびし|さみし)いですね。\Z', observation))):
         observation = original.removesuffix('。').removesuffix('です') + 'のですね。'
     elif emotions == ['不安']:
         anxiety = _COMPACT_FREE_ANXIETY.fullmatch(original.removesuffix('。'))
         if anxiety:
+            # Receiving a concern doesn't put Emlis in the same situation.
+            # Retain specific responses. For a bare claim of shared anxiety,
+            # only wish for an outcome stated in a present, first-person worry.
+            if re.fullmatch(r'\s*Emlis\s*(?:も|は)[、，]?\s*その不安を共有しています。', follow):
+                follow = ''
+                from .natural_reply_cognition import source_context_allows_finite_hints
+                concern = anxiety['concern']
+                if (anxiety['tense'] in (None, 'です') and not re.search(r'[「」『』がは]|もし|なら', concern)
+                        and source_context_allows_finite_hints(concern)):
+                    if concern.endswith(('乗り換えに間に合うか', '乗換に間に合うか')):
+                        follow = 'Emlisも、無事に乗り換えられるといいなと思っています。'
+                    elif concern.endswith(('をすぐに見つけられるか', 'をすぐ見つけられるか')):
+                        follow = 'Emlisも、すぐに見つかるといいなと思っています。'
             if (observation == original or ('Emlis' not in observation
                     and re.search(r'か[、，,]?(?:少し|ちょっと|とても|かなり)?不安(?:です|でした|ですね)。\Z', observation))):
                 address = 'あなた、' if observation.startswith('あなた、') and not original.startswith('あなた、') else ''

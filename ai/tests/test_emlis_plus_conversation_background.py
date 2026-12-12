@@ -1,0 +1,135 @@
+"""A direct remark, an unexplained reaction and a regretted choice need different questions."""
+import json
+
+import pytest
+
+from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+from test_emlis_natural_question_application import natural_questions, qdb
+from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_q2_application import answer, run
+
+
+@pytest.mark.parametrize('memo,action,expected', [
+    ('上司に「任せるよ」と言われて、少し不安でした。', '', '「任せるよ」という言葉を、どう受け取りましたか？'),
+    ('友達から「大丈夫だよ」って言われたけど、なぜか寂しかった。', '', '「大丈夫だよ」という言葉を、どう受け取りましたか？'),
+    ('同僚に「手伝うよ」と言われました。なんとなく引っかかっています。', '', '「手伝うよ」という言葉を、どう受け取りましたか？'),
+    ('今日、友人に誘われて少し戸惑いました。', '', '今日、友人に誘われたとき、どんなことが心に残りましたか？'),
+    ('先輩に手伝いを頼まれて、少し不安でした。', '水筒を棚に戻しました。', '先輩に手伝いを頼まれたとき、どんなことが心に残りましたか？'),
+    ('後輩に相談されました。少しモヤモヤしました。', '', '後輩に相談されたとき、どんなことが心に残りましたか？'),
+    ('今日、仕事を頼まれました。少し気が重いです。', '', '今日、仕事を頼まれたとき、どんなことが心に残りましたか？'),
+    ('週末の当番を引き受けたことを後悔しています。', '', '「週末の当番を引き受けたこと」を後悔しているのは、どんな理由からですか？'),
+    ('予定を確認せずに返事をしてしまったことを後悔しています。', '', '返事をしたとき、予定のことは頭にありましたか？'),
+    ('仕事の依頼を引き受けなければよかったと思っています。', '', '「仕事の依頼を引き受けなければよかった」と思ったのは、どんな理由からですか？'),
+    ('昨日、久しぶりに友達に会ったけど、なんだか寂しかったです。', '',
+     '「なんだか寂しかったです」という気持ちについて、何か思い当たることはありますか？'),
+    ('試験に受かりました。なぜか嬉しくありません。', '',
+     '「なぜか嬉しくありません」という気持ちについて、何か思い当たることはありますか？'),
+    ('私が仕事を頼まれました。少し不安です。', '', '「私が仕事を頼まれた」という場面で、どんなことが心に残りましたか？'),
+    ('先輩にも仕事を頼まれました。少し不安です。', '', '先輩にも仕事を頼まれたとき、どんなことが心に残りましたか？'),
+    ('私が当番を断ったことを後悔しています。', '', '「私が当番を断ったこと」を後悔しているのは、どんな理由からですか？'),
+])
+@pytest.mark.parametrize('operation', ('answer', 'skip', 'free'))
+def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, monkeypatch, memo, action, expected, operation):
+    user, entry, _, _ = natural_questions(tier='free' if operation == 'free' else 'plus', memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [entry, action])
+    calls = []
+
+    async def provider(request):
+        body = json.loads(request.material_json)
+        calls.append(body)
+        text = 'そのときのことを聞かせてくださったんですね。'
+        if body.get('current_answers'):
+            text = '自分で決める時間がほしかったのですね。'
+        return NaturalReply(text, 'synthetic-single-provider', request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    start = run(owner.start(user, entry))
+    assert run(owner.get(user, entry)) == start
+    if operation == 'free':
+        assert start['issued_count'] == 0 and start['pending_question'] is None
+        return
+    assert start['issued_count'] == 1
+    question = start['pending_question']
+    assert question['text'] == expected
+    if operation == 'answer':
+        authored = '自分で決める時間がほしかったからです。'
+        final = run(answer(owner, user, start, authored))
+        item, = [item for item in final['timeline'] if item['kind'] == 'ANSWER']
+        assert (item['question_id'], item['text']) == (question['question_id'], authored)
+        assert '自分で決める時間' in final['current_observation']['text']
+    else:
+        final = run(owner.action(user, start['thread_id'], action='skip', expected_revision=start['revision'],
+                                 idempotency_key='skip-meaning', question_id=question['question_id']))
+        assert not any(item['kind'] == 'ANSWER' for item in final['timeline'])
+        assert not calls[-1].get('current_answers')
+    assert (final['issued_count'], final['state'], final['pending_question']) == (1, 'COMPLETED', None)
+    assert run(owner.get(user, entry)) == final and len(calls) == 2
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('上司に「任せるよ」と言われて、少し不安でした。初めてだったからです。', ''),
+    ('上司に「任せるよ」と言われて、少し不安でした。', 'その理由は、期限が明日だからです。'),
+    ('上司に「任せるよ」と言われて、少し不安でした。', '不安を消すために予定を立てました。'),
+    ('上司に「任せるよ」と言われて嬉しかったです。', ''),
+    ('母が「大丈夫だよ」と言われて少し不安でした。', ''),
+    ('家族から「少し不安でした」と言われました。', ''),
+    ('妹は「手伝うよ」と言われて少し戸惑ったそうです。', ''),
+    ('妹が仕事を断ったことを後悔しています。', ''),
+    ('いとこが当番を断ったことを後悔しています。', ''),
+    ('佐藤が当番を断ったことを後悔しています。', ''),
+    ('伯父は仕事を頼まれました。少し不安です。', ''),
+    ('週末の当番を引き受けたことを後悔しています。家族との予定があったからです。', ''),
+    ('来週の発表会に誘われたら不安になりそうです。', ''),
+    ('「任せるよ」と言われた友人が少し不安でした。', ''),
+    ('先輩に相談されました。別の出来事で気が重いです。', ''),
+    ('仕事の依頼を引き受けなければよかったと思っていません。', ''),
+    ('試験に受かりました。とてもうれしかったです。', ''),
+    ('試験に受かりました。なぜか寂しかったです。', '友人と離れるからです。'),
+    ('妹が試験に受かりました。なぜか寂しかったです。', ''),
+])
+def test_does_not_infer_an_open_meaning_from_a_known_cause_or_someone_else(natural_questions, monkeypatch, qdb, memo, action):
+    user, entry, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [entry, action])
+
+    async def provider(request):
+        return NaturalReply('お話しくださったことを受け取りました。', 'synthetic-single-provider', request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(owner.start(user, entry))
+    assert result['issued_count'] == 0 and result['pending_question'] is None
+    assert run(owner.get(user, entry)) == result
+
+
+@pytest.mark.parametrize(('memo', 'expected'), [
+    ('友人に誘われました、少し不安でした。', '友人に誘われて、少し不安だったのですね。'),
+    ('友人に誘われたけど、なぜか寂しかったんです。', '友人に誘われたけど、なぜか寂しかったのですね。'),
+    ('上司に「任せるよ」と言われて、少し不安でした。', '上司に「任せるよ」と言われて、少し不安だったのですね。'),
+    ('友達から「大丈夫だよ」って言われたけど、なぜか寂しかった。', '友達から「大丈夫だよ」って言われたけど、なぜか寂しかったのですね。'),
+    ('同僚に「手伝うよ」と言われました。なんとなく引っかかっています。', '同僚に「手伝うよ」と言われて、なんとなく引っかかっているのですね。'),
+    ('今日、友人に誘われて少し戸惑いました。', '今日、友人に誘われて少し戸惑ったのですね。'),
+    ('先輩に手伝いを頼まれて、少し不安でした。', '先輩に手伝いを頼まれて、少し不安だったのですね。'),
+    ('後輩に相談されました。少しモヤモヤしました。', '後輩に相談されて、少しモヤモヤしたのですね。'),
+    ('今日、仕事を頼まれました。少し気が重いです。', '今日、仕事を頼まれて、少し気が重いのですね。'),
+    ('週末の当番を引き受けたことを少し後悔しています。', '「週末の当番を引き受けたこと」を少し後悔しているのですね。'),
+    ('予定を確認せずに返事をしてしまったことを後悔しています。', '「予定を確認せずに返事をしてしまったこと」を後悔しているのですね。'),
+    ('仕事の依頼を引き受けなければよかったと思っています。', '「仕事の依頼を引き受けなければよかった」と思っているのですね。'),
+    ('昨日、久しぶりに友達に会ったけど、なんだか寂しかったです。', '昨日、久しぶりに友達に会ったけど、なんだか寂しかったのですね。'),
+    ('試験に受かりました。なぜか嬉しくありません。', '試験に受かりましたね。なぜか嬉しくないという気持ちを、Emlisは受け取りました。'),
+])
+def test_pre_question_never_fills_in_the_missing_interpretation(memo, expected):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReplyInput, QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_plus_initial_separate_action,
+    )
+
+    def response(stage, draft):
+        writer = {'records': [{'scope': 'CURRENT_INPUT'}], 'source_context_version': SOURCE_CONTEXT_VERSION,
+                  'response_purpose': {'stage': stage}}
+        request = NaturalReplyInput('source', json.dumps({'current': {'memo': memo}}),
+                                    writer_material_json=json.dumps(writer))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, 'source')
+        return preserve_plus_initial_separate_action(reply, request).text
+
+    draft = '伝えてくださったのですね。責任や期待を背負っていた証拠ですね。'
+    assert response('PRE_QUESTION', draft) == expected
+    assert response('PRE_QUESTION', expected) == expected
+    assert response('REFINED', draft) == draft

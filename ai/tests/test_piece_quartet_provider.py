@@ -33,6 +33,31 @@ def piece_packet(owner, *, slots=1, deadline=None):
     return packet
 
 
+def unplanned_packet(owner, *, slots=1, memo_only=False):
+    packet = piece_packet(owner, slots=slots)
+    messages = packet["messages"]
+    material = json.loads(messages[1]["content"])
+    control = material["control"]
+    del control["content_selection"]
+    control.update(model_body_only=True, source_selections_are_not_written_propositions=True,
+                   authorship="USER_OWNED_COCOLON_SHAPED", language="ja", block_partition=[])
+    if memo_only:
+        control["original_memo_only"] = True
+        messages[0]["content"] = "alternate memo only"
+    memo = ""
+    for slot in control["field_slots"].values():
+        if memo:
+            memo += "\n"
+        start = len(memo)
+        memo += slot["literal"]
+        span = dict(source_id=owner, field_path="memo", scalar_start=start, scalar_end=len(memo))
+        control["block_partition"].append(span)
+        slot.update(span)
+    material["sources"][0].update(original=dict(id=owner, memo=memo), text_fields=dict(memo=memo))
+    messages[1]["content"] = json.dumps(material)
+    return packet
+
+
 def source_body(messages):
     control = json.loads(messages[1]["content"])["control"]
     return json.dumps({"field_blocks": {key: value["literal"]
@@ -90,7 +115,9 @@ def assert_bodies(packets, responses):
 
 
 @pytest.mark.parametrize(("wide", "expected"), [(False, [2, 2]), (True, [4])])
-def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide, expected):
+@pytest.mark.parametrize("unplanned", [False, True])
+def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide, expected, unplanned):
+    monkeypatch.setattr(provider, "_PIECE_MEMO_ONLY_SHA256", sha256(b"alternate memo only").hexdigest())
     monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
     gen = FakePiece()
     options = dict(api_key="analysis-test", model_name="analysis", deadline=float("inf"),
@@ -101,7 +128,11 @@ def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide,
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        packets = [piece_packet(f"owner-{i}", slots=1 + i % 3) for i in range(4)]
+        if unplanned:
+            packets = [unplanned_packet(f"owner-{i}", slots=count, memo_only=i >= 2)
+                       for i, count in enumerate((1, 2, 2, 1))]
+        else:
+            packets = [piece_packet(f"owner-{i}", slots=1 + i % 3) for i in range(4)]
         responses = parallel(server.server_port, packets)
         assert_bodies(packets, responses)
         assert [len(batch) for batch in gen.batches] == expected
@@ -114,6 +145,35 @@ def test_piece_quartet_http_uses_distinct_source_slot_schemas(monkeypatch, wide,
         server.shutdown()
         thread.join(2)
         server.server_close()
+
+
+def test_unplanned_quartet_requires_exact_saved_spans(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    messages = unplanned_packet("owner", slots=2)["messages"]
+    material = json.loads(messages[1]["content"])
+    assert provider._wide_piece_source_id(messages, material) == "owner"
+    for path, value in (
+            (("control", "content_selection"), None),
+            (("control", "model_body_only"), False),
+            (("control", "source_selections_are_not_written_propositions"), False),
+            (("control", "authoring_constraints"), {}),
+            (("control", "block_partition"), []),
+            (("control", "block_partition", 0, "source_id"), "other"),
+            (("control", "block_partition", 0, "scalar_start"), False),
+            (("control", "block_partition", 1, "scalar_end"), 999),
+            (("control", "field_slots", "memo_0", "scalar_start"), False),
+            (("control", "field_slots", "memo_1", "literal"), "other"),
+            (("sources", 0, "original", "id"), "other"),
+            (("sources", 0, "text_fields", "memo"), "other")):
+        changed = deepcopy(material)
+        target = changed
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        assert provider._wide_piece_source_id(messages, changed) is None, path
+    source = material["sources"][0]
+    source["original"]["memo"] = source["text_fields"]["memo"] = source["original"]["memo"].replace("\n", "文")
+    assert provider._wide_piece_source_id(messages, material) is None
 
 
 def test_source_stage_and_prefill_admission(monkeypatch):
@@ -179,19 +239,17 @@ def test_three_slot_quartet_preserves_decode_budget_and_pair_fallback(monkeypatc
         assert blocked.value.fallback_rows == 2 and not blocked.value.started
 
 
-def test_quartet_parser_padding_and_timeout_do_not_change_peer_completion(monkeypatch):
-    prefixes = [object() for _ in range(4)]
+def test_quartet_parser_padding_and_timeout_do_not_change_peer_completion():
     visible = [[0, 20], [21, 22], [0, 23], [24, 25]]
     seen = []
 
-    def choices(prefix, batch, sent, blocked, invalid):
-        index = prefixes.index(prefix)
+    def choices(index, batch, sent):
         assert batch == 0 and sent[:2] == visible[index]
         seen.append(index)
         return [index + 1, 9]
 
-    monkeypatch.setattr(provider, "semantic_free_text_tokens", choices)
-    allow = provider._piece_pair_prefix(prefixes, 2, {9}, {0})
+    prefixes = [lambda b, s, i=i: choices(i, b, s) for i in range(4)]
+    allow = provider._piece_pair_prefix(prefixes, 2, {9}, {0}, make_indices=tuple)
     for i, prompt in enumerate(visible):
         assert allow(i, prompt) == [i + 1, 9]
     assert allow(0, visible[0] + [9]) == [9]
@@ -232,3 +290,29 @@ def test_quartet_output_budget_retries_only_that_piece():
     for i, ((visible, finish), headers) in enumerate(outputs):
         assert (visible, finish) == (source_body(packets[i]["messages"]), "stop")
         assert headers == {} if i == 2 else headers["X-Emlis-Batch-Size"] == "4"
+
+
+def test_piece_indices_are_row_local_and_refreshed_on_changed_tokens():
+    options = list(range(5000))
+    calls, builds = [], []
+    def parser(batch, sent):
+        calls.append(tuple(sent))
+        return [1, 2, 3] if sent[-1] == 9 else options
+    def convert(tokens):
+        builds.append(tuple(tokens))
+        return builds[-1]
+    allow = provider._piece_pair_prefix([parser, parser], 1, {5500}, {0, 4}, make_indices=convert)
+    first = allow(0, [42])
+    assert first == tuple(x for x in options if x not in (0, 4))
+    assert allow(1, [43]) == first and len(builds) == 2
+    assert allow(0, [42, 8]) is first
+    assert allow(0, [42, 8, 9]) == [1, 2, 3]
+    assert allow(0, [42, 8, 9, 1]) is first and len(builds) == 2
+    options[-1] = 5100
+    assert allow(0, [42, 8, 9, 1, 2])[-1] == 5100 and len(builds) == 3
+    assert len(calls) == 6
+    with pytest.raises(provider._PairDoesNotFit):
+        allow(0, [42, 8, 9, 1, 2, 4999])
+    with pytest.raises(provider._PairDoesNotFit):
+        allow(1, [43, 4])
+    assert first[-1] == 4999
