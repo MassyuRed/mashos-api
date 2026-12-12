@@ -4098,6 +4098,9 @@ def _receive_open_setting(original, visible, *, before_question):
 
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
     action = (original.get('memo_action') or '').strip().removesuffix('。')
+    received = _receive_action_reaction(original, visible, before_question=before_question)
+    if received:
+        return received
     if action and not before_question:
         received = _receive_authored_reaction(original, visible, answer=action)
         if received:
@@ -4161,6 +4164,18 @@ def _receive_open_setting(original, visible, *, before_question):
     return opening if before_question else opening + 'Emlisは、その不安が少しでも和らぐといいなと思っています。'
 
 
+def _plain_reaction(feeling):
+    feeling = re.sub(r'^(?:私|わたし|僕|ぼく|自分)は[、，,]?', '', feeling)
+    for polite, plain in (('ありませんでした', 'なかった'), ('ありません', 'ない'),
+                          ('落ち着きませんでした', '落ち着かなかった'), ('落ち着きません', '落ち着かない'),
+                          ('ませんでした', 'なかった'), ('ません', 'ない'),
+                          ('でした', 'だった'), ('戸惑いました', '戸惑った'), ('りました', 'った'),
+                          ('しました', 'した'), ('ています', 'ている'), ('んです', ''), ('です', '')):
+        if feeling.endswith(polite):
+            return feeling[:-len(polite)] + plain
+    return feeling
+
+
 def _open_event_reception(memo, *, separate_reaction=False):
     """Preserve the reported occasion, timing and the writer's own reaction."""
     from .emlis_question import (
@@ -4222,15 +4237,7 @@ def _open_event_reception(memo, *, separate_reaction=False):
     when = _CONVERSATION_TIME.match(feeling)
     if when and event and len(clauses) == 2 and event.end() == len(clauses[0]):
         feeling = feeling[when.end():]
-    feeling = re.sub(r'^(?:私|わたし|僕|ぼく|自分)は[、，,]?', '', feeling)
-    for polite, plain in (('ありませんでした', 'なかった'), ('ありません', 'ない'),
-                          ('落ち着きませんでした', '落ち着かなかった'), ('落ち着きません', '落ち着かない'),
-                          ('ませんでした', 'なかった'), ('ません', 'ない'),
-                          ('でした', 'だった'), ('戸惑いました', '戸惑った'), ('りました', 'った'),
-                          ('しました', 'した'), ('ています', 'ている'), ('んです', ''), ('です', '')):
-        if feeling.endswith(polite):
-            feeling = feeling[:-len(polite)] + plain
-            break
+    feeling = _plain_reaction(feeling)
     if len(clauses) == 2:
         if event and event.end() == len(clauses[0]):
             lead = lead.removesuffix(event['ending'])
@@ -6096,6 +6103,156 @@ def _receive_pending_intention(reply, visible, current):
     return reply
 
 
+_OTHER_PERSONS_EXPECTATION = re.compile(
+    r'(?P<person>姉|妹|兄|弟|父|母|友人|同僚)は「(?P<activity>[^はがも。！？、，「」『』\s]{2,36}[うくぐすつぬぶむる])'
+    r'のが楽しみ(?:です)?」と(?:言って|話して)いました。\s*(?:私|わたし|僕)は[、，]?'
+    r'(?P<concern>乗り換え|乗り継ぎ|手続き|受付|準備)が心配です。?')
+_SEPARATE_HANDOVER = re.compile(r'[^はがもにを。！？、，「」『』\s]{1,24}を渡しました。?')
+_PERSONAL_TASK_FIRST = re.compile(
+    r'(?P<task>自分の(?:作業|仕事|課題|準備))を先に(?P<verb>終え|済ませ|片付け)たいと思っていました。?')
+_ROLE_ACCEPTED = re.compile(
+    r'(?P<person>同僚|先輩|後輩|上司|友人)に(?P<role>[^はがもにを。！？、，「」『』\s]{1,30}(?:係|役|司会))'
+    r'を頼まれて[、，]?引き受けました。?')
+_VENUE_CONCERN = re.compile(
+    r'(?P<place>[^はがも。！？、，「」『』\s]{1,25}(?:講堂|会場|教室|部屋|ホール|体育館))では[、，]?'
+    r'(?P<subject>声|音|歌声)が届くか心配です。?')
+_SEPARATE_REHEARSAL = re.compile(r'[^はがも。！？、，「」『』\s]{1,28}の練習をしました。?')
+_EARLIER_DEADLINE = re.compile(
+    r'(?P<then>昨日の朝|昨日の夕方|昨夜|昨日|一昨日)は[、，]?(?P<concern>[^はがも。！？、，「」『』\s]{2,28}が間に合うか)'
+    r'不安でした。\s*今は[、，]?ほっとしています。?')
+_REPORTED_COMPLETION = re.compile(
+    r'(?P<time>今朝|今日|昼過ぎ|午前中)[、，]?(?P<work>[^はがもを。！？、，「」『』\s]{1,24}を'
+    r'(?:並べ|運び|書き|送り|届け|読み|作り|まとめ))終えました。?')
+
+
+def _independent_scene(current):
+    """Read the two original fields without assigning a motive to the action."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (current.get('memo') or '').strip()
+    action = (current.get('memo_action') or '').strip()
+    if not action:
+        return None
+    if current.get('emotions') == ['不安']:
+        pairs = ((_OTHER_PERSONS_EXPECTATION, _SEPARATE_HANDOVER),
+                 (_PERSONAL_TASK_FIRST, _ROLE_ACCEPTED), (_VENUE_CONCERN, _SEPARATE_REHEARSAL))
+    elif current.get('emotions') == ['平穏']:
+        pairs = ((_EARLIER_DEADLINE, _REPORTED_COMPLETION),)
+    else:
+        return None
+    for thought, event in pairs:
+        view = thought.fullmatch(memo)
+        if not view:
+            continue
+        done = event.fullmatch(action)
+        if done and source_context_allows_finite_hints(*view.groups(), *done.groups(), action):
+            return view, done
+    return None
+
+
+_SCENE_INFERENCES = {
+    _OTHER_PERSONS_EXPECTATION: re.compile(
+        r'を抱えながら|気遣|支えよう|交錯|Emlis\s*の心|家族愛|見守る優しさ|'
+        r'(?:妹|姉|兄|弟|父|母|友人|同僚)(?:さん|の方)?(?:のほう)?[はが][、，]?'
+        r'(?:(?:乗り換え|乗り継ぎ|手続き|受付|準備)(?:のこと)?[がを])?(?:とても|少し)?(?:心配|不安)'),
+    _PERSONAL_TASK_FIRST: re.compile(
+        r'後回し|敬意|焦り|優先順位|ペースが|喜んで|引き受けたことで|断れな|責任感|犠牲'),
+    _VENUE_CONCERN: re.compile(
+        r'届かなかった|届いていない|練習(?:を続け|の中|をされたとき)|弱め|強め|心の奥|'
+        r'少し和らいだ|不安を抱えながら|練習することに'),
+    _EARLIER_DEADLINE: re.compile(
+        r'長い間|乗り越え|準備が(?:整った|完了)|強い平穏|今朝は[^。！？]{0,36}不安|'
+        r'行動へと|消えていった|努力があったから'),
+}
+
+
+def _matching_earlier_scene(current, scene, prior):
+    """Require the same concern or role, not just a matching category or intensity."""
+    from publish_governance import parse_iso_utc
+
+    earlier = prior['original']
+    past_at = parse_iso_utc(earlier.get('created_at'))
+    current_at = parse_iso_utc(current.get('created_at'))
+    view, done = scene
+    if (prior.get('answers') or not past_at or not current_at or past_at >= current_at
+            or not current.get('category') or earlier.get('category') != current['category']):
+        return None
+    emotion = '喜び' if view.re is _PERSONAL_TASK_FIRST else '不安'
+    degree = _selected_emotion_degree(earlier, emotion)
+    if earlier.get('emotions') != [emotion] or not degree:
+        return None
+    memo = (earlier.get('memo') or '').strip().removesuffix('。')
+    action = (earlier.get('memo_action') or '').strip()
+    if view.re is _PERSONAL_TASK_FIRST:
+        if memo == done['role'] + 'をやってみたいと思っていました' and action == done[0]:
+            return degree, None
+    elif view.re is _EARLIER_DEADLINE:
+        if (memo == view['concern'] + '不安です' and
+                re.fullmatch(r'[^をがはも。！？、，,「」『』\s]{1,30}を(?:選び|用意し|見|買い)ました。?', action)):
+            return degree, None
+    else:
+        previous = _independent_scene(earlier)
+        if (not previous or previous[0].re is not view.re
+                or degree == _selected_emotion_degree(current, '不安')):
+            return None
+        past, previous_action = previous
+        if view.re is _OTHER_PERSONS_EXPECTATION and view.groups() == past.groups():
+            return degree, None
+        if (view.re is _VENUE_CONCERN and past['subject'] == view['subject']
+                and previous_action[0] == done[0] and past['place'] != view['place']):
+            return degree, past['place']
+    return None
+
+
+def _receive_independent_scene(reply, visible, current, scene, prior):
+    """Repair only an unsupported claim about whose feeling, time, setting or purpose it was."""
+    view, done = scene
+    degree = _selected_emotion_degree(current, current['emotions'][0])
+    if (not degree or not any(match[0] not in view[0] + done[0]
+                              for match in _SCENE_INFERENCES[view.re].finditer(visible))
+            or re.search(r'とは限ら|わけでは|とは言え|と決めつけ|かどうかは', visible)):
+        return reply
+    if prior:
+        earlier = _matching_earlier_scene(current, scene, prior[0])
+        if not earlier:
+            return reply
+        then, place = earlier
+    if view.re is _OTHER_PERSONS_EXPECTATION:
+        person = _DECISION_RELATIVES[view['person']]
+        opening = f'{person}は{view["activity"]}のが楽しみだと話していて、'
+        if prior:
+            opening += f'ご自身は{view["concern"]}のことが、前の記録では{then}心配で、今回は{degree}心配なのですね。'
+        else:
+            opening += f'ご自身は{view["concern"]}のことが{degree}心配なのですね。'
+        follow = f'{view["concern"]}がうまくいくよう、Emlisも願っています。'
+    elif view.re is _PERSONAL_TASK_FIRST:
+        wish = f'ご{view["task"]}を先に{view["verb"]}たい'
+        if prior:
+            joy = '大きな' if then == 'とても' else '少しの'
+            opening = (f'前の記録では、{done["role"]}をやってみたいという思いと、{joy}喜びが伝わってきました。'
+                       f'今回も引き受けた一方で、{wish}と思っていたのですね。')
+        else:
+            opening = (f'{done["person"]}に頼まれて{done["role"]}を引き受けた一方で、'
+                       f'{wish}と思っていたのですね。')
+        follow = f'{degree}不安な今、ご{view["task"]}にも時間がとれるよう、Emlisも願っています。'
+    elif view.re is _VENUE_CONCERN:
+        if prior:
+            opening = (f'{view["subject"]}が届くか、前に書いてくださった{place}では{then}心配で、'
+                       f'今回の{view["place"]}では{degree}心配なのですね。')
+        else:
+            opening = f'{view["place"]}では{view["subject"]}が届くか、{degree}心配なのですね。'
+        follow = f'その{view["subject"]}が遠くまで届くといいなと、Emlisも思います。'
+    else:
+        if prior:
+            opening = (f'前の記録では、{view["concern"]}、{then}不安だと聞いていました。'
+                       f'{view["then"]}も不安で、')
+        else:
+            opening = f'{view["then"]}は{view["concern"]}不安で、'
+        opening += f'今は{"心から" if degree == "とても" else degree}ほっとしているのですね。'
+        follow = f'{done["time"]}、{done["work"]}終えたと聞けて、Emlisもうれしいです。'
+    return replace(reply, text=opening + follow)
+
+
 def _receive_written_appraisal(reply, request, material, *, free_reception):
     """Repair invented explanations, retaining the current and prior scopes."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -6104,7 +6261,8 @@ def _receive_written_appraisal(reply, request, material, *, free_reception):
     reading = _single_written_appraisal(current, reception=True)
     distinct = _distinct_feeling_targets(current)
     pending = any(word in (current.get('memo_action') or '') for word in ('まだ', 'つもり', '予定'))
-    if (not reading and not distinct and not pending) or not request.writer_material_json:
+    scene = _independent_scene(current) if not (reading or distinct or pending) else None
+    if not (reading or distinct or pending or scene) or not request.writer_material_json:
         return reply
     writer = json.loads(request.writer_material_json)
     prior = material.get('past_user_records') or ()
@@ -6120,6 +6278,12 @@ def _receive_written_appraisal(reply, request, material, *, free_reception):
     visible = _top_level_text(reply.text)
     if not visible:
         return reply
+    if scene:
+        if ((prior and records[1]['scope'] != 'PAST_RECORD')
+                or any(r.get('active_state') != 'RESOLVED' or r.get('unknowns') or r.get('annotations')
+                       for r in records)):
+            return reply
+        return _receive_independent_scene(reply, visible, current, scene, prior)
     if distinct:
         if not prior:
             return _receive_distinct_feeling_targets(reply, visible, current, distinct)
@@ -7956,6 +8120,88 @@ def _setting_after_question(original, prompt, draft, answer):
 
 
 _INFERRED_REACTION = re.compile(r'喜び|重たい|焦点|評価として|緊張|悔しさ|心の奥|弱さ|内側の動き')
+_ADDED_ACTION_LINK = re.compile(
+    r'その瞬間|その直後|直後に|ながら|心が軽く|書き留め|言葉に留め|整理にな|普段|'
+    r'心も体も|過去を|今と違う|心待ち|きっかけ|気づき|懐かしさ|余韻|単なる|特別な|正体')
+
+
+def _receive_action_reaction(original, draft, *, before_question=False, prompt=None, answer=None):
+    """Reflect a time reference only if written. A separate action never supplies the reason."""
+    from .emlis_question import _ACTION_LINK, _CONVERSATION_REACTION, _open_action_reaction
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    selected = original.get('emotions')
+    if selected not in (['不安'], ['悲しみ']):
+        return None
+    memo = (original.get('memo') or '').strip().rstrip('。．.！!')
+    action = (original.get('memo_action') or '').strip().rstrip('。．.')
+    material = memo + action + (answer or '')
+    if not ((before_question and re.search(r'[。！？]\s*\S', draft))
+            or (action and not _ACTION_LINK.match(memo)
+                and re.search(r'とき|時に|瞬間|ことで|[ただ](?:後|あと|から|ため)', draft))
+            or any(m[0] not in material for pattern in (
+                _ADDED_ACTION_LINK, _INFERRED_REACTION, _PLUS_PREEMPTED_MEANING, _UNWRITTEN_RECEPTION)
+                   for m in pattern.finditer(draft))):
+        return None
+    scene = _open_action_reaction(memo, action)
+    if prompt and (not scene or prompt != scene[2]):
+        return None
+    actor = ''
+    if not scene and not prompt and not before_question:
+        # A known cause can already be in the second sentence or the
+        # action field. Another person's act is not the writer's own.
+        relative = re.fullmatch(r'([^。！？、，,]{1,4})が(.+)', action)
+        if relative and relative[1] in _DECISION_RELATIVES:
+            scene = _open_action_reaction(memo, relative[2])
+            if not scene or not scene[0]:
+                return None
+            actor = _DECISION_RELATIVES[relative[1]] + 'が'
+        elif not action and memo.count('。') == 1:
+            thought, answer = memo.split('。')
+            scene = _open_action_reaction(thought, '')
+        elif action and action.endswith(('からです', 'からだ')):
+            reaction = _CONVERSATION_REACTION.fullmatch(memo)
+            if reaction and reaction['unexplained']:
+                scene, answer, action = ('', memo, ''), action, ''
+    if not scene:
+        return None
+    when, statement, _ = scene
+    feeling = re.sub(r'(不安|心配|複雑)だ?$', r'\1な', _plain_reaction(statement))
+    degree = _selected_emotion_degree(original, selected[0])
+    emotion = '不安な' if selected == ['不安'] else '悲しい'
+    independent = f'「{action}」' if action.endswith('ました') else action
+    if answer:
+        reason = re.fullmatch(r'([^「」『』。！？?、，,\r\n]{2,60})から(?:です|だ)[。．.]?', answer.strip())
+        if not reason or _WRITER_RELATIVE_REASON.search(reason[1]):
+            return None
+        # Preserve an explicitly tentative perception, including its
+        # qualifier, without asserting the suspected mistake occurred.
+        if not source_context_allows_finite_hints(reason[1]):
+            tentative = re.fullmatch(r'([^はがも\s]{1,32})を間違えた気がした', reason[1])
+            if not tentative or not source_context_allows_finite_hints(tentative[1]):
+                return None
+        uncertainty = _CONVERSATION_REACTION.fullmatch(statement)['unexplained']
+        feeling = feeling.removeprefix(uncertainty).lstrip('、，,')
+        anchor = when + 'に' if when else ''
+        opening = f'{anchor}{feeling}のは、{reason[1]}からなのですね。'
+        if action and not when:
+            return opening + f'{independent}というお話も、{degree}{emotion}お気持ちも、Emlisに伝わりました。'
+        if when and not degree and selected[0].rstrip('み') in feeling:
+            return opening + 'そのときのことを、理由まで聞かせてくださってありがとうございます。'
+        return opening + f'{degree}{emotion}お気持ちも聞かせてくださって、ありがとうございます。'
+    if before_question:
+        # The question already names the reaction and any explicit time
+        # reference. Do not repeat them or imply an unwritten connection.
+        if when:
+            return f'{degree}{emotion}お気持ちが、Emlisにも伝わりました。'
+        return f'{independent}というお話も、{degree}{emotion}お気持ちも、Emlisに伝わりました。'
+    if not when:
+        # No temporal connective between the two fields, including on a skip.
+        opening = action + ('ね。' if action.endswith('ました') else 'のですね。')
+        return opening + f'「{statement}」という言葉も、{degree}{emotion}お気持ちも、Emlisは受け止めています。'
+    subject = 'あなたは' if actor else ''
+    opening = f'{actor}{when}、{subject}{feeling}のですね。'
+    return opening + f'{degree}{emotion}お気持ちも、Emlisは受け止めています。'
 
 
 def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
@@ -8017,6 +8263,10 @@ def _choice_after_question(original, question, draft, answer=None):
 
     if question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
         return _setting_after_question(original, question.prompt_private, draft, answer)
+    if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+        received = _receive_action_reaction(original, draft, prompt=question.prompt_private, answer=answer)
+        if received:
+            return received
     if question.decision.target_kind in (PERSONAL_EXPERIENCE_REASON, 'PERSONAL_RECEIVED_MEANING'):
         received = _receive_authored_reaction(original, draft, prompt=question.prompt_private, answer=answer)
         if received:

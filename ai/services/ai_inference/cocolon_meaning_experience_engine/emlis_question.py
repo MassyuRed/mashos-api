@@ -853,7 +853,8 @@ _CONVERSATION_REACTION = re.compile(
     r'(?:(?:ない|なかった)(?:んです|です)?|ません(?:でした)?)|'
     r'落ち着(?:か(?:ない|なかった)(?:んです|です)?|きません(?:でした)?)|'
     r'戸惑(?:った|いました|っている|っています)|(?:気が重|寂し|さびし|さみし|悲し|つら|辛|怖|こわ|苦し)'
-    r'(?:い|かった)(?:んです|です)?|(?:嬉し|うれし|楽し)く(?:ない|なかった|ありません)(?:です)?|'
+    r'(?:(?:い|かった|くなった)(?:んです|です)?|くなりました)|'
+    r'(?:嬉し|うれし|楽し)く(?:ない|なかった|ありません)(?:です)?|'
     r'(?:引っかか|気にな)(?:った|りました|っている|っています))')
 _CONVERSATION_EVENT = re.compile(
     r'(?P<lead>[^。．.!！?？「」『』\r\n]{0,44}?)'
@@ -1005,6 +1006,56 @@ def _choice_question(request, choice, categories):
     return focus + ('、仕事の頼まれごとだからですか？' if work else '、どんな理由からですか？')
 
 
+_ACTION_WHEN = r'(?:とき|時|あと|後|直後|瞬間)'
+_ACTION_LINK = re.compile(rf'その(?P<when>{_ACTION_WHEN})(?:には|は|に)?[、，,]?\s*')
+_ACTION_AND_REACTION = re.compile(
+    rf'(?P<act>[^「」『』。．.！!？?、，,\s]{{2,48}}[ただ])(?P<when>{_ACTION_WHEN})'
+    r'(?:には|は|に)?[、，,]?\s*(?P<reaction>.+)')
+
+
+def _open_action_reaction(memo, action):
+    """An action is not an explanation. Only the author's timing can join the fields."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
+    from .cores.analysis.ordinary_choice_evidence import (
+        _NONACTUAL_ACTION, _NONACTUAL_TIME, _OTHER_ACTOR, _SELF, _past_forms,
+    )
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    link = _ACTION_LINK.match(memo) if action else _ACTION_AND_REACTION.fullmatch(memo)
+    if not link and not action:
+        return None
+    statement = memo
+    if link:
+        statement = memo[link.end():] if action else link['reaction']
+    reaction = _CONVERSATION_REACTION.fullmatch(statement)
+    if not reaction or not reaction['unexplained'] or _CONVERSATION_TIME.match(statement):
+        return None
+    act = action or link['act']
+    # An invitation or assignment already has a more specific target.
+    if (_CONVERSATION_EVENT.match(act) or not _bounded_structural_action_endpoint(act)
+            or _OTHER_ACTOR.search(act) or _NONACTUAL_ACTION.search(act) or _NONFACT.search(act)
+            or not source_context_allows_finite_hints(act) or _NONACTUAL_TIME.search(act)
+            or _WRITTEN_EXPERIENCE_CAUSE.search(act) or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(act)
+            or re.search(r'^(?:これから|明後日|明日|来週|来月|来年|いつか)|[はがも]|れば|うとした|'
+                         r'くて|ために|ように|ので|を理由に|(?:る|い|ます|です)から|たかった|だった|でした',
+                         _SELF.sub('', act))):
+        return None
+    occasion = ''
+    if link:
+        # A plain perfective can be copied as written, even for a new verb.
+        # Convert a polite ending only when the inflection is known.
+        plain = act
+        if act.endswith('ました'):
+            forms = _past_forms(act, '')
+            if not forms or not act.endswith(forms[1]):
+                return None
+            plain = act.removesuffix(forms[1]) + forms[0]
+        occasion = _SELF.sub('', plain) + link['when']
+    prefix = occasion + 'の' if occasion else ''
+    prompt = f'{prefix}「{statement}」という気持ちについて、何か思い当たることはありますか？'
+    return occasion, statement, prompt
+
+
 def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_control,
                                  replay_received_target, replay_experience_reason):
     """Bind a single unresolved interpretation without inventing a cause or a speaker."""
@@ -1034,7 +1085,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     action = (fields.get('memo_action') or '').strip().rstrip('。．.')
     # A single event can be recorded in the action field and explicitly
     # referred to in the thought. Keep both original spans for answer replay.
-    linked = None
+    linked = performed_span = None
     if len(spans) == 1 and action and (
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
         linked = _CONVERSATION_EVENT.fullmatch(action)
@@ -1047,8 +1098,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         spans.insert(0, events[0])
     elif action:
         other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
-        if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
-                or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
+        if len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations):
+            return None
+        performed_span = resolver.resolve(other[0].source_span_ids[0])
+        if (performed_span.raw_text != action
                 or _WRITTEN_EXPERIENCE_CAUSE.search(action) or _PERSONAL_MEANING.search(action)
                 or re.search(r'ために|ように|気持ち|不安|緊張|もやもや|モヤモヤ', action)):
             return None
@@ -1080,6 +1133,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if len(spans) == 2:
         role = _ASSIGNED_ROLE_RESPONSE.fullmatch(first + '。' + memo if linked else memo)
     quoted = linked_contrast = False
+    action_reaction = (_open_action_reaction(first, action)
+                       if len(spans) == 1 and (respect_control or replay_experience_reason) else None)
     if role and role['separate']:
         # Retain both the assignment and the explicitly linked response.
         # The writer has named the emotion already. Only their view of the role is open.
@@ -1122,6 +1177,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             prompt = f'「{act}こと」を後悔しているのは、どんな理由からですか？'
         kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
         purpose = 'regretted_choice'
+    elif action_reaction:
+        occasion, _, prompt = action_reaction
+        if occasion and performed_span:
+            # An independent action is evidence for the timing only if
+            # the author linked it explicitly to the reaction.
+            spans.insert(0, performed_span)
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'unexplained_reaction'
     elif asks_background:
         # Ask about the unexplained reaction, without treating an adjacent
         # occurrence as its cause. A quoted or hypothetical scene is not enough.
@@ -1171,7 +1234,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':
             return row.retention == 'required' or (
-                trailing and span is spans[-1] and row.retention == 'optional'
+                (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
         # The author can contrast a literal quotation with their reaction
         # in one span. The question only asks about that quoted wording.
@@ -1188,7 +1251,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         bound.append(rows[0].nucleus_id)
     control = thread.control.question_control_context
     envelope = thread.original.envelope.envelope_id
-    if asks_background:
+    if asks_background or action_reaction:
         bound = bound[-1:]
     target = identity('emlis-target', envelope, bound[0], purpose)
     if target in control.asked_target_refs or replay_received_target not in (None, target):

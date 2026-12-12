@@ -10,6 +10,38 @@ from test_emlis_q2_application import answer, run
 
 
 @pytest.mark.parametrize('memo,action,expected', [
+    ('そのとき、なぜか寂しかった。', '古い写真を見た。',
+     '古い写真を見たときの「なぜか寂しかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('そのとき、なんとなくモヤモヤしました。', '日記を書きました。',
+     '日記を書いたときの「なんとなくモヤモヤしました」という気持ちについて、何か思い当たることはありますか？'),
+    ('その後、なぜか不安になった。', '資料を提出した。',
+     '資料を提出した後の「なぜか不安になった」という気持ちについて、何か思い当たることはありますか？'),
+    ('そのあと、なぜか悲しかった。', '後輩にメールを送った。',
+     '後輩にメールを送ったあとの「なぜか悲しかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('なんだか落ち着かない。', '靴を磨いた。',
+     '「なんだか落ち着かない」という気持ちについて、何か思い当たることはありますか？'),
+    ('なぜか寂しかった。', '手帳を開いた。',
+     '「なぜか寂しかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('なぜか気が重かった。', '日記を書いた。',
+     '「なぜか気が重かった」という気持ちについて、何か思い当たることはありますか？'),
+    ('なんとなくモヤモヤしています。', '部屋を掃除した。',
+     '「なんとなくモヤモヤしています」という気持ちについて、何か思い当たることはありますか？'),
+    ('友人に手紙を書いたとき、なぜか不安になった。', '',
+     '友人に手紙を書いたときの「なぜか不安になった」という気持ちについて、何か思い当たることはありますか？'),
+    ('資料を提出したあと、なんだかすっきりしない。', '',
+     '資料を提出したあとの「なんだかすっきりしない」という気持ちについて、何か思い当たることはありますか？'),
+    ('古い日記を読んだとき、なぜか悲しかった。', '',
+     '古い日記を読んだときの「なぜか悲しかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('駅まで歩いたあと、なんとなく落ち着かなかった。', '',
+     '駅まで歩いたあとの「なんとなく落ち着かなかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('その直後、なぜか心配になりました。', '先生にメールを送りました。',
+     '先生にメールを送った直後の「なぜか心配になりました」という気持ちについて、何か思い当たることはありますか？'),
+    ('そのあと、なんとなく寂しくなった。', '机を片付けた。',
+     '机を片付けたあとの「なんとなく寂しくなった」という気持ちについて、何か思い当たることはありますか？'),
+    ('なんとなく不安です。', '洗濯物を畳んだ。',
+     '「なんとなく不安です」という気持ちについて、何か思い当たることはありますか？'),
+    ('コーヒーを飲んだあと、なんとなく気が重かった。', '',
+     'コーヒーを飲んだあとの「なんとなく気が重かった」という気持ちについて、何か思い当たることはありますか？'),
     ('試合に勝ったのに、なんだかすっきりしない。', '',
      '「なんだかすっきりしない」という気持ちについて、何か思い当たることはありますか？'),
     ('試験に合格したのに、なんだか気が晴れません。', '',
@@ -179,6 +211,32 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
 
 
 @pytest.mark.parametrize('memo,action', [
+    ('明日手紙を書いたとき、なぜか寂しかった。', ''),
+    ('友人に手紙を書こうとしたとき、なぜか悲しかった。', ''),
+    ('寂しくて写真を見たとき、なぜか悲しかった。', ''),
+    ('疲れているから机を片付けたあと、なぜか悲しかった。', ''),
+    ('そのとき、なぜか寂しかった。', '姉が古い写真を見た。'),
+    ('なんだか落ち着かない。', '友人からの連絡を待っているからです。'),
+    ('資料を提出したあと、なんだかすっきりしない。宛先が違っていたからだ。', ''),
+    ('そのとき、なぜか寂しかった。', '来週、古い写真を見る予定です。'),
+    ('そのとき、なぜか寂しかった。', '古い写真を見たかった。'),
+    ('そのとき、なぜか寂しかった。', '古い写真を見なかった。'),
+    ('そのとき、なぜか寂しかった。', '日記を書いた。写真も見た。'),
+    ('そのとき、なぜか寂しかった。', '久しぶりだったから写真を見た。'),
+    ('そのとき、なぜか寂しかった。今は平気です。', '写真を見た。'),
+    ('そのとき、姉はなぜか寂しかった。', '写真を見た。'),
+    ('なぜか寂しかった。', '父が日記を書いた。'),
+    ('なんだか気が重い。', '家族に「仕事を休む」と言われた。'),
+    ('なぜか悲しかった。', '来年引っ越しをしたい。'),
+    ('なんだか落ち着かない。', '母は昨日、靴を磨いた。'),
+    ('なんとなくモヤモヤしています。', '今日は食器を洗うつもりです。'),
+    ('友達が手紙を書いたとき、なぜか不安になった。', ''),
+    ('「写真を見たとき、なぜか寂しかった」と母が話した。', ''),
+    ('試験に落ちたので手紙を書いたとき、なぜか寂しかった。', ''),
+    ('写真を見たあと、なぜか悲しかった。', '昔が懐かしいからです。'),
+    ('写真を見たとき、なぜか悲しかった。今は落ち着いた。', ''),
+    ('家を出たとき、嬉しかった。', ''),
+    ('もし手紙を書いたとき、なぜか悲しかった。', ''),
     ('試合に勝ったのに、なんだかすっきりしない。', '最後のミスが心に残っているからです。'),
     ('試験に合格したのに、なんだか気が晴れません。合格後の費用が心配だからです。', ''),
     ('妹が大会で入賞したのに、なぜか喜べなかった。', ''),
@@ -420,6 +478,20 @@ def test_decision_preserves_person_reason_and_selection(
 
 
 @pytest.mark.parametrize('memo,action,feeling,authored,draft,refined,skipped', [
+    ('そのとき、なぜか寂しかった。', '古い写真を見た。', '悲しみ', '一緒に写っている友達と長く会えていないからです。',
+     '昔の懐かしさや後悔もあったのですね。',
+     '古い写真を見たときに寂しかったのは、一緒に写っている友達と長く会えていないからなのですね。'
+     '悲しいお気持ちも聞かせてくださって、ありがとうございます。',
+     '古い写真を見たとき、なぜか寂しかったのですね。悲しいお気持ちも、Emlisは受け止めています。'),
+    ('なんだか落ち着かない。', '靴を磨いた。', '不安', '友人からの連絡を待っているからです。',
+     '靴を磨いたその瞬間、落ち着かなかったのですね。',
+     '落ち着かないのは、友人からの連絡を待っているからなのですね。靴を磨いたというお話も、不安なお気持ちも、Emlisに伝わりました。',
+     '靴を磨いたのですね。「なんだか落ち着かない」という言葉も、不安なお気持ちも、Emlisは受け止めています。'),
+    ('友人に手紙を書いたとき、なぜか不安になった。', '', '不安', '宛先を間違えた気がしたからです。',
+     '宛先を間違えたことがきっかけで強い不安を感じたのですね。',
+     '友人に手紙を書いたときに不安になったのは、宛先を間違えた気がしたからなのですね。'
+     'そのときのことを、理由まで聞かせてくださってありがとうございます。',
+     '友人に手紙を書いたとき、なぜか不安になったのですね。不安なお気持ちも、Emlisは受け止めています。'),
     ('試合に勝ったのに、なんだかすっきりしない。', '', '不安', '最後のミスが心に残っているからです。',
      '勝った喜びよりも大きな悔しさがあるのですね。',
      '試合に勝ったのに、なんだかすっきりしないのは、最後のミスが心に残っているからなのですね。'
@@ -505,6 +577,15 @@ def test_decision_followup_preserves_the_answer_or_leaves_the_reason_open(
 
 
 @pytest.mark.parametrize('plan,memo,action,draft,expected', [
+    ('plus', 'なんだか落ち着かない。', '友人からの連絡を待っているからです。',
+     '心待ちにしていた連絡が来なくて寂しいのですね。',
+     '落ち着かないのは、友人からの連絡を待っているからなのですね。少し不安なお気持ちも聞かせてくださって、ありがとうございます。'),
+    ('plus', '資料を提出したあと、なんだかすっきりしない。宛先が違っていたからだ。', '',
+     '資料を提出したその瞬間に、疲れがどっと出たのですね。',
+     '資料を提出したあとにすっきりしないのは、宛先が違っていたからなのですね。少し不安なお気持ちも聞かせてくださって、ありがとうございます。'),
+    ('free', 'そのあと、なぜか気が重かった。', '古い日記を読んだ。',
+     '古い日記を読んだその瞬間、懐かしさがあふれたのですね。',
+     '古い日記を読んだあと、なぜか気が重かったのですね。少し不安なお気持ちも、Emlisは受け止めています。'),
     ('plus', '試合に勝ったのに、なんだかすっきりしない。', '最後のミスが心に残っているからです。',
      '勝てた喜びよりも、その瞬間の悔しさが消えないままなのですね。',
      '試合に勝ったのに、なんだかすっきりしないのは、最後のミスが心に残っているからなのですね。'
@@ -567,3 +648,38 @@ def test_role_image_uses_selected_uncertainty_without_requiring_a_physical_react
     assert run(owner.get(user, entry)) == completed
     item, = [item for item in completed['timeline'] if item['kind'] == 'ANSWER']
     assert (item['question_id'], item['text']) == (question['question_id'], authored)
+
+
+@pytest.mark.parametrize('memo,fields', [
+    ('そのとき、なぜか気が重かった。', ('memo_action', 'memo')),
+    ('なぜか気が重かった。', ('memo',)),
+])
+def test_action_can_locate_a_reaction_but_is_not_the_target_of_its_reason(
+        natural_questions, qdb, monkeypatch, memo, fields):
+    from cocolon_meaning_experience_engine.emlis_answer_update import (
+        build_updated_grounded_plan, prepare_emlis_meaning,
+    )
+    from emlis_thread_service import _request
+
+    user, entry, _, _ = natural_questions(tier='plus', memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [entry, '手帳を開いた。'])
+
+    async def provider(request):
+        return NaturalReply('お話を聞かせてくださったのですね。', 'synthetic-single-provider', request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    start = run(owner.start(user, entry))
+    final = run(answer(owner, user, start, '来週の締め切りが気になったからです。'))
+    assert final['meaning_updated'] and run(owner.get(user, entry)) == final
+    snapshot = run(owner.store.read(user, input_id=entry))
+    checkpoint, = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
+    prepared = prepare_emlis_meaning(_request(snapshot, checkpoint_ref=checkpoint['checkpoint_id']))
+    decision = prepared.thread.control.question_control_context.pending_question.decision
+    sources = prepared.thread.resolver()
+    original = {n.source_fields[0]: n for n in prepared.original_plan.nuclei}
+    assert decision.supporting_evidence_refs == tuple(
+        sources.qualified_ref(original[field].source_span_ids[0]).evidence.evidence_id for field in fields)
+    assert decision.affected_meaning_refs == (original['memo'].nucleus_id,)
+    relation, = [r for r in build_updated_grounded_plan(prepared).relations if r.type == 'user_stated_cause']
+    assert relation.from_nucleus_id == prepared.accepted_nuclei[0].nucleus_id
+    assert relation.to_nucleus_id == original['memo'].nucleus_id
