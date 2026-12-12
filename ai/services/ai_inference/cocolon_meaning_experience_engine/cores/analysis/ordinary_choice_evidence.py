@@ -98,6 +98,12 @@ _ACTION_APPRAISAL = re.compile(
     r'(?P<topic>[一-鿿々ぁ-ゖァ-ヺー]{3,42})(?:の|こと)(?:が|は)[、，, ]*'
     r'(?P<state>(?:不安|平気|心配|楽しみ|苦痛|負担|嫌|面倒)(?:だった|でした)|'
     r'(?:怖|こわ|嬉し|うれし|楽し|悲し|寂し|恥ずかし|悔し|辛|つら|難し|しんど)かった(?:です)?)')
+_ACTION_REACTION = re.compile(
+    r'(?P<topic>[一-鿿々ぁ-ゖァ-ヺー]{2,42}[てで])[、，, ]*'
+    r'(?P<state>(?:ほっと|安心|緊張|後悔|がっかり)(?:した|しました)|'
+    r'(?:寂しく|悲しく|嬉しく|うれしく|つらく|楽しく|不安に|心配に)(?:なった|なりました)|'
+    r'(?:怖|こわ|嬉し|うれし|楽し|悲し|寂し|恥ずかし|悔し|辛|つら|しんど)かった(?:です)?|'
+    r'疲れ(?:た|ました)|落ち着(?:いた|きました))')
 _ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
 _DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
 _REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
@@ -450,7 +456,18 @@ def _appraised_predicate(predicate):
     return _appraisal_predicates().get(predicate)
 
 
-def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal=False):
+def _action_experience(text):
+    """Keep a time written in the thought distinct from the time of the action."""
+    timing = _WISH_TIME.match(text)
+    body = _SELF.sub('', text[timing.end():] if timing else text, count=1)
+    if timing and (appraisal := _ACTION_APPRAISAL.fullmatch(body)):
+        return 'timed_appraisal', appraisal
+    if reaction := _ACTION_REACTION.fullmatch(body):
+        return 'action_reaction', reaction
+
+
+def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal=False,
+                         allow_action_experience=False):
     """Only paired readings can use an unfinished reason or an independently described state."""
     from .intent_compiler import _PAST_ARGUMENT
 
@@ -469,6 +486,9 @@ def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal
     appraisal = None
     if not context and allow_action_appraisal and action is not None:
         appraisal = context = _ACTION_APPRAISAL.fullmatch(_SELF.sub('', text, count=1))
+    experience = None
+    if allow_action_experience and action is not None and (experience := _action_experience(text)):
+        context = experience[1]
     if (not context or not source_context_allows_finite_hints(text, stated)
             or any(_UNCERTAIN_CONTEXT.search(part) or _NONACTUAL_TIME.search(part)
                    or _OTHER_ACTOR.search(part) for part in (text, stated))):
@@ -481,6 +501,18 @@ def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal
     forms = _past_forms(stated, text)
     if not forms or not (predicate in forms or _SURU_ACTION.fullmatch(predicate)):
         return None
+    if experience:
+        kind, phrase = experience
+        reading = _appraised_predicate(predicate)
+        if not reading or reading[1][0].endswith('なかった'):
+            return None
+        # The whole object, case and verb must match the separately attested
+        # completed action. A noun or a feeling alone cannot supply an event.
+        expected = _te_form(reading[1][0]) if kind == 'action_reaction' else reading[0]
+        if target[0] + expected != phrase['topic']:
+            return None
+        return WrittenChoice(record, roots, text, stated, reading[1], kind,
+                             paired_topic=target[0] + reading[1][0])
     if appraisal:
         reading = _appraised_predicate(predicate)
         if not reading or target[0] + reading[0] != appraisal['topic']:
@@ -567,7 +599,8 @@ def _read_adjacent(record, reason, action):
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
-                     decision_passages=(), allow_paired_context=False, allow_action_appraisal=False):
+                     decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
+                     allow_action_experience=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -664,7 +697,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                                    allow_role_in_setting=allow_role_in_setting)
                     if choice is None and shared_actor and allow_paired_context:
                         choice = _paired_field_choice(record, thought, action,
-                                                      allow_action_appraisal=allow_action_appraisal)
+                                                      allow_action_appraisal=allow_action_appraisal,
+                                                      allow_action_experience=allow_action_experience)
                 if (choice is None and wish_passages and len(thoughts) == len(actions) == 1
                         and all((root['field'], root['quote'].strip(_STOPS)) in wish_passages
                                 for root in (thought, action))):
