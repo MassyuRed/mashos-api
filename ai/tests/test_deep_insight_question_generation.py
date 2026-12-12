@@ -2209,7 +2209,7 @@ def test_theme_repairs_a_closed_question_containing_its_usual_wording():
      "指摘のどんな内容が、今の作業手順を変えるきっかけになりますか？"),
     ("これからのこと", "leave_space", "boundary",
      "空き時間を保ちながら、用事をどれくらいまで入れるか、その目安はありますか？",
-     "空き時間を残すには、用事をどれくらいまで入れますか？"),
+     "一日のうち、用事に使うのは何時間くらいまでにしたいですか？"),
     ("人間関係", "contact_channel", "priority",
      "どちらの方法で伝えるかは決めていますか？",
      "どちらの方法で伝えるか、何を目安に決めますか？"),
@@ -2352,7 +2352,7 @@ def test_theme_rejects_non_polite_endings_and_unbound_questions(body):
      "複数の案から一つを選ぶ基準は何ですか？"),
     ("人間関係", "asking_help", "priority",
      "誰かに助けを求めるかどうかを決める際、どのような手がかりに決めますか？",
-     "どんなことを手がかりに決めますか？"),
+     "誰かに頼ろうと思う決め手は何ですか？"),
     ("人間関係", "thanks", "priority",
      "どの助けについて感謝の言葉を伝えるべきか、どのような基準で選ぶのが適切でしょうか？",
      "どの助けについてお礼を伝えるか、何を目安に選びますか？"),
@@ -2750,15 +2750,16 @@ def test_valid_skip_is_not_conflated_with_malformed_plan():
 
 
 @pytest.mark.parametrize('theme', THEME_SCENES)
-def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme):
+def test_all_theme_positions_are_reachable_and_once_per_issued_key(theme):
     # Every scene has at least four different answer targets. Drive the
     # normal planner and review process, including pre-existing keys.
     assert len(THEME_SCENES[theme]) >= 25
     keys, questions = set(), set()
-    for scene in list(THEME_SCENES[theme])[15:]:
+    for scene in THEME_SCENES[theme]:
         for angle in THEME_SCENE_ANGLE_TARGETS[theme][scene]:
             position = (theme, scene, angle)
-            body = THEME_EDITING_FORMS.get(position) or THEME_TARGET_FORMS[position]
+            body = (THEME_EDITING_FORMS.get(position) or next(iter(THEME_VERIFIED_BODIES.get(position, ())), None)
+                    or THEME_TARGET_FORMS[position])
             picks = iter([scene, angle])
 
             def select(options):
@@ -2776,7 +2777,7 @@ def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme)
             previous = dict(question_key=key, question_text=text)
             prepared, _ = prepare_question_material(dict(questions=[previous]), lane="theme", theme=theme)
             assert prepared["question_key"] != key
-    assert len(keys) >= 40
+    assert len(keys) == sum(map(len, THEME_SCENE_ANGLE_TARGETS[theme].values()))
 
 
 def test_record_question_distinguishes_a_prediction_from_its_result():
@@ -2824,6 +2825,12 @@ def test_present_comparison_keeps_both_options_and_asks_one_hypothetical_conditi
     ("自分でも試してみたかった", "そうしたいと思ったきっかけは何でしたか？"),
     ("朝の当番を休もうか迷った", "そのとき、どんな理由で迷いましたか？"),
     ("作品を展示に出すか迷っている", "どんな理由で迷っていますか？"),
+    ("週末の当番を引き受けるかどうか、まだ迷っています", "どんな理由で迷っていますか？"),
+    ("講座を続けるかどうか少し迷っていた", "そのとき、どんな理由で迷いましたか？"),
+    ("新人研修を引き受けたことを後悔しています", "後悔したのは、どんな理由からですか？"),
+    ("予定を確かめずに引き受けたことを後悔した", "後悔したのは、どんな理由からですか？"),
+    ("予定を確認せずに返事をしたことを後悔しています", "そのとき、どんなことを考えて返事をしましたか？"),
+    ("都合を確かめないで即答したのを後悔した", "そのとき、どんなことを考えて返事をしましたか？"),
     ("乗り換えの時間が足りるか心配だった", "そう感じたきっかけは何でしたか？"),
     ("試験に間に合うか不安です", "そう感じるようになったきっかけは何ですか？"),
     ("映画を見に行くつもりだった", "そうしようと考えたきっかけは何でしたか？"),
@@ -2841,9 +2848,65 @@ def test_record_question_keeps_wishes_uncertainty_and_plans_separate_from_comple
     assert not run(original, plan, "申し込んだのはなぜですか？")[0].candidate
 
 
+@pytest.mark.parametrize("quote", [
+    "週末の当番を引き受けるかどうか、まだ迷っています",
+    "新人研修を引き受けたことを後悔しています",
+    "予定を確認せずに返事をしたことを後悔しています",
+])
+def test_records_bind_the_question_to_the_authored_state_and_leave_stated_reasons_alone(quote):
+    plan = ask(quote=quote)
+    result, calls = run(material(source(quote + "。")), plan)
+    reading = calls[-1][1]
+    assert reading["cited_source"] == "r1.thought" and reading["citation"] == quote
+    assert reading["body"] == result.candidate.text.partition("」と書いていましたが、")[2]
+    for actor in ("同僚は", "同僚は、", "朝、相手が、"):
+        foreign, _ = run(material(source(actor + quote + "。")), plan)
+        assert not foreign.candidate and foreign.plan_rejection_reason == "foreign_actor"
+    explained = quote + "。その理由は、家族との約束があったからです。"
+    assert run(material(source(explained)), plan)[0].plan_rejection_reason == "known_reason"
+    assert run(material(source(explained + "その説明は取り消します。")), plan)[0].candidate
+
+
+@pytest.mark.parametrize("verb,tail,body", [
+    ("週末の当番を引き受ける", "かどうか、まだ迷っています", "どんな理由で迷っていますか？"),
+    ("新人研修を引き受けた", "ことを後悔しています", "後悔したのは、どんな理由からですか？"),
+    ("予定を確認せずに返事をした", "ことを後悔しています", "そのとき、どんなことを考えて返事をしましたか？"),
+])
+def test_records_keep_the_state_attached_to_a_clipped_verb(verb, tail, body):
+    quote = verb + tail
+    rows = material(source("私は、" + quote + "。"))
+    result, calls = run(rows, ask(quote=verb), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert calls[1][1]["quote"] == calls[-1][1]["citation"] == quote
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    assert not run(rows, ask(quote=verb), reading={"verdict": "reject"})[0].candidate
+    assert not run(material(source(quote + "。", emlis_skipped_question=body)), ask(quote=verb))[0].candidate
+
+
+def test_record_planner_ending_at_the_options_keeps_the_uncertainty_in_the_display():
+    options = "週末の当番を引き受けるかどうか"
+    quote = options + "、まだ迷っています"
+    plan = ask(quote=options, ask="引き受けるかどうか迷っている理由")
+    draft = options + "迷っているのは、どんな理由からですか？"
+    result, calls = run(material(source(quote + "。")), plan, draft)
+    assert calls[1][1]["quote"] == calls[-1][1]["citation"] == quote
+    assert result.candidate.text == f"「{quote}」と書いていましたが、どんな理由で迷っていますか？"
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    for wrong in (options + "、そう決めたのはどんな理由からですか？",
+                  draft.replace("引き受ける", "断る"), draft.replace("迷っている", "迷っていた")):
+        assert not run(material(source(quote + "。")), plan, wrong)[0].candidate
+    # A different event, even within this sentence, does not extend the citation.
+    action = "週末の当番を引き受けた"
+    different = material(source(action + "あとで、朝の集まりに出るかどうか迷いました。"))
+    result, _ = run(different, ask(quote=action))
+    assert result.candidate.text == f"「{action}」と書いていましたが、{BODY}"
+
+
 def test_unfinished_quote_does_not_assign_a_wish_or_feeling_to_the_writer():
     for quote, rest in (("仲間と走りたい", "とは言っていない。"), ("私も心配だった", "わけではない。"),
-                        ("一人で行くつもりだ", "と兄が言った。")):
+                        ("一人で行くつもりだ", "と兄が言った。"),
+                        ("研修を引き受けたことを後悔した", "とは言っていない。"),
+                        ("申し込むかどうかまだ迷っている", "と姉が話した。")):
         _, calls = run(material(source(quote + rest)), ask(quote=quote), BODY, reading={"verdict": "reject"})
         assert calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{BODY}"
 
@@ -2894,13 +2957,29 @@ def test_real_theme_drafts_clarify_the_question_without_repeating_the_scene(them
      "そうしたいと思ったきっかけは何でしたか？"),
     ("乗り換えの時間が足りるか心配だった", "乗り換えの時間が足りるか心配だった、その理由はどんなことですか？",
      "そう感じたきっかけは何でしたか？"),
+    ("新人研修を引き受けたことを後悔しています", "新人研修を引き受けたことを後悔しているのは、どんな理由からですか？",
+     "後悔したのは、どんな理由からですか？"),
+    ("予定を確認せずに返事をしたことを後悔しています", "予定を確認せずに返事をしてしまったのは、どんな理由からですか？",
+     "そのとき、どんなことを考えて返事をしましたか？"),
 ])
 def test_real_reason_echoes_are_bound_to_the_original_state_only(quote, draft, body):
     rows = material(source(quote + "。"))
     result, calls = run(rows, ask(quote=quote), draft)
     assert result.candidate.text == calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{body}"
     assert result.candidate.text.count(quote) == 1
-    assert not run(rows, ask(quote=quote), draft.replace(quote, "事故があった"))[0].candidate
+    changed = draft.replace(quote[:4], "事故があった", 1)
+    assert changed != draft and not run(rows, ask(quote=quote), changed)[0].candidate
+
+
+@pytest.mark.parametrize("quote", [
+    "予定を確認せずに返事をした",
+    "予定を確認せずに返事をしたことを後悔していません",
+    "予定を確認せずに引き受けたことを後悔しています",
+    "予定を確認してから返事をしたことを後悔しています",
+])
+def test_regret_echo_requires_the_same_reply_and_an_explicit_regret(quote):
+    draft = "予定を確認せずに返事をしてしまったのは、どんな理由からですか？"
+    assert not run(material(source(quote + "。")), ask(quote=quote), draft)[0].candidate
 
 
 def test_uncertain_record_cannot_use_an_unanchored_theme_plan():

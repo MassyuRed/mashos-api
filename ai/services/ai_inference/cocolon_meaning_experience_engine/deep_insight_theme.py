@@ -306,6 +306,9 @@ _FEEDBACK_CHANGE_PREVIOUS_BODY = "口頭で伝える言葉を変えてもよい�
 
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
+    ("自分の価値観", "measure", "outcome"): "周りからの評価が自分の手応えと違ったとき",
+    ("これからのこと", "six_months", "first_action"): "半年後までに少しでも進めたいことがあるとき",
+    ("これからのこと", "six_months", "priority"): "これから半年間の目標を考えるとき",
     ("自分の価値観", "measure", "cue"): "周りからの評価が自分の手応えと違ったとき",
     ("人間関係", "thanks", "boundary"): "助けてもらった相手に、お礼の品を贈ろうと思ったとき",
     _FEEDBACK_CHANGE: "人に改善してほしいことを口頭で伝えるとき",
@@ -319,7 +322,7 @@ THEME_SCENE_WORDING = {
     ("仕事・学び", "experiment", "first_action"): "慣れた手順と別の方法を試し比べるとき",
     ("仕事・学び", "error", "first_action"): "提出前に作業の誤りを見つけた直後",
     ("日々の過ごし方", "screen", "change"): "ふだんの生活でスマートフォンを見る時間が決まっているとき",
-    ("日々の過ごし方", "transition", "change"): "仕事や勉強のあと、自分の時間に切り替えるための時間を取っているとき",
+    ("日々の過ごし方", "transition", "change"): "仕事や勉強のあと、気持ちを切り替えるためにひと息つくとき",
     ("これからのこと", "first_step", "cue"): "やってみたいことが思い浮かんだとき",
     ("これからのこと", "first_step", "priority"): "やってみたいことが一つあり、その始め方がいくつか思い浮かんだとき",
     ("これからのこと", "learning_goal", "first_action"): "次に身につけることを考え始めたとき",
@@ -331,6 +334,10 @@ THEME_SCENE_WORDING = {
 
 
 THEME_CHOICE_PREMISES = {
+    ("自分の価値観", "privacy", "priority"): "日記を見せるかは未確定。見せる場合の相手の選び方を聞く。",
+    ("自分の価値観", "keepsake", "outcome"): "残すかは未確定。手元に残したと仮定し、残してよかったと思える場面を聞く。",
+    ("これからのこと", "support", "outcome"): "協力を頼むかは未確定。頼んだと仮定して、頼んでよかったと感じる手がかりを聞く。",
+    ("自分の価値観", "privacy", "outcome"): "日記を見せるかは未確定。もし読んでもらったら、どんな反応から見せてよかったと思えるかを聞く。",
     ("人間関係", "contact_channel", "cue"): "相手が落ち着いて受け取れる状況かを知るため、伝え方を選ぶ前に何を確認するかを聞く。相手が落ち着ける場面そのものを尋ねる問いにはしない。",
     ("自分の価値観", "measure", "priority"): "すでに受けた評価をどう受け止めるかについて、周りの評価と自分の納得のどちらを重く見るかの決め手を尋ねる。",
     ("自分の価値観", "outside_expectations", "priority"): "周りの期待と自分の希望が食い違ったときに、自分の行動としてどちらを優先するかの決め手を尋ねる。",
@@ -1105,6 +1112,41 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "disagreement", "outcome"): "考えが違うままでも、その後どんな関係でいられたら、話してよかったと思いますか？",
+    ("人間関係", "favors", "outcome"): "あとでどんなことがあれば、自分の返事に納得できそうですか？",
+    ("人間関係", "feedback", "priority"): "直してほしい点がいくつかあれば、どれを伝えるかは何を基準に決めますか？",
+    ("人間関係", "feedback", "outcome"): "そのあとどんな話し合いができたら、伝え方がよかったと感じますか？",
+    ("人間関係", "personal_topic", "priority"): "相手のどんなところから、打ち明けても大丈夫だと思えますか？",
+    ("人間関係", "group_entry", "first_action"): "最初にどんなひと言をかけますか？",
+    ("自分の価値観", "public_private", "priority"): "その場でもルールを守るかどうか、何が決め手になりますか？",
+    ("自分の価値観", "keepsake", "outcome"): "もし残したら、あとでどんなときに、手元にあってよかったと感じますか？",
+    ("自分の価値観", "privacy", "priority"): "もし見せるとしたら、読んでもらう相手は何を基準に選びますか？",
+    ("自分の価値観", "unpopular_choice", "cue"): "話す前に、違う意見を聞く人たちのどんな様子に注目しますか？",
+    ("自分の価値観", "shared_cost", "change"): "どんな事情があれば、全員が同じ額を払うより、人によって金額を変えたいと思いますか？",
+    ("自分の価値観", "measure", "outcome"): "あとでどんなことに気づけたら、周りの評価を自分なりに受け止められたと感じますか？",
+    ("仕事・学び", "stuck", "priority"): "調べたいことがいくつかあれば、どれを先に調べるかは何を基準に決めますか？",
+    ("仕事・学び", "transfer", "priority"): "覚えた方法を最初に使うところは、何を目安に選びますか？",
+    ("仕事・学び", "question", "cue"): "質問する前に、説明のどの部分を思い返しますか？",
+    ("仕事・学び", "review", "first_action"): "最初にどんなことをしますか？",
+    ("仕事・学び", "review", "cue"): "復習する順番を決める前に、自分の覚え具合について何を確かめたいですか？",
+    ("仕事・学び", "interrupt", "priority"): "すぐに作業を止めて答えるかどうか、何が決め手になりますか？",
+    ("日々の過ごし方", "changed_plans", "priority"): "全部はできないとしたら、その日のうちに済ませることをどう選びますか？",
+    ("日々の過ごし方", "changed_plans", "change"): "予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？",
+    ("日々の過ごし方", "transition", "change"): "何があれば、予定より早く休憩を切り上げますか？",
+    ("日々の過ごし方", "screen", "outcome"): "時間を変えたあと、暮らしにどんな変化があれば、見直してよかったと感じますか？",
+    ("日々の過ごし方", "free_morning", "priority"): "休むか、やりたいことに取りかかるかは、何を目安に決めますか？",
+    ("日々の過ごし方", "space", "cue"): "片づける順番を決める前に、ふだん使う物の置き方について何を確かめますか？",
+    ("これからのこと", "six_months", "first_action"): "そのために、今からどんなことを始めたいですか？",
+    ("これからのこと", "six_months", "priority"): "進めたいことがいくつかあれば、優先するものは何を基準に選びますか？",
+    ("これからのこと", "milestone", "priority"): "区切りになりそうなところがいくつかあれば、何を目安に一つ選びますか？",
+    ("これからのこと", "new_role", "priority"): "気になる役割がいくつかあれば、選ぶときに何を一番大切にしますか？",
+    ("これからのこと", "leave_space", "boundary"): "一日のうち、用事に使うのは何時間くらいまでにしたいですか？",
+    ("これからのこと", "support", "outcome"): "もし頼んだら、続けていることにどんな変化があると、頼んでよかったと思いますか？",
+    ("人間関係", "asking_help", "priority"): "誰かに頼ろうと思う決め手は何ですか？",
+    ("自分の価値観", "privacy", "outcome"): "もし見せたら、相手のどんな反応があると、読んでもらってよかったと思いますか？",
+    ("仕事・学び", "question", "priority"): "疑問がいくつかあれば、最初に確かめるものは何を基準に選びますか？",
+    ("日々の過ごし方", "free_morning", "outcome"): "お昼ごろにどんな気持ちでいられたら、朝の過ごし方に満足できそうですか？",
+    ("これからのこと", "postpone", "priority"): "始める時期を決めるうえで、何を一番大切にしますか？",
     ("人間関係", "reconnect", "first_action"): "連絡するとしたら、最初にどんな言葉をかけますか？",
     ("人間関係", "group_entry", "cue"): "声をかける前に、今の話題について何を確かめたいですか？",
     ("人間関係", "thanks", "priority"): "お礼の言葉に添えるエピソードは、何を基準に選びますか？",
@@ -1283,7 +1325,26 @@ THEME_REDUNDANT_BODIES = {
     ("これからのこと", "long_trip", "cue"): ("その場所について、何を確かめておきたいですか？",),
 }
 
+# Only these edits keep the original scene, condition and requested answer.
+# A scene ID alone cannot identify the wording that the person answered.
+_SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "group_entry", "first_action"),
+    ("人間関係", "feedback", "priority"),
+    ("自分の価値観", "privacy", "priority"),
+    ("仕事・学び", "stuck", "priority"),
+    ("仕事・学び", "question", "priority"),
+    ("仕事・学び", "interrupt", "priority"),
+    ("日々の過ごし方", "changed_plans", "priority"),
+    ("日々の過ごし方", "changed_plans", "change"),
+    ("これからのこと", "milestone", "priority"),
+)
+
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    **{
+        (key[0], f"{THEME_SCENES[key[0]][key[1]]}、{THEME_TARGET_FORMS[key]}"):
+            f"{THEME_SCENES[key[0]][key[1]]}、{THEME_EDITING_FORMS[key]}"
+        for key in _SAME_TARGET_DISPLAY_EDITS
+    },
     ("人間関係", f"{THEME_SCENES['人間関係']['feedback']}、{_FEEDBACK_CHANGE_PREVIOUS_BODY}"):
         f"{THEME_SCENE_WORDING[_FEEDBACK_CHANGE]}、{THEME_EDITING_FORMS[_FEEDBACK_CHANGE]}",
 }

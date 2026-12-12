@@ -724,9 +724,12 @@ def _stated_reason(anchor):
         subject = _AUTHORED_REASON_SUBJECT.match(sentence)
         remainder = text[anchor.end:]
         following = _NEXT_STATED_REASON.match(remainder)
-        # The plan must name the whole preceding thought or action, with only
-        # an explicit first-person subject optionally outside its citation.
-        if subject and len(prefix) <= subject.end() and following:
+        # Japanese records often omit 私は. A full sentence about a state
+        # can still have an explicit 理由は immediately following it. Never
+        # bind across a partial citation or a different speaker.
+        whole_state = (not prefix.strip() and not _foreign_reason_anchor(anchor)
+                       and _state_reason_question(anchor) is not None)
+        if following and (whole_state or (subject and len(prefix) <= subject.end())):
             later_sentences = tuple(
                 clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
             )
@@ -769,8 +772,12 @@ def _foreign_reason_anchor(anchor):
         return True
     # The quote may begin after the explicit subject in the same clause.
     preceding = anchor.source.text[anchor.span_start:anchor.start]
-    clause_start = re.split(r"[、,]", preceding)[-1].lstrip()
-    return _FOREIGN_ACTOR.match(clause_start) is not None
+    clauses = re.split(r"[、,，]", preceding)
+    # A comma immediately after the subject (同僚は、…) does not
+    # change its speaker. A complete preceding clause may have another.
+    if len(clauses) > 1 and not clauses[-1].strip():
+        return _FOREIGN_ACTOR.fullmatch(clauses[-2].strip()) is not None
+    return _FOREIGN_ACTOR.match(clauses[-1].lstrip()) is not None
 
 
 def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
@@ -800,6 +807,17 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         anchor = _bind_anchor(selected, quote)
         if anchor is None:
             return "quote_unbound"
+        # A planner can end its citation at the verb, leaving out e.g.
+        # かどうか迷っています. Bind the literal ending too, so that a
+        # possibility never becomes a completed action on display.
+        if focus == "REASON" and selected.field in {"thought", "action"} and not condition:
+            tail = re.split(r"[。！？!?\n\r]", selected.text[anchor.end:], maxsplit=1)[0]
+            endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END)
+            if tail and any((match := end.search(quote + tail)) and match.start() <= len(quote) for end in endings):
+                anchor = _bind_anchor(selected, quote + tail)
+                if anchor is None or _state_reason_question(anchor) is None:
+                    return "quote_unbound"
+                quote = anchor.quote
         # Preserve the time and comparator when the writer has selected
         # only the second half of an explicit present preference.
         if (focus == "PREFERENCE" and selected.field == "thought" and not condition
@@ -870,6 +888,17 @@ _UNWILLING_END = re.compile(_WISH_STEM + r"たく(?:ない|なかった)(?:で�
 _DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z")
 
 
+_HESITATION = r"か(?:どうか)?[、,， ]*(?:まだ|少し|ちょっと|ずっと|今も)?迷"
+_PAST_HESITATION = re.compile(_HESITATION + r"(?:った|いました|ってい?(?:た|ました))\Z")
+_CURRENT_HESITATION = re.compile(_HESITATION + r"ってい?(?:る|ます)\Z")
+_REGRET_END = re.compile(r"(?:こと|の)を後悔(?:してい?(?:る|た|ます|ました)|した|しました)\Z")
+_UNCHECKED_REPLY = re.compile(
+    r"(?:予定|都合)を(?:確認せずに?|確認しないで|確かめ(?:ないで|ずに?))[、,， ]*(?:すぐに?|その場で)?"
+    r"(?:返事を?し|答え|即答し)(?P<ending>た|ました)" + _REGRET_END.pattern)
+_REGRET_QUESTION = "後悔したのは、どんな理由からですか？"
+_REPLY_QUESTION = "そのとき、どんなことを考えて返事をしましたか？"
+
+
 def _state_reason_question(anchor):
     """Ask about the recorded state, without turning it into a completed act."""
     # A clipped predicate may be negated or attributed to someone else in
@@ -877,9 +906,11 @@ def _state_reason_question(anchor):
     if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
     quote = anchor.quote
-    if quote.endswith(("か迷った", "か迷いました", "か迷っていた", "か迷っていました")):
+    if _REGRET_END.search(quote):
+        return _REPLY_QUESTION if _UNCHECKED_REPLY.search(quote) else _REGRET_QUESTION
+    if _PAST_HESITATION.search(quote):
         return "そのとき、どんな理由で迷いましたか？"
-    if quote.endswith(("か迷っている", "か迷っています")):
+    if _CURRENT_HESITATION.search(quote):
         return "どんな理由で迷っていますか？"
     if quote.endswith(("心配だった", "心配でした", "不安だった", "不安でした")):
         return "そう感じたきっかけは何でしたか？"
@@ -929,6 +960,18 @@ def _accept_surface(raw, *, plan, theme):
         if state_question:
             if _WISH_END.search(plan.quote) or _UNWILLING_END.search(plan.quote):
                 body = body.removeprefix(f"{plan.quote}と思ったのは、")
+            if (_CURRENT_HESITATION.search(plan.quote) or _REGRET_END.search(plan.quote)) and _record_reason_body(
+                    body.partition("のは、")[2], ""):
+                # The writer may echo 「かどうか、まだ迷っています」 in
+                # plain attributive form. Keep the entire original on display.
+                echo = re.sub(r"(?<=か)[、,， ]*(?:まだ)?迷ってい?(?:る|ます)\Z", "迷っている", plan.quote)
+                echo = re.sub(r"後悔しています\Z", "後悔している", echo)
+                body = body.removeprefix(f"{echo}のは、")
+                if reply := _UNCHECKED_REPLY.search(plan.quote):
+                    # An echo may join the same reply and explicit regret
+                    # into 返事をしてしまった. Do not display the paraphrase.
+                    stem = plan.quote[:reply.start("ending")]
+                    body = body.removeprefix(f"{stem}てしまったのは、")
             if _DECISION_END.search(plan.quote) and body == "どんな理由から、そうされたのですか？":
                 body = "どんな理由からですか？"
             if body == f"{plan.quote}、その理由はどんなことですか？":
@@ -1608,7 +1651,7 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
-    if any(row.field in {"thought", "action"} and re.search(r"か迷(?:っ|い)", row.text)
+    if any(row.field in {"thought", "action"} and re.search(_HESITATION + r"(?:っ|い)", row.text)
            for row in sources.values()):
         plan_guidance += ("\nこれは記録をふりかえる入口です。sourceとquoteを空欄にしません。"
                           "本人が迷っている場合、その理由がまだ書かれていなければ、迷いのもとを"
@@ -1621,6 +1664,12 @@ async def generate_question(prepared, sources, *, material, generate):
         plan_guidance += ("\n記録にある本人の決断や、したくない気持ちの理由を確認するときは、"
                           "その決断や気持ちまで含む原文を引用し、実際の行動は推測しません。"
                           "すでに書かれた理由は聞きません。")
+    if any(row.field in {"thought", "action"} and _REGRET_END.search(row.text.rstrip("。！!"))
+           for row in sources.values()):
+        plan_guidance += ("\n後悔の理由が分からなければ、実際の行動と後悔した点を区別して確かめます。"
+                          "後悔していることまで含め、本人が書いた原文全体を一続きに引用し、"
+                          "focusはREASON、askは「引用した内容の理由」です。"
+                          "すでに分かっていること、本人以外の気持ち、見送った問いは尋ねません。")
     decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, prepared))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
@@ -1723,6 +1772,14 @@ async def generate_question(prepared, sources, *, material, generate):
                             "迷った理由を聞く問いのfocusはREASONです。選択や実行の有無は別の事実です。"
                             "選択済みと決めつける問い、本人の迷いと確認できない問い、"
                             "理由が既に書かれた問いはrejectにします。")
+    elif (plan.is_record_reason and not plan.condition and _REGRET_END.search(plan.quote)
+          and _state_reason_question(plan.anchor) and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\n原文の後悔の対象とbodyを照合します。後悔した点を本人に確かめる問いと、"
+                            "予定を確認せずに返事をしたときの考えを確かめる問いは、どちらも理由を聞くREASONです。"
+                            "当時の判断と後からの評価を取り違える問いや、後悔の理由を決めつけたり、"
+                            "既に書かれたことを聞き直したりする問いはrejectです。")
     elif (plan.is_record_reason and not plan.condition and _DECISION_END.search(plan.quote)
           and _state_reason_question(plan.anchor)):
         if question.endswith("そう決めたのは、どんな理由からですか？") and _display_citation_matches(question, plan.anchor):

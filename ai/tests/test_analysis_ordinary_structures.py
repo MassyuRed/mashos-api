@@ -1924,3 +1924,77 @@ def test_daily_reasons_can_share_one_field_with_the_action_but_never_cross_recor
         assert action[:-1] + 'のは、' + thought + 'です。' in text
         node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
         assert node['context'] == ['選んだ理由', thought]
+
+
+SAME_ACT = ('本を借りたかったから、図書館に行った。', '静かな場所で勉強したかったから、図書館に行った。')
+
+
+@pytest.mark.parametrize('notes', [
+    SAME_ACT, SAME_ACT[::-1], (('', SAME_ACT[0]), ('', SAME_ACT[1])),
+    ('仕事で疲れたから、早く寝た。', '翌朝の予定があったから、早く寝た。'),
+    (('本を借りたかったから', '図書館に行った。'), ('静かな場所で勉強したかったから', '図書館に行きました。')),
+    ('疲れていたから、練習に行かなかった。', '仕事が残っていたから、練習に行かなかった。'),
+    ('家族との時間を大切にしたくて、休日出勤を断った。', '自分の予定があったから、休日出勤を断った。'),
+])
+def test_shared_action_keeps_both_reasons_and_the_selected_branch(notes):
+    saved = _choices_for_view('shared_action', notes)
+    plus, comparison = map_projection_for_plan(saved, 'plus')
+    premium, reading = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert len(set(n['title'] for n in plus['nodes'])) == 2
+    assert comparison != reading
+    for note in notes:
+        if not isinstance(note, str) and not note[0]:
+            note = note[1]
+        reason, act = note.split('、') if isinstance(note, str) else note
+        choice, = [n for n in premium['nodes'] if n['context'] == ['選んだ理由', reason]]
+        assert choice['title'] == act.rstrip('。')
+        original, = [n for n in plus['nodes'] if n['node_ref'] == choice['node_ref']]
+        assert not original['context'] and original['title'] in comparison and original['title'] in reading
+        assert choice['explanation'] == reason + '、' + act
+    assert (plus, comparison) == map_projection_for_plan(saved, 'plus')
+    assert all(not n['context'] for n in map_projection_for_plan(saved, 'free')[0]['nodes'])
+    saved['nodes'][0]['unknowns'] = ['未確認です。']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('variant', ('full', 'same_reason', 'same_wish', 'other', 'other_target', 'opposite', 'future',
+                                     'partial', 'fragment', 'wish', 'unknown', 'observed', 'guess', 'different_setting'))
+def test_shared_action_requires_whole_self_choices_with_distinct_reasons(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    second = {'same_reason': '本を借りたいので、図書館に行った。', 'same_wish': '本を借りたくて、図書館に行った。',
+              'other': '妹が勉強したかったから、図書館に行った。', 'other_target': '勉強したかったから、学校に行った。',
+              'opposite': '勉強したかったから、図書館に行かなかった。', 'future': '勉強したいから、図書館に行くつもりだ。',
+              'guess': 'たぶん勉強したかったから、図書館に行った。'}.get(variant, SAME_ACT[1])
+    for i, (row, note) in enumerate(zip(snapshot['members'], (SAME_ACT[0], second), strict=True)):
+        row['original'].update(memo=note, memo_action='', category=['仕事' if i and variant == 'different_setting' else '生活'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        if variant == 'fragment':
+            field['fragment_is_complete_field'] = False
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        nodes.append(dict(node_id=f"n{field['field']}", perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF',
+            units=[dict(source_mode='PERSON_WISH' if variant == 'wish' else 'RECORDED',
+                        unknowns=['未確認'] if variant == 'unknown' else [], evidence=[dict(field=field['field'], quote=quote)])]))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('shared_action'))
+    assert any(e.get('shared_action') for e in entries) == (variant == 'full')
+
+
+def test_shared_action_keeps_each_feeling_with_its_own_reason():
+    snapshot = source_snapshot(2, tier='plus')
+    for row, memo, emotion in zip(snapshot['members'], SAME_ACT, ('喜び', '不安'), strict=True):
+        row['original'].update(memo=memo, memo_action='', category=['生活'], emotions=[emotion],
+                               emotion_details=[dict(type=emotion, strength='medium')])
+    stage = _merge_snapshot(snapshot)
+    data = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading='shared_action')
+    saved = core.build_semantic_stage(stage, response(stage, data)).artifact.safe_projection(authenticated_owner_scope=OWNER)
+    for plan in ('plus', 'premium'):
+        _, text = map_projection_for_plan(saved, plan)
+        assert '「本を借りたかった」と書いた記録には喜びが' in text
+        assert '「静かな場所で勉強したかった」と書いた記録には不安が' in text
+        assert text.count('本を借りたかった') == text.count('勉強したかった') == 1

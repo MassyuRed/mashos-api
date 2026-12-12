@@ -846,24 +846,36 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
 
 
 @pytest.mark.parametrize("lane", ["theme", "records"])
-@pytest.mark.parametrize('different_motives,implicit', [(False, False), (True, False), (True, True)],
-                         ids=['forecast', 'same-action', 'implicit-actor'])
+@pytest.mark.parametrize('case', ['forecast', 'same-action', 'implicit-actor', 'shared-action'])
 def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
-        choice_sql_source, monkeypatch, lane, different_motives, implicit):
+        choice_sql_source, monkeypatch, lane, case):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
-    accepted = '後輩が断りづらくなるかもしれないと思ったので、返事を保留した。'
-    reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
-    if different_motives:
-        accepted = '部下として上司の力になりたくて、私は休日出勤を引き受けました。'
-        reply = '仕事そのものに興味があったので、私は休日出勤を引き受けました。'
-        if implicit:
-            reply = reply.replace('私は', '')
     theme = '仕事・学び' if lane == 'theme' else None
     question = ('出勤を頼まれたとき、何を基準に決めますか？' if theme
                 else '「休日出勤を引き受けた」と書いていましたが、そのとき、何が決め手になりましたか？')
+    if case == 'shared-action':
+        theme = '日々の過ごし方' if lane == 'theme' else None
+        question = ('最近、勉強する場所をどう選びましたか？' if theme
+                    else '「図書館に行った」と書いていましたが、そのとき、何が決め手になりましたか？')
+        accepted = '本を借りたかったから、図書館に行った。'
+        reply = '静かな場所で勉強したかったから、図書館に行った。'
+        parts = ('本を借りたかった', '静かな場所で勉強したかった')
+        reasons = ['本を借りたかったから', '静かな場所で勉強したかったから']
+    elif case == 'forecast':
+        accepted = '後輩が断りづらくなるかもしれないと思ったので、返事を保留した。'
+        reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
+        parts = ('休みやすくなると思った', '返事を保留しました')
+        reasons = ['後輩が断りづらくなるかもしれないと思った', '後輩が休みやすくなると思った']
+    else:
+        accepted = '部下として上司の力になりたくて、私は休日出勤を引き受けました。'
+        reply = '仕事そのものに興味があったので、私は休日出勤を引き受けました。'
+        if case == 'implicit-actor':
+            reply = reply.replace('私は', '')
+        parts = ('仕事そのものに興味があった', '部下として上司の力になりたかった')
+        reasons = ['部下として上司の力になりたくて', '仕事そのものに興味があったため']
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
     original = source_snapshot(1)['members'][0]['original']
@@ -884,8 +896,10 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
         body = json.loads(request.content)
         stage, phase, packet = bind_reply(body['messages'])
         phases.append((stage, phase))
-        if phase == 'NODES' and (not different_motives or implicit):
+        if phase == 'NODES' and case in ('forecast', 'implicit-actor', 'shared-action'):
             packet['nodes']['n2']['units']['u1']['source_mode'] = 'PERSON_WISH'
+            if case == 'shared-action':
+                packet['nodes']['n2']['node_kind'] = 'SELF_POSITION'
         if stage != 'LEAF' and phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
@@ -907,20 +921,15 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
     axis, = generated['meta']['overview']['primary_structures']
     edge, = generated['meta']['edges']
     assert axis['scope'] == 'across_records'
-    parts = (('仕事そのものに興味があった', '部下として上司の力になりたかった') if different_motives
-             else ('休みやすくなると思った', '返事を保留しました'))
     assert all(part in axis['description'] for part in parts)
     stored, _, _ = run(cumulative.read_watashi_map_report(OWNER, report))
     premium, _ = cumulative.map_report_for_plan(stored, 'premium')
     assert question not in premium['content_text']
     contexts = [n['context'] for n in premium['content_json']['watashiMap']['nodes']]
-    assert contexts == ([
-        ['選んだ理由', '部下として上司の力になりたくて'],
-        ['選んだ理由', '仕事そのものに興味があったため'],
-    ] if different_motives else [
-        ['選んだ理由', '後輩が断りづらくなるかもしれないと思った'],
-        ['選んだ理由', '後輩が休みやすくなると思った'],
-    ])
+    assert contexts == [['選んだ理由', reason] for reason in reasons]
+    if case == 'shared-action':
+        assert all(part in premium['content_text'] for part in parts)
+        assert all(n['title'] == '図書館に行った' for n in premium['content_json']['watashiMap']['nodes'])
     assert question not in generated['content_text']
     current = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, ensure=False)), 'semantic.v3')
     detail = cumulative.map_response_for_renderer(run(get_detail(user_id=OWNER,
@@ -1006,3 +1015,43 @@ def test_answer_with_omitted_subject_still_requires_the_writers_completed_reply(
     record['deep_insight_question'] = 'もし受付を頼まれたら、どうしますか？'
     whole = dict(evidence=[dict(field=1, quote=text)], unknowns=[], source_mode='RECORDED')
     assert not _answered_reason_passages(material, [dict(node, units=[whole])])
+
+
+@pytest.mark.parametrize('variant', ['recorded', 'whole', 'unresolved', 'observed', 'mixed', 'judgment', 'plan',
+                                     'future', 'other', 'wish', 'hypothetical', 'part', 'fragment'])
+def test_shared_action_resolves_only_a_whole_answer_with_an_explicit_past_act(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    first, second = snapshot['members']
+    first['original'].update(memo='本を借りたかったから、図書館に行った。', memo_action='', category=['生活'])
+    answer = snapshot['members'][1] = answer_row()
+    date = second['original']['created_at']
+    act = {'future': '図書館に行くつもりだ。', 'wish': '図書館に行きたかった。',
+           'other': '妹が図書館に行った。'}.get(variant, '図書館に行った。')
+    reply = '静かな場所で勉強したかったから、' + act
+    question = '架空の場面で何を選びましたか？' if variant == 'hypothetical' else '何が決め手になりましたか？'
+    answer['original'].update(created_at=date, memo=reply)
+    answer['deep_insight'].update(question_text=question, issued_on=date[:10])
+    prepared = semantic.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = [dict(node_id=f"n{f['field']}", perspective='SELF', units=[dict(source_mode='RECORDED', unknowns=[],
+                 evidence=[dict(field=f['field'], quote=f['text'])])]) for f in material['fields']]
+    unit, = nodes[-1]['units']
+    unit['source_mode'] = {'recorded': 'RECORDED', 'judgment': 'PERSON_JUDGMENT',
+                           'plan': 'DECIDED_PLAN'}.get(variant, 'PERSON_WISH')
+    if variant == 'unresolved':
+        unit['unknowns'] = ['未確認']
+    if variant == 'observed':
+        nodes[-1]['perspective'] = 'OBSERVED_INTERACTION'
+    if variant == 'mixed':
+        nodes[-1]['units'].append(dict(unit, source_mode='DECIDED_PLAN'))
+    if variant == 'part':
+        unit['evidence'][0]['quote'] = act
+    if variant == 'fragment':
+        material['fields'][-1]['fragment_is_complete_field'] = False
+    original = deepcopy(nodes)
+    entries = ordinary_structure_candidates(prepared, material, nodes, **admission._ordinary_reading_options('shared_action'))
+    assert any(e.get('shared_action') for e in entries) == (variant in ('recorded', 'whole'))
+    assert nodes == original

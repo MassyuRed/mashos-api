@@ -8,7 +8,7 @@ import re
 
 from .ordinary_choice_evidence import (
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
-    _daily_action, _past_forms,
+    _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
 
 
@@ -45,6 +45,36 @@ def _same_decision(axis, edge, pair):
         return None
     decision = action.replace('引き受けました', '引き受けた').replace('断りました', '断った')
     return decision, reasons, labels
+
+
+def _shared_action(axis, edge, pair):
+    if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] != _SHARED_ACTION_EDGE:
+        return None
+    branches = []
+    for node in pair:
+        clause, _, action = node['explanation'].partition('、')
+        stated = action.removesuffix('。')
+        forms = _shared_action_forms(stated)
+        if (not forms or stated not in forms or _shared_ground(clause) != node['title']
+                or axis['title'] != forms[0] + '二つの場面'):
+            return None
+        # Preserve each surface: the selected IF anchor must still appear
+        # in that node's own complete explanation.
+        branches.append((clause, stated))
+    first, second = [n['title'] for n in pair]
+    if first == second:
+        return None
+    plain, polite = forms
+    criterion = axis['criterion']
+    if criterion == f'「{plain}」という点は、二つの記録に共通しています。':
+        description = (f'一方では「{first}」、もう一方では「{second}」。'
+                       f'理由は違っても、どちらのときも{polite}。')
+    elif criterion.startswith(f'「{first}」と書いた記録には') and f'「{second}」と書いた記録には' in criterion:
+        description = f'どちらのときも{polite}。{criterion}同じ選択でも、その理由と一緒に記録した気持ちには違いがあります。'
+    else:
+        return None
+    if len(description) <= 360:
+        return branches, description
 
 
 def _decision_comparison(decision, labels):
@@ -217,6 +247,12 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                     node['context'] = ['選んだ理由', reason]
             continue
         if tier != 'premium':
+            continue
+        if repeated := _shared_action(axis, links[0], pair):
+            branches, section['description'] = repeated
+            for node, (reason, action) in zip(pair, branches, strict=True):
+                node['title'] = action
+                node['context'] = ['選んだ理由', reason]
             continue
         result = _pair(axis, links[0], pair)
         if result:
