@@ -2800,6 +2800,12 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
             or any(material.get(key) for key in ('current_answers', 'past_user_records',
                                                  'user_frame_feedback', 'interpretation_corrections'))):
         return reply
+    if first_skip and thread_request.emlis_thread.capability_snapshot == 'Q3_PLUS':
+        control = thread_request.emlis_thread.question_control_context
+        if control.pending_question and control.issued_questions == (control.pending_question,):
+            received = _choice_after_question(original, control.pending_question, reply.text)
+            if received:
+                return replace(reply, text=received)
     if not first_skip:
         received = _receive_written_invitation_sadness(reply, original, before_question=True)
         if received != reply:
@@ -3993,25 +3999,61 @@ def _receive_written_request_scope(memo, visible):
 _UNWRITTEN_RECEPTION = re.compile(
     r'弱くても|重さ|重く|という事実|準備|受け止めてしま|ください|辛かっ|つらかっ|揺れて|悔しさ|'
     r'挑戦|温かさ|裏側|違和感|安心感|よく分かります')
-_UNDO_CHOICE = re.compile(
-    r'(?:(?:[一-鿿々ァ-ヺー]{1,16}の){0,2}[一-鿿々ァ-ヺー]{1,16}(?:を|に))?'
-    r'(?:引き受ける|断る|選ぶ|決める|言う|答える|返信する|参加する|申し込む|約束する|辞める|やめる|送る)'
-    r'(?:んじゃ|べきじゃ|べきでは)なかった')
+
+
+def _receive_reply_timing(original, *, before_question):
+    """Regretting when one replied does not imply regretting the decision."""
+    from .emlis_question import (
+        _ACCEPTED_CHOICE, _DECISION_WITHOUT_PRIORITY, _REGRETTED_CHOICE,
+        _SCHEDULE_REFLECTION, _UNCHECKED_SCHEDULE,
+    )
+    action = (original.get('memo_action') or '').strip().rstrip('。．.')
+    if action and not _DECISION_WITHOUT_PRIORITY.fullmatch(action):
+        return None
+    memo = (original.get('memo') or '').strip().rstrip('。．.！!')
+    selected = original.get('emotions')
+    if selected not in (['不安'], ['悲しみ']):
+        return None
+    parts = re.split(r'[。．.]\s*(?:でも|けれど|ただ)[、，,]?\s*', memo)
+    if len(parts) == 2 and before_question and not action:
+        approved = _ACCEPTED_CHOICE.fullmatch(parts[0])
+        regret = _REGRETTED_CHOICE.fullmatch(parts[1])
+        if (approved and regret and _UNCHECKED_SCHEDULE.match(regret['act'])
+                and parts[1].endswith(('してる', 'している', 'しています'))):
+            return (f'{approved["object"]}を引き受けたこと自体はよかったけれど、'
+                    f'{regret["act"]}ことは{regret["degree"] or ""}後悔しているのですね。')
+    reflection = _SCHEDULE_REFLECTION.fullmatch(memo)
+    if not reflection:
+        return None
+    checked, reply = reflection['act'].split('から', 1)
+    verb = '返信' if '返信' in reply else '返事'
+    thought = '思った' if memo.endswith(('思った', '思いました')) else '思っている'
+    opening = f'{verb}をする前に{checked}おけばよかったと{thought}のですね。'
+    if before_question:
+        return opening
+    degree = _selected_emotion_degree(original, selected[0])
+    feeling = '不安な' if selected == ['不安'] else '悲しい'
+    return opening + f'{degree}{feeling}気持ちも、Emlisに伝わりました。'
 
 
 def _receive_open_setting(original, visible, *, before_question):
     """Keep an open concern separate from a presumed cause, plan or motive."""
     from .emlis_question import (
         _CONVERSATION_EVENT, _CONVERSATION_TIME, _PLUS_UNSPECIFIED_ENVIRONMENT,
-        _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY,
+        _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY, _UNDO_CHOICE, _OPEN_REFLECTION,
     )
     from .natural_reply_cognition import source_context_allows_finite_hints
 
-    if not (_PLUS_PREEMPTED_MEANING.search(visible) or _UNWRITTEN_RECEPTION.search(visible)
-            or (before_question and re.search(r'[。！？]\s*\S', visible))):
-        return None
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
     action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if not (_PLUS_PREEMPTED_MEANING.search(visible) or _UNWRITTEN_RECEPTION.search(visible)
+            or (before_question and re.search(r'[。！？]\s*\S', visible))
+            or (not action and _UNDO_CHOICE.fullmatch(memo) and _UNWRITTEN_CHOICE.search(visible))):
+        return None
+    if '予定' in memo:
+        opening = _receive_reply_timing(original, before_question=before_question)
+        if opening:
+            return opening
     if action:
         # Adjacent fields alone do not say when or why the feeling arose.
         event = _CONVERSATION_EVENT.fullmatch(action)
@@ -4023,9 +4065,16 @@ def _receive_open_setting(original, visible, *, before_question):
             return None
         return _open_event_reception(action + '。' + memo, separate_reaction=not linked)
     selected = original.get('emotions')
-    if selected == ['悲しみ'] and _UNDO_CHOICE.fullmatch(memo):
+    reflection = _UNDO_CHOICE.fullmatch(memo) or (before_question and _OPEN_REFLECTION.fullmatch(memo))
+    if selected == ['悲しみ'] and reflection and source_context_allows_finite_hints(memo):
         degree = _selected_emotion_degree(original, '悲しみ')
-        return f'「{memo}」と思ったのですね。{degree}悲しい気持ちも、Emlisに伝わりました。'
+        decision = re.fullmatch(r'([^はがも、，,。]{0,40}?)(引き受け|断)(?:るんじゃなかった|ら?な(?:きゃ|ければ)よかった)',
+                                reflection['act'])
+        if decision and before_question:
+            past = '引き受けた' if decision[2] == '引き受け' else '断った'
+            return f'{decision[1]}{past}ことを悔やんでいて、{degree}悲しいのですね。'
+        opening = f'「{reflection["act"]}」と思ったのですね。'
+        return opening if before_question else opening + f'{degree}悲しい気持ちも、Emlisに伝わりました。'
     if selected != ['不安']:
         return None
     degree = _selected_emotion_degree(original, '不安')
@@ -5519,6 +5568,46 @@ def _receive_shared_praise_before_question(reply, request):
         f"一緒に{source['made']}{source['work']}だったことも、Emlisには伝わりました。"))
 
 
+_RECONSIDERED_FEELING = re.compile(
+    r'(?P<when>あのとき|そのとき|あの時|その時|当時)は[、，]?'
+    r'(?P<then>不安だ|心配だ|平気だ|楽しみだ|怖い|楽しい)と思ってい(?:た|ました)'
+    r'(?:。\s*|(?:が|けど|けれども?)[、，]?)'
+    r'今(?:思うと|振り返ると|になって思うと|は)[、，]?'
+    r'(?P<possible>楽しみだった|楽しかった|怖かった|不安だった|心配だった)の?かもしれ(?:ない|ません)。?')
+_ACTIVITY_FEELING = re.compile(
+    r'(?P<activity>[^はがも、，,。．.!！?？「」『』\s]{2,36}[うくぐすつぬぶむる])'
+    r'(?:の|こと)が(?P<feeling>不安|心配|楽しみ)(?:だ|です)?。?')
+
+
+def _single_written_appraisal(original):
+    """One unqualified activity or an explicitly tentative second reading.
+
+    The selected strength belongs to the record. It does not establish
+    how strongly the author felt something in the earlier scene.
+    """
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    memo = (original.get('memo') or '').strip()
+    reading = _ACTIVITY_FEELING.fullmatch(memo) or _RECONSIDERED_FEELING.fullmatch(memo)
+    if not reading:
+        return None
+    activity = reading.re is _ACTIVITY_FEELING
+    feeling = reading['feeling'] if activity else reading['possible']
+    emotion = '喜び' if feeling.startswith('楽し') else '不安'
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    details = original.get('emotion_details') or ()
+    if (original.get('emotions') != [emotion] or len(details) != 1
+            or details[0].get('type') != emotion or details[0].get('strength') not in ('weak', 'medium', 'strong')
+            or _WRITER_RELATIVE_REASON.search(memo + action)
+            or (activity and (_PLUS_ACTION_LINK.search(reading['activity'])
+                              or not source_context_allows_finite_hints(memo)))
+            or (action and (not re.fullmatch(r'[^。．.!！?？、，,\s]{1,52}(?:し|頼まれ|任され)(?:た|ました)', action)
+                            or _PLUS_ACTION_LINK.search(action) or _PLUS_WRITTEN_ACTION_APPRAISAL.search(action)
+                            or not source_context_allows_finite_hints(action)))):
+        return None
+    return reading
+
+
 def standard_free_initial_pair_source(original):
     """Keep the ordinary writer for short, explicitly timed or attributed feelings."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -5529,6 +5618,8 @@ def standard_free_initial_pair_source(original):
     action = (original.get('memo_action') or '').strip().removesuffix('。')
     if not memo or len(memo) + len(action) > 178:
         return False
+    if _single_written_appraisal(original):
+        return True
     if set(original.get('emotions', ())) == {'悲しみ', '喜び'}:
         feelings = _FREE_TIMED_FEELINGS.fullmatch(memo)
         return bool(feelings and _FREE_EVENING_ACTION.fullmatch(action)
@@ -5564,6 +5655,116 @@ def _selected_emotion_degree(metadata, emotion):
     if details == [{'type': emotion, 'strength': 'weak'}]:
         return '少し'
     return ''
+
+
+_APPRAISAL_EXTRA_CLAIM = re.compile(
+    r'ながら|原動力|その努力|自信につなが|頼もし|前向き|続けて|積み重|準備ができ|したんだから|'
+    r'弱々し|弱めの|中程度|よく分かります|変化につなが|変わってい')
+_REINTERPRETATION_AS_FACT = re.compile(
+    r'実は|本当は|最初から|どれほど|とても温かい|大切なこと|よく分かります|'
+    r'かもしれないね[。！]|受け取った。')
+_ACTIVITY_POTENTIAL = {
+    '弾く': '弾ける', '歌う': '歌える', '話す': '話せる', '泳ぐ': '泳げる', '走る': '走れる',
+    '踊る': '踊れる', '読む': '読める', '演奏する': '演奏できる', '発表する': '発表できる',
+}
+
+
+def _receive_reason_for_regret(reply, original):
+    """A stated lack of time explains regret, not a rule about what to accept."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _UNDO_CHOICE
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if (original.get('emotions') != ['悲しみ'] or (original.get('memo_action') or '').strip()
+            or not re.search(r'べき(?:では|じゃ)なかった', _top_level_text(reply.text) or '')):
+        return reply
+    memo = (original.get('memo') or '').strip().removesuffix('。')
+    reason, _, choice = memo.partition('から')
+    choice = choice.lstrip('、，, ')
+    if (not re.fullmatch(r'[一-鿿々ァ-ヺーの]{0,20}時間が足りない', reason)
+            or not _UNDO_CHOICE.fullmatch(choice) or not choice.endswith('るんじゃなかった')
+            or _WRITER_RELATIVE_REASON.search(memo) or not source_context_allows_finite_hints(memo)):
+        return reply
+    degree = _selected_emotion_degree(original, '悲しみ')
+    return replace(reply, text=(
+        f'{reason}から、「{choice}」と思ったのですね。'
+        f'{degree}悲しい気持ちも、Emlisに伝わりました。'))
+
+
+def _receive_written_appraisal(reply, request, material, *, free_reception):
+    """Repair invented explanations, retaining the current and prior scopes."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    current = material['current']
+    reading = _single_written_appraisal(current)
+    if not reading or not request.writer_material_json:
+        return reply
+    writer = json.loads(request.writer_material_json)
+    prior = material.get('past_user_records') or ()
+    records = writer.get('records') or ()
+    if (writer.get('source_context_version') != (None if free_reception else SOURCE_CONTEXT_VERSION)
+            or writer.get('response_purpose') or len(prior) > 1 or (free_reception and prior)
+            or len(records) != len(prior) + 1 or records[0].get('scope') != 'CURRENT_INPUT'
+            or any(record.get('source_updates') or record.get('unresolved_sources')
+                   or record.get('correction_targets') or record.get('conflicts')
+                   or any(field['source_role'] != 'ORIGINAL_INPUT' for field in record['active_fields'])
+                   for record in records)):
+        return reply
+    visible = _top_level_text(reply.text)
+    if not visible:
+        return reply
+    emotion, = current['emotions']
+    degree = _selected_emotion_degree(current, emotion)
+    if reading.re is _RECONSIDERED_FEELING:
+        if prior or (not _REINTERPRETATION_AS_FACT.search(visible)
+                     and re.search(r'かもしれ|可能性|かもと', reply.text)):
+            return reply
+        # The later reading is about the earlier feeling. Neither a certain
+        # discovery nor a degree for the earlier scene follows from it.
+        opening = (f'{reading["when"]}は{reading["then"]}と思っていて、'
+                   f'今振り返ると{reading["possible"]}のかもしれないと感じているのですね。')
+        if emotion == '喜び':
+            follow = f'{degree}うれしい気持ちもあることが、Emlisにも伝わってきました。'
+        elif degree == 'とても':
+            follow = '今の強い不安が少しでも和らぐよう、Emlisも願っています。'
+        else:
+            follow = f'{degree}不安な今の気持ちも、Emlisは大切に受け止めています。'
+        return replace(reply, text=opening + follow)
+    written = (current.get('memo') or '') + (current.get('memo_action') or '')
+    if not any(match[0] not in written for match in _APPRAISAL_EXTRA_CLAIM.finditer(visible)):
+        return reply
+    activity = reading['activity']
+    current_phrase = f'{degree}{reading["feeling"]}'
+    opening = f'{activity}のが{current_phrase}なのですね。'
+    # Address the activity the author named, without inferring how or
+    # why they undertook the separate action in the other field.
+    occasion, _, verb = activity.rpartition('で')
+    potential = _ACTIVITY_POTENTIAL.get(verb) if occasion else None
+    if emotion == '喜び':
+        follow = 'そのお話を聞けて、Emlisもうれしいです。'
+    elif potential:
+        follow = f'少しでも安心して{potential}よう、Emlisも願っています。'
+    else:
+        follow = 'その不安が少しでも和らぐよう、Emlisも願っています。'
+    if prior:
+        from publish_governance import parse_iso_utc
+
+        earlier = prior[0]['original']
+        past = _single_written_appraisal(earlier)
+        past_at = parse_iso_utc(earlier.get('created_at'))
+        current_at = parse_iso_utc(current.get('created_at'))
+        if (records[1]['scope'] != 'PAST_RECORD' or prior[0].get('answers')
+                or not past_at or not current_at or past_at >= current_at):
+            return reply
+        # The same category or emotion alone doesn't make two subjects match.
+        if past and past.re is _ACTIVITY_FEELING and past['activity'] == activity:
+            degree_then = _selected_emotion_degree(earlier, earlier['emotions'][0])
+            previous = degree_then + past['feeling']
+            if previous != current_phrase:
+                opening = f'{activity}のが、前の記録では{previous}で、今回は{current_phrase}なのですね。'
+                if emotion == '喜び':
+                    follow = '今の楽しみな気持ちを聞かせてもらえて、Emlisもうれしいです。'
+    return replace(reply, text=opening + follow)
 
 
 def _preserve_free_uncertain_presentation(reply, original, visible):
@@ -5763,6 +5964,13 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
                 return received
     original = material['current']
     records = material.get('past_user_records', ())
+    if not records and 'べき' in reply.text:
+        received = _receive_reason_for_regret(reply, original)
+        if received != reply:
+            return received
+    received = _receive_written_appraisal(reply, request, material, free_reception=free_reception)
+    if received != reply:
+        return received
     received = _receive_initial_open_check(reply, request, original)
     if received != reply:
         return received
@@ -7184,6 +7392,58 @@ _RECEIVED_QUESTION_SCENE = re.compile(
 _UNWRITTEN_RECEIVED_ANSWER = re.compile(r'プレッシャー|未練|喜びを遮る壁')
 
 
+_UNWRITTEN_CHOICE = re.compile(
+    r'もしも|重たい|重み|苦しく|深い悲しみ|迷った|嬉しかった|喜び|忘れ|真摯|証拠|'
+    r'返事を遅らせ|責任|葛藤|自分自身を責め|かもしれません')
+
+
+def _choice_after_question(original, question, draft, answer=None):
+    """Separate regret about the decision from regret about when one replied."""
+    from .emlis_question import PERSONAL_EXPERIENCE_REASON, _ACCEPTED_CHOICE, _SCHEDULE_REFLECTION, _UNDO_CHOICE
+
+    if question.decision.target_kind != PERSONAL_EXPERIENCE_REASON:
+        return None
+    memo = (original.get('memo') or '').strip().rstrip('。．.！!')
+    action = (original.get('memo_action') or '').strip().rstrip('。．.')
+    source = memo + action + (answer or '')
+    if not any(m[0] not in source for m in _UNWRITTEN_CHOICE.finditer(draft)):
+        return None
+    prompt = question.prompt_private
+    choice = _UNDO_CHOICE.fullmatch(memo)
+    if choice and not action and prompt == f'「{choice["act"]}」と思ったのは、どんな理由からですか？':
+        if answer is None:
+            return _receive_open_setting(original, draft, before_question=True)
+        reason = re.fullmatch(
+            r'([^「」『』。！？?、，,\r\n]{1,48}(?:過ごせ|会え|行け|取れ|戻れ|休め|でき)なくなった)からです[。．.]?',
+            answer)
+        if reason and original.get('emotions') == ['悲しみ']:
+            degree = _selected_emotion_degree(original, '悲しみ')
+            return (f'「{choice["act"]}」と思ったのは、{reason[1]}からなのですね。'
+                    f'{degree}悲しいお気持ちも、Emlisに伝わりました。')
+        return None
+    timing = _receive_reply_timing(original, before_question=True)
+    if not timing:
+        return None
+    schedule = _SCHEDULE_REFLECTION.fullmatch(memo)
+    if schedule and prompt == f'返事をしたとき、{schedule["schedule"]}のことは頭にありましたか？':
+        if answer is None:
+            return _receive_reply_timing(original, before_question=False)
+        priority = re.fullmatch(
+            r'予定のことは頭にありましたが[、，,]?(仕事|当番|依頼|手伝い|係)を優先しました[。．.]?', answer)
+        if priority and action.endswith((priority[1] + 'を引き受けた', priority[1] + 'を引き受けました')):
+            return (f'予定は頭にあって、{priority[1]}を優先したのですね。'
+                    '返事の前に予定を確かめておきたかったというお気持ちも、Emlisに伝わりました。')
+    elif 'どちらを優先するか' in prompt:
+        approved = _ACCEPTED_CHOICE.match(memo)
+        if approved and prompt == f'返事をしたとき、{approved["object"]}と予定のどちらを優先するか考えていましたか？':
+            if answer is None:
+                return timing
+            if re.fullmatch(r'その(?:とき|時)は[、，,]?予定のことを考えていませんでした[。．.]?', answer):
+                return ('返事をしたときは、予定のことを考えていなかったのですね。'
+                        f'{approved["object"]}を引き受けてよかったという思いも、Emlisは心に留めています。')
+    return None
+
+
 def preserve_received_answer_reason(reply, request, prepared=None):
     """Keep an explicitly answered reason with what was felt in the issued scene."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -7196,6 +7456,17 @@ def preserve_received_answer_reason(reply, request, prepared=None):
         control = thread.control
         questions = control.question_control_context
         question = questions.pending_question
+        if (control.capability_snapshot == 'Q3_PLUS' and question and questions.issued_questions == (question,)
+                and len(thread.answers) == 1 and not control.admitted_history
+                and not control.interpretation_corrections and not control.frame_feedback_sources
+                and thread.answers[0].source.question_id == question.question_id):
+            response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
+                                              thread.answers[0].source.answer_text_private.strip())
+            if response:
+                try:
+                    return validate_reply(replace(reply, text=response), request)
+                except NaturalReplyError:
+                    return reply
         if (question is not None and questions.issued_questions == (question,)
                 and question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
                 and len(thread.answers) == 1 and not control.admitted_history
@@ -8097,6 +8368,15 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
+                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                            and '予定' in text and re.search('返事|返信', text)):
+                        material = json.loads(request.material_json)
+                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                                'interpretation_corrections', 'user_frame_feedback')):
+                            received = _receive_reply_timing(material['current'], before_question=False)
+                            if received:
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     received = _receive_shared_praise_before_question(reply, request)
                     if received != reply:
                         return validate_reply(received, request, check_pre_question=True)

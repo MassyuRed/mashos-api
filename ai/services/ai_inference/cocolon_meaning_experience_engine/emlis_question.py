@@ -855,13 +855,29 @@ _CONVERSATION_EVENT = re.compile(
     r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され))'
     r'(?P<ending>て|た|ました)(?P<link>ときに?|時に?|瞬間|直後|のに|けれども?|けど|が)?[、，,]?')
 _REGRETTED_CHOICE = re.compile(
-    r'(?P<act>[^。．.!！?？「」『』\r\n]{1,48}?(?:引き受け|断っ|選ん|決め|答え|返事を?し|返信し|'
+    r'(?P<act>[^。．.!！?？「」『』\r\n]{0,48}?(?:引き受け|断っ|選ん|決め|答え|返事を?し|返信し|即答し|'
     r'参加し|辞退し|欠席し|申し込ん|約束し|伝え|言っ|送っ|やめ|辞め|諦め)(?:てしまっ)?[ただ])'
     r'ことを(?P<degree>今も|少し|とても)?後悔(?:している|しています|してる|した|しました)')
 _OPEN_REFLECTION = re.compile(
-    r'(?P<act>[^。．.!！?？「」『』\r\n]{1,44}?(?:引き受け|受け|断ら|選ば|決め|答え|返事を?し|返信し|'
-    r'参加し|辞退し|送ら|言わ|伝え|やめ|辞め)なければよかった)'
+    r'(?P<act>[^。．.!！?？「」『』\r\n]{0,44}?(?:引き受け|受け|断ら|選ば|決め|答え|返事を?し|返信し|'
+    r'参加し|辞退し|送ら|言わ|伝え|やめ|辞め)(?:なければ|なきゃ|なけりゃ)よかった)'
     r'(?:です|と(?:思う|思った|思っています|思いました|思っている))?')
+_UNDO_CHOICE = re.compile(
+    r'(?P<act>(?:(?:(?!は|が|も|から|ので|なら|たら|ため|仮に|例えば|たとえば)[一-鿿々ァ-ヺーぁ-ん]){1,40}(?:を|に))?'
+    r'(?:引き受ける|断る|選ぶ|決める|言う|答える|返事を?する|返信する|参加する|申し込む|約束する|辞める|やめる|送る)'
+    r'(?:んじゃ|べきじゃ|べきでは)なかった)(?:です)?')
+_SCHEDULE_REFLECTION = re.compile(
+    r'(?P<act>(?P<schedule>(?:(?:自分|その日|週末|土曜日?|日曜日?|来週|家族)の)?予定)を'
+    r'(?:確認して|確かめて|見て)から[、，,]?(?:返事を?|返信を?)すればよかった)'
+    r'(?:です|と(?:思う|思った|思っています|思いました|思っている))?')
+_ACCEPTED_CHOICE = re.compile(
+    r'(?P<object>(?:今回の|その)?(?:仕事|当番|依頼|頼まれごと|手伝い|係))を引き受けたこと(?:自体)?は'
+    r'(?:よかった|良かった)(?:です)?')
+_UNCHECKED_SCHEDULE = re.compile(
+    r'予定を(?:確認せず|確かめず|見ず|確認しない|確かめない)(?:に|で)?(?:返事|返信|即答)')
+_DECISION_WITHOUT_PRIORITY = re.compile(
+    r'(?:(?:[一-鿿々ァ-ヺー]{1,16}の){0,2}(?:仕事|当番|依頼|誘い|手伝い|係)を)?'
+    r'(?:引き受けた|引き受けました|断った|断りました)')
 _CONTRASTED_EVENT = re.compile(
     r'(?P<event>[^。．.!！?？「」『』\r\n]{2,46}?(?:ました|た|だ))'
     r'(?P<link>のに|けれども?|けど|が)[、，,]?(?P<response>.+)')
@@ -918,8 +934,18 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         return None
     resolver = thread.resolver()
     spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo']
-    if (not 1 <= len(spans) <= 2 or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
-            != '。'.join(span.raw_text for span in spans)):
+    # Explicitly approving the choice and regretting the timing are compatible.
+    # Keep both original source spans; never ask why the writer accepted the job.
+    approved = None
+    if len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
+        approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
+        if not approved or not re.fullmatch(
+                re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
+                + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
+            return None
+        spans = [spans[0], spans[2]]
+    elif (not 1 <= len(spans) <= 2 or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
+          != '。'.join(span.raw_text for span in spans)):
         return None
     action = (fields.get('memo_action') or '').strip().rstrip('。．.')
     # A single event can be recorded in the action field and explicitly
@@ -943,7 +969,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 or re.search(r'ために|ように|気持ち|不安|緊張|もやもや|モヤモヤ', action)):
             return None
     first = spans[0].raw_text
-    regret = (_REGRETTED_CHOICE.fullmatch(first) or _OPEN_REFLECTION.fullmatch(first)) if len(spans) == 1 else None
+    regret = None
+    if len(spans) == 1 or approved:
+        focus = spans[-1].raw_text
+        regret = (_REGRETTED_CHOICE.fullmatch(focus) or _OPEN_REFLECTION.fullmatch(focus)
+                  or _UNDO_CHOICE.fullmatch(focus) or _SCHEDULE_REFLECTION.fullmatch(focus))
+    schedule = regret and (regret.re is _SCHEDULE_REFLECTION or _UNCHECKED_SCHEDULE.search(regret['act']))
+    if approved and not schedule:
+        return None
     contrast = _CONTRASTED_EVENT.fullmatch(first) if len(spans) == 1 else None
     reflection = (_CONVERSATION_REACTION.fullmatch(contrast['response']) if contrast else
                   _CONVERSATION_REACTION.fullmatch(spans[-1].raw_text) if len(spans) == 2 else None)
@@ -970,14 +1003,26 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         purpose = 'request_boundary' if request else 'pending_choice'
     elif regret:
         act = regret['act']
-        if (action or not (respect_control or replay_experience_reason)
-                or _OTHER_ACTOR.search(act) or _WRITTEN_EXPERIENCE_CAUSE.search(act)
-                or _UNBOUND_CHOICE_SUBJECT.search(_MATERIAL_PREFIX.sub('', _SELF.sub('', act)))
-                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(act)):
+        # Accepting or declining a task does not explain how the writer weighed
+        # the schedule. Other actions may already describe that reasoning.
+        if action and (not schedule or approved or not _DECISION_WITHOUT_PRIORITY.fullmatch(action)):
             return None
-        if regret.re is _OPEN_REFLECTION:
+        if (not (respect_control or replay_experience_reason) or _OTHER_ACTOR.search(act)
+                or (regret.re is not _SCHEDULE_REFLECTION and _WRITTEN_EXPERIENCE_CAUSE.search(act))
+                or _UNBOUND_CHOICE_SUBJECT.search(_MATERIAL_PREFIX.sub('', _SELF.sub('', act)))
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(act)
+                # New questions must also recognise a reason without a comma.
+                # Retain the wording and binding for a previously issued item.
+                or (respect_control and re.search(
+                    r'仮に|例えば|たとえば|の話では|なら|たら|(?:る|い|ます|です)(?:から|ので)', act))):
+            return None
+        if approved:
+            prompt = f'返事をしたとき、{approved["object"]}と予定のどちらを優先するか考えていましたか？'
+        elif regret.re is _SCHEDULE_REFLECTION:
+            prompt = f'返事をしたとき、{regret["schedule"]}のことは頭にありましたか？'
+        elif regret.re in (_OPEN_REFLECTION, _UNDO_CHOICE):
             prompt = f'「{act}」と思ったのは、どんな理由からですか？'
-        elif re.search(r'予定を(?:確認せず|確かめず|見ず|確認しない|確かめない)(?:に|で)?(?:返事|返信)', act):
+        elif schedule:
             prompt = '返事をしたとき、予定のことは頭にありましたか？'
         else:
             prompt = f'「{act}こと」を後悔しているのは、どんな理由からですか？'

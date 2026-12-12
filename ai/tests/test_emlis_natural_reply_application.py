@@ -4452,7 +4452,8 @@ def test_plus_does_not_supply_a_relationship_between_separate_fields(
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('scene', ('timed_feelings', 'reported_speech', 'remembered_visit', 'uncertain_presentation'))
+@pytest.mark.parametrize('scene', ('timed_feelings', 'reported_speech', 'remembered_visit',
+                                   'uncertain_presentation', 'later_reading', 'activity'))
 def test_standard_free_pair_uses_the_existing_writer_with_tier_bound_admission(
         natural_case, qdb, monkeypatch, tier, scene):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -4463,6 +4464,17 @@ def test_standard_free_pair_uses_the_existing_writer_with_tier_bound_admission(
         action = '夜に玄関の箱へ手袋を入れました。'
         details = [('悲しみ', 'weak'), ('喜び', 'medium')]
         output = '今朝、録音した音源を再生したら、声がきれいに重なってうれしかったのですね。'
+    elif scene == 'later_reading':
+        memo = 'そのときは不安だと思っていたけれど、今振り返ると楽しみだったのかもしれない。'
+        action = '演劇部の部長を任されました。'
+        details = [('喜び', 'weak')]
+        output = ('あのときは不安だと思っていて、今は楽しみだったのかもしれないと感じているのですね。'
+                  '今の少しの喜びも、Emlisに伝わりました。')
+    elif scene == 'activity':
+        memo = '大会で泳ぐことが不安です。'
+        action = '朝に練習をしました。'
+        details = [('不安', 'strong')]
+        output = '大会で泳ぐことがとても不安なのですね。少しでも心穏やかに泳げるよう、Emlisも願っています。'
     elif scene == 'reported_speech':
         memo = ('展示会の準備で、係の人は「新しい会場が楽しみ」と話していました。'
                 '私は搬入口が分かるか不安です。')
@@ -4713,3 +4725,142 @@ def test_plus_initial_reception_keeps_each_environment_report_and_action_with_it
     assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('tier,thought,earlier,earlier_emotion,earlier_strength,expected', [
+    ('free', '講演会で話すのが不安です。', '講演会で話すのが楽しみです。', '喜び', 'strong',
+     '講演会で話すのが少し不安なのですね。'),
+    ('plus', '講演会で話すのが不安です。', '講演会で話すのが楽しみです。', '喜び', 'strong',
+     '前の記録ではとても楽しみで、今回は少し不安'),
+    ('plus', '講演会で話すのが不安です。', '講演会で話すことが不安です。', '不安', 'strong',
+     '前の記録ではとても不安で、今回は少し不安'),
+    ('plus', '講演会で話すのが不安です。', '遠足で山道を歩くのが不安です。', '不安', 'strong',
+     '講演会で話すのが少し不安なのですね。'),
+    ('plus', '講演会で話すのが楽しみです。', '講演会で話すのが不安です。', '不安', 'strong',
+     '前の記録ではとても不安で、今回は少し楽しみ'),
+])
+def test_activity_comparison_binds_each_strength_to_its_own_subject_and_record(
+        natural_case, qdb, monkeypatch, tier, thought, earlier, earlier_emotion, earlier_strength, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    past = insert_past(qdb, user, earlier, days=8)
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    for key, memo, emotion, strength in (
+            (past, earlier, earlier_emotion, earlier_strength),
+            (parent, thought, '喜び' if '楽しみ' in thought else '不安', 'weak')):
+        assert 'code' not in qdb.query(
+            'update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+            [key, memo, '原稿を準備しました。', [emotion], json.dumps([dict(type=emotion, strength=strength)])])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        return NaturalReply('準備を続けて、気持ちが変わっているのですね。きっと自信につながります。',
+                            QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    body = saved['current_observation']['text']
+    assert expected in body
+    assert not any(word in body for word in ('自信', '続けて', '山道', '変わって'))
+    assert ('前の記録' in body) == ('前の記録' in expected)
+    assert run(owner.get(user, parent)) == saved
+    assert len(calls) == 1
+    assert [item['input_id'] for item in calls[0]['past_user_records']] == ([past] if tier == 'plus' else [])
+
+
+@pytest.mark.parametrize('tier,raw,expected', [
+    ('free', '当時、とても強い不安だったことがよく分かります。', '怖かったのかもしれない'),
+    ('plus', '最初から怖かったと気づいたのですね。', '怖かったのかもしれない'),
+])
+def test_past_reading_does_not_inherit_present_certainty_or_strength(
+        natural_case, qdb, monkeypatch, tier, raw, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = 'その時は平気だと思っていたけど、今思うと怖かったのかもしれない。'
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+        [parent, memo, '遠出しました。', ['不安'], json.dumps([dict(type='不安', strength='strong')])])
+
+    async def provider(material):
+        return NaturalReply(raw, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    saved = run(owner.start(user, parent))
+    body = saved['current_observation']['text']
+    assert 'その時は平気だと思ってい' in body and expected in body and '強い不安' in body
+    assert body.index('平気') < body.index('今') < body.index(expected) < body.index('強い不安')
+    assert '最初から' not in body and run(owner.get(user, parent)) == saved
+
+
+def test_free_keeps_the_authors_timing_regret_without_a_generated_question(natural_case, qdb, monkeypatch):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo, action = '来週の予定を見てから返信すればよかった。', '当番を引き受けました。'
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+        [parent, memo, action, ['不安'], json.dumps([dict(type='不安', strength='weak')])])
+    wires = []
+
+    def provider(request):
+        wires.append(json.loads(request.content))
+        draft = '返信する前に予定を見なかったのですね。その不安は和らいできたでしょうか。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    saved = run(owner.start(user, parent))
+    assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
+    body = saved['current_observation']['text']
+    assert '返信をする前に来週の予定を見ておけばよかった' in body
+    assert '少し不安' in body and 'でしょうか' not in body and '引き受けなければ' not in body
+    assert run(owner.get(user, parent)) == saved and len(wires) == 1
+
+
+def test_regret_about_a_time_constraint_does_not_turn_into_a_general_duty():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, preserve_initial_request_and_time,
+    )
+
+    def receive(memo, draft, **changes):
+        current = dict(memo=memo, emotions=['悲しみ'], emotion_details=[dict(type='悲しみ', strength='weak')])
+        current.update(changes)
+        request = NaturalReplyInput('sample', json.dumps(dict(current=current, past_user_records=[])))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=True).text
+
+    memo = '準備時間が足りないから、係を引き受けるんじゃなかった。'
+    draft = '係を引き受けるべきではなかったのですね。'
+    received = receive(memo, draft)
+    assert '準備時間が足りないから' in received and '係を引き受けるんじゃなかった' in received
+    assert 'べき' not in received and '少し悲しい' in received
+    assert receive(memo, received) == received
+    assert receive('姉は' + memo, draft) == draft
+    assert receive(memo.replace('んじゃ', 'べきでは'), draft) == draft
+    assert receive(memo, draft, memo_action='これは友人の話です。') == draft
+
+
+def test_free_batch_appraisal_keeps_other_speakers_and_uncertain_actions_out():
+    from cocolon_meaning_experience_engine.natural_reply import standard_free_initial_pair_source
+
+    current = dict(memo='市民大会で走るのが不安です。', memo_action='公園で練習しました。',
+                   emotions=['不安'], emotion_details=[dict(type='不安', strength='weak')])
+    assert standard_free_initial_pair_source(current)
+    for variant in [
+        dict(memo='姉が市民大会で走るのが不安です。'),
+        dict(memo='「市民大会で走るのが不安です」と聞きました。'),
+        dict(memo='市民大会で走るのが不安かもしれません。'),
+        dict(memo_action='練習したいと思いました。'),
+        dict(memo_action='公園で練習して不安を和らげようとしました。'),
+        dict(memo_action='弟は公園で練習しました。'),
+        dict(emotions=['自己理解']), dict(emotions=['不安', '喜び']),
+        dict(emotion_details=[dict(type='喜び', strength='weak')]),
+    ]:
+        assert not standard_free_initial_pair_source(dict(current, **variant))

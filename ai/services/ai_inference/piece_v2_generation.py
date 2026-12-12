@@ -11,7 +11,7 @@ import hashlib
 import re
 from piece_v2_content_policy import unavailable, validate_source_meaning_preservation
 from cocolon_meaning_experience_engine.piece_source import (
-    SAVED_PIECE_PARAGRAPH_BREAK, _PLAIN_EVALUATION_MODAL,
+    SAVED_PIECE_PARAGRAPH_BREAK, _PLAIN_EVALUATION_MODAL, _ROLE,
 )
 
 
@@ -360,9 +360,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
             fallback = saved_original_short_memo_piece(source)
             if fallback is not None:
                 blocks = validate_piece_model_input(request, model_candidate)
-                if len(blocks) == len(fallback.body_blocks) and all(
-                        draft == written or not written.endswith('。') and draft == written + '。'
-                        for draft, written in zip(blocks, fallback.body_blocks, strict=True)):
+                if _matches_written_memo(model_candidate, blocks, fallback.body_blocks):
                     return fallback.as_candidate()
         raise unavailable(outcome.reason_codes[0] if outcome.reason_codes else 'piece_content_unavailable')
     # A GENERATED result is not authority to attach another input's text to
@@ -427,6 +425,38 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
     validate = validate_refined_preservation if refined else validate_source_meaning_preservation
     validate(expected_meaning, expected_plan, outcome.artifact)
     return outcome.artifact.as_candidate()
+
+
+def _matches_written_memo(candidate, blocks, paragraphs):
+    """Compare an already rebound model receipt with a complete saved memo."""
+    if len(blocks) != len(paragraphs):
+        return False
+    if all(draft == written or not written.endswith('。') and draft == written + '。'
+           for draft, written in zip(blocks, paragraphs, strict=True)):
+        return True
+    # The model sometimes writes both paragraphs in the first slot.
+    # Require all words in order and an explicit sentence boundary.
+    # No prose may be discarded from the second slot: accept only a
+    # verbatim echo or the leaked JSON separator and closing delimiters.
+    if len(blocks) != 2 or any(re.search(r'[。！!](?!\Z)|[？?{}:]', part) for part in paragraphs):
+        return False
+    first, second = paragraphs
+    boundary = '' if first.endswith(('。', '！', '!')) else '。'
+    endings = (second,) if second.endswith(('。', '！', '!')) else (second, second + '。')
+    if (first == second or not any(blocks[0] == first + boundary + end for end in endings)
+            or blocks[1] not in (*endings, blocks[0], ':', ':}}')):
+        return False
+    import json
+    from cocolon_meaning_experience_engine.piece_semantic_admission import PIECE_FIELD_SLOTS_FORMAT
+    from cocolon_meaning_experience_engine.preparation_sources import piece_model_field_slots
+
+    material = candidate.prepared.payload()
+    if (json.loads(candidate.receipt.metadata_json).get('candidate_format') != PIECE_FIELD_SLOTS_FORMAT
+            or len(material['sources']) != 1 or material['sources'][0]['original']['memo_action']):
+        return False
+    slots = piece_model_field_slots(material)
+    return (tuple(slots) == ('memo_0', 'memo_1')
+            and tuple(slot['literal'] for slot in slots.values()) == paragraphs)
 
 
 def saved_original_literal_piece(source: PieceSourceSnapshot):
@@ -496,6 +526,16 @@ _SHORT_MEMO_PAST_VERB = (
     r'わった|ってきた)|[見寝来着居出煮得]た)\Z')
 _SHORT_MEMO_PLAIN_PAST = re.compile(
     r'(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへとでが][ \t　]*' + _SHORT_MEMO_PAST_VERB)
+# A polite past verb can close a line just as its plain form can. A bare
+# noun plus ました is insufficient. This applies only to the complete memo,
+# never as permission to omit an adjacent action.
+_SHORT_MEMO_POLITE_PAST = re.compile(
+    r'(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへとでが][ \t　]*'
+    r'(?:[一-龥々]{1,8}(?:[いきぎしじちにびみりえけげせぜてねべめれ]|わり|ってき)|[見寝来着居出煮得])'
+    r'(?:ました|ませんでした)\Z')
+_SHORT_MEMO_TIME_PAST = re.compile(
+    r'(?:今日|昨日|今朝|今夜|先日)(?:は|も)[、，,]?[ \t　]*(?:よく|たくさん|たっぷり|いっぱい)?'
+    + _SHORT_MEMO_PAST_VERB)
 # A diary paragraph can end in a present feeling, a wish (including its
 # negative) or a contracted aspect. This only admits literal retention.
 # Require a stem so that a stranded particle or a bare たい cannot finish it.
@@ -506,6 +546,8 @@ _SHORT_MEMO_PLAIN_END = re.compile(
     r'(?:[見寝来着居出煮得]|[一-龥々][ぁ-ん]{0,5}[いきぎしじちにびみりえけげせぜてでねべめれ])(?:たい|たくない)'
     r')(?:です)?\Z')
 _SHORT_MEMO_CONTRACTION = re.compile(r'(?:て|んで)(?P<ending>る|ない)\Z')
+_SHORT_MEMO_ASPECT = re.compile(
+    r'(?<![はがもをにへと])(?:て|んで)(?P<ending>いた|います|いました|いません(?:でした)?)\Z')
 _SHORT_MEMO_BARE_END = re.compile(
     r'[はがもをにへと](?:[てで]?みたい|(?:て|んで)(?:る|ない))(?:です)?\Z')
 # In a diary a state can stand alone without a copula or final stop. Match
@@ -513,8 +555,8 @@ _SHORT_MEMO_BARE_END = re.compile(
 # A trailing ellipsis follows an already complete state. It remains part of
 # the original text, as does any negation or inability to decide. This is
 # limited to retaining written thoughts, never evidence of an action.
-_SHORT_MEMO_STATE_PREDICATE = (
-    r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
+_SHORT_MEMO_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
+_SHORT_MEMO_STATE_PREDICATE = _SHORT_MEMO_DEGREE + (
     r'(?:(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
     r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
     rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠た?|怖|こわ|つら|辛|しんど)'
@@ -527,6 +569,15 @@ _SHORT_MEMO_STATE = re.compile(
     r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
     + _SHORT_MEMO_STATE_PREDICATE)
 
+# A written evaluation can close the complete diary even if the predicate
+# is entirely in kana. No adjective, intensifier or target is inferred.
+_SHORT_MEMO_IMPRESSION = re.compile(
+    r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?'
+    r'(?:[一-龥々ァ-ヴー]{1,24}が)?(?:やっぱり|やはり)?' + _SHORT_MEMO_DEGREE +
+    r'(?:(?:きれい|綺麗)(?:だ|です|だった|でした)'
+    r'|(?:いい|(?:よ|良|おいし|美味し)(?:かった|くない|くなかった)|(?:良|おいし|美味し)い)(?:です)?'
+    r'|(?:すっきり|びっくり|がっかり|ほっと)し(?:た|ました))')
+
 # In a memo-only pair, an explicitly future intention is kept as written.
 # It cannot establish an action, fill in a location or supply a narrator.
 _SHORT_MEMO_PLAN_CONTEXT = re.compile(
@@ -535,9 +586,21 @@ _SHORT_MEMO_PLAN_CONTEXT = re.compile(
 _SHORT_MEMO_INTENTION = re.compile(
     r'(?:明日|来週|次|今度|今夜)(?:は|も)[、，,]?[ \t　]*(?:早く|少し|もう少し|また|ゆっくり)?'
     r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう)')
-_SHORT_MEMO_INTERVAL_PAST = re.compile(
-    r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
-    + _SHORT_MEMO_PAST_VERB)
+_SHORT_MEMO_INTERVAL = r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
+_SHORT_MEMO_INTERVAL_PAST = re.compile(_SHORT_MEMO_INTERVAL + _SHORT_MEMO_PAST_VERB)
+_SHORT_MEMO_RECENT = r'(?:昨日|今日|今朝|昨夜|先日)(?:は|も)[、，,]?[ \t　]*'
+_SHORT_MEMO_NEXT = r'(?:今日|今夜|明日|来週|来月|次|今度)(?:は|も)[、，,]?[ \t　]*'
+# Distinguish a written conversation partner from a report of what
+# someone said. Require a time and an unmodified, unnamed relationship.
+_SHORT_MEMO_CONVERSATION = re.compile(
+    rf'(?:{_SHORT_MEMO_RECENT}|{_SHORT_MEMO_INTERVAL})(?:{_ROLE}|友達|友だち|家族)と話し(?:た|ました)')
+_SHORT_MEMO_POTENTIAL = r'[一-龥々]{1,8}(?:[えけげせてねべめれ]る|られる|できる)'
+_SHORT_MEMO_HOPE = re.compile(
+    rf'(?:{_SHORT_MEMO_NEXT})?(?:また|もう一度)?'
+    rf'(?:{_SHORT_MEMO_POTENTIAL}|[一-龥々]{{1,8}}[かさしつなまやらわ]?い)と(?:いい|良い)な')
+_SHORT_MEMO_WONDER = re.compile(
+    rf'{_SHORT_MEMO_NEXT}(?:(?:もう|また)?{_SHORT_MEMO_POTENTIAL}|(?P<topic>(?!何)[一-龥々ァ-ヴー]{{1,16}}))かな')
+_SHORT_MEMO_THANKS = re.compile(rf'(?:{_SHORT_MEMO_RECENT})?(?:本当に|どうも)?ありがとう(?:ございます|ございました)?')
 _SHORT_MEMO_LOCAL_MOTION = re.compile(
     r'(?:初めて|久しぶりに|今日|昨日|今朝|先日)[、，,]?[ \t　]*ここを(?:歩いた|走った|通った|散歩した)。')
 
@@ -546,8 +609,23 @@ def _complete_short_diary_pair(sentences, arguments):
     if len(sentences) != 2:
         return False
     first, last = sentences
+    context = first.removesuffix('。')
+    if arguments[1] and _SHORT_MEMO_CONVERSATION.fullmatch(context):
+        return True
     if arguments[0] and _SHORT_MEMO_INTENTION.fullmatch(last):
-        return bool(_SHORT_MEMO_PLAN_CONTEXT.fullmatch(first.removesuffix('。')))
+        return bool(_SHORT_MEMO_PLAN_CONTEXT.fullmatch(context))
+    # Keep the author's open ending. No decision, answer, or addressee
+    # can be supplied. A repeated nominal must already occur as a topic.
+    if arguments[0]:
+        if _SHORT_MEMO_THANKS.fullmatch(last):
+            return bool(_SHORT_MEMO_STATE.fullmatch(context))
+        if _SHORT_MEMO_HOPE.fullmatch(last):
+            return bool(_SHORT_MEMO_PLAIN_END.search(context) or context.endswith('かった'))
+        wonder = _SHORT_MEMO_WONDER.fullmatch(last)
+        if wonder:
+            if wonder['topic']:
+                return bool(re.search(re.escape(wonder['topic']) + r'[はがも]', context))
+            return bool(_SHORT_MEMO_PLAN_CONTEXT.fullmatch(context))
     # Only ここを as the path of an already written motion followed by
     # a standalone state. Never resolve it to a named place or allow a
     # second reference, attributed feeling or additional clause.
@@ -555,7 +633,7 @@ def _complete_short_diary_pair(sentences, arguments):
                 and re.fullmatch(_SHORT_MEMO_STATE_PREDICATE + r'[！!]?', last))
 
 
-def _short_memo_written_argument(sentence, *, thought=False):
+def _short_memo_written_argument(sentence, *, thought=False, memo_only=False):
     """Recognize a complete written account without supplying a narrator."""
     from cocolon_meaning_experience_engine.piece_v1c import _WRITTEN_ACCOUNT_END, _written_current_account
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
@@ -594,13 +672,24 @@ def _short_memo_written_argument(sentence, *, thought=False):
             return None
         if _SHORT_MEMO_PLAIN_END.search(line) or _SHORT_MEMO_STATE.fullmatch(line):
             return line
-        past = _SHORT_MEMO_PLAIN_PAST.search(line)
-        if past and not re.search(r'(?:何|なに|なん)(?:が|に|へ|と)', line):
-            return past['argument']
-        contracted = _SHORT_MEMO_CONTRACTION.search(line)
-        # Use the existing stem check only. Neither the omitted い nor a
-        # full stop is inserted into the author's text; てない stays negative.
-        if contracted and _written_current_account(line[:contracted.start('ending')] + 'いる。'):
+        aspect = _SHORT_MEMO_CONTRACTION.search(line)
+        if not re.search(r'(?:何|なに|なん)(?:が|に|へ|と)', line):
+            past = _SHORT_MEMO_PLAIN_PAST.search(line)
+            if past:
+                return past['argument']
+            if memo_only:
+                if (_SHORT_MEMO_POLITE_PAST.search(line) or _SHORT_MEMO_TIME_PAST.fullmatch(line)
+                        or _SHORT_MEMO_IMPRESSION.fullmatch(line)):
+                    return line
+                # A direct object such as 夕焼け may end in kana. Reuse
+                # the existing object check and retain the exact spelling.
+                if (line.endswith(('を見た', 'を観た')) and _OMITTED_ACCOUNT_OBJECT.search(line[:-3])
+                        and not _unproved_explicit_account_object(line[:-3])):
+                    return line
+                aspect = aspect or _SHORT_MEMO_ASPECT.search(line)
+        # Check the same stem for plain and polite aspect. The original
+        # sentence retains the author's spelling, tense and polarity.
+        if aspect and _written_current_account(line[:aspect.start('ending')] + 'いる。'):
             return line
     return None
 
@@ -662,11 +751,19 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
             return None
         # Read each sentence independently, including the final one if the
         # author omitted its stop. The artifact keeps every original block.
+        # A complete exclamation can precede or follow a line with an
+        # omitted stop. Require a complete predicate even without the !.
+        # The split is for grammar only: keep punctuation, spaces and
+        # paragraph boundaries intact in the model and the saved text.
+        boundary = r'(?<=。)(?!$)' if action else r'(?<=[。！!])(?!$)'
         sentences = tuple(sentence.strip() for line in paragraphs
-                          for sentence in re.split(r'(?<=。)(?!$)', line))
+                          for sentence in re.split(boundary, line))
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
             return None
-        arguments = tuple(_short_memo_written_argument(sentence, thought=True) for sentence in sentences)
+        if not action:
+            sentences = tuple(re.sub(r'[！!]\Z', '', sentence) for sentence in sentences)
+        arguments = tuple(_short_memo_written_argument(sentence, thought=True, memo_only=not action)
+                          for sentence in sentences)
         if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
             return None
         if _role_bindings(memo):
