@@ -284,6 +284,91 @@ TIMED_APPRAISALS = (
     ('朝は本を読むのが楽しみだった。', '本を読んだ。'),
     ('夜は本を読むのがつらかった。', '本を読んだ。'),
 )
+MEMO_REACTIONS = (('写真を見て嬉しかった。', ''), ('写真を見て寂しくなった。', ''))
+MEMO_WISHES = (('日記を書きたかった。日記を書いた。', ''), ('日記を書きたかった。日記を書かなかった。', ''))
+
+
+@pytest.mark.parametrize('variant', (
+    'reaction', 'polite', 'voiced', 'compound', 'time', 'mixed_fields', 'wishes', 'split', 'separate_wish', 'shared_prefix',
+    'wish_only', 'wish_as_act', 'plan', 'other_action', 'other_target', 'other_actor', 'hearsay', 'unsure',
+    'negative', 'correction', 'unmatched', 'different_category', 'same_state', 'duplicate', 'other_field',
+    'observed', 'unknown', 'partial', 'no_actual', 'conflicting', 'appraisal_only', 'no_verb',
+))
+def test_memo_experience_never_supplies_an_event_from_a_wish_or_a_selection(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    wishes = variant in ('wishes', 'split', 'separate_wish', 'shared_prefix', 'wish_only', 'wish_as_act', 'plan', 'other_action',
+                         'other_target', 'no_actual', 'conflicting')
+    records = {
+        'shared_prefix': (('練習に参加したかった。練習に参加した。', ''), ('練習に参加したかった。練習に参加しなかった。', '')),
+        'voiced': (('本を読んで嬉しかった。', ''), ('本を読んで落ち着いた。', '')),
+        'compound': (('練習に参加して緊張した。', ''), ('練習に参加して安心しました。', '')),
+        'time': (('朝は写真を見て嬉しかった。', ''), ('夜は写真を見て寂しくなった。', '')),
+    }.get(variant, MEMO_WISHES if wishes else MEMO_REACTIONS)
+    snapshot = source_snapshot(2, tier='plus')
+    for i, (row, (thought, action)) in enumerate(zip(snapshot['members'], records, strict=True)):
+        if not i:
+            thought = {
+                'polite': '私は写真を見て、うれしかったです。', 'wish_only': '日記を書きたかった。',
+                'wish_as_act': '日記を書きたかった。日記を書きたい。', 'plan': '日記を書きたかった。日記を書く予定だった。',
+                'other_action': '日記を書きたかった。日記を読んだ。', 'other_target': '日記を書きたかった。手紙を書いた。',
+                'other_actor': '母が写真を見て嬉しかった。', 'hearsay': '写真を見て嬉しかったと聞いた。',
+                'unsure': 'たぶん写真を見て嬉しかった。', 'negative': '写真を見なくて嬉しかった。',
+                'correction': '写真を見て嬉しかった。これは嘘だった。', 'unmatched': '手紙を見て嬉しかった。',
+                'same_state': '写真を見て寂しくなりました。', 'duplicate': '写真を見て嬉しかった。写真を見て嬉しかった。',
+                'appraisal_only': '写真を見るのが嬉しかった。', 'no_verb': '写真で嬉しかった。',
+            }.get(variant, thought)
+            action = {'other_field': '写真を見なかった。', 'mixed_fields': '写真を見た。'}.get(variant, action)
+        row['original'].update(memo=thought, memo_action=action, category=['生活' if i and variant == 'different_category' else '趣味'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        split = variant in ('split', 'separate_wish', 'shared_prefix', 'no_actual', 'conflicting')
+        units = []
+        for i, part in enumerate(core._semantic_qualification_spans(quote) if split else [quote]):
+            if i and variant == 'no_actual':
+                continue
+            mode = 'PERSON_WISH' if not i and variant in ('separate_wish', 'shared_prefix') else 'RECORDED'
+            units.append(dict(source_mode=mode, unknowns=['未確認'] if variant == 'unknown' else [],
+                              evidence=[dict(field=field['field'], quote=part)]))
+        nodes.append(dict(node_id=f"n{field['field']}", units=units,
+                          perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF'))
+        if variant == 'conflicting':
+            nodes.append(dict(nodes[-1], node_id=f"other{field['field']}", perspective='OBSERVED_INTERACTION'))
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('action_experience'))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('memo_experience'))
+    if variant not in ('reaction', 'polite', 'voiced', 'compound', 'time', 'mixed_fields', 'wishes', 'split', 'separate_wish', 'shared_prefix'):
+        assert not entries
+        return
+    entry, = entries
+    assert entry['comparison'] == wishes and entry['visible']['scope'] == 'across_records'
+    description = entry['visible']['description']
+    assert '理由' not in description and 'ため' not in description
+    if wishes:
+        assert all(text.split('。')[1] in description for text, _ in records)
+        assert all(len(roots) == 2 and roots[0]['field'] == roots[1]['field'] for roots, *_ in entry['scenes'])
+        if variant == 'split':
+            from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import bind_distinct_scene_titles
+
+            captions = [dict(n, title='日記を書きたかった。', meaning='') for n in nodes]
+            first, second = captions
+            for invalid in ([first, second, dict(second)], [first, dict(second, units=second['units'][:1])],
+                            [first, dict(second, perspective='OBSERVED_INTERACTION')],
+                            [dict(n, title='日記を書いた。') for n in captions]):
+                before = json.dumps(invalid)
+                bind_distinct_scene_titles(invalid, entries)
+                assert json.dumps(invalid) == before
+            bind_distinct_scene_titles(captions, entries)
+            assert [n['title'] for n in captions] == ['日記を書いた', '日記を書かなかった']
+            assert [n['meaning'].replace('\n', '') for n in captions] == [t for t, _ in records]
+    else:
+        common = {'voiced': '本を読んだ', 'compound': '練習に参加した'}.get(variant, '写真を見た')
+        assert common + 'ことは、二つの記録に共通しています。' in description
+        if variant != 'mixed_fields':
+            assert all(len(roots) == 1 for roots, *_ in entry['scenes'])
 
 
 @pytest.mark.parametrize('variant', (
@@ -972,6 +1057,9 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('memo_experience', MEMO_REACTIONS, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
+    ('memo_experience', MEMO_WISHES, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
+    ('memo_experience', MEMO_REACTIONS + MEMO_WISHES, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
     ('action_experience', ACTION_REACTIONS, '両欄に同じ行動が明記されているときは、'),
     ('action_experience', TIMED_APPRAISALS, '両欄に同じ行動が明記されているときは、'),
     ('action_appraisal', ACTION_APPRAISALS, '同じ行動に対する気持ちと、実際にしたかどうかを別々に比べます。'),
@@ -1003,6 +1091,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     for i, (thought, action) in enumerate(records, 1):
         feeling = ('喜び' if i == 1 else '不安') if reading == 'feeling_contrast' else '平穏'
         details = MIXED_DETAILS[i - 1] if reading == 'mixed_feelings' else [dict(type=feeling, strength='medium')]
+        if reading == 'memo_experience':
+            labels = ('喜び', '悲しみ') if (thought, action) in MEMO_REACTIONS else ('平穏', '不安')
+            details = [dict(type=labels[0], strength='strong') if i % 2 else dict(type=labels[1], strength='medium')]
         if reading == 'action_experience':
             label = '平穏' if records == ACTION_REACTIONS else '喜び'
             details = [dict(type=label, strength='strong') if i == 1 else dict(type='悲しみ', strength='medium')]
@@ -1012,7 +1103,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 details = [dict(type='不安', strength='weak')]
         result = db.query('''insert into public.emotions values ($1,$2,
             (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
-            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], [item['type'] for item in details],
+            [str(UUID(int=920 + i)), OWNER, len(records) + 1 - i, thought, action, ['趣味'], [item['type'] for item in details],
              json.dumps(details, ensure_ascii=False)])
         assert 'code' not in result, result
 
@@ -1029,6 +1120,19 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         body = json.loads(request.content)
         _, phase, authored = bind_reply(body['messages'])
         seen.append(phase)
+        if phase == 'PLAN' and records == MEMO_WISHES:
+            # The model can cite both sentences separately, even twice in
+            # one node, then use the wish as a shared caption for both.
+            view, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
+            aliases = {(field, quote): cue for (field, cue), quote in choices.items()}
+            for node, field in zip(authored['nodes'], view['fields'], strict=True):
+                number = field['field']
+                parts = core._semantic_qualification_spans(field['text'])
+                node['units'] = [dict(evidence=[dict(field=number, quote=aliases.get((number, part), part))
+                                               for part in parts])] * (2 if number == 1 else 1)
+        if phase == 'NODES' and records == MEMO_WISHES:
+            for node in authored['nodes'].values():
+                node['title'] = '日記を書きたかった。'
         if phase == 'PLAN' and any(action for _, action in records):
             view, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
             aliases = {(field, quote): cue for (field, cue), quote in choices.items()}
@@ -1055,10 +1159,10 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
 
     async def check():
-        if records == ACTION_STRENGTHS and not read_temporal_connection:
+        if records in (ACTION_STRENGTHS, MEMO_WISHES) and not read_temporal_connection:
             from fastapi import HTTPException
-            # With the prior guidance the two original sentences were identical and no
-            # evidence about the selected intensity distinguished the two graph nodes.
+            # The identical captions could hide either the selected strength
+            # or the different outcomes written after a common wish.
             with pytest.raises(HTTPException) as failure:
                 await ensure_map(OWNER, model_source=source, paid_only=True)
             assert failure.value.status_code == 422 and failure.value.detail == 'analysis_saved_source_unavailable'
@@ -1069,6 +1173,32 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert saved['skip_reason'] == 'analysis_primary_structure_unavailable'
             return
         assert saved['refreshed'] and saved['report_id']
+        if reading == 'memo_experience':
+            assert saved['map_context']['mapped_count'] == len(records)
+            axes = saved['meta']['overview']['primary_structures']
+            assert len(axes) == len(saved['meta']['edges']) == len(records) // 2
+            assert len(saved['meta']['nodes']) == len(records)
+            assert {tuple(a['node_refs']) for a in axes} == {
+                (e['from_ref'], e['to_ref']) for e in saved['meta']['edges'] if e['relation_kind'] == 'CONTEXT_CONTRAST'}
+            if records != MEMO_WISHES:
+                assert '「嬉しかった」と書いた記録には強い喜びが、「寂しくなった」と書いた記録には悲しみが' in saved['content_text']
+                assert '写真を見たことは、二つの記録に共通' in saved['content_text']
+            if records == MEMO_WISHES:
+                assert {n['title'] for n in saved['meta']['nodes']} == {'日記を書いた', '日記を書かなかった'}
+            if records != MEMO_REACTIONS:
+                assert '日記を書きたいという気持ちは共通していますが、実際の行動は異なりました。' in saved['content_text']
+                assert '「日記を書いた」という記録には深い穏やかさが、「日記を書かなかった」という記録には不安が' in saved['content_text']
+            stored, = db.query("select private_evidence->'graph' as graph from public.analysis_observed_artifacts "
+                               'where id=$1 and user_id=$2', [saved['report_id'], OWNER])['rows']
+            for i, (thought, _) in enumerate(records, 1):
+                record = str(UUID(int=920 + i))
+                node, = (node for node in stored['graph']['nodes'] if node['record_refs'] == [record])
+                assert {root['field_path'] for root in node['evidence_refs']} == {'memo'}
+                assert {root['literal_sha256'] for root in node['evidence_refs']} == {
+                    hashlib.sha256(part.encode()).hexdigest() for part in core._semantic_qualification_spans(thought)}
+            reread = map_response_for_renderer(await ensure_map(OWNER, ensure=False, paid_only=True), 'semantic.v3')
+            assert all(reread[key] == saved[key] for key in ('report_id', 'content_text', 'meta'))
+            return
         assert saved['map_context']['mapped_count'] == 2
         axis, = saved['meta']['overview']['primary_structures']
         assert axis['scope'] == 'across_records'
@@ -1169,6 +1299,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('setting_decision', 'paired_context'),
     ('paired_context', 'action_appraisal'),
     ('action_appraisal', 'action_experience'),
+    ('action_experience', 'memo_experience'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -1205,6 +1336,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = EVENT_STATES + ACTION_APPRAISALS
     if fresh_reading == 'action_experience':
         records = ACTION_APPRAISALS + ACTION_REACTIONS
+    if fresh_reading == 'memo_experience':
+        records = ACTION_REACTIONS + MEMO_REACTIONS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
