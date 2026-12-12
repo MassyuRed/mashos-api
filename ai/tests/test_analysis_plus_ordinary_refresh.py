@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 import analysis_cumulative_service as service
 import analysis_model_source as model_source
@@ -39,7 +40,8 @@ def test_refresh_requires_an_independent_visible_comparison():
     assert not adds(graph(scene), graph(comparison), [dict(proof, records=records[:1])])
 
 
-def test_same_source_plus_refresh_saves_and_rereads_a_wider_comparison(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize('target_tier', ['plus', 'premium'])
+def test_same_source_plus_refresh_saves_and_rereads_a_wider_comparison(choice_sql_source, monkeypatch, target_tier):
     db = choice_sql_source
     sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
@@ -85,13 +87,19 @@ def test_same_source_plus_refresh_saves_and_rereads_a_wider_comparison(choice_sq
         source = object()
         previous = await service.ensure_map(OWNER, model_source=source)
         assert [axis['scope'] for axis in previous['meta']['overview']['primary_structures']] == ['in_this_record']
+        assert 'code' not in db.query('update public.profiles set subscription_tier=$2 where id=$1',
+                                      [OWNER, target_tier])
+        inherited = await service.ensure_map(OWNER, ensure=False)
+        assert inherited['report_id'] == previous['report_id']
+        assert inherited['meta'] == previous['meta']
+        assert inherited['content_text'] == previous['content_text']
         current = await service.ensure_map(OWNER, force=True, model_source=source)
         assert current['refreshed'] and current['report_id'] != previous['report_id']
         assert [axis['scope'] for axis in current['meta']['overview']['primary_structures']] == [
             'in_this_record', 'across_records']
         saved = await service.ensure_map(OWNER, ensure=False)
         detail, tier, _ = await service.read_watashi_map_report(OWNER, current['report_id'])
-        assert tier == 'plus'
+        assert tier == target_tier
         detail, scoped = service.map_report_for_plan(detail, tier)
         assert scoped
         assert saved['report_id'] == detail['id'] == current['report_id']

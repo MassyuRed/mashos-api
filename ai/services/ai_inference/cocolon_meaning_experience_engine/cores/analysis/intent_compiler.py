@@ -4898,12 +4898,6 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                              if raw.get(f'witnessed_{kind}') and visible in axes]
                 if witnessed:
                     review[f'original_{kind}_roots'] = witnessed
-            if not grouped and len(retained_axes) >= 2:
-                from .structure_relations import structure_relation_review
-                relations = structure_relation_review(prepared, source_parent or prepared, joined['nodes'],
-                    [(visible, raw) for visible, raw in retained_axes if not raw.get('witnessed_ordinary_structure')], axes)
-                if relations:
-                    review['structure_relations'] = relations
             ordinary = [raw['witnessed_ordinary_structure'] for visible, raw in retained_axes
                         if raw.get('witnessed_ordinary_structure')
                         and rejected_text.isdisjoint((visible['title'], visible['description'], visible['criterion']))]
@@ -4912,6 +4906,16 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                 if review.get('original_ordinary_structure_roots'):
                     overview.update(title=axes[0]['title'] if len(axes) == 1 else '記録に表れた選び方',
                                     summary=''.join(axis['criterion'] for axis in axes), primary_structures=axes)
+            # The ordinary Plus comparison is complete. Existing relation
+            # evidence may refer only to this final set of visible axes.
+            # Keep the same stored base when a person changes plans.
+            if not grouped and len(axes) >= 2:
+                from .structure_relations import structure_relation_review
+                relations = structure_relation_review(prepared, source_parent or prepared, joined['nodes'],
+                    [(visible, raw) for visible, raw in retained_axes if not raw.get('witnessed_ordinary_structure')],
+                    overview['primary_structures'])
+                if relations:
+                    review['structure_relations'] = relations
         return replace(graph, meaning_review_json=semantic_map_canonical(review), overview_json=semantic_map_canonical(overview),
             source_ordered_detail=original.get('merge_wire_version') in ('cocolon.analysis.merge_wire.v4', 'cocolon.analysis.merge_wire.v5', 'cocolon.analysis.merge_wire.v6', 'cocolon.analysis.merge_wire.v7', 'cocolon.analysis.merge_wire.v8', 'cocolon.analysis.merge_wire.v9', 'cocolon.analysis.merge_wire.v10'),
             original_field_sections=original.get('merge_wire_version') in ('cocolon.analysis.merge_wire.v6', 'cocolon.analysis.merge_wire.v7', 'cocolon.analysis.merge_wire.v8', 'cocolon.analysis.merge_wire.v9', 'cocolon.analysis.merge_wire.v10'),

@@ -1726,7 +1726,9 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     raise HTTPException(503, 'analysis_model_source_unavailable') from None
             expected_id = None
             prefer_existing = False
-            if semantic_source and tier == 'plus' and version == 'karen.v3':
+            # Revalidate the same comparison and ordering proofs after an upgrade.
+            # Never use the previous display text as a new user record.
+            if semantic_source and watashi_map_plan_allowed(tier) and version == 'karen.v3':
                 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import (
                     DisprovenPriorStructures, reconcile_admitted_structure_order,
                 )
@@ -1784,13 +1786,13 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                 await check_map_job_owner()
                 _require_model_write_active()
             # Preserve a same-source map on a limited recovery. A verified
-            # cross-record improvement can replace a Plus map of isolated scenes.
+            # cross-record improvement can replace a map of isolated scenes on either paid plan.
             review = private['graph'].get('meaning_review', {}) if semantic_source else {}
             bounded_scene = any(review.get(key) for key in (
                 'witnessed_request_acceptance', 'witnessed_portion_order', 'original_scoped_commitment_roots',
                 'original_assignment_contrast_roots', 'original_choice_group_roots',
                 'original_ordinary_structure_roots'))
-            improves_saved_scenes = bool(tier == 'plus' and force and current_row and not monthly
+            improves_saved_scenes = bool(watashi_map_plan_allowed(tier) and force and current_row and not monthly
                 and _adds_proven_map_comparison(current_row['content_json']['watashiMap'], projection,
                                                 review.get('original_ordinary_structure_roots', ())))
             if improves_saved_scenes:
