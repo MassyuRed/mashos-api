@@ -2783,7 +2783,7 @@ def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=Non
             return list(eos)
         # The pinned LMFE wrapper materializes exactly this list for
         # get_allowed_tokens. Validate the last token from the same copy.
-        history = sent.tolist() if token_lists else sent
+        history = sent.tolist() if token_lists and not isinstance(sent, list) else sent
         if len(history) > width:
             token = int(history[-1])
             if token not in previous[row] or token in invalid_tokens:
@@ -2921,14 +2921,14 @@ def _compact_service_seconds(row):
 
 
 def _mixed_ordinary_prefixes(cohort):
-    # The public system cache needs the same template for every row.
-    # Never read the user message when estimating service time.
+    # Two public templates may need separate cold prefills. Never read
+    # the user message when estimating service time.
     return len({item[0][0]['content'] for item in cohort if item and item[0]}) > 1
 
 
 def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_piece, last_ordinary,
                          *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False,
-                         last_quartet_seconds=float('inf')):
+                         last_quartet_seconds=float('inf'), ordinary_system_cache=False):
     """Choose a legal cohort at a forward boundary using the observed 9B service times."""
     plus = [row for row in foreground if row.lane == 'plus']
     waiting = [row for row in foreground if row.lane != 'plus']
@@ -3003,8 +3003,8 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
             pick = ordinary
         elif piece and now - piece.arrived >= 20 and now - last_piece >= 8:
             pick = piece
-        # A wide Free group with different public templates cannot
-        # reuse one prefill. Its longer pass can push the second Piece
+        # A wide Free group with different public templates may need
+        # two cold prefills. Its longer pass can push the second Piece
         # quartet behind the Plus reserve. Use the gap after the second
         # compact turn, only when neither wide Free turn can finish in
         # the first 20s. The usual Plus and map bounds still apply.
@@ -3051,6 +3051,12 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
         6.5 if pick.lane == 'piece' else 8.5)
     if pick.lane == 'ordinary_free' and pick.cohort is not None and len(pick.cohort) > 4:
         service = 10.5
+        # The two original Free writers can now reuse separate prefills
+        # in one pass. Keep the full split reserve for each Plus cohort.
+        if (ordinary_system_cache and _mixed_ordinary_prefixes(pick.cohort)
+                and all(item and item[0] and _free_writer_group(item[0][0]['content'])
+                        == _ORDINARY_FREE_WRITER_SHA256 for item in pick.cohort)):
+            service = 8.0
     if pick is followup_quartet:
         # Recent matching quartets took about 4–5s. Keep a margin over
         # the preceding turn, and the full split reserve for every Plus.
@@ -3074,7 +3080,9 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
 class _GenerationQueue:
     """Serialize GPU forwards with bounded foreground and background priority."""
 
-    def __init__(self, *, foreground_deadlines=False, mixed_service_deadlines=False, prefer_ready_piece_four=False):
+    def __init__(self, *, foreground_deadlines=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
+                 ordinary_system_cache=False):
+        self.ordinary_system_cache = ordinary_system_cache
         self.foreground_deadlines = foreground_deadlines
         self.mixed_service_deadlines = mixed_service_deadlines
         self.prefer_ready_piece_four = prefer_ready_piece_four
@@ -3111,6 +3119,7 @@ class _GenerationQueue:
                                             completed_quartet=self.completed_piece_quartet
                                             if self.prefer_ready_piece_four else float('-inf'),
                                             bound_piece_wait=self.prefer_ready_piece_four,
+                                            ordinary_system_cache=self.ordinary_system_cache,
                                             last_quartet_seconds=self.last_quartet_seconds)
             plus = [row for row in foreground if row.lane == 'plus']
             if plus:
@@ -3399,6 +3408,59 @@ def _wide_piece_source_id(messages, material):
     if 'content_selection' not in control and not _piece_exact_memo_partition(control, source):
         return None
     return source_id
+
+
+_PIECE_JSON_OPENING = '{"field_blocks":{"memo_0":"'
+
+
+def _piece_opening_tokens(messages, tokenizer, width, budget, eos, invalid_tokens):
+    """Only the fixed JSON syntax before the first character of a saved memo."""
+    sources = set()
+    three_slots = False
+    for conversation in messages:
+        material = json.loads(conversation[1]['content'])
+        source_id = _wide_piece_source_id(conversation, material)
+        if source_id is None or source_id in sources:
+            return ()
+        sources.add(source_id)
+        control, source = material['control'], material['sources'][0]
+        if not _piece_exact_memo_partition(control, source):
+            return ()
+        three_slots |= len(control['field_slots']) == 3
+    ids = tokenizer.encode(_PIECE_JSON_OPENING, add_special_tokens=False)
+    if (not ids or any(token in eos or token in invalid_tokens for token in ids)
+            or tokenizer.decode(ids, skip_special_tokens=True,
+                                clean_up_tokenization_spaces=False) != _PIECE_JSON_OPENING):
+        return ()
+    # Include the opening in both the original decode budget and the new
+    # prefill width. Do not change the admission, chunk or split decision.
+    count = len(messages)
+    limit = 2560 if count <= 2 else 2432 if three_slots else 2304
+    chunk = 64 * (4096 // (64 * count))
+    if (width + len(ids) > limit or budget - len(ids) < 128
+            or (count > 2 and width <= chunk < width + len(ids))):
+        return ()
+    return ids
+
+
+def _prefill_piece_opening(encoding, opening, budget, prefix, make_prefix, torch):
+    """Advance each private parser exactly as for separately decoded tokens."""
+    if not opening:
+        return encoding, budget, prefix
+    ids, mask = encoding['input_ids'], encoding['attention_mask']
+    try:
+        for row, history in enumerate(ids.tolist()):
+            for token in opening:
+                if token not in prefix(row, history):
+                    raise _PairDoesNotFit()
+                history = history + [token]
+    except _PairDoesNotFit:
+        # A different valid spelling may be required by a row's token
+        # enforcer. Restart all parsers before ordinary decode.
+        return encoding, budget, make_prefix()
+    shape = (ids.shape[0], len(opening))
+    return {'input_ids': torch.cat((ids, ids.new_tensor([opening]).expand(*shape)), dim=1),
+            'attention_mask': torch.cat((mask, mask.new_ones(shape)), dim=1)}, budget - len(opening), prefix
 
 
 _wide_reclaim_used = ContextVar('emlis_wide_reclaim_used', default=False)
@@ -3751,7 +3813,8 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
                  plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
                  piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
-                 ordinary_free_eight=False, plus_initial_eight=False, piece_eight=False):
+                 ordinary_free_eight=False, plus_initial_eight=False, piece_eight=False,
+                 ordinary_free_system_cache=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3773,7 +3836,8 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     if prefer_ready_piece_four and not (piece_four and mixed_service_deadlines):
         raise ValueError('prefer_ready_piece_four_requires_piece_four_and_mixed_service_deadlines')
     lock = (_GenerationQueue(foreground_deadlines=foreground_deadlines, mixed_service_deadlines=mixed_service_deadlines,
-                             prefer_ready_piece_four=prefer_ready_piece_four)
+                             prefer_ready_piece_four=prefer_ready_piece_four,
+                             ordinary_system_cache=ordinary_free_system_cache)
             if map_phase_wait_seconds else threading.Lock())
     if (type(natural_pair_window_ms) is not int or not 0 <= natural_pair_window_ms <= 1000
             or natural_pair_window_ms and (max_requests or not natural_reply
@@ -4191,21 +4255,32 @@ class _OrdinaryFreeSystemCache:
         self.frozen = tuple(tuple(t.to('cpu', copy=True) for t in pair) for pair in states)
         self.public_ids = public
 
-    def prepare(self, messages, rows, mask, end):
+    def prepare(self, messages, rows, mask, end, *, public_caches=None):
         if not self.enabled:
             return None
-        system = messages[0][0]['content']
-        if (_free_writer_group(system) != _ORDINARY_FREE_WRITER_SHA256
-                or any(conversation[0]['content'] != system for conversation in messages)):
+        systems = [conversation[0]['content'] for conversation in messages]
+        if any(_free_writer_group(system) != _ORDINARY_FREE_WRITER_SHA256 for system in systems):
             return None
-        if self.frozen is None:
-            self._freeze(system)
-            if self.frozen is None:
+        if public_caches is None:
+            public_caches = {hashlib.sha256(systems[0].encode()).hexdigest(): self}
+        owners = [public_caches.get(hashlib.sha256(system.encode()).hexdigest()) for system in systems]
+        for cache, system, row in zip(owners, systems, rows, strict=True):
+            if cache is None or not cache.enabled:
                 return None
-        size = len(self.public_ids)
-        if any(row['input_ids'].shape[1] <= size + 1 or row['input_ids'][0, :size].tolist() != self.public_ids
-               for row in rows):
-            return None
+            if time.monotonic() >= end:
+                raise ValueError('context_or_deadline_exceeded')
+            if cache.frozen is None:
+                cache._freeze(system)
+                if cache.frozen is None:
+                    return None
+            size = len(cache.public_ids)
+            if row['input_ids'].shape[1] <= size + 1 or row['input_ids'][0, :size].tolist() != cache.public_ids:
+                return None
+        # Copy each verified public snapshot to the device once per batch.
+        # The hybrid cache updates convolution state in place. Each owner
+        # must have private storage, even when its template is identical.
+        templates = {cache: tuple((a.to(self.model.device), b.to(self.model.device))
+                                   for a, b in cache.frozen) for cache in set(owners)}
         width = mask.shape[1] - 1
         combined = self.cache_type(config=self.config)
         for index, row in enumerate(rows):
@@ -4214,8 +4289,9 @@ class _OrdinaryFreeSystemCache:
             # These states are private to this row. Overwrite each complete
             # row in the final cache before disposing its intermediate states.
             source = self.cache_type(config=self.config)
-            for layer, (first, second) in enumerate(self.frozen):
-                self._init_layer(source, layer, first.to(self.model.device), second.to(self.model.device))
+            size = len(owners[index].public_ids)
+            for layer, (first, second) in enumerate(templates[owners[index]]):
+                self._init_layer(source, layer, first.clone(), second.clone())
             ids = row['input_ids'].to(self.model.device)
             length = ids.shape[1] - 1
             positions = self.torch.arange(size, length, device=ids.device)[None, :]
@@ -4365,6 +4441,29 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                      for key in (_ORDINARY_FREE_WRITER_SHA256, _ORDINARY_ADDRESSED_SHA256)
                      if ordinary_free_system_cache and qwen_9b}
 
+    def prepare_piece(messages, encoding, width, budget, end, *, initial=None):
+        from lmformatenforcer.integrations.transformers import build_transformers_prefix_allowed_tokens_fn
+        stop_ids = tokenizer_data.eos_token_id
+        eos = set(stop_ids if isinstance(stop_ids, list) else [stop_ids])
+
+        def make_prefix(prefixes=None):
+            if prefixes is None:
+                prefixes = [build_transformers_prefix_allowed_tokens_fn(tokenizer_data,
+                    piece_json_parser(row, tokenizer_data.tokenizer_alphabet)) for row in messages]
+            return _piece_pair_prefix(prefixes, width, eos, invalid_json_tokens,
+                make_indices=partial(torch.tensor, dtype=torch.long, device=model.device), token_lists=True)
+
+        prefix = make_prefix(initial)
+        opening = (_piece_opening_tokens(messages, tokenizer, width, budget, eos, invalid_json_tokens)
+                   if set(encoding) == {'input_ids', 'attention_mask'} else ())
+        prepared = _prefill_piece_opening(encoding, opening, budget, prefix, make_prefix, torch)
+        if process_stop.is_set() or time.monotonic() >= end:
+            raise ValueError('context_or_deadline_exceeded')
+        if prepared[1] < budget:
+            print(json.dumps(dict(event='piece_json_opening_prefill', rows=len(messages),
+                                  tokens=budget - prepared[1])), flush=True)
+        return prepared
+
     def generate_pair(messages, end, *, piece=False):
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
@@ -4398,30 +4497,29 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         stopping = Deadline(end)
         eos_ids = tokenizer_data.eos_token_id if piece else model.generation_config.eos_token_id
         eos = set(eos_ids if isinstance(eos_ids, list) else [eos_ids])
-        if piece:
-            from lmformatenforcer.integrations.transformers import build_transformers_prefix_allowed_tokens_fn
-            prefixes = [build_transformers_prefix_allowed_tokens_fn(tokenizer_data,
-                piece_json_parser(conversation, tokenizer_data.tokenizer_alphabet)) for conversation in messages]
-            indices = partial(torch.tensor, dtype=torch.long, device=model.device)
-            options.update(prefix_allowed_tokens_fn=_piece_pair_prefix(
-                prefixes, width, eos, invalid_json_tokens, make_indices=indices, token_lists=True), eos_token_id=eos_ids)
+        remaining = output_tokens
         try:
             with torch.inference_mode():
                 batch = {}
                 for name, pad in (('input_ids', tokenizer.pad_token_id), ('attention_mask', 0)):
                     batch[name] = torch.cat([torch.nn.functional.pad(
                         row[name], (width - row[name].shape[1], 0), value=pad) for row in rows]).to(model.device)
+                if piece:
+                    batch, remaining, prefix = prepare_piece(messages, batch, width, output_tokens, end)
+                    options.update(prefix_allowed_tokens_fn=prefix, eos_token_id=eos_ids)
                 public_cache = public_caches.get(hashlib.sha256(messages[0][0]['content'].encode()).hexdigest())
                 if not piece and public_cache is not None and 3 <= len(rows) <= 8:
-                    cached = public_cache.prepare(messages, rows, batch['attention_mask'], end)
+                    cached = public_cache.prepare(messages, rows, batch['attention_mask'], end,
+                                                  public_caches=public_caches)
                     if cached is not None:
                         # Only the final real token is pending. The native
                         # full-input prefill chunker is for an empty cache.
                         options = cached
                         print(json.dumps(dict(event='ordinary_free_public_system_prefill',
-                                              rows=len(rows), public_tokens=len(public_cache.public_ids))), flush=True)
+                                              rows=len(rows), templates=len({m[0]['content'] for m in messages}),
+                                              public_tokens=len(public_cache.public_ids))), flush=True)
                 result = model.generate(**batch, do_sample=False, num_beams=1, use_cache=True,
-                    max_new_tokens=output_tokens, stopping_criteria=StoppingCriteriaList([stopping]), **options)
+                    max_new_tokens=remaining, stopping_criteria=StoppingCriteriaList([stopping]), **options)
                 tokens = result[:, width:].tolist()
         except torch.cuda.OutOfMemoryError:
             # Exit the exception before clearing cached allocations, so the
@@ -4435,7 +4533,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             return results
         batch.clear()
         options.clear()
-        cached = result = None
+        cached = result = prefix = None
         torch.cuda.empty_cache()
         raise _PairDoesNotFit(started=True)
 
@@ -4566,10 +4664,8 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             if profile == 'piece' and qwen_9b:
                 # The lone Piece has the same source-bound token contract
                 # as one row of a batch. Keep its index cache local too.
-                stop_ids = tokenizer_data.eos_token_id
-                piece_prefix = _piece_pair_prefix([allowed_prefix], count,
-                    set(stop_ids if isinstance(stop_ids, list) else [stop_ids]), invalid_json_tokens,
-                    make_indices=partial(torch.tensor, dtype=torch.long, device=model.device), token_lists=True)
+                encoded, output_budget, piece_prefix = prepare_piece(
+                    [messages], encoded, count, output_budget, end, initial=[allowed_prefix])
 
                 def single_piece_prefix(batch, sent):
                     try:
@@ -4863,6 +4959,7 @@ def main():
         plus_initial_four=args.plus_initial_four, plus_initial_eight=args.plus_initial_eight,
         foreground_deadlines=args.foreground_deadlines, ordinary_free_four=args.ordinary_free_four,
         ordinary_free_eight=args.ordinary_free_eight,
+        ordinary_free_system_cache=args.ordinary_free_system_cache,
         piece_four=args.piece_four, piece_eight=args.piece_eight, mixed_service_deadlines=args.mixed_service_deadlines,
         prefer_ready_piece_four=args.prefer_ready_piece_four,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))

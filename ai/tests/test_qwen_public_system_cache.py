@@ -15,7 +15,8 @@ from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig,
 
 
 @pytest.mark.parametrize('size', [4, 8])
-def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size):
+@pytest.mark.parametrize('mixed', [False, True])
+def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size, mixed):
     spec = importlib.util.spec_from_file_location('qwen_cache_provider',
         Path(__file__).parents[1] / 'tools/serve_emlis_natural_reply.py')
     provider = importlib.util.module_from_spec(spec)
@@ -35,30 +36,45 @@ def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size
         model = Qwen3_5ForConditionalGeneration(Qwen3_5Config(text_config=text, vision_config=vision,
             pad_token_id=0, eos_token_id=192)).eval()
     prefix = torch.randint(2, 180, (1, 96), generator=rnd)
+    monkeypatch.setattr(provider, '_ORDINARY_ADDRESSED_SHA256', hashlib.sha256(b'named').hexdigest())
+    by_system = {'system': prefix, 'named': torch.randint(2, 180, (1, 81), generator=rnd)}
     def encode(messages):
         marker = 18 if messages[1]['content'] == 'A' else 44
-        return {'input_ids': torch.cat([prefix, torch.tensor([[marker]])], dim=-1)}
+        return {'input_ids': torch.cat([by_system[messages[0]['content']], torch.tensor([[marker]])], dim=-1)}
     cache = provider._OrdinaryFreeSystemCache(model, torch, encode)
     messages = [[{'role': 'system', 'content': 'system'}, {'role': 'user', 'content': str(i)}] for i in range(size)]
+    caches = {provider._ORDINARY_FREE_WRITER_SHA256: cache,
+              provider._ORDINARY_ADDRESSED_SHA256: provider._OrdinaryFreeSystemCache(model, torch, encode)}
+    if mixed:
+        for msg in messages[1::2]:
+            msg[0]['content'] = 'named'
+    options = {'public_caches': caches} if mixed else {}
     lengths = [129, 133, 160, 158, 160, 137, 125, 145][:size]
     frozen = None
     with torch.inference_mode():
         for _ in range(2):
-            rows = [{'input_ids': torch.cat([prefix, torch.randint(2, 180, (1, n-96), generator=rnd)], dim=1)}
-                    for n in lengths]
+            rows = []
+            for msg, n in zip(messages, lengths):
+                ids = by_system[msg[0]['content']]
+                suffix = torch.randint(2, 180, (1, n-ids.shape[1]), generator=rnd)
+                rows.append({'input_ids': torch.cat([ids, suffix], dim=1)})
             ids = torch.cat([torch.nn.functional.pad(r['input_ids'], (160-n, 0)) for r, n in zip(rows, lengths)])
             mask = ids.ne(0).long()
             kwargs = dict(input_ids=ids, attention_mask=mask, max_new_tokens=8, do_sample=False,
                           use_cache=True, pad_token_id=0, eos_token_id=192)
             expected = model.generate(**kwargs)
-            extra = cache.prepare(messages, rows, mask, float('inf'))
+            extra = cache.prepare(messages, rows, mask, float('inf'), **options)
             assert extra is not None
             assert torch.equal(model.generate(**kwargs, **extra), expected)
             assert cache.public_ids == prefix[0].tolist()
             if frozen is None:
                 frozen = [t.clone() for pair in cache.frozen for t in pair]
             assert all(torch.equal(a, b) for a, b in zip(frozen, (t for pair in cache.frozen for t in pair), strict=True))
+        if mixed:
+            assert caches[provider._ORDINARY_ADDRESSED_SHA256].public_ids == by_system['named'][0].tolist()
+            assert cache.prepare(messages, rows, mask, float('inf')) is None
         rows[1]['input_ids'][0, 4] = 191
-        assert cache.prepare(messages, rows, mask, float('inf')) is None
+        assert cache.prepare(messages, rows, mask, float('inf'), **options) is None
+        rows[1]['input_ids'][0, 4] = by_system[messages[1][0]['content']][0, 4]
         messages[2][0]['content'] = 'changed'
-        assert cache.prepare(messages, rows, mask, float('inf')) is None
+        assert cache.prepare(messages, rows, mask, float('inf'), **options) is None

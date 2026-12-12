@@ -501,3 +501,20 @@ def test_idle_addressed_history_keeps_busy_overlap_window(monkeypatch):
         q.held = held
         gate._collect([([{'content': system}], None, None)], float('inf'))
     assert timings == [.010, .080, .025]
+
+
+def test_mixed_public_free_turn_requires_cache_both_known_writers_and_plus_reserve(monkeypatch):
+    ordinary, plus = ticket('ordinary_free', .04, 8), ticket('plus', .15, 8)
+    for name, text in [('_ORDINARY_FREE_WRITER_SHA256', b'plain'), ('_ORDINARY_ADDRESSED_SHA256', b'named')]:
+        monkeypatch.setattr(provider, name, provider.hashlib.sha256(text).hexdigest())
+
+    def select(now, second='named', cached=True):
+        ordinary.cohort = [([{'content': system}], None, None) for system in ['plain', second] * 4]
+        return provider._mixed_deadline_turn([ordinary, plus], now, 0, 15.4, 19.9, float('-inf'),
+                                             ordinary_system_cache=cached)
+
+    assert select(20.1) is ordinary
+    assert select(20.1, cached=False) is plus
+    assert select(20.1, 'unknown') is plus
+    assert select(20.1, 'plain') is plus
+    assert select(20.66) is plus

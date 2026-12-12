@@ -381,3 +381,106 @@ def test_piece_checks_the_same_copy_as_its_own_enforcer():
     with pytest.raises(provider._PairDoesNotFit):
         allow(1, ids(3, 4, 2, 1))
     assert calls == [(1, [7, 8]), (2, [3, 4]), (2, [3, 4, 2])]
+
+
+class OpeningTokenizer:
+    def encode(self, text, *, add_special_tokens):
+        assert not add_special_tokens and text == '{"field_blocks":{"memo_0":"'
+        return [10, 11, 12]
+
+    def decode(self, tokens, **kwargs):
+        assert tokens == [10, 11, 12]
+        return provider._PIECE_JSON_OPENING
+
+
+def test_only_the_exact_original_memo_can_seed_its_json_opening(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    monkeypatch.setattr(provider, "_PIECE_MEMO_ONLY_SHA256", sha256(b"alternate memo only").hexdigest())
+    rows = [unplanned_packet(f"user-{i}", slots=1 + i % 3, memo_only=i == 0)["messages"]
+            for i in range(8)]
+
+    def seed(messages, width=1600, budget=2048, eos=(9,), invalid=()):
+        return provider._piece_opening_tokens(messages, OpeningTokenizer(), width, budget, eos, invalid)
+
+    for n in (1, 2, 4, 8):
+        assert seed(rows[:n]) == [10, 11, 12]
+    assert not seed([rows[0], rows[0]])
+    assert not seed(rows, width=2431)
+    assert not seed(rows[:2], width=2560)
+    assert not seed(rows, width=511)  # do not cross the unchunked prefill bound
+    assert not seed(rows, budget=129)
+    assert not seed(rows, eos=(11,))
+    assert not seed(rows, invalid=(12,))
+    assert not seed([piece_packet('unbound')["messages"]])
+    for change in (lambda m: m['control'].update(active_source_update=True),
+                   lambda m: m['control'].update(interpretation_correction={}),
+                   lambda m: m['sources'][0].update(role='SUPPLEMENTAL_ANSWER'),
+                   lambda m: m['sources'][0]['original'].update(memo='changed'),
+                   lambda m: m['control']['field_slots']['memo_0'].update(literal='changed'),
+                   lambda m: m['control']['field_slots']['memo_0'].update(field_path='memo_action')):
+        other = deepcopy(rows[-1])
+        data = json.loads(other[1]['content'])
+        data['control']['content_selection'] = {}
+        change(data)
+        other[1]['content'] = json.dumps(data)
+        assert not seed(rows[:-1] + [other])
+    rows[-1][0]['content'] += ' changed'
+    assert not seed(rows)
+
+
+@pytest.mark.parametrize('size', [1, 2, 4, 8])
+def test_piece_opening_preserves_private_prompts_masks_budgets_and_parser_positions(size):
+    from types import SimpleNamespace
+
+    class Matrix(list):
+        def tolist(self):
+            return deepcopy(list(self))
+        @property
+        def shape(self):
+            return len(self), len(self[0])
+        def new_tensor(self, values):
+            return Matrix(values)
+        def expand(self, rows, width):
+            assert width == self.shape[1]
+            return Matrix(self * rows)
+        def new_ones(self, shape):
+            return Matrix([[1] * shape[1] for _ in range(shape[0])])
+
+    def cat(parts, dim):
+        assert dim == 1
+        return Matrix([a + b for a, b in zip(*parts, strict=True)])
+
+    torch = SimpleNamespace(cat=cat)
+    ids = Matrix([[0 if i % 2 else 1, 30 + i] for i in range(size)])
+    masks = Matrix([[int(bool(a)), 1] for a, _ in ids])
+    batch = dict(input_ids=ids, attention_mask=masks)
+    original = deepcopy(batch)
+    calls = []
+
+    def enforcer(i, reject):
+        def get_allowed_tokens(history):
+            calls.append((i, history))
+            token = [10, 11, 12, 50 + i, 9][len(history) - 2]
+            return SimpleNamespace(allowed_tokens=[99 if reject and token == 11 else token])
+        return SimpleNamespace(token_enforcer=SimpleNamespace(get_allowed_tokens=get_allowed_tokens))
+
+    def make(reject=False):
+        return provider._piece_pair_prefix([enforcer(i, reject and i == size - 1) for i in range(size)],
+                                          2, {9}, set(), make_indices=tuple, token_lists=True)
+
+    opening = [10, 11, 12]
+    prefixed, remaining, allow = provider._prefill_piece_opening(batch, opening, 256, make(), make, torch)
+    assert remaining == 253 and batch == original
+    assert calls == [(i, ids[i] + opening[:n]) for i in range(size) for n in range(3)]
+    for i, history in enumerate(prefixed['input_ids']):
+        assert history == ids[i] + opening
+        assert prefixed['attention_mask'][i] == masks[i] + [1, 1, 1]
+        assert allow(i, history) == [50 + i]
+        with pytest.raises(provider._PairDoesNotFit):
+            allow(i, history + [51 + i])
+        assert allow(i, history + [50 + i]) == [9]
+    # A refusal on the final row discards every advanced parser.
+    bad = make(reject=True)
+    untouched, budget, restarted = provider._prefill_piece_opening(batch, opening, 256, bad, make, torch)
+    assert untouched is batch and budget == 256 and restarted is not bad
+    assert all(restarted(i, ids[i]) == [10] for i in range(size))
