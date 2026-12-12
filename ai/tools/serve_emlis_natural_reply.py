@@ -2770,7 +2770,11 @@ def piece_output_schema(messages):
                 additionalProperties=False)
 
 
-def _piece_pair_prefix(prefixes, width, eos, invalid_tokens):
+def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=None):
+    # The pinned Transformers prefix processor indexes a scores row with
+    # this return value. Reuse large index tensors only within one row of
+    # this forward, and only for an identical list of parser choices.
+    last_large = [None] * len(prefixes)
     previous = [None] * len(prefixes)
     finished = [False] * len(prefixes)
 
@@ -2786,10 +2790,33 @@ def _piece_pair_prefix(prefixes, width, eos, invalid_tokens):
                 return list(eos)
         # Each parser sees one independent sequence, including its original
         # padded prompt. A finished peer can only contribute padding.
-        try:
-            choices = semantic_free_text_tokens(prefixes[row], 0, sent, set(), invalid_tokens)
-        except _SemanticTokenContinuationUnavailable:
-            raise _PairDoesNotFit(started=True) from None
+        if make_indices is None:
+            try:
+                choices = semantic_free_text_tokens(prefixes[row], 0, sent, set(), invalid_tokens)
+            except _SemanticTokenContinuationUnavailable:
+                raise _PairDoesNotFit(started=True) from None
+            previous[row] = choices
+            return choices
+        # Piece has no extra blocked prose tokens. Its parser still runs
+        # on every step. Never key by a free-text shortcut or a list id:
+        # a changed schema state can change the legal continuations.
+        raw = prefixes[row](0, sent)
+        if len(raw) >= 4096:
+            snapshot = tuple(raw)
+            cached = last_large[row]
+            if cached is not None and cached[0] == snapshot:
+                previous[row] = cached[1]
+                return cached[2]
+            valid = [token for token in snapshot if token not in invalid_tokens]
+            if not valid:
+                raise _PairDoesNotFit(started=True)
+            indices = make_indices(valid)
+            last_large[row] = (snapshot, valid, indices)
+            previous[row] = valid
+            return indices
+        choices = [token for token in raw if token not in invalid_tokens]
+        if not choices:
+            raise _PairDoesNotFit(started=True)
         previous[row] = choices
         return choices
     return allowed
@@ -2881,6 +2908,14 @@ class _GenerationTicket:
         self.map_phase = map_phase
 
 
+def _compact_service_seconds(row):
+    """Reserve enough time for the active short writer's padded batch."""
+    size = len(row.cohort) if row.cohort is not None else 1
+    if size > 16:
+        return 7.0
+    return 6.0 if size > 12 else 5.0
+
+
 def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_piece, last_ordinary,
                          *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False):
     """Choose a legal cohort at a forward boundary using the observed 9B service times."""
@@ -2926,14 +2961,14 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
                     # with a warm public prefix took 5.1–5.6s. When both
                     # cannot finish by 20s, protect the larger waiting group.
                     full = [row for row in waiting if row.lane == 'compact'
-                            and row.cohort is not None and 12 <= len(row.cohort) <= 16]
-                    cost = 6.0 if full and len(full[0].cohort) > 12 else 5.0
+                            and row.cohort is not None and 12 <= len(row.cohort) <= 20]
+                    cost = _compact_service_seconds(full[0]) if full else 5.0
                     if (len(full) >= 2 and now + cost <= full[0].arrived + 20
                             and now + cost + 5.5 > min(ordinary.arrived, full[0].arrived) + 20):
                         pick = full[0]
             elif (ordinary and last_ordinary < ordinary.arrived and compact
                   and last_compact >= completed_quartet >= oldest.arrived
-                  and now + (6.0 if len(compact.cohort) > 12 else 5.0) > compact.arrived + 20):
+                  and now + _compact_service_seconds(compact) > compact.arrived + 20):
                 # The quick turns have run and another short group cannot
                 # meet its deadline. Give the still-unserved ordinary group
                 # this slot before the Plus reserve and aged queue take over.
@@ -2965,9 +3000,8 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
     # The longest measured Plus pair took 7.01 s, native ordinary4 8.42 s
     # and compact12 4.72 s. Include one forced non-Plus turn per two Plus.
     # Handle each arrival's own deadline, including later overlapping waves.
-    service = {'compact': 5.0, 'ordinary_free': 8.5, 'piece': 6.5}.get(pick.lane, 8.5)
-    if pick.lane == 'compact' and pick.cohort is not None and len(pick.cohort) > 12:
-        service = 6.0
+    service = _compact_service_seconds(pick) if pick.lane == 'compact' else (
+        6.5 if pick.lane == 'piece' else 8.5)
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     plus_seconds = 0.0
@@ -3194,6 +3228,42 @@ def _free_writer_group(system):
     return digest
 
 
+def _piece_exact_memo_partition(control, source):
+    """Only batch unplanned rows when every slot resolves to the saved memo.
+
+    The source planner can omit content_selection. This check admits a tensor
+    shape only. It supplies no plan and does not authorize the resulting body.
+    """
+    original, fields = source.get('original'), source.get('text_fields')
+    partition, slots = control.get('block_partition'), control['field_slots']
+    if (control.get('model_body_only') is not True
+            or control.get('source_selections_are_not_written_propositions') is not True
+            or control.get('authorship') != 'USER_OWNED_COCOLON_SHAPED'
+            or control.get('language') != 'ja' or 'active_source_update' in control
+            or type(partition) is not list or len(partition) != len(slots)
+            or type(original) is not dict or original.get('id') != source['source_id']
+            or type(fields) is not dict or type(fields.get('memo')) is not str
+            or fields['memo'] != original.get('memo')):
+        return False
+    memo = fields['memo']
+    cursor = 0
+    for index, span in enumerate(partition):
+        if type(span) is not dict:
+            return False
+        start, end = span.get('scalar_start'), span.get('scalar_end')
+        slot = slots[f'memo_{index}']
+        if (type(start) is not int or type(end) is not int
+                or not cursor <= start < end <= len(memo) or memo[cursor:start].strip()
+                or not memo[start:end].strip()
+                or span != dict(source_id=source['source_id'], field_path='memo',
+                                scalar_start=start, scalar_end=end)
+                or type(slot.get('scalar_start')) is not int or type(slot.get('scalar_end')) is not int
+                or slot != dict(span, source_role='ORIGINAL_INPUT', literal=memo[start:end])):
+            return False
+        cursor = end
+    return not memo[cursor:].strip()
+
+
 def _wide_piece_source_id(messages, material):
     """Keep the wide lane on the frozen original-memo writer and source stage."""
     signature = hashlib.sha256(messages[0]['content'].encode()).hexdigest()
@@ -3207,7 +3277,7 @@ def _wide_piece_source_id(messages, material):
             or control.get('source_stage') != 'normal_observation'
             or control.get('format_type') != 'short_essay'
             or 'requested_format' not in control or control['requested_format'] is not None
-            or not isinstance(control.get('content_selection'), dict)
+            or ('content_selection' in control and not isinstance(control['content_selection'], dict))
             or any(key in control for key in (
                 'layout_fit_max_characters', 'long_memo_selection',
                 'interpretation_correction', 'effective_round_sources', 'authoring_constraints'))
@@ -3223,6 +3293,8 @@ def _wide_piece_source_id(messages, material):
                    or slot.get('source_id') != source_id or slot.get('source_role') != 'ORIGINAL_INPUT'
                    or type(slot.get('literal')) is not str or not 1 <= len(slot['literal']) <= 128
                    for index, (key, slot) in enumerate(sorted(slots.items())))):
+        return None
+    if 'content_selection' not in control and not _piece_exact_memo_partition(control, source):
         return None
     return source_id
 
@@ -3317,18 +3389,24 @@ def _wide_free_options(count, width, writer, free_bytes):
     if writer == _COMPACT_FREE_WRITER_SHA256 and 3 <= count <= 8:
         return _compact_free_decode_budget(count, width, free_bytes), {}
     gib = 1024 ** 3
+    total_tokens = 8192
     if writer == _ORDINARY_FREE_WRITER_SHA256:
         if not 3 <= count <= 4 or not 0 < width <= 1536 or free_bytes < 7 * gib // 2:
             raise _PairDoesNotFit(fallback_rows=2)
     elif writer == _COMPACT_FREE_WRITER_SHA256:
-        # The 13–16 row path is enabled only for the recognized short Free
-        # prompt. Keep at least 64 output tokens even at the widest input.
-        minimum = 17 * gib // 4 if count > 12 else 15 * gib // 4
-        if not 9 <= count <= 16 or not 0 < width <= 640 or free_bytes < minimum:
-            raise _PairDoesNotFit(fallback_rows=8)
+        # Each tier is limited to the recognized short writer. Retain
+        # at least 64 output tokens for the largest supported batch.
+        minimum = 15 * gib // 4
+        if count > 16:
+            minimum, total_tokens = 9 * gib // 2, 14080
+        elif count > 12:
+            minimum, total_tokens = 17 * gib // 4, 11264
+        if not 9 <= count <= 20 or not 0 < width <= 640 or free_bytes < minimum:
+            # 17–20 rows fit two existing groups of 12 and 5–8 when
+            # sufficient headroom remains. Each subgroup is checked again.
+            raise _PairDoesNotFit(fallback_rows=12 if 17 <= count <= 20 and width <= 640 else 8)
     else:
         raise _PairDoesNotFit(fallback_rows=2)
-    total_tokens = 11264 if count > 12 else 8192
     budget = min(2048, total_tokens // count - width)
     if budget < 64:
         raise _PairDoesNotFit(fallback_rows=8 if count > 8 else 2)
@@ -3545,7 +3623,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
         raise ValueError('ordinary_free_four_requires_natural_pairing')
     ordinary_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
                                       deadline, max_rows=4, lane='ordinary_free') if ordinary_free_four else None)
-    if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, *range(4, 17)):
+    if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, *range(4, 21)):
         raise ValueError('compact_free_max_rows_invalid')
     compact_rows = compact_free_max_rows or (4 if compact_free_four else 0)
     if compact_rows and pair_gate is None:
@@ -4114,7 +4192,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
         rows = [encode(conversation) for conversation in messages]
-        if len(rows) not in (range(2, 5) if piece else range(2, 17)) or any(
+        if len(rows) not in (range(2, 5) if piece else range(2, 21)) or any(
                 set(row) != {'input_ids', 'attention_mask'} for row in rows):
             raise _PairDoesNotFit()
         width = max(row['input_ids'].shape[1] for row in rows)
@@ -4147,8 +4225,9 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             from lmformatenforcer.integrations.transformers import build_transformers_prefix_allowed_tokens_fn
             prefixes = [build_transformers_prefix_allowed_tokens_fn(tokenizer_data,
                 piece_json_parser(conversation, tokenizer_data.tokenizer_alphabet)) for conversation in messages]
-            options.update(prefix_allowed_tokens_fn=_piece_pair_prefix(prefixes, width, eos, invalid_json_tokens),
-                           eos_token_id=eos_ids)
+            indices = partial(torch.tensor, dtype=torch.long, device=model.device)
+            options.update(prefix_allowed_tokens_fn=_piece_pair_prefix(
+                prefixes, width, eos, invalid_json_tokens, make_indices=indices if len(rows) > 2 else None), eos_token_id=eos_ids)
         try:
             with torch.inference_mode():
                 batch = {}
@@ -4383,7 +4462,7 @@ def main():
                         help='Allocate queued Free, Piece, and Plus using measured service budgets.')
     parser.add_argument('--ordinary-free-four', action='store_true',
                         help='Group up to four eligible ordinary Free observations with bounded prefill blocks.')
-    parser.add_argument('--compact-free-max-rows', type=int, choices=range(4, 17), default=0,
+    parser.add_argument('--compact-free-max-rows', type=int, choices=range(4, 21), default=0,
                         help='Maximum fixed batch size for the verified short Free writer.')
     parser.add_argument('--compact-free-four', action='store_true',
                         help='Allow up to four short Free writers in one bounded fixed batch.')

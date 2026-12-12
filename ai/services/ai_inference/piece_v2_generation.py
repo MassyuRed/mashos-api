@@ -519,6 +519,40 @@ def _short_memo_written_argument(sentence):
     return None
 
 
+_ACTION_CASE = re.compile(r'([一-龥々ァ-ヴー]{1,24})[ \t　]*[をにへとでが]')
+_ACTION_TOPIC = re.compile(r'([一-龥々ァ-ヴー]{2,24})[ \t　]*(?:[はもの]|し(?:た|なかった|ました|ませんでした))')
+
+
+def _independent_short_memo_action(source, memo, action, arguments):
+    """Prove that the adjacent field can stay outside the selected thought."""
+    from cocolon_meaning_experience_engine.piece_semantic_admission import _piece_model_uses_memo_only
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    # Follow the same field selection during generation and the independent
+    # saved-artifact review. An unsupported link must not become permission
+    # to drop a dependent clause, a shared argument or a second sentence.
+    if (not _piece_model_uses_memo_only(source, MODEL_MEMO_SELECTION_PROFILE)
+            or SAVED_PIECE_PARAGRAPH_BREAK.search(action)
+            or action.startswith('結果として') or re.search(r'(?:ここ|そこ|あそこ)へ', action)
+            or _OMITTED_NEW_PREFIX_GUARD.search(action)
+            or any(argument in action for argument in arguments)):
+        return False
+    line = action.removesuffix('。')
+    cases = _ACTION_CASE.findall(line)
+    if any(word in memo for word in cases + _ACTION_TOPIC.findall(line)):
+        return False
+    # A separate account needs its own case argument or verbal noun. Its
+    # field boundary delimits the existing finite-ending check even when
+    # the writer omitted 。. No action word or punctuation is rendered.
+    if not (cases or _SHORT_MEMO_PAST_ACTION.fullmatch(line) or _is_unpunctuated_account(line)):
+        return False
+    # A noun plus ました is not evidence of a verb. Without written
+    # okurigana, require one of the already proved single-kanji stems.
+    if re.search(r'[一-龥々](?:ました|ませんでした)\Z', line):
+        return _short_memo_written_argument(line) is not None
+    return _short_memo_written_argument(line + '。') is not None
+
+
 def saved_original_short_memo_piece(source: PieceSourceSnapshot):
     """Retain a complete saved thought, with or without a separate action."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -527,7 +561,6 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
     from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
     from piece_v2_contract import PieceContractError
-    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
         return None
@@ -550,15 +583,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         arguments = tuple(_short_memo_written_argument(sentence) for sentence in sentences)
         if not all(arguments) or _role_bindings(memo):
             return None
-        # The other field has its own written object and finite action. A
-        # reference across fields or repeated topic keeps its normal route.
-        obj = re.search(r'([一-龥々ァ-ヴー]{1,24})[ \t　]*を', action)
-        if action and (any(argument in action for argument in arguments)
-                or (obj and obj[1] in memo and any(arg == sentence.removesuffix('。')
-                                                   for arg, sentence in zip(arguments, sentences)))
-                or _DEPENDENT_START.search(action) or _REFERENCE.search(action)
-                or _sentences(action, saved_paragraphs=True, allow_unpunctuated_account=True) != [action]
-                or not _is_unpunctuated_account(action.removesuffix('。'))):
+        if action and not _independent_short_memo_action(source, memo, action, arguments):
             return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)

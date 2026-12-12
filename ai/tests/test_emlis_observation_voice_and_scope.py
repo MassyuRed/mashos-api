@@ -14,6 +14,12 @@ from test_emlis_q2_application import run
 
 
 @pytest.mark.parametrize('emotion,memo,draft,expected', [
+    ('悲しみ', '父が昔くれた腕時計が動かなくなって悲しかったです。',
+     '父が昔くれた腕時計が動かなくなって悲しいですね。',
+     '父が昔くれた腕時計が動かなくなって悲しかったのですね。'),
+    ('不安', '週末の引っ越しで家族にきちんとお礼を言えるか不安です。',
+     '週末の引っ越しで家族にきちんとお礼を言えるか不安なあなた、花に水をやったその瞬間、Emlisも受け止めました。',
+     '週末の引っ越しで家族にきちんとお礼を言えるか、とても不安なのですね。Emlisも、お礼の気持ちが伝わるといいなと思っています。'),
     ('喜び', '注文していた版画を近所の書店が見つけてくれてうれしかったです。',
      '書店で版画が見つかったことをうれしく思いました。',
      '注文していた版画を近所の書店が見つけてくれてうれしかったのですね。見つけてもらえたと聞いて、Emlisもうれしいです。'),
@@ -61,6 +67,10 @@ def test_compact_reception_preserves_author_and_speaks_to_them(emotion, memo, dr
 
 
 @pytest.mark.parametrize('emotion,memo,draft,expected', [
+    ('不安', '弟夫婦は「二人で行ってみたい」と言っていました。私は待ち合わせ時間に間に合うか不安です。',
+     '弟夫婦が「二人で行ってみたい」と言ってくれたのですね。待ち合わせ時間に間に合うか不安でも、'
+     '弟夫婦との時間を大切にしたいと願っていることが伝わりました。',
+     '弟夫婦は、二人で行ってみたいと話していたのですね。ご自身は、待ち合わせ時間に間に合うか、とても不安なのですね。'),
     ('不安', '同僚は「会議に間に合わない」と言っていました。私は自分の案を説明できるか不安です。',
      '同僚から「会議に間に合わない」と言われて、自分の案を説明できるか不安な気持ちなのですね。',
      '同僚は、会議に間に合わないと話していたのですね。ご自身の案を説明できるか、とても不安なのですね。'),
@@ -77,6 +87,17 @@ def test_ordinary_reception_keeps_the_occasion_and_cause_open(emotion, memo, dra
 
 
 @pytest.mark.parametrize('memo,action,prior,draft,required,forbidden', [
+    ('職場で担当の変更を知らされたとき、少し寂しかったです。', '', '',
+     'その変化に対して抱いた弱々しい悲しみが、あなたの内側で静かに響いていたのですね。',
+     ('担当の変更を知らされたときは、少し寂しかった',), ('弱々しい', '響いて')),
+    ('残業を断りました。明日の朝、子どもと一緒に学校へ行く約束を守りたかったからです。', '', '',
+     '残業を断って、家族との約束を優先する気持ちで平穏を感じていたのですね。',
+     ('約束を守りたくて、残業を断った', '約束を果たせるといいな'), ('気持ちで平穏',)),
+    ('自分で作った勤務表を上司に褒められたのに、嬉しくなかった。',
+     'その理由は、全員が希望した日に休めるか確かめたかったからです。',
+     '自分で作った勤務表を上司に褒められたのに、悲しかった。',
+     'あなたの内側にある責任感や、確認できた事実を捉え直したのですね。',
+     ('前の記録には「悲しかった」', '嬉しくなかった', '希望した日に休めるか確かめたかった'), ('責任感', '確認できた事実')),
     ('研修で記録の担当を頼まれたとき、少し緊張しました。', '机にノートを置いた。', '',
      '机にノートを置くという小さな動きから、慎重に受け止めていたことが伝わってきます。',
      ('記録の担当を頼まれたときは、少し緊張した', '机にノートを置いた'), ('慎重',)),
@@ -109,3 +130,34 @@ def test_plus_keeps_confirmed_information_in_the_right_record(
     text = saved['current_observation']['text']
     assert all(term in text for term in required) and not any(term in text for term in forbidden)
     assert run(owner.get(user, parent)) == saved
+
+
+def test_free_keeps_an_unrelated_purchase_out_of_its_appraisal():
+    fields = [
+        {'field_path': 'memo', 'text': '練習していたギターの曲を最初から最後まで弾けてうれしかったです。'},
+        {'field_path': 'memo_action', 'text': '駅前の店で傘を買いました。'},
+    ]
+    writer = {'records': [{'active_fields': fields, 'metadata': {'emotions': ['喜び']}}]}
+    request = NaturalReplyInput('sample', '{}', writer_material_json=json.dumps(writer))
+    first = '練習していたギターの曲を最初から最後まで弾けてうれしかったのですね。'
+    draft = first + '\nEmlis は、その達成感と、傘を買って日常を切り拓いたあなたの姿を温かく感じています。'
+    expected = first + '最初から最後まで弾けたと聞いて、Emlisもうれしいです。'
+    assert _compact_free_reception(draft, request) == expected
+    assert _compact_free_reception(expected, request) == expected
+
+
+def test_free_omits_an_invented_emotional_purpose_for_an_evening_action():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReply, _preserve_free_timed_feelings_and_evening_action,
+    )
+    current = {
+        'memo': '昨日、同期が別の支店に移って寂しかったです。今朝、メールを開いたら、同期から近況が届いてうれしかったです。',
+        'memo_action': '夜に引き出しに書類を入れました。',
+        'emotions': ['喜び', '悲しみ'],
+    }
+    draft = '夜に書類を整理する時間を作ったことも、その気持ちを整理する大切な行動だったのでしょう。'
+    reply = NaturalReply(draft, 'synthetic-single-provider', 'source')
+    result = _preserve_free_timed_feelings_and_evening_action(reply, current, draft)
+    assert '昨日は、同期が別の支店に移って寂しかった' in result.text
+    assert '今朝、メールを開いたら、同期から近況が届いてうれしかった' in result.text
+    assert '書類' not in result.text and '整理' not in result.text

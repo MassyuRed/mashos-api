@@ -78,3 +78,21 @@ def test_compact_free_keeps_the_extent_of_playing_and_a_grounded_emlis_follow(dr
     material = {'records': [{'active_fields': fields, 'metadata': {'emotions': ['喜び']}}]}
     request = NaturalReplyInput('test-source', '{}', writer_material_json=json.dumps(material))
     assert _compact_free_reception(draft, request) == expected
+
+
+@pytest.mark.parametrize('memo,observation,follow', [
+    ('次の乗り換えに間に合うか少し不安です。', '次の乗り換えに間に合うか、少し不安なのですね。',
+     'Emlisも、無事に乗り換えられるといいなと思っています。'),
+    ('会場で入口をすぐに見つけられるか不安です。', '会場で入口をすぐに見つけられるか、不安なのですね。',
+     'Emlisも、すぐに見つかるといいなと思っています。'),
+    ('昨日の乗り換えに間に合うか不安でした。', '昨日の乗り換えに間に合うか、不安だったのですね。', ''),
+    ('妹が乗り換えに間に合うか不安です。', '妹が乗り換えに間に合うか、不安なのですね。', ''),
+    ('当番を務められるか不安です。', '当番を務められるか、不安なのですね。', ''),
+])
+def test_compact_free_worry_keeps_the_emotion_with_the_writer(memo, observation, follow):
+    fields = [{'field_path': 'memo', 'text': memo}, {'field_path': 'memo_action', 'text': '机を拭きました。'}]
+    material = {'records': [{'active_fields': fields, 'metadata': {'emotions': ['不安']}}]}
+    request = NaturalReplyInput('test-source', '{}', writer_material_json=json.dumps(material))
+    draft = observation + '\nEmlis は、その不安を共有しています。'
+    assert _compact_free_reception(draft, request) == observation + follow
+    assert _compact_free_reception(observation + follow, request) == observation + follow
