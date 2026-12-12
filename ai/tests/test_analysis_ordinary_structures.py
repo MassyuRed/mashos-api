@@ -1677,3 +1677,41 @@ def test_split_decision_keeps_an_expectation_separate_from_the_outcome(variant):
         assert all(len(roots) == 2 for roots, *_ in entry['scenes'])
     else:
         assert not entries
+
+
+@pytest.mark.parametrize('notes,kind', [
+    (('後輩が断りづらくなるかもしれないと思ったので、返事を保留した。',
+      '後輩が休みやすくなると思ったので休日出勤を引き受けた。'), '選んだ理由'),
+    ((('後輩が断りづらくなるかもしれないと思ったので', '返事を保留した。'),
+      '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'), '選んだ理由'),
+    (('忘れないようにメモを取った。', '忘れないように写真を撮った。'), '行動の目的'),
+])
+def test_written_decision_keeps_the_same_comparison_across_field_boundaries(notes, kind):
+    saved = _choices_for_view('written_decision', notes)
+    plus, original = map_projection_for_plan(saved, 'plus')
+    premium, body = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges'] and original != body
+    assert all(node['context'][0] == kind and node['context'][1] in node['explanation'] for node in premium['nodes'])
+
+
+@pytest.mark.parametrize('variant', ('past', 'unknown', 'fragment', 'partial', 'future', 'unanswered',
+                                     'not_self', 'original', 'different_actor', 'second_sentence', 'unconnected'))
+def test_written_decision_never_takes_a_prediction_or_question_as_a_past_act(variant):
+    reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
+    quote = {'partial': '後輩が休みやすくなると思ったので',
+             'different_actor': reply.replace('休日', '母が休日'),
+             'future': reply.replace('引き受けた', '引き受けたい'),
+             'second_sentence': reply + 'というのは私の想像です。',
+             'unconnected': reply.replace('ので、', '。')}.get(variant, reply)
+    root = dict(field=1, quote=quote)
+    field = dict(field=1, record=1, field_path='memo', text=reply if variant == 'partial' else quote,
+                 fragment_is_complete_field=variant != 'fragment',
+                 source_role='ORIGINAL_INPUT' if variant == 'original' else 'USER_DEEP_INSIGHT_ANSWER')
+    record = dict(record=1, deep_insight_question=None if variant == 'unanswered' else '出勤を引き受けた理由は何ですか？')
+    unit = dict(evidence=[root], unknowns=[{}] if variant == 'unknown' else [], source_mode='PERSON_WISH')
+    node = dict(units=[unit], perspective='OTHER' if variant == 'not_self' else 'SELF', meaning='実行したい')
+    core._ground_written_answer_choices(dict(records=[record],fields=[field]), [node])
+    if variant == 'past':
+        assert unit['source_mode'] == 'RECORDED' and not node['meaning'] and node['title'] == '休日出勤を引き受けた'
+    else:
+        assert unit['source_mode'] == 'PERSON_WISH'

@@ -92,7 +92,7 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
         else:
             assert system.startswith((
                 READ_SYSTEM_MESSAGE, ANSWER_READ_SYSTEM_MESSAGE, RECORD_REASON_READ_SYSTEM_MESSAGE,
-                _RECORD_ALTERNATIVE_READ_MESSAGE,
+                _RECORD_ALTERNATIVE_READ_MESSAGE, deep_insight_question._PRESENT_COMPARISON_READ_MESSAGE,
             ))
             selected_plan = plan if alternative is None else {**ask(), **alternative}
             response = reading if reading is not None else read(
@@ -1207,6 +1207,32 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     assert selected.candidate.text.endswith(revised)
 
 
+@pytest.mark.parametrize(("theme", "scene", "angle", "draft", "revised"), [
+    ("人間関係", "contact_channel", "priority",
+     "相手の状況の何を確かめ、誰に最初に伝えますか？",
+     "伝え方を決めるとき、相手の状況のどんな点を重視しますか？"),
+    ("自分の価値観", "money", "priority",
+     "何を見直し、どの使い道を先に選びますか？",
+     "どの使い道を優先するか、何を目安に決めますか？"),
+    ("仕事・学び", "transfer", "cue",
+     "作業のどの条件を確認し、何から試しますか？",
+     "実際の作業のどんな条件を学んだ手順と照らし合わせますか？"),
+    ("日々の過ごし方", "rest_day", "boundary",
+     "用事をどこまで進め、いつ休みますか？",
+     "休める時間を残すには、用事を何件くらいまで入れますか？"),
+    ("これからのこと", "first_step", "cue",
+     "今の状況の何を見直し、何から始めますか？",
+     "最初の一歩を決める前に、今の状況のどんな点を確かめますか？"),
+])
+def test_theme_repairs_two_answers_about_checking_and_acting(theme, scene, angle, draft, revised):
+    selected, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
+    assert len(calls) == 3
+    assert calls[2][0].startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert calls[2][1]["body"] == revised
+    assert selected.candidate.text.endswith(revised)
+    assert selected.candidate.question_key == _theme_position_key(theme, scene, angle)
+
+
 @pytest.mark.parametrize("body", [
     "どちらの方法で伝えるか、何を目安に決めますか？",
     "どちらの方法で伝えるかを考え、何を目安に決めますか？",
@@ -1229,6 +1255,9 @@ def test_theme_repairs_two_independent_answers_under_one_question_mark(theme, sc
     "いつまでに伝えるかを決めるとき、何を重視しますか？",
     "いつ話を切り出すかを考え、何を目安に決めますか？",
     "どこで相談するかを考え、何を目安に決めますか？",
+    "いつまでに届くか確かめて、相手に何を伝えますか？",
+    "どの条件が当てはまるか確認して、何から試しますか？",
+    "どこまで進められるかを見直し、いつ休みますか？",
 ])
 def test_theme_keeps_one_answer_when_the_first_clause_sets_up_the_question(body):
     selected, calls = theme_run("人間関係", body, choose_theme=select_theme_angle("contact_channel", "priority"))
@@ -1302,6 +1331,25 @@ def test_work_theme_distinguishes_reversibility_from_comparison_items():
     assert comparison["history"] == [{"id": 1, "question": previous}]
 
 
+@pytest.mark.parametrize("reading", [{"verdict": "accept"}, {"verdict": "reject", "reason": "angle"}])
+def test_work_theme_recovers_the_comparison_item_omitted_by_the_writer(reading):
+    raw = '{"question":"慣れたやり方と比べておきますか？"}\n'
+    result, calls = theme_run(
+        "仕事・学び", raw, raw_write=True, reading=reading,
+        choose_theme=select_theme_angle("new_method", "cue"),
+    )
+    body = "慣れたやり方と何を比べておきますか？"
+    assert "今回はformを校正" in calls[0][0] and calls[0][1]["form"] == body
+    assert calls[1][0].startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert calls[1][1]["body"] == body
+    assert calls[1][1]["answer_kind"] == "cue"
+    if reading["verdict"] == "accept":
+        assert len(calls) == 2
+        assert result.candidate.text == "仕事や勉強で新しいやり方を試す前に、" + body
+    else:
+        assert result.candidate is None
+
+
 def test_theme_repairs_the_observed_awkward_exercise_outcome_after_independent_review():
     theme = "日々の過ごし方"
     scene = "体を動かそうと思って日常の予定に組み込むとき"
@@ -1359,6 +1407,40 @@ def test_theme_replays_redundant_production_question_through_the_independent_rea
     assert result.candidate.text == f"{scene}、{revised}"
     assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle_id)
     assert result.candidate.text.count("？") == 1
+
+
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "draft", "body"), [
+    ("人間関係", "thanks", "boundary", "品物にどのくらいまでなら無理なくお金を使えますか？",
+     "いくらまでなら無理なく使えますか？"),
+    ("日々の過ごし方", "short_day", "priority", "やりたいことが重なったら、残すものを何を目安に選びますか？",
+     "やりたいことが重なったら、残すものは何を目安に選びますか？"),
+    ("日々の過ごし方", "meal", "priority", "短時間で作れそうな料理から、その日の献立を何を目安に選びますか？",
+     "短時間で作れそうな料理から、何を目安にその日の献立を選びますか？"),
+    ("日々の過ごし方", "move", "priority", "空いている時間帯が複数あるとしたら、自分が動きやすい時間を何を手がかりに選びますか？",
+     "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？"),
+])
+def test_theme_edits_awkward_catalog_bodies_before_reading(theme, scene_id, angle, draft, body):
+    result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene_id, angle))
+    (_, writer), (reader_system, reader) = calls
+    assert reader_system.startswith(_THEME_READ_SYSTEM_MESSAGE)
+    assert writer["form"] == reader["body"] == body
+    assert result.candidate.text == f"{reader['scene']}、{body}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle)
+
+
+@pytest.mark.parametrize(("theme", "scene_id", "angle", "scene", "body"), [
+    ("仕事・学び", "sources", "change", "同じ課題について、異なる手順を勧める二つの資料を見つけたとき",
+     "片方の手順で進めてみて、どんなことが起きたらもう片方に切り替えますか？"),
+    ("これからのこと", "route_change", "first_action", "目標に向けた今の進め方を変えようか迷ったとき",
+     "別の進め方を少し試すなら、最初にどんなことをしますか？"),
+])
+def test_theme_clarifies_scene_without_changing_the_position(theme, scene_id, angle, scene, body):
+    result, calls = theme_run(theme, body, choose_theme=select_theme_angle(scene_id, angle))
+    (_, writer), (_, reader) = calls
+    assert writer["scene"] == reader["scene"] == scene
+    assert writer["form"] == reader["body"] == body
+    assert result.candidate.text == f"{scene}、{body}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene_id, angle)
 
 
 def test_theme_does_not_erase_a_condition_from_a_similar_question():
@@ -2324,6 +2406,35 @@ def test_theme_keeps_open_answer_after_a_concessive_clause():
     assert result.candidate.text == f"{calls[1][1]['scene']}、{draft}"
 
 
+def test_relationship_feedback_asks_directly_what_prompts_a_change_in_wording():
+    draft = "口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+    result, calls = theme_run("人間関係", draft, choose_theme=select_theme_angle("feedback", "change"))
+
+    expected_body = "何をきっかけに言い方を変えようと思いますか？"
+    assert calls[0][1]["form"] == expected_body
+    assert calls[1][1]["body"] == expected_body
+    assert result.candidate.text == f"人に改善してほしいことを口頭で伝えるとき、{expected_body}"
+    assert result.candidate.question_key == _theme_position_key("人間関係", "feedback", "change")
+
+
+def test_relationship_feedback_does_not_reissue_the_same_position_after_the_wording_fix():
+    theme = "人間関係"
+    stored_text = "人に改善してほしいことを伝えるとき、口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+    stored = {"question_key": _theme_position_key(theme, "feedback", "change"), "question_text": stored_text}
+    visited = [{"question_key": _theme_position_key(theme, scene, next(iter(angles)))}
+               for scene, angles in THEME_SCENE_ANGLE_TARGETS[theme].items() if scene != "feedback"]
+
+    def choose(options):
+        return next((option for option in options if option[0] in ("feedback", "change")), options[0])
+
+    prior_target, _ = prepare_question_material({"questions": visited}, lane="theme", theme=theme, choose_theme=choose)
+    remaining_target, _ = prepare_question_material({"questions": [stored, *visited]}, lane="theme", theme=theme,
+                                                    choose_theme=choose)
+    assert prior_target["question_key"] == stored["question_key"]
+    assert remaining_target["question_key"] == _theme_position_key(theme, "feedback", "first_action")
+    assert remaining_target["previous_questions"][0] == stored_text
+
+
 def test_theme_reader_checks_the_corrected_particle_in_the_displayed_question():
     raw = "複数のことを取りかかるなら、いくつくらいまで無理なく始められますか？"
     result, calls = theme_run(
@@ -2633,3 +2744,74 @@ def test_valid_skip_is_not_conflated_with_malformed_plan():
     assert result.disposition == "no_merit" and len(calls) == 1
     result, calls = run(original, {"decision": "ask"})
     assert result.disposition == "rejected" and len(calls) == 1
+
+
+@pytest.mark.parametrize('theme', THEME_SCENES)
+def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme):
+    # Every scene has at least four different answer targets. Drive the
+    # normal planner and review process, including pre-existing keys.
+    assert len(THEME_SCENES[theme]) >= 20
+    keys, questions = set(), set()
+    for scene in list(THEME_SCENES[theme])[15:]:
+        for angle in THEME_SCENE_ANGLE_TARGETS[theme][scene]:
+            position = (theme, scene, angle)
+            body = THEME_EDITING_FORMS.get(position) or THEME_TARGET_FORMS[position]
+            picks = iter([scene, angle])
+
+            def select(options):
+                target = next(picks)
+                return next(option for option in options if option[0] == target)
+
+            result, calls = theme_run(theme, body, choose_theme=select)
+            key = _theme_position_key(*position)
+            assert result.disposition == "selected" and result.candidate.question_key == key
+            assert calls[-1][1]["answer_kind"] == angle
+            text = result.candidate.text
+            assert key not in keys and text not in questions and text.count("？") == 1
+            keys.add(key)
+            questions.add(text)
+            previous = dict(question_key=key, question_text=text)
+            prepared, _ = prepare_question_material(dict(questions=[previous]), lane="theme", theme=theme)
+            assert prepared["question_key"] != key
+    assert len(keys) >= 20
+
+
+def test_record_question_distinguishes_a_prediction_from_its_result():
+    quote = '後輩が断りづらくなるかもしれないと思った'
+    thought = quote + 'ので、返事を保留した。'
+    material_rows = material(source(thought), source('後輩が休みやすくなると思ったので、休日出勤を引き受けた。', id=ANSWER_ID))
+    plan = ask(quote=quote)
+    result, calls = run(material_rows, plan, quote + '、その理由は何ですか？', reading=read(plan, record_reason=True))
+    assert result.candidate.text == f'「{quote}」と書いていましたが、そう考えたきっかけは何でしたか？'
+    assert calls[-1][1]['cited_source'] == plan['source'] and len(calls[-1][1]['material']['sources']) == 2
+    assert not run(material_rows, plan, '後輩が断ったのはどうしてですか？')[0].candidate
+    assert not run(material_rows, plan, BODY, reading={'verdict':'reject','reason':'already_answered'})[0].candidate
+
+
+def test_a_specific_reply_reason_is_checked_even_if_planned_as_preference():
+    quote = '同僚から追加の作業を頼まれ、引き受けた'
+    plan = ask(quote=quote, focus='PREFERENCE', ask='同僚から頼まれた追加の作業を引き受ける判断をした理由')
+    question = '同僚から追加の作業を頼まれたとき、引き受けたのはどんな理由からですか？'
+    result, calls = run(material(source(quote+'。')), plan, question, reading=read(ask(), record_reason=True))
+    assert result.candidate.text == f'「{quote}」と書いていましたが、そのとき、何が決め手になりましたか？'
+    assert result.candidate.receipt['focus'] == 'REASON'
+    result, _ = run(material(source('時間に余裕があったので、'+quote+'。')), plan, question)
+    assert result.plan_rejection_reason == 'known_reason'
+
+
+def test_present_comparison_keeps_both_options_and_asks_one_hypothetical_condition():
+    quote = "家で本を読むほうが落ち着く"
+    full = "今は朝の散歩より、" + quote
+    records = material(source("以前は朝の散歩に行くのが楽しみだった。"),
+                       source(full + "。", id=ANSWER_ID))
+    plan = ask(source="r2.thought", quote=quote, focus="PREFERENCE", ask=quote + "と感じる具体的な状況")
+    body = "もし今、朝の散歩を選ぶとしたら、どんなときですか？"
+    draft = full + "と言っていますが、" + body
+    result, calls = run(records, plan, draft, reading=read(ask(focus="CONDITION"), record_reason=True))
+    assert result.candidate.text == f"「{full}」と書いていましたが、{body}"
+    assert calls[-1][1]["citation"] == full and calls[-1][1]["body"] == body
+    assert result.candidate.receipt["focus"] == "CONDITION"
+    assert result.candidate.receipt["source_id"] == ANSWER_ID
+    for reason in ("already_answered", "repeated_question", "unsupported_premise"):
+        assert not run(records, plan, draft, reading={"verdict": "reject", "reason": reason})[0].candidate
+    assert not run(records, plan, draft, reading=read(ask(focus="PREFERENCE"), record_reason=True))[0].candidate

@@ -588,7 +588,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
                                   allow_action_appraisal=False, allow_action_experience=False,
-                                  allow_memo_experience=False, allow_split_decision=False, pending_appraisals=()):
+                                  allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
+                                  pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -663,7 +664,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    decision_passages=decision_passages & self_passages,
                                    allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
                                    allow_action_experience=allow_action_experience, memo_events=memo_events,
-                                   allow_split_decision=allow_split_decision):
+                                   allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
