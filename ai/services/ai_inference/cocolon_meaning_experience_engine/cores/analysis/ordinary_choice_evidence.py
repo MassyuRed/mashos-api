@@ -515,6 +515,123 @@ def _shared_action_forms(action):
         return tuple(modifier + form for form in reading[1])
 
 
+# When an input has separate thoughts and actions, the two fields can be
+# contrasted across days even if the person never said one caused the other.
+_CONTEXT_EDGE = '行動と一緒に書いたこと'
+_COMPETING_EDGE = '二つの事情と選んだ理由'
+_CONCESSION = re.compile(r'けれども?|けど|(?<=[ただすい])が(?=[、，,])')
+_STATE_CLAUSE = re.compile(
+    r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,42}?(?:(?:かった|たい|がある|がない|しんどい|つらい|眠い)(?:です)?|'
+    r'て(?:いた|いました|いる|います)|で(?:いた|いました|いる|います)|が(?:あった|ありました|ありませんでした)|'
+    r'だった|でした|気にな(?:った|りました)|(?:え|れ|め|べ|け|い)た|(?:焦|迷|困|空)った)')
+# Restrict unfamiliar subjects of a predicate to unambiguous circumstances.
+# '太郎が疲れていた' cannot stand in for the owner's own state.
+_IMPERSONAL = re.compile(
+    r'(?:.*(?:の|で|に|と|は|も))?(?:気|気分|時間|余裕|体力|体調|天気|風|雨|雪|日程|予定|先約|用事|都合|'
+    r'約束|仕事|会議|授業|気持ち|やる気|元気|勇気|自信|興味|関心|不安|疲れ|熱|体|お腹|頭|腰|足|膝|肩|'
+    r'目|首|喉|背中|予算|費用|値段|金額|出費|続き|結末|結果)')
+_DIARY_SURU = re.compile(
+    r'(?P<activity>(?:[一-鿿々ァ-ヺー]{1,16}(?:の|と|で|に))?(?:散歩|練習|運動|買い物|読書|勉強|出勤|外出|'
+    r'通勤|料理|食事|家事|掃除|洗濯|復習|予習|通話|休養|残業|旅行|帰宅|外食|出席|作業|通学|休息))'
+    r'(?P<form>した|しました|しなかった|しませんでした)')
+
+
+# The shared guard rejects と話 as a possible report. Only a complete
+# wish to talk *with* a named interlocutor resolves that ambiguity here.
+_CONVERSATION_WISH = re.compile(
+    r'(?:[一-鿿々ァ-ヺー]{1,12}の)?(?:人|人たち|友達|友人|仲間|家族|子供|子ども|両親|同僚|上司|後輩|先輩|先生|'
+    r'メンバー|みんな|皆|相手)と話し(?:たい|たかった)')
+
+
+def _context_parts(text):
+    """Keep concessions in order. Only an explicit final connective names a reason."""
+    linked = text.endswith(('ので', 'から'))
+    parts = _CONCESSION.split(text[:-2] if linked else text)
+    if len(parts) > 2:
+        return None
+    clauses = [part.lstrip('、，, ') for part in parts]
+    for clause in clauses:
+        plain = clause.removesuffix('です')
+        body = _SELF.sub('', clause, count=1)
+        partner_wish = _CONVERSATION_WISH.fullmatch(body.removesuffix('です'))
+        check = plain.rsplit('と話', 1)[0] if partner_wish else _REASON_FORMS.sub('', plain)
+        if (not _STATE_CLAUSE.fullmatch(clause) or _OTHER_ACTOR.search(clause)
+                or any(not _IMPERSONAL.fullmatch(s) for s in re.split('[はが]', body)[:-1])
+                or re.search(r'とか|に聞い|と書い|が話し|が言っ|ようだった|間違|伝聞|と感じていた', body)
+                or _past_forms(body, '') and not body.endswith(('ていた', 'でいた', 'ていました', 'でいました'))
+                or _UNCERTAIN_CONTEXT.search(clause) or _NONACTUAL_TIME.search(clause)
+                or _NONACTUAL_ACTION.search(clause) or re.search(r'と聞い|らしい|とのこと|そう(?:な|だ)|と言|仮定', clause)
+                or not source_context_allows_finite_hints(check)):
+            return None
+    return (clauses[0] if len(parts) == 2 else '', clauses[-1], linked)
+
+
+def _context_action(action):
+    if found := _daily_action(action):
+        return found
+    # Some predicates do not require an object (e.g. 帰った / 帰らなかった).
+    actual = _SELF.sub('', action, count=1)
+    if (not source_context_allows_finite_hints(action) or _NONACTUAL_TIME.search(actual)
+            or _OTHER_ACTOR.search(actual) or _NONACTUAL_ACTION.search(actual)):
+        return None
+    if match := _DIARY_SURU.fullmatch(actual):
+        activity, form = match.groups()
+        positive = form in ('した', 'しました')
+        suffix = ('した', 'しました') if positive else ('しなかった', 'しませんでした')
+        return activity + 'する', positive, tuple(activity + f for f in suffix)
+    modifier = re.match(r'(?:早く|早めに|ゆっくり|一人で|ひとりで)?', actual)[0]
+    if _past_forms(action, '') and (reading := _appraised_predicate(actual[len(modifier):])):
+        lemma, forms = reading
+        return modifier + lemma, not forms[0].endswith('なかった'), tuple(modifier + f for f in forms)
+
+
+def _recorded_context(record, fields, thoughts, events, memo_events):
+    """Only complete first-person source fields. No inference from the question or category."""
+    if 'memo' not in fields:
+        return None
+    roots = []
+    for path in ('memo', 'memo_action'):
+        if path not in fields:
+            continue
+        field, original = fields[path]
+        text = original.strip()
+        if (field['source_role'] not in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
+                or not field.get('fragment_is_complete_field', True)
+                or field['text'].strip() != text or not 1 <= len(text) <= 120):
+            return None
+        roots.append(dict(field=field['field'], quote=text))
+    first, last = roots[0], roots[-1]
+    written = first['quote'].rstrip('。．.')
+    if len(roots) == 2:
+        context, action = written.rstrip('、，, '), last['quote'].rstrip('。．.')
+        if ((first['field'], context) not in thoughts or (last['field'], action) not in events
+                or not context.endswith(('ので', 'から')) and written != context):
+            return None
+    else:
+        # Two independent clauses separated by a full stop, or a complete
+        # contrasting clause ending in から/ので with an actual past action.
+        whole = (first['field'], written) in events
+        separate = re.fullmatch(r'([^。]{2,78})。 *([^。]{2,48})', written)
+        if separate:
+            context, action = separate.groups()
+            if context.endswith(('ので', 'から')):
+                return None
+            if not whole:
+                if ((first['field'], context) not in thoughts or (first['field'], action) not in memo_events):
+                    return None
+                roots = [dict(field=first['field'], quote=written[:separate.end(1)+1]),
+                         dict(field=first['field'], quote=first['quote'][separate.start(2):])]
+        else:
+            linked = re.fullmatch(r'(.{2,76}(?:ので|から))[、，, ]*(.{2,48})', written)
+            if not whole or not linked or not _CONCESSION.search(linked[1]):
+                return None
+            context, action = linked.groups()
+    if (not _context_parts(context) or not (read := _context_action(action))
+            or _NONACTUAL_TIME.match(_SELF.sub('', action))):
+        return None
+    return WrittenChoice(record, tuple(roots), context, action, read[2], 'recorded_context', paired_topic=read[0])
+
+
 def _daily_choice(record, fields, self_passages, decision_passages, wishes, *, shared=False):
     """A written reason and independently recorded action, in one or two fields."""
     if 'memo' not in fields and not (shared and 'memo_action' in fields):
@@ -921,7 +1038,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                     allow_daily_reasons=False, allow_shared_action=False):
+                     allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -971,6 +1088,10 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             same = _daily_choice(record, fields, self_passages, decision_passages, wish_passages, shared=True)
             if same:
                 choices.append(same)
+        if allow_recorded_context:
+            context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events)
+            if context:
+                choices.append(context)
         all_sentences = []
         record_choices = []
         roots_by_path = {}

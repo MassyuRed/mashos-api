@@ -1849,3 +1849,70 @@ def test_background_disabled_queue_or_read_only_never_queues(monkeypatch, mode, 
     assert run(service.map_refresh_status(OWNER)) is None
     read.assert_not_awaited()
     enqueue.assert_not_awaited()
+
+@pytest.mark.parametrize('tier', ['plus','premium'])
+@pytest.mark.parametrize('fresh', ['emotions','deep_insight_questions','emlis_thread_events',None,
+                                    'equal','future','foreign','invalid','technical'])
+def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypatch, tier, fresh):
+    """A previous insufficient result is not a judgement on subsequently saved records."""
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone.utc)
+    finished = now - timedelta(hours=2)
+    owner = 'eq.' + OWNER
+    job = dict(status='failed', job_type='myprofile_latest_refresh_v1',
+               last_error=service.NO_ACCEPTED_MAP_STRUCTURE, finished_at=finished.isoformat())
+    calls = []
+
+    async def read(path, *, params, **kwargs):
+        table = path.rsplit('/', 1)[1]
+        if table == 'astor_jobs':
+            assert params['user_id'] == owner
+            return httpx.Response(200, json=[job])
+        calls.append(table)
+        clock = dict(emotions='created_at', deep_insight_questions='answered_at',
+                     emlis_thread_events='recorded_at')[table]
+        assert params['limit'] == '1'
+        if table == 'emlis_thread_events':
+            assert params['emlis_input_threads.user_id'] == owner and params['kind'] == 'eq.ANSWER'
+            assert params['select'] == clock + ',emlis_input_threads!emlis_thread_events_thread_id_fkey!inner(user_id)'
+        else:
+            assert params['user_id'] == owner and params['select'] == clock + ',user_id'
+        since = finished.replace(tzinfo=None) if table == 'emotions' else finished
+        assert params['and'].startswith(f'({clock}.gt.{since.isoformat()},{clock}.lt.')
+        if fresh == 'technical':
+            return httpx.Response(503)
+        if table != fresh and not (table == 'emotions' and fresh in ('equal','foreign','future','invalid')):
+            return httpx.Response(200, json=[])
+        instant = {'equal': finished, 'future': now + timedelta(days=1)}.get(fresh, now - timedelta(minutes=3))
+        if table == 'emotions':
+            instant = instant.replace(tzinfo=None)
+        row = {clock: instant.isoformat() if fresh != 'invalid' else 'not-a-time'}
+        user = {'user_id': OWNER if fresh != 'foreign' else str(UUID(int=1234))}
+        if table == 'emlis_thread_events':
+            row['emlis_input_threads'] = user
+        else:
+            row.update(user)
+        return httpx.Response(200, json=[row])
+
+    monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': tier}))
+    monkeypatch.setattr('supabase_client.sb_get', read)
+    enqueue = AsyncMock()
+    monkeypatch.setattr('astor_job_queue.enqueue_job', enqueue)
+    # Reading the indicator or polling a completed attempt must not touch the input tables.
+    assert asyncio.run(service.map_refresh_status(OWNER, include_analysis_outcome=True)) == service.NO_ACCEPTED_MAP_STRUCTURE
+    assert not calls
+    expected = fresh in ('emotions','emlis_thread_events','deep_insight_questions')
+    assert asyncio.run(service.request_map_refresh(OWNER)) == ('queued' if expected else 'failed')
+    if expected:
+        enqueue.assert_awaited_once()
+        params = enqueue.await_args.kwargs
+        assert params['payload']['trigger'] == 'map_view' and params['payload']['force'] is False
+        assert params['user_id'] == OWNER
+    else:
+        enqueue.assert_not_awaited()
+    job['status'] = 'running'
+    count = len(calls)
+    assert asyncio.run(service.request_map_refresh(OWNER)) == 'running'
+    assert enqueue.await_count == int(expected) and len(calls) == count

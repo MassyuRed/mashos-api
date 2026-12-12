@@ -7,6 +7,7 @@ from collections import Counter
 import re
 
 from .ordinary_choice_evidence import (
+    _CONTEXT_EDGE, _COMPETING_EDGE, _context_action, _context_parts,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -98,6 +99,52 @@ def _role(node):
     match = _ROLE_IN_SETTING.fullmatch(thought) or _WRITTEN_ROLE_APPRAISAL.fullmatch(thought)
     if match:
         return match['role'], match['interpretation'], thought + '。'
+
+
+def _recorded_context_pair(axis, edge, pair):
+    """Keep one branch per entry. A nearby thought is not necessarily a reason."""
+    if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] not in (_CONTEXT_EDGE, _COMPETING_EDGE):
+        return None
+    pairs = []
+    for node in pair:
+        actual = _context_action(node['title'])
+        suffix = node['title'] + '。'
+        if (not actual or axis['title'] != actual[0] + 'かどうか'
+                or not node['explanation'].endswith(suffix)):
+            return None
+        lead = node['explanation'][:-len(suffix)]
+        text = lead[:-1]
+        parts = _context_parts(text)
+        if not parts or lead[-1] != ('、' if parts[2] else '。'):
+            return None
+        pairs.append((actual, text, parts))
+    (x, first, a), (y, second, b) = pairs
+    if x[1] == y[1] or a[1] == b[1]:
+        return None
+    if (edge['label'] == _COMPETING_EDGE) != bool(a[0] and b[0] and a[2] and b[2]):
+        return None
+    if a[2] and b[2]:
+        caption = f'{x[2][0]}理由は「{a[1]}」、{y[2][0]}理由は「{b[1]}」です。'
+        if a[0] and (a[0], a[1]) == (b[1], b[0]):
+            detail = (f'「{a[0]}」と「{a[1]}」は、二つの場面に共通しています。'
+                      f'そのうち、{x[2][0]}理由として挙げたのは「{a[1]}」、'
+                      f'{y[2][0]}理由として挙げたのは「{b[1]}」です。')
+        else:
+            detail = f'{first}、{x[2][1]}。一方、{second}、{y[2][1]}。'
+        label = '選んだ理由'
+    else:
+        pieces = [f'{thought}、{act[2][1]}。' if parts[2] else
+                  f'{act[2][0]}ときの記録には「{thought}」とあります。'
+                  for act, thought, parts in pairs]
+        detail = pieces[0] + '一方、' + pieces[1]
+        label = '一緒に書いたこと'
+        caption = (f'「{first}」の記録では「{x[2][0]}」、'
+                   f'「{second}」の記録では「{y[2][0]}」です。') if not a[2] and not b[2] else detail
+    if axis['criterion'].startswith('「') and 'という記録には' in axis['criterion']:
+        detail += axis['criterion']
+        caption = axis['criterion']
+    return label, (first, second), detail, caption
+
 
 
 def _pair(axis, edge, pair):
@@ -230,6 +277,15 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         pair = [by_ref[r] for r in refs]
         if any(n.get('node_kind') != 'CHOICE_OUTPUT' or n.get('perspective') != 'SELF'
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
+            continue
+        if recorded := _recorded_context_pair(axis, links[0], pair):
+            label, thoughts, detail, caption = recorded
+            if len(caption) <= 160:
+                links[0]['explanation'] = caption
+            if tier == 'premium' and len(detail) <= 360 and all(len(t) <= 120 for t in thoughts):
+                section['description'] = detail
+                for node, thought in zip(pair, thoughts, strict=True):
+                    node['context'] = [label, thought]
             continue
         same = _same_decision(axis, links[0], pair)
         if same:

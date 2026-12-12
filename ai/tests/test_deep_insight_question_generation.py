@@ -2943,6 +2943,7 @@ def test_theme_asks_for_the_users_own_cue_instead_of_advice_about_the_right_time
     ("仕事・学び", "interrupt", "cue", "どれくらい急いでいるのですか？"),
     ("日々の過ごし方", "library", "priority", "気になる本が何冊かあるとき、その中から一冊を選ぶ決め手は何ですか？"),
     ("日々の過ごし方", "library", "priority", "気になる本が何冊かあるとき、一冊を選ぶ決め手は何ですか？"),
+    ("日々の過ごし方", "transition", "priority", "休むこととやりたいことが重なったとき、先にすることを選ぶ決め手はなんでしょうか？"),
 ])
 def test_real_theme_drafts_clarify_the_question_without_repeating_the_scene(theme, scene, angle, draft):
     result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene, angle))
@@ -3075,3 +3076,102 @@ def test_known_reason_cannot_be_requested_as_a_general_preference():
     plan = ask(focus="PREFERENCE", quote=reason, ask="母の通院に付き添う予定がある場合、旅行を見送る判断をする")
     result, _ = run(rows, plan, "母の通院に付き添う予定がある場合、旅行を見送る判断をするのは、どのような理由からですか？")
     assert not result.candidate
+
+
+@pytest.mark.parametrize("quote,draft,expected", [
+    ("急な頼みには、その場で返事をしないことにしています",
+     "急な頼みには、その場で返事をしないことにしているのは、どんな理由からですか？",
+     "そのように決めたきっかけは何でしたか？"),
+    ("予定が重なっていても、上司からの頼みは断れませんでした",
+     "予定が重なっていても、上司からの頼みは断れなかったのは、どんな理由からですか？",
+     "そのとき、どんな事情で断れなかったのですか？"),
+    ("大きな買い物は、一晩考えてから決めるようにしている",
+     "そうしたのはなぜですか？", "そう心がけるようになったきっかけは何でしたか？"),
+    ("電話では自分の気持ちをうまく伝えられなかった",
+     "そうしたのはなぜですか？", "そのとき、どんな事情で伝えられなかったのですか？"),
+    ("仕事が終わったら、持ち物を確認することにしていました",
+     "仕事が終わったら、持ち物を確認することにしていたのは、どんな理由からですか？",
+     "そのように決めたきっかけは何でしたか？"),
+])
+def test_record_reflection_recognizes_stated_rules_and_obstacles(quote, draft, expected):
+    rows = material(source(quote + "。"))
+    plan = ask(quote=quote)
+    result, calls = run(rows, plan, draft)
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{expected}"
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    reading = calls[-1][1]
+    assert reading["citation"] == quote and reading["body"] == expected
+    assert reading["question"] == result.candidate.text and reading["cited_source"] == "r1.thought"
+    assert not run(rows, plan, draft, reading={"verdict": "reject", "reason": "already_answered"})[0].candidate
+    assert not run(material(source(quote + "。", emlis_skipped_question=expected)), plan, draft)[0].candidate
+
+
+@pytest.mark.parametrize("prefix,part,suffix", [
+    ("急な頼みには、", "その場で返事をしない", "ことにしています"),
+    ("予定が重なっていても、", "上司からの頼みは断れ", "ませんでした"),
+    ("余裕があれば、", "本人に確かめる", "ようにしている"),
+])
+def test_record_reflection_keeps_condition_and_rule_or_inability_in_the_same_citation(prefix, part, suffix):
+    text = prefix + part + suffix
+    rows = material(source(text + "。"))
+    short, _ = run(rows, ask(quote=part))
+    whole, _ = run(rows, ask(quote=text))
+    assert short.candidate == whole.candidate and short.candidate.text.startswith(f"「{text}」")
+    assert not run(rows, ask(quote=part), "休日出勤を引き受けたのは、どんな理由からですか？")[0].candidate
+
+
+@pytest.mark.parametrize("prefix,statement,reason", [
+    ("先輩は、", "上司からの頼みは断れなかった", "foreign_actor"),
+    ("友達が", "週末には電話することにしている", "foreign_actor"),
+    ("後輩からの頼みだから、", "その場では断れなかった", "known_reason"),
+    ("後から困るので、", "その場で返事をしないことにしています", "known_reason"),
+])
+def test_record_reflection_avoids_another_speaker_and_known_reasons(prefix, statement, reason):
+    rows = material(source(prefix + statement + "。"))
+    for quote in (statement, prefix + statement):
+        result, calls = run(rows, ask(quote=quote))
+        assert not result.candidate and result.plan_rejection_reason == reason and len(calls) == 1
+
+
+@pytest.mark.parametrize("statement,tail", [
+    ("妹からの頼みは断れなかった", "と同僚が話した。"),
+    ("予定を確認することにしています", "とは書いていません。"),
+    ("私は参加できなかった", "わけではない。"),
+])
+def test_record_reflection_cannot_cut_off_reported_speech_or_denial(statement, tail):
+    rows = material(source(statement + tail))
+    assert not run(rows, ask(quote=statement))[0].candidate
+
+
+def test_record_reflection_keeps_identical_stated_rule_and_reason_in_its_own_record():
+    statement = "急な話は、一度考えることにしています"
+    reason = "理由は慌てて失敗したことがあるからです。"
+    plan = ask(quote=statement)
+    other_field = material(source(statement + "。", action=statement + "。" + reason))
+    assert run(other_field, plan)[0].plan_rejection_reason == "known_reason"
+    another = material(source(statement + "。"), source("他の話です。", action=statement + "。" + reason, id=ANSWER_ID))
+    assert run(another, plan)[0].candidate
+
+
+def test_record_reflection_recovers_a_reason_for_the_same_personal_rule_only():
+    statement = "急な頼みには、その場で返事をしないことにしています"
+    rows = material(source(statement + "。"))
+    plan = ask(quote=statement, focus="PREFERENCE", ask="急な頼みでその場で返事をしない理由")
+    draft = "急な頼みでその場で返事をしないのは、どんな理由からですか？"
+    result, calls = run(rows, plan, draft, reading=read({**plan, "focus": "REASON"}, record_reason=True))
+    assert result.candidate.text == f"「{statement}」と書いていましたが、そのように決めたきっかけは何でしたか？"
+    assert calls[1][1]["focus"] == "REASON"
+    with_reason = material(source(statement + "。理由は勢いで引き受けて失敗したからです。"))
+    assert run(with_reason, plan)[0].plan_rejection_reason == "known_reason"
+    other = {**plan, "ask": "急な頼みでその場で返事をする理由"}
+    assert not run(rows, other)[0].candidate
+
+
+def test_record_reflection_preserves_condition_when_writer_echoes_the_problem():
+    sentence = "予定が重なっていても、上司からの頼みは断れませんでした"
+    rows = material(source(sentence + "。"))
+    plan = ask(quote="上司からの頼みは断れませんでした")
+    draft = "上司からの頼みは断れませんでした。どういう理由で、そうしたのですか？"
+    result, _ = run(rows, plan, draft)
+    assert result.candidate.text == f"「{sentence}」と書いていましたが、そのとき、どんな事情で断れなかったのですか？"
+    assert not run(rows, plan, draft.replace("上司", "友達"))[0].candidate

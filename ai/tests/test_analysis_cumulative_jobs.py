@@ -248,6 +248,29 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await self._enqueue_material_change(trigger)
                 self.assertEqual(self.row, before)
 
+    async def test_simultaneous_map_view_cannot_replace_newer_queued_or_running_update(self):
+        for status in ('queued', 'running'):
+            with self.subTest(status=status):
+                self.row.update(status=status, payload={'trigger':'manual','force':True}, attempts=4,
+                                last_error='analysis_model_rate_limited' if status == 'queued' else None,
+                                run_after='2026-11-08T00:03:00Z')
+                before = deepcopy(self.row)
+                with patch.object(queue, 'sb_get', self._read_material_job):
+                    await self._enqueue_material_change('map_view')
+                self.assertEqual(self.row, before)
+
+    async def test_recovered_paid_map_view_requeues_once_with_a_fresh_budget(self):
+        self.row.update(status='failed', attempts=8, last_error=cumulative.NO_ACCEPTED_MAP_STRUCTURE,
+                        finished_at='2026-11-07T23:59:30Z')
+        with patch.object(queue, 'sb_get', self._read_material_job):
+            await self._enqueue_material_change('map_view')
+            self.assertEqual((self.row['status'], self.row['attempts'], self.row['last_error']),
+                             ('queued', 0, None))
+            self.assertFalse(self.row['payload']['force'])
+            before = deepcopy(self.row)
+            await self._enqueue_material_change('map_view')
+            self.assertEqual(self.row, before)
+
     async def test_saved_input_preserves_pending_provider_cooldown(self):
         self.row.update(payload={'trigger': 'map_view', 'force': False, 'requested_at': 'existing-request'},
             attempts=2, run_after='2026-11-08T00:03:00Z', last_error='analysis_model_rate_limited')

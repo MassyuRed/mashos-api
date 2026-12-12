@@ -195,6 +195,11 @@ async def _enqueue_map_refresh(row, now_dt):
         else:
             pending = found[0]
             status = pending.get("status")
+            # Another view or a real input may have reserved the job since
+            # the status read. A view adds no material and must never reset
+            # a pending deadline or invalidate a generation already running.
+            if row["payload"]["trigger"] == "map_view" and status in ("queued", "running"):
+                return
             if status == "queued":
                 if pending.get("last_error") in _MAP_PROVIDER_WAIT_ERRORS:
                     return  # Keep the existing deadline and same-source checkpoints.
@@ -278,7 +283,7 @@ async def enqueue_job(
     if jt == "myprofile_latest_refresh_v1":
         trigger = row["payload"].get("trigger")
         force = row["payload"].get("force")
-        if (trigger == "manual" and force is True) or (trigger in MAP_MATERIAL_CHANGE_TRIGGERS and not force):
+        if (trigger == "manual" and force is True) or ((trigger == "map_view" or trigger in MAP_MATERIAL_CHANGE_TRIGGERS) and not force):
             await _enqueue_map_refresh(row, now_dt)
             return
 

@@ -38,6 +38,8 @@ def _reading(choice):
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
+    if choice.kind == 'recorded_context':
+        return context + ('、' if context.endswith(('ので', 'から')) else '。') + action + '。'
     if choice.paired_topic:
         return context + ('、' if choice.kind in ('availability_reason', 'daily_reasons', 'shared_action') else '。') + action + '。'
     if choice.setting:
@@ -354,6 +356,38 @@ def _paired_context(mode, topic, choices, records, scenes):
         description = criterion + detail
         scenes = [(c.roots, ground, scene[2]) for c, ground, scene in zip(choices, grounds, scenes, strict=True)]
         return title, criterion, description, _SHARED_ACTION_EDGE, scenes
+    if mode == 'recorded_context':
+        from .ordinary_choice_evidence import _CONTEXT_EDGE, _COMPETING_EDGE, _context_parts, _context_action
+
+        if _context_action(left.action)[1] == _context_action(right.action)[1]:
+            return None
+        a, b = [_context_parts(c.condition) for c in choices]
+        if a[2] and b[2] and not (a[0] or b[0]):
+            # Keep the existing, more specific reason comparison.
+            from .ordinary_choice_evidence import _daily_action
+            if all(_daily_action(c.action) for c in choices):
+                return None
+        def context_key(text):
+            from .ordinary_choice_evidence import _SELF
+            key = _appraisal_key(_SELF.sub('', text, count=1))
+            return re.sub('たかった$', 'たい', key.replace('ていました', 'ていた').replace('でいました', 'でいた'))
+
+        if context_key(a[1]) == context_key(b[1]):
+            return None
+        competing = bool(a[0] and b[0] and a[2] and b[2])
+        title = f'{topic}かどうか'
+        descriptions = [f'{c.condition}、{c.forms[1]}。' if linked
+                        else f'「{c.forms[0]}」と書いた記録には「{c.condition}」とあります。'
+                        for c, (_, _, linked) in zip(choices, (a, b), strict=True)]
+        criterion = descriptions[0]
+        description = criterion + '一方、' + descriptions[1]
+        selections = [records.get(c.record, (None, ()))[1] for c in choices]
+        if all(selections) and selections[0] != selections[1]:
+            x, y = (_join_feelings([_feeling_phrase(*item) for item in selected]) for selected in selections)
+            feelings = f'「{left.forms[0]}」という記録には{x}が、「{right.forms[0]}」という記録には{y}があります。'
+            if len(feelings) <= 160 and len(feelings) + len(description) <= 360:
+                criterion, description = feelings, feelings + description
+        return title, criterion, description, _COMPETING_EDGE if competing else _CONTEXT_EDGE, scenes
     if mode == 'daily_reasons':
         from .ordinary_choice_evidence import _DAILY_EDGE, _daily_action
         acts = [_daily_action(c.action) for c in choices]
@@ -464,7 +498,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons')
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context')
                              or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
@@ -700,7 +734,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_action_appraisal=False, allow_action_experience=False,
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                                  allow_daily_reasons=False, allow_shared_action=False, pending_appraisals=()):
+                                  allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -789,7 +823,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision,
                                    allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason,
                                    allow_reply_reasons=allow_reply_reasons, allow_daily_reasons=allow_daily_reasons,
-                                   allow_shared_action=allow_shared_action):
+                                   allow_shared_action=allow_shared_action, allow_recorded_context=allow_recorded_context):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -851,13 +885,14 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             common[shared].append(choice)
         for topic in _topic(choice, field_text):
             topics['topic', topic].append(choice)
+    contexts = {key: topics.pop(key) for key in tuple(topics) if key[0] == 'recorded_context'}
     # A stated role can already support a more specific reading of
     # the decision. Preserve it before trying the common action alone.
     role_pairs = {key: cases for key, cases in topics.items()
                   if key[0] == 'shared_action' and any('として' in c.condition for c in cases)}
     for key in role_pairs:
         del topics[key]
-    for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items()):
+    for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(), *contexts.items()):
         mode, _ = comparison
         for left, right in combinations(cases, 2):
             compared = {left.record, right.record}
