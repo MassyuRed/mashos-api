@@ -309,6 +309,72 @@ OPPOSITE_WISHES = (
     ('午前は練習に参加したかった。', '練習に参加しました。'),
     ('午後は練習に参加したくなかった。', '練習に参加しました。'),
 )
+SHARED_WISH_AND_ACTION = (
+    ('朝は手紙を書きたかった。', '手紙を書きました。'),
+    ('夜も手紙を書きたかった。', '手紙を書きました。'),
+)
+
+
+@pytest.mark.parametrize('variant', (
+    'different', 'weaker', 'stronger', 'same', 'missing', 'several', 'alias', 'insight',
+    'same_scene', 'unknown_time', 'different_category', 'observed', 'future', 'other_action', 'other_object',
+))
+def test_feeling_comparison_uses_each_selection_only_for_its_own_witnessed_scene(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    records = (
+        ('午前は練習に参加したかった。', '練習に参加した。'),
+        ('午後も練習に参加したかった。', '練習に参加しました。'),
+    )
+    for row, (thought, action) in zip(snapshot['members'], records, strict=True):
+        row['original'].update(memo=thought, memo_action=action, emotions=['不安'],
+                               emotion_details=[dict(type='不安', strength='medium')])
+    first = snapshot['members'][0]['original']
+    if variant in ('weaker', 'stronger'):
+        first['emotion_details'][0]['strength'] = 'weak' if variant == 'weaker' else 'strong'
+    elif variant != 'same':
+        first.update(emotions=['喜び'], emotion_details=[dict(type='喜び', strength='strong')])
+    if variant == 'different_category':
+        first['category'] = ['生活']
+    if variant == 'missing':
+        first['emotion_details'] = []
+    if variant == 'several':
+        first['emotions'].append('悲しみ')
+        first['emotion_details'].append(dict(type='悲しみ', strength='weak'))
+    if variant == 'insight':
+        first.update(emotions=['自己理解'], emotion_details=[dict(type='自己理解', strength='medium')])
+    first['memo'] = {
+        'same_scene': '午後は練習に参加したかった。',
+        'unknown_time': '練習に参加したかった。',
+        'other_object': '発表会に参加したかった。',
+    }.get(variant, first['memo'])
+    if variant == 'other_action':
+        first['memo_action'] = '練習を見学しました。'
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    if variant == 'alias':
+        material['records'][0]['emotion_details'][0]['type'] = '怒り'
+    nodes = []
+    for field in material['fields']:
+        action = field['field_path'] == 'memo_action'
+        mode = ('DECIDED_PLAN' if variant == 'future' else 'RECORDED') if action else 'PERSON_WISH'
+        nodes.append(dict(node_id=f"n{field['field']}",
+                          perspective='OBSERVED_INTERACTION' if action and variant == 'observed' else 'SELF',
+                          units=[dict(source_mode=mode, unknowns=[],
+                                      evidence=[dict(field=field['field'], quote=field['text'])])]))
+    assert not ordinary_structure_candidates(prepared, material, nodes, allow_wish_contrast=True)
+    axes = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('feeling_contrast'))
+    if variant not in ('different', 'weaker', 'stronger'):
+        assert not axes
+        return
+    axis, = axes
+    assert not axis['comparison']
+    assert axis['connection'][0] == 'CONTEXT_CONTRAST'
+    assert {'different': '午前の記録には強い喜びが、午後の記録には不安が',
+            'weaker': '午前よりも午後の記録で強く',
+            'stronger': '午後よりも午前の記録で強く'}[variant] in axis['visible']['description']
 
 
 @pytest.mark.parametrize('variant', (
@@ -453,6 +519,7 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('feeling_contrast', SHARED_WISH_AND_ACTION, '本人が場面ごとに示した感情や強さに違いがあれば比べます。'),
     ('wish_contrast', OPPOSITE_WISHES, '同じ行動が書かれた二つの記録では、'),
     ('wish_action', WISH_ACTIONS, '同じ希望がある二つの記録では、'),
     ('shared_actor', SHARED_ROLE_ACTIONS, '行動欄で主語を繰り返していないときは、'),
@@ -471,10 +538,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
     for i, (thought, action) in enumerate(records, 1):
+        feeling = ('喜び' if i == 1 else '不安') if reading == 'feeling_contrast' else '平穏'
         result = db.query('''insert into public.emotions values ($1,$2,
             (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
-            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], ['平穏'],
-             json.dumps([dict(type='平穏', strength='medium')], ensure_ascii=False)])
+            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], [feeling],
+             json.dumps([dict(type=feeling, strength='medium')], ensure_ascii=False)])
         assert 'code' not in result, result
 
     if not read_temporal_connection:
@@ -530,9 +598,15 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         if reading == 'wish_contrast':
             assert 'どちらの場面でも練習に参加しました' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {t.rstrip('。') for t, _ in records}
+        if reading == 'feeling_contrast':
+            assert '朝の記録には喜びが、夜の記録には不安が' in axis['description']
+            assert {n['title'] for n in saved['meta']['nodes']} == {'朝の記録にある喜び', '夜の記録にある不安'}
+            assert '朝の記録には喜びが、夜の記録には不安が' in saved['meta']['edges'][0]['explanation']
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading == 'wish_action':
+            if reading == 'feeling_contrast':
+                expected = '手紙を書きたいという気持ちも、手紙を書いたことも'
+            elif reading == 'wish_action':
                 expected = f'「{thought.rstrip("。")}」という記録では、{action}'
             elif reading == 'wish_contrast':
                 expected = f'「{thought.rstrip("。")}」'
@@ -563,7 +637,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
-    ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'),
+    ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'), ('wish_contrast', 'feeling_contrast'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -586,9 +660,14 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = SHARED_ROLE_ACTIONS + WISH_ACTIONS
     if fresh_reading == 'wish_contrast':
         records = WISH_ACTIONS + OPPOSITE_WISHES
+    if fresh_reading == 'feeling_contrast':
+        records = OPPOSITE_WISHES + SHARED_WISH_AND_ACTION
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
+    if fresh_reading == 'feeling_contrast':
+        for row, feeling in zip(snapshot['members'][-2:], ('喜び', '不安'), strict=True):
+            row['original'].update(emotions=[feeling], emotion_details=[dict(type=feeling, strength='strong')])
     stage = _merge_snapshot(snapshot)
     old = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=prior_reading)
     new = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=fresh_reading)

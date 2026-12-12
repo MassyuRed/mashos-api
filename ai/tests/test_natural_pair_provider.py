@@ -56,13 +56,13 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False, plus_initial_four=False, ordinary_free_eight=False):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False, plus_initial_four=False, ordinary_free_eight=False, plus_initial_eight=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
             map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
             compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair,
             ordinary_free_four=ordinary_free_four, plus_initial_four=plus_initial_four,
-            ordinary_free_eight=ordinary_free_eight,
+            ordinary_free_eight=ordinary_free_eight, plus_initial_eight=plus_initial_eight,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = provider._ServingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -115,18 +115,26 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.assertEqual(results[0][1]['X-Emlis-Batch-Id'], results[1][1]['X-Emlis-Batch-Id'])
 
     def test_four_addressed_plus_inputs_preserve_individual_history_and_stage(self):
+        self.check_plus_inputs(4, eight=False)
+
+    def test_eight_addressed_plus_inputs_preserve_individual_history_and_stage(self):
+        self.check_plus_inputs(8, eight=True)
+
+    def test_eight_plus_falls_back_to_a_smaller_batch_after_its_window(self):
+        self.check_plus_inputs(4, eight=True)
+
+    def check_plus_inputs(self, count, eight):
         from cocolon_meaning_experience_engine import natural_reply as reply
-        self.start(600, plus_initial_pair=True, plus_initial_four=True)
         inputs = []
-        for i in range(4):
+        for i in range(count):
             material = writer(str(i))
             material['source_context_version'] = reply.SOURCE_CONTEXT_VERSION
-            if i == 1:
+            if i % 4 == 1:
                 material['response_purpose'] = {'stage': 'PRE_QUESTION'}
-            if i == 2:
+            if i % 4 == 2:
                 material.update(source_context_version=reply.SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION,
                                 history_followup={})
-                previous = writer('past')['records'][0]
+                previous = writer(f'past-{i}')['records'][0]
                 previous['scope'] = 'PAST_RECORD'
                 material['records'].append(previous)
             prompt = reply.NaturalReplyInput('ref', '{}', meaning_profile=reply.ACTIVE_MEANING_PROFILE,
@@ -136,14 +144,48 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertNotIn('楓', system)
             inputs.append((system, material))
 
+        def echo(conversations, end):
+            results = []
+            for system, row in conversations:
+                material = json.loads(row['content'])
+                key = authored_text([system, row])
+                self.assertEqual((system['content'], material), inputs[int(key)])
+                results.append((key, 'stop'))
+            return results
+
         def send(args):
             return self.post(args[1], batch_eligible=False, plus_initial=True, system=args[0])
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        self.generate.natural_pair = echo
+        self.start(600, plus_initial_pair=True, plus_initial_four=True, plus_initial_eight=eight)
+        with concurrent.futures.ThreadPoolExecutor(count) as pool:
             results = list(pool.map(send, inputs))
-        self.assertEqual([r[2]['choices'][0]['message']['content'] for r in results], list('0123'))
-        self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in results}, {'4'})
+        self.assertEqual([r[2]['choices'][0]['message']['content'] for r in results], list(map(str, range(count))))
+        self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in results}, {str(count)})
         self.assertEqual(len({r[1]['X-Emlis-Batch-Id'] for r in results}), 1)
-        self.assertEqual({r[1]['X-Emlis-Batch-Row'] for r in results}, set('0123'))
+        self.assertEqual({r[1]['X-Emlis-Batch-Row'] for r in results}, set(map(str, range(count))))
+
+    def test_wide_plus_memory_and_started_oom_fallback_preserve_order_and_deadline(self):
+        with self.assertRaisesRegex(ValueError, 'plus_initial_eight_requires_four'):
+            self.start(500, plus_initial_pair=True, plus_initial_eight=True)
+        for count, started, sizes in [(5, False, [5, 3, 2]), (8, False, [8, 4, 4]), (8, True, [8, 4, 4])]:
+            calls = []
+            def generate(rows, end):
+                calls.append((len(rows), end))
+                if started and len(rows) > 4:
+                    raise provider._PairDoesNotFit(started=True)
+                if len(rows) > 2:
+                    provider._wide_plus_options(len(rows), 2048, 4 << 30, 32768)
+                return [(str(row), 'stop') for row in rows]
+            self.generate.natural_pair = generate
+            gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'),
+                                             max_rows=8, lane='plus', short=False)
+            futures = [concurrent.futures.Future() for _ in range(count)]
+            with patch.object(provider.time, 'monotonic', side_effect=range(100, 200)):
+                gate._run([(i, t, 310) for i, t in enumerate(futures)], 23)
+            self.assertEqual([size for size, _ in calls], sizes)
+            if started:
+                self.assertEqual({end for _, end in calls}, {124})
+            self.assertEqual([t.result()[0][0] for t in futures], [str(i) for i in range(count)])
 
     def test_plus_pair_preserves_each_observation_and_its_own_history(self):
         current, history = writer('cello'), writer('garden')

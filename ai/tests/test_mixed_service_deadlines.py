@@ -223,10 +223,37 @@ def test_one_turn_is_reserved_even_when_another_batch_fills_between_wakeups(monk
 def test_plus_prefill_and_fallback_keep_the_same_total_budget():
     import pytest
     assert provider._wide_plus_options(4, 2048, 4 << 30, 32768) == (512, {'prefill_chunk_size': 1024})
-    for count, width, gib in [(4, 2049, 4), (4, 1600, 3), (5, 1024, 4)]:
+    for count, width, gib in [(4, 2049, 4), (4, 1600, 3), (9, 1024, 6)]:
         with pytest.raises(provider._PairDoesNotFit) as rejected:
             provider._wide_plus_options(count, width, gib << 30, 32768)
         assert rejected.value.fallback_rows == 2
+
+
+def test_plus_eight_checks_real_headroom_and_each_token_limit():
+    import pytest
+    for count in range(5, 9):
+        for width in (1024, 2048):
+            tokens, options = provider._wide_plus_options(count, width, 5 << 30, 32768)
+            assert tokens >= 256 and count * (tokens + width) <= 18432
+            assert count * options['prefill_chunk_size'] <= 4096
+        for width, free, context in [(2049, 6 << 30, 32768), (1024, 4 << 30, 32768),
+                                     (2048, (5 << 30) - 1, 32768), (2048, 6 << 30, 2303)]:
+            with pytest.raises(provider._PairDoesNotFit) as rejected:
+                provider._wide_plus_options(count, width, free, context)
+            assert rejected.value.fallback_rows == 4
+    assert provider._wide_plus_options(8, 2048, 5 << 30, 2304) == (256, {'prefill_chunk_size': 512})
+
+
+def test_plus_eight_reserves_four_pairs_without_preempting_the_first_piece():
+    compact = ticket('compact', 0, 20)
+    piece = ticket('piece')
+    plus = ticket('plus', 0, 8)
+    def select(now):
+        return provider._mixed_deadline_turn([compact, piece, plus], now, 0, 6.2, float('-inf'),
+                                            float('-inf'), prefer_ready_piece_four=True, bound_piece_wait=True)
+    assert select(6.3) is piece
+    assert select(21.9) is piece
+    assert select(22) is plus
 
 
 def test_first_ordinary_turn_after_two_short_groups_with_plus_reserve():

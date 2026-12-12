@@ -3018,8 +3018,10 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     plus_seconds = 0.0
     for count, row in enumerate(plus, 1):
-        # Reserve the cost of both pairs if a four-row group has to split.
-        plus_seconds += 15.0 if row.cohort is not None and len(row.cohort) > 2 else 7.5
+        # Keep each pair's reserve if the cohort needs to split. In
+        # particular, eight Plus requests retain their 30-second reserve.
+        size = len(row.cohort) if row.cohort else 1
+        plus_seconds += 7.5 * ((size + 1) // 2)
         interleaves = (count - 1 + consecutive_plus) // 2
         if now + service + plus_seconds + 8.5 * interleaves + 1.5 >= row.arrived + 60:
             return plus[0]
@@ -3394,6 +3396,16 @@ def _wide_piece_options(count, width, free_bytes, context_tokens, *, three_slots
 
 
 def _wide_plus_options(count, width, free_bytes, context_tokens):
+    if 5 <= count <= 8:
+        # The 8-row writer retains at least 256 generated tokens at its
+        # maximum width. Apply the full context and prefill limits per run.
+        if not 0 < width <= 2048 or free_bytes < 5 * (1 << 30):
+            raise _PairDoesNotFit(fallback_rows=4)
+        budget = min(2048, 18432 // count - width, context_tokens - width)
+        if budget < 256:
+            raise _PairDoesNotFit(fallback_rows=4)
+        chunk = 64 * (4096 // (64 * count))
+        return budget, {'prefill_chunk_size': chunk} if width > chunk else {}
     # Use the same aggregate cache and activation limits as a Piece quartet.
     if width > 2048:
         raise _PairDoesNotFit(fallback_rows=2)
@@ -3631,7 +3643,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
                  plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
                  piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
-                 ordinary_free_eight=False):
+                 ordinary_free_eight=False, plus_initial_eight=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3666,8 +3678,11 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
         raise ValueError('plus_initial_pair_requires_natural_pairing')
     if type(plus_initial_four) is not bool or (plus_initial_four and not plus_initial_pair):
         raise ValueError('plus_initial_four_requires_plus_pair')
+    if type(plus_initial_eight) is not bool or (plus_initial_eight and not plus_initial_four):
+        raise ValueError('plus_initial_eight_requires_four')
+    plus_rows = 8 if plus_initial_eight else 4 if plus_initial_four else 2
     plus_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
-                                  deadline, max_rows=4 if plus_initial_four else 2, short=False, lane='plus') if plus_initial_pair else None)
+                                  deadline, max_rows=plus_rows, short=False, lane='plus') if plus_initial_pair else None)
     if type(ordinary_free_four) is not bool or (ordinary_free_four and not pair_gate):
         raise ValueError('ordinary_free_four_requires_natural_pairing')
     if type(ordinary_free_eight) is not bool or (ordinary_free_eight and not ordinary_free_four):
@@ -4504,6 +4519,8 @@ def main():
                         help='Pair two independently admitted ordinary Plus initial observations.')
     parser.add_argument('--plus-initial-four', action='store_true',
                         help='Allow up to four separately validated Plus initial requests per forward.')
+    parser.add_argument('--plus-initial-eight', action='store_true',
+                        help='Allow up to eight eligible Plus initial requests with quartet fallback.')
     parser.add_argument('--ordinary-free-system-cache', action='store_true',
                         help='Reuse only the fixed public ordinary Free instruction during batched prefill.')
     parser.add_argument('--reclaim-wide-headroom', action='store_true',
@@ -4562,6 +4579,8 @@ def main():
         parser.error('foreground deadlines require Plus initial pairing')
     if args.plus_initial_four and not args.plus_initial_pair:
         parser.error('Plus quartets require Plus initial pairing')
+    if args.plus_initial_eight and not args.plus_initial_four:
+        parser.error('Plus eight requires the four-row fallback')
     if args.plus_initial_pair and not args.natural_pair_window_ms:
         parser.error('Plus initial batching requires natural pairing')
     if args.piece_four and not (args.qwen_9b and args.piece_pair_window_ms):
@@ -4683,7 +4702,7 @@ def main():
         natural_pair_window_ms=args.natural_pair_window_ms, piece_pair_window_ms=args.piece_pair_window_ms,
         map_phase_wait_seconds=65 if args.qwen_9b else 0, compact_free_four=args.compact_free_four,
         compact_free_max_rows=args.compact_free_max_rows, plus_initial_pair=args.plus_initial_pair,
-        plus_initial_four=args.plus_initial_four,
+        plus_initial_four=args.plus_initial_four, plus_initial_eight=args.plus_initial_eight,
         foreground_deadlines=args.foreground_deadlines, ordinary_free_four=args.ordinary_free_four,
         ordinary_free_eight=args.ordinary_free_eight,
         piece_four=args.piece_four, mixed_service_deadlines=args.mixed_service_deadlines,

@@ -121,7 +121,7 @@ def test_correction_context_cli_requires_shared_profile_and_forwards_explicit_op
         def server_close(self): captured['closed'] = True
     monkeypatch.setattr(probe, 'load_generator', load)
     monkeypatch.setattr(probe, 'make_handler', handler)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-natural-private-key')
@@ -459,7 +459,7 @@ def test_event_plan_base_cli_keeps_explicit_event_adapter_and_existing_budgets(m
         def server_close(self): pass
     monkeypatch.setattr(probe, 'load_generator', load)
     monkeypatch.setattr(probe, 'make_handler', handler)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setattr(sys, 'argv', ['serve', '--analysis-service', '--semantic-json',
@@ -508,12 +508,13 @@ def test_qwen_9b_requires_all_pinned_aliases_and_no_legacy_adapter(monkeypatch):
             pass
 
     monkeypatch.setattr(probe, 'load_generator', load)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-natural-private-key')
 
     for invalid in (command + ['--event-plan-adapter', 'legacy-adapter'],
+                    command + ['--natural-pair-window-ms', '70', '--plus-initial-pair', '--plus-initial-eight'],
                     [part for part in command if part != '--qwen-9b'],
                     [probe.OCCURRENCE_V24_MODEL if part == probe.OCCURRENCE_V24_9B_MODEL else part
                      for part in command]):
@@ -528,6 +529,12 @@ def test_qwen_9b_requires_all_pinned_aliases_and_no_legacy_adapter(monkeypatch):
     assert captured['options'] == dict(qwen_9b=True, semantic_json=True,
                                       context_tokens=16384, max_new_tokens=4096)
     assert captured['address'] == ('127.0.0.1', 8000)
+    monkeypatch.setattr(probe, 'make_handler', lambda _, **opts: captured.update(handler=opts))
+    base = command + ['--natural-pair-window-ms', '70', '--plus-initial-pair', '--plus-initial-four']
+    for extra in ([], ['--plus-initial-eight']):
+        monkeypatch.setattr(sys, 'argv', base + extra)
+        probe.main()
+        assert captured['handler']['plus_initial_eight'] is bool(extra)
 
 
 def _event_plan_comparison_generator(monkeypatch, *, input_count, node_local=False):
