@@ -959,7 +959,16 @@ def _complete_single_thought(line):
     if (_SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words)
             or _SHORT_MEMO_SENSATION.fullmatch(words) or _qualified_short_thought(words)
             or _SHORT_MEMO_CONVERSATION.fullmatch(words) or _SHORT_MEMO_CONVERSATION_WISH.fullmatch(words)):
-        return _short_memo_written_argument(words, thought=True, memo_only=True)
+        argument = _short_memo_written_argument(words, thought=True, memo_only=True)
+        # An objectless wish and its actual performance may share only
+        # a verb stem, e.g. 休みたい / 休んだ. Check the omitted field too.
+        wish = _SHORT_MEMO_PLAIN_END.search(words)
+        if (argument and wish and re.search(r'(?:たい|たくない)(?:です)?\Z', words)
+                and not re.search(r'[をにへでと]', words[:wish.start()])):
+            stem = re.match(r'[一-龥々]+', wish.group())
+            if stem:
+                return stem.group()
+        return argument
     return None
 
 
@@ -982,7 +991,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(selected)
                            if (line := raw.strip()))
         single = _complete_single_thought(selected) if not action_only else None
-        if not paragraphs or (not single and (require_single_thought or all(line.endswith('。') for line in paragraphs))):
+        if not paragraphs:
             return None
         # Read each sentence independently, including the final one if the
         # author omitted its stop. The artifact keeps every original block.
@@ -995,18 +1004,28 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and not single and len(sentences) < 2):
             return None
+        # A stop ends a sentence, not the whole diary. In this fallback
+        # require independent acceptance of every closed thought. Do not
+        # use the more permissive missing-stop rules on rejected prose.
+        closed = ()
+        if not single and (require_single_thought or all(line.endswith('。') for line in paragraphs)):
+            if action_only or len(units) < 2:
+                return None
+            closed = tuple(_complete_single_thought(unit) for unit in units)
+            if not all(closed):
+                return None
         if action_only:
             if not all(_complete_action_sentence(sentence) for sentence in sentences):
                 return None
         else:
             # Use one grammar for the selected thought. Prove separately
             # that every sentence in an unselected action can stay out.
-            arguments = (single,) if single else tuple(
+            arguments = (single,) if single else closed or tuple(
                 _short_memo_written_argument(sentence, thought=True, memo_only=True) for sentence in sentences)
-            if len(arguments) == 2 and arguments[0] and not arguments[1]:
-                plan_stem = _diary_plan_after(*sentences)
+            if len(arguments) >= 2 and all(arguments[:-1]) and not arguments[-1]:
+                plan_stem = _diary_plan_after(*sentences[-2:])
                 if plan_stem:
-                    arguments = (arguments[0], plan_stem)
+                    arguments = (*arguments[:-1], plan_stem)
             if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
                 arguments = _linked_thought_arguments(units, arguments)
                 if not arguments:

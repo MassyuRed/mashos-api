@@ -937,6 +937,42 @@ _UNBOUND_OPTION = re.compile(
 _DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
 _OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|(?:{_DECISION_VERB}|{_NEGATIVE_OPTION})か))'
 _DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
+_REPLY_TASK = r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|確認|作成|担当)'
+_REQUESTED_TASK = (r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生)(?:に|から))?'
+                   rf'(?P<task>{_REPLY_TASK})を(?:頼まれ|依頼され)')
+_REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPLY_TASK})を)?'
+                   r'(?P<act>引き受けた|引き受けました|断った|断りました)')
+_REPLIED = re.compile(_DECISION_SELF + rf'(?:{_REQUESTED_TASK}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
+                      r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?' + _REPLY_DECISION)
+
+
+def authored_decision_reason(text):
+    """Only an explicit reason. Preserve an expectation as an expectation."""
+    clause = text.strip().rstrip('。．.')
+    match = re.fullmatch(r'([^。．.！？!?「」『』、，,\r\n]{1,82}(?:た|だ|ない))(から|ので|ため)(?:です|でした)?', clause)
+    if (not match or (match[1].endswith('だ') and match[2] != 'から')
+            or re.search(r'今(?:思|考|にな|は|なら)|後(?:で|から|になって)|あとから|振り返|思い返|先ほど|違う|違います|'
+                         r'勘違い|かもしれ|ような気|だろう|らしい|と聞|と言|そうです|ならば|たら|わから|分から', clause)):
+        return None
+    return match[1]
+
+
+def completed_reply(memo, action):
+    """A stated decision with an open reason. Never promote a request into acceptance."""
+    memo = memo.strip().rstrip('。．.！!')
+    action = action.strip().rstrip('。．.')
+    if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
+        return None
+    done = _REPLIED.fullmatch(memo + ('。' + action if action else ''))
+    if (not done or not (done['task'] or done['object'])
+            or (done['task'] and done['object'] and done['task'] != done['object'])):
+        return None
+    task = done['task'] or done['object']
+    decision = '引き受けた' if done['act'].startswith('引き受け') else '断った'
+    event = f'{task}を{decision}'
+    return event, f'{event}とき、何が決め手になりましたか？', done
+
+
 _DAILY_DECISION = re.compile(
     _DECISION_SELF +
     rf'(?:(?P<first>{_DECISION_OPTION})か{_OPTION_BOUNDARY})?'
@@ -1086,6 +1122,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     action = (fields.get('memo_action') or '').strip().rstrip('。．.')
     # A single event can be recorded in the action field and explicitly
     # referred to in the thought. Keep both original spans for answer replay.
+    reply = completed_reply(memo, action) if respect_control or replay_experience_reason else None
     linked = performed_span = None
     if len(spans) == 1 and action and (
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
@@ -1097,6 +1134,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 or re.search(r'[はがも]', _SELF.sub('', linked['lead']))):
             return None
         spans.insert(0, events[0])
+    elif action and reply:
+        events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
+        if len(events) != 1 or events[0].raw_text != action:
+            return None
+        performed_span = events[0]
     elif action:
         other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
         if len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations):
@@ -1136,7 +1178,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     quoted = linked_contrast = False
     action_reaction = (_open_action_reaction(first, action)
                        if len(spans) == 1 and (respect_control or replay_experience_reason) else None)
-    if role and role['separate']:
+    if reply:
+        if action:
+            spans.append(performed_span)
+        prompt = reply[1]
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'completed_reply'
+    elif role and role['separate']:
         # Retain both the assignment and the explicitly linked response.
         # The writer has named the emotion already. Only their view of the role is open.
         if ((not linked and (role['role'] in action or 'たい' in action)) or not (respect_control or replay_received_target)
@@ -1252,7 +1300,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         bound.append(rows[0].nucleus_id)
     control = thread.control.question_control_context
     envelope = thread.original.envelope.envelope_id
-    if asks_background or action_reaction:
+    if asks_background or action_reaction or reply:
         bound = bound[-1:]
     target = identity('emlis-target', envelope, bound[0], purpose)
     if target in control.asked_target_refs or replay_received_target not in (None, target):

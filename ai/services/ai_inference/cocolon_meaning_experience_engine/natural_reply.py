@@ -4176,6 +4176,62 @@ def _receive_explained_change(memo, original, visible):
     return None
 
 
+_NAMED_DECISION_ACTOR = r'同僚|上司|部下|先輩|後輩|友人|友達|家族|先生'
+
+
+def _decision_reception(original, memo, action, *, before_question=False):
+    """A requested task, the reply and the selected emotion have distinct owners."""
+    from .emlis_question import _REPLY_TASK, _DECISION_SELF, completed_reply
+
+    emotions = original.get('emotions') or []
+    if not emotions:
+        return None
+    moods = {'不安': '不安な', '平穏': '穏やかな', '喜び': 'うれしい', '悲しみ': '悲しい', '怒り': '腹立たしい'}
+    if len(emotions) == 1 and emotions[0] in moods:
+        feeling = emotions[0]
+        received = _selected_emotion_degree(original, feeling) + moods[feeling] + '気持ち'
+    else:
+        strengths = {item.get('type'): item.get('strength') for item in original.get('emotion_details') or []
+                     if isinstance(item, dict)}
+        degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+        if (len(emotions) != 2 or len(strengths) != 2
+                or not all(k in moods and strengths.get(k) in degree for k in emotions)):
+            return None
+        received = 'も、'.join(degree[strengths[k]] + moods[k] + '気持ち' for k in emotions)
+    reply = completed_reply(memo, action)
+    if reply:
+        event, _, detail = reply
+        if detail['task']:
+            who = detail['person'] + 'から' if detail['person'] else ''
+            how = detail['weighed'] + '末に' if detail['weighed'] else ''
+            scene = f"{who}{detail['task']}を頼まれて、{how}{event.split('を')[-1]}"
+        else:
+            scene = (detail['weighed'] + '末に、' if detail['weighed'] else '') + event
+        if detail['weighed']:
+            return f'{scene}のですね。{received}も一緒に聞かせてくださって、ありがとうございます。'
+        if before_question and len(emotions) == 1:
+            return f'{scene}と聞いて、{received}も一緒に伝わってきました。'
+        return f'{scene}のですね。{received}も、Emlisに伝わりました。'
+    if action:
+        return None
+    # Someone else's agreement does not tell us how the writer benefited.
+    other = re.fullmatch(rf'((?:{_NAMED_DECISION_ACTOR})が{_REPLY_TASK}を)(引き受けた|引き受けました|断った|断りました)', memo)
+    if other:
+        verb = '断った' if other[2].startswith('断') else '引き受けた'
+        return f'{other[1]}{verb}のですね。あなたの{received}も、Emlisに伝わりました。'
+    # Do not turn an interest into a duty, or a stated goal into a result.
+    explained = re.fullmatch(
+        rf'((?:(?:{_NAMED_DECISION_ACTOR})として)?(?:{_NAMED_DECISION_ACTOR})の力になりたくて|'
+        rf'{_REPLY_TASK}(?:そのもの|自体)?に興味があった(?:ので|から))[、，,]?{_DECISION_SELF}'
+        rf'({_REPLY_TASK}を)(引き受けた|引き受けました|断った|断りました)', memo)
+    if explained:
+        verb = '断った' if explained[3].startswith('断') else '引き受けた'
+        if explained[1].endswith('たくて'):
+            wish = explained[1][:-3] + 'たかった'
+            return f'{explained[2]}{verb}のは、{wish}からなのですね。{received}も、Emlisに伝わりました。'
+        return f'{explained[1]}、{explained[2]}{verb}のですね。{received}も一緒に聞かせてくださって、ありがとうございます。'
+
+
 def _receive_open_setting(original, visible, *, before_question):
     """Keep an open concern separate from a presumed cause, plan or motive."""
     from .emlis_question import (
@@ -4186,6 +4242,9 @@ def _receive_open_setting(original, visible, *, before_question):
 
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
     action = (original.get('memo_action') or '').strip().removesuffix('。')
+    received = _decision_reception(original, memo, action, before_question=before_question)
+    if received:
+        return received
     received = _receive_action_reaction(original, visible, before_question=before_question)
     if received:
         return received
@@ -8556,6 +8615,26 @@ def _choice_after_question(original, question, draft, answer=None):
     if question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
         return _setting_after_question(original, question.prompt_private, draft, answer)
     if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+        from .emlis_question import authored_decision_reason, completed_reply
+        memo = (original.get('memo') or '').strip()
+        action = (original.get('memo_action') or '').strip()
+        decision = completed_reply(memo, action)
+        if decision and decision[1] == question.prompt_private:
+            if answer is None:
+                return _decision_reception(original, memo, action)
+            reason = authored_decision_reason(answer)
+            if reason:
+                if reason.endswith('だ'):
+                    return f'{reason}から、{decision[0]}のですね。'
+                return f'{decision[0]}のは、{reason}からなのですね。'
+            reflection = re.fullmatch(
+                r'今(?:思えば|振り返ると|考えると)[、，,]?([^「」『』。！？!?、，,\r\n]{2,58}(?:ほしかった|欲しかった|たかった))(?:です)?[。．.]?',
+                answer)
+            if reflection:
+                return f'{decision[0]}ことを今振り返って、{reflection[1]}と感じているのですね。'
+            if len(answer) <= 92 and not re.search(r'[「」『』\r\n]', answer):
+                return f'「{answer.rstrip("。．.")}」と、今のお考えを聞かせてくださったのですね。'
+            return None
         received = _receive_action_reaction(original, draft, prompt=question.prompt_private, answer=answer)
         if received:
             return received

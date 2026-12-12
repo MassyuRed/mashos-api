@@ -1468,6 +1468,9 @@ def test_degree_words_stay_in_the_same_supported_comparison(tier, reading, befor
     ('私は友達と話して、少し安心しました。', '友達と話して、とても寂しくなった。',
      '友達と話しました。', '友達と話した', False),
     ('同僚と電話して少し安心した！', '同僚と電話してとても寂しくなった。', '', '同僚と電話した', False),
+    ('昨日、散歩して少し安心した。', '今日、散歩してとても寂しくなった。', '', '散歩した', True),
+    ('休憩して少し安心した。', '休憩してとても寂しくなった。', '休憩しました。', '休憩した', False),
+    ('帰って少し安心した。', '帰ってとても寂しくなった。', '', '帰った', False),
     ('昨日、母と会って少し安心した。', '今日、母と会ってとても寂しくなった。', '', '母と会った', True),
     ('昨日、映画を見て少し安心した！', '今日、映画を見てとても寂しくなった。', '', '映画を見た', True),
     ('手紙を読んで少し安心した!', '手紙を読んでとても寂しくなった。', '手紙を読んだ。', '手紙を読んだ', False),
@@ -1531,6 +1534,11 @@ def test_shared_reaction_rejects_unsupported_interactions(tier, first, act):
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('first,second,emotion,strength,admit', [
+    ('会議に参加して疲れた。', '会議に参加して疲れた。', '平穏', 'strong', True),
+    ('会議に参加して疲れた。', '会議に参加して疲れた。', '不安', 'weak', False),
+    ('昨日、散歩して疲れた。', '今日、散歩して疲れた。', '平穏', 'strong', True),
+    ('兄が散歩して疲れた。', '散歩して疲れた。', '平穏', 'strong', False),
+    ('散歩しなくて疲れた。', '散歩して疲れた。', '平穏', 'strong', False),
     ('会議に参加して、少し安心しました。', '会議に参加して、とても不安でした。', '平穏', 'strong', True),
     ('昨日、上司に相談して不安になった。', '今日、上司に相談して不安になった。', '不安', 'strong', True),
     ('昨日、上司に相談して不安になった。', '今日、上司に相談して不安になった。', '不安', 'weak', False),
@@ -1573,6 +1581,7 @@ def _choices_for_view(reading, notes):
     ('role_in_setting', ROLE_IN_SETTING, '役割の捉え方'),
     ('paired_context', AVAILABILITY_REASONS, '選んだ理由'),
     ('original', ('忘れないように、私はメモを取った。', '忘れないように、私は写真を撮った。'), '行動の目的'),
+    ('original', ('忘れないように、私はメモを取りました。', '忘れないように、私は写真を撮りました。'), '行動の目的'),
     ('original', ('後で確認するために、私はメモを取った。', '後で確認するために、私は写真を撮った。'), '行動の目的'),
 ])
 def test_two_witnessed_choices_are_readable_without_a_second_structure(reading, notes, kind):
@@ -1599,3 +1608,23 @@ def test_chronology_is_not_a_reason_and_does_not_suppress_another_comparison():
     assert '心拍が落ち着いた' in body and '乗車券を買いました' in body
     assert len(plus['edges']) == 1 and all(not node['context'] for node in plus['nodes'])
     assert (plus, body) == map_projection_for_plan(saved, 'premium')
+
+
+@pytest.mark.parametrize('act', ('引き受けました', '引き受けた'))
+def test_same_decision_keeps_two_personal_reasons_separate(act):
+    saved = _choices_for_view('original', (f'部下として上司の力になりたくて、私は休日出勤を{act}。',
+                                           f'仕事そのものに興味があったので、私は休日出勤を{act}。'))
+    plus, first = map_projection_for_plan(saved, 'plus')
+    premium, second = map_projection_for_plan(saved, 'premium')
+    assert first != second
+    assert all(part in first for part in ('部下として上司の力になりたかった', '仕事そのものに興味があった', '休日出勤を引き受けた'))
+    assert all(part in second for part in ('部下として上司の力になりたい', '仕事そのものへの興味', '休日出勤を引き受けた'))
+    assert len({n['title'] for n in plus['nodes']}) == 2 and all(not n['context'] for n in plus['nodes'])
+    assert all(n['title'] == '休日出勤を' + act for n in premium['nodes'])
+    assert {n['context'][1] for n in premium['nodes']} == {'部下として上司の力になりたくて', '仕事そのものに興味があったため'}
+    for n in premium['nodes']:
+        assert n['context'][0] == '選んだ理由' and n['context'][1] in n['explanation']
+    assert plus['edges'] == premium['edges'] and map_projection_for_plan(saved, 'plus') == (plus, first)
+    assert all(not n['context'] for n in map_projection_for_plan(saved, 'free')[0]['nodes'])
+    saved['nodes'][0]['unknowns'] = ['未確認です。']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')

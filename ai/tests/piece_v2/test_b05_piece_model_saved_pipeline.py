@@ -1829,3 +1829,35 @@ def test_diary_plan_preserves_actor_modality_and_independent_action(
         saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    '肩が痛い。ゆっくり休みたい。',
+    '肩が痛い。\nゆっくり休みたい。',
+    'ゆっくり休みたい。明日は早く帰ろう。',
+    '今日は疲れた\nとても眠い\n明日は早く帰ろう',
+    '今日は肩が痛い。気分が重い。今夜は早く寝よう。',
+    'また友達と話したい。\nまだ少し不安な気がする。',
+    '今日も眠い。\n今夜は早く寝よう。',
+])
+@pytest.mark.parametrize('action', ['', '駅で切符を買った。'])
+def test_preserve_whole_diary_and_independent_action(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('肩が痛い。ゆっくり休みたい。', '肩を冷やした。', None),
+    ('肩が痛い。ゆっくり休みたい。', '公園で休んだ。', None),
+    ('肩が痛い。ゆっくり休みたい。', '駅で切符を買った。', ['肩が痛い。ゆっくり休んだ。']),
+    ('今日も眠い。\n今夜は早く寝よう。', '布団で寝た。', None),
+    ('今日も眠い。\n今夜は早く寝よう。', '駅で切符を買った。', ['今夜は早く寝よう。', '今日も眠い。']),
+    ('母の肩が痛い。ゆっくり休みたい。', '駅で切符を買った。', None),
+    ('今日は疲れた\n母が言った\n明日は早く帰ろう', '', None),
+    ('今日は疲れた\nとても眠い\n明日は早く帰ろう', '実家に帰った。', None),
+    ('また友達と話したい。\nまだ少し不安な気がする。', '友達に連絡した。', None),
+])
+def test_preserve_whole_diary_rejects_missing_links_and_rewrites(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, action, draft, False,
+                               receive_questions=False)

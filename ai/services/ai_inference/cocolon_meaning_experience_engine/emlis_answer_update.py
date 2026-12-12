@@ -1917,6 +1917,12 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
+    from .emlis_question import authored_decision_reason, completed_reply
+    completed = None
+    if explicit_experience_reason:
+        fields = thread.original.normalized_current_input
+        event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+        completed = event and event[1] == question.prompt_private
     wish_roles = {}
     if (allow_conditional_wish and question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
             and len(focus) == 1 and not thread.control.interpretation_corrections):
@@ -2115,7 +2121,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
                 continue
             offset = (then.end() if then else now.end() if now else 0)
-            reason = bool(explicit_experience_reason and not now and _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:])
+            reason = bool(explicit_experience_reason and not now
+                          and (authored_decision_reason(text[offset:]) if completed
+                               else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and not _UNCONFIRMED_CIRCUMSTANCE.search(text))
             about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":

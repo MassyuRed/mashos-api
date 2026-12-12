@@ -486,17 +486,27 @@ _INTERACTION_ENDINGS = {'話して': ('話した', '話しました'), '会っ�
 
 
 def _interaction_choice(record, thought, text, experience, action=None):
-    """Distinguish a companion in 友達と話して from the content of reported speech."""
+    """Read a whole self action, including clauses without an object like 散歩して."""
     if not experience or experience[0] != 'action_reaction':
         return None
     # The complete thought has already matched a bounded personal reaction.
-    # Accept only a named relationship and an affirmative verb in that clause.
     topic = experience[1]['topic']
     match = _PERSONAL_INTERACTION.fullmatch(topic)
-    if not match:
-        return None
-    forms = _INTERACTION_ENDINGS[match['verb']]
-    prefix = match['person'] + 'と'
+    if match:
+        forms = _INTERACTION_ENDINGS[match['verb']]
+        prefix = match['person'] + 'と'
+    elif topic.endswith('して') and (
+            _SURU_ACTION.fullmatch(topic[:-1] + 'た')
+            or re.fullmatch(r'(?:散歩|読書|運動|早起き|昼寝|練習|掃除|料理|勉強|買い物|外出|残業|出勤|通勤|ジョギング|ストレッチ)(?:を)?して', topic)):
+        prefix, forms = topic[:-2], ('した', 'しました')
+    else:
+        # Invert only affirmative, unambiguous predicates. A prefix naming
+        # someone else's action, a denial or a future plan must never match.
+        matches = {(plain, polite) for plain, polite, *_ in _PAST_FORMS
+                   if plain != 'にした' and _te_form(plain) == topic}
+        if len(matches) != 1:
+            return None
+        prefix, forms = '', matches.pop()
     roots, stated = (thought,), topic
     if action is not None:
         stated = action['quote'].strip(_STOPS)

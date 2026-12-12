@@ -743,3 +743,78 @@ def test_only_a_complete_plus_opening_survives_a_model_question_and_closing(
                if '手帳' in generated else '寂しかったのですね。')
     assert receipts == [opening] and start['current_observation']['text'] == opening
     assert run(owner.get(user, entry)) == start and len(calls) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action,event,authored,reason', [
+    ('上司に休日出勤を頼まれて、引き受けました。', '', '休日出勤を引き受けた', '仕事だから。', '仕事だ'),
+    ('迷った末に、仕事を引き受けた。', '', '仕事を引き受けた', '上司に頼まれたので。', '上司に頼まれた'),
+    ('同僚に残業を頼まれた。', '断りました。', '残業を断った', '先に予定があったから', '先に予定があった'),
+    ('当番を引き受けました。', '', '当番を引き受けた', '後輩が休みやすくなると思ったからです。', '後輩が休みやすくなると思った'),
+    ('会議の進行役を断りました。', '', '会議の進行役を断った', None, None),
+    ('先輩が休日出勤を引き受けました。', '', None, None, None),
+    ('仕事そのものに興味があったので、私は休日出勤を引き受けました。', '', None, None, None),
+    ('部下として上司の力になりたくて、私は休日出勤を引き受けました。', '', None, None, None),
+])
+def test_grounded_decision_keeps_the_owner_and_asks_only_for_a_missing_reason(
+        natural_questions, qdb, monkeypatch, tier, memo, action, event, authored, reason):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, entry, _, _ = natural_questions(tier=tier, memo=memo)
+    details = json.dumps([dict(type='不安', strength='strong')])
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo_action=$2, emotions=$3, emotion_details=$4 where id=$1',
+        [entry, action, ['不安'], details])
+
+    async def provider(request):
+        return NaturalReply('責任感が強くて断れず、結局あなたが引き受けたのですね。',
+                            provider.model, request.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    start = run(owner.start(user, entry))
+    assert run(owner.get(user, entry)) == start
+    text = start['current_observation']['text']
+    assert '責任感' not in text and '断れず' not in text and 'とても不安' in text
+    if not event or tier == 'free':
+        assert start['issued_count'] == 0 and start['state'] == 'COMPLETED'
+        if not event:
+            assert memo.split('、')[0][:5] in text
+        return
+    assert start['issued_count'] == 1 and start['pending_question']['text'] == f'{event}とき、何が決め手になりましたか？'
+    if authored:
+        final = run(answer(owner, user, start, authored))
+        assert final['meaning_updated']
+        received = final['current_observation']['text']
+        assert event in received and f'{reason}から' in received
+        assert [item['text'] for item in final['timeline'] if item['kind'] == 'ANSWER'] == [authored]
+    else:
+        final = run(owner.action(user, start['thread_id'], action='skip', expected_revision=start['revision'],
+                                 idempotency_key='skip-choice', question_id=start['pending_question']['question_id']))
+    assert '責任感' not in final['current_observation']['text']
+    assert run(owner.get(user, entry)) == final
+
+
+@pytest.mark.parametrize('text', ['今思えば仕事だったからです。', '後から気づいたから', '分からないから', '仕事かもしれないから。',
+                                  'そう言われたら断れないから', '前からやりたかった。', '上司に頼まれたから？'])
+def test_decision_does_not_invent_an_explanation_from_an_ambiguous_response(text):
+    from cocolon_meaning_experience_engine.emlis_question import authored_decision_reason
+
+    assert authored_decision_reason(text) is None
+
+
+def test_mixed_feelings_and_a_later_reflection_keep_separate_times():
+    from types import SimpleNamespace
+    from cocolon_meaning_experience_engine.emlis_question import completed_reply, PERSONAL_EXPERIENCE_REASON
+    from cocolon_meaning_experience_engine.natural_reply import _decision_reception, _choice_after_question
+
+    memo = '同僚に残業を頼まれた。'
+    action = '断りました。'
+    original = dict(memo=memo, memo_action=action, emotions=['喜び', '不安'],
+                    emotion_details=[dict(type='不安', strength='strong'), dict(type='喜び', strength='weak')])
+    first = _decision_reception(original, memo, action)
+    assert all(part in first for part in ('同僚から残業を頼まれて、断った', '少しうれしい', 'とても不安'))
+    question = SimpleNamespace(decision=SimpleNamespace(target_kind=PERSONAL_EXPERIENCE_REASON),
+                               prompt_private=completed_reply(memo, action)[1])
+    received = _choice_after_question(original, question, '責任感から断ったのですね。', '今思えば、自分の時間もほしかったです。')
+    assert '今振り返って、自分の時間もほしかった' in received and 'から' not in received and '責任感' not in received
