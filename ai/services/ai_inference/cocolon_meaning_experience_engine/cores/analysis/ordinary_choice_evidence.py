@@ -94,6 +94,10 @@ _EVENT_STATE = re.compile(
     rf'(?P<topic>{_NAMED_CONTEXT}の(?:前|後|あと))(?:は|も)[、，, ]*'
     r'(?P<state>(?:緊張して|落ち着いて|焦って|迷って|戸惑って|ほっとして|安心して|心配して|楽しみにして)'
     r'(?:いた|いました|た)|(?:不安|平気|心配|楽しみ)(?:だった|でした)|(?:怖|嬉し|うれし|楽し|悲し)かった(?:です)?)')
+_ACTION_APPRAISAL = re.compile(
+    r'(?P<topic>[一-鿿々ぁ-ゖァ-ヺー]{3,42})(?:の|こと)(?:が|は)[、，, ]*'
+    r'(?P<state>(?:不安|平気|心配|楽しみ|苦痛|負担|嫌|面倒)(?:だった|でした)|'
+    r'(?:怖|こわ|嬉し|うれし|楽し|悲し|寂し|恥ずかし|悔し|辛|つら|難し|しんど)かった(?:です)?)')
 _ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
 _DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
 _REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
@@ -419,7 +423,34 @@ def _setting_decision(record, root):
     return None
 
 
-def _paired_field_choice(record, thought, action=None):
+@cache
+def _appraisal_predicates():
+    """Index only attested past forms. Do not infer a verb from a shared noun."""
+    endings = {'い': 'う', 'き': 'く', 'し': 'す', 'ち': 'つ', 'び': 'ぶ', 'み': 'む', 'り': 'る'}
+    by_surface = {}
+    for plain, polite, negative, polite_negative in _action_forms():
+        stem = polite.removesuffix('ました')
+        if negative == stem + 'なかった':
+            lemma = stem.removesuffix('し') + 'する' if stem.endswith('し') else stem + 'る'
+        elif stem[-1] in endings:
+            lemma = stem[:-1] + endings[stem[-1]]
+        else:
+            continue
+        for pair in ((plain, polite), (negative, polite_negative)):
+            for surface in pair:
+                by_surface[surface] = lemma, pair
+    return by_surface
+
+
+def _appraised_predicate(predicate):
+    if compound := _SURU_ACTION.fullmatch(predicate):
+        base = predicate[:compound.start('form')]
+        pair = ('した', 'しました') if compound['form'] in ('した', 'しました') else ('しなかった', 'しませんでした')
+        return base + 'する', tuple(base + form for form in pair)
+    return _appraisal_predicates().get(predicate)
+
+
+def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal=False):
     """Only paired readings can use an unfinished reason or an independently described state."""
     from .intent_compiler import _PAST_ARGUMENT
 
@@ -435,6 +466,9 @@ def _paired_field_choice(record, thought, action=None):
         reason = _AVAILABILITY_REASON.fullmatch(thought['quote'].strip())
         roots = (thought, action)
     context = reason or _EVENT_STATE.fullmatch(text)
+    appraisal = None
+    if not context and allow_action_appraisal and action is not None:
+        appraisal = context = _ACTION_APPRAISAL.fullmatch(_SELF.sub('', text, count=1))
     if (not context or not source_context_allows_finite_hints(text, stated)
             or any(_UNCERTAIN_CONTEXT.search(part) or _NONACTUAL_TIME.search(part)
                    or _OTHER_ACTOR.search(part) for part in (text, stated))):
@@ -447,6 +481,12 @@ def _paired_field_choice(record, thought, action=None):
     forms = _past_forms(stated, text)
     if not forms or not (predicate in forms or _SURU_ACTION.fullmatch(predicate)):
         return None
+    if appraisal:
+        reading = _appraised_predicate(predicate)
+        if not reading or target[0] + reading[0] != appraisal['topic']:
+            return None
+        return WrittenChoice(record, roots, text, stated, reading[1], 'action_appraisal',
+                             paired_topic=appraisal['topic'])
     if reason and (target['case'] != 'を' or not ('引き受けた' in forms or '断った' in forms)):
         return None
     return WrittenChoice(record, roots, text, stated, forms,
@@ -527,7 +567,7 @@ def _read_adjacent(record, reason, action):
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
-                     decision_passages=(), allow_paired_context=False):
+                     decision_passages=(), allow_paired_context=False, allow_action_appraisal=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -623,7 +663,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     choice = _role_appraisal_choice(record, thought, action, shared_actor=shared_actor,
                                                    allow_role_in_setting=allow_role_in_setting)
                     if choice is None and shared_actor and allow_paired_context:
-                        choice = _paired_field_choice(record, thought, action)
+                        choice = _paired_field_choice(record, thought, action,
+                                                      allow_action_appraisal=allow_action_appraisal)
                 if (choice is None and wish_passages and len(thoughts) == len(actions) == 1
                         and all((root['field'], root['quote'].strip(_STOPS)) in wish_passages
                                 for root in (thought, action))):

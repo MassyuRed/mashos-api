@@ -6850,6 +6850,9 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
+                if ordinary_reading == 'action_appraisal' and ordinary and not axes and not leaf_distinction:
+                    from .ordinary_structure_evidence import bind_distinct_strength_titles
+                    bind_distinct_strength_titles(nodes, ordinary)
                 if retained_axes is not None:
                     retained_axes.extend((entry['visible'], dict(witnessed_ordinary_structure=entry))
                                          for entry in ordinary)
@@ -8000,7 +8003,8 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 # of its saved receipt. Earlier requests retain their prior reading.
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
-                             'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context')
+                             'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
+                             'action_appraisal')
 
 
 def _ordinary_reading_options(reading):
@@ -8019,7 +8023,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             or material.get('history_stage', {}).get('kind') == 'LEAF' or _semantic_received_answer_plan(material)):
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
-    from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE, _ROLE_IN_SETTING, _SETTING_DECISION, _STOPS
+    from .ordinary_choice_evidence import (_ACTION_APPRAISAL, _AVAILABILITY_REASON, _EVENT_STATE,
+                                           _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
@@ -8062,8 +8067,14 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                       if _AVAILABILITY_REASON.match(root['quote'].strip(_STOPS))
                       or _EVENT_STATE.fullmatch(root['quote'].strip(_STOPS))}
     paired = candidates('paired_context') if len(context_fields) >= 2 else decisions
+    appraisals = {(root['field'], root['quote']) for root in self_roots
+                  if _ACTION_APPRAISAL.fullmatch(_SELF.sub('', root['quote'].strip(_STOPS), count=1))}
+    actions = paired
+    if len({number for number, _ in appraisals}) >= 2:
+        actions = ordinary_structure_candidates(prepared, material, nodes, pending_appraisals=appraisals,
+                                                 **_ordinary_reading_options('action_appraisal'))
     if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
-            or contrast or feelings or mixed or contextual or decisions or paired):
+            or contrast or feelings or mixed or contextual or decisions or paired or actions):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8105,10 +8116,14 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         (contextual_guidance if contextual != mixed else unpunctuated_guidance + timed_guidance + ordered_guidance)
         + '思考欄に本人が引き受けたことや断ったことが明記されていれば、同じ条件での場面による違いを比べます。'
           '場面や感情を理由と決めず、他の依頼へ一般化しません。')
+    paired_guidance = ((decision_guidance if decisions != contextual else '')
+                       + '本人が「から」で行動の理由を明記した場合と、場面の様子を記した場合を区別します。'
+                         '同じ行動でも、その前後の様子を行動の理由や時点と決めません。')
     for reading, admitted, guidance in (
-        ('paired_context', paired and paired != decisions, (decision_guidance if decisions != contextual else '')
-         + '本人が「から」で行動の理由を明記した場合と、場面の様子を記した場合を区別します。'
-           '同じ行動でも、その前後の様子を行動の理由や時点と決めません。'),
+        ('action_appraisal', actions and actions != paired, (paired_guidance if paired != decisions else '')
+         + '同じ行動に対する気持ちと、実際にしたかどうかを別々に比べます。'
+           '一緒に記録した感情や強さから、行動の原因や変化の順序を決めません。'),
+        ('paired_context', paired and paired != decisions, paired_guidance),
         ('setting_decision', decisions and decisions != contextual, decision_guidance),
         ('role_in_setting', contextual and contextual != mixed, contextual_guidance),
         ('mixed_feelings', mixed and mixed != feelings, feeling_guidance + '複数の感情はそれぞれの強さと組にして比べます。'),

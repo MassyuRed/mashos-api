@@ -176,6 +176,73 @@ def _feeling_contrast(choices, records):
     return common, difference, label, (f'{a}の記録にある{x}', f'{b}の記録にある{y}')
 
 
+def _action_appraisal(topic, choices, records, scenes):
+    """Keep the evaluation and the act separate even if they name the same activity."""
+    from .ordinary_choice_evidence import _ACTION_APPRAISAL, _SELF
+
+    states = [_ACTION_APPRAISAL.fullmatch(_SELF.sub('', c.condition, count=1))['state'] for c in choices]
+    normalized = [s.removesuffix('です').replace('でした', 'だった').replace('嬉し', 'うれし')
+                  .replace('こわ', '怖').replace('辛', 'つら') for s in states]
+    left, right = choices
+    title = f'{topic}ことへの気持ちと行動'
+    if left.forms != right.forms:
+        if normalized[0] != normalized[1]:
+            return None
+        criterion = f'どちらの記録にも、{topic}のが{normalized[0]}とありますが、実際の行動は異なります。'
+        description = criterion + f'一方では「{scenes[0][1]}」、もう一方では「{scenes[1][1]}」と書いています。'
+        return title, criterion, description, '同じ気持ちを記した場面での行動の違い', scenes
+    performed = _SELF.sub('', left.action, count=1).removesuffix(left.forms[1])
+    if left.action.endswith(left.forms[1]):
+        performed += left.forms[0]
+    selections = [records[c.record][1] for c in choices]
+    feelings = [_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in selections if selection]
+    if normalized[0] == normalized[1]:
+        if (left.condition != right.condition or left.action != right.action or len(feelings) != 2
+                or selections[0] == selections[1] or dict(selections[0]).keys() != dict(selections[1]).keys()):
+            return None
+        title = f'{topic}ことと感情の強さ'
+        criterion = f'「{left.condition}」と同じ言葉で書いていても、一方の記録には{feelings[0]}が、もう一方には{feelings[1]}があります。'
+        if len(criterion) > 160:
+            return None
+        label = '同じ言葉で記した場面での感情の強さの違い'
+        scenes = [(roots, feeling, reading) for (roots, _, reading), feeling in zip(scenes, feelings, strict=True)]
+    else:
+        criterion = f'{topic}ことについて、一方では「{states[0]}」、もう一方では「{states[1]}」と書いています。'
+        if len(feelings) == 2 and selections[0] != selections[1]:
+            comparison = f'{topic}ことについて、「{states[0]}」と書いた記録には{feelings[0]}が、「{states[1]}」と書いた記録には{feelings[1]}があります。'
+            if len(comparison) <= 160:
+                criterion = comparison
+        label = '同じ行動に対する気持ちの違い'
+        scenes = [(c.roots, c.condition, scene[2]) for c, scene in zip(choices, scenes, strict=True)]
+    description = criterion + f'{performed}ことは、二つの記録に共通しています。'
+    return title, criterion, description, label, scenes
+
+
+def bind_distinct_strength_titles(nodes, comparisons):
+    """Distinguish repeated captions only for two verified, identical input pairs.
+
+    The graph still rejects duplicate nodes. Match both original fields to
+    each scene so a label never migrates to another record or a partial quote.
+    """
+    for entry in comparisons:
+        if not entry.get('different_strengths'):
+            continue
+        scenes = entry['scenes']
+        if len(scenes) != 2 or scenes[0][2] != scenes[1][2] or scenes[0][1] == scenes[1][1]:
+            continue
+        matched = []
+        for roots, title, _ in scenes:
+            expected = {(r['field'], r['quote']) for r in roots}
+            owners = [node for node in nodes if node['perspective'] == 'SELF'
+                      and {(r['field'], r['quote']) for unit in node['units'] for r in unit['evidence']} == expected]
+            if len(owners) != 1:
+                break
+            matched.append((owners[0], title))
+        if len(matched) == 2 and matched[0][0]['title'] == matched[1][0]['title']:
+            for node, title in matched:
+                node['title'] = title
+
+
 def _paired_context(mode, topic, choices, records, scenes):
     """Contrast only the distinction actually expressed in the two original pairs."""
     from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE
@@ -185,6 +252,8 @@ def _paired_context(mode, topic, choices, records, scenes):
     categories = [records.get(c.record, (None, ()))[0] for c in choices]
     if not all(categories) or set(categories[0]) != set(categories[1]):
         return None
+    if mode == 'action_appraisal':
+        return _action_appraisal(topic, choices, records, scenes)
     if mode == 'availability_reason':
         targets = [_named_choice_object((c.condition, c.action, c.forms, '')) for c in choices]
         if (not all(targets) or targets[0][0] != targets[1][0] or not _short_text(targets[0][0], 24)
@@ -246,7 +315,8 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = mode == 'availability_reason'
+        different_actions = (mode == 'availability_reason'
+                             or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -358,9 +428,13 @@ def _structure(comparison, choices, records=None):
     if len(title) > 60 or len(description) > 360:
         return None
     visible = dict(title=title, criterion=criterion, description=description, scope=scope, node_refs=[])
-    return dict(visible=visible, scenes=scenes, connection=connection,
-                factor=_primary_structure_text_key(topic or title),
-                comparison=different_actions)
+    result = dict(visible=visible, scenes=scenes, connection=connection,
+                  factor=_primary_structure_text_key(topic or title),
+                  comparison=different_actions)
+    if (comparison and mode == 'action_appraisal' and choices[0].condition == choices[1].condition
+            and choices[0].action == choices[1].action):
+        result['different_strengths'] = True
+    return result
 
 
 def _repeated_wish_pair(node, unit, fields):
@@ -385,7 +459,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
-                                  allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False):
+                                  allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
+                                  allow_action_appraisal=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -409,6 +484,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     self_passages, decision_passages = set(), set()
     wish_passages, disputed = set(), set()
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
+        # Only when choosing the RELATIONS question, account for a possible
+        # STATED resolution of a complete appraisal. The final comparison
+        # always uses the reviewed units and rejects any remaining unknown.
+        if (pending_appraisals and len(unit['unknowns']) == 1
+                and (unit['unknowns'][0]['source_field'], unit['unknowns'][0]['source_quote']) in pending_appraisals):
+            unit = dict(unit, unknowns=[])
         if (node['perspective'] != 'SELF' or unit['source_mode'] in ('PERSON_WISH', 'DECIDED_PLAN')
                 or unit['unknowns']):
             blocked[field['field']].append(quote)
@@ -440,7 +521,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    self_passages=self_passages, wish_passages=wish_passages,
                                    allow_wish_contrast=allow_wish_contrast, allow_role_in_setting=allow_role_in_setting,
                                    decision_passages=decision_passages & self_passages,
-                                   allow_paired_context=allow_paired_context):
+                                   allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
