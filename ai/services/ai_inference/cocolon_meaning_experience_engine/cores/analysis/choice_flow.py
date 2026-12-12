@@ -6,7 +6,7 @@ alternative alone is insufficient to put a reason above an action.
 from collections import Counter
 import re
 
-from .ordinary_choice_evidence import _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _AVAILABILITY_REASON
+from .ordinary_choice_evidence import _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON
 
 
 def _recorded_action(node):
@@ -117,10 +117,18 @@ def _pair(axis, edge, pair):
     reasons = []
     for node in pair:
         reason, _, action = node['explanation'].partition('、')
-        match = _AVAILABILITY_REASON.fullmatch(reason)
+        match = _REPLY_REASON.fullmatch(reason)
         if not match or action != node['title'] + '。':
             return None
         reasons.append(match)
+    if edge['label'] == '引き受けた理由と断った理由' and reasons[0]['topic'] != reasons[1]['topic']:
+        subject = axis['title'].removesuffix('への返事が分かれた理由')
+        plain = [a.replace('引き受けました', '引き受けた').replace('断りました', '断った') for a in (left, right)]
+        if set(plain) == {subject + 'を引き受けた', subject + 'を断った'}:
+            return '選んだ理由', [m[0] for m in reasons], (
+                f'{subject}への返事を決めるとき、目を向けたことが違います。'
+                f'一方では「{reasons[0][0]}」という理由で「{left}」、'
+                f'もう一方では「{reasons[1][0]}」という理由で「{right}」と書いています。')
     if (reasons[0]['topic'] == reasons[1]['topic'] and left != right
             and ('なかった' in reasons[0][0] or 'ありません' in reasons[0][0]) !=
                 ('なかった' in reasons[1][0] or 'ありません' in reasons[1][0])):
