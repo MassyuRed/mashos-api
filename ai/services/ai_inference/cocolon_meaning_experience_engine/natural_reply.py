@@ -1824,7 +1824,8 @@ def _checks_indirect_question(request, writer, *, check_pre_question=False):
     return stage == 'REFINED' and request.self_understanding_question_recovery is not None
 
 
-def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, include_indirect=False):
+def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, include_indirect=False,
+                                   allow_embedded=False):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     if any(ord(x) < 32 and x not in '\n\t\r' for x in text):
@@ -1850,7 +1851,21 @@ def _recover_reply_before_question(text, fallback_anchor, *, source_reply=None, 
 
     last = sentences[-1]
     if not is_question(last):
-        return None
+        # A generated question may be followed by a closing remark that
+        # assumes its premise. Only the complete opening before it is usable.
+        if not allow_embedded:
+            return None
+        questions = [sentence for sentence in sentences if is_question(sentence)]
+        if len(questions) != 1 or questions[0] is sentences[0]:
+            return None
+        end = 0
+        for sentence in sentences:
+            surface = sentence.group().strip()
+            if (text[end:sentence.start()].strip() or not any(c.isalnum() for c in surface)
+                    or not surface.endswith(('。', '．', '.', '!', '！', '?', '？'))):
+                return None
+            end = sentence.end()
+        last = questions[0]
     opening = text[:last.start()].rstrip()
     if (len(sentences) > 1 and opening.endswith(('。', '．', '.', '!', '！'))
             and not _QUESTION_MARKER.search(visible[:last.start()]) and not _has_unpunctuated_question(opening)):
@@ -6179,6 +6194,8 @@ _SCENE_INFERENCES = {
         r'少し和らいだ|不安を抱えながら|練習することに'),
     _EARLIER_DEADLINE: re.compile(
         r'長い間|乗り越え|準備が(?:整った|完了)|強い平穏|今朝は[^。！？]{0,36}不安|'
+        r'終えた(?:ことで|おかげで|から)[、，\s]*(?:今は[、，]?)?(?:ほっと|ホッと|平穏|安堵|安心)|'
+        r'不安が解消(?:され[、，]|された|した)|'
         r'行動へと|消えていった|努力があったから'),
 }
 
@@ -9365,6 +9382,9 @@ class SelfHostedNaturalReplySource:
                     raise
                 opening = _recover_reply_before_question(text, request.pre_question_concern_anchor,
                     source_reply=request.self_understanding_question_recovery,
+                    allow_embedded=(request.recover_trailing_question
+                        and writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+                        and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION),
                     include_indirect=_checks_indirect_question(request, writer, check_pre_question=True))
                 if opening is None:
                     raise

@@ -154,3 +154,29 @@ def test_different_or_unresolved_prior_record_does_not_trigger_a_comparison(inde
 ])
 def test_already_grounded_and_quoted_statements_are_preserved(index, draft):
     assert _receive(SCENES[index][1], draft) == draft
+
+
+@pytest.mark.parametrize('draft', [
+    '今朝作品を並べ終えたことで「ほっとしている」平穏な気持ちに変わりましたね。',
+    '作品を並べ終えたおかげで、今はほっとしているのですね。',
+    '昨日から今日にかけて、不安が解消され、ようやくホッとしたのですね。',
+])
+def test_completion_and_relief_do_not_establish_a_cause_or_complete_resolution(draft):
+    _, current, prior, *_ = SCENES[3]
+    result = _receive(current, draft, history=prior)
+    assert result == ('前の記録では、展示の準備が間に合うか、とても不安だと聞いていました。'
+                      '昨日の朝も不安で、今は心からほっとしているのですね。'
+                      '今朝、作品を並べ終えたと聞けて、Emlisもうれしいです。')
+    assert _receive(current, result, history=prior) == result
+    assert '前の記録' not in _receive(current, draft)
+
+
+@pytest.mark.parametrize('draft', [
+    '作品を並べ終えたことでほっとしたとは限らないのですね。',
+    '「作品を並べ終えたことで安心した」という言葉がありました。',
+    '不安が解消されたわけではないのですね。',
+    '今朝、作品を並べ終えたのですね。今はほっとしているのですね。',
+])
+def test_qualified_or_separate_completion_and_relief_are_unchanged(draft):
+    _, current, prior, *_ = SCENES[3]
+    assert _receive(current, draft, history=prior) == draft

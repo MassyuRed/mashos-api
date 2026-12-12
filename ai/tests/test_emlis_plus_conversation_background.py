@@ -683,3 +683,54 @@ def test_action_can_locate_a_reaction_but_is_not_the_target_of_its_reason(
     relation, = [r for r in build_updated_grounded_plan(prepared).relations if r.type == 'user_stated_cause']
     assert relation.from_nucleus_id == prepared.accepted_nuclei[0].nucleus_id
     assert relation.to_nucleus_id == original['memo'].nucleus_id
+
+
+@pytest.mark.parametrize('tier,generated,accepted', [
+    ('plus', '手帳を開いたその瞬間、なぜか寂しさを感じていたんですね。\n'
+     'その「なぜか」という、理由がまだ見えないままの寂しさを、Emlis は確かに受け取りました。\n'
+     '手帳という何らかの記録や未来への約束を前にした時、ふと立ち止まるような、静かな孤独感だったのでしょうか。\n'
+     '今はその気持ちのままで構いません。', True),
+    ('plus', '寂しかったのですね。何か気になりましたか？お話しくださってありがとうございます。', True),
+    ('plus', '何か気になりましたか？寂しかったのですね。', False),
+    ('plus', '寂しかったのですね。何か気になりましたか？何がありましたか。お話を聞きました。', False),
+    ('plus', '寂しかったのですね。「何がありましたか？」と聞きたいです。', False),
+    ('plus', '「何がありましたか？」と聞いたのですね。寂しかったのですか？お話を聞きました。', False),
+    ('plus', '寂しかったのですね。何がありましたか？「話してくださってありがとうございます。', False),
+    ('plus', '寂しかったのですね。何がありましたか？まだ途中の', False),
+    ('plus', '寂しかったのですね。何がありましたか？\x01聞かせていただきました。', False),
+    ('free', '寂しかったのですね。何か気になりましたか？お話しくださってありがとうございます。', False),
+])
+def test_only_a_complete_plus_opening_survives_a_model_question_and_closing(
+        natural_questions, qdb, monkeypatch, tier, generated, accepted):
+    import httpx
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
+
+    user, entry, _, _ = natural_questions(tier=tier, memo='なぜか寂しかった。')
+    assert 'code' not in qdb.query(
+        "update public.emotions set memo_action='手帳を開いた。', emotions=array['悲しみ'], emotion_details=$2 where id=$1",
+        [entry, json.dumps([dict(type='悲しみ', strength='weak')])])
+    calls = []
+
+    def complete(request):
+        calls.append(request)
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': generated}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    start = run(owner.start(user, entry))
+    snapshot = run(owner.store.read(user, input_id=entry))
+    receipts = [event['payload']['reply']['text'] for event in snapshot['events']
+                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
+    assert len(calls) == 1
+    if not accepted:
+        assert start['state'] == 'RESPONSE_FAILED' and start['issued_count'] == 0 and not receipts
+        return
+    assert start['state'] == 'AWAITING_ANSWER' and start['issued_count'] == 1
+    assert start['pending_question']['text'] == '「なぜか寂しかった」という気持ちについて、何か思い当たることはありますか？'
+    # The existing chronology check must still repair an unsupported time link.
+    opening = ('手帳を開いたというお話も、少し悲しいお気持ちも、Emlisに伝わりました。'
+               if '手帳' in generated else '寂しかったのですね。')
+    assert receipts == [opening] and start['current_observation']['text'] == opening
+    assert run(owner.get(user, entry)) == start and len(calls) == 1
