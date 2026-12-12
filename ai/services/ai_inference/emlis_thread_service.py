@@ -12,7 +12,7 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from uuid import uuid4
@@ -57,6 +57,26 @@ _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION = 'emlis.kokoro.comparison.v7'
 _KOKORO_PREVIOUS_DAY_STRENGTH_VERSION = 'emlis.kokoro.comparison.v8'
 _KOKORO_DISTINCT_PREVIOUS_DAY_STRENGTH_VERSION = 'emlis.kokoro.comparison.v9'
 _APPLICATION_QUESTION_LIMITS = {"free": 0, "plus": 1, "premium": 3}
+
+
+@dataclass(frozen=True)
+class _ObservationScope:
+    """Select extensions only after source admission. Never grant new access on replay."""
+    tier: str
+
+    @classmethod
+    def admitted(cls, snapshot):
+        started = snapshot['thread']['data'].get('started_tier')
+        return cls(started if started == snapshot['tier'] and started in _APPLICATION_QUESTION_LIMITS else '')
+
+    @property
+    def paid(self):
+        return self.tier in _KOKORO_REPLY_TIERS
+
+    @property
+    def premium(self):
+        return self.tier == 'premium'
+
 
 def question_limit(t, tier, *, application=False):
     started = t.get("started_question_limit", 1)
@@ -1694,15 +1714,14 @@ class EmlisThreadService:
             preserve_bound_answer_route_observation,
             preserve_bound_answer_sign_removal, preserve_bound_distress_answer,
             preserve_answered_contrast_follow, preserve_bound_received_answer_reception,
-            preserve_distinct_initial_history_occasions, receive_initial_separate_appraisals, receive_plus_practice_steps, repeated_initial_choice_in_map,
+            receive_initial_observation, receive_initial_separate_appraisals, receive_plus_practice_steps, repeated_initial_choice_in_map,
             preserve_distinct_received_answer_occasions,
-            preserve_initial_mirrored_source, preserve_initial_request_and_time,
-            preserve_initial_written_contrast_reason, preserve_plus_initial_authored_reason_scope, receive_distinct_appraisal_reason,
-            preserve_plus_initial_environment_and_reports, preserve_plus_initial_separate_action,
+            receive_distinct_appraisal_reason,
+            preserve_plus_initial_separate_action,
             preserve_plus_open_experience_reason,
             preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
-            preserve_self_understanding_separate_action, preserve_standalone_feeling_reception,
+            preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
             CORRECTED_SOURCE_CONTEXT_VERSION, DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
             DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS, INITIAL_STANDALONE_FEELING_CONTEXT_VERSION,
@@ -1774,8 +1793,9 @@ class EmlisThreadService:
         started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
         prior = received or started
         thread_request = _request(snapshot)
+        scope = _ObservationScope.admitted(snapshot)
         premium_self_understanding = (
-            t['data'].get('started_tier') == snapshot['tier'] == 'premium'
+            scope.premium
             and t['data'].get('natural_self_understanding_questions') is True
             and ((next_question is not None and next_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS)
                  or any(question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS for question in
@@ -1783,18 +1803,17 @@ class EmlisThreadService:
         if prior is not None:
             context_version = prior["payload"].get("writer_context_version")
         elif (not correcting and self.paid_question_policy
-              and (snapshot['tier'] in {'free', 'plus'} or premium_self_understanding)
+              and scope.tier
               and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE
               and snapshot['original'].get('emotions') == ['自己理解']):
-            free_initial = (t['data'].get('started_tier') == snapshot['tier'] == 'free'
+            free_initial = (scope.tier == 'free'
                             and response_stage == 'FINAL' and not t['issued_count']
                             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
             if free_initial:
                 context_version = FREE_SELF_UNDERSTANDING_CONTEXT_VERSION
             elif (response_stage == 'PRE_QUESTION' and next_question is not None
                     and next_question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
-                    and (t['data'].get('started_tier') == snapshot['tier'] == 'plus'
-                         or (premium_self_understanding and not snapshot['context']['history']))
+                    and scope.paid and (not scope.premium or not snapshot['context']['history'])
                     and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
                 context_version = PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION
             else:
@@ -1835,16 +1854,16 @@ class EmlisThreadService:
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
         use_first_skipped_distress = (context_version == FIRST_SKIPPED_DISTRESS_CONTEXT_VERSION
             or (prior is None and t['data'].get('natural_question_stop') == 'skip'
-                and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and scope.paid
                 and t['issued_count'] == 1 and not t.get('latest_answer_event_id') and not correcting
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
         # The opening receives the current feeling while the question asks for its circumstance.
-        plus_question_opening = (self.paid_question_policy and response_stage == 'PRE_QUESTION'
-            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+        paid_question_opening = (self.paid_question_policy and response_stage == 'PRE_QUESTION'
+            and scope.paid
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
-        new_plus_answer = (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
+        new_paid_answer = (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
             and self.paid_question_policy and response_stage == 'REFINED'
-            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+            and t['issued_count'] == 1 and scope.paid
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material, safety = prepare_natural_reply(thread_request, response_stage=response_stage,
             bind_writer_context=context_version is not None,
@@ -1858,32 +1877,32 @@ class EmlisThreadService:
                 or (prior is None and context_version == CORRECTED_SOURCE_CONTEXT_VERSION)),
             include_initial_standalone_feeling=(context_version == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
                 or (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
-                    and (plus_question_opening or (response_stage == 'FINAL'
+                    and (paid_question_opening or (response_stage == 'FINAL'
                         and t['data'].get('started_tier') in {'plus', 'premium'})))),
             initial_observation_follow_context_version=initial_follow_version,
             use_issued_answer_reception=use_issued_answer_reception,
             use_first_skipped_distress=use_first_skipped_distress,
             scope_unspecified_concern=context_version == UNSPECIFIED_CONCERN_CONTEXT_VERSION,
-            scope_feeling_answer=(new_plus_answer or context_version in {
+            scope_feeling_answer=(new_paid_answer or context_version in {
                 SCOPED_FEELING_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
                 SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION,
                 SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION}),
-            scope_feeling_answer_history=(new_plus_answer or context_version in {
+            scope_feeling_answer_history=(new_paid_answer or context_version in {
                 SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION,
                 SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION}),
-            scope_feeling_answer_circumstance=(new_plus_answer or context_version in {
+            scope_feeling_answer_circumstance=(new_paid_answer or context_version in {
                 SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION,
                 SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION}),
-            scope_feeling_answer_topic=(new_plus_answer or context_version in {
+            scope_feeling_answer_topic=(new_paid_answer or context_version in {
                 SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION}),
-            scope_feeling_answer_observation=(new_plus_answer
+            scope_feeling_answer_observation=(new_paid_answer
                 or context_version == SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION),
             scope_initial_history=(context_version if context_version in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS
                 else SCOPED_INITIAL_HISTORY_CAUSAL_CONTEXT_VERSION if (
                     prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
                     and self.paid_question_policy and response_stage == 'FINAL' and t['issued_count'] == 0
                     and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
-                    and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                    and scope.paid
                     and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS) else None),
             current_only=current_only,
             bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
@@ -1898,10 +1917,10 @@ class EmlisThreadService:
         voice_version = prior["payload"].get("recipient_voice_version") if prior else RECIPIENT_VOICE_VERSION
         free_reception = (writer_context is None and snapshot['tier'] == 'free' and response_stage == 'FINAL'
             and not t['issued_count'] and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop'))
-        concern_reception = (writer_context == UNSPECIFIED_CONCERN_CONTEXT_VERSION and snapshot['tier'] == 'plus'
+        concern_reception = (writer_context == UNSPECIFIED_CONCERN_CONTEXT_VERSION and scope.paid
             and response_stage in {'PRE_QUESTION', 'REFINED'})
         if (prior is None and self.paid_question_policy and material.meaning_profile is not None and not correcting
-                and t['data'].get('started_tier') == snapshot['tier'] and (free_reception or concern_reception)
+                and scope.tier and (free_reception or concern_reception)
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             voice_version = CURRENT_RECEPTION_VOICE_VERSION
             if (free_reception and self.concise_free_initial_reply
@@ -1928,7 +1947,7 @@ class EmlisThreadService:
             concern = unspecified_concern_focus(snapshot['original'])
             if concern and concern[2] == next_question.prompt_private:
                 concern_anchor = concern[0]
-        plus_feeling_opening = (prior is None and plus_question_opening and next_question is not None
+        paid_feeling_opening = (prior is None and paid_question_opening and next_question is not None
             and next_question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE)
         if (writer_context in SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS
                 or writer_context in SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS):
@@ -1937,15 +1956,15 @@ class EmlisThreadService:
             has_reply_history = any(record['scope'] == 'PAST_RECORD' for record in writer_material['records'])
         else:
             has_reply_history = bool(json.loads(material.material_json)['past_user_records'])
-        plus_initial_reply = (
+        paid_initial_reply = (
             self.paid_question_policy and not correcting
-            and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+            and scope.paid
             and response_stage == 'FINAL' and not t['issued_count']
             and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
         )
         self_understanding_recovery = None
         if (prior is None and self.paid_question_policy and not correcting
-                and (t['data'].get('started_tier') == snapshot['tier'] == 'plus' or premium_self_understanding)
+                and scope.paid
                 and writer_context in {SELF_UNDERSTANDING_CONTEXT_VERSION, PLUS_SELF_UNDERSTANDING_OPENING_CONTEXT_VERSION}
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
                 and ((response_stage == 'FINAL' and not t['issued_count'] and has_reply_history)
@@ -1957,10 +1976,10 @@ class EmlisThreadService:
         # Premium can keep a refined body after Stop. Check it at acquisition,
         # when the only allowed question is the separately issued one.
         premium_question_recovery = (prior is None and self.paid_question_policy and not correcting
-            and t['data'].get('started_tier') == snapshot['tier'] == 'premium'
+            and scope.premium
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
-        plus_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
-            and t['data'].get('started_tier') == snapshot['tier'] == 'plus' and response_stage == 'REFINED'
+        paid_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
+            and scope.paid and response_stage == 'REFINED'
             and t['issued_count'] == 1 and t.get('latest_answer_event_id')
             # Self-understanding uses its own recovery to keep a reported
             # wish attached to the speaker of the answer.
@@ -1970,21 +1989,22 @@ class EmlisThreadService:
             standard_free_initial_pair=(prior is None and free_reception and not current_only
                 and not correcting and not has_reply_history and voice_version == CURRENT_RECEPTION_VOICE_VERSION
                 and standard_free_initial_pair_source(snapshot['original'])),
-            plus_initial_pair=(prior is None and (plus_initial_reply or plus_question_opening)
+            # Scheduling flags belong to the GPU transport, not to the shared writing rules.
+            plus_initial_pair=(prior is None and scope.tier == 'plus' and (paid_initial_reply or paid_question_opening)
                 and not correcting and not t['issued_count'] and not t.get('latest_answer_event_id')
                 and not t['data'].get('natural_question_stop')
                 and writer_context in {SOURCE_CONTEXT_VERSION, SCOPED_INITIAL_HISTORY_FOLLOW_CONTEXT_VERSION}
                 and '自己理解' not in (snapshot['original'].get('emotions') or ())),
             pre_question_concern_anchor=concern_anchor,
-            pre_question_standalone_feeling=(plus_feeling_opening
+            pre_question_standalone_feeling=(paid_feeling_opening
                 and writer_context == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION),
-            recover_trailing_question=((plus_initial_reply and not has_reply_history)
-                or (prior is None and plus_question_opening and next_question is not None)
-                or plus_answer_question_recovery),
+            recover_trailing_question=((paid_initial_reply and not has_reply_history)
+                or (prior is None and paid_question_opening and next_question is not None)
+                or paid_answer_question_recovery),
             self_understanding_question_recovery=self_understanding_recovery,
             recover_question_in_final_reply=(premium_question_recovery or (prior is None and response_stage == 'FINAL'
-                and (plus_initial_reply or current_only)
-                and self.paid_question_policy and t['data'].get('started_tier') == snapshot['tier'] == 'plus'
+                and (paid_initial_reply or current_only)
+                and self.paid_question_policy and scope.paid
                 and (snapshot['original'].get('emotions') != ['自己理解']
                      or (current_only and self_understanding_recovery is not None))
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)))
@@ -2073,17 +2093,20 @@ class EmlisThreadService:
             except Exception:
                 return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
                                           failure="natural_reply_unavailable")
+            # All writers cross the same text and source checks before the receipt.
             provider_evidence = {}
             if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
                 preserved = preserve_bound_distress_answer(candidate, material, prepared_meaning)
-                if t['data'].get('started_tier') == snapshot['tier'] == 'premium':
+                if scope.premium:
                     preserved = preserve_bound_received_answer_reception(preserved, material)
                     preserved = preserve_distinct_received_answer_occasions(preserved, material, prepared_meaning)
                     preserved = preserve_received_answers_with_separate_action(
                         preserved, material, prepared_meaning, thread_request)
                     preserved = preserve_received_choice_with_history(
                         preserved, material, prepared_meaning, thread_request)
-                if t['data'].get('started_tier') == snapshot['tier'] == 'plus':
+                # A multi-answer reply must keep every bound answer. Only apply
+                # single-answer repairs to the first round, whatever the paid tier.
+                if scope.paid and t['issued_count'] == 1:
                     preserved = preserve_received_answer_reason(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
@@ -2092,7 +2115,7 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_concern(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
                     preserved = preserve_bound_invitation_sadness_answer(preserved, material, prepared_meaning)
-                if t['data'].get('started_tier') == snapshot['tier']:
+                if scope.tier:
                     preserved = preserve_answered_contrast_follow(preserved, material)
                     scoped = _receive_answered_feelings_in_scope(preserved, material, final_answer=next_question is None)
                     if scoped != preserved:
@@ -2108,37 +2131,17 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
-            elif initial_final and t['data'].get('started_tier') in {'free', 'plus'} and not history_line:
-                preserved = candidate
-                if t['data'].get('started_tier') == 'free':
-                    preserved = preserve_initial_mirrored_source(preserved, material)
-                if t['data'].get('started_tier') == snapshot['tier']:
-                    repaired = preserve_distinct_initial_history_occasions(preserved, material)
-                    if snapshot['tier'] == 'plus':
-                        repaired = preserve_initial_written_contrast_reason(
-                            repaired, material, thread_request)
-                        repaired = preserve_plus_initial_authored_reason_scope(repaired, material, thread_request)
-                        repaired = preserve_plus_initial_environment_and_reports(repaired, material)
-                        if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION and has_reply_history:
-                            repaired = preserve_self_understanding_separate_action(repaired, material)
-                    if (not has_reply_history and writer_context in {
-                            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION}):
-                        repaired = preserve_self_understanding_opening_time(repaired, material)
-                    repaired = preserve_initial_request_and_time(repaired, material,
-                        free_reception=snapshot['tier'] == 'free')
-                    try:
-                        if repaired != preserved:
-                            preserved = validate_reply(repaired, material, check_initial_availability=True)
-                    except NaturalReplyError:
-                        pass
+            elif initial_final and scope.tier and not history_line:
+                preserved = receive_initial_observation(
+                    candidate, material, thread_request, paid=scope.paid,
+                    writer_context=writer_context, has_history=has_reply_history)
                 if preserved != candidate:
                     provider_evidence['provider_reply_text'] = candidate.text
                     candidate = preserved
-            elif (t['data'].get('started_tier') == snapshot['tier']
-                    and (snapshot['tier'] in {'free', 'plus'} or premium_self_understanding) and not history_line
+            elif (scope.tier and not history_line
                     and (response_stage == 'PRE_QUESTION' or current_only)):
-                if plus_feeling_opening or (
-                        current_only and self.paid_question_policy and snapshot['tier'] == 'plus'
+                if paid_feeling_opening or (
+                        current_only and self.paid_question_policy and scope.paid
                         and candidate.model == QWEN_9B_NATURAL_ALIAS
                         and any(question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE for question in
                                 thread_request.emlis_thread.question_control_context.issued_questions)):
@@ -2153,7 +2156,7 @@ class EmlisThreadService:
                     preserved = preserve_received_contrast_pairs(candidate, material, _request(snapshot),
                                                                  first_skip=current_only)
                     if (preserved == candidate and current_only
-                            and (snapshot['tier'] == 'plus' or premium_self_understanding)
+                            and scope.paid
                             and writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION
                             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
                         preserved = preserve_self_understanding_opening_time(candidate, material)
@@ -2169,17 +2172,17 @@ class EmlisThreadService:
                     else:
                         provider_evidence['provider_reply_text'] = candidate.text
                         candidate = preserved
-            elif (self.paid_question_policy and response_stage == 'PRE_QUESTION' and not history_line
-                    and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
+            if (self.paid_question_policy and response_stage == 'PRE_QUESTION' and not history_line
+                    and scope.premium and not premium_self_understanding):
                 preserved = preserve_received_opening_with_separate_action(candidate, material, thread_request)
                 preserved = preserve_received_choice_with_history(preserved, material, None, thread_request)
                 if preserved != candidate:
-                    provider_evidence['provider_reply_text'] = candidate.text
+                    provider_evidence.setdefault('provider_reply_text', candidate.text)
                     candidate = preserved
-            if (not history_line and t['data'].get('started_tier') == snapshot['tier']
+            if (not history_line and scope.tier
                     and (response_stage == 'PRE_QUESTION' or initial_final)):
                 recovered = receive_initial_separate_appraisals(candidate, material, thread_request)
-                if snapshot['tier'] == 'plus':
+                if scope.paid:
                     recovered = receive_plus_practice_steps(recovered, material, separate_appraisals=recovered != candidate)
                     recovered = preserve_plus_initial_separate_action(recovered, material)
                 if recovered != candidate:
@@ -2198,6 +2201,8 @@ class EmlisThreadService:
                 if received != candidate:
                     provider_evidence.setdefault('provider_reply_text', candidate.text)
                     candidate = validate_reply(received, material)
+            if provider_evidence.get('provider_reply_text') is not None:
+                candidate = validate_reply(candidate, material)
             # The provider must have seen just this original, and no later
             # renderer can have added to the confirmed text. Keep the proof
             # with the receipt so a response-save retry has the same scope.
@@ -2274,7 +2279,7 @@ class EmlisThreadService:
                         snapshot['kokoro_comparison'] = comparison
         watashi_map = None
         answered_id = t.get('latest_answer_event_id')
-        same_paid_tier = t['data'].get('started_tier') == snapshot['tier'] and snapshot['tier'] in _KOKORO_REPLY_TIERS
+        same_paid_tier = scope.paid
         if (answered_id and not correcting and not current_only and same_paid_tier
                 and (response_stage == 'REFINED' or snapshot['tier'] == 'premium')):
             # Keep the reply to the person's answer. If the opening had no comparison,
@@ -2290,7 +2295,7 @@ class EmlisThreadService:
                 if comparison:
                     snapshot['kokoro_comparison'] = comparison
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
-                and t['data'].get('started_tier') == snapshot['tier'] == 'premium'):
+                and scope.premium):
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > 2 * _WATASHI_MAP_READ_TIMEOUT + 3:
@@ -2305,7 +2310,7 @@ class EmlisThreadService:
                     if watashi_map:
                         watashi_map['answer_refs'] = answer_refs
         previously_received = []
-        if (response_stage == 'REFINED' and same_paid_tier and snapshot['tier'] == 'premium'
+        if (response_stage == 'REFINED' and scope.premium
                 and t['issued_count'] >= 2 and not correcting and (comparison or watashi_map)):
             previously_received = _previously_received_sections(snapshot, json.loads(material.material_json),
                 candidate.text, watashi_map, comparison)

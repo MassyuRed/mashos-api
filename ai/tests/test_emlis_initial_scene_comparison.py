@@ -34,7 +34,8 @@ SCENES = [
 ]
 
 
-@pytest.mark.parametrize('tier,history', [('free', True), ('plus', False), ('plus', True)])
+@pytest.mark.parametrize('tier,history', [('free', True), ('plus', False), ('plus', True),
+                                           ('premium', False), ('premium', True)])
 @pytest.mark.parametrize('category,current,previous,draft,present,comparison', SCENES,
                          ids=['speaker', 'role', 'venue', 'time'])
 def test_response_uses_only_the_matching_permitted_scene(
@@ -62,10 +63,11 @@ def test_response_uses_only_the_matching_permitted_scene(
         api_key='synthetic-only', transport=httpx.MockTransport(transport))
     service = _active_application_owner(monkeypatch, provider, 'paid', display_name='美春')
     service.kokoro_comparison_source = None
+    service.watashi_map_source = None
     saved = run(service.start(user, entry))
     assert saved['state'] == 'COMPLETED'
     text = saved['current_observation']['text']
-    compare = tier == 'plus' and history
+    compare = tier in {'plus', 'premium'} and history
     assert all(part in text for part in present) and draft not in text and 'Emlis' in text
     assert (comparison in text) == compare
     assert run(service.get(user, entry)) == saved

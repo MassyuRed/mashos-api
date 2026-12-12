@@ -19,6 +19,10 @@ from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 from .emlis_thread_contracts import EmlisClarificationV1, EmlisQuestionDecisionV1
 from .emlis_thread_source import AdmittedEmlisThread, identity
 
+# Selection reads the same original for both paid plans. Issuance and
+# subsequent rounds remain bounded by the admitted question control.
+_PAID_Q3 = frozenset({'Q3_PLUS', 'Q3_PREMIUM'})
+
 _RECEIVED_EVENT = re.compile(
     r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|"
     r"連絡が来|返事が来|返信が来|声をかけられ|声を掛けられ)"
@@ -549,7 +553,7 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
     # A named setting is not yet the aspect the writer is worried about.
     # Do not ask when another clause or field could already supply that detail.
     fields = original.normalized_current_input
-    if (focus is None and thread.control.capability_snapshot == 'Q3_PLUS'
+    if (focus is None and thread.control.capability_snapshot in _PAID_Q3
             and not (fields.get('memo_action') or '').strip()):
         setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
         if setting:
@@ -688,7 +692,7 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
         # A polite negative can be classified as a factual state of not
         # knowing. The complete source clause still states an open focus.
         polite_open_focus = ((frame.modality == 'fact'
-                              or (frame.modality == 'feeling' and thread.control.capability_snapshot == 'Q3_PLUS'))
+                              or (frame.modality == 'feeling' and thread.control.capability_snapshot in _PAID_Q3))
                              and frame.time_scope in {'current_input', 'present'}
                              and match['uncertainty'].endswith('ません'))
         if frame.modality == 'uncertain' or polite_open_focus:
@@ -722,7 +726,7 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
     return decision, question
 
 
-def _plus_received_by_current_user(nucleus, event):
+def _paid_received_by_current_user(nucleus, event):
     if nucleus.semantic_frame.actor != 'current_user':
         return False
     remaining = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)', '', event)
@@ -734,7 +738,7 @@ def _next_received_reaction(nucleus, event, source, source_spans, source_positio
     # preceding event by explicitly saying "そのとき" or "その直後".
     if (nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
             or len(nucleus.source_span_ids) != 1 or not _PLUS_FACTUAL_RECEIVED.search(event)
-            or not _plus_received_by_current_user(nucleus, event)):
+            or not _paid_received_by_current_user(nucleus, event)):
         return None
     position = source_positions[nucleus.source_span_ids[0]]
     if position + 1 == len(source_spans):
@@ -1298,7 +1302,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if (not thread.answers
         and _source_initial_personal_meaning_from_resolver(plan.nuclei, plan.relations, resolver)):
         return EmlisQuestionDecisionV1("END", decision_reason="source_bound_personal_meaning_already_stated"), None
-    if thread.control.capability_snapshot == 'Q3_PLUS' and (respect_control or replay_experience_reason):
+    if thread.control.capability_snapshot in _PAID_Q3 and (respect_control or replay_experience_reason):
         open_reason = _explicit_experience_reason_candidate(thread, plan,
             parent_request_id=parent_request_id, respect_control=respect_control)
         if open_reason is not None:
@@ -1312,10 +1316,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}
                       and set(row.source_fields) & {"memo", "memo_action"})
-    plus_received = thread.control.capability_snapshot == "Q3_PLUS" and (respect_control or replay_received_target)
-    if not reactions and not plus_received and not replay_experience_reason:
+    paid_received = thread.control.capability_snapshot in _PAID_Q3 and (respect_control or replay_received_target)
+    if not reactions and not paid_received and not replay_experience_reason:
         return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
-    received_event = _PLUS_RECEIVED_EVENT if plus_received else _RECEIVED_EVENT
+    received_event = _PLUS_RECEIVED_EVENT if paid_received else _RECEIVED_EVENT
     source_spans = tuple(resolver.resolve(s) for s in resolver.span_ids)
     source_positions = {span.span_id: index for index, span in enumerate(source_spans)}
     for nucleus in plan.nuclei:
@@ -1325,13 +1329,13 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
         source = original.normalized_current_input[nucleus.source_fields[0]]
-        if plus_received and respect_control and len(nucleus.source_span_ids) == 1:
+        if paid_received and respect_control and len(nucleus.source_span_ids) == 1:
             # The reception anchor can omit quotation marks. A feeling inside
             # someone else's words is not the author's reaction to them.
             utterance = _CONVERSATION_EVENT.fullmatch(resolver.resolve(nucleus.source_span_ids[0]).raw_text)
             if utterance and utterance['quote']:
                 continue
-        if (plus_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
+        if (paid_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
                 and nucleus.grounding_kind == "explicit"
                 and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
             role = _ASSIGNED_ROLE_RESPONSE.fullmatch(source.strip())
@@ -1352,7 +1356,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 from .natural_reply_cognition import source_context_allows_finite_hints
                 if source_context_allows_finite_hints(source):
                     role = _ASSIGNED_ROLE_ALONE.fullmatch(source.strip())
-            if role and not role.groupdict().get("separate") and _plus_received_by_current_user(nucleus, role["event"]):
+            if role and not role.groupdict().get("separate") and _paid_received_by_current_user(nucleus, role["event"]):
                 target = identity("emlis-target", original.envelope.envelope_id,
                                   nucleus.nucleus_id, "personal_role_image")
                 if target in control.asked_target_refs or replay_received_target not in (None, target):
@@ -1371,7 +1375,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                     f"「{role['role']}」と聞いて、どんなことをイメージしましたか？",
                 )
         received_pair = (_next_received_reaction(nucleus, anchor, source, source_spans, source_positions, reactions)
-                         if plus_received and len(nucleus.source_fields) == 1 else None)
+                         if paid_received and len(nucleus.source_fields) == 1 else None)
         evidence_spans = nucleus.source_span_ids
         if received_pair:
             first, following, _ = received_pair
@@ -1379,12 +1383,12 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             evidence_spans = (first.span_id, following.span_id)
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
-        date = _PLUS_RECEIVED_DATE_PREFIX.match(anchor) if plus_received else None
+        date = _PLUS_RECEIVED_DATE_PREFIX.match(anchor) if paid_received else None
         start = date.end() if date else 0
         event = anchor[:start] + _RECEIVED_SCENE_SEPARATOR.split(anchor[start:], maxsplit=1)[0]
         factual_received = _FACTUAL_RECEIVED
         reaction_pattern = _RECEIVED_REACTION
-        if plus_received:
+        if paid_received:
             timing = next((match for match in _PLUS_RECEIVED_TIME_REACTION.finditer(anchor)
                            if match.start() < len(event) and _PLUS_FACTUAL_RECEIVED.search(anchor[:match.start()])), None)
             if timing is not None:
@@ -1396,7 +1400,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 received = anchor[:timing.start()]
                 # A time link can establish context without stating the reason.
                 # Require the writer's own feeling and an unambiguous recipient.
-                if (reaction is None or not _plus_received_by_current_user(nucleus, received)
+                if (reaction is None or not _paid_received_by_current_user(nucleus, received)
                         or (reaction["stem"] in {"嬉し", "うれし", "楽し"}
                             and reaction["ending"] in {"かった", "い"})):
                     continue
@@ -1412,7 +1416,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             # A required whole clause can use its field's event/action role
             # while still explicitly containing the person's reaction.
             explicit_reaction = reaction_pattern.fullmatch(anchor.removeprefix(event))
-            if (not plus_received or not explicit_reaction or not _plus_received_by_current_user(nucleus, event)
+            if (not paid_received or not explicit_reaction or not _paid_received_by_current_user(nucleus, event)
                     or nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
                     or len(nucleus.source_span_ids) != 1 or any(char in anchor for char in '「」『』')):
                 continue
@@ -1453,7 +1457,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                 preceding_sentence = re.split(r"[。．.!！?？\r\n]", preceding)[-1].strip()
                 reaction = reaction_pattern.fullmatch(reaction_region.removeprefix(event))
                 named_reason = (_NAMED_REASON_MENTION.search(following.raw_text)
-                                or (plus_received and _PLUS_NOMINAL_REASON_MENTION.search(following.raw_text)))
+                                or (paid_received and _PLUS_NOMINAL_REASON_MENTION.search(following.raw_text)))
                 # A reason for a different feeling cannot explain this scene.
                 adjacent_reaction = preceding_sentence == reaction_end
                 requires_reason_binding = q3 and adjacent_reaction and reaction and named_reason
@@ -1486,7 +1490,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             f"「{event}」は、あなたにはどんな意味として届きましたか。",
         )
         return decision, question
-    if thread.control.capability_snapshot == 'Q3_PLUS':
+    if thread.control.capability_snapshot in _PAID_Q3:
         missing = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
             respect_control=respect_control, replay_received_target=replay_received_target,
             replay_experience_reason=replay_experience_reason)

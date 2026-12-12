@@ -117,7 +117,14 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', db.rpc)
     requests = []
 
-    async def get(path, *, params, timeout, read_retry_count):
+    async def get(path, *, params, timeout, read_retry_count=None):
+        if path.endswith('/analysis_observed_artifacts') and params['select'].startswith('proof:'):
+            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+            assert params['id'] == 'eq.' + report and params['user_id'] == 'eq.' + owner
+            saved = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+                             'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+                             [REVIEW_KEY, report, owner])
+            return httpx.Response(200, json=saved['rows'])
         assert params['user_id'] == 'eq.' + owner and read_retry_count == 0
         requests.append(path)
         if path.endswith('/analysis_observed_artifacts'):

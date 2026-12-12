@@ -2815,7 +2815,7 @@ def preserve_received_contrast_pairs(reply, request, thread_request, *, first_sk
             or any(material.get(key) for key in ('current_answers', 'past_user_records',
                                                  'user_frame_feedback', 'interpretation_corrections'))):
         return reply
-    if first_skip and thread_request.emlis_thread.capability_snapshot == 'Q3_PLUS':
+    if first_skip and thread_request.emlis_thread.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}:
         control = thread_request.emlis_thread.question_control_context
         if control.pending_question and control.issued_questions == (control.pending_question,):
             received = _choice_after_question(original, control.pending_question, reply.text)
@@ -3330,6 +3330,33 @@ def _preserve_initial_relief(reply, original):
         return reply
     return replace(reply, text=(f'{result[:-1]}て、{deadline}に間に合ったんですね。'
                                 'ほっとできたと聞いて、Emlisも安心しました。'))
+
+
+def receive_initial_observation(reply, material, thread_request, *, paid, writer_context, has_history):
+    """Use one reading of the current record, then extend only with admitted sources.
+
+    The writer may have excluded a retrieved record. Never add such a record
+    back here, and never feed a generated reply into a second writer.
+    """
+    result = preserve_initial_mirrored_source(reply, material)
+    if not has_history and writer_context in {
+            FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION}:
+        result = preserve_self_understanding_opening_time(result, material)
+    if paid:
+        result = preserve_distinct_initial_history_occasions(result, material)
+        result = preserve_initial_written_contrast_reason(result, material, thread_request)
+        result = preserve_plus_initial_authored_reason_scope(result, material, thread_request)
+        result = preserve_plus_initial_environment_and_reports(result, material)
+        if writer_context == SELF_UNDERSTANDING_CONTEXT_VERSION and has_history:
+            result = preserve_self_understanding_separate_action(result, material)
+    result = preserve_initial_request_and_time(result, material, free_reception=not paid)
+    if result != reply:
+        try:
+            return validate_reply(result, material, check_initial_availability=True)
+        except NaturalReplyError:
+            # Keep the already validated source if the optional edit is invalid.
+            return reply
+    return reply
 
 
 def preserve_initial_mirrored_source(reply, request):
@@ -8395,7 +8422,7 @@ def preserve_received_answer_reason(reply, request, prepared=None):
         control = thread.control
         questions = control.question_control_context
         question = questions.pending_question
-        if (control.capability_snapshot == 'Q3_PLUS' and question and questions.issued_questions == (question,)
+        if (control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'} and question and questions.issued_questions == (question,)
                 and len(thread.answers) == 1 and not control.admitted_history
                 and not control.interpretation_corrections and not control.frame_feedback_sources
                 and thread.answers[0].source.question_id == question.question_id):

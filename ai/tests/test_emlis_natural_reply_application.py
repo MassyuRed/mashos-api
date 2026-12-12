@@ -3608,7 +3608,7 @@ def test_initial_reception_keeps_original_and_provider_text_on_same_version(
     service = _active_application_owner(monkeypatch, source, None)
     service.natural_questions_enabled = False
     dto = run(service.start(user, parent))
-    expected = preserved if tier == 'free' else raw
+    expected = preserved
     assert dto['state'] == 'COMPLETED'
     assert dto['current_observation']['text'] == expected
     assert run(service.get(user, parent)) == dto
@@ -3617,7 +3617,7 @@ def test_initial_reception_keeps_original_and_provider_text_on_same_version(
     receipt, = (event['payload'] for event in saved['events']
                 if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
     assert receipt['reply']['text'] == expected
-    assert receipt.get('provider_reply_text') == (raw if tier == 'free' else None)
+    assert receipt.get('provider_reply_text') == raw
     assert len(calls) == 1
 
 
@@ -3626,7 +3626,7 @@ def test_initial_reception_keeps_original_and_provider_text_on_same_version(
     ('plus', 'skip', '今はつらいです。', False),
     ('plus', 'skip', 'とてもつらかったんです。', False),
     ('plus', 'stop', 'つらかったんです', False),
-    ('premium', 'skip', 'つらかったんです', False),
+    ('premium', 'skip', 'つらかったんです', True),
 ])
 def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
         natural_case, qdb, monkeypatch, tier, action, memo, uses_closing_turn):
@@ -4087,7 +4087,7 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         assert writer['source_context_version'] == UNSPECIFIED_CONCERN_CONTEXT_VERSION
         assert [record['scope'] for record in writer['records']] == ['CURRENT_INPUT']
         assert '会費' not in messages[-1]['content']
-        reception_voice = tier == 'plus' and (index == 0 or route == 'answer')
+        reception_voice = tier in {'plus', 'premium'} and (index == 0 or route == 'answer')
         assert receipt['recipient_voice_version'] == (
             CURRENT_RECEPTION_VOICE_VERSION if reception_voice else RECIPIENT_VOICE_VERSION)
         assert ('選択欄の強度やカテゴリの名前を読み上げたり' in messages[0]['content']) is reception_voice
@@ -4968,11 +4968,8 @@ def test_distinct_feelings_keep_their_own_subjects_and_tier_on_reread(
     owner.kokoro_comparison_source = None
     saved = run(owner.start(user, parent))
     body = saved['current_observation']['text']
-    if tier == 'premium':
-        assert body == draft
-    else:
-        assert all(part in body for part in expected), body
-        assert '準備' not in body and '前向き' not in body
+    assert all(part in body for part in expected), body
+    assert '準備' not in body and '前向き' not in body
     assert run(owner.get(user, parent)) == saved
     assert saved['original']['memo'] == memo and saved['original']['memo_action'] == action
     wire, = wires

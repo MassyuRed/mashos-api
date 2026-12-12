@@ -673,6 +673,13 @@ def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_p
         assert acl['rows'] == [dict(anon=False, authenticated=False, service_role=True)]
 
     async def get(path, *, params, **_kwargs):
+        if path == '/rest/v1/analysis_observed_artifacts':
+            from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+            assert params['user_id'] == 'eq.' + OWNER
+            saved = db.query("select private_evidence->'graph'->'meaning_review'->$1 as proof "
+                             'from public.analysis_observed_artifacts where id=$2 and user_id=$3',
+                             [REVIEW_KEY, params['id'].removeprefix('eq.'), OWNER])
+            return httpx.Response(200, json=saved['rows'])
         assert path == '/rest/v1/astor_jobs'
         return httpx.Response(200, json=[dict(status='done', job_type='myprofile_latest_refresh_v1')])
 
@@ -1512,6 +1519,10 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
         assert current['report_id'] == prior_id and criteria(current) == criteria(initial)
         if captured:
             assert_detail(monthly=True)
+    sql_script(db, '20261212084000_analysis_paid_comparison_continuity.sql')
+    if captured:
+        # Build on Plus and invalidate the same proof after a plan change.
+        assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
     count_before_counter = notify.await_count
     contrary = save_answer(3, contrary_text) if counteranswer else insert(3, contrary_text)
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
@@ -1523,6 +1534,9 @@ def test_last_counterexample_marks_only_current_read_for_the_same_sources(
     assert set(marker['source_refs']) == set(original_refs) | {contrary}
     assert notify.await_count == count_before_counter
     assert not asyncio.run(service.read_maps(OWNER, limit=1))['items']
+    if captured:
+        assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == dict(month, map_subscription_tier='premium')
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
     assert asyncio.run(service.ensure_map(OWNER, monthly=True, ensure=False)) == month
     if answer is None and counter_source == 'new-record':
         assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
