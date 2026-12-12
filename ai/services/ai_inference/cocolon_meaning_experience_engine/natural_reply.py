@@ -3994,7 +3994,7 @@ def _open_event_reception(memo):
     """Keep a pre-question opening within the reported occasion and reaction."""
     from .emlis_question import (
         _CONTRASTED_EVENT, _CONVERSATION_EVENT, _CONVERSATION_REACTION, _OPEN_REFLECTION, _REGRETTED_CHOICE,
-        _PENDING_CHOICE, _REQUEST_BOUNDARY,
+        _PENDING_CHOICE, _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY,
     )
 
     source = memo.rstrip('。．.！!')
@@ -4039,6 +4039,9 @@ def _open_event_reception(memo):
     else:
         return None
     reaction = _CONVERSATION_REACTION.fullmatch(feeling)
+    if (event and event['quote'] and len(clauses) == 2 and event.end() == len(clauses[0])
+            and not event['link'] and event['ending'] != 'て'):
+        reaction = reaction or _QUOTED_WORD_REACTION.fullmatch(feeling)
     if not reaction or (not event and not reaction['unexplained']):
         return None
     if event and not event['quote'] and (event['link'] or '').startswith(('時', 'とき', '瞬間', '直後')):
@@ -4063,24 +4066,85 @@ def _open_event_reception(memo):
     return lead + re.sub(r'(不安|心配|複雑)だ?$', r'\1な', feeling) + 'のですね。'
 
 
+def _assigned_role_scene(memo, role, lead):
+    timing = memo[role.end('event'):role.start('response')].rstrip('、，,')
+    if role['separate']:
+        timing = 'た' + timing.split('その')[-1]
+    elif timing == 'て':
+        timing = 'たとき'
+    reaction = role['response']
+    for polite, plain in (('りました', 'った'), ('えました', 'えた'), ('しました', 'した')):
+        if reaction.endswith(polite):
+            reaction = reaction.removesuffix(polite) + plain
+            break
+    return f'{lead}{timing}、{reaction}'
+
+
+def _paired_role_feelings(metadata, visible, scene, *, added, before_question):
+    # The writer supplied two separate intensities. Never infer either
+    # from the reaction, the order of the selections or the role itself.
+    details = metadata.get('emotion_details') or ()
+    if len(details) != 2:
+        return None
+    strengths = {item['type']: item['strength'] for item in details}
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    if set(strengths) != {'喜び', '不安'} or not all(value in degree for value in strengths.values()):
+        return None
+    joy, anxiety = degree[strengths['喜び']], degree[strengths['不安']]
+
+    def matches(strength, emotion):
+        mention = re.search(rf'(?:(?P<strong>とても|強い|大きな|かなり)|(?P<weak>少しの?|ちょっと|わずかな))?'
+                            rf'(?:{emotion})', visible)
+        return mention and (mention.lastgroup or 'medium') == strength
+
+    if (not added and not re.search(
+            r'弱々し|初めての挑戦|引き受けた|しくなかった|不安はなかった|喜んでください|強さゆえ|の証|物語って', visible)
+            and matches(strengths['喜び'], r'(?:うれ|嬉)し|喜び') and matches(strengths['不安'], '不安')
+            and not (before_question and re.search(r'[。！？]\s*\S', visible))):
+        return None
+    if before_question:
+        return f'{scene[:-1]}て、{joy}うれしくもあり、{anxiety}不安でもあったのですね。'
+    if strengths['喜び'] == 'strong' and strengths['不安'] == 'weak':
+        return (f'{scene}のですね。とてもうれしかったと聞いて、Emlisもうれしいですし、'
+                '少し不安だったことも心に留めています。')
+    return (f'{scene}のですね。{joy}うれしかったことも、'
+            f'{anxiety}不安だったことも、Emlisに伝わりました。')
+
+
 def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     """A heartbeat alone establishes neither the feeling nor what the role meant."""
     from .emlis_question import _ASSIGNED_ROLE_EVENT, _ASSIGNED_ROLE_RESPONSE
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     emotions = metadata.get('emotions')
-    if emotions not in (['喜び'], ['不安']) or not visible.strip():
+    paired = emotions in (['喜び', '不安'], ['不安', '喜び'])
+    if not visible.strip() or (not paired and emotions not in (['喜び'], ['不安'])):
         return None
+    action = (metadata.get('memo_action') or '').strip()
+    if action:
+        # Join fields only for an explicit reference to the one event.
+        if not memo.startswith('その'):
+            return None
+        memo = re.sub(r'[。．.]$', '', action) + '。' + memo
+        linked = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
+        if not linked or not linked['separate']:
+            return None
     event = _ASSIGNED_ROLE_EVENT.match(memo)
     if not event or not source_context_allows_finite_hints(event[0]):
         return None
     lead = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', event['event'])
     lead = memo[:event.start('event')] + lead
+    added = any(m[0] not in memo for pattern in (_PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING)
+                for m in pattern.finditer(visible))
+    if paired:
+        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
+        if not role or not source_context_allows_finite_hints(memo):
+            return None
+        return _paired_role_feelings(metadata, visible, _assigned_role_scene(memo, role, lead),
+                                     added=added, before_question=before_question)
     selected = emotions[0]
     degree = _selected_emotion_degree(metadata, selected)
     feeling = '不安だった' if selected == '不安' else 'うれしかった'
-    added = any(m[0] not in memo for pattern in (_PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING)
-                for m in pattern.finditer(visible))
     tail = memo[event.end():]
     conditional = re.fullmatch(
         r'(たら[、，,]?(?:胸が高鳴る|(?:胸|心臓)が(?:ドキドキ|どきどき)する|手が震える))と思(?:う|います)。?', tail)
@@ -4105,17 +4169,7 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
             or (not degree and re.search(r'大きな|強い|とても|少し', visible))
             or (before_question and re.search(r'[。！？]\s*\S', visible))):
         return None
-    timing = memo[role.end('event'):role.start('response')].rstrip('、，,')
-    if role['separate']:
-        timing = 'た' + timing.split('その')[-1]
-    elif timing == 'て':
-        timing = 'たとき'
-    reaction = role['response']
-    for polite, plain in (('りました', 'った'), ('えました', 'えた'), ('しました', 'した')):
-        if reaction.endswith(polite):
-            reaction = reaction.removesuffix(polite) + plain
-            break
-    scene = f'{lead}{timing}、{reaction}'
+    scene = _assigned_role_scene(memo, role, lead)
     if concern:
         return (f'{scene}のですね。{concern[1]}、'
                 f'{concern[2] or degree}不安だったことがEmlisにも伝わりました。')
@@ -4147,13 +4201,28 @@ def preserve_plus_initial_separate_action(reply, request):
     separate = (performed and not _PLUS_ACTION_LINK.search(action) and not _PLUS_WRITTEN_ACTION_APPRAISAL.search(action)
                 and _bounded_structural_action_endpoint(action) and source_context_allows_finite_hints(action)
                 and performed['object'] not in memo)
-    if ((not action or separate) and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
-            and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo)):
-        if not action:
-            received = _assigned_role_reception(
-                memo, current, visible, before_question=writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION')
-            if received:
-                return replace(reply, text=received)
+    current_only = (writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
+                    and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo))
+    if current_only:
+        before_question = writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+        received = _assigned_role_reception(memo, current, visible, before_question=before_question)
+        if received:
+            return replace(reply, text=received)
+        if (action and before_question and visible and
+                (_PLUS_PREEMPTED_MEANING.search(visible) or re.search(r'[。！？]\s*\S|重さ|という事実', visible))):
+            from .emlis_question import _CONVERSATION_EVENT, _QUOTED_WORD_REACTION
+
+            # The two fields identify the quoted words and the writer's
+            # reaction. The still-open question is what those words meant.
+            event = _CONVERSATION_EVENT.fullmatch(action)
+            if (event and event['quote'] and not event['link'] and event['ending'] != 'て'
+                    and _QUOTED_WORD_REACTION.fullmatch(memo.rstrip('。．.'))
+                    and source_context_allows_finite_hints(event['lead'])
+                    and not re.search(r'[はがも]', event['lead'])):
+                opening = _open_event_reception(action + '。' + memo)
+                if opening:
+                    return replace(reply, text=opening)
+    if current_only and (not action or separate):
         if (not action and current.get('emotions') == ['不安']
                 and writer.get('response_purpose', {}).get('stage', 'FINAL') == 'FINAL'):
             acknowledgement = _receive_written_request_scope(memo, visible)
@@ -5647,10 +5716,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if free_reception and not records:
         visible = _top_level_text(reply.text)
         if visible is not None:
-            if not (original.get('memo_action') or '').strip():
-                role = _assigned_role_reception((original.get('memo') or '').strip(), original, visible)
-                if role:
-                    return replace(reply, text=role)
+            role = _assigned_role_reception((original.get('memo') or '').strip(), original, visible)
+            if role:
+                return replace(reply, text=role)
             received = _receive_standalone_joy(reply, original, visible)
             if received != reply:
                 return received

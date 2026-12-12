@@ -2802,11 +2802,11 @@ def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=Non
         # a changed schema state can change the legal continuations.
         raw = prefixes[row](0, sent)
         if len(raw) >= 4096:
-            snapshot = tuple(raw)
             cached = last_large[row]
-            if cached is not None and cached[0] == snapshot:
+            if cached is not None and cached[0] == raw:
                 previous[row] = cached[1]
                 return cached[2]
+            snapshot = raw.copy() if type(raw) is list else tuple(raw)
             valid = [token for token in snapshot if token not in invalid_tokens]
             if not valid:
                 raise _PairDoesNotFit(started=True)
@@ -2953,7 +2953,7 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
                         # At the first Piece turn, use an already complete
                         # quartet. Never wait for pending owners to join.
                         pick = next((row for row in waiting if row.lane == 'piece' and
-                                     row.cohort is not None and len(row.cohort) == 4), piece)
+                                     row.cohort is not None and len(row.cohort) >= 4), piece)
             elif (ordinary and len(ordinary.cohort) > 4 and last_ordinary < ordinary.arrived
                   and last_compact >= oldest.arrived and completed_quartet >= oldest.arrived):
                 # The first two short turns can finish in either order.
@@ -3016,6 +3016,8 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
         service = 10.5
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
+    if pick.lane == 'piece' and pick.cohort is not None and len(pick.cohort) > 4:
+        service = 15.0  # preserve Plus time even if the wider pass has to split
     plus_seconds = 0.0
     for count, row in enumerate(plus, 1):
         # Keep each pair's reserve if the cohort needs to split. In
@@ -3377,8 +3379,24 @@ def _wide_piece_check(messages, width, context_tokens):
             raise _PairDoesNotFit(fallback_rows=2)
         sources.add(source_id)
         three_slots |= len(material['control']['field_slots']) == 3
+    if len(messages) > 4:
+        return partial(_large_piece_options, len(messages), width, context_tokens=context_tokens,
+                       three_slots=three_slots)
     return partial(_wide_piece_options, len(messages), width, context_tokens=context_tokens,
                    three_slots=three_slots)
+
+
+def _large_piece_options(count, width, free_bytes, context_tokens, *, three_slots):
+    # At most two quartets of KV state, but only one 4096-token prefill
+    # block at a time. Preserve the original per-row input and output bounds.
+    if (not 5 <= count <= 8 or not 0 < width <= (2432 if three_slots else 2304)
+            or free_bytes < 11 * (1 << 29)):
+        raise _PairDoesNotFit(fallback_rows=4)
+    budget = min(2048, 20480 // count - width, context_tokens - width)
+    if budget < 128:
+        raise _PairDoesNotFit(fallback_rows=4)
+    chunk = 64 * (4096 // (64 * count))
+    return budget, {'prefill_chunk_size': chunk} if width > chunk else {}
 
 
 def _wide_piece_options(count, width, free_bytes, context_tokens, *, three_slots=False):
@@ -3497,6 +3515,19 @@ class _NaturalPairGate:
         self.condition = threading.Condition()
         self.open_group = None
 
+    def _collect(self, group, until):
+        # Called under the gate condition. A quiet lane should not spend the
+        # entire burst window waiting for work. Each arrival can keep it open
+        # for another 80 ms, never beyond the original absolute deadline.
+        if not (isinstance(self.gpu_lock, _GenerationQueue) and self.gpu_lock.mixed_service_deadlines):
+            self.condition.wait_for(lambda: len(group) == self.max_rows, max(0, until - time.monotonic()))
+            return
+        while len(group) < self.max_rows:
+            size = len(group)
+            remaining = until - time.monotonic()
+            if remaining <= 0 or not self.condition.wait_for(lambda: len(group) > size, min(.080, remaining)):
+                break
+
     def submit(self, messages, seconds):
         ticket = Future()
         arrived = time.monotonic()
@@ -3510,6 +3541,7 @@ class _NaturalPairGate:
             group.append((messages, ticket, admit_by))
             if len(group) == self.max_rows:
                 self.open_group = None
+            if not leader:
                 self.condition.notify_all()
         if leader:
             acquired = False
@@ -3522,15 +3554,13 @@ class _NaturalPairGate:
                     # short foreground work is already able to start.
                     def collect():
                         with self.condition:
-                            self.condition.wait_for(lambda: len(group) == self.max_rows,
-                                max(0, min(arrived + self.window, admit_by) - time.monotonic()))
+                            self._collect(group, min(arrived + self.window, admit_by))
                     acquired = self.gpu_lock.acquire_after_collection(collect, admit_by, **hints)
                 else:
                     acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()), **hints)
                 with self.condition:
                     if acquired and not self.collect_before_lock:
-                        self.condition.wait_for(lambda: len(group) == self.max_rows,
-                            max(0, min(arrived + self.window, admit_by) - time.monotonic()))
+                        self._collect(group, min(arrived + self.window, admit_by))
                     if self.open_group is group:
                         self.open_group = None
                 if acquired:
@@ -3610,7 +3640,7 @@ class _NaturalPairGate:
                 if len(results) != len(group) or any(type(text) is not str or finish not in valid
                                                      for text, finish in results):
                     raise ValueError('natural_pair_result_invalid')
-                if (self.profile == 'piece' and len(results) == 4 and isinstance(self.gpu_lock, _GenerationQueue)
+                if (self.profile == 'piece' and len(results) >= 4 and isinstance(self.gpu_lock, _GenerationQueue)
                         and all(finish == 'stop' for _, finish in results)):
                     self.gpu_lock.note_completed_piece_quartet()
                 batch_id = uuid.uuid4().hex
@@ -3643,7 +3673,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
                  plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
                  piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
-                 ordinary_free_eight=False, plus_initial_eight=False):
+                 ordinary_free_eight=False, plus_initial_eight=False, piece_eight=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3706,8 +3736,10 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                                   profile='piece', lane='piece') if piece_pair_window_ms else None)
     if type(piece_four) is not bool or (piece_four and not piece_gate):
         raise ValueError('piece_four_requires_piece_pairing')
+    if type(piece_eight) is not bool or (piece_eight and not piece_four):
+        raise ValueError('piece_eight_requires_four')
     wide_piece_gate = (_NaturalPairGate(generate, lock, piece_pair_window_ms / 1000, natural_queue_seconds,
-        deadline, profile='piece', lane='piece', max_rows=4) if piece_four else None)
+        deadline, profile='piece', lane='piece', max_rows=8 if piece_eight else 4) if piece_four else None)
     served = 0
 
     class Handler(BaseHTTPRequestHandler):
@@ -4259,7 +4291,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
         rows = [encode(conversation) for conversation in messages]
-        if len(rows) not in (range(2, 5) if piece else range(2, 21)) or any(
+        if len(rows) not in (range(2, 9) if piece else range(2, 21)) or any(
                 set(row) != {'input_ids', 'attention_mask'} for row in rows):
             raise _PairDoesNotFit()
         width = max(row['input_ids'].shape[1] for row in rows)
@@ -4294,7 +4326,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                 piece_json_parser(conversation, tokenizer_data.tokenizer_alphabet)) for conversation in messages]
             indices = partial(torch.tensor, dtype=torch.long, device=model.device)
             options.update(prefix_allowed_tokens_fn=_piece_pair_prefix(
-                prefixes, width, eos, invalid_json_tokens, make_indices=indices if len(rows) > 2 else None), eos_token_id=eos_ids)
+                prefixes, width, eos, invalid_json_tokens, make_indices=indices), eos_token_id=eos_ids)
         try:
             with torch.inference_mode():
                 batch = {}
@@ -4488,7 +4520,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                 generation_stage('resuming_optional_edge_closed')
                 result = decode_to(dict(input_ids=recalled.unsqueeze(0),
                     attention_mask=torch.cat((encoded['attention_mask'], torch.ones_like(seeded)), dim=-1)), remaining)
-        tokens = result[0, count:]
+        tokens = result[0, count:].tolist()
         eos = tokenizer_data.eos_token_id if use_semantic_json else model.generation_config.eos_token_id
         eos = eos if isinstance(eos, list) else [eos]
         finish = "stop" if len(tokens) and int(tokens[-1]) in eos and not stopping.expired else "length"
@@ -4540,6 +4572,8 @@ def main():
     parser.add_argument("--piece-pair-window-ms", type=int, default=0)
     parser.add_argument('--piece-four', action='store_true',
                         help='Group up to four compatible original-memo Pieces with bounded prefill.')
+    parser.add_argument('--piece-eight', action='store_true',
+                        help='Allow up to eight original-memo Pieces with quartet fallback.')
     parser.add_argument("--adapter")
     parser.add_argument("--adapter-weights-sha256")
     parser.add_argument("--adapter-config-sha256")
@@ -4583,6 +4617,8 @@ def main():
         parser.error('Plus eight requires the four-row fallback')
     if args.plus_initial_pair and not args.natural_pair_window_ms:
         parser.error('Plus initial batching requires natural pairing')
+    if args.piece_eight and not args.piece_four:
+        parser.error('Piece eight requires the four-row fallback')
     if args.piece_four and not (args.qwen_9b and args.piece_pair_window_ms):
         parser.error('four-row Piece requires the pinned 9B service and Piece pairing')
     if (args.compact_free_four or args.compact_free_max_rows or args.ordinary_free_four) and not args.natural_pair_window_ms:
@@ -4705,7 +4741,7 @@ def main():
         plus_initial_four=args.plus_initial_four, plus_initial_eight=args.plus_initial_eight,
         foreground_deadlines=args.foreground_deadlines, ordinary_free_four=args.ordinary_free_four,
         ordinary_free_eight=args.ordinary_free_eight,
-        piece_four=args.piece_four, mixed_service_deadlines=args.mixed_service_deadlines,
+        piece_four=args.piece_four, piece_eight=args.piece_eight, mixed_service_deadlines=args.mixed_service_deadlines,
         prefer_ready_piece_four=args.prefer_ready_piece_four,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))
     server.timeout = 1

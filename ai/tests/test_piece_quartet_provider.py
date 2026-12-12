@@ -316,3 +316,47 @@ def test_piece_indices_are_row_local_and_refreshed_on_changed_tokens():
     with pytest.raises(provider._PairDoesNotFit):
         allow(1, [43, 4])
     assert first[-1] == 4999
+
+
+def test_eight_pieces_keep_each_schema_and_split_on_low_memory(monkeypatch):
+    monkeypatch.setattr(provider, "_PIECE_WIDE_WRITER_SHA256", sha256(SYSTEM.encode()).hexdigest())
+    packets = [piece_packet(f"person-{i}", slots=1+i%3) for i in range(8)]
+    rows = [packet["messages"] for packet in packets]
+    minimum = 11 * (1 << 29)
+    for count in range(5, 9):
+        budget, opts = provider._wide_piece_check(rows[:count], 2432, 8192)(minimum)
+        assert count * (2432 + budget) <= 20480 and budget >= 128
+        assert count * opts["prefill_chunk_size"] <= 4096
+    for width, context, free in [(2433, 8192, minimum), (2371, 2498, minimum), (2371, 8192, minimum-1)]:
+        with pytest.raises(provider._PairDoesNotFit) as exc:
+            provider._wide_piece_check(rows, width, context)(free)
+        assert exc.value.fallback_rows == 4
+    with pytest.raises(provider._PairDoesNotFit):
+        provider._wide_piece_check(rows[:7]+rows[:1], 2000, 8192)
+    gen = FakePiece()
+    handler = provider.make_handler(gen, api_key="analysis-test", model_name="analysis", deadline=float("inf"),
+        max_requests=0, piece_pair_window_ms=450, piece_four=True, piece_eight=True,
+        natural_reply={"model_name": provider.QWEN_9B_NATURAL_ALIAS, "api_key": "natural-test"})
+    with provider._ServingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            replies = parallel(server.server_port, packets)
+            assert_bodies(packets, replies)
+            assert all(reply[1]['X-Emlis-Batch-Size'] == '8' for reply in replies)
+            paired = gen.piece_pair
+            def limited(messages, end):
+                if len(messages) > 4:
+                    provider._wide_piece_check(messages, 2371, 8192)(minimum-1)
+                return paired(messages, end)
+            gen.piece_pair = limited
+            # The gate holds a bound method, replace it before the next handler is created.
+            second = provider.make_handler(gen, api_key="analysis-test", model_name="analysis", deadline=float("inf"),
+                max_requests=0, piece_pair_window_ms=450, piece_four=True, piece_eight=True,
+                natural_reply={"model_name": provider.QWEN_9B_NATURAL_ALIAS, "api_key": "natural-test"})
+            server.RequestHandlerClass = second
+            assert_bodies(packets, parallel(server.server_port, packets))
+            assert [len(batch) for batch in gen.batches] == [8, 4, 4]
+        finally:
+            server.shutdown()
+            thread.join(2)

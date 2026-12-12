@@ -323,3 +323,31 @@ def test_plus_collection_yields_to_free_but_not_a_new_map(monkeypatch):
     assert queue.collecting_plus == 0
     assert queue.acquire(blocking=False, map_phase=True)
     queue.release()
+
+
+def test_quiet_collection_closes_early_but_a_burst_can_keep_growing(monkeypatch):
+    queue = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    clock = [20.]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    def model(*args):
+        raise AssertionError('collection only')
+    model.natural_pair = None
+    gate = provider._NaturalPairGate(model, queue, .5, 60, float('inf'), max_rows=20, lane='compact')
+    group = [object()]
+    calls = []
+    def wait(test, timeout):
+        assert 0 < timeout <= .080 and not test()
+        calls.append(timeout)
+        if len(calls) <= 3:
+            clock[0] += .04
+            group.append(object())
+            return test()
+        clock[0] += timeout
+        return False
+    monkeypatch.setattr(gate.condition, 'wait_for', wait)
+    gate._collect(group, 20.5)
+    assert len(group) == 4 and len(calls) == 4 and clock[0] < 20.21
+    gate._collect(group, 20.22)
+    assert abs(clock[0] - 20.22) < .0001
+    gate._collect(group, 20.22)
+    assert len(calls) == 5

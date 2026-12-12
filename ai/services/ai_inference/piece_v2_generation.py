@@ -486,6 +486,13 @@ _SHORT_MEMO_PAST_ACTION = re.compile(r'(?P<activity>[一-龥々]{2,8})し(?:た|
 # paragraph break may delimit these readings without a typed full stop.
 _SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
     r'(?P<argument>[一-龥々ぁ-んァ-ヴー]{1,24}?)(?:を(?:見|消し)|には?入り)(?:ました|ませんでした)\Z')
+# A line break can also end a plain past account. Require an overt case
+# argument and an inflected stem, not just a final た or だ. Keep the noun
+# for comparison with the action field; this never licenses a rewrite.
+_SHORT_MEMO_PLAIN_PAST = re.compile(
+    r'(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへとでが][ \t　]*'
+    r'(?:[一-龥々]{1,8}(?:[いっしえけげせぜてねべめれきぎり]た|[いん]だ|'
+    r'わった|ってきた)|[見寝来着居出煮得]た)\Z')
 # A diary paragraph can end in a present feeling, a wish (including its
 # negative) or a contracted aspect. This only admits literal retention.
 # Require a stem so that a stranded particle or a bare たい cannot finish it.
@@ -551,6 +558,9 @@ def _short_memo_written_argument(sentence, *, thought=False):
             return None
         if _SHORT_MEMO_PLAIN_END.search(line) or _SHORT_MEMO_STATE.fullmatch(line):
             return line
+        past = _SHORT_MEMO_PLAIN_PAST.search(line)
+        if past and not re.search(r'(?:何|なに|なん)(?:が|に|へ|と)', line):
+            return past['argument']
         contracted = _SHORT_MEMO_CONTRACTION.search(line)
         # Use the existing stem check only. Neither the omitted い nor a
         # full stop is inserted into the author's text; てない stays negative.
