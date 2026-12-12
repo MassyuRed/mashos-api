@@ -6848,13 +6848,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                                     for root in roots if root['field'] in records)
                 known_titles = {axis['title'] for axis in axes}
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
-                                consumed=occupied, allow_unpunctuated_reason=ordinary_reading != 'original',
-                                allow_written_time=ordinary_reading in ('written_time', 'written_order', 'role_appraisal',
-                                                                       'field_time', 'shared_actor'),
-                                allow_written_order=ordinary_reading in ('written_order', 'role_appraisal', 'field_time', 'shared_actor'),
-                                allow_role_appraisal=ordinary_reading in ('role_appraisal', 'field_time', 'shared_actor'),
-                                allow_field_time=ordinary_reading in ('field_time', 'shared_actor'),
-                                allow_shared_actor=ordinary_reading == 'shared_actor')
+                                consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
                 if retained_axes is not None:
                     retained_axes.extend((entry['visible'], dict(witnessed_ordinary_structure=entry))
@@ -8002,6 +7996,19 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
     return prepare_messages(guided, version=wire_version)
 
 
+# The same ordered options select both the request and the interpretation
+# of its saved receipt. Earlier requests retain their prior reading.
+_ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
+                             'field_time', 'shared_actor', 'wish_action')
+
+
+def _ordinary_reading_options(reading):
+    if reading == 'original':
+        return {}
+    end = _ORDINARY_READING_OPTIONS.index(reading) + 1
+    return {'allow_' + key: True for key in _ORDINARY_READING_OPTIONS[:end]}
+
+
 def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, messages, *, wire_version=None):
     """Offer source-bound RELATIONS guidance newest first, with older receipts reproducible."""
     if prepared.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE:
@@ -8014,27 +8021,25 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     from .ordinary_structure_evidence import ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
-    original = ordinary_structure_candidates(prepared, material, nodes)
-    unpunctuated = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True)
-    timed = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
-                                          allow_written_time=True)
-    ordered = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
-                                            allow_written_time=True, allow_written_order=True)
-    appraised = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
-                                              allow_written_time=True, allow_written_order=True,
-                                              allow_role_appraisal=True)
-    field_time = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
-                                                allow_written_time=True, allow_written_order=True,
-                                                allow_role_appraisal=True, allow_field_time=True)
-    # A role interpretation must have been quoted as SELF. Most maps
-    # have no such passage and need no additional scan of the source.
-    shared = field_time
-    if any(re.search('係|担当|役', root['quote']) for node in nodes if node['perspective'] == 'SELF'
-           for unit in node['units'] for root in unit['evidence']):
-        shared = ordinary_structure_candidates(prepared, material, nodes, allow_unpunctuated_reason=True,
-                                               allow_written_time=True, allow_written_order=True,
-                                               allow_role_appraisal=True, allow_field_time=True, allow_shared_actor=True)
-    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared):
+
+    def candidates(reading):
+        return ordinary_structure_candidates(prepared, material, nodes, **_ordinary_reading_options(reading))
+
+    original = candidates('original')
+    unpunctuated = candidates('unpunctuated_reason')
+    timed = candidates('written_time')
+    ordered = candidates('written_order')
+    appraised = candidates('role_appraisal')
+    field_time = candidates('field_time')
+    self_roots = [root for node in nodes if node['perspective'] == 'SELF'
+                  for unit in node['units'] for root in unit['evidence']]
+    shared = candidates('shared_actor') if any(re.search('係|担当|役', root['quote']) for root in self_roots) else field_time
+    # A comparison requires two distinct fields. Repeated evidence for
+    # the same thought should not incur another scan of the entire map.
+    wish_fields = {root['field'] for root in self_roots
+                   if 'を' in root['quote'] and re.search('たい|たかった', root['quote'])}
+    wished = candidates('wish_action') if len(wish_fields) >= 2 else shared
+    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8056,12 +8061,19 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
     field_guidance = ('思考欄の末尾が「ときは」「時は」「前は」「後は」で、行動欄の冒頭に本人の行動が続く場合は、'
                       '両欄の言葉を同じ記録内で照合します。時点を理由に置き換えず、行動の肯定と否定を保ちます。')
+    shared_guidance = ('行動欄で主語を繰り返していないときは、両欄で本人について述べていることと、'
+                       '本人が捉えた役割と同じ対象・動作が明記されたことを確かめ、実行と非実行を区別します。')
     for reading, admitted, guidance in (
+        ('wish_action', wished and wished != shared,
+         unpunctuated_guidance + timed_guidance + ordered_guidance
+         + (appraisal_guidance if appraised != ordered or shared != field_time else '')
+         + (field_guidance if field_time != appraised else '')
+         + (shared_guidance if shared != field_time else '')
+         + '同じ希望がある二つの記録では、行動欄で実際にしたこととしなかったことを比較します。'
+           '希望だけを実行の根拠にせず、行動が違った理由は書き足しません。'),
         ('shared_actor', shared and shared != field_time,
          unpunctuated_guidance + timed_guidance + ordered_guidance + appraisal_guidance
-         + (field_guidance if field_time != appraised else '')
-         + '行動欄で主語を繰り返していないときは、両欄で本人について述べていることと、'
-           '本人が捉えた役割と同じ対象・動作が明記されたことを確かめ、実行と非実行を区別します。'),
+         + (field_guidance if field_time != appraised else '') + shared_guidance),
         ('field_time', field_time and field_time != appraised,
          unpunctuated_guidance + timed_guidance + ordered_guidance
          + (appraisal_guidance if appraised != ordered else '') + field_guidance),

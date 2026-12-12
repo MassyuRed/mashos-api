@@ -301,7 +301,77 @@ def test_role_with_omitted_action_pronoun_needs_both_self_passages_and_matching_
         assert not axes
 
 
+WISH_ACTIONS = (
+    ('朝は写真を撮りたかった。', '写真を撮りました。'),
+    ('夕方も写真を撮りたかった。', '写真を撮りませんでした。'),
+)
+
+
+@pytest.mark.parametrize('variant', (
+    'written', 'plain', 'self', 'different_topic', 'different_action', 'different_object',
+    'other_actor', 'other_wisher', 'speculative', 'reported', 'wish_only', 'intended', 'two_negative',
+    'missing_action', 'missing_thought', 'partial', 'observed', 'unknown', 'planned', 'wish_on_action', 'disputed',
+))
+def test_wishes_only_compare_separate_matching_self_actions_with_distinct_polarities(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    records = {
+        'plain': (('手紙を書きたい。', '手紙を書かなかった。'), ('手紙を書きたかった。', '手紙を書いた。')),
+        'self': (('朝は私は本を読みたいです。', '私は本を読んだ。'), ('本を読みたかったです。', '本を読みませんでした。')),
+    }.get(variant, WISH_ACTIONS)
+    snapshot = source_snapshot(2, tier='plus')
+    for member, (thought, action) in zip(snapshot['members'], records, strict=True):
+        member['original'].update(memo=thought, memo_action=action)
+    first = snapshot['members'][0]['original']
+    first['memo'] = {
+        'different_topic': '動画を撮りたい。',
+        'other_wisher': '同僚は写真を撮りたかった。',
+        'speculative': 'たぶん写真を撮りたかった。',
+        'reported': '写真を撮りたかったと聞いた。',
+    }.get(variant, first['memo'])
+    first['memo_action'] = {
+        'different_topic': '動画を撮った。',
+        'different_action': '写真を送った。',
+        'different_object': '動画を撮った。',
+        'other_actor': '友人が写真を撮りました。',
+        'wish_only': '写真を撮りたい。',
+        'intended': '写真を撮ることにした。',
+        'two_negative': '写真を撮らなかった。',
+    }.get(variant, first['memo_action'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        action = field['field_path'] == 'memo_action'
+        if (action and variant == 'missing_action') or (not action and variant == 'missing_thought'):
+            continue
+        quote = field['text']
+        if variant == 'partial' and action:
+            quote = quote[:2]
+        mode = 'PERSON_WISH'
+        if action:
+            mode = {'planned': 'DECIDED_PLAN', 'wish_on_action': 'PERSON_WISH'}.get(variant, 'RECORDED')
+        perspective = 'OBSERVED_INTERACTION' if variant == 'observed' and action else 'SELF'
+        nodes.append(dict(node_id=f"n{field['field']}", perspective=perspective, units=[
+            dict(source_mode=mode, unknowns=['本人か不明'] if variant == 'unknown' else [],
+                 evidence=[dict(field=field['field'], quote=quote)])]))
+        if variant == 'disputed' and not action:
+            nodes.append(dict(nodes[-1], node_id=f"other{field['field']}", perspective='OBSERVED_INTERACTION'))
+    assert not ordinary_structure_candidates(prepared, material, nodes)
+    axes = ordinary_structure_candidates(prepared, material, nodes, allow_wish_action=True)
+    if variant in ('written', 'plain', 'self'):
+        axis, = axes
+        assert axis['visible']['scope'] == 'across_records'
+        for thought, action in records:
+            assert thought.rstrip('。') in axis['visible']['description']
+            assert action.removeprefix('私は').rstrip('。') in axis['visible']['description']
+    else:
+        assert not axes
+
+
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('wish_action', WISH_ACTIONS, '同じ希望がある二つの記録では、'),
     ('shared_actor', SHARED_ROLE_ACTIONS, '行動欄で主語を繰り返していないときは、'),
     ('field_time', FIELD_TIMES, '両欄の言葉を同じ記録内で照合します。'),
     ('written_time', tuple((text, '') for text in WRITTEN_TIMES), '時点の条件から理由や動機を決めません。'),
@@ -349,6 +419,13 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         if phase == 'RELATIONS':
             assert (guidance in body['messages'][0]['content']) is read_temporal_connection
             authored.setdefault('primary_structures', [])
+            if reading == 'wish_action':
+                # Even when a model supplies a cause, the two source fields
+                # only establish a shared wish and different recorded actions.
+                authored['primary_structures'] = [dict(
+                    anchors=['n1.u1.e1', 'n1.u2.e1', 'n2.u1.e1', 'n2.u2.e1'], scope='self_report',
+                    decision_factor='不安の強さ', criterion='不安が強いと行動を抑制する',
+                    case_reading='夕方は不安が強いため行動しなかった', heading='不安による選択')]
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
             choices=[dict(finish_reason='stop', message=dict(role='assistant', content=json.dumps(authored)))]))
 
@@ -366,9 +443,13 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         assert saved['map_context']['mapped_count'] == 2
         axis, = saved['meta']['overview']['primary_structures']
         assert axis['scope'] == 'across_records'
+        if reading == 'wish_action':
+            assert '不安' not in json.dumps(saved['meta'], ensure_ascii=False)
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading not in ('role_appraisal', 'shared_actor'):
+            if reading == 'wish_action':
+                expected = f'「{thought.rstrip("。")}」という記録では、{action}'
+            elif reading not in ('role_appraisal', 'shared_actor'):
                 expected = expected.replace('私は', '')
             assert expected in axis['description']
         assert 'ため' not in axis['description']
@@ -395,6 +476,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
+    ('shared_actor', 'wish_action'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -413,6 +495,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = WRITTEN_ROLE_APPRAISALS + FIELD_TIMES
     if fresh_reading == 'shared_actor':
         records = FIELD_TIMES + SHARED_ROLE_ACTIONS
+    if fresh_reading == 'wish_action':
+        records = SHARED_ROLE_ACTIONS + WISH_ACTIONS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)

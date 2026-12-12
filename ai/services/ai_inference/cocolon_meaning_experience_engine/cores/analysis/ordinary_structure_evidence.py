@@ -32,6 +32,9 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
+    if choice.kind == 'wish_action':
+        ending = '' if action.endswith(('ました', 'ませんでした')) else 'と書いています'
+        return f'「{context}」という記録では、{action}{ending}。'
     if choice.kind == 'role_appraisal':
         if action.endswith(('ました', 'ませんでした')):
             return f'{context}。{action}。'
@@ -112,6 +115,10 @@ def _structure(comparison, choices):
             title = f'{topic}と思った二つの場面'
             criterion = f'どちらの場面でも、{topic}という目的をもって行動しています。'
             connection = ('SHARED_MEANING', '二つの行動に共通して書いた目的')
+        elif mode == 'wish_action':
+            title = f'{topic}と思った二つの場面'
+            criterion = f'{topic}という気持ちは共通していますが、実際の行動は異なりました。'
+            connection = ('CONTEXT_CONTRAST', '同じ希望に対する行動の違い')
         elif mode == 'role_appraisal':
             title = f'{topic}の捉え方と行動'
             criterion = f'{topic}をどう捉えたかと、その場で取った行動が二つの記録にあります。'
@@ -134,7 +141,7 @@ def _structure(comparison, choices):
                     link = '' if context.endswith(('たくて', 'ために', 'ように')) else 'ため'
                     cases.append(f'{context}{link}、そうしたと書いた場面があります。')
             description = criterion + ''.join(cases)
-        elif mode in ('topic', 'role_appraisal'):
+        elif mode in ('topic', 'role_appraisal', 'wish_action'):
             if all(choice.kind == 'observed_after' and _CALM_OUTCOME.search(choice.condition) for choice in choices):
                 criterion += 'どちらの記録にも、その後の落ち着きが書かれています。'
             description = criterion + ''.join(scene[2] for scene in scenes)
@@ -162,7 +169,7 @@ def _structure(comparison, choices):
 
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
-                                  allow_field_time=False, allow_shared_actor=False):
+                                  allow_field_time=False, allow_shared_actor=False, allow_wish_action=False):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -176,6 +183,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     original_sentences = _semantic_display_sentences(source_material)
     blocked = defaultdict(list)
     self_passages = set()
+    wish_passages, disputed = set(), set()
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
         if (node['perspective'] != 'SELF' or unit['source_mode'] in ('PERSON_WISH', 'DECIDED_PLAN')
                 or unit['unknowns']):
@@ -183,6 +191,17 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         elif allow_shared_actor and (unit['source_mode'] == 'RECORDED'
                 or field['field_path'] == 'memo' and unit['source_mode'] == 'PERSON_JUDGMENT'):
             self_passages.add((field['field'], quote.strip(_STOPS)))
+        if allow_wish_action:
+            # A wish is evidence of desire in the thought field only. The
+            # separate action must itself have been read as a recorded fact.
+            if (node['perspective'] == 'SELF' and not unit['unknowns']
+                    and (unit['source_mode'] == 'RECORDED' or (field['field_path'] == 'memo'
+                         and unit['source_mode'] in ('PERSON_WISH', 'PERSON_JUDGMENT')))):
+                wish_passages.add((field['field'], quote.strip(_STOPS)))
+            else:
+                disputed.add(field['field'])
+    if disputed:
+        wish_passages = {passage for passage in wish_passages if passage[0] not in disputed}
     if allow_shared_actor and blocked:
         self_passages = {passage for passage in self_passages if passage[0] not in blocked}
 
@@ -190,7 +209,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     for choice in ordinary_choices(source, source_material, allow_unpunctuated_reason=allow_unpunctuated_reason,
                                    allow_written_time=allow_written_time, allow_written_order=allow_written_order,
                                    allow_role_appraisal=allow_role_appraisal, allow_field_time=allow_field_time,
-                                   self_passages=self_passages):
+                                   self_passages=self_passages, wish_passages=wish_passages):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -211,6 +230,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     occupied = set(consumed)
     topics, common = defaultdict(list), defaultdict(list)
     for choice in choices:
+        if choice.wish_and_performed is not None:
+            topics['wish_action', choice.wish_and_performed[0]].append(choice)
+            continue
         if choice.role_appraisal is not None:
             topics['role_appraisal', choice.role_appraisal[0]].append(choice)
             continue
@@ -228,6 +250,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                     or not ({(left.record, left.action, left.condition), (right.record, right.action, right.condition)}
                             & novel_paths)
                     or (mode == 'topic' and same_context) or (mode in ('outcome', 'purpose') and same_action)
+                    or (mode == 'wish_action' and left.wish_and_performed[1] == right.wish_and_performed[1])
                     or (mode == 'role_appraisal' and _primary_structure_text_key(left.role_appraisal[1])
                         == _primary_structure_text_key(right.role_appraisal[1]))):
                 continue
@@ -237,7 +260,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             used.update((left.record, right.record))
             break
     for choice in choices:
-        if (choice.kind == 'role_appraisal' or choice.record in used or choice.record in occupied
+        if (choice.kind in ('role_appraisal', 'wish_action') or choice.record in used or choice.record in occupied
                 or (choice.record, choice.action, choice.condition) not in novel_paths):
             continue
         if (entry := _structure(None, (choice,))) is None:
