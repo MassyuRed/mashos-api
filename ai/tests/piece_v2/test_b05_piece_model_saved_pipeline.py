@@ -25,6 +25,13 @@ from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_re
      '友達と初めて釣りに行った。魚は釣れなかった。\n\n少し悔しかった。次は大物を釣りたい。'),
     ('今日は散歩した。\r\n公園で鳥を見た。\r\n久しぶりに写真を撮った。\r\n楽しかった。\r\n次は海に行きたい。', '',
      '今日は散歩した。公園で鳥を見た。\n\n久しぶりに写真を撮った。楽しかった。\n\n次は海に行きたい。'),
+    ('もう動きたくないな', '', 'もう動きたくないな'),
+    ('もう寝たいな', '', 'もう寝たいな'),
+    ('明日ゆっくり休もう', '', '明日ゆっくり休もう'),
+    ('早く寝ようと思う', '', '早く寝ようと思う'),
+    ('今夜は寝たいな', '', '今夜は寝たいな'),
+    ('少し休もうかな', '', '少し休もうかな'),
+    ('明日は休もうと思ってる', '', '明日は休もうと思ってる'),
     ('テスト', '', 'テスト'),
     ('テスト。', '', 'テスト。'),
     ('散歩した', '', '散歩した'),
@@ -1774,6 +1781,7 @@ def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch,
     ('また友達と話したい。', '駅で切符を買った。'),
     ('また友達と話したい', '駅で切符を買った。'),
     ('明日も友人と話したいな！', ''),
+    ('今日は仕事で疲れた。もう動きたくないな', ''),
     ('もう一度家族と話したい！', '駅で切符を買った。'),
     ('今夜は上司と話したくないな！', '駅で切符を買った。'),
     ('友達と話して、少し安心した', '駅で切符を買った。'),
@@ -1860,4 +1868,38 @@ def test_preserve_whole_diary_and_independent_action(saved_piece_db, monkeypatch
 ])
 def test_preserve_whole_diary_rejects_missing_links_and_rewrites(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    '今日は疲れた\n明日ゆっくり休もう', '今日は眠い\nもう寝よう', '早く寝よう', '明日休もう',
+    '今夜早く寝よう。', '今日は疲れた\n今夜は早く寝ようと思う', '肩が痛い。もう動きたくないな。',
+    '今日は疲れた〜\n早く寝たい', '今日は疲れた･･･\n明日は休もう', '肩が痛い...\n明日は休もう',
+    '今日は疲れた～\n早く寝たい', '今日は疲れた・・・\n明日は休もう', '今日は疲れた‥\n早く寝たい',
+    '少し休もうかな', '明日は休もうと思ってる', 'もう動きたくないな', '今夜は寝たいな',
+    '今夜、ゆっくり休もうと思っています。', 'もう寝たいな。', '今日は疲れた。\n明日、ゆっくり休もう。',
+])
+def test_spoken_plan_and_wish_keep_the_authored_words(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '駅で切符を買った。', None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('今日は疲れた\n明日、ゆっくり休もう', '公園で休んだ。', None),
+    ('今日は眠い\nもう寝よう', '布団で寝た。', None),
+    ('今日は疲れた\n明日、ゆっくり休もうか', '駅で切符を買った。', None),
+    ('今日は疲れた\n明日、休もうと聞いた', '駅で切符を買った。', None),
+    ('肩が痛い。もう動きたくないな。', '駅で切符を買った。', ['肩が痛い。もう動きたいな。']),
+    ('肩が痛い。もう動きたくないな。', '駅で切符を買った。', ['肩が痛い。もう動きたくない。']),
+    ('仕事が終わった。少し疲れて...', '駅で切符を買った。', None),
+    ('今日は眠いので...\n明日は休もう', '駅で切符を買った。', None),
+    ('今日は疲れた〜\n早く寝たい', '駅で切符を買った。', ['今日は疲れた', '早く寝たい']),
+    ('肩が痛い。もう寝たいな。', '布団で寝た。', None),
+    ('少し休もうかな', '駅で切符を買った。', ['少し休もう']),
+    ('少し休もうかな', '家で休んだ。', None),
+    ('少し休もうかな？', '駅で切符を買った。', None),
+])
+def test_spoken_plan_does_not_change_or_lose_an_action(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)

@@ -71,14 +71,32 @@ def _pair(axis, edge, pair):
     left, right = [node['title'] for node in pair]
     if edge['relation_kind'] == 'SHARED_MEANING':
         goal = re.fullmatch('どちらの場面でも「([^「」\\n]{1,80})」と目的を書いています。', axis['criterion'])
-        if (goal and left != right and edge['label'] == '二つの行動に共通して書いた目的'
-                and all(n['explanation'] == f"{goal[1]}、{_recorded_action(n)}" for n in pair)):
-            return '行動の目的', [goal[1]] * 2, (
+        wish = re.fullmatch(r'どちらの場面でも、([^「」\n]{1,78}たい)という目的をもって行動しています。', axis['criterion'])
+        clause = goal[1] if goal else wish[1][:-2] + 'たくて' if wish else None
+        if (clause and left != right and edge['label'] == '二つの行動に共通して書いた目的'
+                and all(n['explanation'] == f"{clause}、{_recorded_action(n)}" for n in pair)):
+            purpose = goal[1] if goal else wish[1]
+            return '行動の目的', [clause] * 2, (
                 f'「{left}」と「{right}」。この二つの場面で、取った行動は違っても、'
-                f'どちらの行動を選ぶときにも「{goal[1]}」という目的がありました。')
+                f'どちらの行動を選ぶときにも「{purpose}」という目的がありました。')
         return None
     if edge['relation_kind'] != 'CONTEXT_CONTRAST':
         return None
+    if axis['title'].endswith('のことを考えて決めた返事') and edge['label'] == '相手について考えたことと返事の違い':
+        from .ordinary_choice_evidence import _FORECAST
+        topic = axis['title'].removesuffix('のことを考えて決めた返事')
+        reasons = []
+        for node in pair:
+            thought, _, action = node['explanation'].rpartition('ので、')
+            match = _FORECAST.fullmatch(thought)
+            if not match or match['person'] != topic or action not in (node['title'] + '。', node['title'] + 'と書いています。'):
+                return None
+            reasons.append(thought)
+        if reasons[0] != reasons[1] and left != right:
+            return '選んだ理由', reasons, (
+                f'二つの返事の分かれ目は、{topic}にどんな影響がありそうだと考えたかでした。'
+                f'「{reasons[0]}」ときには「{left}」、「{reasons[1]}」ときには「{right}」。'
+                f'返事は違っても、どちらのときも{topic}の立場に目を向けています。')
     if axis['title'].endswith('の捉え方と行動'):
         a, b = map(_role, pair)
         if (a and b and a[0] == b[0] and a[1] != b[1] and axis['title'].endswith(a[0] + 'の捉え方と行動')):

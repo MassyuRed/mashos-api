@@ -633,7 +633,7 @@ _SHORT_MEMO_STATE_PREDICATE = _SHORT_MEMO_DEGREE + (
     r'(?:い|かった|くない|くなかった)(?:です)?'
     r'|気(?:持ち|分)が?いい(?:です)?'
     r'|決められ(?:ない(?:です)?|ません)'
-    r'|(?:疲れ|ほっとし)(?:た|ました))…{0,2}')
+    r'|(?:疲れ|ほっとし)(?:た|ました))(?:…{1,2}|[〜～‥]|\.{2,3}|・{2,3}|･{2,3})?')
 _SHORT_MEMO_STATE = re.compile(
     r'(?!.*(?:何|なに|なん)(?:が|は))'
     r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
@@ -648,7 +648,7 @@ _SHORT_MEMO_SENSATION = re.compile(
     + _SHORT_MEMO_DEGREE +
     r'(?:(?:軽|重|痛|冷た|熱|温か|暖か|だる|かゆ|痒|苦し|つら|辛|重た)'
     r'(?:(?:い|かった|くない|くなかった)(?:です)?|くありません(?:でした)?)'
-    r'|いっぱい(?:だ|です|だった|でした)?)…{0,2}')
+    r'|いっぱい(?:だ|です|だった|でした)?)(?:…{1,2}|[〜～‥]|\.{2,3}|・{2,3}|･{2,3})?')
 
 # A written evaluation can close the complete diary even if the predicate
 # is entirely in kana. No adjective, intensifier or target is inferred.
@@ -665,10 +665,13 @@ _SHORT_MEMO_PLAN_EVENT = r'[一-龥々ァ-ヴー]{1,24}が(?:終わった|始ま
 _SHORT_MEMO_PLAN_CONTEXT = re.compile(
     rf'(?:{_SHORT_MEMO_PLAN_EVENT}|'
     r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?' + _SHORT_MEMO_STATE_PREDICATE + r')')
+_PLAN_WHEN = r'(?:今日|今夜|明日|来週|来月|次|今度)(?:は|も)?[、，,]?[ \t　]*'
+_PLAN_HOW = r'(?:早く|少し|もう少し|もう一度|もう|また|ゆっくり)'
 _SHORT_MEMO_INTENTION = re.compile(
-    r'(?:明日|来週|次|今度|今夜)(?:は|も)[、，,]?[ \t　]*(?:早く|少し|もう少し|また|ゆっくり)?'
+    rf'(?:{_PLAN_WHEN}{_PLAN_HOW}?|{_PLAN_HOW})'
     r'(?=(?P<stem>[一-龥々]{1,8}))'
-    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう|[見寝来着居出煮得]よう)')
+    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう|[見寝来着居出煮得]よう)'
+    r'(?:かな|と思(?:う|った|います|いました|って(?:る|た|い(?:る|た|ます|ました))))?')
 _SHORT_MEMO_INTERVAL = r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
 _SHORT_MEMO_INTERVAL_PAST = re.compile(_SHORT_MEMO_INTERVAL + _SHORT_MEMO_PAST_VERB)
 _SHORT_MEMO_RECENT = r'(?:昨日|今日|今朝|昨夜|先日)(?:は|も)[、，,]?[ \t　]*'
@@ -702,7 +705,7 @@ def _qualified_short_thought(line):
     inner = line[:ending.start()]
     # A bare nominal takes な before 気がする. Neither modal can complete
     # a polite ending, an extra copula or an interrupted predicate.
-    if inner.endswith(('だ', 'です', 'ます', 'ました', 'でした', 'ません', '…')):
+    if inner.endswith(('だ', 'です', 'ます', 'ました', 'でした', 'ません', '…', '‥', '〜', '～', '.', '・', '･')):
         return None
     if (ending['impression']
             and ending['impression'].startswith('な') != bool(_SHORT_MEMO_NOMINAL_END.search(inner))):
@@ -956,14 +959,17 @@ def _complete_single_thought(line):
         return plan['stem']
     if not stopped or re.search(r'[。！？!?\r\n]', words):
         return None
-    if (_SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words)
+    # Read the softened wish for matching only. Preserve な and the
+    # author's exact tense in the Piece, including negative wishes.
+    wish_words = words[:-1] if words.endswith(('たいな', 'たくないな')) and _spoken_diary_ending(words) else words
+    if (_SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(wish_words)
             or _SHORT_MEMO_SENSATION.fullmatch(words) or _qualified_short_thought(words)
             or _SHORT_MEMO_CONVERSATION.fullmatch(words) or _SHORT_MEMO_CONVERSATION_WISH.fullmatch(words)):
         argument = _short_memo_written_argument(words, thought=True, memo_only=True)
         # An objectless wish and its actual performance may share only
         # a verb stem, e.g. 休みたい / 休んだ. Check the omitted field too.
-        wish = _SHORT_MEMO_PLAIN_END.search(words)
-        if (argument and wish and re.search(r'(?:たい|たくない)(?:です)?\Z', words)
+        wish = _SHORT_MEMO_PLAIN_END.search(wish_words)
+        if (argument and wish and re.search(r'(?:たい|たくない)(?:です)?\Z', wish_words)
                 and not re.search(r'[をにへでと]', words[:wish.start()])):
             stem = re.match(r'[一-龥々]+', wish.group())
             if stem:

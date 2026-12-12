@@ -142,7 +142,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, decision_detail: bool = False):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -222,7 +222,11 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         and gp._source_operator_owner_scope_is_bound(bounded))
     # The user's complete causal clause holds the reason. The question only
     # supplies which original experience the otherwise elliptical answer explains.
-    if experience_reason:
+    if decision_detail:
+        kind = 'conclusion'
+        frame = replace(frame, actor='current_user', predicate_kind='conclusion',
+                        attribute_codes=('thread_subject:decision_detail',))
+    elif experience_reason:
         kind = 'conclusion'
         frame = replace(frame, actor='current_user', predicate_kind='conclusion',
                         attribute_codes=('thread_subject:authored_experience_reason',))
@@ -1917,12 +1921,24 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
-    from .emlis_question import authored_decision_reason, completed_reply
-    completed = None
+    from .emlis_question import (authored_decision_reason, completed_reply, _decision_next, _DECISION_BOUNDARY,
+                                 _EXPECTED_EFFECT, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
+    completed = decision_detail = None
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
         event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
         completed = event and event[1] == question.prompt_private
+        if (event and thread.control.capability_snapshot == 'Q3_PREMIUM' and len(thread.answers) > 1
+                and thread.control.question_control_context.issued_questions[0].prompt_private == event[1]):
+            prior = [a.source.answer_text_private for a in thread.answers[:-1]]
+            next_step = _decision_next(event[0], prior, '仕事' in thread.original.categories)
+            if next_step and next_step[1] == question.prompt_private:
+                plain = answer.source.answer_text_private.strip().rstrip('。．.')
+                completed = True
+                if ((next_step[0] == 'boundary' and _DECISION_BOUNDARY.fullmatch(plain))
+                        or (next_step[0] == 'setting' and plain in _SETTING_YES + _SETTING_NO)
+                        or (next_step[0] == 'criterion' and _DECISION_VALUE.fullmatch(plain))):
+                    decision_detail = next_step[0]
     wish_roles = {}
     if (allow_conditional_wish and question.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS
             and len(focus) == 1 and not thread.control.interpretation_corrections):
@@ -2097,6 +2113,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if replacement and nucleus is None:
                 unresolved.append(EmlisUnresolvedPartV1(ev, "correction_replacement_unsupported"))
                 operation = "WITHDRAW"
+        elif decision_detail:
+            about = 'ORIGINAL_OCCASION' if decision_detail == 'setting' else 'ANSWER_TIME'
+            if about == 'ANSWER_TIME':
+                temporal_anchor = answer.envelope.envelope_id
+            nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, about_time=about, decision_detail=True)
+            if not nucleus:
+                unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                continue
+            targets = focus
         elif span.span_id in wish_roles:
             role = wish_roles[span.span_id]
             about, temporal_anchor = 'ANSWER_TIME', answer.envelope.envelope_id
@@ -2124,7 +2149,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             reason = bool(explicit_experience_reason and not now
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
-                          and not _UNCONFIRMED_CIRCUMSTANCE.search(text))
+                          and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or
+                               (completed and _EXPECTED_EFFECT.fullmatch(authored_decision_reason(text[offset:]) or ''))))
             about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_target_time_unresolved"))

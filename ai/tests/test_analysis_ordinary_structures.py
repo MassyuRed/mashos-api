@@ -1578,6 +1578,11 @@ def _choices_for_view(reading, notes):
 
 
 @pytest.mark.parametrize('reading,notes,kind', [
+    ('split_decision', (('忘れないように', 'メモを取った。'), ('忘れないように', '写真を撮った。')), '行動の目的'),
+    ('split_decision', (('記録に残したくて', '私はメモを取った。'), ('記録に残したくて', '私は写真を撮った。')), '行動の目的'),
+    ('split_decision', (('後で確認するために、', 'メモを取りました。'), ('後で確認するために、', '写真を撮った。')), '行動の目的'),
+    ('split_decision', (('後輩が断りづらくなるかもしれないと思ったので', '返事を保留した。'),
+                        ('後輩が休みやすくなると思ったので', '休日出勤を引き受けた。')), '選んだ理由'),
     ('role_in_setting', ROLE_IN_SETTING, '役割の捉え方'),
     ('paired_context', AVAILABILITY_REASONS, '選んだ理由'),
     ('original', ('忘れないように、私はメモを取った。', '忘れないように、私は写真を撮った。'), '行動の目的'),
@@ -1628,3 +1633,47 @@ def test_same_decision_keeps_two_personal_reasons_separate(act):
     assert all(not n['context'] for n in map_projection_for_plan(saved, 'free')[0]['nodes'])
     saved['nodes'][0]['unknowns'] = ['未確認です。']
     assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('variant', ('review', 'no_categories', 'other', 'different', 'future', 'third_party',
+                                     'different_person', 'same_response', 'unconnected', 'missing_action'))
+def test_split_decision_keeps_an_expectation_separate_from_the_outcome(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    first = {'different_person': '先輩が断りづらくなると思ったので', 'unconnected': '後輩が断りづらくなると思った。'
+             }.get(variant, '後輩が断りづらくなるかもしれないと思ったので')
+    action = {'future': '返事を保留する予定だ。', 'third_party': '部長が返事を保留した。',
+              'same_response': '休日出勤を引き受けました。'}.get(variant, '返事を保留した。')
+    snapshot = source_snapshot(2, tier='plus')
+    cases = [(first, action), ('後輩が休みやすくなると思ったので', '休日出勤を引き受けた。')]
+    for i, (row, (thought, act)) in enumerate(zip(snapshot['members'], cases, strict=True)):
+        category = [] if variant == 'no_categories' else ['家族' if i and variant == 'different' else '仕事']
+        row['original'].update(memo=thought, memo_action=act, category=category)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes, pending = [], set()
+    for i, record in enumerate(material['records']):
+        fields = [f for f in material['fields'] if f['record'] == record['record']]
+        memo = next(f for f in fields if f['field_path'] == 'memo')
+        unknowns = []
+        if variant == 'review':
+            pending.add((memo['field'], memo['text']))
+            unknowns.append(dict(source_field=memo['field'], source_quote=memo['text']))
+        roots = [dict(field=f['field'], quote=f['text']) for f in fields
+                 if variant != 'missing_action' or f['field_path'] != 'memo_action']
+        nodes.append(dict(node_id=f'n{i+1}', perspective='OBSERVED_INTERACTION' if variant == 'other' and i else 'SELF',
+                          units=[dict(source_mode='RECORDED', unknowns=unknowns, evidence=roots)]))
+    options = core._ordinary_reading_options('split_decision')
+    if variant == 'review':
+        assert ordinary_structure_candidates(prepared, material, nodes, pending_appraisals=pending, **options)
+        assert not ordinary_structure_candidates(prepared, material, nodes, **options)
+        for node in nodes:
+            node['units'][0]['unknowns'] = []
+    entries = ordinary_structure_candidates(prepared, material, nodes, **options)
+    if variant in ('review', 'no_categories'):
+        entry, = entries
+        assert all(s in entry['visible']['description'] for s in (first, '返事を保留しました', '休みやすくなると思った'))
+        assert all(len(roots) == 2 for roots, *_ in entry['scenes'])
+    else:
+        assert not entries

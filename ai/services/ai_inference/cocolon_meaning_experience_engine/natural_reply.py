@@ -4181,7 +4181,7 @@ _NAMED_DECISION_ACTOR = r'同僚|上司|部下|先輩|後輩|友人|友達|家�
 
 def _decision_reception(original, memo, action, *, before_question=False):
     """A requested task, the reply and the selected emotion have distinct owners."""
-    from .emlis_question import _REPLY_TASK, _DECISION_SELF, completed_reply
+    from .emlis_question import _REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, completed_reply
 
     emotions = original.get('emotions') or []
     if not emotions:
@@ -4204,7 +4204,7 @@ def _decision_reception(original, memo, action, *, before_question=False):
         if detail['task']:
             who = detail['person'] + 'から' if detail['person'] else ''
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
-            scene = f"{who}{detail['task']}を頼まれて、{how}{event.split('を')[-1]}"
+            scene = f"{who}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
         else:
             scene = (detail['weighed'] + '末に、' if detail['weighed'] else '') + event
         if detail['weighed']:
@@ -4212,8 +4212,24 @@ def _decision_reception(original, memo, action, *, before_question=False):
         if before_question and len(emotions) == 1:
             return f'{scene}と聞いて、{received}も一緒に伝わってきました。'
         return f'{scene}のですね。{received}も、Emlisに伝わりました。'
+    # A forecast is the author's thought, not an observation of the
+    # colleague. Adjacent fields alone do not supply a causal link.
+    if action and _EXPECTED_EFFECT.fullmatch(memo) and re.fullmatch(_HELD_ACTION, action):
+        act = action.replace('しました', 'した').replace('伝えました', '伝えた')
+        return f'{memo}のですね。{act}ことも、{received}も、Emlisに伝わりました。'
     if action:
         return None
+    joined = re.fullmatch(rf'(.+?)(?:ので|から)[、，,]?({_HELD_ACTION})', memo)
+    if joined and _EXPECTED_EFFECT.fullmatch(joined[1]):
+        act = joined[2].replace('しました', 'した').replace('伝えました', '伝えた')
+        return f'{act}のは、{joined[1]}からなのですね。{received}も、Emlisに伝わりました。'
+    someone = re.fullmatch(rf'((?:{_NAMED_DECISION_ACTOR})が)({_HELD_ACTION})', memo)
+    if someone:
+        act = someone[2].replace('しました', 'した').replace('伝えました', '伝えた')
+        return f'{someone[1]}{act}のですね。あなたの{received}も、Emlisに伝わりました。'
+    intent = re.fullmatch(r'((?:返事|返答|回答)を(?:いったん|一度)?保留しよう)と思(?:った|いました)', memo)
+    if intent:
+        return f'{intent[1]}と考えたのですね。{received}も、Emlisに伝わりました。'
     # Someone else's agreement does not tell us how the writer benefited.
     other = re.fullmatch(rf'((?:{_NAMED_DECISION_ACTOR})が{_REPLY_TASK}を)(引き受けた|引き受けました|断った|断りました)', memo)
     if other:
@@ -4734,6 +4750,11 @@ def preserve_plus_initial_separate_action(reply, request):
     separate = (performed and not _PLUS_ACTION_LINK.search(action) and not _PLUS_WRITTEN_ACTION_APPRAISAL.search(action)
                 and _bounded_structural_action_endpoint(action) and source_context_allows_finite_hints(action)
                 and performed['object'] not in memo)
+    if (writer.get('source_context_version') == SOURCE_CONTEXT_VERSION and not material.get('past_user_records')
+            and writer.get('response_purpose', {}).get('stage', 'FINAL') == 'FINAL' and 'かもしれない' in memo):
+        observed = _decision_reception(current, memo.rstrip('。．.！!'), action)
+        if observed:
+            return replace(reply, text=observed)
     current_only = (writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
                     and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo))
     if current_only:
@@ -8604,6 +8625,83 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
         return (f'{opening.removesuffix("のですね。")}のは、{detail[1]}からなのですね。'
                 f'{degree}{feeling}お気持ちも一緒に聞かせてくださって、ありがとうございます。')
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
+
+
+def preserve_premium_decision(reply, request, prepared):
+    """Keep each reply on its own question. A condition is not an actual exception."""
+    from .emlis_question import (_decision_next, _DECISION_BOUNDARY, authored_decision_reason, completed_reply,
+                                 _SETTING_YES, _SETTING_NO, _WORK_REASONS, _DECISION_VALUE)
+
+    if not prepared:
+        return reply
+    thread = prepared.thread
+    control = thread.control
+    if (control.capability_snapshot != 'Q3_PREMIUM' or control.interpretation_corrections
+            or control.frame_feedback_sources or control.admitted_history or len(thread.answers) not in (2, 3)):
+        return reply
+    questions = control.question_control_context.issued_questions
+    fields = thread.original.normalized_current_input
+    event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    if not event or not questions or questions[0].prompt_private != event[1]:
+        return reply
+    answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
+    steps = []
+    for n, answer in enumerate(thread.answers):
+        if n >= len(questions) or questions[n].question_id != answer.source.question_id:
+            return reply
+        if n:
+            step = _decision_next(event[0], answers[:n], '仕事' in thread.original.categories)
+            if not step or step[1] != questions[n].prompt_private:
+                return reply
+            steps.append(step[0])
+    first, second = answers[:2]
+    reason = authored_decision_reason(first)
+    action = event[0]
+    if steps[0] == 'expectation':
+        experience = authored_decision_reason(second)
+        if not experience:
+            return reply
+        text = f'{action}のは、{reason}からなのですね。そう考えたきっかけには、{experience}ことがあったのですね。'
+        if len(answers) == 3:
+            feeling = re.fullmatch(r'(?:その時|そのとき|当時)(?:は|も)?((?:とても|少し)?(?:うれし|嬉し|悲し|つら|苦し|怖|心強)かった)(?:です)?', answers[2])
+            if not feeling or steps[1] != 'experience':
+                return reply
+            text = (f'{experience}とき、{feeling[1]}のですね。'
+                    f'そのときの経験があって、今回は{reason}ので、{action}のですね。')
+    else:
+        if steps[0] == 'setting':
+            if second in _SETTING_NO:
+                text = f'{action}のは{reason}からで、仕事の依頼だったことは関係しなかったのですね。'
+                if len(answers) == 3:
+                    added = authored_decision_reason(answers[2])
+                    if not added:
+                        return reply
+                    text += f'{added}ことが決め手になったのですね。'
+            elif second in _SETTING_YES or authored_decision_reason(second) in _WORK_REASONS:
+                text = f'今回{action}のは、{reason}ことに加えて、仕事の依頼だったことも関係していたのですね。'
+            else:
+                return reply
+        else:
+            text = f'今回は仕事だから、{action}のですね。'
+        if 'boundary' in steps:
+            limit = _DECISION_BOUNDARY.fullmatch(answers[steps.index('boundary') + 1])
+            if not limit:
+                return reply
+            verb = {'断ります': '断る', '引き受けます': '引き受ける', '返事を保留します': '返事を保留する'}.get(
+                limit['act'], limit['act'])
+            text += f'{limit["condition"]}は{verb}と、返事を分けているのですね。'
+            if steps[-1] == 'criterion':
+                value = _DECISION_VALUE.fullmatch(answers[2])
+                if not value:
+                    return reply
+                purpose = value[1] + {'を大切にしています': 'を大切にする', 'を優先しています': 'を優先する',
+                                      'を守りたいです': 'を守りたいという'}[value[2]]
+                text = (f'今回は仕事だから{action}一方で、{limit["condition"]}は{verb}のですね。'
+                        f'そこには、{purpose}お気持ちがあるのですね。')
+    try:
+        return validate_reply(replace(reply, text=text), request)
+    except NaturalReplyError:
+        return reply
 
 
 def _choice_after_question(original, question, draft, answer=None):

@@ -1719,7 +1719,7 @@ class EmlisThreadService:
             receive_distinct_appraisal_reason,
             preserve_plus_initial_separate_action,
             preserve_plus_open_experience_reason,
-            preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
+            preserve_premium_decision, preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
             preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
@@ -2172,6 +2172,12 @@ class EmlisThreadService:
                     else:
                         provider_evidence['provider_reply_text'] = candidate.text
                         candidate = preserved
+            if (self.paid_question_policy and scope.premium and not history_line and not correcting
+                    and response_stage in ('REFINED', 'FINAL') and prepared_meaning is not None):
+                preserved = preserve_premium_decision(candidate, material, prepared_meaning)
+                if preserved != candidate:
+                    provider_evidence.setdefault('provider_reply_text', candidate.text)
+                    candidate = preserved
             if (self.paid_question_policy and response_stage == 'PRE_QUESTION' and not history_line
                     and scope.premium and not premium_self_understanding):
                 preserved = preserve_received_opening_with_separate_action(candidate, material, thread_request)

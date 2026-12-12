@@ -32,6 +32,9 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
+    if choice.kind == 'forecast':
+        ending = '。' if action.endswith('ました') else 'と書いています。'
+        return f'{context}ので、{action}{ending}'
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
@@ -326,6 +329,22 @@ def _paired_context(mode, topic, choices, records, scenes):
 
     left, right = choices
     categories = [records.get(c.record, (None, ()))[0] for c in choices]
+    # The predicted effect and both replies stand on their own. An
+    # unwritten category cannot supply a setting, but it need not erase
+    # either explicit reason. Keep different stated settings separate.
+    if mode == 'forecast':
+        if all(categories) and set(categories[0]) != set(categories[1]):
+            return None
+        actions = [_action_text(c).replace('引き受けました', '引き受けた').replace('断りました', '断った')
+                   .replace('保留しました', '保留した').replace('伝えました', '伝えた') for c in choices]
+        if actions[0] == actions[1] or left.condition == right.condition:
+            return None
+        title = f'{topic}のことを考えて決めた返事'
+        criterion = f'どちらの返事にも、{topic}の立場で考えたことが関わっています。'
+        polite = [a.removesuffix(c.forms[0]) + c.forms[1] for a, c in zip(actions, choices)]
+        description = (criterion + f'一方では、{left.condition}ので、{polite[0]}。'
+                       f'もう一方では、{right.condition}ので、{polite[1]}。')
+        return title, criterion, description, '相手について考えたことと返事の違い', scenes
     if not all(categories) or set(categories[0]) != set(categories[1]):
         return None
     if mode == 'action_appraisal':
@@ -393,7 +412,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode == 'availability_reason'
+        different_actions = (mode in ('availability_reason', 'forecast')
                              or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
@@ -569,7 +588,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
                                   allow_action_appraisal=False, allow_action_experience=False,
-                                  allow_memo_experience=False, pending_appraisals=()):
+                                  allow_memo_experience=False, allow_split_decision=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -643,7 +662,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_wish_contrast=allow_wish_contrast, allow_role_in_setting=allow_role_in_setting,
                                    decision_passages=decision_passages & self_passages,
                                    allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
-                                   allow_action_experience=allow_action_experience, memo_events=memo_events):
+                                   allow_action_experience=allow_action_experience, memo_events=memo_events,
+                                   allow_split_decision=allow_split_decision):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

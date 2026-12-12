@@ -73,3 +73,79 @@ def test_premium_completion_keeps_answers_without_an_extra_body_question(natural
         answers = [(field['text'], field['ai_question_context'])
                    for field in record['active_fields'] if field['source_role'] == 'SUPPLEMENTAL_ANSWER']
     assert answers == [(text, question['text']) for text, question in zip(written, questions)]
+
+
+def _decision_owner(monkeypatch):
+    def complete(request):
+        # A fluent but ungrounded completion must not override the chosen act.
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '責任感から引き受けたのですね。'}}]})
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
+    owner = _active_application_owner(monkeypatch, source, 'paid', display_name=None)
+    owner.kokoro_comparison_source = None
+    return owner
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,expected,open_reason', [
+    ('上司に休日出勤を頼まれた。', '返事を保留しました。', '返事を保留した', True),
+    ('先輩が返事を保留した。', '', '先輩が返事を保留した', False),
+    ('後輩が断りづらくなるかもしれないと思った。', '返事を保留した。', 'かもしれないと思った', False),
+])
+def test_keeps_pending_decision_and_owner(natural_questions, qdb, monkeypatch, tier, memo, action, expected, open_reason):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    text = dto['current_observation']['text']
+    assert expected in text and '引き受けた' not in text and '責任感' not in text
+    assert bool(dto['pending_question']) == (open_reason and tier != 'free')
+    if dto['pending_question']:
+        dto = run(answer(owner, user, dto, '後輩が断りづらくなるかもしれないと思ったからです。', 'reason'))
+        assert 'かもしれないと思った' in dto['current_observation']['text']
+        assert dto['can_continue'] == (tier == 'premium')
+        assert not dto['pending_question']
+    assert dto == run(owner.get(user, parent))
+
+
+@pytest.mark.parametrize('finish', ('answer', 'stop', 'skip'))
+@pytest.mark.parametrize('memo,answers,second,third,final', [
+    ('上司に休日出勤を頼まれた。返事を保留した。',
+     ('後輩が断りづらくなるかもしれないと思ったからです。', '自分も先輩に助けてもらったからです。', 'その時はうれしかったです。'),
+     'きっかけ', '先輩に助けてもらった', ('かもしれないと思った', '返事を保留した', 'うれしかった')),
+    ('同僚に追加の作業を頼まれ、引き受けた。',
+     ('仕事だからです。', '先約があるときは断ります。', '先にした約束を大切にしています。'),
+     '返事が変わり', '先約があるとき', ('仕事だから追加の作業を引き受けた', '先約があるときは断る', '先にした約束を大切に')),
+    ('上司に休日出勤を頼まれて、引き受けました。',
+     ('上司に頼まれたからです。', '仕事だからです。', '予定があるときは断ります。'),
+     '仕事の依頼', '返事が変わり', ('上司に頼まれた', '仕事の依頼', '予定があるときは断る')),
+])
+def test_decision_questions_follow_authored_answers(natural_questions, monkeypatch, finish, memo, answers, second, third, final):
+    user, parent, _, _ = natural_questions(tier='premium', memo=memo)
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    for n, (expected, written) in enumerate(zip(('決め手', second, third), answers, strict=True), 1):
+        assert expected in dto['pending_question']['text'] and dto['issued_count'] == n
+        if n == 3 and finish == 'skip':
+            dto = run(owner.action(user, dto['thread_id'], action='skip', question_id=dto['pending_question']['question_id'],
+                expected_revision=dto['revision'], idempotency_key='skip'))
+            break
+        dto = run(answer(owner, user, dto, written, f'reply-{n}'))
+        assert not dto['pending_question'] and dto == run(owner.get(user, parent))
+        if n < 3:
+            assert dto['can_continue']
+            stop = n == 2 and finish == 'stop'
+            dto = run(owner.action(user, dto['thread_id'], action='stop' if stop else 'continue',
+                expected_revision=dto['revision'], idempotency_key=f'next-{n}'))
+            if stop:
+                break
+    text = dto['current_observation']['text']
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and not dto['pending_question']
+    assert dto['issued_count'] == (2 if finish == 'stop' else 3)
+    assert '責任感' not in text and '？' not in text
+    if finish == 'answer':
+        assert all(part in text for part in final)
+    else:
+        assert final[-1] not in text
+    assert dto == run(owner.get(user, parent))

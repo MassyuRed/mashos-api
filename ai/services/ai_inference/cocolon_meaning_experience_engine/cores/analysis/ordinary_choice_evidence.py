@@ -677,11 +677,41 @@ def _read_adjacent(record, reason, action):
     return None
 
 
+_FORECAST = re.compile(
+    r'(?:(?:自分|私)が(?:先に)?(?:引き受ける|断る|返事をする|出る)と[、，,]?)?'
+    r'(?P<person>後輩|先輩|同僚|部下|相手)が(?:断り|言い|話し|休み|相談し|頼み)(?:づらく|にくく|やすく)なる'
+    r'(?:かもしれない|かも)?と(?:思った|考えた)')
+_FORECAST_REPLY = re.compile(
+    r'(?:(?:[一-鿿々ァ-ヺー]{1,12}の)?(?:仕事|休日出勤|残業|作業|当番|誘い|依頼|手伝い)を'
+    r'(?:引き受けた|引き受けました|断った|断りました)|'
+    r'(?:返事|回答|返答)を(?:いったん|一旦|一度)?保留(?:した|しました)|'
+    r'予定を確認してから返事をしたいと伝え(?:た|ました))')
+
+
+def _split_decision(record, thought, action):
+    """One complete, connected thought and a separate, independently witnessed act."""
+    clause = thought['quote'].rstrip('、，, ')
+    stated = action['quote'].strip(_STOPS)
+    if clause.endswith(('ので', 'から')):
+        reason = clause[:-2]
+        expectation = _FORECAST.fullmatch(reason)
+        if expectation and _FORECAST_REPLY.fullmatch(_SELF.sub('', stated, count=1)):
+            # The other person is the subject of a prediction, never the
+            # actor of the decision or proof of the predicted outcome.
+            forms = next(pair for pair in (('引き受けた', '引き受けました'), ('断った', '断りました'),
+                                           ('保留した', '保留しました'), ('伝えた', '伝えました'))
+                         if stated.endswith(pair))
+            return WrittenChoice(record, (thought, action), reason, stated, forms, 'forecast',
+                                 paired_topic=expectation['person'])
+    if clause.endswith('たくて') or _PURPOSE_RESULT.search(clause):
+        return _reason_choice(record, (thought, action), clause, stated)
+
+
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
-                     allow_action_experience=False, memo_events=()):
+                     allow_action_experience=False, memo_events=(), allow_split_decision=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -777,13 +807,16 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 if ending is None and allow_unpunctuated_reason:
                     # The end of this original field delimits an explicit connective.
                     ending = _OPEN_UNPUNCTUATED_REASON.search(thought_text)
-                if ending is not None:
+                choice = None
+                if (allow_split_decision and len(thoughts) == len(actions) == 1
+                        and (thought['field'], thought_text.strip(_STOPS)) in self_passages
+                        and (action['field'], action_text.strip(_STOPS)) in decision_passages):
+                    choice = _split_decision(record, thought, action)
+                if choice is None and ending is not None:
                     condition = thought_text[:ending.start()].strip(_STOPS)
                     choice = _reason_choice(record, (thought, action), condition, action_text.strip(_STOPS))
-                elif fields['memo'][1].strip() == thought_text:
+                elif choice is None and fields['memo'][1].strip() == thought_text:
                     choice = _read_adjacent(record, thought, action)
-                else:
-                    choice = None
                 if choice is None and allow_written_order:
                     choice = _written_order_choice(record, thought, action)
                 if choice is None and allow_field_time:

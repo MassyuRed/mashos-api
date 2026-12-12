@@ -937,19 +937,36 @@ _UNBOUND_OPTION = re.compile(
 _DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
 _OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|(?:{_DECISION_VERB}|{_NEGATIVE_OPTION})か))'
 _DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
-_REPLY_TASK = r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|確認|作成|担当)'
+_REPLY_TASK = r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|確認|作成|作業|担当)'
 _REQUESTED_TASK = (r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生)(?:に|から))?'
                    rf'(?P<task>{_REPLY_TASK})を(?:頼まれ|依頼され)')
 _REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPLY_TASK})を)?'
                    r'(?P<act>引き受けた|引き受けました|断った|断りました)')
-_REPLIED = re.compile(_DECISION_SELF + rf'(?:{_REQUESTED_TASK}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
-                      r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?' + _REPLY_DECISION)
+_REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUESTED_TASK}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
+                      r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?')
+_REPLIED = re.compile(_REPLY_OPENING + _REPLY_DECISION)
+_HELD_ACTION = (r'(?:(?:いったん|一旦|一度)[、，,]?)?(?:返事|回答|返答)を(?:いったん|一旦|一度)?保留(?:した|しました)'
+                r'|予定を確認してから返事をしたいと伝え(?:た|ました)')
+_HELD_REPLY = re.compile(_REPLY_OPENING + rf'(?P<act>{_HELD_ACTION})')
+_EXPECTED_EFFECT = re.compile(
+    r'(?P<person>後輩|同僚|部下|先輩|相手)が(?P<effect>(?:断り|言い|話し|休み|相談し|頼み)(?:やすく|づらく|にくく)なる'
+    r'(?:かもしれない|かも)?)と(?:思った|考えた)')
+_WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
+_SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
+_SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
+_DECISION_VALUE = re.compile(r'([^、。!?？「」\r\n]{1,48})(を大切にしています|を優先しています|を守りたいです)')
+_DECISION_BOUNDARY = re.compile(
+    r'(?P<condition>(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
+    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある)(?:とき|時|場合))(?:は|なら)[、，,]?'
+    r'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する)')
 
 
 def authored_decision_reason(text):
     """Only an explicit reason. Preserve an expectation as an expectation."""
     clause = text.strip().rstrip('。．.')
     match = re.fullmatch(r'([^。．.！？!?「」『』、，,\r\n]{1,82}(?:た|だ|ない))(から|ので|ため)(?:です|でした)?', clause)
+    if match and _EXPECTED_EFFECT.fullmatch(match[1]):
+        return match[1]
     if (not match or (match[1].endswith('だ') and match[2] != 'から')
             or re.search(r'今(?:思|考|にな|は|なら)|後(?:で|から|になって)|あとから|振り返|思い返|先ほど|違う|違います|'
                          r'勘違い|かもしれ|ような気|だろう|らしい|と聞|と言|そうです|ならば|たら|わから|分から', clause)):
@@ -963,7 +980,12 @@ def completed_reply(memo, action):
     action = action.strip().rstrip('。．.')
     if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
         return None
-    done = _REPLIED.fullmatch(memo + ('。' + action if action else ''))
+    source = memo + ('。' + action if action else '')
+    held = _HELD_REPLY.fullmatch(source)
+    if held:
+        event = held['act'].replace('しました', 'した').replace('伝えました', '伝えた')
+        return event, f'{event}とき、何が決め手になりましたか？', held
+    done = _REPLIED.fullmatch(source)
     if (not done or not (done['task'] or done['object'])
             or (done['task'] and done['object'] and done['task'] != done['object'])):
         return None
@@ -971,6 +993,86 @@ def completed_reply(memo, action):
     decision = '引き受けた' if done['act'].startswith('引き受け') else '断った'
     event = f'{task}を{decision}'
     return event, f'{event}とき、何が決め手になりましたか？', done
+
+
+def _decision_next(event, answers, work):
+    """Ask about the writer's last explanation, not a guessed role or result."""
+    last = answers[-1].strip().rstrip('。．.')
+    reason = authored_decision_reason(last)
+    if len(answers) == 1:
+        if not reason:
+            return None
+        if (work and re.fullmatch(r'(?:上司|先輩|同僚|後輩|部下)(?:に|から)(?:頼まれた|依頼された)', reason)):
+            return 'setting', f'{reason}とき、仕事の依頼だったことも、返事に関係していましたか？'
+        if _EXPECTED_EFFECT.fullmatch(reason):
+            return 'expectation', f'「{reason}」とのことですが、何がそう思うきっかけになりましたか？'
+        if reason in _WORK_REASONS:
+            return 'boundary', '仕事の依頼でも、どんなときに返事が変わりますか？'
+    if len(answers) == 2:
+        prior = _decision_next(event, answers[:1], work)
+        if not prior:
+            return None
+        if prior[0] == 'boundary' and _DECISION_BOUNDARY.fullmatch(last):
+            return 'criterion', f'「{last}」と判断するとき、何を大切にしていますか？'
+        if prior[0] == 'setting':
+            if last in _SETTING_YES or reason in _WORK_REASONS:
+                return 'boundary', '仕事の依頼でも、どんなときに返事が変わりますか？'
+            if last in _SETTING_NO:
+                return 'scope', f'{event}とき、依頼のどんなところが決め手になりましたか？'
+        if prior[0] == 'expectation' and reason and re.fullmatch(
+                r'(?:(?:自分|私)も)?(?:昔|以前|前に)?(?:先輩|上司|同僚)に(?:助けて|代わって|話を聞いて)もらった', reason):
+            return 'experience', f'「{reason}」という経験の、どんなところが心に残っていますか？'
+    return None
+
+
+def _decision_followup(thread, plan, parent_request_id, *, replay):
+    """Rebuild each round from the original event and the admitted preceding answer only."""
+    control = thread.control.question_control_context
+    count = control.issued_count
+    if (thread.control.capability_snapshot != 'Q3_PREMIUM' or count not in (1, 2)
+            or thread.control.interpretation_corrections or thread.control.frame_feedback_sources
+            or len(thread.answers) != count + int(replay)):
+        return None
+    fields = thread.original.normalized_current_input
+    event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    if not event:
+        return None
+    issued = control.issued_questions
+    if issued[0].prompt_private != event[1] or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
+        return None
+    work = '仕事' in thread.original.categories
+    answers = [a.source.answer_text_private for a in thread.answers[:count]]
+    if count == 2:
+        previous = _decision_next(event[0], answers[:1], work)
+        if not previous or previous[1] != issued[1].prompt_private:
+            return None
+    next_step = _decision_next(event[0], answers, work)
+    if not next_step:
+        return None
+    answer = thread.answers[count - 1]
+    resolver = thread.resolver()
+    spans = [sid for sid in resolver.span_ids
+             if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id]
+    if len(spans) != 1:
+        return None
+    focus = [n for n in plan.nuclei if n.source_span_ids == tuple(spans)
+             and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
+    if len(focus) != 1:
+        return None
+    row = focus[0]
+    if not set(row.semantic_frame.attribute_codes).intersection(
+            ('thread_subject:authored_experience_reason', 'thread_subject:decision_detail')):
+        return None
+    purpose, prompt = next_step
+    target = identity('emlis-target', answer.envelope.envelope_id, row.nucleus_id, purpose)
+    if target in control.asked_target_refs:
+        return None
+    evidence = (*issued[-1].decision.supporting_evidence_refs, resolver.qualified_ref(spans[0]).evidence.evidence_id)
+    bound = (row.nucleus_id,)
+    decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_EXPERIENCE_REASON, evidence,
+        'personal_experience_reason', bound, bound, control.asked_target_refs, 'source_bound_experience_reason_missing')
+    return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, thread.original.envelope.envelope_id, decision, prompt)
 
 
 _DAILY_DECISION = re.compile(
@@ -1327,6 +1429,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("END", decision_reason="free_round_complete"), None
     if plan.input_profile.safety_kind != TRIAGE_SAFE_OBSERVATION:
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
+    if q3 and thread.answers and (respect_control or replay_experience_reason):
+        follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control)
+        if follow and (respect_control or follow[1].prompt_private == replay_experience_reason):
+            return follow
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
         candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,
             respect_control=respect_control, allow_independent_action=allow_independent_self_understanding_action,

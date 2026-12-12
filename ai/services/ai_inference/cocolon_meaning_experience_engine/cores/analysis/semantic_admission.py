@@ -6850,7 +6850,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8005,7 +8005,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision')
 
 
 def _ordinary_reading_options(reading):
@@ -8025,7 +8025,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
     from .ordinary_choice_evidence import (_ACTION_APPRAISAL, _AVAILABILITY_REASON, _EVENT_STATE,
-                                           _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
+                                           _FORECAST, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
@@ -8088,8 +8088,19 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                for f in material['fields']):
             memo_readings = ordinary_structure_candidates(prepared, material, nodes,
                 pending_appraisals=appraisals | experiences, **_ordinary_reading_options('memo_experience'))
+    split = memo_readings
+    if (any(re.search(r'(?:ので|から|ために|ように|たくて)[、，,]?\s*$', root['quote']) for root in self_roots)
+            and any(f['field_path'] == 'memo_action' for f in material['fields'])):
+        # Only preview the candidate for qualification review. The final
+        # composition still requires STATED for the writer's prediction.
+        memos = {f['field'] for f in material['fields'] if f['field_path'] == 'memo'}
+        forecasts = {(root['field'], root['quote']) for root in self_roots
+                     if root['field'] in memos and root['quote'].rstrip('、，, ').endswith(('ので', 'から'))
+                     and _FORECAST.fullmatch(root['quote'].rstrip('、，, ')[:-2])}
+        split = ordinary_structure_candidates(prepared, material, nodes,
+            pending_appraisals=appraisals | experiences | forecasts, **_ordinary_reading_options('split_decision'))
     if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
-            or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings):
+            or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8141,6 +8152,9 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                            + '両欄に同じ行動が明記されているときは、行動の共通点と、本人が言葉にした感じ方の違いを比べます。'
                              '本人が感じ方に添えた時刻を行動の時刻と決めず、理由や順序を補いません。')
     for reading, admitted, guidance in (
+        ('split_decision', split and split != memo_readings,
+         '思考欄の目的や予想が行動欄へ続くときは、本人の考えと取った行動を分けて読みます。'
+         '相手への影響についての本人の予想を、相手の実際の気持ちや起きた結果に置き換えません。'),
         ('memo_experience', memo_readings and memo_readings != responses,
          (experience_guidance if responses != actions else '')
          + '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、希望と実行・非実行を区別します。'
