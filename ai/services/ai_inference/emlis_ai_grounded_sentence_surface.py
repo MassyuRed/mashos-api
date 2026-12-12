@@ -157,6 +157,14 @@ _QUESTION_RE: Final = re.compile(r"[?？]")
 _BODY_QUOTE_RE: Final = re.compile(r"「([^「」]*)」")
 _RECEPTION_SENTENCE_END_RE: Final = re.compile(r"[。！？!?]+")
 _RECEPTION_QUOTE_RE: Final = re.compile(r"「([^」]*)」")
+_CHANGE_FEELING_RE: Final = re.compile(
+    r"(?P<experience>[^、,。]+(?:く|に)なっ)て"
+    r"(?P<degree>少し(?:だけ)?|とても|本当に)?(?P<feeling>[^、,。]+かった)"
+)
+_REMAINING_FEELING_RE: Final = re.compile(
+    r"(?P<event>[^、,。]+)なり、(?P<absence>[^、,。]+ない)"
+    r"(?P<feeling>[^、,。]+さ)も残っている"
+)
 _BODY_RELATION_MARKERS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("from_to", re.compile(r"から.{0,160}(?:へ|に)")),
     ("coexistence", re.compile(r"一方で|同時に|重なり|異なる向き|並んで|両方|ともに|中にも|中でも|」(?:のに|けれども|けれど|けど)「")),
@@ -3042,8 +3050,24 @@ def _quotes_for_nuclei(
     )
 
 
-def _join_quotes(quotes: Sequence[str]) -> str:
+def _join_quotes(
+    quotes: Sequence[str],
+    *,
+    relation: Literal["past_feeling_contrast", "repeated_explicit_wording"] | None = None,
+    prior_date: str | None = None,
+) -> str:
+    """Render either a plain list or the admitted relationship between two quotes."""
     values = [value for value in quotes if value]
+    if relation is not None:
+        if len(values) != 2:
+            raise GroundedSentenceSurfaceError("quote_pair_missing")
+        first, second = values
+        if relation == "past_feeling_contrast" and prior_date is None:
+            return f"{first}という経緯があった一方で、{second}という気持ちもあったのですね。"
+        if relation == "repeated_explicit_wording" and prior_date and first == second:
+            return (f"今回の{first}という言葉は、{prior_date}の記録の{second}にも重なります。"
+                    "同じ言葉でも、今回の受け止めまで同じとは決めずに見ています。")
+        raise GroundedSentenceSurfaceError("quote_relation_not_bound")
     if not values:
         return ""
     if len(values) == 1:
@@ -4393,7 +4417,7 @@ def _final_stage1_past_feeling_contrast_sentence(
                    for n in (left, right))
     if quotes != tuple(_quote(text) for text in raw):
         return None
-    return f"{quotes[0]}という経緯があった一方で、{quotes[1]}という気持ちもあったのですね。"
+    return _join_quotes(quotes, relation="past_feeling_contrast")
 
 
 def _limited_action_change_feeling_sentences(binding, nucleus_index, relation_index, resolver):
@@ -4438,8 +4462,7 @@ def _limited_action_change_feeling_sentences(binding, nucleus_index, relation_in
     from emlis_ai_grounded_observation_plan import (
         _CHANGE_RE, _FEELING_RE, _POSITIVE_CHANGE_RE, _direct_finite_carrier_shape,
     )
-    parts = re.fullmatch(r"(?P<experience>[^、,。]+(?:く|に)なっ)て"
-                        r"(?P<degree>少し(?:だけ)?|とても|本当に)?(?P<feeling>[^、,。]+かった)", change_text)
+    parts = _CHANGE_FEELING_RE.fullmatch(change_text)
     if parts is None:
         return ()
     experience, degree, feeling = parts['experience'], parts['degree'] or '', parts['feeling']
@@ -4452,8 +4475,7 @@ def _limited_action_change_feeling_sentences(binding, nucleus_index, relation_in
                      action_text + change_text + burden_text)
         or not burden_text.endswith(("る", "た", "だ", "ない"))):
         return ()
-    residue = re.fullmatch(r"(?P<event>[^、,。]+)なり、(?P<absence>[^、,。]+ない)"
-                          r"(?P<feeling>[^、,。]+さ)も残っている", burden_text)
+    residue = _REMAINING_FEELING_RE.fullmatch(burden_text)
     if residue is None or _FEELING_RE.match(residue['feeling']) is None:
         return ()
     # Preserve the conjunctive event and the complete negative modifier of
@@ -5967,5 +5989,7 @@ def realize_emlis_history_line(line_plan):
     if any(x in line_plan.current_text for x in ('「','」','\n')):
         raise GroundedSentenceSurfaceError('history_anchor_quote_not_supported')
     date = datetime.fromisoformat(line_plan.recorded_at.replace('Z','+00:00')).date().isoformat()
-    return (f'今回の「{line_plan.current_text}」という言葉は、{date}の記録の「{line_plan.past_text}」にも重なります。'
-            '同じ言葉でも、今回の受け止めまで同じとは決めずに見ています。')
+    return _join_quotes(
+        (f"「{line_plan.current_text}」", f"「{line_plan.past_text}」"),
+        relation="repeated_explicit_wording", prior_date=date,
+    )

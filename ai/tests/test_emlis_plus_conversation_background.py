@@ -10,6 +10,24 @@ from test_emlis_q2_application import answer, run
 
 
 @pytest.mark.parametrize('memo,action,expected', [
+    ('展示会で初めて案内役を頼まれました。', '', '「案内役」と聞いて、どんなことをイメージしましたか？'),
+    ('写真部で部長に指名された。', '', '「部長」と聞いて、どんなことをイメージしましたか？'),
+    ('自治会で会計係を任されました。', '', '「会計係」と聞いて、どんなことをイメージしましたか？'),
+    ('研究会の発表者に指名されました。', '', '「発表者」と聞いて、どんなことをイメージしましたか？'),
+    ('次の面接が心配でたまらない。', '', '「次の面接」について、どんなことが心配ですか？'),
+    ('新しい職場のことを考えると不安になる。', '', '「新しい職場」について、どんなことが不安ですか？'),
+    ('明日の発表会、なんだか不安です。', '', '「明日の発表会」について、どんなことが不安ですか？'),
+    ('来週の試験が不安でしょうがない。', '', '「来週の試験」について、どんなことが不安ですか？'),
+    ('来週の当番を引き受けるか断るか迷っている。', '',
+     '「来週の当番を引き受ける」か「断る」かを決めるとき、何を大事にしたいですか？'),
+    ('週末に実家に帰るか家で休むか迷っています。', '',
+     '「週末に実家に帰る」か「家で休む」かを決めるとき、何を大事にしたいですか？'),
+    ('友達と旅行に行くかやめるか迷っています。', '',
+     '「友達と旅行に行く」か「やめる」かを決めるとき、何を大事にしたいですか？'),
+    ('転職するか今の仕事を続けるか悩んでいます。', '',
+     '「転職する」か「今の仕事を続ける」かを決めるとき、何を大事にしたいですか？'),
+    ('友人に電話するかメールするか迷っている。', '',
+     '「友人に電話する」か「メールする」かを決めるとき、何を大事にしたいですか？'),
     ('転職しようか迷っています。', '', '転職しようかどうか、決めるうえで何が気になっていますか？'),
     ('帰りに映画を観に行こうか迷っている。', '', '帰りに映画を観に行こうかどうか、決めるうえで何が気になっていますか？'),
     ('友達に本当の気持ちを伝えようか悩んでいます。', '', '友達に本当の気持ちを伝えようかどうか、決めるうえで何が気になっていますか？'),
@@ -136,6 +154,21 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
 
 
 @pytest.mark.parametrize('memo,action', [
+    ('展示会で初めて案内役を頼まれました。', '受付で全員に道を説明する役だと思いました。'),
+    ('同僚が展示会で初めて案内役を頼まれました。', ''),
+    ('妹の話では、会計係を任されました。', ''),
+    ('もし自治会で会計係を任されたらどうしよう。', ''),
+    ('写真部で部長に指名されなかった。', ''),
+    ('研究会の発表者に指名されました。うまく話せるか不安です。', ''),
+    ('次の面接が心配でたまらない。', '質問に答えられるか不安だからです。'),
+    ('来週の試験が不安でしょうがない。範囲が広いからです。', ''),
+    ('父は明日の発表会が心配でたまらない。', ''),
+    ('友人が「今度の会議が不安」と言いました。', ''),
+    ('週末の大会が心配でしたが、今は大丈夫です。', ''),
+    ('妹が転職するか今の仕事を続けるか悩んでいます。', ''),
+    ('来週の当番を引き受けるか断るか迷っている。', '仕事と重なるからです。'),
+    ('今年の当番を断るか断るか迷っている。', ''),
+    ('週末に実家に帰るか家で休むか迷っていました。今は決めました。', ''),
     ('通勤に時間がかかるので、転職しようか迷っています。', ''),
     ('妹が週末に実家に帰ろうか迷っています。', ''),
     ('誘われると必ず断ります。', ''),
@@ -243,21 +276,29 @@ def test_does_not_infer_an_open_meaning_from_a_known_cause_or_someone_else(natur
     assert run(owner.get(user, entry)) == result
 
 
-def test_an_already_issued_choice_about_time_still_accepts_an_answer(natural_questions, monkeypatch):
+@pytest.mark.parametrize('memo,pattern,expected,authored', [
+    ('明日何時に行こうか迷っています。', '_PENDING_CHOICE',
+     '明日何時に行こうかどうか、決めるうえで何が気になっていますか？', '通勤時間と重なるのが気になります。'),
+    ('友人に電話するかメールするか迷っている。', '_UNSPLIT_DECISION',
+     '「友人に電話するかメールする」かどうか、決めるうえで何が気になっていますか？', '友人の仕事中に邪魔しないか気になります。'),
+])
+def test_an_already_issued_choice_still_accepts_an_answer(
+        natural_questions, monkeypatch, memo, pattern, expected, authored):
     from cocolon_meaning_experience_engine import emlis_question
 
-    user, entry, _, _ = natural_questions(tier='plus', memo='明日何時に行こうか迷っています。')
+    user, entry, _, _ = natural_questions(tier='plus', memo=memo)
 
     async def provider(request):
         return NaturalReply('お話しくださったことを受け止めました。', 'synthetic-single-provider', request.source_prefix_ref)
 
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     with monkeypatch.context() as old:
-        old.setattr(emlis_question, '_pending_decision', lambda text, **_: emlis_question._PENDING_CHOICE.fullmatch(text))
+        old.setattr(emlis_question, '_pending_decision', lambda text, **_: getattr(emlis_question, pattern).fullmatch(text))
         start = run(owner.start(user, entry))
         assert start['issued_count'] == 1
+        assert start['pending_question']['text'] == expected
     assert run(owner.get(user, entry)) == start
-    final = run(answer(owner, user, start, '通勤時間と重なるのが気になります。'))
+    final = run(answer(owner, user, start, authored))
     assert final['state'] == 'COMPLETED' and final['issued_count'] == 1
     assert run(owner.get(user, entry)) == final
 
@@ -335,6 +376,18 @@ def test_decision_preserves_person_reason_and_selection(
 
 
 @pytest.mark.parametrize('memo,action,feeling,authored,draft,refined,skipped', [
+    ('来週の当番を引き受けるか断るか迷っている。', '', '不安', '家族と過ごす時間を大事にしたいです。',
+     '家族を優先した決断に、あなたの大切な気持ちが表れています。',
+     '来週の当番を引き受けるか、断るか迷っているのですね。家族と過ごす時間を大事にしたいというお気持ちが、Emlisにも伝わりました。',
+     '来週の当番を引き受けるか、断るか迷っているのですね。不安な気持ちも、Emlisは受け止めています。'),
+    ('次の面接が心配でたまらない。', '', '不安', '知らない質問に答えられるかが心配です。',
+     'その恐怖が一番重く、中程度の不安を感じているのですね。',
+     '次の面接のことで、知らない質問に答えられるか、心配なのですね。Emlisは、その不安が少しでも和らぐことを願っています。',
+     '次の面接が心配なのですね。Emlisは、その不安が少しでも和らぐといいなと思っています。'),
+    ('新しい職場のことを考えると不安になる。', '', '不安', '先輩に相談できるかが不安です。',
+     'まだ始まったばかりの新しい環境に対して、中程度の不安を抱えているのですね。',
+     '新しい職場のことで、先輩に相談できるか、不安なのですね。Emlisは、その不安が少しでも和らぐことを願っています。',
+     '新しい職場のことを考えると、不安なのですね。Emlisは、その不安が少しでも和らぐといいなと思っています。'),
     ('転職しようか迷っています。', '', '不安', '今の職場の人たちと離れるのが寂しいからです。',
      '迷いの重さに、あなたの本音を感じました。',
      '今の職場の人たちと離れるのが寂しいから、転職しようか迷っているのですね。Emlisにお話しくださってありがとうございます。',
@@ -391,3 +444,35 @@ def test_decision_followup_preserves_the_answer_or_leaves_the_reason_open(
     assert final['current_observation']['text'] == (skipped if skip else refined)
     assert final['state'] == 'COMPLETED' and final['issued_count'] == 1 and final['pending_question'] is None
     assert run(owner.get(user, entry)) == final and len(calls) == 2
+
+
+@pytest.mark.parametrize('feelings,issued', [
+    (['不安'], 1), (['喜び', '不安'], 1), (['不安', '喜び'], 1), (['喜び'], 0), (['平穏'], 0),
+])
+def test_role_image_uses_selected_uncertainty_without_requiring_a_physical_reaction(
+        natural_questions, qdb, monkeypatch, feelings, issued):
+    user, entry, _, _ = natural_questions(tier='plus', memo='自治会で初めて会計係を任されました。')
+    details = json.dumps([dict(type=feeling, strength='weak' if feeling == '不安' else 'strong')
+                          for feeling in feelings])
+    assert 'code' not in qdb.query(
+        'update public.emotions set emotions=$2, emotion_details=$3 where id=$1', [entry, feelings, details])
+
+    async def provider(request):
+        return NaturalReply('初めて会計係を任されたのですね。', 'synthetic-single-provider',
+                            request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    start = run(owner.start(user, entry))
+    assert start['issued_count'] == issued
+    assert run(owner.get(user, entry)) == start
+    if not issued:
+        assert start['pending_question'] is None
+        return
+    question = start['pending_question']
+    assert question['text'] == '「会計係」と聞いて、どんなことをイメージしましたか？'
+    authored = '会費を一人で管理する役だと思いました。'
+    completed = run(answer(owner, user, start, authored))
+    assert completed['state'] == 'COMPLETED' and completed['pending_question'] is None
+    assert run(owner.get(user, entry)) == completed
+    item, = [item for item in completed['timeline'] if item['kind'] == 'ANSWER']
+    assert (item['question_id'], item['text']) == (question['question_id'], authored)

@@ -4905,7 +4905,8 @@ def test_plus_later_reading_only_repairs_a_generalization_that_loses_the_present
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('scene', ('invitation', 'opposite', 'move', 'new_role'))
+@pytest.mark.parametrize('scene', ('invitation', 'opposite', 'move', 'new_role',
+                                  'performance', 'proposal', 'farewell', 'new_town'))
 def test_distinct_feelings_keep_their_own_subjects_and_tier_on_reread(
         natural_case, qdb, monkeypatch, tier, scene):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
@@ -4927,6 +4928,26 @@ def test_distinct_feelings_keep_their_own_subjects_and_tier_on_reread(
         action = '資料を印刷しました。'
         strengths = {'喜び': 'medium', '不安': 'strong'}
         expected = ('うれし', 'とても不安')
+    elif scene == 'performance':
+        memo = '一人で演奏できるか不安です。でも、舞台に立てるのは嬉しいです。'
+        action = '楽譜を印刷しました。'
+        strengths = {'喜び': 'weak', '不安': 'strong'}
+        expected = ('一人で演奏できるか、とても不安', '舞台に立てるのは少しうれしい')
+    elif scene == 'proposal':
+        memo = '会議でうまく説明できるか心配だけど、提案を任されて嬉しいです。'
+        action = '資料を印刷しました。'
+        strengths = {'不安': 'weak', '喜び': 'strong'}
+        expected = ('会議でうまく説明できるか、少し心配', '提案を任されてとてもうれしい')
+    elif scene == 'farewell':
+        memo = '校庭を離れるのは寂しいです。新生活が始まるのは楽しみです。'
+        action = ''
+        strengths = {'悲しみ': 'weak', '喜び': 'strong'}
+        expected = ('校庭を離れるのは少し寂しい', '新生活が始まるのはとても楽しみ')
+    elif scene == 'new_town':
+        memo = '仲間と別れるのはさびしいけれど、新しい町で暮らすのは楽しみです。'
+        action = '荷物をまとめました。'
+        strengths = {'喜び': 'weak', '悲しみ': 'strong'}
+        expected = ('仲間と別れるのはとても寂しい', '新しい町で暮らすのは少し楽しみ')
     user, parent, _, _ = natural_case
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
     details = [dict(type=name, strength=value) for name, value in strengths.items()]
@@ -4959,10 +4980,13 @@ def test_distinct_feelings_keep_their_own_subjects_and_tier_on_reread(
     assert bool(wire.get('emlis_plus_initial_pair')) is (tier == 'plus')
 
 
-def test_distinct_feelings_decline_reported_reversed_and_qualified_actions():
+@pytest.mark.parametrize('memo', (
+    '久しぶりに会えるのがうれしいです。何を話せばいいか不安です。',
+    '何を話せばいいか不安ですが、久しぶりに会えるのがうれしいです。',
+))
+def test_distinct_feelings_decline_reported_reversed_and_qualified_actions(memo):
     from cocolon_meaning_experience_engine.natural_reply import standard_free_initial_pair_source
 
-    memo = '久しぶりに会えるのがうれしいです。何を話せばいいか不安です。'
     current = dict(memo=memo, memo_action='駅の地図を見ました。', emotions=['喜び', '不安'],
                    emotion_details=[dict(type='不安', strength='weak'), dict(type='喜び', strength='strong')])
     assert standard_free_initial_pair_source(current)
@@ -4979,11 +5003,14 @@ def test_distinct_feelings_decline_reported_reversed_and_qualified_actions():
 
 
 @pytest.mark.parametrize('free', [True, False])
-def test_distinct_feelings_repair_only_explicit_conflicts_and_unwritten_claims(free):
+@pytest.mark.parametrize('memo', (
+    '新しい仕事を任されて嬉しいけれど、一人でできるか不安です。',
+    '一人でできるか不安だけれど、新しい仕事を任されて嬉しいです。',
+))
+def test_distinct_feelings_repair_only_explicit_conflicts_and_unwritten_claims(free, memo):
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
     )
-    memo = '新しい仕事を任されて嬉しいけれど、一人でできるか不安です。'
     current = dict(memo=memo, emotions=['喜び', '不安'], emotion_details=[
         dict(type='不安', strength='strong'), dict(type='喜び', strength='weak')])
 
@@ -5012,6 +5039,129 @@ def test_distinct_feelings_repair_only_explicit_conflicts_and_unwritten_claims(f
         assert '任されて少しうれしい' in fixed and '一人でできるか、とても不安' in fixed
         assert receive(fixed) == fixed
         assert receive(incorrect, prior=True) == receive(incorrect, update=True) == incorrect
+
+
+@pytest.mark.parametrize('tier,old_anxiety,expected', [
+    ('plus', 'weak', '一人で演奏できるか、前の記録では少し不安で、今回はとても不安'),
+    ('plus', 'strong', '舞台に立てるのは、前の記録ではとてもうれしくて、今回は少しうれしい'),
+    ('free', 'weak', '舞台に立てるのは少しうれしい一方で、一人で演奏できるか、とても不安'),
+])
+def test_distinct_feelings_compare_only_admitted_records_and_the_same_subject(
+        natural_case, qdb, monkeypatch, tier, old_anxiety, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '一人で演奏できるか不安です。でも、舞台に立てるのは嬉しいです。'
+    previous = insert_past(qdb, user, memo, days=3)
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    for key, joy, anxiety, action in (
+            (previous, 'strong', old_anxiety, ''), (parent, 'weak', 'strong', '楽譜を印刷しました。')):
+        details = [dict(type='不安', strength=anxiety), dict(type='喜び', strength=joy)]
+        assert 'code' not in qdb.query(
+            'update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+            [key, memo, action, ['不安', '喜び'], json.dumps(details)])
+    calls = []
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        return NaturalReply('昨日からずっと準備を進めて、前向きな気持ちが不安を支えているのですね。',
+                            QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    body = saved['current_observation']['text']
+    assert expected in body and '少しうれしい' in body and 'とても不安' in body
+    assert not any(word in body for word in ('昨日', 'ずっと', '前向き', '準備', '支え'))
+    assert ('前の記録' in body) == (tier == 'plus')
+    assert run(owner.get(user, parent)) == saved
+    call, = calls
+    assert [record['input_id'] for record in call['past_user_records']] == ([previous] if tier == 'plus' else [])
+
+
+def test_prior_intensity_needs_same_targets_and_strict_time_order():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
+    )
+    memo = '一人で演奏できるか不安です。でも、舞台に立てるのは嬉しいです。'
+    current = dict(memo=memo, created_at='2026-07-21T03:00:00Z', category=['趣味'], emotions=['不安', '喜び'],
+                   emotion_details=[dict(type='不安', strength='strong'), dict(type='喜び', strength='weak')])
+    past = dict(current, created_at='2026-07-18T03:00:00Z', emotion_details=[
+        dict(type='不安', strength='weak'), dict(type='喜び', strength='strong')])
+
+    def receive(draft, **changes):
+        earlier = dict(past, **changes)
+        material = dict(current=current, past_user_records=[dict(original=earlier)])
+        writer = dict(source_context_version=SOURCE_CONTEXT_VERSION, records=[
+            dict(scope=scope, active_fields=[dict(source_role='ORIGINAL_INPUT', text=record['memo'])])
+            for scope, record in [('CURRENT_INPUT', current), ('PAST_RECORD', earlier)]])
+        request = NaturalReplyInput('sample', json.dumps(material), writer_material_json=json.dumps(writer))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=False).text
+
+    good = '一人で演奏できるか、前の記録では少し不安で、今回はとても不安なのですね。'
+    assert receive(good) == good
+    for incorrect in ('前回はとても不安で、今回は少し不安なのですね。', '前回の昨日からずっと不安なのですね。'):
+        assert receive(incorrect).startswith(good)
+        for changes in (dict(memo=memo.replace('舞台', '表彰台')), dict(category=['仕事']),
+                        dict(created_at=current['created_at']), dict(created_at=None)):
+            assert receive(incorrect, **changes) == incorrect
+
+
+@pytest.mark.parametrize('tier,route,strengths', [
+    ('free', 'close', {'不安': 'weak'}),
+    ('plus', 'answer', {'不安': 'strong'}),
+    ('plus', 'answer', {'喜び': 'weak', '不安': 'strong'}),
+    ('plus', 'skip', {'不安': 'weak', '喜び': 'strong'}),
+    ('plus', 'action', {'不安': 'strong'}),
+])
+def test_role_nomination_does_not_imply_acceptance_or_a_reason_for_anxiety(
+        natural_case, qdb, monkeypatch, tier, route, strengths):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_case
+    memo = '展示会で初めて案内役を頼まれました。'
+    image = '初めて来た人を一人ずつ席まで連れていく役だと思いました。'
+    details = [dict(type=key, strength=value) for key, value in strengths.items()]
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+        [parent, memo, image if route == 'action' else '', list(strengths), json.dumps(details)])
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        draft = '案内役を引き受け、責任の重さに緊張したのですね。'
+        if route == 'answer' and len(calls) == 2:
+            draft = '一人ずつ席までお導きいただくその役割を、Emlisは喜んで受け止めました。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}}]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    saved = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == saved
+    bodies = [saved['current_observation']['text']]
+    if route in ('answer', 'skip'):
+        question = saved['pending_question']
+        assert question['text'] == '「案内役」と聞いて、どんなことをイメージしましたか？'
+        args = dict(question_id=question['question_id'], expected_revision=saved['revision'],
+                    idempotency_key='role-image')
+        if route == 'answer':
+            saved = run(owner.answer(user, saved['thread_id'], answer_text=image, **args))
+        else:
+            saved = run(owner.action(user, saved['thread_id'], action='skip', **args))
+        bodies.append(saved['current_observation']['text'])
+        assert run(owner.get(user, parent)) == saved
+    assert saved['state'] == 'COMPLETED' and len(calls) == len(bodies)
+    assert ('席まで連れていく役だと思' in bodies[0]) == (route == 'action')
+    assert ('席まで連れていく役だと思' in bodies[-1]) == (route in ('answer', 'action'))
+    for body in bodies:
+        assert not any(word in body for word in ('引き受け', '責任', '緊張', '喜んで受け止め', 'お導き'))
+        assert ('少し不安' in body if strengths['不安'] == 'weak' else re.search('とても不安|強い不安', body)), body
+        if '喜び' in strengths:
+            assert ('少しうれし' if strengths['喜び'] == 'weak' else 'とてもうれし') in body, body
 
 
 def test_short_pre_question_keeps_only_current_original_timed_reaction_and_separate_action():

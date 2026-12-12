@@ -75,6 +75,7 @@ _ASSIGNED_ROLE_EVENT = re.compile(
     r"指揮者|発表者|実行委員|書記|幹事|審査員|委員長|議長|副代表|部長|主将|班長|座長|"
     r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))"
     r"(?:を(?:頼まれ|任され|依頼され)|に指名され))")
+_ASSIGNED_ROLE_ALONE = re.compile(_ASSIGNED_ROLE_EVENT.pattern + r"(?:た|ました)[。．.]?")
 _ASSIGNED_ROLE_RESPONSE = re.compile(
     _ASSIGNED_ROLE_EVENT.pattern +
     r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て|"
@@ -127,11 +128,13 @@ _UNSPECIFIED_FUTURE = re.compile(
 )
 _PLUS_UNSPECIFIED_ENVIRONMENT = re.compile(
     r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?)?"
-    r"(?P<topic>(?:(?:明日|来週|来月|来年)(?:から)?の)?(?:今の|新しい|初めての)?"
+    r"(?P<topic>(?:(?:明日|明後日|来週|来月|来年|次|今度|週末)(?:から)?の)?(?:今の|新しい|初めての)?"
     r"(?:(?:職場|学校|クラス|部署|チーム|部活|異動先|転勤先|転校先|配属先|転職先)"
-    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修))"
-    r"(?:のこと)?(?:が|は|については?|(?:を|について)考えると)[、，,]?(?:少し|ちょっと|とても|すごく|かなり|漠然と)?"
-    r"(?:(?P<concern>不安|心配)(?:です|だ|なんです|があります|がある)?|気になって(?:いる|います))[。．.!！]?"
+    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修|会議|プレゼン|説明会|出張|大会))"
+    r"(?:のこと)?(?:(?:が|は|については?|(?:を|について)考えると)[、，,]?|[、，,])"
+    r"(?:少し|ちょっと|とても|すごく|かなり|漠然と|なんだか|なんとなく)?"
+    r"(?:(?P<concern>不安|心配)(?:です|だ|なんです|があります|がある|にな(?:る|ります|っている|っています)|"
+    r"で(?:たまら|仕方が?|しかたが?|しょうが)(?:ない(?:です)?|ありません))?|気になって(?:いる|います))[。．.!！]?"
 )
 _THINKING_ABOUT_FUTURE = re.compile(
     rf"(?:(?P<topic>{_FUTURE_TOPIC})(?:のこと)?|先のこと)(?:を|について)(?:考えた|考えていた|考えました)"
@@ -904,7 +907,9 @@ _PENDING_CHOICE = re.compile(
     + _DECISION_STATE)
 
 # Keep a whole self-directed choice, including an addressee, place or time.
-# A second option is only admitted when the writer has separated it explicitly.
+# Japanese alternatives can share an object and omit the comma between
+# the two ～か clauses. Without punctuation, require a distinct start for
+# the next option so e.g. 行くかばん is not parsed as two alternatives.
 _DECISION_VERB = (
     r'(?:する|しよう|行く|行こう|来る|来よう|帰る|帰ろう|休む|休もう|歩く|歩こう|買う|買おう|'
     r'会う|会おう|話す|話そう|送る|送ろう|断る|断ろう|書く|書こう|働く|働こう|'
@@ -913,13 +918,17 @@ _OPTION_END = re.compile(_DECISION_VERB + '$')
 _UNBOUND_OPTION = re.compile(
     r'は|が|も|ので|から|ため|たら|なら|仮に|例えば|たとえば|という|そうだ|けど|けれど|'
     r'か(?:[一-鿿]|$)|らしい|と言|って言|と聞|の話|どう|どこ|どちら|どっち|どれ|どの|どんな|何|いつ|誰|だれ')
-_DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{1,40}?' + _DECISION_VERB
+_DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
+_OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|{_DECISION_VERB}か))'
+_DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
 _DAILY_DECISION = re.compile(
-    r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
-    rf'(?:(?P<first>{_DECISION_OPTION})か[、，,]\s*)?(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
+    _DECISION_SELF +
+    rf'(?:(?P<first>{_DECISION_OPTION})か{_OPTION_BOUNDARY})?'
+    rf'(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
+_UNSPLIT_DECISION = re.compile(_DECISION_SELF + rf'(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
 
 
-def _pending_decision(text, *, replay=False):
+def _pending_decision(text, *, replay=False, legacy_unsplit=False):
     existing = _PENDING_CHOICE.fullmatch(text)
     if existing:
         # 何時に行く asks about time, not whether to go. Still bind any
@@ -927,16 +936,22 @@ def _pending_decision(text, *, replay=False):
         if not replay and re.search(r'誰|何', existing['choice']):
             return None
         return existing
-    decision = _DAILY_DECISION.fullmatch(text)
-    if not decision or decision['choice'] == decision['first']:
+    decision = (_UNSPLIT_DECISION if replay and legacy_unsplit else _DAILY_DECISION).fullmatch(text)
+    if not decision:
         return None
-    for option in (decision['first'], decision['choice']):
+    first = decision.groupdict().get('first')
+    if decision['choice'] == first:
+        return None
+    for option in (first, decision['choice']):
         if not option:
             continue
         # Test the subject and qualifiers separately from the conjugated ending
         # (e.g. the も in 休もう is not a topic marker).
         lead = _OPTION_END.sub('', option)
-        if not lead or _UNBOUND_OPTION.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead):
+        # Only the second alternative can share an implicit object.
+        if not lead and (not first or first.endswith(option)):
+            return None
+        if _UNBOUND_OPTION.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead):
             return None
     return decision
 
@@ -1031,6 +1046,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
     request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
     choice = _pending_decision(first, replay=not respect_control) if len(spans) == 1 else None
+    if not respect_control and replay_experience_reason and len(spans) == 1 and not request:
+        # Before split alternatives were supported, e.g. 電話するかメールする
+        # could be issued as a single option. Bind only the exact earlier
+        # prompt and still reconstruct its evidence, target and ID below.
+        previous = _pending_decision(first, replay=True, legacy_unsplit=True)
+        if previous and replay_experience_reason == _choice_question(None, previous, thread.original.categories):
+            choice = previous
     if request and request['event'] == '誘われ' and (not request['decline'] or request['object']):
         return None
     role = None
@@ -1145,7 +1167,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
                        allow_independent_self_understanding_action: bool = False,
                        allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None,
-                       replay_experience_reason: bool = False):
+                       replay_experience_reason: str | None = None):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -1219,7 +1241,15 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                         or role['role'] in action or _WRITTEN_EXPERIENCE_CAUSE.search(action)
                         or _PERSONAL_MEANING.search(action) or re.search(r'ために|ように|たい|気持ち|緊張|不安', action)):
                     role = None
-            if role and not role["separate"] and _plus_received_by_current_user(nucleus, role["event"]):
+            # A written assignment and the author's selected anxiety already
+            # identify a meaningful occasion. The missing part is what the role
+            # means to them, not the name of the feeling or a bodily reaction.
+            if (not role and not texts[1].strip()
+                    and '不安' in (original.normalized_current_input.get('emotions') or ())):
+                from .natural_reply_cognition import source_context_allows_finite_hints
+                if source_context_allows_finite_hints(source):
+                    role = _ASSIGNED_ROLE_ALONE.fullmatch(source.strip())
+            if role and not role.groupdict().get("separate") and _plus_received_by_current_user(nucleus, role["event"]):
                 target = identity("emlis-target", original.envelope.envelope_id,
                                   nucleus.nucleus_id, "personal_role_image")
                 if target in control.asked_target_refs or replay_received_target not in (None, target):
@@ -1385,7 +1415,8 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
         allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
         allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target,
-        replay_experience_reason=question.decision.target_kind == PERSONAL_EXPERIENCE_REASON)
+        replay_experience_reason=question.prompt_private
+            if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON else None)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))

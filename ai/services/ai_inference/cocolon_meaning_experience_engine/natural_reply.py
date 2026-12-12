@@ -4289,6 +4289,57 @@ def _paired_role_feelings(metadata, visible, scene, *, added, before_question):
             f'{anxiety}不安だったことも、Emlisに伝わりました。')
 
 
+_ROLE_ADDED_CLAIM = re.compile(
+    r'引き受け|重み|真摯|慎重|準備不足|突然|その瞬間|依頼に応|記録され|敬意|よく分かり|反応として|喜んで受け止め')
+
+
+def _receive_role_assignment(memo, metadata, visible, *, before_question=False, prompt=None, answer=None,
+                             quoted_observation=None):
+    """A request or nomination is not acceptance, performance or an explanation of anxiety."""
+    from .emlis_question import _ASSIGNED_ROLE_ALONE
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    emotions = metadata.get('emotions')
+    paired = emotions in (['喜び', '不安'], ['不安', '喜び'])
+    strengths = _paired_strengths(metadata, '不安') if paired else None
+    if not visible.strip() or (not strengths and emotions != ['不安']):
+        return None
+    role = _ASSIGNED_ROLE_ALONE.fullmatch(memo)
+    if not role or not source_context_allows_finite_hints(memo):
+        return None
+    action = (metadata.get('memo_action') or '').strip()
+    if prompt is not None and (action or prompt != f'「{role["role"]}」と聞いて、どんなことをイメージしましたか？'):
+        return None
+    interpretation = answer if answer is not None else action
+    added = any(m[0] not in memo + interpretation for pattern in (
+        _PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING, _ROLE_ADDED_CLAIM) for m in pattern.finditer(visible))
+    if interpretation:
+        image = re.fullmatch(r'([^。！？「」『』はが\s]{2,60}役)だと思(?:った|いました)[。．.]?', interpretation)
+        if (not image or not source_context_allows_finite_hints(image[1])
+                or _WRITER_RELATIVE_REASON.search(image[1])):
+            return None
+        opening = quoted_observation or f'「{role["role"]}」と聞いて、{image[1]}だと思ったのですね。'
+    else:
+        event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
+        event = memo[:role.start("event")] + event
+        if paired:
+            return _paired_role_feelings(metadata, visible, event + 'た', added=added, before_question=before_question)
+        opening = f'{event}たのですね。'
+    if (not added
+            and not (interpretation and not re.search('と思|イメージ|と捉え', visible))
+            and not (before_question and re.search(r'[。！？]\s*\S', visible))):
+        return None
+    if strengths:
+        degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+        return (opening + f'{degree[strengths["喜び"]]}うれしいお気持ちも、'
+                f'{degree[strengths["不安"]]}不安なお気持ちも、Emlisに伝わりました。')
+    degree = _selected_emotion_degree(metadata, '不安')
+    if before_question and not interpretation:
+        return f'{event}て、{degree}不安なのですね。'
+    feeling = {'とても': '強い不安', '少し': '少し不安な気持ち', '': '不安な気持ち'}[degree]
+    return opening + f'{feeling}も、Emlisに伝わりました。'
+
+
 def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     """A heartbeat alone establishes neither the feeling nor what the role meant."""
     from .emlis_question import _ASSIGNED_ROLE_EVENT, _ASSIGNED_ROLE_RESPONSE
@@ -4298,6 +4349,9 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     paired = emotions in (['喜び', '不安'], ['不安', '喜び'])
     if not visible.strip() or (not paired and emotions not in (['喜び'], ['不安'])):
         return None
+    assignment = _receive_role_assignment(memo, metadata, visible, before_question=before_question)
+    if assignment:
+        return assignment
     action = (metadata.get('memo_action') or '').strip()
     if action:
         # Join fields only for an explicit reference to the one event.
@@ -5667,12 +5721,18 @@ def _single_written_appraisal(original):
     return reading
 
 
-_DISTINCT_FEELING_TARGETS = re.compile(
-    r'(?P<welcome>[^はがも。．.!！?？、，,「」『』\s]{2,42}?(?:が始まるのが|のが|のは|任されて|頼まれて))'
-    r'(?P<joy>うれしい|嬉しい|楽しみ)(?:です)?(?:。\s*(?:でも|ただ|けれど)?|けれども?|けど|が)[、，,]?\s*'
+# The order in which the author names their concerns and hopes is independent
+# of the order of their emotion selections. Keep both written subjects intact.
+_DISTINCT_WELCOME = (
+    r'(?P<welcome>[^はがも。．.!！?？、，,「」『』\s]{2,42}?(?:(?:が始まる)?の[がは]|任されて|頼まれて))'
+    r'(?P<joy>うれしい|嬉しい|楽しみ)')
+_DISTINCT_OTHER = (
     r'(?P<other>[^はがも。．.!！?？、，,「」『』\s]{2,40}?)'
-    r'(?:か[、，,]?(?P<concern>不安|心配)|(?P<topic>のは|のが)(?:寂しい|さびしい))'
-    r'(?:です)?。?')
+    r'(?:か[、，,]?(?P<concern>不安|心配)|(?P<topic>のは|のが)(?:寂しい|さびしい))')
+_DISTINCT_LINK = r'(?:です)?(?:。\s*(?:でも|ただ|けれど)?|けれども?|けど|が)[、，,]?\s*'
+_DISTINCT_FEELING_TARGETS = re.compile(_DISTINCT_WELCOME + _DISTINCT_LINK + _DISTINCT_OTHER + r'(?:です)?。?')
+_DISTINCT_OTHER_FIRST = re.compile(
+    _DISTINCT_OTHER + r'(?(concern)だ?)' + _DISTINCT_LINK + _DISTINCT_WELCOME + r'(?:です)?。?')
 
 
 def _distinct_feeling_targets(original):
@@ -5684,7 +5744,7 @@ def _distinct_feeling_targets(original):
     if len(emotions) != 2 or '喜び' not in emotions:
         return None
     memo = (original.get('memo') or '').strip()
-    pair = _DISTINCT_FEELING_TARGETS.fullmatch(memo)
+    pair = _DISTINCT_FEELING_TARGETS.fullmatch(memo) or _DISTINCT_OTHER_FIRST.fullmatch(memo)
     if not pair:
         return None
     other = '不安' if pair['concern'] else '悲しみ'
@@ -5795,20 +5855,38 @@ def _receive_reason_for_regret(reply, original):
 
 
 _DISTINCT_INFERENCE = re.compile(
-    r'弱々し|裏側|隠れて|記録の中心|からこそ|その証|証拠|責任の重さ|ために|準備ができ|整理しよう|前向き|前を向|はずです')
+    r'弱々し|裏側|隠れて|記録の中心|からこそ|その証|証拠|責任の重さ|ために|準備ができ|整理しよう|前向き|前を向|はずです|'
+    r'準備を(?:整え|進め|終え)|気持ちを支え|心の支え|圧倒的に|てみてください')
 _DISTINCT_FEELING_MENTION = re.compile(
     r'(?:(?P<strong>とても|強い|大きな|かなり|すごく)|(?P<weak>少しの?|ちょっと(?:した)?|小さな|ほのかな))?'
     r'(?:(?P<joy>うれし|嬉し|喜び|楽しみ)|(?P<concern>不安|心配)|さびし|寂し|悲し)')
 
 
-def _receive_distinct_feeling_targets(reply, visible, current, distinct):
+def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, previous=None):
     """A degree belongs to its own feeling, never to the nearby action."""
     pair, strengths, other = distinct
     # A good response may focus on a single point. Intervene on an
     # attribution or an explicit mismatch, not a missing label.
     written = current['memo'] + (current.get('memo_action') or '')
     added = any(match[0] not in written for match in _DISTINCT_INFERENCE.finditer(visible))
-    if not added:
+    if previous:
+        # A reference to the earlier degree is not a mismatch with today's.
+        # Don't turn the previous record into "yesterday" or fill in the
+        # days in between. Compare named intensities only at explicit anchors.
+        adds_time = any(m[0] not in written for m in re.finditer(
+            r'昨日|先週|先月|いつも|ずっと|前から続|日ごとに|日に日に|少しずつ', visible))
+        if not added and not adds_time and re.search(r'以前|過去|前回|前の|先の記録|前と|前より', visible):
+            for mark in re.finditer(r'(以前|前回|前の記録|今回)(?:では|は)[、，,]?', visible):
+                matched = _DISTINCT_FEELING_MENTION.match(visible, mark.end())
+                if not matched or not (matched['strong'] or matched['weak']):
+                    continue
+                feeling = '喜び' if matched['joy'] else '不安' if matched['concern'] else '悲しみ'
+                target = strengths if mark[1] == '今回' else previous
+                if target.get(feeling) != ('strong' if matched['strong'] else 'weak'):
+                    break
+            else:
+                return reply
+    elif not added:
         second_target = pair['other'] + (pair['topic'] or 'か')
         for match in _DISTINCT_FEELING_MENTION.finditer(visible):
             before = visible[:match.start()].rstrip(' 、，,')
@@ -5827,6 +5905,23 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct):
     degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
     joy = pair['welcome'] + degree[strengths['喜び']] + ('楽しみ' if looking_forward else 'うれしい')
     attributive = joy + ('な' if looking_forward else '')
+    if previous:
+        # Compare two dated reports, never the time between them. Keep both
+        # present feelings, even when only one of them changed in strength.
+        topic = pair['other'] + (pair['topic'] or 'か')
+        now = degree[strengths[other]] + (concern or '寂しい')
+        if previous[other] != strengths[other]:
+            then = degree[previous[other]] + (concern + 'で' if concern else '寂しくて')
+            opening = f'{topic}、前の記録では{then}、今回は{now}{"な" if concern else ""}のですね。'
+            received = joy + ('だ' if looking_forward else '')
+            if strengths['喜び'] == 'strong':
+                return replace(reply, text=opening + f'{received}と聞いて、Emlisもうれしいです。')
+            return replace(reply, text=opening + f'{received}というお気持ちも、Emlisに伝わりました。')
+        then = degree[previous['喜び']] + ('楽しみで' if looking_forward else 'うれしくて')
+        now_joy = degree[strengths['喜び']] + ('楽しみな' if looking_forward else 'うれしい')
+        return replace(reply, text=(
+            f'{pair["welcome"]}、前の記録では{then}、今回は{now_joy}のですね。'
+            f'{topic}、{now}というお気持ちも、Emlisは心に留めています。'))
     if concern:
         second = pair['other'] + 'か、' + degree[strengths[other]] + concern
         if not looking_forward and strengths['喜び'] == 'strong' and strengths[other] == 'weak':
@@ -5835,7 +5930,8 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct):
         return replace(reply, text=opening + f'その{concern}が少しでも和らぐよう、Emlisも願っています。')
     second = pair['other'] + pair['topic'] + degree[strengths[other]] + '寂しい'
     if strengths[other] == 'strong':
-        return replace(reply, text=f'{second}のですね。{attributive}ことも、Emlisは心に留めています。')
+        received = joy + ('だ' if looking_forward else '')
+        return replace(reply, text=f'{second}のですね。{received}というお気持ちも、Emlisは心に留めています。')
     return replace(reply, text=f'{attributive}のですね。{second}というお気持ちも、Emlisに伝わりました。')
 
 
@@ -5863,7 +5959,20 @@ def _receive_written_appraisal(reply, request, material, *, free_reception):
     if not visible:
         return reply
     if distinct:
-        return reply if prior else _receive_distinct_feeling_targets(reply, visible, current, distinct)
+        if not prior:
+            return _receive_distinct_feeling_targets(reply, visible, current, distinct)
+        from publish_governance import parse_iso_utc
+
+        earlier = prior[0]['original']
+        past_at = parse_iso_utc(earlier.get('created_at'))
+        current_at = parse_iso_utc(current.get('created_at'))
+        past = _distinct_feeling_targets(earlier)
+        if (records[1].get('scope') != 'PAST_RECORD' or prior[0].get('answers')
+                or not past_at or not current_at or past_at >= current_at
+                or not past or past[0].groupdict() != distinct[0].groupdict()
+                or earlier.get('category') != current.get('category') or past[1] == distinct[1]):
+            return reply
+        return _receive_distinct_feeling_targets(reply, visible, current, distinct, previous=past[1])
     emotion, = current['emotions']
     degree = _selected_emotion_degree(current, emotion)
     if reading.re is _RECONSIDERED_FEELING:
@@ -7577,6 +7686,16 @@ def _decision_after_question(original, memo, prompt, draft, answer):
             return ('仕事だからというより、' + _open_event_reception(actual[0])
                     + 'その違いを教えてくださって、ありがとうございます。')
         return None
+    if decision.groupdict().get('first'):
+        # A value shared in answer to the question is not a final decision.
+        preference = re.fullmatch(
+            r'(?P<value>[^「」『』。！？?、，,はがも\r\n]{2,44})を(?P<care>大事|大切)にしたい(?:です)?[。．.]?', answer)
+        if preference:
+            from .natural_reply_cognition import source_context_allows_finite_hints
+            if source_context_allows_finite_hints(preference['value']):
+                options, state = _decision_words(decision)
+                return (f'{options}{state}のですね。'
+                        f'{preference["value"]}を{preference["care"]}にしたいというお気持ちが、Emlisにも伝わりました。')
     reason = re.fullmatch(r'([^「」『』。!?！？\r\n]{2,80})からです[。．.]?', answer)
     if not reason:
         return None
@@ -7590,16 +7709,59 @@ def _decision_after_question(original, memo, prompt, draft, answer):
     return None
 
 
+def _setting_after_question(original, prompt, draft, answer):
+    """Keep the stated concern without upgrading it to fear or guessing the missing detail."""
+    from .emlis_question import _CONCERN_ANSWER_FOREIGN_OR_NONFACT, _PLUS_UNSPECIFIED_ENVIRONMENT
+
+    memo = (original.get('memo') or '').strip()
+    setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(memo)
+    if (not setting or not setting['concern'] or original.get('emotions') != ['不安']
+            or (original.get('memo_action') or '').strip()
+            or prompt != f'「{setting["topic"]}」について、どんなことが{setting["concern"]}ですか？'):
+        return None
+    if answer is None:
+        return _receive_open_setting(original, draft, before_question=False)
+    if not any(m[0] not in memo + answer for m in re.finditer(r'恐怖|一番|怯え|深刻|中程度|弱々し', draft)):
+        return None
+    focus = re.fullmatch(
+        r'(?P<detail>[^「」『』。！？?、，,はがも\r\n]{2,48}か(?:どうか)?)が(?P<feeling>心配|不安)(?:です|だ)?[。．.]?', answer)
+    if not focus or _CONCERN_ANSWER_FOREIGN_OR_NONFACT.search(answer):
+        return None
+    degree = _selected_emotion_degree(original, '不安')
+    return (f'{setting["topic"]}のことで、{focus["detail"]}、{degree}{focus["feeling"]}なのですね。'
+            'Emlisは、その不安が少しでも和らぐことを願っています。')
+
+
 def _choice_after_question(original, question, draft, answer=None):
     """Separate an open decision, regret about it and regret about the timing of a reply."""
-    from .emlis_question import PERSONAL_EXPERIENCE_REASON, _ACCEPTED_CHOICE, _SCHEDULE_REFLECTION, _UNDO_CHOICE
+    from .emlis_question import (
+        PERSONAL_EXPERIENCE_REASON, PERSONAL_UNSPECIFIED_CONCERN, _ACCEPTED_CHOICE, _SCHEDULE_REFLECTION, _UNDO_CHOICE,
+    )
 
+    if question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
+        return _setting_after_question(original, question.prompt_private, draft, answer)
+    if question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING':
+        from emlis_ai_grounded_observation_plan import _top_level_text
+
+        memo = (original.get('memo') or '').strip()
+        # A bound follow must reproduce the observation verbatim. Only keep
+        # a quote matching this very event and this question's own answer.
+        quoted = None
+        if answer:
+            observation = _bound_answer_observation(dict(asked_event=memo.rstrip('。．.'), current_answer=answer))
+            if draft.startswith(observation):
+                quoted = observation
+        return _receive_role_assignment(memo, original, _top_level_text(draft) or '',
+                                        prompt=question.prompt_private, answer=answer, quoted_observation=quoted)
     if question.decision.target_kind != PERSONAL_EXPERIENCE_REASON:
         return None
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
     action = (original.get('memo_action') or '').strip().rstrip('。．.')
     source = memo + action + (answer or '')
-    if not action and any(m[0] not in source for m in _EXTRA_DECISION_INTERPRETATION.finditer(draft)):
+    inferred_priority = answer and any(m[0] not in source for m in re.finditer(
+        r'優先順位|優先した|決断した|決めた|選んだ', draft))
+    if not action and (inferred_priority or any(
+            m[0] not in source for m in _EXTRA_DECISION_INTERPRETATION.finditer(draft))):
         received = _decision_after_question(original, memo, question.prompt_private, draft, answer)
         if received:
             return received
