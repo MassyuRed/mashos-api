@@ -267,6 +267,112 @@ EVENT_STATES = (
     ('発表の前は緊張していた', '資料を説明した'),
     ('発表の前は落ち着いていた', '資料を説明した'),
 )
+ACTION_APPRAISALS = (
+    ('練習に参加するのが怖かった。', '練習に参加した。'),
+    ('練習に参加するのが楽しみだった。', '練習に参加した。'),
+)
+ACTION_CONTRAST = (
+    ('手紙を書くのが不安だった。', '手紙を書きました。'),
+    ('手紙を書くのは不安でした。', '手紙を書かなかった。'),
+)
+ACTION_STRENGTHS = (('練習に参加するのが不安だった。', '練習に参加した。'),) * 2
+
+
+@pytest.mark.parametrize('variant', (
+    'written', 'polite', 'reordered', 'mixed', 'unchanged_feeling', 'missing_strength', 'opposite_actions',
+    'godan', 'vowel', 'same_acts_negated', 'same_appraisal', 'other_actor', 'other_object', 'other_verb',
+    'mismatch_both', 'different_category', 'wish', 'plan', 'rumor', 'second_sentence', 'unsure',
+    'not_recorded', 'unknown', 'observed', 'partial', 'disputed',
+    'review', 'same_wording', 'same_strength', 'different_label', 'missing_selection',
+))
+def test_same_named_action_retains_its_own_appraisal_without_deriving_a_motive(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    records = {
+        'opposite_actions': ACTION_CONTRAST,
+        **{v: ACTION_STRENGTHS for v in ('same_wording', 'same_strength', 'different_label', 'missing_selection')},
+        'godan': (('本を読むのが嫌だった。', '本を読んだ。'), ('本を読むのが楽しかった。', '本を読みました。')),
+        'vowel': (('意見を伝えるのが怖かった。', '意見を伝えた。'), ('意見を伝えることは平気だった。', '意見を伝えました。')),
+    }.get(variant, ACTION_APPRAISALS)
+    for i, (row, (thought, action)) in enumerate(zip(snapshot['members'], records, strict=True)):
+        if not i:
+            thought = {
+                'polite': '私は練習に参加することは怖かったです。',
+                'same_appraisal': '練習に参加することが楽しみでした。',
+                'rumor': '兄は練習に参加するのが怖かったと聞いた。',
+                'unsure': 'たぶん練習に参加するのが怖かった。',
+                'other_verb': '練習に協力するのが怖かった。',
+            }.get(variant, thought)
+            action = {
+                'polite': '私は練習に参加しました。', 'other_actor': '母が練習に参加した。',
+                'other_object': '大会に参加した。', 'mismatch_both': '練習に参加しなかった。',
+                'wish': '練習に参加したかった。', 'plan': '練習に参加する予定だった。',
+                'second_sentence': '練習に参加した。これは嘘だった。',
+            }.get(variant, action)
+        if variant == 'same_acts_negated':
+            action = ('練習に参加しませんでした。', '練習に参加しなかった。')[i]
+        emotion, strength = ('喜び', 'medium') if i or variant == 'unchanged_feeling' else ('不安', 'strong')
+        if records == ACTION_STRENGTHS and variant != 'different_label':
+            emotion, strength = '不安', ('weak' if i and variant != 'same_strength' else 'strong')
+        details = [dict(type=emotion, strength=strength)]
+        if variant == 'mixed':
+            details.append(dict(type='悲しみ', strength='weak'))
+        row['original'].update(memo=thought, memo_action=action,
+            category=['仕事' if i and variant == 'different_category' else '趣味'],
+            emotions=[d['type'] for d in details], emotion_details=details)
+    if variant == 'reordered':
+        snapshot['members'].reverse()
+    if variant in ('missing_strength', 'missing_selection'):
+        snapshot['members'][0]['original']['emotion_details'] = []
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        recorded = field['field_path'] == 'memo_action' and variant != 'not_recorded'
+        nodes.append(dict(node_id=f"n{field['field']}",
+            perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF',
+            units=[dict(source_mode='RECORDED' if recorded else 'PERSON_JUDGMENT',
+                        unknowns=['未確認'] if variant == 'unknown' else [],
+                        evidence=[dict(field=field['field'], quote=quote)])]))
+        if variant == 'disputed' and recorded:
+            nodes.append(dict(nodes[-1], node_id=f"other{field['field']}", perspective='OBSERVED_INTERACTION'))
+        if variant == 'review' and not recorded:
+            nodes[-1]['units'][0]['unknowns'] = [dict(source_field=field['field'], source_quote=quote)]
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('paired_context'))
+    if variant == 'review':
+        pending = {(f['field'], f['text']) for f in material['fields'] if f['field_path'] == 'memo'}
+        assert ordinary_structure_candidates(prepared, material, nodes, pending_appraisals=pending,
+                                             **core._ordinary_reading_options('action_appraisal'))
+        # A potential comparison must not become a result if the source is still in question.
+        assert all(n['units'][0]['unknowns'] for n in nodes if n['units'][0]['source_mode'] == 'PERSON_JUDGMENT')
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('action_appraisal'))
+    if variant not in ('written', 'polite', 'reordered', 'mixed', 'unchanged_feeling', 'missing_strength',
+                       'opposite_actions', 'godan', 'vowel', 'same_acts_negated', 'same_wording'):
+        assert not entries
+        return
+    entry, = entries
+    assert entry['visible']['scope'] == 'across_records'
+    assert len(entry['scenes']) == 2 and all(len(roots) == 2 for roots, *_ in entry['scenes'])
+    text = entry['visible']['description']
+    assert '理由' not in text and 'ため' not in text
+    if variant == 'opposite_actions':
+        assert entry['comparison'] and '手紙を書きました' in text and '手紙を書かなかった' in text
+        return
+    assert not entry['comparison']
+    common = {'godan': '本を読んだ', 'vowel': '意見を伝えた', 'same_acts_negated': '練習に参加しなかった'}
+    assert common.get(variant, '練習に参加した') + 'ことは、二つの記録に共通しています。' in text
+    if variant == 'same_wording':
+        assert '強い不安' in text and '少しの不安' in text
+        assert '変わった' not in text and '以前' not in text
+    elif variant in ('missing_strength', 'unchanged_feeling'):
+        assert '不安' not in text and '喜び' not in text
+    elif variant == 'mixed':
+        assert '強い不安' in text and '少しの悲しみ' in text and '喜び' in text
+    else:
+        assert '強い不安' in text and '喜び' in text
 
 
 @pytest.mark.parametrize(('records', 'variant'), (
@@ -776,6 +882,9 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('action_appraisal', ACTION_APPRAISALS, '同じ行動に対する気持ちと、実際にしたかどうかを別々に比べます。'),
+    ('action_appraisal', ACTION_CONTRAST, '同じ行動に対する気持ちと、実際にしたかどうかを別々に比べます。'),
+    ('action_appraisal', ACTION_STRENGTHS, '同じ行動に対する気持ちと、実際にしたかどうかを別々に比べます。'),
     ('paired_context', AVAILABILITY_REASONS, '本人が「から」で行動の理由を明記した場合と、'),
     ('paired_context', EVENT_STATES, '本人が「から」で行動の理由を明記した場合と、'),
     ('setting_decision', SETTING_DECISIONS, '同じ条件での場面による違いを比べます。'),
@@ -802,6 +911,10 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     for i, (thought, action) in enumerate(records, 1):
         feeling = ('喜び' if i == 1 else '不安') if reading == 'feeling_contrast' else '平穏'
         details = MIXED_DETAILS[i - 1] if reading == 'mixed_feelings' else [dict(type=feeling, strength='medium')]
+        if reading == 'action_appraisal':
+            details = [dict(type='不安', strength='strong') if i == 1 else dict(type='喜び', strength='medium')]
+            if i == 2 and records == ACTION_STRENGTHS:
+                details = [dict(type='不安', strength='weak')]
         result = db.query('''insert into public.emotions values ($1,$2,
             (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
             [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], [item['type'] for item in details],
@@ -847,6 +960,14 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         semantic_prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
 
     async def check():
+        if records == ACTION_STRENGTHS and not read_temporal_connection:
+            from fastapi import HTTPException
+            # With the prior guidance the two original sentences were identical and no
+            # evidence about the selected intensity distinguished the two graph nodes.
+            with pytest.raises(HTTPException) as failure:
+                await ensure_map(OWNER, model_source=source, paid_only=True)
+            assert failure.value.status_code == 422 and failure.value.detail == 'analysis_saved_source_unavailable'
+            return
         saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
         if not read_temporal_connection:
             assert saved['report_id'] is None and not saved['has_visible_content']
@@ -873,6 +994,15 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             expected = {a if records == AVAILABILITY_REASONS else t for t, a in records}
             assert {n['title'] for n in saved['meta']['nodes']} == expected
             assert ('引き受けた理由' in axis['description']) == (records == AVAILABILITY_REASONS)
+        if reading == 'action_appraisal':
+            expected = {(t if records == ACTION_APPRAISALS else a).rstrip('。') for t, a in records}
+            if records == ACTION_STRENGTHS:
+                expected = {'強い不安', '少しの不安'}
+                assert all(name in axis['description'] for name in expected)
+            assert {n['title'] for n in saved['meta']['nodes']} == expected
+            if records == ACTION_APPRAISALS:
+                assert '「怖かった」と書いた記録には強い不安が、「楽しみだった」と書いた記録には喜びが' in axis['description']
+                assert '練習に参加したことは、二つの記録に共通' in axis['description']
         if reading == 'feeling_contrast':
             assert '朝の記録には喜びが、夜の記録には不安が' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {'朝の記録にある喜び', '夜の記録にある不安'}
@@ -885,7 +1015,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert saved['meta']['edges'][0]['explanation'] == difference
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading == 'paired_context':
+            if reading == 'action_appraisal':
+                expected = action.rstrip('。')
+            elif reading == 'paired_context':
                 expected = '時間に余裕があったときは引き受け、なかったときは断りました。' if records == AVAILABILITY_REASONS else '資料を説明したこと'
             elif reading == 'setting_decision':
                 expected = '予定が詰まっていた日'
@@ -931,6 +1063,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('mixed_feelings', 'role_in_setting'),
     ('role_in_setting', 'setting_decision'),
     ('setting_decision', 'paired_context'),
+    ('paired_context', 'action_appraisal'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -963,6 +1096,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = ROLE_IN_SETTING + SETTING_DECISIONS
     if fresh_reading == 'paired_context':
         records = SETTING_DECISIONS + EVENT_STATES
+    if fresh_reading == 'action_appraisal':
+        records = EVENT_STATES + ACTION_APPRAISALS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
