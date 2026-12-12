@@ -559,3 +559,40 @@ def test_i5_canonical_module_is_connected_once_without_owning_comment_text() -> 
     assert "def build_grounded_observation_plan(" in plan_source
     assert "Generic Surface Realizer" not in plan_source
     assert "grounded_observation_plan_canonical_v1" in plan_source
+
+
+def test_whitespace_and_grouping_preserve_text_coordinates_and_invalid_closers():
+    from emlis_ai_grounded_observation_plan import (
+        _clean, _top_level_text, _RELATION_GROUP_DELIMITERS, _RELATION_SYMMETRIC_DELIMITERS,
+    )
+    assert _clean("  窓を　\t開ける\u2028\n次の段落\u00a0") == "窓を 開ける 次の段落"
+    visible = "前後の言葉。\nもう一行"
+    assert _top_level_text(visible) == visible
+    for opening, closing in _RELATION_GROUP_DELIMITERS.items():
+        assert _top_level_text("前" + opening + "内側" + closing + "後") == "前    後"
+        assert _top_level_text(opening + "閉じ忘れ") is None
+        assert _top_level_text("開き忘れ" + closing) is None
+    for quote in _RELATION_SYMMETRIC_DELIMITERS:
+        assert _top_level_text("前" + quote + "内側" + quote + "後") == "前    後"
+        assert _top_level_text("未完" + quote) is None
+    assert _top_level_text("前「内（側」）後") is None
+
+
+def test_repeated_summary_keeps_all_provenance_and_each_unmatched_block_uses_its_own_index():
+    from emlis_ai_grounded_observation_plan import _meaning_block_span_ids
+    from emlis_ai_types import EvidenceSpan, InputMeaningBlock
+
+    spans = (
+        EvidenceSpan("s10", "駅で待った", source_field="memo_action"),
+        EvidenceSpan("s2", "駅で待った", source_field="memo"),
+        EvidenceSpan("s4", "駅で待った", source_field="category"),
+    )
+    blocks = [InputMeaningBlock("b:" + str(i), "event", "", summary) for i, summary in
+              enumerate(("一致しない文", "一致しない文", "駅で待った", "駅で待った"))]
+    assert _meaning_block_span_ids(blocks, spans) == {
+        "b:0": ("s2",), "b:1": ("s10",), "b:2": ("s2", "s10"), "b:3": ("s2", "s10"),
+    }
+    # Identical wording in a different input must use that input's ledger.
+    assert _meaning_block_span_ids(blocks, (EvidenceSpan("s7", "駅で待った"),)) == {
+        "b:0": ("s7",), "b:1": (), "b:2": ("s7",), "b:3": ("s7",),
+    }

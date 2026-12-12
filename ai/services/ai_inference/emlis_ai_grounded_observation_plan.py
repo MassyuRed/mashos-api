@@ -259,6 +259,10 @@ _RELATION_GROUP_DELIMITERS: Final[dict[str, str]] = {
     "｟": "｠",
 }
 _RELATION_SYMMETRIC_DELIMITERS: Final[frozenset[str]] = frozenset({'"'})
+_RELATION_CLOSERS: Final = frozenset(_RELATION_GROUP_DELIMITERS.values())
+_RELATION_DELIMITER_RE: Final = re.compile("[" + re.escape("".join(
+    sorted(_RELATION_CLOSERS | _RELATION_SYMMETRIC_DELIMITERS | _RELATION_GROUP_DELIMITERS.keys())
+)) + "]")
 
 
 _NEGATION_RE: Final = re.compile(
@@ -1071,15 +1075,18 @@ class _TypedNucleusProjection:
 
 
 def _clean(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "").replace("\u3000", " ")).strip()
+    # str.split() without a separator uses the same Unicode whitespace
+    # class as regex \s, including full-width spaces and line separators.
+    return " ".join(str(value or "").split())
 
 
 def _top_level_text(text: str) -> str | None:
     """Mask grouped text without changing offsets; malformed nesting fails."""
 
+    if not _RELATION_DELIMITER_RE.search(text):
+        return text
     expected_closers: list[str] = []
     visible: list[str] = []
-    closing_delimiters = set(_RELATION_GROUP_DELIMITERS.values())
     for character in text:
         depth = len(expected_closers)
         delimiter = False
@@ -1092,7 +1099,7 @@ def _top_level_text(text: str) -> str | None:
         elif character in _RELATION_GROUP_DELIMITERS:
             delimiter = True
             expected_closers.append(_RELATION_GROUP_DELIMITERS[character])
-        elif character in closing_delimiters:
+        elif character in _RELATION_CLOSERS:
             delimiter = True
             if not expected_closers or expected_closers[-1] != character:
                 return None
@@ -3116,24 +3123,34 @@ def _meaning_block_span_ids(
     """Map existing MeaningBlocks back to the current request ledger."""
 
     ordered_text = _sort_spans(_text_spans(spans))
+    # Compare each source span in the same compact form throughout this
+    # request. Keep all distinct evidence IDs for repeated paragraphs.
+    candidates = [(_compact(getattr(span, "raw_text", "")), _clean(getattr(span, "span_id", "")))
+                  for span in ordered_text]
+    by_summary: dict[str, tuple[str, ...]] = {}
     result: dict[str, tuple[str, ...]] = {}
     for block in blocks or ():
         key = _clean(getattr(block, "block_key", ""))
         summary = _compact(getattr(block, "summary", ""))
         matched: list[str] = []
         if len(summary) >= 2:
-            for span in ordered_text:
-                candidate = _compact(getattr(span, "raw_text", ""))
+            if summary in by_summary:
+                result[key] = by_summary[summary]
+                continue
+            for candidate, span_id in candidates:
                 if candidate and (
                     candidate == summary
                     or (len(candidate) >= 4 and candidate in summary)
                     or (len(summary) >= 4 and summary in candidate)
                 ):
-                    matched.append(_clean(getattr(span, "span_id", "")))
-        if not matched:
-            index = _block_index(key)
-            if index is not None and 0 <= index < len(ordered_text):
-                matched.append(_clean(getattr(ordered_text[index], "span_id", "")))
+                    matched.append(span_id)
+            if matched:
+                result[key] = by_summary[summary] = tuple(_ordered_span_ids(matched))
+                continue
+        # A miss depends on the block index, never just on its summary.
+        index = _block_index(key)
+        if index is not None and 0 <= index < len(candidates):
+            matched.append(candidates[index][1])
         result[key] = tuple(_ordered_span_ids(matched))
     return result
 
