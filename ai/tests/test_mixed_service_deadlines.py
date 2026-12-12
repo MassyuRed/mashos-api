@@ -239,3 +239,60 @@ def test_first_ordinary_turn_after_two_short_groups_with_plus_reserve():
     assert choice(18.9) is ordinary
     assert choice(18.9, last_ordinary=13) is short
     assert choice(20.9) is plus[0]
+
+
+def test_first_two_fast_turns_protect_second_short_and_then_wide_ordinary():
+    ordinary = ticket('ordinary_free', 0, 8)
+    first, second = ticket('compact', 0, 20), ticket('compact', 0, 16)
+    plus = [ticket('plus', 0, 4) for _ in range(2)]
+    def select(now, short, quartet, waiting):
+        return provider._mixed_deadline_turn([ordinary, *waiting, *plus], now, 0, short, quartet,
+            float('-inf'), prefer_ready_piece_four=True, completed_quartet=quartet)
+    for short, quartet in ((6, 11), (11, 5)):
+        assert select(11, short, quartet, [first, second]) is first
+        assert select(11, short, quartet, [second]) is ordinary
+        assert select(16.8, short, quartet, [first, second]) is ordinary
+        assert select(18.2, short, quartet, [first, second]) is plus[0]
+
+
+def test_plus_rendezvous_does_not_hold_the_gpu(monkeypatch):
+    queue = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    emitted = []
+    def generate(messages, end, profile):
+        assert queue.held
+        return ('ok', 'stop')
+    generate.natural_pair = None
+    gate = provider._NaturalPairGate(generate, queue, 0.5, 60, float('inf'), lane='plus', short=False)
+    def check_wait(predicate, timeout):
+        assert not queue.held and not queue.waiting and 0 < timeout <= 0.5
+        assert queue.acquire(blocking=False, short=True, lane='compact')
+        emitted.append('compact')
+        queue.release()
+        return False
+    monkeypatch.setattr(gate.condition, 'wait_for', check_wait)
+    assert gate.submit([], 23)[0] == ('ok', 'stop')
+    assert emitted == ['compact'] and not queue.held
+
+
+def test_plus_collection_yields_to_free_but_not_a_new_map(monkeypatch):
+    import pytest
+    clock = [0.0]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    queue = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    background = ticket('map', 0, 1)
+    def collect():
+        assert queue.collecting_plus == 1
+        assert not queue.acquire(blocking=False, map_phase=True)
+        assert queue.acquire(blocking=False, lane='compact', short=True)
+        queue.release()
+        queue.waiting.append(background)
+        assert queue._next() is None
+        clock[0] = 58
+        assert queue._next() is background
+        queue.waiting.remove(background)
+        raise ValueError('aborted')
+    with pytest.raises(ValueError, match='aborted'):
+        queue.acquire_after_collection(collect, 70)
+    assert queue.collecting_plus == 0
+    assert queue.acquire(blocking=False, map_phase=True)
+    queue.release()

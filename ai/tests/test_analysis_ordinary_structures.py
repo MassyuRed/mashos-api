@@ -305,6 +305,10 @@ WISH_ACTIONS = (
     ('朝は写真を撮りたかった。', '写真を撮りました。'),
     ('夕方も写真を撮りたかった。', '写真を撮りませんでした。'),
 )
+OPPOSITE_WISHES = (
+    ('午前は練習に参加したかった。', '練習に参加しました。'),
+    ('午後は練習に参加したくなかった。', '練習に参加しました。'),
+)
 
 
 @pytest.mark.parametrize('variant', (
@@ -370,7 +374,86 @@ def test_wishes_only_compare_separate_matching_self_actions_with_distinct_polari
         assert not axes
 
 
+@pytest.mark.parametrize(('before', 'after', 'common_action'), (
+    (*OPPOSITE_WISHES, '練習に参加しました'),
+    (('私は手紙を書きたかった。', '私は手紙を書いた。'), ('手紙を書きたくありませんでした。', '手紙を書きました。'),
+     '手紙を書きました'),
+    (('本を読みたくないです。', '本を読みませんでした。'), ('本を読みたいです。', '本を読まなかった。'),
+     '本を読みませんでした'),
+    (('朝は原稿を提出したい。', '原稿を提出しました。'), ('夜は原稿を提出したくない。', '原稿を提出した。'),
+     '原稿を提出しました'),
+    (('相談をしたい。', '相談をしました。'), ('相談をしたくない。', '相談をした。'), '相談をしました'),
+    (('練習に参加したくない。', '練習に参加した。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したかった。', '練習に参加しませんでした。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したい。', '練習に参加する予定でした。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したかった。', '練習に参加したかった。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したかった。', '友人が練習に参加しました。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したかった。', '練習に参加しました。訂正します。'), OPPOSITE_WISHES[1], None),
+    (('兄は練習に参加したかった。', '練習に参加しました。'), OPPOSITE_WISHES[1], None),
+    (('練習に参加したかったと聞いた。', '練習に参加しました。'), OPPOSITE_WISHES[1], None),
+    (('試合に参加したかった。', '練習に参加しました。'), OPPOSITE_WISHES[1], None),
+    (('試合に参加したかった。', '試合に参加しました。'), OPPOSITE_WISHES[1], None),
+))
+def test_contrast_keeps_the_same_action_separate_from_whether_it_was_wanted(before, after, common_action):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (thought, action) in zip(snapshot['members'], (before, after), strict=True):
+        row['original'].update(memo=thought, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = [dict(node_id=f"n{field['field']}", perspective='SELF', units=[
+        dict(source_mode='PERSON_WISH' if field['field_path'] == 'memo' else 'RECORDED', unknowns=[],
+             evidence=[dict(field=field['field'], quote=field['text'])])]) for field in material['fields']]
+    assert not ordinary_structure_candidates(prepared, material, nodes, allow_wish_action=True)
+    axes = ordinary_structure_candidates(prepared, material, nodes, allow_wish_contrast=True)
+    if not common_action:
+        assert not axes
+        return
+    axis, = axes
+    assert not axis['comparison']  # Different wishes never assert a change of behavior.
+    assert common_action in axis['visible']['criterion']
+    for thought, action in (before, after):
+        assert thought.rstrip('。') in axis['visible']['description']
+    nodes[-1]['units'][0]['source_mode'] = 'DECIDED_PLAN'
+    assert not ordinary_structure_candidates(prepared, material, nodes, allow_wish_contrast=True)
+
+
+@pytest.mark.parametrize('variant', ('same_pair', 'wish_only', 'separate', 'partial', 'unknown', 'other', 'plan'))
+def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (thought, action) in zip(snapshot['members'], OPPOSITE_WISHES, strict=True):
+        row['original'].update(memo=thought, memo_action=action)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for number in (1, 2):
+        pair = [dict(field=field['field'], quote=field['text']) for field in material['fields']
+                if field['record'] == number]
+        units = [dict(source_mode='RECORDED', unknowns=[], evidence=pair)]
+        nodes.append(dict(node_id=f'n{number}', perspective='SELF', units=units))
+        if number != 1:
+            continue
+        if variant == 'wish_only':
+            units.clear()
+        if variant == 'partial':
+            pair = [pair[0], dict(pair[1], quote='練習に参加')]
+        if variant == 'separate':
+            pair = pair[1:]
+        if variant == 'other':
+            nodes[-1]['perspective'] = 'OBSERVED_INTERACTION'
+        units.append(dict(source_mode='DECIDED_PLAN' if variant == 'plan' else 'PERSON_WISH',
+                          unknowns=['未確認'] if variant == 'unknown' else [], evidence=pair))
+    axes = ordinary_structure_candidates(prepared, material, nodes, allow_wish_contrast=True)
+    assert bool(axes) == (variant == 'same_pair')
+
+
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('wish_contrast', OPPOSITE_WISHES, '同じ行動が書かれた二つの記録では、'),
     ('wish_action', WISH_ACTIONS, '同じ希望がある二つの記録では、'),
     ('shared_actor', SHARED_ROLE_ACTIONS, '行動欄で主語を繰り返していないときは、'),
     ('field_time', FIELD_TIMES, '両欄の言葉を同じ記録内で照合します。'),
@@ -419,9 +502,8 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         if phase == 'RELATIONS':
             assert (guidance in body['messages'][0]['content']) is read_temporal_connection
             authored.setdefault('primary_structures', [])
-            if reading == 'wish_action':
-                # Even when a model supplies a cause, the two source fields
-                # only establish a shared wish and different recorded actions.
+            if reading in ('wish_action', 'wish_contrast'):
+                # The two source fields establish the comparison, not a cause.
                 authored['primary_structures'] = [dict(
                     anchors=['n1.u1.e1', 'n1.u2.e1', 'n2.u1.e1', 'n2.u2.e1'], scope='self_report',
                     decision_factor='不安の強さ', criterion='不安が強いと行動を抑制する',
@@ -443,12 +525,17 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         assert saved['map_context']['mapped_count'] == 2
         axis, = saved['meta']['overview']['primary_structures']
         assert axis['scope'] == 'across_records'
-        if reading == 'wish_action':
+        if reading in ('wish_action', 'wish_contrast'):
             assert '不安' not in json.dumps(saved['meta'], ensure_ascii=False)
+        if reading == 'wish_contrast':
+            assert 'どちらの場面でも練習に参加しました' in axis['description']
+            assert {n['title'] for n in saved['meta']['nodes']} == {t.rstrip('。') for t, _ in records}
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
             if reading == 'wish_action':
                 expected = f'「{thought.rstrip("。")}」という記録では、{action}'
+            elif reading == 'wish_contrast':
+                expected = f'「{thought.rstrip("。")}」'
             elif reading not in ('role_appraisal', 'shared_actor'):
                 expected = expected.replace('私は', '')
             assert expected in axis['description']
@@ -476,7 +563,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
-    ('shared_actor', 'wish_action'),
+    ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -497,6 +584,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = FIELD_TIMES + SHARED_ROLE_ACTIONS
     if fresh_reading == 'wish_action':
         records = SHARED_ROLE_ACTIONS + WISH_ACTIONS
+    if fresh_reading == 'wish_contrast':
+        records = WISH_ACTIONS + OPPOSITE_WISHES
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)

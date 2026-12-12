@@ -14,6 +14,14 @@ from ...natural_reply_cognition import source_context_allows_finite_hints
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class WishAndAction:
+    wish: str
+    performed: bool
+    plain_action: str
+    polite_action: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class WrittenChoice:
     record: int
     roots: tuple[dict, ...]
@@ -22,7 +30,7 @@ class WrittenChoice:
     forms: tuple[str, ...]
     kind: str
     role_appraisal: tuple[str, str] | None = None
-    wish_and_performed: tuple[str, bool] | None = None
+    wish_and_performed: WishAndAction | None = None
 
     @property
     def choice(self):
@@ -306,7 +314,7 @@ def _completed_timed_action(record, roots, condition, action, kind):
 _WISH_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
 
 
-def _wish_with_action(record, thought, action):
+def _wish_with_action(record, thought, action, *, allow_wish_contrast=False):
     """Keep a written wish distinct from whether the person acted on it."""
     from .intent_compiler import _ARGUMENT
 
@@ -315,23 +323,38 @@ def _wish_with_action(record, thought, action):
     wish = _SELF.sub('', _WISH_TIME.sub('', context, count=1), count=1)
     actual = _SELF.sub('', stated, count=1)
     argument = _ARGUMENT.match(actual)
-    if not argument or argument['case'] != 'を' or not wish.startswith(argument[0]):
+    if not argument or not wish.startswith(argument[0]):
         return None
-    # The complete verb after the identical direct object must be attested
+    if argument['case'] != 'を' and not (allow_wish_contrast and argument['case'] == 'に'):
+        return None
+    # The complete verb after the identical case argument must be attested
     # in the past inventory. A shared noun or a wish alone never supplies it.
     predicate = actual[argument.end():]
-    for plain, polite, negative, negative_polite in _action_forms():
+    inventory = _action_forms()
+    if allow_wish_contrast and (suru := _SURU_ACTION.fullmatch(predicate) or _SURU_ACTION.fullmatch(actual)):
+        base = predicate.removesuffix(suru['form'])
+        inventory = ((base + 'した', base + 'しました', base + 'しなかった', base + 'しませんでした'),)
+    for plain, polite, negative, negative_polite in inventory:
         if predicate not in (plain, polite, negative, negative_polite):
             continue
         stem = argument[0] + polite.removesuffix('ました')
-        if len(stem) > 36 or wish not in (stem + 'たい', stem + 'たいです', stem + 'たかった', stem + 'たかったです'):
+        if len(stem) > 36 or not wish.startswith(stem):
+            continue
+        suffix = wish[len(stem):]
+        if suffix in ('たい', 'たいです', 'たかった', 'たかったです'):
+            desire = stem + 'たい'
+        elif allow_wish_contrast and suffix in ('たくない', 'たくないです', 'たくなかった',
+                                               'たくなかったです', 'たくありません', 'たくありませんでした'):
+            desire = stem + 'たくない'
+        else:
             continue
         if not _past_forms(stated, ''):
             return None
         performed = predicate in (plain, polite)
         forms = (plain, polite) if performed else (negative, negative_polite)
+        reading = WishAndAction(desire, performed, argument[0] + forms[0], argument[0] + forms[1])
         return WrittenChoice(record, (thought, action), context, stated, forms, 'wish_action',
-                             wish_and_performed=(stem + 'たい', performed))
+                             wish_and_performed=reading)
     return None
 
 
@@ -419,7 +442,7 @@ def _read_adjacent(record, reason, action):
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
-                     self_passages=(), wish_passages=()):
+                     self_passages=(), wish_passages=(), allow_wish_contrast=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -510,7 +533,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 if (choice is None and wish_passages and len(thoughts) == len(actions) == 1
                         and all((root['field'], root['quote'].strip(_STOPS)) in wish_passages
                                 for root in (thought, action))):
-                    choice = _wish_with_action(record, thought, action)
+                    choice = _wish_with_action(record, thought, action, allow_wish_contrast=allow_wish_contrast)
                 if choice is not None:
                     record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))

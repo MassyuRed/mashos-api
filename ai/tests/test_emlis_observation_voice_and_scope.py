@@ -14,6 +14,13 @@ from test_emlis_q2_application import run
 
 
 @pytest.mark.parametrize('emotion,memo,draft,expected', [
+    ('喜び', '何度も縫い直したバッグを母が今も使ってくれてうれしかったです。',
+     '母が何度も縫い直したバッグを今も使ってくれてうれしかったのですね。',
+     '何度も縫い直したバッグを、母が今も使ってくれていたのですね。'
+     '「今も」というところに、使ってもらえた喜びが感じられて、Emlisもうれしいです。'),
+    ('喜び', '育てていたバラに初めて花が咲いてうれしかったです。',
+     '育てていたバラに初めて花が咲いてうれしかったんですね。Emlis もその喜びを一緒に感じています。',
+     '育てていたバラに、初めての花が咲いたんですね。その『初めて』のお話を聞けて、Emlisもうれしいです。'),
     ('悲しみ', '父が昔くれた腕時計が動かなくなって悲しかったです。',
      '父が昔くれた腕時計が動かなくなって悲しいですね。',
      '父が昔くれた腕時計が動かなくなって悲しかったのですね。'),
@@ -67,6 +74,9 @@ def test_compact_reception_preserves_author_and_speaks_to_them(emotion, memo, dr
 
 
 @pytest.mark.parametrize('emotion,memo,draft,expected', [
+    ('不安', '上司は「発表を楽しみにしている」と言っていました。私は質問に答えられるか不安です。',
+     '上司が「発表を楽しみにしている」と話したので、期待の重さから質問に答えられるか不安なのですね。',
+     '上司は、発表を楽しみにしていると話していたのですね。ご自身は、質問に答えられるか、とても不安なのですね。'),
     ('不安', '弟夫婦は「二人で行ってみたい」と言っていました。私は待ち合わせ時間に間に合うか不安です。',
      '弟夫婦が「二人で行ってみたい」と言ってくれたのですね。待ち合わせ時間に間に合うか不安でも、'
      '弟夫婦との時間を大切にしたいと願っていることが伝わりました。',
@@ -87,6 +97,10 @@ def test_ordinary_reception_keeps_the_occasion_and_cause_open(emotion, memo, dra
 
 
 @pytest.mark.parametrize('memo,action,prior,draft,required,forbidden', [
+    ('仕事だから断れないと思いました。', '', '',
+     '仕事が理由で断れなかったのですね。', ('「仕事だから断れない」と思った', '不安'), ('断れなかった',)),
+    ('職場では頼まれると断れません。私生活では内容によって断ります。', '', '',
+     '断れない性格で、中程度の不安ですね。', ('職場では', '私生活では内容によっては断る'), ('性格', '中程度')),
     ('職場で担当の変更を知らされたとき、少し寂しかったです。', '', '',
      'その変化に対して抱いた弱々しい悲しみが、あなたの内側で静かに響いていたのですね。',
      ('担当の変更を知らされたときは、少し寂しかった',), ('弱々しい', '響いて')),
@@ -161,3 +175,27 @@ def test_free_omits_an_invented_emotional_purpose_for_an_evening_action():
     assert '昨日は、同期が別の支店に移って寂しかった' in result.text
     assert '今朝、メールを開いたら、同期から近況が届いてうれしかった' in result.text
     assert '書類' not in result.text and '整理' not in result.text
+
+
+def test_shared_work_free_keeps_both_clauses_without_a_question(natural_questions, qdb, monkeypatch):
+    memo = '台本を褒めてもらえて嬉しかったです。でも一緒に書いた同僚の名前は出ませんでした。'
+    user, entry, _, _ = natural_questions(tier='free', memo=memo)
+    assert 'code' not in qdb.query("update public.emotions set emotions=array['喜び'],emotion_details=$2 where id=$1",
+                                    [entry, json.dumps([dict(type='喜び', strength='medium')])])
+
+    def provider(request):
+        assert json.loads(request.content)['emlis_batch_eligible']
+        draft = '台本を褒めてもらえて嬉しかったのですね。一緒に書いた同僚の名前が出なかったこと、気になりましたか。'
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', display_name='八木')
+    result = run(owner.start(user, entry))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 0
+    assert result['current_observation']['text'] == (
+        '台本を褒めてもらえてうれしかった一方で、同僚の名前は出なかったのですね。'
+        '一緒に書いた台本だったことも、Emlisには伝わりました。')
+    assert run(owner.get(user, entry)) == result

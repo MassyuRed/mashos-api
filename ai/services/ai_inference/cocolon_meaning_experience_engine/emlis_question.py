@@ -856,6 +856,39 @@ _CONTRASTED_EVENT = re.compile(
     r'(?P<link>のに|けれども?|けど|が)[、，,]?(?P<response>.+)')
 _UNBOUND_CHOICE_SUBJECT = re.compile(
     r'(?:^|[、，,\sの])(?:[一-鿿々ァ-ヺーA-Za-z]{1,12}|いとこ|おじ|おば|めい|おい|きょうだい|あの子)(?:は|が|も)')
+_REQUEST_BOUNDARY = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?:(?P<scope>仕事|職場|会社|学校|プライベート|私生活)で(?:は)?[、，,]?)?'
+    r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生|人)(?:に|から))?'
+    r'(?:(?P<object>仕事|当番|手伝い|残業|休日出勤|進行役|幹事)を)?'
+    r'(?:頼まれると|頼まれたら)[、，,]?(?:なぜか|どうしても|つい|いつも)?'
+    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります))|'
+    r'(?P<accept>引き受け(?:てしまう|てしまいます|ちゃう|ちゃいます))|'
+    r'(?P<rule>引き受け(?:るものだ|ないといけない|るべきだ))と'
+    r'(?P<thought>思う|思っている|思っています|思っていた|思っていました|思った|思いました))')
+_PENDING_CHOICE = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
+    r'(?P<choice>(?:[一-鿿々ァ-ヺー]{1,12}の){0,3}(?:[一-鿿々ァ-ヺー]{1,18}|誘い|手伝い)'
+    r'(?:を(?:引き受ける|断る|続ける|やめる|辞める|受ける|選ぶ)|に(?:参加する|行く|申し込む|応募する|出る)))'
+    r'か(?:どうか)?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
+
+
+def _choice_question(request, choice, categories):
+    if choice:
+        return f'「{choice["choice"]}」かどうか、決めるうえで何が気になっていますか？'
+    # Topic is only a possible explanation. A named private setting or
+    # conflicting input must never become a work-related question by default.
+    work = (request['scope'] in ('仕事', '職場', '会社') or (
+        not request['scope'] and (request['object'] == '仕事' or
+            (categories == ('仕事',) and request['person'] not in ('友人', '友達', '家族', '先生')))))
+    if request['rule']:
+        past = request['thought'].endswith('た')
+        focus = f'「{request["rule"]}」と{"思った" if past else "思う"}のは'
+    elif request['decline']:
+        focus = '断れないと感じるのは'
+    else:
+        focus = '引き受けてしまうのは'
+    return focus + ('、仕事の頼まれごとだからですか？' if work else '、どんな理由からですか？')
 
 
 def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_control,
@@ -888,7 +921,15 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     reflection = (_CONVERSATION_REACTION.fullmatch(contrast['response']) if contrast else
                   _CONVERSATION_REACTION.fullmatch(spans[-1].raw_text) if len(spans) == 2 else None)
     asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
-    if regret:
+    request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
+    choice = _PENDING_CHOICE.fullmatch(first) if len(spans) == 1 else None
+    if request or choice:
+        if action or not (respect_control or replay_experience_reason):
+            return None
+        prompt = _choice_question(request, choice, thread.original.categories)
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'request_boundary' if request else 'pending_choice'
+    elif regret:
         act = regret['act']
         if (action or not (respect_control or replay_experience_reason)
                 or _OTHER_ACTOR.search(act) or _WRITTEN_EXPERIENCE_CAUSE.search(act)

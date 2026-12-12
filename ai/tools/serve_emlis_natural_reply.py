@@ -2954,6 +2954,16 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
                         # quartet. Never wait for pending owners to join.
                         pick = next((row for row in waiting if row.lane == 'piece' and
                                      row.cohort is not None and len(row.cohort) == 4), piece)
+            elif (ordinary and len(ordinary.cohort) > 4 and last_ordinary < ordinary.arrived
+                  and last_compact >= oldest.arrived and completed_quartet >= oldest.arrived):
+                # The first two short turns can finish in either order.
+                # Take one more full short group only when it can still meet
+                # its deadline and more than one large group is waiting.
+                large = [row for row in waiting if row.lane == 'compact'
+                         and row.cohort is not None and len(row.cohort) >= 12]
+                pick = (large[0] if len(large) >= 2 and
+                        now + _compact_service_seconds(large[0]) <= large[0].arrived + 20
+                        else ordinary)
             elif ordinary and last_ordinary < oldest.arrived and now + 8.5 <= ordinary.arrived + 20:
                 pick = ordinary
                 if completed_quartet > last_compact >= oldest.arrived:
@@ -3002,6 +3012,8 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
     # Handle each arrival's own deadline, including later overlapping waves.
     service = _compact_service_seconds(pick) if pick.lane == 'compact' else (
         6.5 if pick.lane == 'piece' else 8.5)
+    if pick.lane == 'ordinary_free' and pick.cohort is not None and len(pick.cohort) > 4:
+        service = 10.5
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     plus_seconds = 0.0
@@ -3029,6 +3041,7 @@ class _GenerationQueue:
         self.last_compact_finished = float('-inf')
         self.condition = threading.Condition()
         self.waiting = []
+        self.collecting_plus = 0
         self.reserved = None
         self.held = False
         self.serving_map = False
@@ -3039,8 +3052,10 @@ class _GenerationQueue:
         foreground = [row for row in self.waiting if not row.map_phase]
         if oldest_map is not None:
             map_age = time.monotonic() - max(oldest_map.arrived, self.last_map_finished)
-            if not foreground or map_age >= _MAP_PHASE_PRIORITY_AGE_SECONDS:
+            if map_age >= _MAP_PHASE_PRIORITY_AGE_SECONDS:
                 return oldest_map
+            if not foreground:
+                return None if self.collecting_plus else oldest_map
         if self.foreground_deadlines:
             now = time.monotonic()
             if self.mixed_service_deadlines:
@@ -3092,7 +3107,7 @@ class _GenerationQueue:
     def acquire(self, blocking=True, timeout=None, *, map_phase=False, short=False, lane=None, cohort=None):
         with self.condition:
             if not blocking:
-                if self.held or self.waiting:
+                if self.held or self.waiting or (map_phase and self.collecting_plus):
                     return False
                 self.held = True
                 self.serving_map = map_phase
@@ -3123,6 +3138,25 @@ class _GenerationQueue:
                 self.waiting.remove(ticket)
                 if not self.held:
                     self.condition.notify_all()
+
+    def acquire_after_collection(self, collect, admit_by, **hints):
+        # A short foreground turn may start while Plus is assembling.
+        # A new map phase may not jump ahead of that pending foreground
+        # work. Register the actual ticket under the same condition.
+        with self.condition:
+            self.collecting_plus += 1
+        try:
+            collect()
+        except BaseException:
+            with self.condition:
+                self.collecting_plus -= 1
+                self.condition.notify_all()
+            raise
+        with self.condition:
+            self.collecting_plus -= 1
+            self.condition.notify_all()
+            return self.acquire(timeout=max(0, admit_by - time.monotonic()),
+                                short=False, lane='plus', **hints)
 
     def release(self):
         with self.condition:
@@ -3391,8 +3425,11 @@ def _wide_free_options(count, width, writer, free_bytes):
     gib = 1024 ** 3
     total_tokens = 8192
     if writer == _ORDINARY_FREE_WRITER_SHA256:
-        if not 3 <= count <= 4 or not 0 < width <= 1536 or free_bytes < 7 * gib // 2:
-            raise _PairDoesNotFit(fallback_rows=2)
+        minimum = 7 * gib // 2
+        if count > 4:
+            minimum, total_tokens = 9 * gib // 2, 14080
+        if not 3 <= count <= 8 or not 0 < width <= 1536 or free_bytes < minimum:
+            raise _PairDoesNotFit(fallback_rows=4 if count > 4 else 2)
     elif writer == _COMPACT_FREE_WRITER_SHA256:
         # Each tier is limited to the recognized short writer. Retain
         # at least 64 output tokens for the largest supported batch.
@@ -3436,6 +3473,8 @@ class _NaturalPairGate:
         self.generate = generate
         self.profile = profile
         self.max_rows = max_rows
+        self.collect_before_lock = (lane == 'plus' and isinstance(gpu_lock, _GenerationQueue)
+                                    and gpu_lock.mixed_service_deadlines)
         self.generate_pair = generate.piece_pair if profile == 'piece' else generate.natural_pair
         self.gpu_lock = gpu_lock
         self.acquire = (partial(gpu_lock.acquire, short=short, lane=lane) if isinstance(gpu_lock, _GenerationQueue)
@@ -3466,9 +3505,18 @@ class _NaturalPairGate:
                 # While the leader waits, other requests may complete this
                 # group. Scheduling reads only its current size.
                 hints = {'cohort': group} if isinstance(self.gpu_lock, _GenerationQueue) else {}
-                acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()), **hints)
+                if self.collect_before_lock:
+                    # The Plus rendezvous must not hold an idle GPU while
+                    # short foreground work is already able to start.
+                    def collect():
+                        with self.condition:
+                            self.condition.wait_for(lambda: len(group) == self.max_rows,
+                                max(0, min(arrived + self.window, admit_by) - time.monotonic()))
+                    acquired = self.gpu_lock.acquire_after_collection(collect, admit_by, **hints)
+                else:
+                    acquired = self.acquire(timeout=max(0, admit_by - time.monotonic()), **hints)
                 with self.condition:
-                    if acquired:
+                    if acquired and not self.collect_before_lock:
                         self.condition.wait_for(lambda: len(group) == self.max_rows,
                             max(0, min(arrived + self.window, admit_by) - time.monotonic()))
                     if self.open_group is group:
@@ -3582,7 +3630,8 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  correction_target_context=False, event_plan_model=None, natural_pair_window_ms=0,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
                  plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
-                 piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False):
+                 piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
+                 ordinary_free_eight=False):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3621,8 +3670,11 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                                   deadline, max_rows=4 if plus_initial_four else 2, short=False, lane='plus') if plus_initial_pair else None)
     if type(ordinary_free_four) is not bool or (ordinary_free_four and not pair_gate):
         raise ValueError('ordinary_free_four_requires_natural_pairing')
+    if type(ordinary_free_eight) is not bool or (ordinary_free_eight and not ordinary_free_four):
+        raise ValueError('ordinary_free_eight_requires_four')
     ordinary_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
-                                      deadline, max_rows=4, lane='ordinary_free') if ordinary_free_four else None)
+                                      deadline, max_rows=8 if ordinary_free_eight else 4,
+                                      lane='ordinary_free') if ordinary_free_four else None)
     if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, *range(4, 21)):
         raise ValueError('compact_free_max_rows_invalid')
     compact_rows = compact_free_max_rows or (4 if compact_free_four else 0)
@@ -4235,7 +4287,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                     batch[name] = torch.cat([torch.nn.functional.pad(
                         row[name], (width - row[name].shape[1], 0), value=pad) for row in rows]).to(model.device)
                 public_cache = public_caches.get(hashlib.sha256(messages[0][0]['content'].encode()).hexdigest())
-                if not piece and public_cache is not None and 3 <= len(rows) <= 4:
+                if not piece and public_cache is not None and 3 <= len(rows) <= 8:
                     cached = public_cache.prepare(messages, rows, batch['attention_mask'], end)
                     if cached is not None:
                         # Only the final real token is pending. The native
@@ -4453,7 +4505,7 @@ def main():
     parser.add_argument('--plus-initial-four', action='store_true',
                         help='Allow up to four separately validated Plus initial requests per forward.')
     parser.add_argument('--ordinary-free-system-cache', action='store_true',
-                        help='Reuse only the fixed public ordinary Free instruction during quartet prefill.')
+                        help='Reuse only the fixed public ordinary Free instruction during batched prefill.')
     parser.add_argument('--reclaim-wide-headroom', action='store_true',
                         help='Remeasure CUDA headroom after releasing idle allocator blocks for a legal wide group.')
     parser.add_argument('--prefer-ready-piece-four', action='store_true',
@@ -4462,6 +4514,8 @@ def main():
                         help='Allocate queued Free, Piece, and Plus using measured service budgets.')
     parser.add_argument('--ordinary-free-four', action='store_true',
                         help='Group up to four eligible ordinary Free observations with bounded prefill blocks.')
+    parser.add_argument('--ordinary-free-eight', action='store_true',
+                        help='Extend ordinary Free to eight rows when the full batch fits.')
     parser.add_argument('--compact-free-max-rows', type=int, choices=range(4, 21), default=0,
                         help='Maximum fixed batch size for the verified short Free writer.')
     parser.add_argument('--compact-free-four', action='store_true',
@@ -4498,6 +4552,8 @@ def main():
         parser.error('natural pairing requires the pinned 9B service and a window of 0 to 1000 ms')
     if args.ordinary_free_system_cache and not args.ordinary_free_four:
         parser.error('ordinary Free system cache requires the four-row mode')
+    if args.ordinary_free_eight and not args.ordinary_free_four:
+        parser.error('ordinary Free eight requires the four-row fallback')
     if args.prefer_ready_piece_four and not (args.piece_four and args.mixed_service_deadlines):
         parser.error('ready Piece quartets require Piece4 and mixed service deadlines')
     if args.mixed_service_deadlines and not args.foreground_deadlines:
@@ -4629,6 +4685,7 @@ def main():
         compact_free_max_rows=args.compact_free_max_rows, plus_initial_pair=args.plus_initial_pair,
         plus_initial_four=args.plus_initial_four,
         foreground_deadlines=args.foreground_deadlines, ordinary_free_four=args.ordinary_free_four,
+        ordinary_free_eight=args.ordinary_free_eight,
         piece_four=args.piece_four, mixed_service_deadlines=args.mixed_service_deadlines,
         prefer_ready_piece_four=args.prefer_ready_piece_four,
         piece_revision='piece-lora:' + args.piece_adapter_weights_sha256 if piece_options else None))

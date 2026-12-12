@@ -3964,21 +3964,57 @@ _PLUS_COMMITMENT_REASON = re.compile(
     r'(?P<choice>[^。！？、，「」『』はがも\r\n]{1,42}を)(?P<verb>断り|辞退し|見送り|取りやめ)ました。\s*'
     r'(?P<promise>[^。！？「」『』はが\r\n]{2,66}約束を(?:守り|果たし))たかったからです。')
 _PLUS_ASSUMED_EMOTION_CAUSE = re.compile(
+    r'優先した[^。！？\r\n]{0,18}(?:平穏|安心|ほっと|落ち着)|'
     r'(?:優先する|優先した|大切にする)(?:気持ちで|ことで|ことから)[^。！？\r\n]{0,18}(?:平穏|安心|ほっと|落ち着)')
 _PLUS_PREEMPTED_MEANING = re.compile(
-    r'弱々しい|責任|期待|慰め|警戒|孤独感|関係性|距離|重み|証拠|本当は|からこそ|に違いない|かもしれません')
+    r'弱々しい|中程度|罪悪感|重圧|責任|期待|慰め|警戒|孤独感|関係性|距離|重み|証拠|本当は|からこそ|に違いない|かもしれません')
+_STATED_REQUEST_REASON = re.compile(
+    r'(?P<reason>仕事|職場の依頼|会社の仕事|業務)だから断れないと(?P<view>思いました|思った|思っています|思っている)。?')
+_STATED_REQUEST_DIFFERENCE = re.compile(
+    r'(?P<job>仕事|職場|会社)では[、，]?頼まれると断れ(?:ません|ない)。\s*'
+    r'(?P<other>プライベート|私生活)では[、，]?内容によって(?:は)?断(?:ります|る)。?')
+
+
+def _receive_written_request_scope(memo, visible):
+    """A judgement about work is not proof of a refusal or a personal trait."""
+    reason = _STATED_REQUEST_REASON.fullmatch(memo)
+    if reason and re.search(r'断れなかった|動けなく|引き受けた|受け入れた', visible):
+        thought = '思った' if reason['view'].endswith('た') else '思っている'
+        return (f"「{reason['reason']}だから断れない」と{thought}のですね。"
+                'そのお話と一緒に、不安な気持ちもEmlisに伝えてくださったのですね。')
+    difference = _STATED_REQUEST_DIFFERENCE.fullmatch(memo)
+    if difference and re.search(r'中程度|その違いに|断れない性格|いつも断れない', visible):
+        return (f"{difference['job']}では頼まれると断れなくても、{difference['other']}では内容によっては断るのですね。"
+                'Emlisは、どんな場面での頼まれごとなのかも大切にしてお話を聞きたいです。')
+    return None
 
 
 def _open_event_reception(memo):
     """Keep a pre-question opening within the reported occasion and reaction."""
     from .emlis_question import (
         _CONTRASTED_EVENT, _CONVERSATION_EVENT, _CONVERSATION_REACTION, _OPEN_REFLECTION, _REGRETTED_CHOICE,
+        _PENDING_CHOICE, _REQUEST_BOUNDARY,
     )
 
     source = memo.rstrip('。．.！!')
     clauses = re.split(r'[。．.]\s*', source)
     if len(clauses) not in (1, 2):
         return None
+    pending = _PENDING_CHOICE.fullmatch(source)
+    if pending:
+        state = pending['state']
+        feeling = ('迷っている' if state.startswith('迷') else
+                   '悩んでいる' if state.startswith('悩') else '決められずにいる')
+        return f'{pending["choice"]}かどうか、{feeling}のですね。'
+    if _REQUEST_BOUNDARY.fullmatch(source):
+        scene = re.sub(r'^(?:私|わたし|僕|ぼく|自分)は[、，,]?', '', source)
+        for polite, plain in (('断れません', '断れない'), ('ないです', 'ない'), ('なります', 'なる'),
+                              ('ています', 'ている'), ('ていました', 'ていた'), ('思いました', '思った'),
+                              ('思います', '思う'), ('います', 'う')):
+            if scene.endswith(polite):
+                scene = scene[:-len(polite)] + plain
+                break
+        return scene + 'のですね。'
     choice = _REGRETTED_CHOICE.fullmatch(source)
     reflection = _OPEN_REFLECTION.fullmatch(source)
     if reflection:
@@ -3990,6 +4026,8 @@ def _open_event_reception(memo):
         return f'「{choice["act"]}こと」を{degree}後悔{tense}のですね。'
     event = _CONVERSATION_EVENT.match(clauses[0])
     contrast = _CONTRASTED_EVENT.fullmatch(source)
+    if event and not event['lead'] and not event['quote']:
+        return None  # The original single-event contrast keeps its own opening and skip.
     if len(clauses) == 2:
         lead, feeling = clauses
     elif event:
@@ -4049,6 +4087,11 @@ def preserve_plus_initial_separate_action(reply, request):
                 and performed['object'] not in memo)
     if ((not action or separate) and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
             and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo)):
+        if (not action and current.get('emotions') == ['不安']
+                and writer.get('response_purpose', {}).get('stage', 'FINAL') == 'FINAL'):
+            acknowledgement = _receive_written_request_scope(memo, visible)
+            if acknowledgement:
+                return replace(reply, text=acknowledgement)
         if (writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
                 and (re.search(r'[。！？]\s*\S', visible) or _PLUS_PREEMPTED_MEANING.search(visible))):
             opening = _open_event_reception(memo)
@@ -5151,7 +5194,8 @@ def _preserve_free_timed_feelings_and_evening_action(reply, original, visible):
     received = (f"昨日は、{feelings['past']}のですね。今朝、{feelings['activity']}たら、"
                 f"{feelings['result']}と聞いて、その喜びがEmlisにも伝わってきました。")
     # An invented purpose does not make a separate action part of the feeling.
-    if '気持ちを整理' not in visible or '気持ちを整理' in memo + action:
+    invented = re.search(r'気持ちを整理|心の動きを(?:静かに)?整え', visible)
+    if not invented or invented[0] in memo + action:
         received += f"\n\n{evening['action']}たのですね。"
     return replace(reply, text=received)
 
@@ -5162,6 +5206,7 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
     r'と(?:言って|話して)いました。\s*(?:私|わたし|僕|ぼく|自分)は[、，]?'
     r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
+    r'期待の重さから|期待に応えなければ|期待に応えたいという|期待が(?:重く|プレッシャー)|'
     r'(?:との時間|との関係)を大切にしたいと(?:願|思)|'
     r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張|'
     r'誰かの役に立てるかどうか[^。！？\r\n]{0,32}(?:責任感|気にしているその心遣い)')
@@ -5233,8 +5278,12 @@ def _preserve_free_reported_speech_and_anxiety(reply, original, visible):
 
 _FREE_REMEMBERED_AFTER_VISIT = re.compile(
     r'(?P<visit>[^。！？、，「」『』がはもを\r\n]{2,60}[にへ](?:立ち寄り|寄り|行き))ました。\s*'
-    r'(?P<memory>[^。！？「」『』を\r\n]{3,80})を思い出して[、，]?'
+    r'(?P<memory>[^。！？「」『』を\r\n]{3,80}(?:を[^。！？「」『』を、，がは\r\n]{1,24}た(?:日|頃|こと))?)を思い出して[、，]?'
     r'(?P<feeling>(?:少し|とても|かなり)?(?:寂し|さびし|悲し)かった)(?:です)?。')
+_FREE_SHARED_PRAISE = re.compile(
+    r'(?P<work>[一-鿿々ァ-ヺー]{2,24})を(?:褒め|ほめ)てもらえて(?:嬉|うれ)しかった(?:です)?。\s*'
+    r'(?:でも|けれど)[、，]?一緒に(?P<made>作った|仕上げた|描いた|書いた|考えた)'
+    r'(?P<partner>友人|友達|仲間|同僚|先輩|後輩|人)の名前は出(?:なかった|ませんでした)。')
 _FREE_UNCERTAIN_PRESENTATION = re.compile(
     r'(?P<occasion>[^。！？、，\r\n]{1,30}(?:共有会|報告会|発表会|振り返り会)で)'
     r'(?P<waiting>(?:話す順番|発表の順番|発言の順番)が来るまで)不安でした。\s*'
@@ -5253,6 +5302,24 @@ _FREE_PRESENTATION_STRENGTH_READOUT = re.compile(
 _FREE_PRESENTATION_MALFORMED_RECEIPT = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t]*(?:[^。！？、，「」『』\r\n]{0,28}の)?'
     r'(?:その気持ち|(?:その)?不安)[、，][ \t]*Emlis[ \t]*は[、，]?[ \t]*(?:ちゃんと|確かに)?伝わりました。')
+
+
+def _receive_shared_praise_before_question(reply, request):
+    """Keep both statements when a Free draft asks about a missing acknowledgement."""
+    if not request.standard_free_initial_pair or reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    material = json.loads(request.material_json)
+    original = material['current']
+    source = _FREE_SHARED_PRAISE.fullmatch((original.get('memo') or '').strip())
+    if (not source or original.get('emotions') != ['喜び'] or (original.get('memo_action') or '').strip()
+            or material.get('past_user_records') or material.get('current_answers')
+            or not re.search(r'(?:うれ|嬉)しかった', reply.text)
+            or any(key not in reply.text for key in (source['work'], source['partner'], '名前が出なかった'))):
+        return reply
+    partner = {'友人': 'ご友人', '人': '方'}.get(source['partner'], source['partner'])
+    return replace(reply, text=(
+        f"{source['work']}を褒めてもらえてうれしかった一方で、{partner}の名前は出なかったのですね。"
+        f"一緒に{source['made']}{source['work']}だったことも、Emlisには伝わりました。"))
 
 
 def standard_free_initial_pair_source(original):
@@ -5274,6 +5341,8 @@ def standard_free_initial_pair_source(original):
     if original.get('emotions') == ['悲しみ']:
         visit = _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo)
         return bool(visit and source_context_allows_finite_hints(visit['visit'], visit['memory']))
+    if original.get('emotions') == ['喜び']:
+        return bool(_FREE_SHARED_PRAISE.fullmatch(memo) and source_context_allows_finite_hints(memo))
     if original.get('emotions') != ['不安']:
         return False
     presentation = _FREE_UNCERTAIN_PRESENTATION.fullmatch(memo)
@@ -7189,6 +7258,12 @@ _COMPACT_FREE_INFERRED_LOSS = re.compile(r'一緒に[^。！？\r\n]{0,25}(?:で
 _COMPACT_FREE_ACTION_LINK = re.compile(
     r'(?:不安(?:な気持ち)?|寂しい気持ち)を抱(?:え(?:ながら|つつ|て)|いて(?!い))')
 _COMPACT_FREE_ACTION_OBJECT_KANA = re.compile(r'[一-鿿々][にでの]([ぁ-ゖー]{2,16})を')
+_COMPACT_FREE_CRAFT = re.compile(
+    r'(?P<work>何度も(?:編み|縫い|書き|描き|作り)直した[一-鿿々ァ-ヺー]{1,20})を'
+    r'(?P<user>妹|弟|娘|息子|兄|姉|友達|友人|母|父|家族)が(?P<when>毎日|今も|ずっと)'
+    r'使ってくれて[、，]?(?:嬉|うれ)しかった(?:です)?')
+_COMPACT_FREE_FIRST_FLOWER = re.compile(
+    r'(?P<plant>育てていた[一-鿿々ァ-ヺー]{1,22})に初めて花が咲いて[、，]?(?:嬉|うれ)しかった(?:です)?')
 _COMPACT_FREE_HELD_WORK = re.compile(
     r'(?P<work>(?:昔|以前|前に)(?:つく|作)った[^。！？、，を\r\n]{1,22})を'
     r'(?P<holder>[^。！？、，が\r\n]{1,20})が今も[^。！？\r\n]{1,24}持っていて')
@@ -7315,6 +7390,16 @@ def _repair_compact_free_observation(observation, memo, action, emotions, *, fol
     target = match[1] if match else ''
     moved = _compact_free_unwritten_action_link(observation, source, target)
     if emotions == ['喜び'] and _COMPACT_FREE_JOY.search(source):
+        craft = _COMPACT_FREE_CRAFT.fullmatch(source)
+        if craft and (f"{craft['user']}が{craft['work']}" in observation
+                      or observation == f"{craft['work']}を、{craft['user']}が{craft['when']}使ってくれていたのですね。"):
+            return (f"{craft['work']}を、{craft['user']}が{craft['when']}使ってくれていたのですね。"
+                    f"「{craft['when']}」というところに、使ってもらえた喜びが感じられて、Emlisもうれしいです。")
+        flower = _COMPACT_FREE_FIRST_FLOWER.fullmatch(source)
+        if flower and (_COMPACT_FREE_SHARED_JOY.fullmatch(follow.strip())
+                       or observation == f"{flower['plant']}に、初めての花が咲いたんですね。"):
+            return (f"{flower['plant']}に、初めての花が咲いたんですね。"
+                    "その『初めて』のお話を聞けて、Emlisもうれしいです。")
         ordered_joy = _repair_compact_ordered_joy(observation, source, action, follow)
         if ordered_joy:
             return ordered_joy
@@ -7791,6 +7876,9 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    received = _receive_shared_praise_before_question(reply, request)
+                    if received != reply:
+                        return validate_reply(received, request, check_pre_question=True)
                     if initial_insight:
                         opening = _recover_reply_before_question(text, None)
                         received_text = initial_conditional_choice_reception(opening, writer) if opening else None

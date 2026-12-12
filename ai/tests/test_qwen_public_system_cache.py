@@ -14,7 +14,8 @@ from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig, Qwen3_5VisionConfig
 
 
-def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch):
+@pytest.mark.parametrize('size', [4, 8])
+def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size):
     spec = importlib.util.spec_from_file_location('qwen_cache_provider',
         Path(__file__).parents[1] / 'tools/serve_emlis_natural_reply.py')
     provider = importlib.util.module_from_spec(spec)
@@ -38,8 +39,8 @@ def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch):
         marker = 18 if messages[1]['content'] == 'A' else 44
         return {'input_ids': torch.cat([prefix, torch.tensor([[marker]])], dim=-1)}
     cache = provider._OrdinaryFreeSystemCache(model, torch, encode)
-    messages = [[{'role': 'system', 'content': 'system'}, {'role': 'user', 'content': str(i)}] for i in range(4)]
-    lengths = [129, 133, 160, 158]
+    messages = [[{'role': 'system', 'content': 'system'}, {'role': 'user', 'content': str(i)}] for i in range(size)]
+    lengths = [129, 133, 160, 158, 160, 137, 125, 145][:size]
     frozen = None
     with torch.inference_mode():
         for _ in range(2):
