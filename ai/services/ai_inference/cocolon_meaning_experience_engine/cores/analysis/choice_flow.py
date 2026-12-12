@@ -1,4 +1,4 @@
-"""Premium reading of paired choices from the already admitted map.
+"""Plan-specific reading of paired choices from the already admitted map.
 
 Never write a new fact or edge. A temporal sequence, a wish or an unchosen
 alternative alone is insufficient to put a reason above an action.
@@ -9,9 +9,58 @@ import re
 from .ordinary_choice_evidence import _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _AVAILABILITY_REASON
 
 
+def _recorded_action(node):
+    title = node['title']
+    return title + ('。' if title.endswith(('ました', 'ませんでした')) else 'と記録しています。')
+
+
+def _same_decision(axis, edge, pair):
+    """Read two explicit grounds for one decision without ranking or generalising them."""
+    action = pair[0]['title']
+    if (edge['relation_kind'] != 'CONTEXT_CONTRAST' or action != pair[1]['title']
+            or not action.endswith(('引き受けた', '引き受けました', '断った', '断りました'))
+            or axis['criterion'] != f'二つの場面で、{action}と記録しています。'):
+        return None
+    reasons, labels = [], []
+    for node in pair:
+        clause, _, stated = node['explanation'].partition('、')
+        if not clause or len(clause) > 48 or stated != _recorded_action(node):
+            return None
+        if clause.endswith('たくて'):
+            label = clause[:-3] + 'たかった'
+        elif clause.endswith(('ために', 'ように')):
+            label = clause
+        elif clause.endswith('ため'):
+            label = clause[:-2]
+        else:
+            return None
+        if not label:
+            return None
+        labels.append(label)
+        reasons.append(clause)
+    if (labels[0] == labels[1] or any(re.search(r'かもしれ|らしい|と聞いた|と聞きました', s) for s in labels)):
+        return None
+    decision = action.replace('引き受けました', '引き受けた').replace('断りました', '断った')
+    return decision, reasons, labels
+
+
+def _decision_comparison(decision, labels):
+    # Name the distinction only if both sides of it are actually present.
+    # Otherwise keep the person's conditions, without turning them into motives.
+    role = re.compile(r'((?:部下|上司|先輩|後輩|同僚|友人|仲間)として)([^、。]{1,30})たかった')
+    interest = re.compile(r'([^、。]{1,30})に興味があった')
+    for wish, focus in (labels, labels[::-1]):
+        if (a := role.fullmatch(wish)) and (b := interest.fullmatch(focus)):
+            return (f'{decision}二つの場面では、何に目を向けていたかが違います。'
+                    f'一方は{a[1]}{a[2]}たいという思い、もう一方は{b[1]}への興味が、'
+                    'それぞれ同じ返事につながりました。')
+    return (f'{decision}という返事は同じでも、そこに至るまでに違いがあります。'
+            f'一方では「{labels[0]}」、もう一方では「{labels[1]}」という理由で、その返事をしています。')
+
+
 def _role(node):
     thought, sep, action = node['explanation'].partition('。')
-    if not sep or action != node['title'] + '。':
+    if not sep or action != _recorded_action(node):
         return None
     match = _ROLE_IN_SETTING.fullmatch(thought) or _WRITTEN_ROLE_APPRAISAL.fullmatch(thought)
     if match:
@@ -23,7 +72,7 @@ def _pair(axis, edge, pair):
     if edge['relation_kind'] == 'SHARED_MEANING':
         goal = re.fullmatch('どちらの場面でも「([^「」\\n]{1,80})」と目的を書いています。', axis['criterion'])
         if (goal and left != right and edge['label'] == '二つの行動に共通して書いた目的'
-                and all(n['explanation'] == f"{goal[1]}、{n['title']}と記録しています。" for n in pair)):
+                and all(n['explanation'] == f"{goal[1]}、{_recorded_action(n)}" for n in pair)):
             return '行動の目的', [goal[1]] * 2, (
                 f'「{left}」と「{right}」。この二つの場面で、取った行動は違っても、'
                 f'どちらの行動を選ぶときにも「{goal[1]}」という目的がありました。')
@@ -53,7 +102,7 @@ def _pair(axis, edge, pair):
             f'「{reasons[1][0]}」と書いたときには「{right}」という選択をしています。')
 
 
-def add_choice_flows(axes, sections, nodes, edges):
+def add_choice_flows(axes, sections, nodes, edges, *, tier):
     """Only decorate unambiguous pairs on fresh, plan-specific view objects."""
     by_ref = {n['node_ref']: n for n in nodes}
     uses = Counter(ref for axis in axes for ref in axis['node_refs'])
@@ -69,6 +118,23 @@ def add_choice_flows(axes, sections, nodes, edges):
         pair = [by_ref[r] for r in refs]
         if any(n.get('node_kind') != 'CHOICE_OUTPUT' or n.get('perspective') != 'SELF'
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
+            continue
+        same = _same_decision(axis, links[0], pair)
+        if same:
+            decision, reasons, labels = same
+            links[0]['label'] = '同じ返事に至った二つの理由'
+            links[0]['explanation'] = f'{decision}ことは同じでも、書かれた理由が違います。'
+            if tier == 'plus':
+                section['description'] = (f'{decision}二つの場面があります。'
+                                          f'一方では「{labels[0]}」、もう一方では「{labels[1]}」と理由を書いています。')
+                for node, label in zip(pair, labels, strict=True):
+                    node['title'] = label
+            else:
+                section['description'] = _decision_comparison(decision, labels)
+                for node, reason in zip(pair, reasons, strict=True):
+                    node['context'] = ['選んだ理由', reason]
+            continue
+        if tier != 'premium':
             continue
         result = _pair(axis, links[0], pair)
         if result:

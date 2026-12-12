@@ -201,12 +201,21 @@ def _action_experience_contrast(topic, choices, records, scenes):
     same_state = keys[0] == keys[1]
     selections = [records[c.record][1] for c in choices]
     if same_state:
-        # A spelling difference is not a change. Keep two distinguishable
-        # scenes only when the writer actually selected different strengths.
+        # Equal written reactions can still carry different selected feelings.
+        # Compare the records without inferring two occasions or a time order.
+        if (choices[0].kind == 'action_reaction' and choices[0].condition == choices[1].condition
+                and choices[0].action == choices[1].action and all(selections) and selections[0] != selections[1]):
+            labels = [_join_feelings([_feeling_phrase(*item) for item in row]) for row in selections]
+            criterion = f'どちらの記録にも「{choices[0].condition}」と書いています。'
+            description = criterion + f'その言葉に、一方では{labels[0]}を、もう一方では{labels[1]}を添えています。'
+            if len(criterion) > 160 or labels[0] == labels[1]:
+                return None
+            scenes = [(roots, label, reading) for (roots, _, reading), label in zip(scenes, labels, strict=True)]
+            return f'{topic}二つの記録での感情', criterion, description, '同じ言葉に添えた感情の違い', scenes
         times = {match['time'] for c in choices
                  if (match := _WISH_TIME.match(c.condition) or _REACTION_TIME.match(c.condition))}
         if (len(times) != 2 or not all(selections) or selections[0] == selections[1]
-                or dict(selections[0]).keys() != dict(selections[1]).keys()):
+                or (choices[0].kind != 'action_reaction' and dict(selections[0]).keys() != dict(selections[1]).keys())):
             return None
     # Keep the time attached to the appraisal. Neither a timestamp nor a
     # temporal phrase in one field can date the other field's action.
@@ -224,6 +233,8 @@ def _action_experience_contrast(topic, choices, records, scenes):
         return None
     description = criterion + f'{topic}ことは、二つの記録に共通しています。'
     scenes = [(c.roots, c.condition, scene[2]) for c, scene in zip(choices, scenes, strict=True)]
+    if same_state and dict(selections[0]).keys() != dict(selections[1]).keys():
+        return f'{topic}二つの記録での感情', criterion, description, '同じ行動を記した場面での感情の違い', scenes
     if same_state:
         return f'{topic}二つの記録での感情の強さ', criterion, description, '同じ行動を記した場面での感情の強さの違い', scenes
     return f'{topic}二つの記録での感じ方', criterion, description, '同じ行動を記した場面での感じ方の違い', scenes
@@ -526,7 +537,7 @@ def _structure(comparison, choices, records=None):
     result = dict(visible=visible, scenes=scenes, connection=connection,
                   factor=_primary_structure_text_key(topic or title),
                   comparison=different_actions)
-    if (comparison and mode == 'action_appraisal' and choices[0].condition == choices[1].condition
+    if (comparison and mode in ('action_appraisal', 'action_reaction') and choices[0].condition == choices[1].condition
             and choices[0].action == choices[1].action):
         result['different_strengths'] = True
     if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
