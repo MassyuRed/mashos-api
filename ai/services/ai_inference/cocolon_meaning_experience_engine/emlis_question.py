@@ -759,7 +759,7 @@ _REPORTED_OR_HYPOTHETICAL_EXPERIENCE = re.compile(
 
 def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, respect_control):
     """Ask about a written experience or choice whose author left its reason open."""
-    from .cores.analysis.ordinary_choice_evidence import _past_forms
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _past_forms
 
     if respect_control and thread.answers:
         return None
@@ -779,12 +779,20 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
             or memo[uncertainty.end_index:].strip('。．.！! \t　\r\n')
             or not re.fullmatch(r'[。．.]\s*', memo[scene.end_index:uncertainty.start_index])
             or not 2 <= len(scene.raw_text) <= 74
+            or (respect_control and _OTHER_ACTOR.search(scene.raw_text))
             or _WRITTEN_EXPERIENCE_CAUSE.search(memo[:uncertainty.start_index])
             or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(scene.raw_text)):
         return None
+    # The planner may omit a trailing "why I felt that way" from the
+    # observation. It still explicitly identifies the missing explanation.
+    # The preceding experience itself must always be retained.
     rows = {span.span_id: tuple(row for row in plan.nuclei
                                 if row.source_fields == ('memo',) and row.source_span_ids == (span.span_id,)
-                                and row.grounding_kind == 'explicit' and row.retention in {'required', 'should'}
+                                and row.grounding_kind == 'explicit'
+                                and (row.retention in {'required', 'should'}
+                                     or (span is uncertainty and open_reason['feeling']
+                                         and row.retention == 'optional'
+                                         and row.allowed_claim_scope == 'explicit_current_input'))
                                 and row.semantic_frame.actor == 'current_user')
             for span in (scene, uncertainty)}
     if any(len(matched) != 1 for matched in rows.values()):
