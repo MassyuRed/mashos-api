@@ -49,7 +49,7 @@ def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size
         for msg in messages[1::2]:
             msg[0]['content'] = 'named'
     options = {'public_caches': caches} if mixed else {}
-    lengths = [129, 133, 160, 158, 160, 137, 125, 145][:size]
+    lengths = [129, 133, 160, 133, 160, 137, 129, 133][:size]
     frozen = None
     with torch.inference_mode():
         for _ in range(2):
@@ -66,6 +66,15 @@ def test_private_suffixes_and_separate_runs_match_full_prefill(monkeypatch, size
             extra = cache.prepare(messages, rows, mask, float('inf'), **options)
             assert extra is not None
             assert torch.equal(model.generate(**kwargs, **extra), expected)
+            # Exercise the separate Plus admission gate with the same model.
+            monkeypatch.setattr(provider, '_ORDINARY_FREE_WRITER_SHA256', 'unrelated')
+            eligible = {m[1]['content'] for m in messages}
+            monkeypatch.setattr(provider, '_plus_initial_pair_input', lambda m: m[1]['content'] in eligible)
+            plus = cache.prepare(messages, rows, mask, float('inf'), **options)
+            assert torch.equal(model.generate(**kwargs, **plus), expected)
+            eligible.remove(messages[-1][1]['content'])
+            assert cache.prepare(messages, rows, mask, float('inf'), **options) is None
+            monkeypatch.setattr(provider, '_ORDINARY_FREE_WRITER_SHA256', hashlib.sha256(b'system').hexdigest())
             assert cache.public_ids == prefix[0].tolist()
             if frozen is None:
                 frozen = [t.clone() for pair in cache.frozen for t in pair]

@@ -500,7 +500,7 @@ def test_idle_addressed_history_keeps_busy_overlap_window(monkeypatch):
     for held, system in [(False, 'one'), (True, 'one'), (False, 'default')]:
         q.held = held
         gate._collect([([{'content': system}], None, None)], float('inf'))
-    assert timings == [.010, .080, .025]
+    assert timings == [.010, .080, .016]
 
 
 def test_mixed_public_free_turn_requires_cache_both_known_writers_and_plus_reserve(monkeypatch):
@@ -518,3 +518,23 @@ def test_mixed_public_free_turn_requires_cache_both_known_writers_and_plus_reser
     assert select(20.1, 'unknown') is plus
     assert select(20.1, 'plain') is plus
     assert select(20.66) is plus
+
+
+def test_public_plus_requires_long_rows_and_matched_shapes_or_one_template(monkeypatch):
+    from types import SimpleNamespace
+    key = lambda text: provider.hashlib.sha256(text.encode()).hexdigest()
+    monkeypatch.setattr(provider, '_PLUS_PUBLIC_LONG', (key('history'), key('other')))
+    monkeypatch.setattr(provider, '_PLUS_PUBLIC_SHORT', key('short'))
+
+    def can_share(labels, lengths):
+        return provider._plus_prefill_worthwhile(
+            [[{'content': text}] for text in labels.split()],
+            [{'input_ids': SimpleNamespace(shape=(1, n))} for n in lengths], max(lengths))
+
+    assert can_share('history history history', [1700, 1701, 1600])
+    assert can_share('short other history short other history', [411, 1400, 1701, 411, 1400, 1701])
+    assert not can_share('history short history short', [1401, 400, 1402, 400])
+    assert not can_share('history history other other', [990, 990, 630, 630])
+    assert not can_share('history history unknown unknown', [1550, 1550, 1650, 1650])
+    assert not can_share('short short short', [1400, 1400, 1400])
+    assert not can_share('history history', [1400, 1400])

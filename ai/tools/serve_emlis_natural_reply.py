@@ -3656,7 +3656,7 @@ class _NaturalPairGate:
             remaining = until - time.monotonic()
             # Close an idle, solitary request sooner. Do not split a Plus
             # cohort being collected while another foreground pass runs.
-            quiet = .025 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
+            quiet = .016 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
             # An isolated addressed history request previously bypassed
             # collection. Keep the full overlap window when the GPU is busy.
             if (self.collect_before_lock and size == 1 and not self.gpu_lock.held
@@ -4204,6 +4204,34 @@ def load_piece_adapter(model, path, *, weights_sha256, config_sha256,
     adapter_identity(path, *identity)
 
 
+# Only measured public writers are eligible. A short pre-question can
+# accompany long rows, but is too small to offset a standalone cache copy.
+_PLUS_PUBLIC_LONG = (
+    _PLUS_ONE_PAST_WRITER, _PLUS_ONE_PAST_ADDRESSED_WRITER,
+    '9cd553312d343042237acbfc4bad85face2ee3edffc22f1eccc8833514a5aa00',
+    '4677b0cf524070012ea7d57932ced0ca943861d892f7cae67158e44acb5eedf4',
+)
+_PLUS_PUBLIC_SHORT = 'd78be62d5af84c6afde1df64671d63df568db6a01c8400c2cda6a6727dba382a'
+
+
+def _plus_prefill_worthwhile(messages, rows, width):
+    """Avoid serial suffix work for a heterogeneous group of long prompts."""
+    if width < 1200 or not 3 <= len(messages) <= 8:
+        return False
+    signatures = [hashlib.sha256(m[0]['content'].encode()).hexdigest() for m in messages]
+    if any(key not in (*_PLUS_PUBLIC_LONG, _PLUS_PUBLIC_SHORT) for key in signatures):
+        return False
+    if len(set(signatures)) == 1:
+        return signatures[0] in _PLUS_PUBLIC_LONG
+    # Mixed public templates need enough equal-width pairs to amortize
+    # copying their states. Never compare or retain private token contents.
+    groups = {}
+    for key, row in zip(signatures, rows, strict=True):
+        shape = (key, row['input_ids'].shape[1])
+        groups[shape] = groups.get(shape, 0) + 1
+    return all(count % 2 == 0 for count in groups.values())
+
+
 class _OrdinaryFreeSystemCache:
     """Reuse one known public instruction, never a user's prompt or generation."""
 
@@ -4259,7 +4287,8 @@ class _OrdinaryFreeSystemCache:
         if not self.enabled:
             return None
         systems = [conversation[0]['content'] for conversation in messages]
-        if any(_free_writer_group(system) != _ORDINARY_FREE_WRITER_SHA256 for system in systems):
+        ordinary = all(_free_writer_group(s) == _ORDINARY_FREE_WRITER_SHA256 for s in systems)
+        if not ordinary and not all(_plus_initial_pair_input(m) for m in messages):
             return None
         if public_caches is None:
             public_caches = {hashlib.sha256(systems[0].encode()).hexdigest(): self}
@@ -4276,31 +4305,40 @@ class _OrdinaryFreeSystemCache:
             size = len(cache.public_ids)
             if row['input_ids'].shape[1] <= size + 1 or row['input_ids'][0, :size].tolist() != cache.public_ids:
                 return None
-        # Copy each verified public snapshot to the device once per batch.
-        # The hybrid cache updates convolution state in place. Each owner
-        # must have private storage, even when its template is identical.
+        # Equal-length private suffixes can prefill together without any
+        # padding through the recurrent layers. Keep the original row order
+        # at decode. Limit scratch memory to two rows per forward.
+        groups = {}
+        for index, (cache, row) in enumerate(zip(owners, rows, strict=True)):
+            # The existing Free prefill uses one forward per owner. Keep
+            # that numerical path even if two conversations have equal width.
+            group_key = index if ordinary else row['input_ids'].shape[1]
+            groups.setdefault((cache, group_key), []).append(index)
+        pairs = [(cache, indexes[i:i + 2]) for (cache, _), indexes in groups.items()
+                 for i in range(0, len(indexes), 2)]
         templates = {cache: tuple((a.to(self.model.device), b.to(self.model.device))
                                    for a, b in cache.frozen) for cache in set(owners)}
         width = mask.shape[1] - 1
         combined = self.cache_type(config=self.config)
-        for index, row in enumerate(rows):
+        for group, (cache, indexes) in enumerate(pairs):
             if time.monotonic() >= end:
                 raise ValueError('context_or_deadline_exceeded')
-            # These states are private to this row. Overwrite each complete
-            # row in the final cache before disposing its intermediate states.
             source = self.cache_type(config=self.config)
-            size = len(owners[index].public_ids)
-            for layer, (first, second) in enumerate(templates[owners[index]]):
-                self._init_layer(source, layer, first.clone(), second.clone())
-            ids = row['input_ids'].to(self.model.device)
+            size = len(cache.public_ids)
+            n = len(indexes)
+            for layer, (first, second) in enumerate(templates[cache]):
+                # Conv states mutate in place, so no shared views.
+                self._init_layer(source, layer, first.expand(n, *first.shape[1:]).clone(),
+                                 second.expand(n, *second.shape[1:]).clone())
+            ids = self.torch.cat([rows[i]['input_ids'] for i in indexes]).to(self.model.device)
             length = ids.shape[1] - 1
-            positions = self.torch.arange(size, length, device=ids.device)[None, :]
+            positions = self.torch.arange(size, length, device=ids.device)[None, :].expand(n, -1)
             local = self.model(input_ids=ids[:, size:-1], attention_mask=self.torch.ones_like(ids[:, :-1]),
                                position_ids=positions, past_key_values=source,
                                use_cache=True, logits_to_keep=1, return_dict=True)
             for layer, (first, second) in enumerate(self._states(local.past_key_values)):
                 attention = self.config.layer_types[layer] == 'full_attention'
-                if index == 0:
+                if group == 0:
                     buffers = []
                     for part in (first, second):
                         shape = list(part.shape)
@@ -4310,12 +4348,13 @@ class _OrdinaryFreeSystemCache:
                         buffers.append(part.new_zeros(shape))
                     self._init_layer(combined, layer, *buffers)
                 target = combined.layers[layer]
-                if attention:
-                    target.keys[index:index + 1, :, -length:, :].copy_(first)
-                    target.values[index:index + 1, :, -length:, :].copy_(second)
-                else:
-                    target.conv_states[0][index:index + 1].copy_(first)
-                    target.recurrent_states[0][index:index + 1].copy_(second)
+                for slot, index in enumerate(indexes):
+                    if attention:
+                        target.keys[index, :, -length:, :].copy_(first[slot])
+                        target.values[index, :, -length:, :].copy_(second[slot])
+                    else:
+                        target.conv_states[0][index].copy_(first[slot])
+                        target.recurrent_states[0][index].copy_(second[slot])
             del local, source
         positions = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 0)
         return dict(past_key_values=combined, position_ids=positions[None, ...].expand(4, -1, -1))
@@ -4436,9 +4475,10 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
             add_generation_prompt=True, tokenize=True, return_dict=True,
             return_tensors="pt", truncation=False)
 
-    # At most two CPU snapshots, one per exact public template.
+    # At most seven CPU snapshots, one per exact public template.
     public_caches = {key: _OrdinaryFreeSystemCache(model, torch, encode)
-                     for key in (_ORDINARY_FREE_WRITER_SHA256, _ORDINARY_ADDRESSED_SHA256)
+                     for key in (_ORDINARY_FREE_WRITER_SHA256, _ORDINARY_ADDRESSED_SHA256,
+                                 *_PLUS_PUBLIC_LONG, _PLUS_PUBLIC_SHORT)
                      if ordinary_free_system_cache and qwen_9b}
 
     def prepare_piece(messages, encoding, width, budget, end, *, initial=None):
@@ -4508,14 +4548,17 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                     batch, remaining, prefix = prepare_piece(messages, batch, width, output_tokens, end)
                     options.update(prefix_allowed_tokens_fn=prefix, eos_token_id=eos_ids)
                 public_cache = public_caches.get(hashlib.sha256(messages[0][0]['content'].encode()).hexdigest())
-                if not piece and public_cache is not None and 3 <= len(rows) <= 8:
+                ordinary = _free_writer_group(messages[0][0]['content']) == _ORDINARY_FREE_WRITER_SHA256
+                if (not piece and public_cache is not None and 3 <= len(rows) <= 8
+                        and (ordinary or _plus_prefill_worthwhile(messages, rows, width))):
                     cached = public_cache.prepare(messages, rows, batch['attention_mask'], end,
                                                   public_caches=public_caches)
                     if cached is not None:
                         # Only the final real token is pending. The native
                         # full-input prefill chunker is for an empty cache.
                         options = cached
-                        print(json.dumps(dict(event='ordinary_free_public_system_prefill',
+                        print(json.dumps(dict(event=('ordinary_free_public_system_prefill' if ordinary
+                                                      else 'plus_public_system_prefill'),
                                               rows=len(rows), templates=len({m[0]['content'] for m in messages}),
                                               public_tokens=len(public_cache.public_ids))), flush=True)
                 result = model.generate(**batch, do_sample=False, num_beams=1, use_cache=True,
