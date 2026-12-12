@@ -529,6 +529,60 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 ])
 def test_piece_keeps_complete_sentences_across_missing_paragraph_stops(
         saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+
+
+@pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    ('free', '公園で犬と遊んだ\nまた会いたいと思った', '', None, True),
+    ('plus', '図書館で本を読んだ。来週も読みたいと思う', '', None, True),
+    ('free', '雨が降ってきた。明日は外に出たくないと思った', '',
+     ['雨が降ってきた。明日は外に出たくないと思った。'], True),
+    ('plus', '初めて舞台に立った\nもっと練習したいと思っています', '', None, True),
+    ('free', '試合が終わった。今は少し寂しいかもしれない', '',
+     ['試合が終わった。今は少し寂しいかもしれない。'], True),
+    ('plus', '作品を提出した\n結果が少し不安かもしれない', '', None, True),
+    ('free', '今日は晴れた。夕方は散歩したいと思う', '朝は手紙を書いた。', None, True),
+    ('plus', '今朝はよく眠れた\n体が軽い気がする', '机の上を片付けた。', None, True),
+    ('plus', '久しぶりに映画を見ました。次は本を読みたいと思いました', '', None, True),
+    ('free', '午後は歩いた。足がもう痛くない気がします', '', None, True),
+    ('free', '試験を受けた。まだ決められないかもしれません', '', None, True),
+    ('plus', '作品を提出した。少し不安な気がする', '', None, True),
+    ('free', '作品を提出した。結果が少し不安だったかもしれない', '', None, True),
+    ('free', '公園で犬と遊んだ\nまた会いたいと思った', '',
+     ['公園で犬と遊んだ', 'また会った'], False),
+    ('plus', '図書館で本を読んだ。来週も読みたいと思う', '',
+     ['図書館で本を読んだ。明日も読みたいと思う'], False),
+    ('free', '雨が降ってきた。明日は外に出たくないと思った', '',
+     ['雨が降ってきた。明日は外に出たいと思った'], False),
+    ('plus', '作品を提出した\n結果が少し不安かもしれない', '',
+     ['作品を提出した', '結果が少し不安だ'], False),
+    ('free', '試合が終わった。今は少し寂しいかもしれない', '',
+     ['試合が終わった。今は少し寂しい'], False),
+    ('plus', '今朝はよく眠れた\n体が軽い気がする', '', ['体が軽い気がする', '今朝はよく眠れた'], False),
+    ('free', '今日は晴れた。夕方は散歩したいと思う', '朝は手紙を書いた。',
+     ['今日は晴れた。朝は手紙を書いた。'], False),
+    ('plus', '作品を提出した\n結果が少し不安かもしれない', '結果を確認した。', None, False),
+    ('free', '公園で犬と遊んだ\nまた会いたいと思ったので', '', None, False),
+    ('plus', '試合が終わった。かもしれない', '', None, False),
+    ('free', '今朝はよく眠れた\n気がする', '', None, False),
+    ('plus', '今日は晴れた。明日は駅たいと思う', '', None, False),
+    ('free', '今日は晴れた。駅にたいと思う', '', None, False),
+    ('plus', '作品を提出した。少し不安だかもしれない', '', None, False),
+    ('free', '作品を提出した。少し不安気がする', '', None, False),
+    ('plus', '体を動かした。体が軽いな気がする', '', None, False),
+    ('free', '今日は晴れた。どこに行きたいと思う', '', None, False),
+    ('plus', '今日は晴れた。友人は散歩したいと思った', '', None, False),
+    ('free', '今日は晴れた。そこに行きたいと思う', '', None, False),
+    ('plus', '今日は晴れた。もし時間があれば散歩したいと思う', '', None, False),
+    ('free', '今日は晴れた。散歩したいと思ったと聞いた', '', None, False),
+    ('plus', '今日は晴れた。散歩したいと思う', '散歩したいと思った。', None, False),
+])
+def test_piece_preserves_reflected_wishes_and_tentative_states(
+        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+
+
+def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     paragraphs = memo.splitlines()

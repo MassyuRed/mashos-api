@@ -558,8 +558,9 @@ _SHORT_MEMO_BARE_END = re.compile(
 # the original text, as does any negation or inability to decide. This is
 # limited to retaining written thoughts, never evidence of an action.
 _SHORT_MEMO_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
+_SHORT_MEMO_NOMINAL_STATE = r'(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
 _SHORT_MEMO_STATE_PREDICATE = _SHORT_MEMO_DEGREE + (
-    r'(?:(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
+    rf'(?:{_SHORT_MEMO_NOMINAL_STATE}'
     r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
     rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠た?|怖|こわ|つら|辛|しんど)'
     r'(?:い|かった|くない|くなかった)(?:です)?'
@@ -603,6 +604,49 @@ _SHORT_MEMO_INTERVAL = r'(?:久し|[0-9０-９一二三四五六七八九十]{1,
 _SHORT_MEMO_INTERVAL_PAST = re.compile(_SHORT_MEMO_INTERVAL + _SHORT_MEMO_PAST_VERB)
 _SHORT_MEMO_RECENT = r'(?:昨日|今日|今朝|昨夜|先日)(?:は|も)[、，,]?[ \t　]*'
 _SHORT_MEMO_NEXT = r'(?:今日|今夜|明日|来週|来月|次|今度)(?:は|も)[、，,]?[ \t　]*'
+# These are endings of a complete written thought, never evidence that a
+# wish was acted on or that a tentative state was settled. Bind a finite
+# inner predicate before the modal and keep the whole original sentence.
+_SHORT_MEMO_THOUGHT_TOPIC = (
+    r'(?:(?:私|わたし|僕|ぼく|俺|おれ|今|朝|昼|夕方|夜|最近)(?:は|も)[、，,]?[ \t　]*|'
+    rf'{_SHORT_MEMO_RECENT}|{_SHORT_MEMO_NEXT})?')
+_SHORT_MEMO_REFLECTED_WISH = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:また|もう一度|もう|もっと|少し|ゆっくり|早く)?'
+    r'(?:(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへでと])?'
+    r'(?:[見寝来着居出煮得]|[一-龥々]{1,8}[いきぎしじちびみりえけげせぜてねべめれ])'
+    r'(?:たい|たくない)と思(?:う|った|います|いました|ってい(?:る|た|ます|ました))')
+_SHORT_MEMO_TENTATIVE_END = re.compile(
+    r'(?:かもしれ(?:ない|ません)|(?P<impression>な?気が(?:する|した|します|しました)))\Z')
+_SHORT_MEMO_TENTATIVE_STATE = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:' + _SHORT_MEMO_STATE_PREDICATE
+    + r'|(?P<argument>[一-龥々ァ-ヴー]{1,24})が' + _SHORT_MEMO_DEGREE + r'(?:不安|心配|楽しみ)(?:だった)?)')
+_SHORT_MEMO_NOMINAL_END = re.compile(rf'(?:{_SHORT_MEMO_NOMINAL_STATE}|いっぱい)\Z')
+
+
+def _qualified_short_thought(line):
+    wish = _SHORT_MEMO_REFLECTED_WISH.fullmatch(line)
+    if wish:
+        return wish['argument'] or line
+    ending = _SHORT_MEMO_TENTATIVE_END.search(line)
+    if not ending:
+        return None
+    inner = line[:ending.start()]
+    # A bare nominal takes な before 気がする. Neither modal can complete
+    # a polite ending, an extra copula or an interrupted predicate.
+    if inner.endswith(('だ', 'です', 'ます', 'ました', 'でした', 'ません', '…')):
+        return None
+    if (ending['impression']
+            and ending['impression'].startswith('な') != bool(_SHORT_MEMO_NOMINAL_END.search(inner))):
+        return None
+    sensation = _SHORT_MEMO_SENSATION.fullmatch(inner)
+    if sensation:
+        return sensation['subject']
+    state = _SHORT_MEMO_TENTATIVE_STATE.fullmatch(inner)
+    if state:
+        return state['argument'] or line
+    return None
+
+
 # Distinguish a written conversation partner from a report of what
 # someone said. Require a time and an unmodified, unnamed relationship.
 _SHORT_MEMO_CONVERSATION = re.compile(
@@ -713,6 +757,9 @@ def _short_memo_written_argument(sentence, *, thought=False, memo_only=False):
                 sensation = _SHORT_MEMO_SENSATION.fullmatch(line)
                 if sensation:
                     return sensation['subject']
+                thought_argument = _qualified_short_thought(line)
+                if thought_argument:
+                    return thought_argument
                 if (_SHORT_MEMO_TIME_PAST.fullmatch(line) or _SHORT_MEMO_IMPRESSION.fullmatch(line)
                         or _spoken_diary_ending(line)):
                     return line
