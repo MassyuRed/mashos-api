@@ -39,7 +39,7 @@ def _reading(choice):
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
     if choice.paired_topic:
-        return context + ('、' if choice.kind == 'availability_reason' else '。') + action + '。'
+        return context + ('、' if choice.kind in ('availability_reason', 'daily_reasons') else '。') + action + '。'
     if choice.setting:
         return choice.roots[0]['quote'].rstrip('。．.') + '。'
     if choice.kind == 'wish_action':
@@ -334,6 +334,23 @@ def _paired_context(mode, topic, choices, records, scenes):
     # either explicit reason. Keep different stated settings separate.
     if all(categories) and set(categories[0]) != set(categories[1]):
         return None
+    if mode == 'daily_reasons':
+        from .ordinary_choice_evidence import _DAILY_EDGE, _daily_action
+        acts = [_daily_action(c.action) for c in choices]
+        if (not all(acts) or acts[0][1] == acts[1][1] or left.condition[:-2] == right.condition[:-2]
+                or all(_REPLY_REASON.fullmatch(c.condition) for c in choices) and topic.endswith('を引き受ける')):
+            return None
+        title = f'{topic}かどうか'
+        criterion = f'{left.forms[0]}ときと{right.forms[0]}ときでは、理由が違います。'
+        selections = [records.get(c.record, (None, ()))[1] for c in choices]
+        if all(selections) and selections[0] != selections[1]:
+            x, y = (_join_feelings([_feeling_phrase(*item) for item in selected]) for selected in selections)
+            comparison = f'「{left.forms[0]}」という記録には{x}が、「{right.forms[0]}」という記録には{y}があります。'
+            if len(comparison) <= 160:
+                criterion = comparison
+        description = (criterion + f'{left.condition}、{left.forms[1]}。'
+                       f'一方、{right.condition}、{right.forms[1]}。')
+        return title, criterion, description, _DAILY_EDGE, scenes
     if mode == 'reply_reasons':
         # Each reason is witnessed independently. Never infer a reversal
         # of one condition from the presence of the other on another day.
@@ -427,7 +444,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons')
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons')
                              or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
@@ -633,9 +650,22 @@ def _answered_reason_passages(material, nodes):
         if not (parts == [text] * len(parts) or (len(parts) == 2 and text.rstrip('。') == '、'.join(parts))):
             continue
         split = _reason_link(text)
-        if (not split or not _SELF.match(split[1]) or len(parts) == 2 and parts[1] not in (text, split[1])
+        if (not split or len(parts) == 2 and parts[1] not in (text, split[1])
                 or not _reason_choice(field['record'], (), *split)):
             continue
+        if not _SELF.match(split[1]):
+            # Japanese often leaves 私は out of an answer. Only a bare
+            # object + completed reply may carry over the SELF reading.
+            # Require a personal reason with no other subject or reported
+            # speech. The question itself never supplies the missing act.
+            reason, act = split
+            if not re.fullmatch(r'[一-鿿々ァ-ヺー]{2,18}(?:の[一-鿿々ァ-ヺー]{1,12})?を'
+                                r'(?:引き受けた|引き受けました|断った|断りました)', act):
+                continue
+            if not re.fullmatch(r'(?:[一-鿿々ァ-ヺーの]{1,24}(?:そのもの)?に(?:興味|関心)があった|'
+                                r'[一-鿿々ァ-ヺーの]{1,24}の(?:力|役)になりた(?:かった|くて)|'
+                                r'(?:時間|予定|日程)に余裕が(?:あった|なかった))', reason):
+                continue
         found[number] = (text.strip(_STOPS), set(parts))
     return found
 
@@ -648,7 +678,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_action_appraisal=False, allow_action_experience=False,
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                                  pending_appraisals=()):
+                                  allow_daily_reasons=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -731,7 +761,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_action_experience=allow_action_experience, memo_events=memo_events,
                                    allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision,
                                    allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason,
-                                   allow_reply_reasons=allow_reply_reasons):
+                                   allow_reply_reasons=allow_reply_reasons, allow_daily_reasons=allow_daily_reasons):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

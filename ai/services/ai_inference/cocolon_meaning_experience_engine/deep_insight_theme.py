@@ -306,6 +306,7 @@ _FEEDBACK_CHANGE_PREVIOUS_BODY = "口頭で伝える言葉を変えてもよい�
 
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
+    ("自分の価値観", "measure", "cue"): "周りからの評価が自分の手応えと違ったとき",
     ("人間関係", "thanks", "boundary"): "助けてもらった相手に、お礼の品を贈ろうと思ったとき",
     _FEEDBACK_CHANGE: "人に改善してほしいことを口頭で伝えるとき",
     ("自分の価値観", "ownership", "boundary"): "人から勧められたことを少し試そうと思ったとき",
@@ -1101,9 +1102,51 @@ THEME_VERIFIED_BODIES = {
     ),
 }
 
+# These examples replace older wording at the same scene and answer
+# target. Keep those exact drafts available for correction before review.
+THEME_CLARIFIED_FORMS = {
+    ("人間関係", "reconnect", "first_action"): "連絡するとしたら、最初にどんな言葉をかけますか？",
+    ("人間関係", "group_entry", "cue"): "声をかける前に、今の話題について何を確かめたいですか？",
+    ("人間関係", "thanks", "priority"): "お礼の言葉に添えるエピソードは、何を基準に選びますか？",
+    ("人間関係", "favors", "cue"): "引き受けるか決める前に、頼まれた内容について相手に何を聞きたいですか？",
+    ("人間関係", "conflict_repair", "outcome"): "言い直してからどんなやり取りができれば、伝えたかったことが相手に届いたと思いますか？",
+    ("人間関係", "photo", "boundary"): "写っている友達がいいと言ってくれたら、写真を見せる相手はどこまでにしますか？",
+    ("人間関係", "cancel", "outcome"): "予定を調整したあと、どんなやり取りがあれば、変更の伝え方に納得できますか？",
+    ("自分の価値観", "competing_commitments", "outcome"): "一つを選んだあと、どんなことがあれば、その予定を優先してよかったと思いますか？",
+    ("自分の価値観", "risk", "cue"): "うまくいかなくてもやり直せる条件について、試す前に何を確かめますか？",
+    ("自分の価値観", "change_mind", "cue"): "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
+    ("自分の価値観", "measure", "cue"): "その評価の根拠について、何を確かめたいですか？",
+    ("自分の価値観", "anonymous", "change"): "発表する場所にどんな違いがあれば、名前を使い分けたいですか？",
+    ("自分の価値観", "spare_time", "boundary"): "自分が休む時間も残すなら、どれくらいの時間を人のために使えそうですか？",
+    ("自分の価値観", "ownership", "cue"): "応じた場合に自分がすることについて、返事の前に相手に何を聞きたいですか？",
+    ("仕事・学び", "question", "change"): "どんなときに、自分で考えるのをいったんやめて、別の方法で確かめますか？",
+    ("仕事・学び", "transfer", "cue"): "覚えた手順が使えるかどうか、作業のどんな点を確かめますか？",
+    ("仕事・学び", "notes", "boundary"): "相手の言葉を自分なりにまとめず、そのまま書き残すのはどの部分ですか？",
+    ("仕事・学び", "audience", "cue"): "話し始める前に、聞き手がすでに知っていることについて何を確かめますか？",
+    ("仕事・学び", "sources", "priority"): "二つの手順のどちらを使うかは、何を基準に決めますか？",
+    ("仕事・学び", "routine", "boundary"): "ひと区切りつけるまでに、作業をどこまで進めたいですか？",
+    ("仕事・学び", "deadlines", "change"): "どんなことが起きたら、作業に取りかかる順番を変えますか？",
+    ("日々の過ごし方", "screen", "priority"): "使う時間を減らすなら、どの使い道を優先するかは何を目安に決めますか？",
+    ("日々の過ごし方", "transition", "boundary"): "やり残したことがあれば、そのあともどこまで対応しますか？",
+    ("日々の過ごし方", "quiet_time", "priority"): "その時間を一日のどこに取るかは、何を目安に決めますか？",
+    ("日々の過ごし方", "meal", "outcome"): "食べ終えたあと、どんなことから準備がうまくいったと感じますか？",
+    ("日々の過ごし方", "weather", "outcome"): "一日の終わりにどんなことが分かれば、出かけるかどうかの判断に納得できますか？",
+    ("日々の過ごし方", "between_tasks", "boundary"): "次の用事に間に合うように、空き時間にすることはどこまでにしますか？",
+    ("日々の過ごし方", "sleep", "boundary"): "遅くとも何時には寝たいですか？",
+    ("これからのこと", "together", "boundary"): "家の中のどこまでを共有スペースにしたいですか？",
+    ("これからのこと", "milestone", "boundary"): "その区切りまで進むのに、どれくらいの時間をかけられそうですか？",
+    ("これからのこと", "support", "first_action"): "手伝ってほしいと伝える前に、まず何を準備しますか？",
+    ("これからのこと", "uncertainty", "cue"): "何を準備するか決める前に、今後の予定について何を確かめたいですか？",
+    ("これからのこと", "several_goals", "boundary"): "いくつまでなら、同じ時期に無理なく始められそうですか？",
+    ("これからのこと", "several_goals", "outcome"): "一つ始めたあと、どんな変化があれば、最初にそれを選んでよかったと思いますか？",
+    ("これからのこと", "leave_space", "first_action"): "予定を詰め込みすぎないように、まず何をしますか？",
+}
+
+
 # Keep the complete answer target when model drafts repeat the scene, drop a
 # condition or ask how, whether or what someone should do instead.
 THEME_EDITING_FORMS = {
+    **THEME_CLARIFIED_FORMS,
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
     ("仕事・学び", "interrupt", "cue"): "どれくらい急いでいるのかを知るために、相手に何を聞きますか？",
     ("人間関係", "introduce", "change"): "どんな様子が見えたら、あとは二人に話を任せますか？",
@@ -1178,6 +1221,7 @@ THEME_EDITING_FORMS = {
 # Full bodies reviewed against the scene and the editing form above.
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
+    **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     ("日々の過ごし方", "library", "priority"): (
         "気になる本が何冊かあるとき、その中から一冊を選ぶ決め手は何ですか？",
         "気になる本が何冊かあるとき、一冊を選ぶ決め手は何ですか？",
