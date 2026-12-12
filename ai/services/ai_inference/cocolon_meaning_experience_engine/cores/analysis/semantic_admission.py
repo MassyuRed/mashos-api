@@ -7999,7 +7999,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 # The same ordered options select both the request and the interpretation
 # of its saved receipt. Earlier requests retain their prior reading.
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
-                             'field_time', 'shared_actor', 'wish_action')
+                             'field_time', 'shared_actor', 'wish_action', 'wish_contrast')
 
 
 def _ordinary_reading_options(reading):
@@ -8039,7 +8039,10 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     wish_fields = {root['field'] for root in self_roots
                    if 'を' in root['quote'] and re.search('たい|たかった', root['quote'])}
     wished = candidates('wish_action') if len(wish_fields) >= 2 else shared
-    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished):
+    contrast_fields = {root['field'] for root in self_roots if ('を' in root['quote'] or 'に' in root['quote'])
+                       and re.search('たい|たかった|たくない|たくなかった|たくありません', root['quote'])}
+    contrast = candidates('wish_contrast') if len(contrast_fields) >= 2 else wished
+    if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished or contrast):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8063,14 +8066,17 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                       '両欄の言葉を同じ記録内で照合します。時点を理由に置き換えず、行動の肯定と否定を保ちます。')
     shared_guidance = ('行動欄で主語を繰り返していないときは、両欄で本人について述べていることと、'
                        '本人が捉えた役割と同じ対象・動作が明記されたことを確かめ、実行と非実行を区別します。')
+    wish_guidance = (unpunctuated_guidance + timed_guidance + ordered_guidance
+                     + (appraisal_guidance if appraised != ordered or shared != field_time else '')
+                     + (field_guidance if field_time != appraised else '')
+                     + (shared_guidance if shared != field_time else '')
+                     + '同じ希望がある二つの記録では、行動欄で実際にしたこととしなかったことを比較します。'
+                       '希望だけを実行の根拠にせず、行動が違った理由は書き足しません。')
     for reading, admitted, guidance in (
-        ('wish_action', wished and wished != shared,
-         unpunctuated_guidance + timed_guidance + ordered_guidance
-         + (appraisal_guidance if appraised != ordered or shared != field_time else '')
-         + (field_guidance if field_time != appraised else '')
-         + (shared_guidance if shared != field_time else '')
-         + '同じ希望がある二つの記録では、行動欄で実際にしたこととしなかったことを比較します。'
-           '希望だけを実行の根拠にせず、行動が違った理由は書き足しません。'),
+        ('wish_contrast', contrast and contrast != wished,
+         wish_guidance + '同じ行動が書かれた二つの記録では、したかったか、したくなかったかを'
+                         '思考欄から確かめます。行動だけから本人の希望や動機を決めません。'),
+        ('wish_action', wished and wished != shared, wish_guidance),
         ('shared_actor', shared and shared != field_time,
          unpunctuated_guidance + timed_guidance + ordered_guidance + appraisal_guidance
          + (field_guidance if field_time != appraised else '') + shared_guidance),

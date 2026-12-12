@@ -317,7 +317,7 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
             tuple('selection:' + '|'.join(row.alias_refs) for row in meaning.source_selections),
             ('short_essay',))
     from piece_v2_generation import (
-        _UNCERTAIN, _DEICTIC, _is_unpunctuated_account,
+        _UNCERTAIN, _DEICTIC, _is_unpunctuated_account, _short_memo_written_argument,
         _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE,
         _OMITTED_NEW_PREFIX_GUARD, _OMITTED_ACCOUNT_OBJECT,
         _has_unread_explicit_account_scope, _unproved_explicit_account_object,
@@ -434,6 +434,15 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         past_self_account = False
         if saved is not None:
             record = json.loads(saved.saved_original_json)
+            # Preserve the same complete spoken thoughts when the writer
+            # supplies every stop. Each sentence still needs its own
+            # predicate. No wish becomes an action or a declaration.
+            if (meaning.selected_feelings and not feeling_account and len(text_nodes) > 1
+                    and record['memo'] and not record['memo_action']
+                    and not (meaning.role_bindings or meaning.nominal_references or scopes)):
+                feeling_account = all(node.value.endswith('。')
+                    and _short_memo_written_argument(node.value, thought=True)
+                    for node in text_nodes)
             # Both written fields can carry a complete record in the same
             # person's explicit voice. Keep these past sentences literal,
             # without turning a past thought into a present commitment.

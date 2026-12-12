@@ -486,9 +486,20 @@ _SHORT_MEMO_PAST_ACTION = re.compile(r'(?P<activity>[一-龥々]{2,8})し(?:た|
 # paragraph break may delimit these readings without a typed full stop.
 _SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
     r'(?P<argument>[一-龥々ぁ-んァ-ヴー]{1,24}?)(?:を(?:見|消し)|には?入り)(?:ました|ませんでした)\Z')
+# A diary paragraph can end in a present feeling, a wish (including its
+# negative) or a contracted aspect. This only admits literal retention.
+# Require a stem so that a stranded particle or a bare たい cannot finish it.
+_SHORT_MEMO_PLAIN_END = re.compile(
+    r'(?:(?:嬉|うれ|楽|たの|寂|さみ|さび|悲|かな|悔|くや|苦|くる)しい|'
+    r'気(?:持ち|分)が?(?:いい|良い|よい|悪い)|'
+    r'(?:[見寝来着居出煮得]|[一-龥々][ぁ-ん]{0,5}[いきぎしじちにびみりえけげせぜてでねべめれ])(?:たい|たくない)'
+    r')(?:です)?\Z')
+_SHORT_MEMO_CONTRACTION = re.compile(r'(?:て|んで)(?P<ending>る|ない)\Z')
+_SHORT_MEMO_BARE_END = re.compile(
+    r'[はがもをにへと](?:[てで]?みたい|(?:て|んで)(?:る|ない))(?:です)?\Z')
 
 
-def _short_memo_written_argument(sentence):
+def _short_memo_written_argument(sentence, *, thought=False):
     """Recognize a complete written account without supplying a narrator."""
     from cocolon_meaning_experience_engine.piece_v1c import _WRITTEN_ACCOUNT_END, _written_current_account
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
@@ -516,6 +527,22 @@ def _short_memo_written_argument(sentence):
     if (_written_current_account(line + '。')
             or re.fullmatch(r'[^。！？!?「」『』"“”\r\n]*[一-龥々][ぁ-ん]{0,6}(?:かった|ていない|んでいない|だった)', line)):
         return line
+    # A thought may mix typed and omitted stops. Apply the same ending
+    # test to either, without admitting a wish as an independent action.
+    if thought and not _OMITTED_NEW_PREFIX_GUARD.search(line):
+        from cocolon_meaning_experience_engine.piece_source import _FINITE_RESERVATION_QUESTION
+        from piece_v2_expression import _EMBEDDED_REPORT
+
+        if (_FINITE_RESERVATION_QUESTION.search(line) or _EMBEDDED_REPORT.search(line)
+                or _SHORT_MEMO_BARE_END.search(line)):
+            return None
+        if _SHORT_MEMO_PLAIN_END.search(line):
+            return line
+        contracted = _SHORT_MEMO_CONTRACTION.search(line)
+        # Use the existing stem check only. Neither the omitted い nor a
+        # full stop is inserted into the author's text; てない stays negative.
+        if contracted and _written_current_account(line[:contracted.start('ending')] + 'いる。'):
+            return line
     return None
 
 
@@ -580,7 +607,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
                           for sentence in re.split(r'(?<=。)(?!$)', line))
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
             return None
-        arguments = tuple(_short_memo_written_argument(sentence) for sentence in sentences)
+        arguments = tuple(_short_memo_written_argument(sentence, thought=True) for sentence in sentences)
         if not all(arguments) or _role_bindings(memo):
             return None
         if action and not _independent_short_memo_action(source, memo, action, arguments):

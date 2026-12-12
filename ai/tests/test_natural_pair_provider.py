@@ -56,12 +56,13 @@ class NaturalPairProviderTest(unittest.TestCase):
     def setUp(self):
         self.generate = FakeGenerator()
 
-    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False, plus_initial_four=False):
+    def start(self, window, queue_seconds=210, map_phase_wait_seconds=0, compact_free_four=False, compact_free_max_rows=0, plus_initial_pair=False, ordinary_free_four=False, plus_initial_four=False, ordinary_free_eight=False):
         handler = provider.make_handler(self.generate, api_key='analysis-secret', model_name='analysis',
             deadline=float('inf'), max_requests=0, natural_pair_window_ms=window, natural_queue_seconds=queue_seconds,
             map_phase_wait_seconds=map_phase_wait_seconds, compact_free_four=compact_free_four,
             compact_free_max_rows=compact_free_max_rows, plus_initial_pair=plus_initial_pair,
             ordinary_free_four=ordinary_free_four, plus_initial_four=plus_initial_four,
+            ordinary_free_eight=ordinary_free_eight,
             natural_reply={'api_key': 'natural-secret', 'model_name': provider.QWEN_9B_NATURAL_ALIAS})
         server = provider._ServingHTTPServer(('127.0.0.1', 0), handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
@@ -263,6 +264,56 @@ class NaturalPairProviderTest(unittest.TestCase):
             self.assertEqual({row[1]['X-Emlis-Batch-Size'] for row in rows}, {'16'})
             self.assertEqual({int(row[1]['X-Emlis-Batch-Row']) for row in rows}, set(range(16)))
             self.assertEqual([row[2]['choices'][0]['message']['content'] for row in rows], names)
+
+    def test_eight_ordinary_requests_keep_their_own_row_and_prompt(self):
+        self.start(500, compact_free_max_rows=20, ordinary_free_four=True, ordinary_free_eight=True)
+        with patch.object(provider, '_ORDINARY_FREE_WRITER_SHA256', hashlib.sha256(b'ordinary').hexdigest()):
+            names = [f'free-{idx}' for idx in range(8)]
+            barrier = threading.Barrier(len(names), timeout=4)
+            def send(name):
+                barrier.wait()
+                return self.post(name, system='ordinary')
+            with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+                rows = list(pool.map(send, names))
+            self.assertEqual({row[0] for row in rows}, {200})
+            self.assertEqual({row[1]['X-Emlis-Batch-Size'] for row in rows}, {'8'})
+            self.assertEqual({int(row[1]['X-Emlis-Batch-Row']) for row in rows}, set(range(8)))
+            self.assertEqual([row[2]['choices'][0]['message']['content'] for row in rows], names)
+
+
+    def test_ordinary_eight_chunk_limits_and_fallback(self):
+        minimum = 9 * (1 << 30) // 2
+        system = provider._ORDINARY_FREE_WRITER_SHA256
+        for count in range(5, 9):
+            width = 1536
+            tokens, options = provider._wide_free_options(count, width, system, minimum)
+            self.assertLessEqual(count * (width + tokens), 14080)
+            self.assertLessEqual(count * options['prefill_chunk_size'], 4096)
+            self.assertGreaterEqual(tokens, 224)
+            for size, available in [(1537, minimum), (0, minimum), (width, minimum - 1)]:
+                with self.assertRaises(provider._PairDoesNotFit) as rejected:
+                    provider._wide_free_options(count, size, system, available)
+                self.assertEqual(rejected.exception.fallback_rows, 4)
+        with self.assertRaises(provider._PairDoesNotFit):
+            provider._wide_free_options(9, 1280, system, minimum)
+        with self.assertRaisesRegex(ValueError, 'ordinary_free_eight_requires_four'):
+            self.start(500, ordinary_free_eight=True)
+
+    def test_ordinary_eight_splits_under_pressure_without_renewing_decode_time(self):
+        calls = []
+        def generate(rows, end):
+            calls.append((len(rows), end))
+            if len(rows) > 4:
+                raise provider._PairDoesNotFit(started=True)
+            return [(str(row), 'stop') for row in rows]
+        self.generate.natural_pair = generate
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'),
+                                         max_rows=8, lane='ordinary_free')
+        tickets = [concurrent.futures.Future() for _ in range(8)]
+        with patch.object(provider.time, 'monotonic', side_effect=range(100, 200)):
+            gate._run([(i, t, 310) for i, t in enumerate(tickets)], 23)
+        self.assertEqual(calls, [(8, 124), (4, 124), (4, 124)])
+        self.assertEqual([t.result()[0][0] for t in tickets], [str(i) for i in range(8)])
 
     def test_twenty_short_requests_keep_their_own_row_and_prompt(self):
         self.start(500, compact_free_max_rows=20, ordinary_free_four=True)
