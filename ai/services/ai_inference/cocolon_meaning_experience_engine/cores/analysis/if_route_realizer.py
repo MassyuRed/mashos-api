@@ -889,10 +889,29 @@ unknownは「〜かは分かりません。」で終える一文。frictionsは�
 日本語のJSON。schema_versionはcocolon.analysis.if-candidates.model.v1。scenariosは異なるscenario_idで3件。全anchor、choice、unknownの順。CONSTRAINTは全文をrequired_conditionsに保持。clarificationはnull。条件を守る案が足りない場合だけscenariosは空でclarificationに質問を返します。'''
 
 
+_IF_DAILY_CHOICES = _IF_REPEATED_CHOICES + """
+一文目は「今回の行動」、二文目は「この選び方を習慣にした自分」です。各choiceに必ず両方を書いてください。一文目で何をどうするかを描き、二文目では似た場面に出会うたび、自分は何を目安に決めるかを具体的に書きます。判断を本人に代わって評価しません。
+希望が複数なら、各案の中で両立します。一方だけを優先したり、まだない約束や相手の同意を前提にしたりしません。行動、普段の過ごし方の捉え方、環境のどこを変えるかを考えます。"""
+_IF_TIME_TOGETHER = """
+人に会う時間と一人の時間を両方望む場合の参考例。目指す過ごし方は同じでも、どうやってその機会を作るかを変えてください。三つとも、本人が自分で誘ってみる段階の場面です。
+① 会う時間を先に作る自分。開始前に少し早く来て話さないかと誘い、帰宅後は一人で休みます。会いたい人がいる日は、一日のどこに話す時間が取れるかをまず考えます。
+分からない点は、相手が早く来られるか。確かめる事柄は、開始前に会える時間。
+② 普段の時間を一緒に過ごす自分。準備を一緒にしようと誘って、終わったらまっすぐ帰ります。予定を増やさずに会うために、いつもの過ごし方の中で一緒に楽しめることを探します。
+分からない点は、二人で準備ができるか。確かめる事柄は、準備に使える場所。
+③ 休む日と会う日を分ける自分。今日は家で一人で休めるように、別の日に会わないかと連絡します。誰かを誘うたび、ゆっくり話せる日と休む日をそれぞれ確保します。
+分からない点は、別の日に予定が合うか。確かめる事柄は、お互いの空いている日。"""
+_IF_DIRECT_RETURN = """
+帰りに寄り道しない条件なら、帰りは直帰します。短時間でも帰りに別の場所へ行く案は不可。"""
+_IF_CHECKABLE_CONDITIONS = """
+書かれていない約束や同意は前提にできません。誘いや提案として書きます。choiceの二文目は自然な口調で、毎回違う書き出しにします。指示文の用語「判断基準」「選び続ける自分の日常」は文章に入れません。
+unknownは、その行動の実行に必要な点を一つだけ。「〜できるかは分かりません。」。frictionsは自分の手間だけ。unmodelled_factorsはその案で確かめる事柄を一つだけ。本人や他の人の気持ちを仮定したり、結果を評価したりしません。"""
+
+
 def _three_choice_instruction(intent, constraints):
     # These examples apply to an open reply to a request, never to a
     # specified refusal or a request to make room for someone else's reply.
-    terms = ' '.join([intent, *(source['text'] for source in constraints)])
+    fields = [intent, *(source['text'] for source in constraints)]
+    terms = ' '.join(fields)
     if (re.search(r'仕事|勤務|出勤|業務|職場|上司', intent)
             and re.search(r'頼まれ|誘われ|依頼され', intent)
             and re.search(r'(?:予定|約束|自分の時間)', intent)
@@ -905,7 +924,16 @@ def _three_choice_instruction(intent, constraints):
 ② 自分にできる協力の形を探す自分。当日は難しくても、事前の準備なら手伝えると伝えます。誰かの力になりたいときは、そのつど無理なくできることを相手と相談します。
 ③ 自分が望んで引き受ける自分。先約と重ならず、自分も関わりたい内容なら、自分から引き受けると伝えます。引き受けるたびに、自分はこの仕事をやりたいかと考える時間を取ります。
 unknownとunmodelled_factorsでは、返事の期限、準備に必要な時間、仕事の内容や時間帯など、事実として確認できる点だけを扱います。'''
-    return _IF_REPEATED_CHOICES
+    instruction = _IF_DAILY_CHOICES
+    if (re.search(r'(?:会う|話す|一緒に過ごす)時間', intent)
+            and re.search(r'(?:一人|ひとり)(?:で|の)\w*時間|自分の時間', intent)
+            and not re.search(r'会いたくない|話したくない|断りたい|一人でいたくない', terms)):
+        instruction += _IF_TIME_TOGETHER
+    if tuple(_direct_return_events(fields)):
+        instruction += _IF_DIRECT_RETURN
+    if instruction != _IF_DAILY_CHOICES:
+        instruction += _IF_CHECKABLE_CONDITIONS
+    return instruction
 
 
 def prepare_if_model_request(request, *, response=None):
@@ -999,7 +1027,10 @@ def prepare_if_model_request(request, *, response=None):
         # reservations replayable. Never regenerate pending model receipts.
         variants = [(current, selected)]
         if request.requested_candidate_count == 3 and not choices and not reflection:
-            variants.insert(0, (_three_choice_instruction(intent['text'], constraints), selected))
+            prompt = _three_choice_instruction(intent['text'], constraints)
+            variants.insert(0, (prompt, selected))
+            if response is not None and prompt.startswith(_IF_DAILY_CHOICES):
+                variants.insert(1, (_IF_REPEATED_CHOICES, selected))
         if response is not None:
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
@@ -1067,15 +1098,62 @@ def _action_identity(text):
     return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
 
 
-def _recurring_decision(text):
+def _recurring_decision(text, *, compare_wording=False):
     """Compare the recurring decision, independently of the one-off reply."""
     # Full stops inside a proposed line of dialogue are not a transition
     # from the example to what this person would choose on similar days.
     text = re.sub(r'「[^「」]*」', lambda m: m[0].replace('。', ''), text)
     for sentence in reversed(text.split('。')[1:]):
         if re.search(r'たび(?:に|、)|度に|毎回|そのつど|その都度|日々|日常|繰り返|選び続け|似た場面|これからも', sentence):
+            if compare_wording:
+                # Only fold equivalent leading adverbs. A time, trigger, verb
+                # or negation in the stated criterion must stay distinct.
+                sentence = re.sub(r'^(?:毎回|そのつど|その都度)(?:、|，|,)?', '毎回', sentence.strip())
             return _choice_identity(sentence)
     return None
+
+
+def _direct_return_events(fields):
+    """Only an explicit request for a direct return, with its written scope."""
+    for field in fields:
+        for sentence in field.split('。'):
+            match = re.fullmatch(
+                r'(?:(?P<event>[一-龥々ァ-ヴぁ-ゖー]{1,24}?)(?:の?後|が終わったら|の帰り道?)|帰り道?)?'
+                r'(?:は|に|には)?[、 ]?(?:寄り道(?:を)?(?:しない|したくない|しません|'
+                r'(?:せずに?|しないで)[、 ]?(?:まっすぐ|真っ直ぐ)?帰(?:る|ります|りたい))|'
+                r'(?:まっすぐ|真っ直ぐ)帰(?:る|ります|りたい)|直帰(?:する|します|したい))(?:です)?',
+                sentence.strip())
+            if match:
+                yield match['event']
+
+
+def _suggests_stop(text, events):
+    """Do not count a shorter visit on the way home as going straight home."""
+    for event in events:
+        when = r'帰り(?:道)?'
+        if event:
+            when += '|' + re.escape(event) + r'(?:の?後|直後|が終わったら|の帰り道?)'
+        # Avoid detecting an earlier visit, a visit at another event, or a
+        # proposal expressly *not* to visit. Keep destination and action local.
+        if re.search(
+            rf'(?:^|[。！？])(?:{when})(?:は|に|には)?[、 ]?(?:少しだけ|ちょっと)?'
+            r'(?:寄り道(?:を)?(?:します|する|して)|'
+            r'(?:友達|友人|知人|同僚|仲間)(?:の家|の自宅|宅)(?:へ|に)'
+            r'(?:最短(?:ルート|経路)で)?(?:移動し(?:ます|て)?|行き(?:ます)?|行って|行く|(?:立ち)?寄(?:る|ります|って)))'
+            r'(?=[。 、]|$|から|そのまま)', text):
+            return True
+    return False
+
+
+def _assumes_evaluation(text, written):
+    """A hypothetical route is not evidence of a verdict, even in an UNKNOWN."""
+    # "We don't know if guilt will fill the evening" still invents guilt
+    # and a broken promise. Don't prevent quoting the person's own concern.
+    if any(word in text and word not in written for word in ('罪悪感', '後ろめたさ', '約束を破った')):
+        return True
+    return bool(re.search(
+        r'あなたは[^。！？「」]{0,32}(?:こんな|そんな|この|その)自分に(?:なりたい|なりたくない)'
+        r'(?:と思うでしょう|と思います|はずです|に違いありません)[。！]?(?:$|\n)', text))
 
 
 def _excluded_route_actions(constraints):
@@ -1284,6 +1362,10 @@ def _realize_model_set(prepared, response, packet):
                                            request.base_observed_map_ref, request.branch_point_id)
     instruction = prepared.messages()[0]['content']
     recurring_decisions = []
+    daily = instruction.startswith(_IF_DAILY_CHOICES)
+    written = [source['text'] for source in sources]
+    direct_returns = tuple(_direct_return_events(written)) if daily else ()
+    supplied_text = '\n'.join(written + [a['visible_label'] for a in anchors.values()])
     if instruction.startswith((_IF_MODEL_ACTIONABILITY, _IF_REPEATED_CHOICES)):
         restated_intent = _wish_restatements(request.branch_intent.text)
     invalid_ai_choice = False
@@ -1389,7 +1471,12 @@ def _realize_model_set(prepared, response, packet):
             invalid_ai_choice = True
         if instruction.startswith(_IF_REPEATED_CHOICES) and action_count == 1 and 'SIMULATED_EXTENSION' in origins:
             action = next(n for n in visible_nodes if n['origin'] == 'SIMULATED_EXTENSION')
-            decision = _recurring_decision(action['visible_label'])
+            if daily:
+                opening = action['visible_label'].split('。', 1)[0]
+                if (_action_identity(opening) in restated_intent | non_choice_texts
+                        or _suggests_stop(action['visible_label'], direct_returns)):
+                    invalid_ai_choice = True
+            decision = _recurring_decision(action['visible_label'], compare_wording=daily)
             if decision is not None:
                 recurring_decisions.append(decision)
         normal = _choice_identity(label)
@@ -1432,6 +1519,11 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
+        if daily:
+            proposed_words = [node['visible_label'] for node in visible_nodes
+                              if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
+            if any(_assumes_evaluation(part, supplied_text) for part in [label, *proposed_words, *factors, *frictions]):
+                invalid_ai_choice = True
         graph = dict(scenario_graph_id=graph_id, scenario_graph_version=1,
             base_observed_map_ref=request.base_observed_map_ref, base_route_ref=request.base_route_ref,
             branch_point_id=request.branch_point_id, branch_intent_source_ref=seed['intent_ref'],

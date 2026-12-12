@@ -329,7 +329,10 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
     evaluations = {frame.node_id: frame for frame in meaning.personal_evaluations}
     validate_piece_expression_scopes(meaning)
     scopes = {scope.node_id: scope for scope in meaning.expression_scopes}
-    from .piece_refined import PieceSupplementalMeaning, bound_future_concern_topic_span, supplemental_feeling_time_span
+    from .piece_refined import (
+        PieceSupplementalMeaning, bound_future_concern_topic_span, supplemental_feeling_time_span,
+        supplemental_task_emphasis_span,
+    )
     duties: list[PieceTextDuty] = []
     intents: list[int] = []
     focal = False
@@ -350,6 +353,8 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         sentence = node.value
         admitted = [r.reference_scalar_span for r in meaning.nominal_references
                     if r.reference_node_id == node.node_id]
+        if emphasis := supplemental_task_emphasis_span(meaning, node):
+            admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)
         written_time = supplemental_feeling_time_span(meaning, node) or bound_future_concern_topic_span(meaning, sentence)
         time_scope = scopes.get(node.node_id)

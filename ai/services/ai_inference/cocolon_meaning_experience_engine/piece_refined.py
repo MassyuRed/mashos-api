@@ -952,6 +952,50 @@ def relative_feeling_anchor_blocks(meaning, plan):
     return answer, event + answer[len('その'):]
 
 
+def _complete_role_or_decision_answer(record, text, round_index):
+    """A selected answer can be a complete Japanese clause without 私は.
+
+    Reuse the Emlis grammar for the same saved event. Never complete a
+    fragment with words from a question, an earlier answer or an observation.
+    """
+    from .emlis_question import (
+        _ASSIGNED_ROLE_RESPONSE, _ROLE_IMAGE, _ROLE_WISH, _DECISION_VALUE,
+        _decision_next, completed_reply, decision_boundary,
+    )
+    memo, action = record.get('memo') or '', record.get('memo_action') or ''
+    role = not action.strip() and _ASSIGNED_ROLE_RESPONSE.fullmatch(memo.strip())
+    decision = completed_reply(memo, action)
+    if not (role or decision):
+        return False
+    clause = text.removesuffix('。')
+    if round_index == 3:
+        value = _DECISION_VALUE.fullmatch(clause)
+        return bool(value and re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー]+', value[1]))
+    if role:
+        return bool((round_index == 1 and _ROLE_IMAGE.fullmatch(clause))
+                    or (round_index == 2 and _ROLE_WISH.fullmatch(clause)))
+    work = '仕事' in (record.get('category') or ())
+    if round_index == 2:
+        return bool(decision_boundary(decision[0], clause, work))
+    return bool(round_index == 1 and clause.endswith(('からです', 'からでした', 'ためです', 'ためでした'))
+                and _decision_next(decision[0], [clause], work))
+
+
+def supplemental_task_emphasis_span(meaning, node):
+    """In a bound reason like 資料作りそのものに興味があった, その modifies no missing noun."""
+    from .emlis_question import _INTEREST_REASON, authored_decision_reason
+
+    if (type(meaning) is not PieceSupplementalMeaning or not meaning.bound_complete_clause
+            or meaning.frozen_answer.source.round_index != 1
+            or node.value != meaning.frozen_answer.source.answer_text_private):
+        return None
+    match = _INTEREST_REASON.fullmatch(authored_decision_reason(node.value) or '')
+    if match and node.value.startswith('そのもの', match.end('subject')):
+        start = match.end('subject')
+        return start, start + len('その')
+    return None
+
+
 def build_refined_meaning(request):
     from piece_v2_generation import PieceSourceSnapshot
     from .piece_deep_insight import PieceDeepInsightSourceSnapshot, build_deep_insight_piece_meaning
@@ -1021,6 +1065,9 @@ def build_refined_meaning(request):
             and circumstance is None, 'piece_refined_question_binding')
     witnessed_concern = False
     setting_detail = False
+    record = json.loads(original.saved_original_json)
+    complete_choice = (source.supplemental_update_operation == 'ADD' and not source.prior_revisions
+        and _complete_role_or_decision_answer(record, answer.answer_text_private, answer.round_index))
     if circumstance is not None:
         _validate_feeling_circumstance_source(source)
     if source.effective_round_sources:
@@ -1029,6 +1076,10 @@ def build_refined_meaning(request):
             'piece_refined_active_range_binding')
         original_meaning = _active_original_meaning(original, source.original_active_ranges,
                                                    effective_round_sources=True)
+        if complete_choice:
+            # Do not let an answer refer back to a withdrawn request or action.
+            complete_choice = (''.join(n.value for n in original_meaning.graph.nodes)
+                               == (record.get('memo') or '') + (record.get('memo_action') or ''))
         prior = []
         rounds, ids = [], []
         for previous, active_range in source.prior_revisions:
@@ -1051,7 +1102,7 @@ def build_refined_meaning(request):
                      == (source.supplemental_active_range is not None),
                      'piece_refined_active_range_binding')
             supplemental = _supplemental_meaning(answer, original.owner_id,
-                                                  source.supplemental_active_range)
+                source.supplemental_active_range, bound_complete_clause=complete_choice)
     elif source.supplemental_update_operation == 'ADD':
         _require(not source.prior_revisions, 'piece_refined_active_range_binding')
         _require(not source.original_active_ranges and source.supplemental_active_range is None,
@@ -1060,7 +1111,6 @@ def build_refined_meaning(request):
                  'piece_refined_update_not_supported')
         from .emlis_question import witnessed_concern_answer_clauses
         from .setting_concern import setting_concern_detail
-        record = json.loads(original.saved_original_json)
         witnessed_concern = bool(witnessed_concern_answer_clauses(answer.answer_text_private)
             and bound_future_concern_source_topics(record))
         # A first answer naming its own concern can stand beside the exact
@@ -1074,7 +1124,7 @@ def build_refined_meaning(request):
             bound_complete_clause=circumstance is not None or witnessed_concern or setting_detail)
         supplemental = _supplemental_meaning(answer, original.owner_id,
             feeling_question_id=source.feeling_question_id,
-            bound_complete_clause=circumstance is not None or setting_detail or (
+            bound_complete_clause=circumstance is not None or setting_detail or complete_choice or (
                 self_understanding is not None and not answered_wish_clauses(source)),
             witnessed_concern=witnessed_concern)
     else:
@@ -1088,7 +1138,8 @@ def build_refined_meaning(request):
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
     if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern and not setting_detail:
-        _require(all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
+        _require((complete_choice and tuple(n.value for n in supplemental.graph.nodes) == (answer.answer_text_private,))
+                 or all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None
                      for n in supplemental.graph.nodes), 'piece_refined_answer_not_self_contained')

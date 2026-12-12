@@ -249,6 +249,36 @@ def test_existing_relationship_feedback_keeps_the_same_id_and_corrected_wording(
     assert all(name != "4B" for name, *_ in calls)
 
 
+@pytest.mark.parametrize("theme,original,edited", [
+    ("人間関係", "すでに会話が始まっている輪に加わるとき、輪に入ることにしたら、最初にどんなひと言をかけますか？",
+     "すでに会話が始まっている輪に加わるとき、最初にどんなひと言をかけますか？"),
+    ("自分の価値観", "自分の日記の一部を人に見せるか迷ったとき、読んでもらう相手は、何を基準に選びますか？",
+     "自分の日記の一部を人に見せるか迷ったとき、もし見せるとしたら、読んでもらう相手は何を基準に選びますか？"),
+    ("仕事・学び", "説明を聞いて分からない点が残ったとき、疑問がいくつかあるなら、どれから確かめるかを何で決めますか？",
+     "説明を聞いて分からない点が残ったとき、疑問がいくつかあれば、最初に確かめるものは何を基準に選びますか？"),
+    ("日々の過ごし方", "その日の予定が急に変わったとき、いったん組み直した予定の順番をもう一度入れ替えるのは、どんなときですか？",
+     "その日の予定が急に変わったとき、予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？"),
+    ("これからのこと", "長い目標の途中に小さな区切りを置くとき、いくつか候補を挙げたら、次にどこで区切るかは何を目安に決めますか？",
+     "長い目標の途中に小さな区切りを置くとき、区切りになりそうなところがいくつかあれば、何を目安に一つ選びますか？"),
+])
+def test_history_clarifies_only_exact_theme_questions_without_changing_answers(
+        api_harness, monkeypatch, theme, original, edited):
+    client, state, calls, _, _ = api_harness
+    row = {**Q, "lane": "theme", "theme": theme, "question_text": original,
+           "answer_text": "その場で考えます。", "answered_at": "2026-11-21T10:00:00Z"}
+    state.update(history=[row], history_next_position=None)
+    for key, value in row.items():
+        monkeypatch.setitem(Q, key, value)
+    for text, expected in [(original, edited), ("以前のことです。" + original, "以前のことです。" + original)]:
+        row["question_text"] = text
+        monkeypatch.setitem(Q, "question_text", text)
+        history = client.get("/deep-insight/history", headers=AUTH).json()
+        assert history["items"] == [{**row, "question_text": expected}]
+        assert client.get("/deep-insight", headers=AUTH).json()["history"] == history["items"]
+        assert Q["question_text"] == row["question_text"] == text
+    assert all(name != "4B" for name, *_ in calls)
+
+
 def test_history_continues_the_initial_page_without_exposing_internal_positions(api_harness):
     client, state, calls, _, _ = api_harness
     assert client.get("/deep-insight/history").status_code == 401
@@ -2191,7 +2221,7 @@ def test_deep_insight_migration_in_isolated_postgres():
      "相手がどんな反応をしても、自分の考えを伝えることはありますか？",
      "相手のどんな反応をきっかけに、自分の考えも伝えようと思いますか？", True),
     ("これからのこと", "postpone", "priority", "やりたいことを今始めるか少し先にするか迷ったとき",
-     "今始めるか少し待つかは、何を決め手にしますか？", "何を決め手にしますか？", False),
+     "今始めるか少し待つかは、何を決め手にしますか？", "始める時期を決めるうえで、何を一番大切にしますか？", False),
     ("仕事・学び", "new_method", "boundary", "仕事や勉強で新しいやり方を初めて試すとき",
      "初めて新しいやり方を試す際、作業のどの範囲までそのやり方で進めますか？",
      "作業のどの範囲までそのやり方で進めますか？", False),

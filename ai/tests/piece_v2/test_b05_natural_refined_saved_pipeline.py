@@ -83,7 +83,8 @@ def _bind(db, monkeypatch, owner, token):
 
 def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id='natural', with_history=False,
                      with_frame_target=False, rounds=1, action_text='', first_answer=ANSWER, memo_text=None,
-                     failed_refined_saves=0, prior_frame_feedback=None, paid_reply_bodies=None, selection='不安'):
+                     failed_refined_saves=0, prior_frame_feedback=None, paid_reply_bodies=None, selection='不安',
+                     following_answers=('今は、私は怖い。', '今は、私は寂しい。'), category='仕事', strength='medium'):
     owner, parent = str(uuid4()), str(uuid4())
     token = 'synthetic-natural-refined-owner'
     _update(db, 'insert into auth.users values ($1)', [owner])
@@ -91,8 +92,8 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
     memo = THREE if stopped or rounds == 3 else ONE+'誘われたのに、悲しかった。' if rounds == 2 else ONE
     if memo_text is not None:
         memo = memo_text
-    _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$5,array['仕事'],array[$6::text],$4::jsonb)",
-        [parent,owner,memo,json.dumps([dict(type=selection,strength='medium')],ensure_ascii=False),action_text,selection])
+    _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$5,array[$7::text],array[$6::text],$4::jsonb)",
+        [parent,owner,memo,json.dumps([dict(type=selection,strength=strength)],ensure_ascii=False),action_text,selection,category])
     past = str(uuid4()) if with_history else None
     if past:
         _update(db, "insert into public.emotions values ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['仕事'],array['不安'],$4::jsonb)",
@@ -107,6 +108,8 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
         calls.append(data)
         if paid_reply_bodies is not None:
             text = paid_reply_bodies[bool(data['current_answers'])]
+            if callable(text):
+                text = text(json.loads(material.writer_material_json))
             return NaturalReply(text, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
         return NaturalReply('記録を受け取る合成の返事です。', 'synthetic-natural-provider', material.source_prefix_ref)
     if paid_reply_bodies is not None:
@@ -145,7 +148,7 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
     if failed_refined_saves:
         monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', fail_refined_save)
     completed = initial
-    texts = (first_answer, '今は、私は怖い。', '今は、私は寂しい。')
+    texts = (first_answer, *following_answers)
     for index in range(rounds):
         authored = db.query('select clock_timestamp() as authored')['rows'][0]['authored']
         completed = run(service.answer(owner,completed['thread_id'],

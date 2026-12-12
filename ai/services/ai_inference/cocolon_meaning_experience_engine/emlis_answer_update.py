@@ -1926,8 +1926,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
-    from .emlis_question import (authored_decision_reason, completed_reply, _decision_next, _DECISION_BOUNDARY,
-                                 _EXPECTED_EFFECT, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
+    from .emlis_question import (authored_decision_reason, completed_reply, _decision_next, decision_boundary,
+                                 _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
@@ -1940,7 +1940,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if next_step and next_step[1] == question.prompt_private:
                 plain = answer.source.answer_text_private.strip().rstrip('。．.')
                 completed = True
-                if ((next_step[0] == 'boundary' and _DECISION_BOUNDARY.fullmatch(plain))
+                if ((next_step[0] == 'boundary' and decision_boundary(event[0], plain, '仕事' in thread.original.categories))
                         or (next_step[0] == 'setting' and plain in _SETTING_YES + _SETTING_NO)
                         or (next_step[0] == 'criterion' and _DECISION_VALUE.fullmatch(plain))):
                     decision_detail = next_step[0]
@@ -2168,7 +2168,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or
-                               (completed and _EXPECTED_EFFECT.fullmatch(authored_decision_reason(text[offset:]) or ''))))
+                               (completed and any(pattern.fullmatch(authored_decision_reason(text[offset:]) or '')
+                                                  for pattern in (_EXPECTED_EFFECT, _REQUEST_RULE)))))
             about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_target_time_unresolved"))

@@ -1719,7 +1719,8 @@ class EmlisThreadService:
             receive_distinct_appraisal_reason,
             preserve_plus_initial_separate_action,
             preserve_plus_open_experience_reason,
-            preserve_premium_decision, preserve_received_answer_reason, preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
+            premium_decision_text, preserve_premium_decision, preserve_received_answer_reason,
+            preserve_received_answers_with_separate_action, preserve_received_contrast_pairs,
             preserve_received_choice_with_history, preserve_received_opening_with_separate_action, _receive_answered_feelings_in_scope,
             preserve_standalone_feeling_reception,
             preserve_unspecified_concern_opening,
@@ -1978,6 +1979,14 @@ class EmlisThreadService:
         premium_question_recovery = (prior is None and self.paid_question_policy and not correcting
             and scope.premium
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
+        # An extra question inside the provider text can invalidate the draft
+        # before the normal decision renderer sees it. Only prepare a replacement
+        # for a full sequence of bound answers, never for a skipped question.
+        decision_recovery = None
+        if (premium_question_recovery and response_stage == 'REFINED' and writer_context == SOURCE_CONTEXT_VERSION
+                and not writer_material.get('history_line') and prepared_meaning is not None
+                and t['issued_count'] in (2, 3) and len(prepared_meaning.thread.answers) == t['issued_count']):
+            decision_recovery = premium_decision_text(material, prepared_meaning)
         paid_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
             and scope.paid and response_stage == 'REFINED'
             and t['issued_count'] == 1 and t.get('latest_answer_event_id')
@@ -2002,6 +2011,7 @@ class EmlisThreadService:
                 or (prior is None and paid_question_opening and next_question is not None)
                 or paid_answer_question_recovery),
             self_understanding_question_recovery=self_understanding_recovery,
+            premium_decision_question_recovery=decision_recovery,
             recover_question_in_final_reply=(premium_question_recovery or (prior is None and response_stage == 'FINAL'
                 and (paid_initial_reply or current_only)
                 and self.paid_question_policy and scope.paid

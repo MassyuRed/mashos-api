@@ -941,11 +941,21 @@ _UNBOUND_OPTION = re.compile(
 _DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
 _OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|(?:{_DECISION_VERB}|{_NEGATIVE_OPTION})か))'
 _DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
-_REPLY_TASK = r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|確認|作成|作業|担当)'
-_REQUESTED_TASK = (r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生)(?:に|から))?'
-                   rf'(?P<task>{_REPLY_TASK})を(?:頼まれ|依頼され)')
+# First bind the requested object. The request verb allows a noun outside the
+# finite task vocabulary, but a bare noun and acceptance alone do not.
+_REPLY_TASK = (r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|'
+               r'確認|作成|作業|担当|受付|準備|棚卸し|発表|説明|出張|打ち合わせ|申し送り|引き継ぎ|片付け|'
+               r'[一-鿿々ァ-ヺー]{1,10}(?:作り|づくり|当番|係|担当|作業|対応|作成|確認|整理))')
+_REQUEST_NOUN = rf'(?:{_REPLY_TASK}|(?:[一-鿿々ァ-ヺー]{{1,16}}の){{0,2}}[一-鿿々ァ-ヺー]{{2,16}})'
+_WORK_PERSON = r'(?:上司|同僚|部下|先輩|後輩|上長|部長|課長|店長|チームリーダー)'
+_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|友人|友達|友だち|家族|先生)(?:に|から))?'
+                   rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され)')
+# A decision is not necessarily a reply. Keep an explicitly stated intention
+# to take something on separate from having done so or having given an answer.
+_CHOICE_PAST = (r'(?:引き受ける|断る|引き受けない)(?:ことに(?:した|しました)|と(?:決めた|決めました|'
+                r'答えた|答えました|伝えた|伝えました|(?:返事|返信)(?:を)?(?:した|しました)))')
 _REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPLY_TASK})を)?'
-                   r'(?P<act>引き受けた|引き受けました|断った|断りました)')
+                   rf'(?P<act>引き受けた|引き受けました|断った|断りました|{_CHOICE_PAST})')
 _REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUESTED_TASK}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
                       r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?')
 _REPLIED = re.compile(_REPLY_OPENING + _REPLY_DECISION)
@@ -955,6 +965,12 @@ _HELD_REPLY = re.compile(_REPLY_OPENING + rf'(?P<act>{_HELD_ACTION})')
 _EXPECTED_EFFECT = re.compile(
     r'(?P<person>後輩|同僚|部下|先輩|相手)が(?P<effect>(?:断り|言い|話し|休み|相談し|頼み)(?:やすく|づらく|にくく)なる'
     r'(?:かもしれない|かも)?)と(?:思った|考えた)')
+_REQUEST_RULE = re.compile(
+    r'頼まれ(?:たら|ると)引き受け(?:るもの|るのが当たり前|るべき)(?:だ)?と(?:思っていた|思ってた|考えていた|思った)')
+_SUPPORT_REASON = re.compile(
+    rf'(?:{_WORK_PERSON}として)?(?:{_WORK_PERSON}|相手)'
+    r'(?:の力になり|の役に立ち|を手伝い|を助け|を支え)たかった')
+_INTEREST_REASON = re.compile(rf'(?P<subject>{_REQUEST_NOUN})(?:そのもの|自体)?に(?:興味|関心)があった')
 _WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
 _SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
 _SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
@@ -983,17 +999,22 @@ _DECISION_VALUE = re.compile(
 _DECISION_BOUNDARY = re.compile(
     r'(?P<condition>(?:(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
     r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
-    r'(?:翌日|次の日)が(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
-    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あったら|なかったら))[、，,]?'
+    r'(?:(?:翌日|次の日)が|明日(?:も|が))(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
+    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あったら|なかったら)|'
+    r'(?P<daily_condition>雨の日|晴れの日|仕事の日|休みの日|休日|平日)(?:は|なら)|'
+    rf'(?P<request_condition>{_WORK_PERSON}(?:からの(?:依頼|頼み|頼まれごと)なら|に頼まれたら|から頼まれたら)))[、，,]?'
     rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
-    r'行きます|行きません|参加します|参加しません|出席します|出席しません)')
+    r'行きます|行きません|参加します|参加しません|出席します|出席しません|'
+    r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)(?:する|します)|'
+    r'(?:早く|早めに|ゆっくり)?(?:寝る|寝ます|休む|休みます|走る|走ります|歩く|歩きます))|'
+    r'(?:まず|先に|最初に)?(?:自分の)?予定を(?:確認(?:する|します)|確かめ(?:る|ます)))')
 
 
 def authored_decision_reason(text):
     """Only an explicit reason. Preserve an expectation as an expectation."""
     clause = text.strip().rstrip('。．.')
     match = re.fullmatch(r'([^。．.！？!?「」『』、，,\r\n]{1,82}(?:た|だ|ない))(から|ので|ため)(?:です|でした)?', clause)
-    if match and _EXPECTED_EFFECT.fullmatch(match[1]):
+    if match and (_EXPECTED_EFFECT.fullmatch(match[1]) or _REQUEST_RULE.fullmatch(match[1])):
         return match[1]
     if (not match or (match[1].endswith('だ') and match[2] != 'から')
             or re.search(r'今(?:思|考|にな|は|なら)|後(?:で|から|になって)|あとから|振り返|思い返|先ほど|違う|違います|'
@@ -1012,6 +1033,70 @@ def outing_choice(outing):
     return act if re.fullmatch(_HELD_ACTION, act) else f"{outing['outing']}に{act}"
 
 
+# Standalone decisions have their own tense. Retain the whole time phrase
+# and either the chosen action or its negative. Free text before the verb
+# could supply the reason, a different actor or a condition, so bind it as
+# a topic, place, companion or date rather than stripping it.
+_DAILY_DATE = (r'(?:今日|今夜|今朝|明日|明後日|昨日|今度|今回|週末|平日|休日|毎日|毎朝|毎晩|'
+               r'(?:今|来|先|再来)(?:週|月|年)|[月火水木金土日]曜日?|朝|昼|夕方|夜|午後|午前|仕事の後|仕事帰り)')
+_DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
+                   r'(?:旅行|外出|集まり|勉強会|食事会|飲み会|読書会|練習|買い物|予定|約束|'
+                   r'誘い|仕事|習い事|散歩|運動|ジョギング|ランニング|部活|イベント|ライブ|試合|大会|'
+                   r'勉強|読書|趣味|料理|映画|習慣|連絡|休み|お出かけ|お誘い)')
+_CHOSEN_DAILY = re.compile(
+    _DECISION_SELF + r'(?P<choice>'
+    rf'(?:{_DAILY_DATE}(?:から|まで|に|は)?[、，,]?){{0,2}}'
+    rf'(?:(?P<activity>{_DAILY_ACTIVITY})(?:は|を|には?|も)?[、，,]?)?'
+    r'(?:(?:一人|ひとり|家族|友達|友人|みんな|家|自宅|部屋|外|公園)(?:で|と|に|へ|まで)|'
+    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|料理|読書|参加|出席|連絡){0,3}'
+    r'(?P<verb>過ごす|見送る|走る|寝る|起きる|行く|帰る|休む|歩く|する|やめる|続ける|始める|'
+    r'行かない|しない|休まない|出かける|出かけない|会う|会わない|話す|話さない|'
+    r'(?P<volition>過ごそう|見送ろう|走ろう|寝よう|起きよう|行こう|帰ろう|休もう|歩こう|'
+    r'しよう|やめよう|続けよう|始めよう|出かけよう|会おう|話そう)))'
+    r'(?P<ending>(?(volition)と決め|(?:ことにし|と決め)))(?:た|ました)')
+
+
+def daily_decision(text):
+    selected = _CHOSEN_DAILY.fullmatch(text)
+    if (not selected or selected['choice'] == selected['verb']
+            or re.search(r'何|誰|仮定|伝聞', selected['choice'])):
+        return None
+    return selected
+
+
+def _daily_next(choice, reason):
+    """Ask how the choice could vary only after the writer explains it."""
+    if reason in _REST_REASONS or re.fullmatch(
+            r'(?:仕事|学校|練習|部活|勉強|家事)で疲れて(?:いた|た)|(?:友人|友達|家族)との約束があった', reason):
+        if (choice['verb'] in ('見送る', '見送ろう') and choice['activity']
+                and choice['activity'].endswith(('旅行', '食事会', '飲み会', '読書会', 'イベント', 'ライブ', '試合', '大会'))):
+            return 'boundary', f"{choice['activity']}に行くとしたら、どんなときですか？"
+        if choice['verb'].startswith(('過ご', '休', '寝')):
+            return 'boundary', '過ごし方を変えるとしたら、どんなときですか？'
+        return 'boundary', '別の選択をするとしたら、どんなときですか？'
+    if re.fullmatch(r'(?:(?:少し|もっと|また)?(?:体|身体)を動かし|運動し|気分転換し|歩き|走り)たかった', reason):
+        if re.search(r'走る|走ろう|歩く|歩こう|散歩|運動|ジョギング|ランニング', choice['choice']):
+            return 'boundary', '運動の仕方を変えるとしたら、どんなときですか？'
+        return 'boundary', '別の選択をするとしたら、どんなときですか？'
+    return None
+
+
+def decision_boundary(event, answer, work):
+    """Use the same context for saving the answer, asking again and rendering it."""
+    limit = _DECISION_BOUNDARY.fullmatch(answer)
+    if not limit:
+        return None
+    if daily_decision(event):
+        if limit['request_condition'] or limit['act'].startswith(('断', '引き受け', '返事')) or '予定を' in limit['act']:
+            return None
+    elif limit['daily_condition'] or limit['daily_act']:
+        return None
+    elif limit['request_condition'] or '予定を' in limit['act']:
+        if not work or _INVITATION_DECISION.fullmatch(event) or event.endswith('誘いを断った'):
+            return None
+    return limit
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
@@ -1028,6 +1113,9 @@ def completed_reply(memo, action):
         return event, f'{focus}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
     if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
         return None
+    if not action and (daily := daily_decision(source)):
+        event = daily['choice'] + daily['ending'] + 'た'
+        return event, 'そう決めたのは、どんな理由からですか？', dict(task=None, weighed=None, daily=True)
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = held['act'].replace('しました', 'した').replace('伝えました', '伝えた')
@@ -1037,8 +1125,12 @@ def completed_reply(memo, action):
             or (done['task'] and done['object'] and done['task'] != done['object'])):
         return None
     task = done['task'] or done['object']
-    decision = '引き受けた' if done['act'].startswith('引き受け') else '断った'
+    if re.search(r'何|誰|仮定|伝聞', task):
+        return None
+    decision = _plain_invitation_reply(done['act'])
     event = f'{task}を{decision}'
+    if re.fullmatch(_CHOICE_PAST, done['act']):
+        return event, f'{decision}決め手は何でしたか？', done
     return event, f'{event}とき、何が決め手になりましたか？', done
 
 
@@ -1054,7 +1146,17 @@ def _decision_next(event, answers, work):
             if reason in _REST_REASONS or _OUTING_MOTIVE.fullmatch(reason):
                 return 'boundary', f"{outing['outing']}に誘われたら、どんなときに判断が変わりそうですか？"
             return None
-        if (work and re.fullmatch(r'(?:上司|先輩|同僚|後輩|部下)(?:に|から)(?:頼まれた|依頼された)', reason)):
+        if daily := daily_decision(event):
+            return _daily_next(daily, reason)
+        if work and _REQUEST_RULE.fullmatch(reason):
+            return 'setting', '仕事の依頼だったことも、そう考えた理由の一つですか？'
+        if work and _SUPPORT_REASON.fullmatch(reason) and '誘いを' not in event:
+            return 'boundary', '職場で別の人から同じことを頼まれたら、どんなふうに返事を決めますか？'
+        if (work and '誘いを' not in event and (interest := _INTEREST_REASON.fullmatch(reason))
+                and (interest['subject'] in ('仕事', '業務', '作業') or event.startswith(interest['subject'] + 'を')
+                     or ('の' + interest['subject'] + 'を') in event)):
+            return 'boundary', '興味のある仕事でも、引き受けるかどうかを迷うとしたら、どんなときですか？'
+        if work and re.fullmatch(rf'{_WORK_PERSON}(?:に|から)(?:頼まれた|依頼された)', reason):
             return 'setting', f'{reason}とき、仕事の依頼だったことも、返事に関係していましたか？'
         if _EXPECTED_EFFECT.fullmatch(reason):
             return 'expectation', f'「{reason}」とのことですが、何がそう思うきっかけになりましたか？'
@@ -1066,9 +1168,16 @@ def _decision_next(event, answers, work):
         prior = _decision_next(event, answers[:1], work)
         if not prior:
             return None
-        if prior[0] == 'boundary' and (limit := _DECISION_BOUNDARY.fullmatch(last)):
+        if prior[0] == 'boundary' and (limit := decision_boundary(event, last, work)):
+            if daily_decision(event):
+                return 'criterion', 'その選び方で、特に大切にしていることは何ですか？'
             if limit['act'].startswith(('行', '参加', '出席')) and not (outing or event.endswith('誘いを断った')):
                 return None
+            if '予定を' in limit['act']:
+                return 'criterion', '予定を確かめるとき、何を大切にしていますか？'
+            if (work and (_INTEREST_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
+                          or _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or ''))):
+                return 'criterion', 'そう判断するとき、何を大切にしていますか？'
             if outing:
                 if limit['act'].startswith('引き受け'):
                     return None

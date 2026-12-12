@@ -469,6 +469,15 @@ def _appraised_predicate(predicate):
 _DAILY_REASON = re.compile(r'(?P<ground>[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,44}?(?:かった|った|した|いた|れた|たい|がある|がない))'
                            r'(?:から|ので)')
 _DAILY_EDGE = '行動が分かれた理由'
+_SHARED_ACTION_EDGE = '同じ選択に至った二つの理由'
+_WANT_LINK = re.compile(r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,44}?たくて')
+
+
+def _shared_ground(clause):
+    if _WANT_LINK.fullmatch(clause):
+        return clause[:-3] + 'たかった'
+    if match := _DAILY_REASON.fullmatch(clause):
+        return match['ground']
 
 
 def _daily_action(action):
@@ -492,9 +501,23 @@ def _daily_action(action):
     return key, positive, tuple(target[0] + form for form in forms)
 
 
-def _daily_choice(record, fields, self_passages, decision_passages, wishes):
+def _shared_action_forms(action):
+    """Keep the entire written action, including any modifier, on both sides."""
+    if reading := _daily_action(action):
+        return reading[2]
+    # An object is not required for every verb. Consume the whole predicate
+    # instead of accepting a shared ending inside two different actions.
+    if len(action) > 40 or not _past_forms(action, ''):
+        return None
+    actual = _SELF.sub('', action, count=1)
+    modifier = re.match(r'(?:早く|早めに|ゆっくり|一人で|ひとりで)?', actual)[0]
+    if reading := _appraised_predicate(actual[len(modifier):]):
+        return tuple(modifier + form for form in reading[1])
+
+
+def _daily_choice(record, fields, self_passages, decision_passages, wishes, *, shared=False):
     """A written reason and independently recorded action, in one or two fields."""
-    if 'memo' not in fields:
+    if 'memo' not in fields and not (shared and 'memo_action' in fields):
         return None
     roots = []
     for path in ('memo', 'memo_action'):
@@ -502,15 +525,20 @@ def _daily_choice(record, fields, self_passages, decision_passages, wishes):
             continue
         field, original = fields[path]
         text = original.strip()
-        if (field['source_role'] != 'ORIGINAL_INPUT' or field.get('fragment_is_complete_field') is False
+        # Answer fields have already been restricted to actual (not
+        # hypothetical) questions. Their complete text must stand alone.
+        answer = shared and len(fields) == 1 and field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+        if ((not answer and field['source_role'] != 'ORIGINAL_INPUT') or field.get('fragment_is_complete_field') is False
                 or field['text'].strip() != text or not 1 <= len(text) <= 120):
             return None
         roots.append(dict(field=field['field'], quote=text))
     thought = roots[0]['quote']
     match = _DAILY_REASON.match(thought)
+    if shared and not match:
+        match = _WANT_LINK.match(thought)
     if not match:
         return None
-    reason = match['ground']
+    reason = _shared_ground(match[0]) if shared else match['ground']
     if (_OTHER_ACTOR.search(reason) or _UNCERTAIN_CONTEXT.search(reason)
             or _NONACTUAL_TIME.search(reason) or _NONACTUAL_ACTION.search(reason)
             or re.search(r'なら|たら|だったら|と聞い|らしい|そうだ|聞いた話|と仮定', reason)
@@ -522,11 +550,18 @@ def _daily_choice(record, fields, self_passages, decision_passages, wishes):
         if rest or not (marker in self_passages or reason.endswith(('たい', 'たかった')) and marker in wishes):
             return None
         rest = roots[1]['quote']
-    if (roots[-1]['field'], roots[-1]['quote'].strip(_STOPS)) not in decision_passages:
+    marker = (roots[-1]['field'], roots[-1]['quote'].strip(_STOPS))
+    # A model may label the entire answer with the wish in its first
+    # clause. The rest must still independently state a past action.
+    if marker not in decision_passages and not (answer and marker in wishes and reason.endswith(('たい', 'たかった'))):
         return None
     action = rest.rstrip('。．.')
-    reading = _daily_action(action)
-    if reading:
+    if shared:
+        # Keep both the argument and polarity, even where two predicates
+        # would otherwise belong to the same topic.
+        if forms := _shared_action_forms(action):
+            return WrittenChoice(record, tuple(roots), match[0], action, forms, 'shared_action', paired_topic=forms[0])
+    elif reading := _daily_action(action):
         key, _, forms = reading
         return WrittenChoice(record, tuple(roots), match[0], action, forms, 'daily_reasons', paired_topic=key)
 
@@ -886,7 +921,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                     allow_daily_reasons=False):
+                     allow_daily_reasons=False, allow_shared_action=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -932,6 +967,10 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             continue
         if allow_daily_reasons and (daily := _daily_choice(record, fields, self_passages, decision_passages, wish_passages)):
             choices.append(daily)
+        if allow_shared_action:
+            same = _daily_choice(record, fields, self_passages, decision_passages, wish_passages, shared=True)
+            if same:
+                choices.append(same)
         all_sentences = []
         record_choices = []
         roots_by_path = {}
