@@ -90,6 +90,10 @@ _NAMED_CONTEXT = r'[一-鿿々ァ-ヺー]{1,14}(?:の[一-鿿々ァ-ヺー]{1,12
 _AVAILABILITY_REASON = re.compile(
     rf'(?P<topic>{_NAMED_CONTEXT}(?:に[一-鿿々ァ-ヺー]{{1,12}})?)が'
     r'(?P<state>あった|なかった|ありました|ありませんでした)から')
+# Keep the partner in an explicit commitment, e.g. 友達と約束.
+_REPLY_REASON = re.compile(
+    rf'(?P<topic>{_NAMED_CONTEXT}(?:(?:に|との?)[一-鿿々ァ-ヺー]{{1,12}})?)が'
+    r'(?P<state>あった|なかった|ありました|ありませんでした)から')
 # The modifier is part of the quoted experience. It never substitutes
 # for the independently selected emotion or its saved strength.
 _WRITTEN_DEGREE = r'(?:とても|とっても|かなり|すごく|少し|ちょっと)?'
@@ -546,20 +550,21 @@ def _memo_reaction(record, root):
 
 
 def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal=False,
-                         allow_action_experience=False):
+                         allow_action_experience=False, allow_reply_reasons=False):
     """Only paired readings can use an unfinished reason or an independently described state."""
     from .intent_compiler import _PAST_ARGUMENT
 
     text = thought['quote'].strip(_STOPS)
+    pattern = _REPLY_REASON if allow_reply_reasons else _AVAILABILITY_REASON
     if action is None:
-        reason = _AVAILABILITY_REASON.match(text)
+        reason = pattern.match(text)
         if not reason:
             return None
         stated, text = text[reason.end():].strip(_STOPS), reason[0]
         roots = (thought,)
     else:
         stated = action['quote'].strip(_STOPS)
-        reason = _AVAILABILITY_REASON.fullmatch(thought['quote'].strip())
+        reason = pattern.fullmatch(thought['quote'].strip())
         roots = (thought, action)
     context = reason or _EVENT_STATE.fullmatch(text)
     appraisal = None
@@ -813,7 +818,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
-                     allow_linked_reply=False, allow_answer_reason=False):
+                     allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -895,7 +900,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     if choice is None and allow_written_decision:
                         choice = _written_decision(record, root)
                     if choice is None and allow_paired_context:
-                        choice = _paired_field_choice(record, root)
+                        choice = _paired_field_choice(record, root, allow_reply_reasons=allow_reply_reasons)
                 if choice is not None:
                     record_choices.append(choice)
             for first, second in zip(roots, roots[1:]):
@@ -962,6 +967,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                                    allow_role_in_setting=allow_role_in_setting)
                     if choice is None and shared_actor and allow_paired_context:
                         choice = _paired_field_choice(record, thought, action,
+                                                      allow_reply_reasons=allow_reply_reasons,
                                                       allow_action_appraisal=allow_action_appraisal,
                                                       allow_action_experience=allow_action_experience)
                 if (choice is None and wish_passages and len(thoughts) == len(actions) == 1

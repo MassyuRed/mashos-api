@@ -324,7 +324,7 @@ def bind_distinct_scene_titles(nodes, comparisons):
 
 def _paired_context(mode, topic, choices, records, scenes):
     """Contrast only the distinction actually expressed in the two original pairs."""
-    from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE, _forecast_parts
+    from .ordinary_choice_evidence import _REPLY_REASON, _EVENT_STATE, _forecast_parts
     from .semantic_admission import _named_choice_object
 
     left, right = choices
@@ -332,9 +332,19 @@ def _paired_context(mode, topic, choices, records, scenes):
     # The predicted effect and both replies stand on their own. An
     # unwritten category cannot supply a setting, but it need not erase
     # either explicit reason. Keep different stated settings separate.
-    if mode == 'forecast':
-        if all(categories) and set(categories[0]) != set(categories[1]):
+    if all(categories) and set(categories[0]) != set(categories[1]):
+        return None
+    if mode == 'reply_reasons':
+        # Each reason is witnessed independently. Never infer a reversal
+        # of one condition from the presence of the other on another day.
+        if left.forms == right.forms or left.paired_topic == right.paired_topic:
             return None
+        title = f'{topic}への返事が分かれた理由'
+        yes, no = choices if '引き受けた' in left.forms else choices[::-1]
+        criterion = f'{topic}を引き受けたときと断ったときでは、理由が異なります。'
+        description = criterion + f'引き受けたのは「{yes.condition}」、断ったのは「{no.condition}」です。'
+        return title, criterion, description, '引き受けた理由と断った理由', scenes
+    if mode == 'forecast':
         actions = [_action_text(c).replace('引き受けました', '引き受けた').replace('断りました', '断った')
                    .replace('保留しました', '保留した').replace('伝えました', '伝えた') for c in choices]
         # Two different initial options alone do not prove that the
@@ -350,7 +360,7 @@ def _paired_context(mode, topic, choices, records, scenes):
         for lead, (_, prediction), reply in zip(('一方では', 'もう一方では'), thoughts, polite, strict=True):
             description += f'{lead}、{prediction[0]}ので、{reply}。'
         return title, criterion, description, '相手について考えたことと返事の違い', scenes
-    if not all(categories) or set(categories[0]) != set(categories[1]):
+    if not all(categories):
         return None
     if mode == 'action_appraisal':
         return _action_appraisal(topic, choices, records, scenes)
@@ -361,7 +371,7 @@ def _paired_context(mode, topic, choices, records, scenes):
         if (not all(targets) or targets[0][0] != targets[1][0] or not _short_text(targets[0][0], 24)
                 or left.forms == right.forms):
             return None
-        present = [_AVAILABILITY_REASON.fullmatch(c.condition)['state'] in ('あった', 'ありました') for c in choices]
+        present = [_REPLY_REASON.fullmatch(c.condition)['state'] in ('あった', 'ありました') for c in choices]
         if present[0] == present[1]:
             return None
         target = targets[0][0]
@@ -417,7 +427,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast')
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons')
                              or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
@@ -637,7 +647,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
                                   allow_action_appraisal=False, allow_action_experience=False,
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
-                                  allow_linked_reply=False, allow_answer_reason=False, pending_appraisals=()):
+                                  allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
+                                  pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -719,7 +730,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
                                    allow_action_experience=allow_action_experience, memo_events=memo_events,
                                    allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision,
-                                   allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason):
+                                   allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason,
+                                   allow_reply_reasons=allow_reply_reasons):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -743,9 +755,14 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     candidates, used = [], set()
     occupied = set(consumed)
     topics, common, feelings = defaultdict(list), defaultdict(list), defaultdict(list)
+    replies = defaultdict(list)
     for choice in choices:
         if choice.paired_topic:
             topics[choice.kind, choice.paired_topic].append(choice)
+            if allow_reply_reasons and choice.kind == 'availability_reason':
+                target = _named_choice_object((choice.condition, choice.action, choice.forms, ''))
+                if target and _short_text(target[0], 24):
+                    replies['reply_reasons', target[0]].append(choice)
             continue
         if choice.setting:
             item = _named_choice_object((choice.condition, choice.action, choice.forms, ''))
@@ -766,7 +783,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             common[shared].append(choice)
         for topic in _topic(choice, field_text):
             topics['topic', topic].append(choice)
-    for comparison, cases in (*topics.items(), *common.items(), *feelings.items()):
+    for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items()):
         mode, _ = comparison
         for left, right in combinations(cases, 2):
             compared = {left.record, right.record}
