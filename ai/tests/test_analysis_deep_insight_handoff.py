@@ -846,13 +846,18 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
 
 
 @pytest.mark.parametrize("lane", ["theme", "records"])
-def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(choice_sql_source, monkeypatch, lane):
+@pytest.mark.parametrize('different_motives', [False, True], ids=['forecast', 'same-action'])
+def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
+        choice_sql_source, monkeypatch, lane, different_motives):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
 
     db = choice_sql_source
     accepted = '後輩が断りづらくなるかもしれないと思ったので、返事を保留した。'
     reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
+    if different_motives:
+        accepted = '部下として上司の力になりたくて、私は休日出勤を引き受けました。'
+        reply = '仕事そのものに興味があったので、私は休日出勤を引き受けました。'
     theme = '仕事・学び' if lane == 'theme' else None
     question = ('出勤を頼まれたとき、何を基準に決めますか？' if theme
                 else '「休日出勤を引き受けた」と書いていましたが、そのとき、何が決め手になりましたか？')
@@ -876,7 +881,7 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(choice_sql
         body = json.loads(request.content)
         stage, phase, packet = bind_reply(body['messages'])
         phases.append((stage, phase))
-        if phase == 'NODES':
+        if phase == 'NODES' and not different_motives:
             packet['nodes']['n2']['units']['u1']['source_mode'] = 'PERSON_WISH'
         if stage != 'LEAF' and phase == 'RELATIONS':
             packet['primary_structures'] = []
@@ -899,14 +904,20 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(choice_sql
     axis, = generated['meta']['overview']['primary_structures']
     edge, = generated['meta']['edges']
     assert axis['scope'] == 'across_records'
-    assert all(part in axis['description'] for part in ('休みやすくなると思った', '返事を保留しました'))
+    parts = (('仕事そのものに興味があった', '部下として上司の力になりたかった') if different_motives
+             else ('休みやすくなると思った', '返事を保留しました'))
+    assert all(part in axis['description'] for part in parts)
     stored, _, _ = run(cumulative.read_watashi_map_report(OWNER, report))
     premium, _ = cumulative.map_report_for_plan(stored, 'premium')
     assert question not in premium['content_text']
-    assert [n['context'] for n in premium['content_json']['watashiMap']['nodes']] == [
+    contexts = [n['context'] for n in premium['content_json']['watashiMap']['nodes']]
+    assert contexts == ([
+        ['選んだ理由', '部下として上司の力になりたくて'],
+        ['選んだ理由', '仕事そのものに興味があったため'],
+    ] if different_motives else [
         ['選んだ理由', '後輩が断りづらくなるかもしれないと思った'],
         ['選んだ理由', '後輩が休みやすくなると思った'],
-    ]
+    ])
     assert question not in generated['content_text']
     current = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, ensure=False)), 'semantic.v3')
     detail = cumulative.map_response_for_renderer(run(get_detail(user_id=OWNER,
@@ -921,3 +932,43 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(choice_sql
     evidence, = recorded['evidence_refs']
     assert evidence['field_path'] == 'memo'
     assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()
+
+
+@pytest.mark.parametrize('question', [
+    'もし休日出勤を頼まれたら、どんなときに引き受けますか？',
+    '仮に明日頼まれたら、どうしますか？',
+    '架空の場面で何を選びましたか？',
+])
+def test_an_imagined_choice_does_not_relabel_a_wish_as_recorded(question):
+    reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
+    material = dict(records=[dict(record=1, deep_insight_question=question)],
+                    fields=[dict(field=1, record=1, field_path='memo', text=reply,
+                                 source_role=DEEP_INSIGHT_ANSWER_ROLE)])
+    node = dict(perspective='SELF', title='予想', meaning='',
+                units=[dict(source_mode='PERSON_WISH', unknowns=[], evidence=[dict(field=1, quote=reply)])])
+    original = deepcopy(node)
+    admission._ground_written_answer_choices(material, [node])
+    assert node == original
+
+
+@pytest.mark.parametrize('variant', ['whole', 'expanded', 'split', 'quoted', 'unknown', 'missing',
+                                     'other', 'wish', 'unbound', 'proposed', 'tentative'])
+def test_reason_in_full_answer_cannot_turn_plans_or_incomplete_spans_into_acts(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import _answered_reason_passages
+
+    reason = '仕事そのものに興味があったので'
+    decision = {'other': '上司が休日出勤を引き受けました', 'wish': '私は休日出勤を引き受けたかった',
+                'proposed': '私は休日出勤を引き受ける予定でした'}.get(variant, '私は休日出勤を引き受けました')
+    text = reason + '、' + decision + '。'
+    if variant == 'quoted':
+        text = '「' + text + '」'
+    if variant == 'tentative':
+        text = 'おそらく' + text
+    question = None if variant == 'unbound' else '何が決め手でしたか？'
+    material = dict(records=[dict(record=1, deep_insight_question=question)], fields=[dict(
+        field=1, record=1, field_path='memo', source_role=DEEP_INSIGHT_ANSWER_ROLE, text=text)])
+    pieces = {'expanded': [text, text], 'split': [reason, decision], 'missing': [decision]}.get(variant, [text])
+    units = [dict(evidence=[dict(field=1, quote=part)], unknowns=['確認中'] if variant == 'unknown' else [],
+                  source_mode='PERSON_WISH') for part in pieces]
+    result = _answered_reason_passages(material, [dict(perspective='SELF', units=units)])
+    assert bool(result) == (variant in ('whole', 'expanded', 'split'))

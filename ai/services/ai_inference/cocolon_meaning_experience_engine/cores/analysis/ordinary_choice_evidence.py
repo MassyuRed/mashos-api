@@ -688,6 +688,84 @@ _FORECAST_REPLY = re.compile(
     r'予定を確認してから返事をしたいと伝え(?:た|ました))')
 
 
+# A reply considered at the time is itself a thought. It must not replace
+# the past action after the connective, even when both refer to the same task.
+_CONSIDERED_REPLY = re.compile(
+    r'(?:(?:最初は|一度は|はじめは)[、，, ]*)?(?:私(?:は|が))?'
+    r'(?P<option>引き受けよう|断ろう|返事を保留しよう|予定を確認しよう|予定を確認したいと(?:言おう|伝えよう))'
+    r'かと(?:思った|考えた|思いました|考えました)。(?:でも|けれども?|しかし|ただ)[、，, ]*')
+_REPLY_BRIDGE = re.compile(r'^(?:だから|そのため|その理由で|そこで)[、，, ]*')
+
+
+def _forecast_parts(thought):
+    initial = _CONSIDERED_REPLY.match(thought)
+    reason = thought[initial.end():] if initial else thought
+    return initial, _FORECAST.fullmatch(reason)
+
+
+def _linked_reply(record, fields, self_passages, decision_passages):
+    """Keep the two complete sources, including any earlier deliberation.
+
+    A bare sequence of two fields does not establish a reason. Require an
+    explicit written link, even when both clauses have the same speaker.
+    """
+    from .semantic_admission import _semantic_qualification_spans
+
+    if 'memo' not in fields:
+        return None
+    roots = []
+    for path in ('memo', 'memo_action'):
+        if path not in fields:
+            continue
+        field, original = fields[path]
+        quote = original.strip()
+        if (field['source_role'] != 'ORIGINAL_INPUT' or field.get('fragment_is_complete_field') is False
+                or not 1 <= len(quote) <= 240 or quote != field['text'].strip() or '\n' in quote or '\r' in quote):
+            return None
+        passages = self_passages if path == 'memo' and 'memo_action' in fields else decision_passages
+        number = field['field']
+        if (number, quote.strip(_STOPS)) not in passages:
+            # Two separately cited sentences can witness the same complete
+            # field, provided the action itself is a recorded fact.
+            spans = _semantic_qualification_spans(quote)
+            if (not spans or ''.join(spans) != quote
+                    or any((number, s.strip(_STOPS)) not in self_passages for s in spans[:-1])
+                    or (number, spans[-1].strip(_STOPS)) not in passages):
+                return None
+        roots.append(dict(field=number, quote=quote))
+    memo = roots[0]['quote']
+    if len(roots) == 2:
+        thought, action = memo, roots[1]['quote']
+    else:
+        # A complete memo can contain both the reason and the actual reply.
+        initial = _CONSIDERED_REPLY.match(memo)
+        forecast = _FORECAST.match(memo, initial.end() if initial else 0)
+        if not forecast:
+            return None
+        end = forecast.end()
+        if memo[end:].startswith(('ので', 'から')):
+            end += 2
+        elif memo[end:].startswith('。'):
+            end += 1
+        else:
+            return None
+        thought, action = memo[:end], memo[end:].lstrip('、，, ')
+    action = action.strip(_STOPS)
+    bridge = _REPLY_BRIDGE.match(action)
+    if bridge:
+        reason = thought.strip(_STOPS)
+        action = action[bridge.end():]
+    else:
+        clause = thought.rstrip('、，, ')
+        if not clause.endswith(('ので', 'から')):
+            return None
+        reason = clause[:-2]
+    initial, forecast = _forecast_parts(reason)
+    if not forecast or not (bridge or initial):
+        return None
+    return _forecast_choice(record, tuple(roots), reason, action, forecast)
+
+
 def _split_decision(record, thought, action):
     """One complete, connected thought and a separate, independently witnessed act."""
     clause = thought['quote'].rstrip('、，, ')
@@ -695,18 +773,21 @@ def _split_decision(record, thought, action):
     return _connected_decision(record, (thought, action), clause, stated)
 
 
+def _forecast_choice(record, roots, reason, stated, expectation):
+    if expectation and _FORECAST_REPLY.fullmatch(_SELF.sub('', stated, count=1)):
+        # The other person is the subject of a prediction, never the
+        # actor of the decision or proof of the predicted outcome.
+        forms = next(pair for pair in (('引き受けた', '引き受けました'), ('断った', '断りました'),
+                                       ('保留した', '保留しました'), ('伝えた', '伝えました'))
+                     if stated.endswith(pair))
+        return WrittenChoice(record, roots, reason, stated, forms, 'forecast',
+                             paired_topic=expectation['person'])
+
+
 def _connected_decision(record, roots, clause, stated):
     if clause.endswith(('ので', 'から')):
         reason = clause[:-2]
-        expectation = _FORECAST.fullmatch(reason)
-        if expectation and _FORECAST_REPLY.fullmatch(_SELF.sub('', stated, count=1)):
-            # The other person is the subject of a prediction, never the
-            # actor of the decision or proof of the predicted outcome.
-            forms = next(pair for pair in (('引き受けた', '引き受けました'), ('断った', '断りました'),
-                                           ('保留した', '保留しました'), ('伝えた', '伝えました'))
-                         if stated.endswith(pair))
-            return WrittenChoice(record, roots, reason, stated, forms, 'forecast',
-                                 paired_topic=expectation['person'])
+        return _forecast_choice(record, roots, reason, stated, _FORECAST.fullmatch(reason))
     if clause.endswith('たくて') or _PURPOSE_RESULT.search(clause):
         return _reason_choice(record, roots, clause, stated)
 
@@ -731,7 +812,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
-                     allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False):
+                     allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
+                     allow_linked_reply=False, allow_answer_reason=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -751,6 +833,13 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
     # Both DeepInsight lanes store the answer as a separate source.
     # Retain the question link but never read it as the writer's account.
     answers = {r['record'] for r in material['records'] if r.get('deep_insight_question')} if allow_written_decision else set()
+    if answers:
+        from .structure_relations import choice_evidence_fields
+        # A past tense inside an explicitly imagined scene is not an event.
+        # Only the owner's own complete answer can supply the two clauses.
+        answers.intersection_update(f['record'] for f in choice_evidence_fields(material)
+                                    if f['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
+                                    and f.get('fragment_is_complete_field', True))
     for field in material['fields']:
         if (field['record'] in revised or (field['record'] not in answers or
                 (field['source_role'], field['field_path']) != ('USER_DEEP_INSIGHT_ANSWER', 'memo'))
@@ -763,6 +852,10 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
     choices = []
     for record, fields in records.items():
         if any(_CORRECTION.search(original) for _, original in fields.values()):
+            continue
+        if (allow_linked_reply and any(_FORECAST.search(original) for _, original in fields.values())
+                and (linked := _linked_reply(record, fields, self_passages, decision_passages))):
+            choices.append(linked)
             continue
         all_sentences = []
         record_choices = []
@@ -780,6 +873,10 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 if (len(roots) == 1 and roots[0] and original.strip() == roots[0]['quote']
                         and (field['field'], original.strip(_STOPS)) in decision_passages):
                     decision = _written_decision(record, roots[0])
+                    if decision is None and allow_answer_reason:
+                        split = _reason_link(roots[0]['quote'])
+                        if split and not (_NONACTUAL_TIME.search(split[0]) or _UNCERTAIN_CONTEXT.search(split[0])):
+                            decision = _reason_choice(record, (roots[0],), *split)
                     if decision:
                         record_choices.append(decision)
                 continue

@@ -73,7 +73,7 @@ _EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
 def choice_evidence_fields(material):
     """Keep explicitly imagined answers available as text, outside completed-choice evidence."""
     imagined_records = {record['record'] for record in material.get('records', ())
-                        if _EXPLICIT_HYPOTHETICAL_QUESTION.search(record.get('deep_insight_question', ''))}
+                        if _EXPLICIT_HYPOTHETICAL_QUESTION.search(record.get('deep_insight_question') or '')}
     return [field for field in material['fields'] if field['source_role'] != 'USER_DEEP_INSIGHT_ANSWER'
             or field['record'] not in imagined_records]
 
@@ -87,7 +87,7 @@ def retrospective_answer_fields(material):
 
     records = set()
     for record in material.get('records', ()):
-        question = record.get('deep_insight_question', '').strip().rstrip('？?')
+        question = (record.get('deep_insight_question') or '').strip().rstrip('？?')
         # The question controls past vs hypothetical framing. Only the answer
         # can supply the actual choice, its factors, or its outcome.
         if _PAST_RETROSPECTIVE_QUESTION.search(question) and source_context_allows_finite_hints(question):

@@ -429,10 +429,11 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
     return outcome.artifact.as_candidate()
 
 
-# A line may end at a written contrast or cause. Only a finite verb can
+# A line may end at a written contrast or cause. Only a complete predicate can
 # precede this boundary. Never infer a link from a comma or a line break.
 _SHORT_MEMO_CONNECTIVE = re.compile(
-    r'(?:(?<=た)|(?<=[いん]だ)|(?<=ない)|(?<=[てで]いる))(?:けれども?|けど|のに|ので)')
+    r'(?:(?:(?<=[いた])|(?<=[いん]だ)|(?<=[てで]いる))(?:けれども?|けど|のに|ので|から)'
+    r'|(?<=だ)(?:から|けれども?|けど))')
 _SHORT_MEMO_JOIN = re.compile(_SHORT_MEMO_CONNECTIVE.pattern + r'、?\Z')
 
 
@@ -459,6 +460,14 @@ def _matches_written_paragraph(draft, written):
     return draft in (written[:link.end()] + after, written[:link.end()] + '、' + after)
 
 
+def _echo_without_time_particle(first, whole, echo):
+    """A duplicate may omit は after a time word before a complete state."""
+    time, particle, state = first.removesuffix('。').partition('は')
+    return bool(particle and time in ('今日', '昨日', '今朝', '今夜', '今', '最近')
+                and re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, state)
+                and echo == time + whole[len(time) + 1:])
+
+
 def _matches_written_memo(candidate, blocks, paragraphs):
     """Compare an already rebound model receipt with a complete saved memo."""
     if len(blocks) != len(paragraphs):
@@ -468,8 +477,9 @@ def _matches_written_memo(candidate, blocks, paragraphs):
         return True
     # The model sometimes writes both paragraphs in the first slot.
     # Require all words in order and an explicit sentence boundary.
-    # No prose may be discarded from the second slot: accept only a
-    # verbatim echo or the leaked JSON separator and closing delimiters.
+    # The second slot may only repeat the same words (with an optional
+    # time particle) or contain leaked JSON delimiters. Keep both of the
+    # original paragraphs, including the author's own particle.
     if len(blocks) != 2 or any(re.search(r'[。！!](?!\Z)|[？?{}:]', part) for part in paragraphs):
         return False
     first, second = paragraphs
@@ -477,7 +487,8 @@ def _matches_written_memo(candidate, blocks, paragraphs):
     endings = (second,) if second.endswith(('。', '！', '!')) else (second, second + '。')
     if (_SHORT_MEMO_JOIN.search(first) or first == second
             or not any(blocks[0] == first + boundary + end for end in endings)
-            or blocks[1] not in (*endings, blocks[0], ':', ':}}')):
+            or (blocks[1] not in (*endings, blocks[0], ':', ':}}')
+                and not _echo_without_time_particle(first, blocks[0], blocks[1]))):
         return False
     import json
     from cocolon_meaning_experience_engine.piece_semantic_admission import PIECE_FIELD_SLOTS_FORMAT
@@ -509,13 +520,37 @@ def _saved_complete_diary(source, text):
     try:
         _, _, fields = _saved_field_bounds(source)
         if (len(fields) != 1 or fields[0][0] != 'memo' or _WRITTEN_MEMO_CHOICE_START.search(text)
-                or any(line != line.strip() or not line.endswith('。')
-                       or not _short_memo_written_argument(line, thought=True, memo_only=True) for line in lines)
                 or long_piece_memo_span(text) is not None or _role_bindings(text)):
             return None
+        for i, line in enumerate(lines):
+            if line != line.strip() or not line:
+                return None
+            if _short_memo_written_argument(line, thought=True, memo_only=True):
+                continue
+            # A plan must follow the author's own context, not a speaker's
+            # reported words. A final wish preceding it can stand alone.
+            ending = re.sub(r'[！!]\Z', '', line)
+            if _SHORT_MEMO_INTENTION.fullmatch(ending.removesuffix('。')):
+                if i != len(lines) - 1:
+                    return None
+                previous = lines[i - 1].removesuffix('。')
+                if not (_diary_plan_after(previous, ending) or _SHORT_MEMO_PLAIN_END.search(previous)):
+                    return None
+            elif not _complete_single_thought(line):
+                return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)
-        paragraphs = tuple(''.join(lines[i:i+2]) for i in range(0, len(lines), 2))
+        # The renderer admits at most three paragraphs. Keep every written
+        # sentence and delimit only a pair that would otherwise run together.
+        paragraphs = []
+        for i in range(0, len(lines), 2):
+            first = lines[i]
+            if i + 1 < len(lines):
+                separator = ('' if first.endswith(('。', '！', '!')) else
+                             '　' if first.endswith(('…', '‥', '〜', '～', '.', '・', '･')) else '。')
+                first += separator + lines[i + 1]
+            paragraphs.append(first)
+        paragraphs = tuple(paragraphs)
         rendered = '\n\n'.join(paragraphs)
         artifact = PieceArtifact(paragraphs, rendered, hashlib.sha256(rendered.encode()).hexdigest(),
                                  'short_essay', ('short_essay',))
@@ -766,11 +801,21 @@ def _complete_short_diary_pair(sentences, arguments):
                 and re.fullmatch(_SHORT_MEMO_STATE_PREDICATE + r'[！!]?', last))
 
 
+_SOFT_WISH = re.compile(r'(?<=い)な[あぁ]?(?:…{1,2}|[〜～‥])?\Z')
+
+
+def _soft_wish_base(line):
+    ending = _SOFT_WISH.search(line)
+    if ending:
+        base = line[:ending.start()]
+        if (base.endswith(('たい', 'たくない')) and _SHORT_MEMO_PLAIN_END.search(base)
+                and not _SHORT_MEMO_BARE_END.search(base)):
+            return base
+    return None
+
+
 def _spoken_diary_ending(line):
-    # A final な softens an existing wish. For an evaluation after し、
-    # require both a written past clause and the thing being evaluated.
-    if line.endswith(('たいな', 'たくないな')):
-        return _SHORT_MEMO_PLAIN_END.search(line[:-1]) and not _SHORT_MEMO_BARE_END.search(line[:-1])
+    # An evaluation after し、 requires both a past clause and the thing being evaluated.
     before, pause, after = line.partition('し、')
     if pause:
         return (re.search(r'[一-龥々ァ-ヴー](?:も|が|を)' + _SHORT_MEMO_PAST_VERB, before)
@@ -822,7 +867,19 @@ def _short_memo_written_argument(sentence, *, thought=False, memo_only=False):
         if (_FINITE_RESERVATION_QUESTION.search(line) or _EMBEDDED_REPORT.search(line)
                 or _SHORT_MEMO_BARE_END.search(line)):
             return None
-        if _SHORT_MEMO_PLAIN_END.search(line) or _SHORT_MEMO_STATE.fullmatch(line):
+        wish_words = (_soft_wish_base(line) if memo_only else None) or line
+        wish = _SHORT_MEMO_PLAIN_END.search(wish_words)
+        if wish:
+            # An objectless wish and its actual performance may share only
+            # a verb stem, e.g. 休みたい / 休んだ. Keep that link for the
+            # omitted-field check with or without a typed full stop.
+            if (memo_only and re.search(r'(?:たい|たくない)(?:です)?\Z', wish_words)
+                    and not re.search(r'[をにへでと]', wish_words[:wish.start()])):
+                stem = re.match(r'[一-龥々]+', wish.group())
+                if stem:
+                    return stem.group()
+            return line
+        if _SHORT_MEMO_STATE.fullmatch(line):
             return line
         aspect = _SHORT_MEMO_CONTRACTION.search(line)
         if not re.search(r'(?:何|なに|なん)(?:が|に|へ|と)', line):
@@ -929,12 +986,19 @@ def _linked_thought_arguments(units, arguments):
         # a complete continuation in the same selected field. The next
         # argument must stand on its own, so no chain of fragments qualifies.
         link = _SHORT_MEMO_JOIN.search(units[index])
-        if not link or index + 1 >= len(arguments) or not arguments[index + 1]:
+        if not link or index + 1 >= len(arguments):
             return None
         clause = units[index][:link.start()]
         resolved[index] = _short_memo_written_argument(clause, thought=True, memo_only=True)
         if not resolved[index]:
             return None
+        if not arguments[index + 1]:
+            # A final plan can follow the same proved state across a
+            # reason or contrast. It must end here, not lead into a chain.
+            if index + 2 != len(units):
+                return None
+            resolved[-1] = _diary_plan_after(clause, units[-1])
+            return tuple(resolved) if resolved[-1] else None
     return tuple(resolved)
 
 
@@ -966,20 +1030,11 @@ def _complete_single_thought(line):
         return None
     # Read the softened wish for matching only. Preserve な and the
     # author's exact tense in the Piece, including negative wishes.
-    wish_words = words[:-1] if words.endswith(('たいな', 'たくないな')) and _spoken_diary_ending(words) else words
+    wish_words = _soft_wish_base(words) or words
     if (_SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(wish_words)
             or _SHORT_MEMO_SENSATION.fullmatch(words) or _qualified_short_thought(words)
             or _SHORT_MEMO_CONVERSATION.fullmatch(words) or _SHORT_MEMO_CONVERSATION_WISH.fullmatch(words)):
-        argument = _short_memo_written_argument(words, thought=True, memo_only=True)
-        # An objectless wish and its actual performance may share only
-        # a verb stem, e.g. 休みたい / 休んだ. Check the omitted field too.
-        wish = _SHORT_MEMO_PLAIN_END.search(wish_words)
-        if (argument and wish and re.search(r'(?:たい|たくない)(?:です)?\Z', wish_words)
-                and not re.search(r'[をにへでと]', words[:wish.start()])):
-            stem = re.match(r'[一-龥々]+', wish.group())
-            if stem:
-                return stem.group()
-        return argument
+        return _short_memo_written_argument(words, thought=True, memo_only=True)
     return None
 
 

@@ -181,3 +181,28 @@ def test_rehashed_bad_locators_never_become_transport_literals(change):
     forged=PreparedRequest('prep-'+hashlib.sha256(raw.encode()).hexdigest(),raw)
     with pytest.raises(ValueError,match='piece_model_prepared_invalid'):
         build_piece_model_messages(forged)
+
+
+@pytest.mark.parametrize('memo,action,echo,second,valid', [
+    ('少し眠いので、\n早く寝たい', '', '少し眠いので、\n早く寝たい', '早く寝たい', True),
+    ('少し眠いので、\n早く寝たい', '', '少し眠いので、\n早く寝たい', 'もう寝た', False),
+    ('少し眠いので、\n早く寝たい', '', '少し眠いので、\n早く寝た', '早く寝たい', False),
+    ('少し眠いので、\n早く寝たい', '', '眠いので、\n早く寝たい', '早く寝たい', False),
+    ('少し眠いので、\n早く寝たい', '', '早く寝たい\n少し眠いので、', '早く寝たい', False),
+    ('少し眠いので、\n早く寝たい', '', '少し眠いので、\n早く寝たい', '早く寝たい。', False),
+    ('少し眠いので、\n早く寝たい', '手紙を読んだ。', '少し眠いので、\n早く寝たい', '早く寝たい', False),
+    ('早く寝たい\n早く寝たい', '', '早く寝たい\n早く寝たい', '早く寝たい', False),
+])
+def test_only_exact_original_two_line_echo_is_split(memo, action, echo, second, valid):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE as profile
+    req = request(source(memo, field='memo', other=action))
+    prepared = prepare_piece_model_request(req, realization_profile=profile)
+    raw = wire({'memo_0': echo, 'memo_1': second})
+    receipt = receive_piece_model_candidate(prepared, raw_output=raw, finish_reason='stop',
+        candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
+    assert receipt.raw_output == raw
+    if valid:
+        assert receipt.status == 'CANDIDATE_UNREVIEWED'
+        assert json.loads(receipt.candidate_json) == {'body_blocks': memo.splitlines()}
+    else:
+        assert receipt.status == 'INVALID_FORMAT' and receipt.candidate_json is None

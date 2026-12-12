@@ -447,3 +447,115 @@ def test_rehashed_legacy_partial_user_choice_is_also_rejected_on_saved_read():
     rehash(payload)
     with pytest.raises(if_route.AnalysisIfRouteError, match='analysis_if_model_choice_unbound'):
         if_route.from_storage(payload, authenticated_owner_scope=OWNER)
+
+
+def _paired_if_request(notes, reading='original', branch='n1'):
+    from test_analysis_ordinary_structures import _bind_ordinarily, _merge_snapshot, merge_artifact, core, response as reply
+    snapshot = source_snapshot(2, tier='premium')
+    for row, note in zip(snapshot['members'], notes, strict=True):
+        memo, action = (note, '') if isinstance(note, str) else note
+        row['original'].update(memo=memo, memo_action=action, category=['仕事'])
+    stage = _merge_snapshot(snapshot)
+    value = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=reading)
+    artifact = core.build_semantic_stage(stage, reply(stage, value)).artifact
+    base = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    return AnalysisIfRouteRequest('if-with-choices', OWNER, artifact.reference,
+        if_route.observed_route_reference(artifact.reference, branch), branch,
+        json.dumps(base, ensure_ascii=False), json.dumps(artifact.private_evidence(), ensure_ascii=False),
+        base_source_guard=snapshot['guard'], branch_intent=source('wish', '自分の予定も大切にして返事をしたい。'),
+        constraints=(source('constraint', '家族との約束は変えない。'),), requested_candidate_count=3)
+
+
+_DECISIONS = ('部下として上司の力になりたくて、私は休日出勤を引き受けました。',
+              '仕事そのものに興味があったので、私は休日出勤を引き受けました。')
+
+
+@pytest.mark.parametrize('branch, expected, absent', [
+    ('n1', '部下として上司の力になりたくて', '仕事そのものに興味'),
+    ('n2', '仕事そのものに興味があったため', '部下として上司の力に'),
+])
+def test_three_ifs_keep_the_reason_for_only_the_selected_same_title_decision(branch, expected, absent):
+    from ai.tools.serve_emlis_natural_reply import semantic_output_schema
+    req = _paired_if_request(_DECISIONS, branch=branch)
+    prepared = if_route.prepare_if_model_request(req)
+    assert semantic_output_schema(prepared.messages())['properties']['scenarios']['maxItems'] == 3
+    material = json.loads(prepared.messages()[1]['content'])
+    anchor, = material['anchors']
+    assert anchor == dict(node_ref=branch, visible_label=expected + '、休日出勤を引き受けました。')
+    assert absent not in prepared.messages_json and 'reflection_answers' not in material
+    assert [f['text'] for f in material['fields']] == [req.branch_intent.text, req.constraints[0].text]
+    result = if_route.admit_if_model_response(prepared, response(prepared))
+    saved = result.artifact.to_storage()
+    assert saved['base_projection'] == json.loads(req.base_projection_json)
+    assert saved['bundle']['epistemic_partition'] == 'HYPOTHETICAL'
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    assert all(s['nodes'][0]['visible_label'] == anchor['visible_label'] for s in saved['safe_projection']['scenarios'])
+    other = next(n for n in saved['base_projection']['nodes'] if n['node_ref'] != branch)
+    swapped = packet(prepared)
+    swapped['scenarios'][0]['nodes'][0]['text'] = other['explanation']
+    assert if_route.admit_if_model_response(prepared, response(prepared, swapped)).status is EngineStatus.REJECTED
+
+
+def test_if_edge_preserves_both_predictions_as_thoughts_not_outcomes():
+    notes = (('後輩が断りづらくなるかもしれないと思ったので', '返事を保留しました。'),
+             ('後輩が休みやすくなると思ったので', '休日出勤を引き受けました。'))
+    prepared = if_route.prepare_if_model_request(_paired_if_request(notes, 'split_decision', 'e1'))
+    anchors = json.loads(prepared.messages()[1]['content'])['anchors']
+    assert [a['visible_label'] for a in anchors] == [thought + '、' + action for thought, action in notes]
+    value = packet(prepared)
+    for scenario in value['scenarios']:
+        scenario['nodes'].insert(1, dict(scenario['nodes'][0], node_id='second',
+            anchor_ref='n2', text=anchors[1]['visible_label']))
+        scenario['edges'].append(dict(scenario['edges'][0], edge_id='second_to_choice', **{'from': 'second'}))
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+def test_if_previous_title_only_reservation_stays_readable():
+    req = _paired_if_request(_DECISIONS)
+    current = if_route.prepare_if_model_request(req)
+    seed = json.loads(current.base_seed_json)
+    messages = current.messages()
+    material = json.loads(messages[1]['content'])
+    title = seed['projection']['nodes'][0]['title']
+    material['anchors'][0]['visible_label'] = seed['anchors'][0]['visible_label'] = title
+    messages[1]['content'] = if_route._json(material)
+    lead = '三つのifでは、最初にBRANCH_INTENTを読み、三案すべてでその意向をどう実行するかを具体化します。制約だけを守る案では不十分です。AI案のlabelは最後を「自分」で結びます。\n'
+    messages[0]['content'] = (lead + if_route._IF_MODEL_ACTIONABILITY + if_route._IF_MODEL_INSTRUCTION
+                              + if_route._IF_IMAGINED_SELF)
+    old = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), seed, messages])[7:],
+        messages_json=if_route._json(messages), base_seed_json=if_route._json(seed))
+    receipt = response(old)
+    assert if_route.prepare_if_model_request(req, response=receipt) == old
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    saved = if_route.admit_if_model_response(old, receipt).artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    assert saved['safe_projection']['scenarios'][0]['nodes'][0]['visible_label'] == title
+
+
+def test_three_if_choices_cannot_count_a_restated_wish_as_a_concrete_step():
+    req = replace(request(count=3), branch_intent=source('wish', '練習の予定を参加者に知らせたい。'))
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = '練習の予定を参加者に知らせます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+def test_unknown_outcome_does_not_quote_an_imaginary_reply_or_date_the_selected_memory():
+    prepared = if_route.prepare_if_model_request(_paired_if_request(_DECISIONS, branch='n1'))
+    proposed = packet(prepared)
+    nodes = proposed['scenarios'][0]['nodes']
+    nodes[1]['text'] = '前回の休日出勤で考えたことを伝え、別の日に手伝えるか相談する。'
+    nodes[-1]['text'] = '上司が他の日程を承諾するか、あるいは「その日はどうしても必要だ」と拒否するかは分かりません。'
+    artifact = if_route.admit_if_model_response(prepared, response(prepared, proposed)).artifact
+    saved = artifact.to_storage()
+    shown = saved['safe_projection']['scenarios'][0]['nodes']
+    assert shown[1]['visible_label'].startswith('以前の休日出勤')
+    assert shown[-1]['visible_label'] == '上司が他の日程を承諾するかは分かりません。'
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    assert if_route._if_display_text(nodes[-1], False) == nodes[-1]['text']
+    assert if_route._if_display_text(dict(nodes[1], origin='USER_CHOICE'), True) == nodes[1]['text']

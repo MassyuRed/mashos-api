@@ -171,6 +171,24 @@ def prepare_piece_model_request(request, *, realization_profile=None):
 PIECE_FIELD_SLOTS_FORMAT = 'piece.field_slots.v1'
 
 
+def _exact_two_line_echo(material, slots, fields):
+    """Recognize a complete two-line memo followed by an exact duplicate of line two."""
+    from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    control = material['control']
+    if (control.get('realization_profile') != MODEL_MEMO_SELECTION_PROFILE
+            or control.get('requested_format') not in (None, 'short_essay')
+            or 'layout_fit_max_characters' in control or control.get('original_memo_only')
+            or len(material['sources']) != 1 or tuple(slots) != ('memo_0', 'memo_1')):
+        return False
+    original = material['sources'][0].get('original')
+    first, second = (slot.get('literal') for slot in slots.values())
+    return (type(original) is dict and original.get('memo_action', False) in ('', None)
+            and type(first) is str and type(second) is str and first != second
+            and fields['memo_1'] == second and fields['memo_0'] == original.get('memo')
+            and fields['memo_0'] in (first + '\n' + second, first + '\r\n' + second))
+
+
 def _piece_model_body(raw, *, prepared=None, candidate_format=None):
     def invalid(_):
         raise ValueError('piece_model_nonfinite_json')
@@ -186,7 +204,12 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
         for key, slot in slots.items():
             block = value['field_blocks'][key]
             require(type(block) is str and block.strip(), 'piece_model_field_slots_shape')
-            if '\n' in block or '\r' in block:
+            if ('\n' in block or '\r' in block) and key == 'memo_0' and _exact_two_line_echo(
+                    material, slots, value['field_blocks']):
+                # Only the parsed representation is split. Keep the original
+                # bytes in the receipt for independent validation on replay.
+                block = slot['literal']
+            elif '\n' in block or '\r' in block:
                 require(key == 'memo_0' and slot['source_role'] == 'ORIGINAL_INPUT'
                         and material['control'].get('grouped_answered_thought') is True
                         and block == slot.get('literal'), 'piece_model_field_slots_shape')

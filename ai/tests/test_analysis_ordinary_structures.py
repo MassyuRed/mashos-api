@@ -1056,7 +1056,14 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
     assert bool(axes) == (variant == 'same_pair')
 
 
+LINKED_REPLIES = (
+    ('後輩が断りづらくなるかもしれないと思った。', 'だから、返事を保留した。'),
+    ('後輩が休みやすくなると思った。', 'そこで、休日出勤を引き受けた。'),
+)
+
+
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('linked_reply', LINKED_REPLIES, '本人が一度考えた返事、その後の予想、実際の返事を分けます。'),
     ('memo_experience', MEMO_REACTIONS, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
     ('memo_experience', MEMO_WISHES, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
     ('memo_experience', MEMO_REACTIONS + MEMO_WISHES, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
@@ -1251,6 +1258,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
             if reading in ('action_appraisal', 'action_experience'):
                 expected = action.rstrip('。')
+            elif reading == 'linked_reply':
+                assert thought.rstrip('。') in axis['description']
+                expected = '返事を保留しました' if '保留' in action else '休日出勤を引き受けました'
             elif reading == 'paired_context':
                 expected = '時間に余裕があったときは引き受け、なかったときは断りました。' if records == AVAILABILITY_REASONS else '資料を説明したこと'
             elif reading == 'setting_decision':
@@ -1715,3 +1725,59 @@ def test_written_decision_never_takes_a_prediction_or_question_as_a_past_act(var
         assert unit['source_mode'] == 'RECORDED' and not node['meaning'] and node['title'] == '休日出勤を引き受けた'
     else:
         assert unit['source_mode'] == 'PERSON_WISH'
+
+
+@pytest.mark.parametrize('notes', [
+    LINKED_REPLIES,
+    tuple(memo + act for memo, act in LINKED_REPLIES),
+    (('引き受けようかと考えた。でも、自分が先に引き受けると後輩が断りづらくなると思ったので', '返事を保留した。'),
+     ('一度は断ろうかと思った。けれど、後輩が休みやすくなると思った。', 'そのため、休日出勤を引き受けた。')),
+])
+def test_linked_reply_compares_predictions_without_treating_the_first_thought_as_a_reply(notes):
+    saved = _choices_for_view('linked_reply', notes)
+    plus, comparison = map_projection_for_plan(saved, 'plus')
+    premium, reading = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert all(not n['context'] for n in plus['nodes'])
+    assert all(part in comparison for part in ('断りづらくなる', '休みやすくなる', '保留しました', '引き受けました'))
+    assert {n['title'] for n in premium['nodes']} == {'返事を保留した', '休日出勤を引き受けた'}
+    for node in premium['nodes']:
+        label, reason = node['context']
+        assert label == '選んだ理由' and reason in node['explanation'] and node['title'] in reading
+        assert ('断りづらくなる' in reason) == ('保留' in node['title'])
+    if '引き受けようか' in notes[0][0]:
+        assert '「引き受けようか」' in reading and '「断ろうか」' in reading
+        assert '引き受けようか' not in comparison
+        assert '引き受けようか' in premium['nodes'][0]['context'][1]
+    assert '後輩が断りづらくなった' not in comparison + reading
+    assert (plus, comparison) == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('variant', ('unlinked', 'guess', 'other', 'review', 'partial', 'other_reply', 'different',
+                                     'later_wish', 'future', 'unresolved', 'fragment', 'only_first_reason'))
+def test_linked_reply_excludes_unwitnessed_or_unrelated_decisions(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for i, (row, (thought, action)) in enumerate(zip(snapshot['members'], LINKED_REPLIES, strict=True)):
+        if not i:
+            thought = {'guess': 'たぶん' + thought, 'other': '先輩が' + thought,
+                       'different': thought.replace('後輩', '同僚'),
+                       'later_wish': '後で断ればよかったと思った。でも、' + thought,
+                       'only_first_reason': '断ろうかと思った。でも、' + LINKED_REPLIES[1][0]}.get(variant, thought)
+            action = {'unlinked': '返事を保留した。', 'other_reply': 'だから、同僚が返事を保留した。',
+                      'future': 'だから、返事を保留する予定だ。', 'unresolved': action + 'というのは想像です。'}.get(variant, action)
+        row['original'].update(memo=thought, memo_action=action, category=['仕事'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        if variant == 'fragment':
+            field['fragment_is_complete_field'] = False
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        nodes.append(dict(node_id=f"n{field['field']}", perspective='SELF',
+            units=[dict(source_mode='RECORDED', unknowns=['未確定'] if variant == 'review' else [],
+                        evidence=[dict(field=field['field'], quote=quote)])]))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('linked_reply'))
+    assert not entries

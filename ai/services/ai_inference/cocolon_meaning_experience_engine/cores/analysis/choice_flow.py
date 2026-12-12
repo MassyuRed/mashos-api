@@ -83,16 +83,25 @@ def _pair(axis, edge, pair):
     if edge['relation_kind'] != 'CONTEXT_CONTRAST':
         return None
     if axis['title'].endswith('のことを考えて決めた返事') and edge['label'] == '相手について考えたことと返事の違い':
-        from .ordinary_choice_evidence import _FORECAST
+        from .ordinary_choice_evidence import _forecast_parts
         topic = axis['title'].removesuffix('のことを考えて決めた返事')
-        reasons = []
+        reasons, branches = [], []
         for node in pair:
             thought, _, action = node['explanation'].rpartition('ので、')
-            match = _FORECAST.fullmatch(thought)
+            initial, match = _forecast_parts(thought)
             if not match or match['person'] != topic or action not in (node['title'] + '。', node['title'] + 'と書いています。'):
                 return None
             reasons.append(thought)
+            branches.append((initial, match, node['title']))
         if reasons[0] != reasons[1] and left != right:
+            if any(initial for initial, _, _ in branches):
+                description = f'{topic}への影響を考えた二つの場面で、実際の返事が分かれています。'
+                for lead, (initial, thought, reply) in zip(('一方では', 'もう一方では'), branches, strict=True):
+                    description += lead + '、'
+                    if initial:
+                        description += f'いったん「{initial["option"]}か」と考えました。'
+                    description += f'{thought[0]}ので、実際には「{reply}」と書いています。'
+                return '選んだ理由', reasons, description
             return '選んだ理由', reasons, (
                 f'二つの返事の分かれ目は、{topic}にどんな影響がありそうだと考えたかでした。'
                 f'「{reasons[0]}」ときには「{left}」、「{reasons[1]}」ときには「{right}」。'

@@ -4179,7 +4179,33 @@ def _receive_explained_change(memo, original, visible):
 _NAMED_DECISION_ACTOR = r'同僚|上司|部下|先輩|後輩|友人|友達|家族|先生'
 
 
-def _decision_reception(original, memo, action, *, before_question=False):
+def _invitation_context(memo, action):
+    """Preserve a wish, a known motive, or another person's choice without asking for one."""
+    from .emlis_question import (
+        _INVITATION, _INVITATION_LINK, _INVITATION_EVENT, _OUTING_REPLY, _OUTING_MOTIVE,
+        _REST_REASONS, _plain_invitation_reply,
+    )
+
+    source = memo + ('。' + action if action else '')
+    wish = re.fullmatch(_INVITATION + _INVITATION_LINK +
+                        r'((?:行き|参加し|出席し)た(?:い|くない))と思(?:った|いました)', source)
+    if wish:
+        return f"{wish['person']}から{wish['outing']}に誘われて、{wish[3]}と思った"
+    other = re.fullmatch(rf'(?P<other>{_NAMED_DECISION_ACTOR}|姉|兄|妹|弟|母|父)が' + _INVITATION_EVENT
+                         + _INVITATION_LINK + rf'(?P<act>{_OUTING_REPLY})', source)
+    if other and not action:
+        return (f"{other['other']}が{other['person']}から{other['outing']}に誘われて、"
+                + _plain_invitation_reply(other['act']))
+    explained = re.fullmatch(_INVITATION + _INVITATION_LINK +
+                             rf'(?P<reason>[^、，,。．.「」！？!?\s]{{1,30}})(?:から|ので)[、，,]?(?P<act>{_OUTING_REPLY})',
+                             source)
+    if explained and (explained['reason'] in _REST_REASONS or _OUTING_MOTIVE.fullmatch(explained['reason'])):
+        return (f"{explained['person']}から{explained['outing']}に誘われて、"
+                f"{explained['reason']}ので、{_plain_invitation_reply(explained['act'])}")
+    return None
+
+
+def _decision_reception(original, memo, action, *, before_question=False, compare_outing=False):
     """A requested task, the reply and the selected emotion have distinct owners."""
     from .emlis_question import _REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION, completed_reply
 
@@ -4201,7 +4227,11 @@ def _decision_reception(original, memo, action, *, before_question=False):
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
-        if detail['task']:
+        if compare_outing:
+            from .emlis_question import _INVITATION_DECISION, outing_choice
+            outing = _INVITATION_DECISION.fullmatch(event)
+            scene = outing_choice(outing) if outing else event
+        elif detail['task']:
             who = detail['person'] + 'から' if detail['person'] else ''
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
             scene = f"{who}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
@@ -4212,6 +4242,9 @@ def _decision_reception(original, memo, action, *, before_question=False):
         if before_question and len(emotions) == 1:
             return f'{scene}と聞いて、{received}も一緒に伝わってきました。'
         return f'{scene}のですね。{received}も、Emlisに伝わりました。'
+    context = _invitation_context(memo, action)
+    if context:
+        return f'{context}のですね。{received}も、Emlisに伝わりました。'
     # A forecast is the author's thought, not an observation of the
     # colleague. Adjacent fields alone do not supply a causal link.
     if action and _EXPECTED_EFFECT.fullmatch(memo) and re.fullmatch(_HELD_ACTION, action):
@@ -4691,6 +4724,42 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     return f'{scene}のですね。{degree}{feeling}ことも、Emlisに伝わりました。'
 
 
+def _earlier_invitation(request, current, *, writer=None):
+    """Compare two original choices. A shared role does not identify a person or motive."""
+    from .emlis_question import _INVITATION_DECISION, completed_reply
+
+    if writer is None:
+        if not getattr(request, 'writer_material_json', None):
+            return ''
+        writer = json.loads(request.writer_material_json)
+    records = writer.get('records') or []
+    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION or writer.get('user_frame_feedback')
+            or [r['scope'] for r in records] != ['CURRENT_INPUT', 'PAST_RECORD']):
+        return ''
+    now, past = records
+    if (now.get('correction_targets') or now.get('conflicts') or now.get('active_state') not in ('PENDING', 'RESOLVED')
+            or past.get('active_state') != 'RESOLVED' or past.get('source_updates') or past.get('conflicts')
+            or past.get('unresolved_sources') or past.get('correction_targets')
+            or now['metadata'].get('category') != past['metadata'].get('category')
+            or any(f['source_role'] != 'ORIGINAL_INPUT' for f in past['active_fields'])):
+        return ''
+    fields = {f['field_path']: f['text'] for f in past['active_fields']}
+    if len(fields) != len(past['active_fields']) or not set(fields) <= {'memo', 'memo_action'}:
+        return ''
+    choices = []
+    for row in (current, fields):
+        memo = (row.get('memo') or '').strip().rstrip('。．.！!')
+        action = (row.get('memo_action') or '').strip().rstrip('。．.')
+        choice = _INVITATION_DECISION.fullmatch(memo + ('。' + action if action else ''))
+        if not choice:
+            return ''
+        choices.append((choice['person'], choice['outing']))
+    if choices[0] != choices[1]:
+        return ''
+    prior = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    return f'以前の記録には、{prior[0]}とありましたね。' if prior else ''
+
+
 def _receive_transition_with_history(records):
     """A preceding occasion neither explains today's anxiety nor overrides 「初めて」."""
     from .emlis_question import _ASSIGNED_ROLE_ALONE, _PLUS_UNSPECIFIED_ENVIRONMENT, _ROLE_OCCASION
@@ -4740,6 +4809,13 @@ def preserve_plus_initial_separate_action(reply, request):
     records = writer.get('records')
     if (records and writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
             and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION):
+        current = material['current']
+        earlier = _earlier_invitation(request, current, writer=writer)
+        if earlier:
+            now = _decision_reception(current, current.get('memo') or '', current.get('memo_action') or '',
+                                      compare_outing=True)
+            if now:
+                return replace(reply, text=earlier + '今回は、' + now)
         transition = _receive_transition_with_history(records)
         if transition:
             return replace(reply, text=transition)
@@ -8633,17 +8709,21 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
 def preserve_premium_decision(reply, request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
     from .emlis_question import (_decision_next, _DECISION_BOUNDARY, authored_decision_reason, completed_reply,
-                                 _SETTING_YES, _SETTING_NO, _WORK_REASONS, _DECISION_VALUE)
+                                 _SETTING_YES, _SETTING_NO, _WORK_REASONS, _DECISION_VALUE,
+                                 _INVITATION_DECISION, outing_choice)
 
     if not prepared:
         return reply
     thread = prepared.thread
     control = thread.control
     if (control.capability_snapshot != 'Q3_PREMIUM' or control.interpretation_corrections
-            or control.frame_feedback_sources or control.admitted_history or len(thread.answers) not in (2, 3)):
+            or control.frame_feedback_sources or len(thread.answers) not in (2, 3)):
         return reply
     questions = control.question_control_context.issued_questions
     fields = thread.original.normalized_current_input
+    earlier = _earlier_invitation(request, fields) if control.admitted_history else ''
+    if control.admitted_history and not earlier:
+        return reply
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
     if not event or not questions or questions[0].prompt_private != event[1]:
         return reply
@@ -8659,7 +8739,8 @@ def preserve_premium_decision(reply, request, prepared):
             steps.append(step[0])
     first, second = answers[:2]
     reason = authored_decision_reason(first)
-    action = event[0]
+    outing = _INVITATION_DECISION.fullmatch(event[0])
+    action = outing_choice(outing) if outing else event[0]
     if steps[0] == 'expectation':
         experience = authored_decision_reason(second)
         if not experience:
@@ -8692,7 +8773,9 @@ def preserve_premium_decision(reply, request, prepared):
             if not limit:
                 return reply
             verb = {'断ります': '断る', '引き受けます': '引き受ける', '返事を保留します': '返事を保留する',
-                    '行きます': '行く'}.get(limit['act'], limit['act'])
+                    '行きます': '行く', '行きません': '行かない', '参加します': '参加する',
+                    '参加しません': '参加しない', '出席します': '出席する', '出席しません': '出席しない'
+                    }.get(limit['act'], limit['act'])
             different = limit['condition'] + verb
             text += f'{different}のですね。'
             if steps[-1] == 'criterion':
@@ -8705,9 +8788,13 @@ def preserve_premium_decision(reply, request, prepared):
                     text = f'今回は{reason}から{action}一方で、{different}のですね。'
                 else:
                     text = f'今回{action}のは、{reason}からで、{different}のですね。'
-                text += f'そこには、{priority}お気持ちがあるのですね。'
+                if outing:
+                    text = (f'今回{action}のは、{reason}からなのですね。'
+                            f'{different}というお話から、{priority}お気持ちもEmlisに伝わりました。')
+                else:
+                    text += f'そこには、{priority}お気持ちがあるのですね。'
     try:
-        return validate_reply(replace(reply, text=text), request)
+        return validate_reply(replace(reply, text=earlier + text), request)
     except NaturalReplyError:
         return reply
 
@@ -8721,7 +8808,7 @@ def _choice_after_question(original, question, draft, answer=None):
     if question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
         return _setting_after_question(original, question.prompt_private, draft, answer)
     if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
-        from .emlis_question import authored_decision_reason, completed_reply
+        from .emlis_question import authored_decision_reason, completed_reply, _INVITATION_DECISION, outing_choice
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
         decision = completed_reply(memo, action)
@@ -8730,6 +8817,10 @@ def _choice_after_question(original, question, draft, answer=None):
                 return _decision_reception(original, memo, action)
             reason = authored_decision_reason(answer)
             if reason:
+                outing = _INVITATION_DECISION.fullmatch(decision[0])
+                if outing:
+                    focus = outing_choice(outing)
+                    return f'{focus}のは、{reason}からなのですね。'
                 if reason.endswith('だ'):
                     return f'{reason}から、{decision[0]}のですね。'
                 return f'{decision[0]}のは、{reason}からなのですね。'
@@ -8841,14 +8932,17 @@ def preserve_received_answer_reason(reply, request, prepared=None):
         control = thread.control
         questions = control.question_control_context
         question = questions.pending_question
+        earlier = _earlier_invitation(request, thread.original.normalized_current_input) if control.admitted_history else ''
         if (control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'} and question and questions.issued_questions == (question,)
-                and len(thread.answers) == 1 and not control.admitted_history
+                and len(thread.answers) == 1 and (not control.admitted_history or earlier)
                 and not control.interpretation_corrections and not control.frame_feedback_sources
                 and thread.answers[0].source.question_id == question.question_id):
             response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
                                               thread.answers[0].source.answer_text_private.strip())
             if response:
                 try:
+                    if earlier:
+                        response = earlier + '今回、' + response
                     return validate_reply(replace(reply, text=response), request)
                 except NaturalReplyError:
                     return reply

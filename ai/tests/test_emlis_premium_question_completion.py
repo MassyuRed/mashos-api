@@ -116,6 +116,9 @@ def test_keeps_pending_decision_and_owner(natural_questions, qdb, monkeypatch, t
     ('上司に休日出勤を頼まれた。返事を保留した。',
      ('後輩が断りづらくなるかもしれないと思ったからです。', '自分も先輩に助けてもらったからです。', 'その時はうれしかったです。'),
      'きっかけ', '先輩に助けてもらった', ('かもしれないと思った', '返事を保留した', 'うれしかった')),
+    ('友人から読書会に誘われた。参加することにしました。',
+     ('久しぶりに会いたかったからです。', '次の日が仕事のときは参加しません。', '睡眠時間を大切にしています。'),
+     '読書会', '次の日が仕事', ('久しぶりに会いたかった', '次の日が仕事のときは参加しない', '睡眠時間を大切に')),
     ('友達に食事に誘われて、断った。',
      ('疲れてたから。', '余裕があるときは行く。', '自分の時間を大切にしてる。'),
      'お誘い', '余裕があるとき', ('疲れていた', '余裕があるときは行く', '自分の時間を大切に')),
@@ -163,3 +166,103 @@ def test_decision_questions_follow_authored_answers(natural_questions, monkeypat
 def test_decision_value_is_not_inferred_from_another_actor_or_retrospective(words):
     from cocolon_meaning_experience_engine.emlis_question import _DECISION_VALUE
     assert not _DECISION_VALUE.fullmatch(words)
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,expected,focus', [
+    ('友人に食事に誘われて、行くことにした。', '', '行くことにした', '食事に行くことにした'),
+    ('同僚にランチに誘われた。', '行くと返事をした。', '行くと返事をした', 'ランチに行くと返事をした'),
+    ('先輩に飲み会に誘われた。', '参加することにしました。', '参加することにした', '飲み会に参加することにした'),
+    ('友達に映画に誘われて、行かないことにした。', '', '行かないことにした', '映画に行かないことにした'),
+    ('先輩から忘年会に誘われた。', '返事を保留した。', '返事を保留した', '返事を保留した'),
+    ('友達に映画に誘われた。', '行きたいと思った。', '行きたいと思った', None),
+    ('同僚に飲み会に誘われて、仲良くなりたかったので行くことにした。', '', '仲良くなりたかった', None),
+    ('後輩が友人に食事に誘われて、行くことにした。', '', '後輩が友人から食事に誘われて、行くことにした', None),
+])
+def test_invitation_only_opens_a_question_for_the_writers_unexplained_choice(
+        natural_questions, qdb, monkeypatch, tier, memo, action, expected, focus):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo_action=$2, category=array[$3::text], emotion_details=$4 where id=$1',
+        [parent, action, '人間関係', json.dumps([dict(type='不安', strength='strong')])])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    assert dto == run(owner.get(user, parent))
+    text = dto['current_observation']['text']
+    assert expected in text and 'とても不安' in text
+    assert all(part not in text for part in ('責任感', '引き受けた', '参加した', '行った'))
+    if tier == 'free' or not focus:
+        assert dto['state'] == 'COMPLETED' and not dto['pending_question'] and dto['issued_count'] == 0
+        return
+    assert dto['pending_question']['text'] == f'{focus}とき、何が決め手になりましたか？'
+    dto = run(answer(owner, user, dto, '久しぶりに会いたかったからです。', 'decision'))
+    assert '久しぶりに会いたかった' in dto['current_observation']['text']
+    assert dto['can_continue'] == (tier == 'premium')
+    assert not dto['pending_question'] and dto == run(owner.get(user, parent))
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('友人に食事に誘われた。', '行けたら行く。'),
+    ('友達に映画に誘われた。', '妹は行くことにした。'),
+    ('友達に映画に誘われた。', '行くことにしたい。'),
+    ('友達に映画に誘われた。', '行った。'),
+    ('友達に映画に誘われたら、行くことにしたい。', ''),
+    ('友人に映画に誘われた。', '「行く」と妹が答えた。'),
+    ('友人に映画に誘われて、行くことにした。', '休みだから。'),
+])
+def test_outing_requires_explicit_decision_and_no_other_explanation(memo, action):
+    from cocolon_meaning_experience_engine.emlis_question import completed_reply
+    assert completed_reply(memo, action) is None
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('days', [7, 400])
+def test_invitation_keeps_an_accessible_previous_choice_separate_from_todays_reason(
+        natural_questions, qdb, monkeypatch, tier, days):
+    from test_emlis_natural_reply_application import insert_past
+
+    user, parent, _, _ = natural_questions(tier=tier, memo='友人から読書会に誘われた。')
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1',
+                                   [parent, '参加することにしました。'])
+    previous = insert_past(qdb, user, '友人から読書会に誘われて、断りました。', days=days)
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    compare = tier == 'premium' or (tier == 'plus' and days == 7)
+    snapshot = run(owner.store.read(user, input_id=parent))
+    assert [g[0] for g in snapshot['thread']['data'].get('context_guards', [])] == ([previous] if compare else [])
+    text = dto['current_observation']['text']
+    assert ('誘いを断った' in text) == compare
+    assert '責任感' not in text and '参加することにした' in text and '参加した' not in text
+    assert run(owner.get(user, parent)) == dto
+    limit = {'free': 0, 'plus': 1, 'premium': 3}[tier]
+    answers = ('久しぶりに会いたかったからです。', '次の日が仕事のときは参加しません。', '睡眠時間を大切にしています。')
+    for n, words in enumerate(answers[:limit], 1):
+        assert dto['pending_question'] and dto['issued_count'] == n
+        dto = run(answer(owner, user, dto, words, f'answer-{n}'))
+        text = dto['current_observation']['text']
+        assert '責任感' not in text and '久しぶりに会いたかった' in text
+        assert ('誘いを断った' in text) == compare
+        assert run(owner.get(user, parent)) == dto
+        if n < 3 and tier == 'premium':
+            assert dto['can_continue']
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key=f'continue-{n}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and not dto['pending_question']
+    if tier == 'premium':
+        assert '次の日が仕事のときは参加しない' in text and '睡眠時間を大切に' in text
+
+
+def test_history_comparison_requires_matching_unrevised_original_fields():
+    from cocolon_meaning_experience_engine.natural_reply import _earlier_invitation, SOURCE_CONTEXT_VERSION
+    original = dict(memo='友人から読書会に誘われて、行くことにした。')
+    field = dict(field_path='memo', source_role='ORIGINAL_INPUT', text='友人から読書会に誘われて、断った。')
+    now = dict(scope='CURRENT_INPUT', metadata=dict(category=['趣味']), active_state='RESOLVED')
+    past = dict(now, scope='PAST_RECORD', active_fields=[field])
+    writer = dict(source_context_version=SOURCE_CONTEXT_VERSION, records=[now, past])
+    assert '誘いを断った' in _earlier_invitation(None, original, writer=writer)
+    for delta in (dict(metadata=dict(category=['仕事'])), dict(correction_targets=['changed']),
+                  dict(active_state='PENDING'), dict(source_updates=['updated']),
+                  dict(active_fields=[dict(field, source_role='SUPPLEMENTAL_ANSWER')]),
+                  dict(active_fields=[dict(field, text='先輩から読書会に誘われて、断った。')]),
+                  dict(active_fields=[dict(field, text='友人から飲み会に誘われて、断った。')])):
+        assert not _earlier_invitation(None, original, writer=dict(writer, records=[now, dict(past, **delta)]))

@@ -954,10 +954,23 @@ _EXPECTED_EFFECT = re.compile(
 _WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
 _SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
 _SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
-_INVITATION = (_DECISION_SELF + r'(?P<person>友人|友達|家族|同僚|先輩|後輩)(?:に|から)'
-               r'(?P<outing>食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行)に誘われ')
-_DECLINED_INVITATION = re.compile(
-    _INVITATION + r'(?:て[、，,]?|[、，,]|(?:た|ました)。)(?:断った|断りました)')
+_INVITATION_EVENT = (r'(?P<person>友人|友達|友だち|家族|同僚|先輩|後輩|上司|同級生|知人)(?:に|から)'
+                     r'(?P<outing>食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行|お茶|散歩|'
+                     r'(?:[一-鿿々ァ-ヺー]{1,10})?(?:会|教室|イベント|ライブ|試合))に誘われ')
+_INVITATION = _DECISION_SELF + _INVITATION_EVENT
+_INVITATION_LINK = r'(?:て[、，,]?|[、，,]|(?:た|ました)[。．.]\s*)'
+_OUTING_OPTION = r'(?:行く|行かない|参加する|参加しない|出席する|出席しない)'
+_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|{_OUTING_OPTION}'
+                 r'(?:ことに(?:した|しました)|と(?:決めた|決めました|答えた|答えました|伝えた|伝えました|'
+                 r'(?:返事|返信)(?:を)?(?:した|しました))))')
+# Only a stated choice/answer qualifies. Wanting to go and actually
+# attending belong to different times and do not imply a reply.
+_INVITATION_DECISION = re.compile(_INVITATION + _INVITATION_LINK + rf'(?P<reply>{_OUTING_REPLY})')
+_OUTING_MOTIVE = re.compile(
+    r'(?:(?:久しぶりに|また|もっと|ゆっくり|直接|一緒に|少し)?'
+    r'(?:(?:友人|友達|家族|同僚|先輩|後輩|みんな|皆|相手)(?:と|に))?'
+    r'(?:会い|話し|話をし|話を聞き|行き|参加し|過ごし|仲良くなり|楽しみ|気分転換し)たかった|'
+    r'(?:時間|余裕)があった|予定が(?:なかった|空いていた))')
 _REST_REASONS = ('疲れてた', '疲れていた', '休みたかった', '一人で休みたかった', 'ゆっくりしたかった',
                  '一人でいたかった', '自分の時間がほしかった', '先約があった', '予定があった')
 _DECISION_VALUE = re.compile(
@@ -965,9 +978,11 @@ _DECISION_VALUE = re.compile(
     r'(を大切にして(?:る|います)|を優先して(?:る|います)|を守りたい(?:です)?)')
 _DECISION_BOUNDARY = re.compile(
     r'(?P<condition>(?:(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
-    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある)(?:とき|時|場合))(?:は|なら)|'
+    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
+    r'(?:翌日|次の日)が(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
     r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あったら|なかったら))[、，,]?'
-    r'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|行く|行きます)')
+    rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
+    r'行きます|行きません|参加します|参加しません|出席します|出席しません)')
 
 
 def authored_decision_reason(text):
@@ -983,15 +998,30 @@ def authored_decision_reason(text):
     return match[1]
 
 
+def _plain_invitation_reply(reply):
+    return reply.replace('断りました', '断った').replace('しました', 'した').replace('ました', 'た')
+
+
+def outing_choice(outing):
+    """The action that the writer chose, distinct from being invited."""
+    act = _plain_invitation_reply(outing['reply'])
+    return act if re.fullmatch(_HELD_ACTION, act) else f"{outing['outing']}に{act}"
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
     source = memo + ('。' + action if action else '')
-    invite = _DECLINED_INVITATION.fullmatch(source)
-    if invite and (not action or action in ('断った', '断りました')):
-        event = f"{invite['person']}からの{invite['outing']}の誘いを断った"
-        return event, f'{event}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
+    invite = _INVITATION_DECISION.fullmatch(source)
+    if invite and (not action or action == invite['reply']):
+        act = _plain_invitation_reply(invite['reply'])
+        if act == '断った':
+            event = focus = f"{invite['person']}からの{invite['outing']}の誘いを断った"
+        else:
+            event = f"{invite['person']}から{invite['outing']}に誘われて、{act}"
+            focus = outing_choice(invite)
+        return event, f'{focus}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
     if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
         return None
     held = _HELD_REPLY.fullmatch(source)
@@ -1012,8 +1042,13 @@ def _decision_next(event, answers, work):
     """Ask about the writer's last explanation, not a guessed role or result."""
     last = answers[-1].strip().rstrip('。．.')
     reason = authored_decision_reason(last)
+    outing = _INVITATION_DECISION.fullmatch(event)
     if len(answers) == 1:
         if not reason:
+            return None
+        if outing:
+            if reason in _REST_REASONS or _OUTING_MOTIVE.fullmatch(reason):
+                return 'boundary', f"{outing['outing']}に誘われたら、どんなときに判断が変わりそうですか？"
             return None
         if (work and re.fullmatch(r'(?:上司|先輩|同僚|後輩|部下)(?:に|から)(?:頼まれた|依頼された)', reason)):
             return 'setting', f'{reason}とき、仕事の依頼だったことも、返事に関係していましたか？'
@@ -1028,8 +1063,12 @@ def _decision_next(event, answers, work):
         if not prior:
             return None
         if prior[0] == 'boundary' and (limit := _DECISION_BOUNDARY.fullmatch(last)):
-            if limit['act'] in ('行く', '行きます') and not event.endswith('誘いを断った'):
+            if limit['act'].startswith(('行', '参加', '出席')) and not (outing or event.endswith('誘いを断った')):
                 return None
+            if outing:
+                if limit['act'].startswith('引き受け'):
+                    return None
+                return 'criterion', f'「{last}」というお話で、特に大切にしていることは何ですか？'
             return 'criterion', f'「{last}」と判断するとき、何を大切にしていますか？'
         if prior[0] == 'setting':
             if last in _SETTING_YES or reason in _WORK_REASONS:

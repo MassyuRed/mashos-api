@@ -62,6 +62,12 @@ def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
     ('公園を歩いた。\n\n花を見た。\n嬉しかった。', ''),
     ('公園を歩いた。\n資料を。\n花を見た。\n嬉しかった。', ''),
     ('公園を歩いた。\n散歩した。\n花を見た。\n嬉しかった。', '写真を撮った。'),
+    ('今日はよく眠れた\n資料を\n散歩した\nまた行きたい', ''),
+    ('今日はよく眠れた\n体が軽い\n母が言った\n今夜は早く寝よう', ''),
+    ('今日はよく眠れた\n体が軽い\n散歩した\n早く寝たい', '公園を歩いた'),
+    ('今日はよく眠れた\n体が軽い\n散歩した\n友人の田中さんと話した', ''),
+    ('今日はよく眠れた\n体が軽い\n散歩した\npassword=example-value', ''),
+    ('今日はよく眠れた\n体が軽い\n散歩した\nお茶を飲んだ\n散歩した\n家に帰った\n早く寝たい', ''),
     ('今朝は資料を', ''),
     ('それを読む', ''),
     ('それを読みたい。', ''),
@@ -1931,5 +1937,79 @@ def test_diary_state_and_next_intention(saved_piece_db, monkeypatch, tier, memo)
     ('仕事で疲れた\n明日は休もう', '駅で切符を買った。', ['仕事で疲れた', '明日は休んだ']),
 ])
 def test_diary_state_cannot_hide_an_action_or_rewrite(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, expected', [
+    ('今日はよく眠れた\n気持ちが軽い\n散歩した\nまた行きたい',
+     '今日はよく眠れた。気持ちが軽い\n\n散歩した。また行きたい'),
+    ('今日は仕事で疲れた\r\n足が痛い\r\n早く寝たい\r\n明日はゆっくり休もう',
+     '今日は仕事で疲れた。足が痛い\n\n早く寝たい。明日はゆっくり休もう'),
+    ('朝は公園を歩いた。\n花を見た\n今日は楽しかったな…\n少し疲れた。\n早く寝たい',
+     '朝は公園を歩いた。花を見た\n\n今日は楽しかったな…　少し疲れた。\n\n早く寝たい'),
+    ('昨日はよく眠れた\n体が軽い\n部屋を掃除した\n散歩した\n今は眠い\n今夜は早く寝よう。',
+     '昨日はよく眠れた。体が軽い\n\n部屋を掃除した。散歩した\n\n今は眠い。今夜は早く寝よう。'),
+])
+def test_complete_diary_lines_fit_without_deleting_words(saved_piece_db, monkeypatch, tier, memo, expected):
+    monkeypatch.setattr('piece_model_source.application_piece_model_source',
+                        lambda: pytest.fail('No generation required for complete diary lines'))
+    record = dict(id='complete-diary',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action='', category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    prepared = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    result = _finish_saved_request(saved_piece_db, monkeypatch, prepared, expected_piece_author_calls=0)
+    assert result['detail']['piece_text'] == expected
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action,draft', [
+    ('今日は仕事で疲れたから、\n早く寝たい', '', None),
+    ('今日は仕事で疲れたから、\n早く寝たい', '', ['今日は仕事で疲れたから、\n早く寝たい', '早く寝たい']),
+    ('今日は楽しかった\r\nまた行きたいなあ', '', ['今日は楽しかった\r\nまた行きたいなあ', 'また行きたいなあ']),
+    ('少し眠いので、\n早く寝たい', '', ['少し眠いので', '早く寝たい。']),
+    ('明日が楽しみだけど\n少し不安', '', ['明日が楽しみだけど、', '少し不安']),
+    ('今日は楽しかった\nまた行きたいなあ', '', None),
+    ('今日は楽しかった\nまた行きたいなあ', '', ['今日は楽しかった。また行きたいなあ。', '今日楽しかった。また行きたいなあ。']),
+    ('肩が痛いので\n横になりたい', '駅で切符を買った。', None),
+    ('疲れたから\n早く寝よう', '', None),
+    ('疲れたので、\n明日休もう', '駅で切符を買った。', None),
+    ('まだ不安だから、\nもう一度話したい', '', None),
+    ('ゆっくり休みたいけど、\n明日が心配', '', None),
+    ('今日は楽しかった！\nまた行きたいなぁ', '', None),
+    ('今日も疲れた。\n早く寝たいな〜', '', None),
+    ('今日は疲れたな。\nもう動きたくないなあ。', '', None),
+])
+def test_written_cause_contrast_and_soft_wish(saved_piece_db, monkeypatch, tier, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('今日は仕事で疲れたから、\n早く寝たい', '', ['今日は仕事で疲れたけど、', '早く寝たい']),
+    ('今日は仕事で疲れたから、\n早く寝たい', '', ['今日は仕事で疲れたから、', '早く寝た']),
+    ('少し眠いので、\n早く寝たい', '布団で寝た。', None),
+    ('肩が痛いので\n横になりたい', '肩を冷やした。', None),
+    ('疲れたので、\n明日休もう', '公園で休んだ。', None),
+    ('まだ不安だから、\nもう一度話したい', '', ['まだ不安だ。', 'もう一度話したい']),
+    ('今日は楽しかった\nまた行きたいなあ', '', ['今日は楽しかった', 'また行きたい']),
+    ('今日は楽しかった\nまた行きたいなあ', '', ['今日は楽しかった。また行きたいなあ。', '今日楽しくなかった。また行きたいなあ。']),
+    ('今日は楽しかった\nまた行きたいなあ', '', ['今日楽しかった。また行きたいなあ。', '今日楽しかった。また行きたいなあ。']),
+    ('今日は楽しかった\nまた行きたいなあ', '', ['今日は楽しかった。また行きたいなあ。', '今日楽しかった。また行った。']),
+    ('今日は楽しかった\nまた行きたいなあ', '駅で切符を買った。', ['今日は楽しかった。また行きたいなあ。', '今日楽しかった。また行きたいなあ。']),
+    ('今日も楽しかった\nまた行きたいなあ', '', ['今日も楽しかった。また行きたいなあ。', '今日楽しかった。また行きたいなあ。']),
+    ('私は楽しかった\nまた行きたいなあ', '', ['私は楽しかった。また行きたいなあ。', '私楽しかった。また行きたいなあ。']),
+    ('もう動きたくないなぁ。', '駅で切符を買った。', ['もう動きたいなぁ。']),
+    ('もし疲れたから\nもう寝よう', '', None),
+    ('明日が楽しみだけど\n資料を', '', None),
+    ('母が言ったから\n早く寝よう', '', None),
+    ('今日は眠いので\n疲れたから\n早く寝よう', '', None),
+    ('今日は疲れたから\nもう寝ようか', '', None),
+])
+def test_diary_links_cannot_change_the_account(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)
