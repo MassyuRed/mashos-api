@@ -1280,6 +1280,8 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
             source_edits = ((meaning.envelope.source_record_id, last.node_id, len(body_blocks) - 1,
                              last.value, last.value[:-1]),)
         elif error.detail == 'piece_model_meaning_unassessed_or_changed':
+            from piece_v2_generation import _matches_written_paragraph
+
             # The saved-source reader already separates horizontal paragraph
             # padding from the first and last written clauses in each block.
             # Recover an exact source match without accepting a wording edit.
@@ -1289,7 +1291,15 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
             source_blocks = (_piece_model_source_blocks(meaning, plan)
                              if type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None
                              else ())
-            if source_blocks and tuple(block.strip(horizontal_padding) for block in body_blocks) == source_blocks:
+            stripped = tuple(block.strip(horizontal_padding) for block in body_blocks)
+            # For an original thought, restore the author's stop or a
+            # pause at a proved connective. The usual source and safety
+            # review below still runs on the complete original blocks.
+            if source_blocks and (stripped == source_blocks or (
+                    len(stripped) == len(source_blocks)
+                    and all(ref.field_path == 'memo' for ref in meaning.evidence)
+                    and all(_matches_written_paragraph(draft, written)
+                            for draft, written in zip(stripped, source_blocks, strict=True)))):
                 admitted_blocks = source_blocks
             else:
                 duplicate = _remove_duplicated_original_action(meaning, plan, body_blocks)

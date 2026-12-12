@@ -427,11 +427,41 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
     return outcome.artifact.as_candidate()
 
 
+# A line may end at a written contrast or cause. Only a finite verb can
+# precede this boundary. Never infer a link from a comma or a line break.
+_SHORT_MEMO_CONNECTIVE = re.compile(
+    r'(?:(?<=た)|(?<=[いん]だ)|(?<=ない)|(?<=[てで]いる))(?:けれども?|けど|のに|ので)')
+_SHORT_MEMO_JOIN = re.compile(_SHORT_MEMO_CONNECTIVE.pattern + r'、?\Z')
+
+
+def _matches_written_paragraph(draft, written):
+    """Only the independently checked source can supply the saved punctuation."""
+    if draft == written:
+        return True
+    if _SHORT_MEMO_JOIN.search(written):
+        return draft.removesuffix('、') == written.removesuffix('、')
+    draft, written = draft.removesuffix('。'), written.removesuffix('。')
+    if draft == written:
+        return True
+    # Inside a sentence require two complete clauses and the same explicit
+    # relation. No generic punctuation stripping or sentence resegmentation.
+    link = _SHORT_MEMO_CONNECTIVE.search(written)
+    if not link:
+        return False
+    before = written[:link.start()]
+    after = written[link.end():].removeprefix('、')
+    if (re.search(r'[、，,。！？!?]', before + after)
+            or not _short_memo_written_argument(before, thought=True, memo_only=True)
+            or not _short_memo_written_argument(after, thought=True, memo_only=True)):
+        return False
+    return draft in (written[:link.end()] + after, written[:link.end()] + '、' + after)
+
+
 def _matches_written_memo(candidate, blocks, paragraphs):
     """Compare an already rebound model receipt with a complete saved memo."""
     if len(blocks) != len(paragraphs):
         return False
-    if all(draft == written or not written.endswith('。') and draft == written + '。'
+    if all(_matches_written_paragraph(draft, written)
            for draft, written in zip(blocks, paragraphs, strict=True)):
         return True
     # The model sometimes writes both paragraphs in the first slot.
@@ -443,7 +473,8 @@ def _matches_written_memo(candidate, blocks, paragraphs):
     first, second = paragraphs
     boundary = '' if first.endswith(('。', '！', '!')) else '。'
     endings = (second,) if second.endswith(('。', '！', '!')) else (second, second + '。')
-    if (first == second or not any(blocks[0] == first + boundary + end for end in endings)
+    if (_SHORT_MEMO_JOIN.search(first) or first == second
+            or not any(blocks[0] == first + boundary + end for end in endings)
             or blocks[1] not in (*endings, blocks[0], ':', ':}}')):
         return False
     import json
@@ -840,6 +871,25 @@ def _separate_action_sentence(memo, sentence):
     return _short_memo_written_argument(line + '。') is not None
 
 
+def _linked_thought_arguments(units, arguments):
+    """Prove a thought split across lines without joining the saved text."""
+    resolved = list(arguments)
+    for index, argument in enumerate(arguments):
+        if argument:
+            continue
+        # An unpunctuated unit ends exactly at a paragraph boundary. Require
+        # a complete continuation in the same selected field. The next
+        # argument must stand on its own, so no chain of fragments qualifies.
+        link = _SHORT_MEMO_JOIN.search(units[index])
+        if not link or index + 1 >= len(arguments) or not arguments[index + 1]:
+            return None
+        clause = units[index][:link.start()]
+        resolved[index] = _short_memo_written_argument(clause, thought=True, memo_only=True)
+        if not resolved[index]:
+            return None
+    return tuple(resolved)
+
+
 def saved_original_short_memo_piece(source: PieceSourceSnapshot):
     """Retain a complete selected field, including an action-only entry."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -866,8 +916,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         # omitted stop. Require a complete predicate even without the !.
         # The split is for grammar only: keep punctuation, spaces and
         # paragraph boundaries intact in the model and the saved text.
-        sentences = tuple(re.sub(r'[！!]\Z', '', sentence.strip()) for line in paragraphs
-                          for sentence in re.split(r'(?<=[。！!])(?!$)', line))
+        units = tuple(sentence.strip() for line in paragraphs
+                      for sentence in re.split(r'(?<=[。！!])(?!$)', line))
+        sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
             return None
         if action_only:
@@ -879,7 +930,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
             arguments = tuple(_short_memo_written_argument(sentence, thought=True, memo_only=True)
                               for sentence in sentences)
             if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
-                return None
+                arguments = _linked_thought_arguments(units, arguments)
+                if not arguments:
+                    return None
             if action and not _independent_short_memo_action(source, selected, action, arguments):
                 return None
         if _role_bindings(selected):

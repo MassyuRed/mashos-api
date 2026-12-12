@@ -582,7 +582,89 @@ def test_piece_preserves_reflected_wishes_and_tentative_states(
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
 
 
-def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+@pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    ('free', '試合に勝ったけれど、\n少し寂しい', '', None, True),
+    ('plus', '坂道を歩いたので、\n足が重い', '', None, True),
+    ('free', '試験が終わったのに\nまだ不安', '', None, True),
+    ('plus', '手紙を読んだけど\nまだ返事を書いていない', '', None, True),
+    ('free', '今日は早く帰れた。少し疲れたので、\n今夜は早く寝たい', '', None, True),
+    ('plus', '荷物を送ったけれど、\n少し心配です。', '夕方は公園を歩いた。', None, True),
+    ('free', '雨が降ったけど、\n公園を歩いた。\n気持ちが軽い', '', None, True),
+    ('plus', '発表が終わった。\nほっとしたけれど、\nまだ少し不安', '机を片付けた。', None, True),
+    # The model may add or omit one pause at the paragraph boundary.
+    # The output always contains the author's own punctuation and blocks.
+    ('free', '試合に勝ったけれど、\n少し寂しい', '', ['試合に勝ったけれど', '少し寂しい。'], True),
+    ('plus', '手紙を読んだけど\nまだ返事を書いていない', '',
+     ['手紙を読んだけど、', 'まだ返事を書いていない。'], True),
+    ('plus', '荷物を送ったけれど、\n少し心配です。', '夕方は公園を歩いた。',
+     ['荷物を送ったけれど', '少し心配です'], True),
+    ('free', '雨が降ったけど、\n公園を歩いた。\n気持ちが軽い', '',
+     ['雨が降ったけど', '公園を歩いた', '気持ちが軽い。'], True),
+    ('plus', '庭で鳥を見た。\nまた会いたいと思う', '', ['庭で鳥を見た', 'また会いたいと思う。'], True),
+    ('free', '朝は走らなかったけれども、\n夕方は散歩したいと思う', '', None, True),
+    ('plus', 'まだ手紙を書いていないので、\n少し不安かもしれない', '', None, True),
+    # No inference across fields, no removal of a shared argument, and
+    # no change to the relation, actor, order, tense, polarity or force.
+    ('free', '試合に勝ったけれど、\n少し寂しい', '', ['試合に勝ったので、', '少し寂しい'], False),
+    ('plus', '坂道を歩いたので、\n足が重い', '', ['坂道を歩いた。', '足が重い'], False),
+    ('free', '試験が終わったのに\nまだ不安', '', ['試験が終わったのに、', '不安'], False),
+    ('plus', '手紙を読んだけど\nまだ返事を書いていない', '',
+     ['手紙を読んだけど、', 'もう返事を書いた。'], False),
+    ('free', '試合に勝ったけれど、\n少し寂しい', '', ['試合に勝ったけれど、', '少し寂しい？'], False),
+    ('plus', '試合に勝ったけれど、\n少し寂しい', '', ['少し寂しい', '試合に勝ったけれど、'], False),
+    ('free', '今日は早く帰れた。少し疲れたので、\n今夜は早く寝たい', '',
+     ['今日は早く帰れた少し疲れたので、', '今夜は早く寝たい'], False),
+    ('plus', '発表が終わった。\nほっとしたけれど、\nまだ少し不安', '机を片付けた。',
+     ['発表が終わった。', 'ほっとしたけれど、', '机を片付けた。'], False),
+    ('free', '試合に勝ったけれど、\n少し寂しい', '', ['試合に勝ったけれど、、', '少し寂しい'], False),
+    ('plus', '荷物を送ったけれど、\n少し心配です。', '荷物を運んだ。', None, False),
+    ('free', '坂道を歩いたので、', '足を休めた。', None, False),
+    ('plus', '手紙を読んだけど\nまだ返事を', '', None, False),
+    ('free', '坂道を歩いた。\n足が痛かったので、', '', None, False),
+    ('plus', '資料をけれど、\n少し不安です', '', None, False),
+    ('free', '資料を読みましたが\n少し疲れた', '', None, False),
+    ('plus', 'そこに行ったので、\n少し疲れた', '', None, False),
+    ('free', '何を読んだけど、\n少し寂しい', '', None, False),
+    ('plus', '雨が降ったけど、\nどこに行きたい', '', None, False),
+    ('free', '手紙を読んだと聞いたので、\n少し安心した', '', None, False),
+    ('plus', 'もし晴れたら散歩したいけど、\n今は眠い', '', None, False),
+    ('free', '試験が終わったのに！\nまだ不安', '', None, False),
+    ('plus', '試験が終わったのに、\n少し疲れたので、\nもう休みたい', '', None, False),
+])
+def test_piece_rereads_complete_thoughts_across_written_clause_breaks(
+        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+
+
+@pytest.mark.parametrize('tier, memo, draft, eligible', [
+    ('free', '庭で鳥を見た。\nまた会いたいと思う。', ['庭で鳥を見た', 'また会いたいと思う'], True),
+    ('plus', '風が強かったので、家に帰った。', ['風が強かったので、家に帰った'], True),
+    ('free', '公園を歩いた。\n気持ちが軽い。', ['公園を歩いた', '気持ちが軽い'], True),
+    ('plus', '今日は、少し疲れた。もう寝たい。', ['今日は、少し疲れた。もう寝たい'], True),
+    ('free', '私は、少し悲しかった。', ['私は、少し悲しかった'], True),
+    ('plus', '今は少し不安だった。早く休みたい。', ['今は少し不安だった。早く休みたい'], True),
+    ('free', '朝、散歩した。\n体が軽い。', ['朝、散歩した', '体が軽い'], True),
+    ('plus', '試合に勝ったけれど、少し寂しい。', ['試合に勝ったけれど、少し寂しい'], True),
+    ('free', '風が強かったので、家に帰った。', ['風が強かったので家に帰った。'], True),
+    ('plus', '試合に勝ったけれど少し寂しい。', ['試合に勝ったけれど、少し寂しい'], True),
+    ('free', '今日は、少し疲れた。もう寝たい。', ['今日は少し疲れた。もう寝たい'], False),
+    ('plus', '庭で鳥を見た。\nまた会いたいと思う。', ['庭で鳥を見た', 'また会った'], False),
+    ('free', '庭で鳥を見た。\nまた会いたいと思う。', ['また会いたいと思う', '庭で鳥を見た'], False),
+    ('plus', '今は少し不安だった。早く休みたい。', ['今は少し不安だった早く休みたい'], False),
+    ('free', '風が強かったので、家に帰った。', ['風が強かったので。家に帰った。'], False),
+    ('plus', '試合に勝ったけれど、少し寂しい。', ['試合に勝ったので、少し寂しい'], False),
+    ('free', '風が強かったので、家に帰った。', ['風が強かったので、、家に帰った'], False),
+    ('plus', '試合に勝ったけれど、少し寂しい。', ['試合に勝ったけれど、少し寂しい？'], False),
+])
+def test_piece_restores_written_stops_and_only_proven_clause_pauses(
+        saved_piece_db, monkeypatch, tier, memo, draft, eligible):
+    # Exercise the original-input path, with no intervening question.
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', draft, eligible,
+                               receive_questions=False)
+
+
+def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, *,
+                               receive_questions=True):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     paragraphs = memo.splitlines()
@@ -592,15 +674,17 @@ def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, 
         emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
     seen = _provider(monkeypatch, record['id'], draft or paragraphs,
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier,
+                                   receive_questions=receive_questions)
     if eligible:
-        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        result = _finish_saved_request(saved_piece_db, monkeypatch, state)
         assert result['detail']['content_payload']['body_blocks'] == paragraphs
         assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
         assert result['source_unchanged'] and result['emlis_unchanged']
         assert result['quota_consumptions'] == 1
     else:
         with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+            _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1
 
 
