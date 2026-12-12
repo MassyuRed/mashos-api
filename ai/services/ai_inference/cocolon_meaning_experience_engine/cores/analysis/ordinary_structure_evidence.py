@@ -94,18 +94,23 @@ _TOPIC_READINGS = {
 }
 
 
-def _selected_feeling(record):
-    """Use one explicitly selected feeling and its own intensity, never a default or average."""
+def _selected_feelings(record):
+    """Compare complete selections, never an average, a default or the order of selection."""
     from ...source_kernel import CANONICAL_EMOTIONS, CANONICAL_STRENGTHS
 
     labels = record.get('selected_emotions')
     details = record.get('emotion_details')
-    if (not isinstance(labels, list) or len(labels) != 1 or labels[0] not in CANONICAL_EMOTIONS
-            or labels[0] == '自己理解' or not isinstance(details, list) or len(details) != 1
-            or not isinstance(details[0], dict) or details[0].get('type') != labels[0]
-            or details[0].get('strength') not in CANONICAL_STRENGTHS):
-        return None
-    return labels[0], details[0]['strength']
+    if (not isinstance(labels, list) or not labels or not isinstance(details, list) or len(details) != len(labels)
+            or any(label not in CANONICAL_EMOTIONS or label == '自己理解' for label in labels)
+            or len(set(labels)) != len(labels)):
+        return ()
+    selected = {}
+    for label, detail in zip(labels, details, strict=True):
+        if (not isinstance(detail, dict) or detail.get('type') != label
+                or detail.get('strength') not in CANONICAL_STRENGTHS):
+            return ()
+        selected[label] = detail['strength']
+    return tuple((label, selected[label]) for label in CANONICAL_EMOTIONS if label in selected)
 
 
 def _feeling_phrase(feeling, strength):
@@ -114,20 +119,23 @@ def _feeling_phrase(feeling, strength):
     return {'weak': '少しの', 'medium': '', 'strong': '強い'}[strength] + feeling
 
 
+def _join_feelings(phrases):
+    if len(phrases) == 1:
+        return phrases[0]
+    return '、'.join(phrases[:-1]) + 'と' + phrases[-1]
+
+
 def _feeling_contrast(choices, records):
     """The two actions and wishes are already established independently of the selections."""
     from .ordinary_choice_evidence import _WISH_TIME
     from ...source_kernel import CANONICAL_STRENGTHS
 
     left, right = choices
-    before, after = (records.get(choice.record, {}) for choice in choices)
-    if (left.wish_and_performed != right.wish_and_performed
-            or not before.get('selected_categories')
-            or before['selected_categories'] != after.get('selected_categories')):
+    (before, first), (after, second) = (records.get(choice.record, (None, ())) for choice in choices)
+    if (left.wish_and_performed != right.wish_and_performed or not before or before != after
+            or not first or not second or first == second):
         return None
-    first, second = _selected_feeling(before), _selected_feeling(after)
-    if not first or not second or first == second:
-        return None
+    mixed = len(first) > 1 or len(second) > 1
     # Only a time named in the thought distinguishes the scenes. Dates of
     # database writes cannot establish when the person acted or felt something.
     times = [match['time'] for choice in choices if (match := _WISH_TIME.match(choice.condition))]
@@ -135,12 +143,27 @@ def _feeling_contrast(choices, records):
         return None
     reading = left.wish_and_performed
     a, b = times
-    x, y = _feeling_phrase(*first), _feeling_phrase(*second)
+    x, y = (_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in (first, second))
     common = f'{reading.wish}という気持ちも、{reading.plain_action}ことも、二つの場面で共通しています。'
-    if first[0] == second[0]:
-        weaker, stronger = (times if CANONICAL_STRENGTHS.index(first[1]) < CANONICAL_STRENGTHS.index(second[1])
+    if mixed and dict(first).keys() == dict(second).keys():
+        # Compare each feeling only with itself. An unchanged feeling stays
+        # part of both scenes, with its own strength visible on the graph.
+        stronger, names = {a: [], b: []}, []
+        for (name, left_strength), (_, right_strength) in zip(first, second, strict=True):
+            noun = _feeling_phrase(name, 'medium')
+            names.append(noun)
+            if left_strength != right_strength:
+                first_stronger = CANONICAL_STRENGTHS.index(left_strength) > CANONICAL_STRENGTHS.index(right_strength)
+                stronger[a if first_stronger else b].append(noun)
+        contrast = '、'.join(f'{_join_feelings(items)}は{time}の記録で' for time, items in stronger.items() if items)
+        difference = f'どちらの記録にも{_join_feelings(names)}があります。{contrast}より強く表れています。'
+        label = '感情ごとの強さの違い'
+    elif not mixed and first[0][0] == second[0][0]:
+        feeling, before_strength = first[0]
+        after_strength = second[0][1]
+        weaker, stronger = (times if CANONICAL_STRENGTHS.index(before_strength) < CANONICAL_STRENGTHS.index(after_strength)
                             else times[::-1])
-        name = _feeling_phrase(first[0], 'medium')
+        name = _feeling_phrase(feeling, 'medium')
         difference = f'どちらの記録にも{name}があり、{weaker}よりも{stronger}の記録で強く表れています。'
         label = f'{name}の強さの違い'
     else:
@@ -265,7 +288,7 @@ def _repeated_wish_pair(node, unit, fields):
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
-                                  allow_wish_contrast=False, allow_feeling_contrast=False):
+                                  allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -274,7 +297,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     if source.active_source_updates or source.map_correction_sources_json:
         return []
     source_material = json.loads(source.complete_choice_source_json) if source.complete_choice_source_json else material
-    records = {row['record']: row for row in source_material.get('records', ())} if allow_feeling_contrast else {}
+    records = {}
+    if allow_feeling_contrast:
+        for row in source_material.get('records', ()):
+            selection = _selected_feelings(row)
+            if selection and (allow_mixed_feelings or len(selection) == 1):
+                records[row['record']] = row.get('selected_categories'), selection
     field_text = {number: text for number, text, *_ in source.fields}
     source_fields = {field['field']: field for field in source_material['fields']}
     original_sentences = _semantic_display_sentences(source_material)
@@ -338,7 +366,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             topics['wish_action', reading.wish].append(choice)
             if allow_wish_contrast:
                 topics['wish_contrast', reading.plain_action].append(choice)
-            if allow_feeling_contrast:
+            if choice.record in records:
                 feelings['feeling_contrast', reading.plain_action].append(choice)
             continue
         if choice.role_appraisal is not None:

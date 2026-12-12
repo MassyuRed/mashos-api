@@ -127,10 +127,11 @@ _UNSPECIFIED_FUTURE = re.compile(
 )
 _PLUS_UNSPECIFIED_ENVIRONMENT = re.compile(
     r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?)?"
-    r"(?P<topic>(?:(?:明日|来週|来月|来年)からの)?(?:今の|新しい|初めての)?"
-    r"(?:(?:職場|学校|クラス|部署|チーム|部活)(?:の(?:環境|雰囲気|人間関係))?|環境|人間関係|役割))"
-    r"(?:のこと)?(?:が|は|については?)[、，,]?(?:少し|ちょっと|とても|すごく|かなり|漠然と)?"
-    r"不安(?:です|だ|なんです|があります|がある)?[。．.!！]?"
+    r"(?P<topic>(?:(?:明日|来週|来月|来年)(?:から)?の)?(?:今の|新しい|初めての)?"
+    r"(?:(?:職場|学校|クラス|部署|チーム|部活|異動先|転勤先|転校先|配属先|転職先)"
+    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修))"
+    r"(?:のこと)?(?:が|は|については?|(?:を|について)考えると)[、，,]?(?:少し|ちょっと|とても|すごく|かなり|漠然と)?"
+    r"(?:(?P<concern>不安|心配)(?:です|だ|なんです|があります|がある)?|気になって(?:いる|います))[。．.!！]?"
 )
 _THINKING_ABOUT_FUTURE = re.compile(
     rf"(?:(?P<topic>{_FUTURE_TOPIC})(?:のこと)?|先のこと)(?:を|について)(?:考えた|考えていた|考えました)"
@@ -549,8 +550,10 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
             and not (fields.get('memo_action') or '').strip()):
         setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
         if setting:
+            concern = setting['concern']
+            question = f'どんなことが{concern}ですか？' if concern else 'どんなことが気になっていますか？'
             focus = (setting[0].rstrip('。．.!！'), 'environment',
-                     f'「{setting["topic"]}」について、どんなことが不安ですか？')
+                     f'「{setting["topic"]}」について、{question}')
     if focus is None:
         return None
     anchor, kind, prompt = focus
@@ -831,10 +834,14 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
 
 # The speaker can report an event and its effect in one sentence, or write
 # the reaction on the next line. A quotation alone is never the reaction.
+_CONVERSATION_TIME = re.compile(r'その(?:とき|時|直後|瞬間)(?:には|は|に)?[、，,]?')
+_QUOTED_WORD_REACTION = re.compile(
+    r'その(?:言葉|一言)(?:が|は)[、，,]?(?:まだ|ずっと|今も|少し|なぜか)?'
+    r'(?:引っかか|気にな)(?:った|りました|っている|っています)')
 _CONVERSATION_REACTION = re.compile(
-    r'(?:その(?:とき|時|直後)(?:には|は|に)?[、，,]?)?'
+    rf'(?:{_CONVERSATION_TIME.pattern})?'
     r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
-    r'(?P<unexplained>なぜか|なぜだか|なんだか|なんとなく|どういうわけか)?[、，,]?'
+    r'(?P<unexplained>なぜか|なぜだか|なんだか|なんとなく|何となく|どういうわけか)?[、，,]?'
     r'(?:少し|ちょっと|とても|すごく|かなり|まだ|今も)?'
     r'(?:(?:不安|心配|複雑)(?:です|だ|でした|だった|になった|になりました)?|'
     r'(?:緊張|もやもや|モヤモヤ|困惑|がっかり|動揺)(?:している|しています|した|しました)|'
@@ -866,19 +873,22 @@ _REQUEST_BOUNDARY = re.compile(
     r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生|人)(?:に|から))?'
     r'(?:(?P<object>仕事|当番|手伝い|残業|休日出勤|進行役|幹事)を)?'
     r'(?:頼まれると|頼まれたら)[、，,]?(?:なぜか|どうしても|つい|いつも)?'
-    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります))|'
+    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります|なくなってしまう|なくなってしまいます)|断ることができない)|'
     r'(?P<accept>引き受け(?:てしまう|てしまいます|ちゃう|ちゃいます))|'
     r'(?P<rule>引き受け(?:るものだ|ないといけない|るべきだ))と'
     r'(?P<thought>思う|思っている|思っています|思っていた|思っていました|思った|思いました))')
 _PENDING_CHOICE = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
     r'(?P<choice>(?:[一-鿿々ァ-ヺー]{1,12}の){0,3}(?:[一-鿿々ァ-ヺー]{1,18}|誘い|手伝い)'
-    r'(?:を(?:引き受ける|断る|続ける|やめる|辞める|受ける|選ぶ)|に(?:参加する|行く|申し込む|応募する|出る)))'
-    r'か(?:どうか)?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
+    r'(?:を(?:(?:引き受け|続け|やめ|辞め|受け)(?:る|よう)|断る|断ろう|選ぶ|選ぼう)|'
+    r'に(?:(?:参加|応募)(?:する|しよう)|行く|行こう|申し込む|申し込もう|出る|出よう)))'
+    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
 
 
 def _choice_question(request, choice, categories):
     if choice:
+        if choice['choice'].endswith('う'):
+            return f'{choice["choice"]}かどうか、決めるうえで何が気になっていますか？'
         return f'「{choice["choice"]}」かどうか、決めるうえで何が気になっていますか？'
     # Topic is only a possible explanation. A named private setting or
     # conflicting input must never become a work-related question by default.
@@ -912,7 +922,20 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             != '。'.join(span.raw_text for span in spans)):
         return None
     action = (fields.get('memo_action') or '').strip().rstrip('。．.')
-    if action:
+    # A single event can be recorded in the action field and explicitly
+    # referred to in the thought. Keep both original spans for answer replay.
+    linked = None
+    if len(spans) == 1 and action and (
+            _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
+        linked = _CONVERSATION_EVENT.fullmatch(action)
+    if linked:
+        events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
+        if (len(events) != 1 or events[0].raw_text != action or not action.endswith('た')
+                or re.search(r'もし|仮に|例えば|たとえば|なら|たら|によると|の話では', linked['lead'])
+                or re.search(r'[はがも]', _SELF.sub('', linked['lead']))):
+            return None
+        spans.insert(0, events[0])
+    elif action:
         other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
         if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
                 or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
@@ -927,11 +950,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
     request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
     choice = _PENDING_CHOICE.fullmatch(first) if len(spans) == 1 else None
-    role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo) if len(spans) == 2 else None
+    role = None
+    if len(spans) == 2:
+        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(first + '。' + memo if linked else memo)
     if role and role['separate']:
         # Retain both the assignment and the explicitly linked response.
         # The writer has named the emotion already. Only their view of the role is open.
-        if (role['role'] in action or 'たい' in action or not (respect_control or replay_received_target)
+        if ((not linked and (role['role'] in action or 'たい' in action)) or not (respect_control or replay_received_target)
                 or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(first) or re.search(r'仮に|例えば|たとえば', first)):
             return None
         prompt = f"「{role['role']}」と聞いて、どんなことをイメージしましたか？"
@@ -973,7 +998,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     else:
         if not (respect_control or replay_received_target):
             return None
-        received = _CONVERSATION_EVENT.match(first)
+        received = linked or _CONVERSATION_EVENT.match(first)
         if not received:
             return None
         lead = received['lead']
@@ -986,7 +1011,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             return None
         rest = spans[-1].raw_text if len(spans) == 2 else first[received.end():]
         reaction = _CONVERSATION_REACTION.fullmatch(rest)
-        if not reaction:
+        if not reaction and not (received['quote'] and _QUOTED_WORD_REACTION.fullmatch(rest)):
             return None
         if received['quote']:
             prompt = f'「{received["quote"]}」という言葉を、どう受け取りましたか？'
@@ -998,7 +1023,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         purpose = 'conversation_reaction'
     bound = []
     for span in spans:
-        rows = [row for row in plan.nuclei if row.source_fields == ('memo',)
+        rows = [row for row in plan.nuclei if row.source_fields == (span.source_field,)
                 and row.source_span_ids == (span.span_id,) and row.grounding_kind == 'explicit'
                 and row.retention == 'required' and row.semantic_frame.actor == 'current_user']
         if len(rows) != 1:

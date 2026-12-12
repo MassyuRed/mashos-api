@@ -170,6 +170,29 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    # A plain past verb can end a diary line without changing the event,
+    # the feeling in a later line or the author's paragraph order.
+    ('free', '朝は海辺を歩いた\n今は少し眠い', '', None, True),
+    ('plus', '午後に絵本を読んだ\nとてもうれしかった', '',
+     ['午後に絵本を読んだ。', 'とてもうれしかった。'], True),
+    ('free', '夕方にパンを焼いた\n少し疲れた', '', None, True),
+    ('plus', '図書館で本を借りた\n次も楽しみ', '', None, True),
+    ('free', '風がやんだ。自転車で帰った', '', None, True),
+    ('plus', '珍しい花を見た\n気持ちがいい', '', None, True),
+    ('free', '今朝、猫が帰ってきた\nほっとした', '', None, True),
+    ('plus', '天気がよかった。公園を散歩した', '', None, True),
+    ('free', '今日は本を読んだ', '帰宅後に窓を開けました。', None, True),
+    ('free', '朝は海辺を歩いた\n今は少し眠い', '', ['朝は海辺を歩いた', '今はとても眠い'], False),
+    ('plus', '午後に絵本を読んだ\nとてもうれしかった', '', ['午後に絵本を読まなかった', 'とてもうれしかった'], False),
+    ('plus', '図書館で本を借りた\n次も楽しみ', '', ['次も楽しみ', '図書館で本を借りた'], False),
+    ('free', '今日は本を読んだ', '本を返しました。', None, False),
+    ('free', '資料を駅た\n今は少し眠い', '', None, False),
+    ('plus', '絵本を読んで\nとてもうれしかった', '', None, False),
+    ('free', '何が届いた\n今は少し眠い', '', None, False),
+    ('plus', 'どこで絵本を読んだ\nとてもうれしかった', '', None, False),
+    ('free', 'もし晴れたら海辺を歩いた\n今は少し眠い', '', None, False),
+    ('plus', 'それを読んだ\nとてもうれしかった', '', None, False),
+    ('free', '友達の佐藤さんと会った\nほっとした', '', None, False),
     # The missing full stop does not turn a spoken ending into a fragment.
     # No final stop is required for the writer's own state. The original
     # degree, polarity, timing and paragraph order are all retained.

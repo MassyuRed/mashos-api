@@ -222,3 +222,48 @@ def test_shared_work_free_keeps_both_clauses_without_a_question(natural_question
         '台本を褒めてもらえてうれしかった一方で、同僚の名前は出なかったのですね。'
         '一緒に書いた台本だったことも、Emlisには伝わりました。')
     assert run(owner.get(user, entry)) == result
+
+
+@pytest.mark.parametrize('tier,memo,action,strengths,draft,expected', [
+    ('free', '合唱祭で指揮者を任された瞬間、胸が高鳴りました。', '',
+     {'喜び': 'strong', '不安': 'weak'}, '指揮者を任されたとき、少しうれしくて、とても不安だったのですね。',
+     '合唱祭で指揮者を任された瞬間、胸が高鳴ったのですね。とてもうれしかったと聞いて、'
+     'Emlisもうれしいですし、少し不安だったことも心に留めています。'),
+    ('plus', '合唱祭で指揮者を任された瞬間、胸が高鳴りました。', '',
+     {'不安': 'strong', '喜び': 'weak'}, '指揮者を任されたとき、とてもうれしくて、少し不安だったのですね。',
+     '合唱祭で指揮者を任された瞬間、胸が高鳴って、少しうれしくもあり、とても不安でもあったのですね。'),
+    ('plus', 'そのとき、胸が高鳴りました。', '合奏会で指揮者を任されました。',
+     {'喜び': 'strong'}, '合奏会で指揮者を任されたとき、期待と緊張があったのですね。',
+     '合奏会で指揮者を任されたとき、胸が高鳴って、とてもうれしかったのですね。'),
+    ('plus', 'その言葉がまだ引っかかっています。', 'コーチから「次は任せた」と言われた。',
+     {'不安': 'medium'}, 'コーチから「次は任せた」と言われたその瞬間、心に残る重さを感じたのですね。',
+     'コーチから「次は任せた」と言われて、その言葉がまだ引っかかっているのですね。'),
+    ('free', 'その直後、手が震えました。', '部活で主将に指名された。',
+     {'不安': 'medium', '喜び': 'strong'}, '主将の責任の重さを感じて、少し不安だったのですね。',
+     '部活で主将に指名された直後、手が震えたのですね。とてもうれしかったことも、不安だったことも、Emlisに伝わりました。'),
+])
+def test_saved_reception_preserves_the_writers_reaction_before_any_question(
+        natural_questions, qdb, monkeypatch, tier, memo, action, strengths, draft, expected):
+    user, entry, _, _ = natural_questions(tier=tier, memo=memo)
+    details = [dict(type=name, strength=degree) for name, degree in strengths.items()]
+    assert 'code' not in qdb.query(
+        "update public.emotions set emotions=$2::text[],emotion_details=$3,memo_action=$4,category=array['趣味'] where id=$1",
+        [entry, list(strengths), json.dumps(details), action])
+
+    def provider(request):
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid', display_name='高原')
+    owner.kokoro_comparison_source = None
+    result = run(owner.start(user, entry))
+    assert result['current_observation']['text'] == expected
+    assert result['issued_count'] == int(tier == 'plus')
+    if tier == 'plus':
+        prompt = ('「次は任せた」という言葉を、どう受け取りましたか？' if 'コーチ' in action
+                  else '「指揮者」と聞いて、どんなことをイメージしましたか？')
+        assert result['pending_question']['text'] == prompt
+    assert run(owner.get(user, entry)) == result

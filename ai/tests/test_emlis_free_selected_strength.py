@@ -115,3 +115,33 @@ def test_short_free_can_acknowledge_the_selected_degree_of_joy(strength, degree)
     other = '母は' + memo
     reported = '母は' + draft.removeprefix('あなた、')
     assert _compact(other, reported, strength, '喜び') == reported
+
+
+def test_two_role_feelings_keep_a_grounded_reply_and_do_not_join_an_unrelated_field():
+    memo = 'そのとき、胸が高鳴った。'
+    action = '演劇部で部長に指名されました。'
+    metadata = dict(emotions=['喜び', '不安'], emotion_details=[
+        dict(type='不安', strength='weak'), dict(type='喜び', strength='strong')])
+
+    def receive(thought, event, draft, **fields):
+        current = dict(metadata, memo=thought, memo_action=event, **fields)
+        request = NaturalReplyInput('sample', json.dumps(dict(current=current, past_user_records=[])))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=True).text
+
+    good = '部長に指名されたときの大きな喜びも、少しの不安も、Emlisに伝わってきました。'
+    assert receive(memo, action, good) == good
+    incomplete = '指名されて、期待でいっぱいだったのですね。'
+    restored = receive(memo, action, incomplete)
+    assert 'とてもうれしかった' in restored and '少し不安だった' in restored and '期待' not in restored
+    directive = '強い喜びと少しの不安があったのですね。一緒に喜んでください。'
+    assert receive(memo, action, directive) == restored
+    assert receive(memo, action, restored) == restored
+    for thought, event in [
+        ('胸が高鳴った。', action), (memo, '姉が' + action), (memo, 'もし部長に指名されたら。'),
+        (memo + '緊張もしました。', action), (memo, '私は「部長に指名された」と聞きました。'),
+        (memo, action + '賞ももらいました。'), ('部長に指名されて胸が高鳴った。', '帰りに本を買った。'),
+    ]:
+        assert receive(thought, event, incomplete) == incomplete
+    assert receive(memo, action, incomplete, emotion_details=[]) == incomplete
+    assert receive(memo, action, incomplete, emotions=['喜び', '不安', '悲しみ']) == incomplete

@@ -313,10 +313,19 @@ SHARED_WISH_AND_ACTION = (
     ('朝は手紙を書きたかった。', '手紙を書きました。'),
     ('夜も手紙を書きたかった。', '手紙を書きました。'),
 )
+MIXED_FEELINGS = (
+    ('朝は本を読みたかった。', '本を読みました。'),
+    ('夜も本を読みたかった。', '本を読みました。'),
+)
+MIXED_DETAILS = (
+    [dict(type='喜び', strength='strong'), dict(type='不安', strength='weak')],
+    [dict(type='喜び', strength='weak'), dict(type='不安', strength='strong')],
+)
 
 
 @pytest.mark.parametrize('variant', (
     'different', 'weaker', 'stronger', 'same', 'missing', 'several', 'alias', 'insight',
+    'reordered', 'one_change', 'mixed_alias', 'mixed_duplicate', 'mixed_missing', 'mixed_invalid', 'mixed_insight', 'all',
     'same_scene', 'unknown_time', 'different_category', 'observed', 'future', 'other_action', 'other_object',
 ))
 def test_feeling_comparison_uses_each_selection_only_for_its_own_witnessed_scene(variant):
@@ -339,9 +348,17 @@ def test_feeling_comparison_uses_each_selection_only_for_its_own_witnessed_scene
         first['category'] = ['生活']
     if variant == 'missing':
         first['emotion_details'] = []
-    if variant == 'several':
+    if variant in ('several', 'reordered', 'one_change') or variant.startswith('mixed_'):
         first['emotions'].append('悲しみ')
         first['emotion_details'].append(dict(type='悲しみ', strength='weak'))
+    if variant in ('reordered', 'one_change'):
+        snapshot['members'][1]['original'].update(emotions=first['emotions'][::-1],
+                                                  emotion_details=first['emotion_details'][::-1])
+        if variant == 'one_change':
+            snapshot['members'][1]['original']['emotion_details'][0] = dict(type='悲しみ', strength='strong')
+    if variant == 'all':
+        first['emotions'] = ['喜び', '悲しみ', '怒り', '不安', '平穏']
+        first['emotion_details'] = [dict(type=label, strength='strong') for label in first['emotions']]
     if variant == 'insight':
         first.update(emotions=['自己理解'], emotion_details=[dict(type='自己理解', strength='medium')])
     first['memo'] = {
@@ -356,6 +373,18 @@ def test_feeling_comparison_uses_each_selection_only_for_its_own_witnessed_scene
     material = json.loads(prepared.material_json)
     if variant == 'alias':
         material['records'][0]['emotion_details'][0]['type'] = '怒り'
+    selected = material['records'][0]
+    if variant == 'mixed_alias':
+        selected['emotion_details'][1]['type'] = '怒り'
+    if variant == 'mixed_duplicate':
+        selected['selected_emotions'][1] = selected['emotion_details'][1]['type'] = '喜び'
+    if variant == 'mixed_missing':
+        selected['emotion_details'].pop()
+    if variant == 'mixed_invalid':
+        selected['emotion_details'][1]['strength'] = 'unknown'
+    if variant == 'mixed_insight':
+        selected['selected_emotions'][1] = '自己理解'
+        selected['emotion_details'][1] = dict(type='自己理解', strength='medium')
     nodes = []
     for field in material['fields']:
         action = field['field_path'] == 'memo_action'
@@ -366,6 +395,19 @@ def test_feeling_comparison_uses_each_selection_only_for_its_own_witnessed_scene
                                       evidence=[dict(field=field['field'], quote=field['text'])])]))
     assert not ordinary_structure_candidates(prepared, material, nodes, allow_wish_contrast=True)
     axes = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('feeling_contrast'))
+    mixed = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('mixed_feelings'))
+    if variant == 'one_change':
+        assert not axes
+        axis, = mixed
+        assert axis['visible']['criterion'] == 'どちらの記録にも喜びと悲しみがあります。悲しみは午後の記録でより強く表れています。'
+        return
+    if variant in ('several', 'all'):
+        assert not axes
+        axis, = mixed
+        phrase = '強い喜びと少しの悲しみ' if variant == 'several' else '強い喜び、強い悲しみ、強い怒り、強い不安と深い穏やかさ'
+        assert f'午前の記録には{phrase}が、午後の記録には不安が' in axis['visible']['description']
+        return
+    assert mixed == axes
     if variant not in ('different', 'weaker', 'stronger'):
         assert not axes
         return
@@ -519,6 +561,7 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('mixed_feelings', MIXED_FEELINGS, '複数の感情はそれぞれの強さと組にして比べます。'),
     ('feeling_contrast', SHARED_WISH_AND_ACTION, '本人が場面ごとに示した感情や強さに違いがあれば比べます。'),
     ('wish_contrast', OPPOSITE_WISHES, '同じ行動が書かれた二つの記録では、'),
     ('wish_action', WISH_ACTIONS, '同じ希望がある二つの記録では、'),
@@ -539,10 +582,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     assert 'code' not in db.query("insert into public.profiles values ($1, 'plus')", [OWNER])
     for i, (thought, action) in enumerate(records, 1):
         feeling = ('喜び' if i == 1 else '不安') if reading == 'feeling_contrast' else '平穏'
+        details = MIXED_DETAILS[i - 1] if reading == 'mixed_feelings' else [dict(type=feeling, strength='medium')]
         result = db.query('''insert into public.emotions values ($1,$2,
             (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
-            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], [feeling],
-             json.dumps([dict(type=feeling, strength='medium')], ensure_ascii=False)])
+            [str(UUID(int=920 + i)), OWNER, 3 - i, thought, action, ['趣味'], [item['type'] for item in details],
+             json.dumps(details, ensure_ascii=False)])
         assert 'code' not in result, result
 
     if not read_temporal_connection:
@@ -602,9 +646,17 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert '朝の記録には喜びが、夜の記録には不安が' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {'朝の記録にある喜び', '夜の記録にある不安'}
             assert '朝の記録には喜びが、夜の記録には不安が' in saved['meta']['edges'][0]['explanation']
+        if reading == 'mixed_feelings':
+            difference = 'どちらの記録にも喜びと不安があります。喜びは朝の記録で、不安は夜の記録でより強く表れています。'
+            assert axis['description'] == difference + '本を読みたいという気持ちも、本を読んだことも、二つの場面で共通しています。'
+            assert {n['title'] for n in saved['meta']['nodes']} == {
+                '朝の記録にある強い喜びと少しの不安', '夜の記録にある少しの喜びと強い不安'}
+            assert saved['meta']['edges'][0]['explanation'] == difference
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading == 'feeling_contrast':
+            if reading == 'mixed_feelings':
+                expected = '本を読みたいという気持ちも、本を読んだことも'
+            elif reading == 'feeling_contrast':
                 expected = '手紙を書きたいという気持ちも、手紙を書いたことも'
             elif reading == 'wish_action':
                 expected = f'「{thought.rstrip("。")}」という記録では、{action}'
@@ -638,6 +690,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
     ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'), ('wish_contrast', 'feeling_contrast'),
+    ('feeling_contrast', 'mixed_feelings'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -662,10 +715,15 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = WISH_ACTIONS + OPPOSITE_WISHES
     if fresh_reading == 'feeling_contrast':
         records = OPPOSITE_WISHES + SHARED_WISH_AND_ACTION
+    if fresh_reading == 'mixed_feelings':
+        records = MIXED_FEELINGS + SHARED_WISH_AND_ACTION
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
-    if fresh_reading == 'feeling_contrast':
+    if fresh_reading == 'mixed_feelings':
+        for row, details in zip(snapshot['members'][:2], MIXED_DETAILS, strict=True):
+            row['original'].update(emotions=[item['type'] for item in details], emotion_details=details)
+    if fresh_reading in ('feeling_contrast', 'mixed_feelings'):
         for row, feeling in zip(snapshot['members'][-2:], ('喜び', '不安'), strict=True):
             row['original'].update(emotions=[feeling], emotion_details=[dict(type=feeling, strength='strong')])
     stage = _merge_snapshot(snapshot)
