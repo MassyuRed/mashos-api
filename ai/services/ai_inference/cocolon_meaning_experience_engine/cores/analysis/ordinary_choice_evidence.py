@@ -311,7 +311,7 @@ def _completed_timed_action(record, roots, condition, action, kind):
     return None
 
 
-_WISH_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
+_WISH_TIME = re.compile(r'^(?P<time>今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
 
 
 def _wish_with_action(record, thought, action, *, allow_wish_contrast=False):

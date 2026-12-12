@@ -94,7 +94,62 @@ _TOPIC_READINGS = {
 }
 
 
-def _structure(comparison, choices):
+def _selected_feeling(record):
+    """Use one explicitly selected feeling and its own intensity, never a default or average."""
+    from ...source_kernel import CANONICAL_EMOTIONS, CANONICAL_STRENGTHS
+
+    labels = record.get('selected_emotions')
+    details = record.get('emotion_details')
+    if (not isinstance(labels, list) or len(labels) != 1 or labels[0] not in CANONICAL_EMOTIONS
+            or labels[0] == '自己理解' or not isinstance(details, list) or len(details) != 1
+            or not isinstance(details[0], dict) or details[0].get('type') != labels[0]
+            or details[0].get('strength') not in CANONICAL_STRENGTHS):
+        return None
+    return labels[0], details[0]['strength']
+
+
+def _feeling_phrase(feeling, strength):
+    if feeling == '平穏':
+        return {'weak': '少しの穏やかさ', 'medium': '穏やかさ', 'strong': '深い穏やかさ'}[strength]
+    return {'weak': '少しの', 'medium': '', 'strong': '強い'}[strength] + feeling
+
+
+def _feeling_contrast(choices, records):
+    """The two actions and wishes are already established independently of the selections."""
+    from .ordinary_choice_evidence import _WISH_TIME
+    from ...source_kernel import CANONICAL_STRENGTHS
+
+    left, right = choices
+    before, after = (records.get(choice.record, {}) for choice in choices)
+    if (left.wish_and_performed != right.wish_and_performed
+            or not before.get('selected_categories')
+            or before['selected_categories'] != after.get('selected_categories')):
+        return None
+    first, second = _selected_feeling(before), _selected_feeling(after)
+    if not first or not second or first == second:
+        return None
+    # Only a time named in the thought distinguishes the scenes. Dates of
+    # database writes cannot establish when the person acted or felt something.
+    times = [match['time'] for choice in choices if (match := _WISH_TIME.match(choice.condition))]
+    if len(set(times)) != 2:
+        return None
+    reading = left.wish_and_performed
+    a, b = times
+    x, y = _feeling_phrase(*first), _feeling_phrase(*second)
+    common = f'{reading.wish}という気持ちも、{reading.plain_action}ことも、二つの場面で共通しています。'
+    if first[0] == second[0]:
+        weaker, stronger = (times if CANONICAL_STRENGTHS.index(first[1]) < CANONICAL_STRENGTHS.index(second[1])
+                            else times[::-1])
+        name = _feeling_phrase(first[0], 'medium')
+        difference = f'どちらの記録にも{name}があり、{weaker}よりも{stronger}の記録で強く表れています。'
+        label = f'{name}の強さの違い'
+    else:
+        difference = f'{a}の記録には{x}が、{b}の記録には{y}が残っています。'
+        label = '同じ希望と行動に伴う感情の違い'
+    return common, difference, label, (f'{a}の記録にある{x}', f'{b}の記録にある{y}')
+
+
+def _structure(comparison, choices, records=None):
     from .semantic_admission import _primary_structure_text_key
 
     scenes = []
@@ -108,7 +163,7 @@ def _structure(comparison, choices):
     if comparison:
         mode, topic = comparison
         actions = [scene[1] for scene in scenes]
-        different_actions = mode != 'wish_contrast' and len(set(actions)) == 2
+        different_actions = mode not in ('wish_contrast', 'feeling_contrast') and len(set(actions)) == 2
         if mode == 'outcome':
             title = f'{topic}と書いた二つの場面'
             criterion = f'どちらの場面でも、行動したあとに、{topic}と記録しています。'
@@ -126,6 +181,12 @@ def _structure(comparison, choices):
             reported = choices[0].wish_and_performed.polite_action
             criterion = f'どちらの場面でも{reported}が、その行動に対する気持ちは異なります。'
             connection = ('CONTEXT_CONTRAST', '同じ行動に対する気持ちの違い')
+        elif mode == 'feeling_contrast':
+            if not (contrast := _feeling_contrast(choices, records)):
+                return None
+            common, criterion, label, titles = contrast
+            title = f'{topic}二つの場面での感情の違い'
+            connection = ('CONTEXT_CONTRAST', label)
         elif mode == 'role_appraisal':
             title = f'{topic}の捉え方と行動'
             criterion = f'{topic}をどう捉えたかと、その場で取った行動が二つの記録にあります。'
@@ -148,6 +209,9 @@ def _structure(comparison, choices):
                     link = '' if context.endswith(('たくて', 'ために', 'ように')) else 'ため'
                     cases.append(f'{context}{link}、そうしたと書いた場面があります。')
             description = criterion + ''.join(cases)
+        elif mode == 'feeling_contrast':
+            description = criterion + common
+            scenes = [(roots, name, reading) for (roots, _, reading), name in zip(scenes, titles, strict=True)]
         elif mode == 'wish_contrast':
             # The action is common, so distinguish the two graph nodes by
             # the writer's stated wishes, keeping both source fields in each.
@@ -201,7 +265,7 @@ def _repeated_wish_pair(node, unit, fields):
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
-                                  allow_wish_contrast=False):
+                                  allow_wish_contrast=False, allow_feeling_contrast=False):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -210,6 +274,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     if source.active_source_updates or source.map_correction_sources_json:
         return []
     source_material = json.loads(source.complete_choice_source_json) if source.complete_choice_source_json else material
+    records = {row['record']: row for row in source_material.get('records', ())} if allow_feeling_contrast else {}
     field_text = {number: text for number, text, *_ in source.fields}
     source_fields = {field['field']: field for field in source_material['fields']}
     original_sentences = _semantic_display_sentences(source_material)
@@ -267,12 +332,14 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
 
     candidates, used = [], set()
     occupied = set(consumed)
-    topics, common = defaultdict(list), defaultdict(list)
+    topics, common, feelings = defaultdict(list), defaultdict(list), defaultdict(list)
     for choice in choices:
         if (reading := choice.wish_and_performed) is not None:
             topics['wish_action', reading.wish].append(choice)
             if allow_wish_contrast:
                 topics['wish_contrast', reading.plain_action].append(choice)
+            if allow_feeling_contrast:
+                feelings['feeling_contrast', reading.plain_action].append(choice)
             continue
         if choice.role_appraisal is not None:
             topics['role_appraisal', choice.role_appraisal[0]].append(choice)
@@ -281,7 +348,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             common[shared].append(choice)
         for topic in _topic(choice, field_text):
             topics['topic', topic].append(choice)
-    for comparison, cases in (*topics.items(), *common.items()):
+    for comparison, cases in (*topics.items(), *common.items(), *feelings.items()):
         mode, _ = comparison
         for left, right in combinations(cases, 2):
             compared = {left.record, right.record}
@@ -296,7 +363,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                     or (mode == 'role_appraisal' and _primary_structure_text_key(left.role_appraisal[1])
                         == _primary_structure_text_key(right.role_appraisal[1]))):
                 continue
-            if (entry := _structure(comparison, (left, right))) is None:
+            if (entry := _structure(comparison, (left, right), records)) is None:
                 continue
             candidates.append(entry)
             used.update((left.record, right.record))
