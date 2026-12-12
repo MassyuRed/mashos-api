@@ -1437,3 +1437,26 @@ def test_keeps_the_different_written_outcomes_of_a_shared_aspect():
     assert axis['title'] == '予定の調整をめぐる二つの場面' and 'その後の落ち着き' in axis['criterion']
     assert '落ち着いて夕食を食べられた' in axis['description'] and '気持ちが落ち着いた' in axis['description']
     assert projection['edges'][0]['relation_kind'] == 'CONTEXT_CONTRAST'
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('reading,before,after,act,first,second', [
+    ('memo_experience', '散歩に行って、とても嬉しかった。', '散歩に行って少し寂しくなった。', '', 'とても嬉しかった', '少し寂しくなった'),
+    ('memo_experience', '手紙を読んですごく嬉しかった。', '手紙を読んでちょっと寂しくなった。', '', 'すごく嬉しかった', 'ちょっと寂しくなった'),
+    ('paired_context', '発表の前はとても緊張していた。', '発表の前は少し落ち着いていた。', '資料を説明した。', 'とても緊張していた', '少し落ち着いていた'),
+    ('action_appraisal', '練習に参加するのがとても怖かった。', '練習に参加するのが少し楽しみだった。', '練習に参加した。', 'とても怖かった', '少し楽しみだった'),
+    ('action_experience', '本を読んでとても嬉しかった。', '本を読んで少し寂しくなった。', '本を読んだ。', 'とても嬉しかった', '少し寂しくなった'),
+])
+def test_degree_words_stay_in_the_same_supported_comparison(tier, reading, before, after, act, first, second):
+    snapshot = source_snapshot(2, tier=tier)
+    for row, thought in zip(snapshot['members'], (before, after), strict=True):
+        row['original'].update(memo=thought, memo_action=act, category=['趣味'])
+    stage = _merge_snapshot(snapshot)
+    artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=reading)
+    result = core.build_semantic_stage(stage, response(stage, artifact))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    plus, plus_text = map_projection_for_plan(projection, 'plus')
+    premium, premium_text = map_projection_for_plan(projection, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert result.coverage['mapped_count'] == 2
+    assert all(part in plus_text and part in premium_text for part in (first, second))

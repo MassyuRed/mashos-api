@@ -71,13 +71,15 @@ _PLUS_RECEIVED_TIME_LINK = (
     r"(?:(?:あと|後|場面)で[、，,]?|(?:とき|時|際|直後|あと|後|瞬間|途端)(?:には|に|は)?[、，,]?)"
 )
 # A physical response alone does not say what the new role meant to the writer.
+_ASSIGNED_ROLE_NAME = (
+    r"(?:進行役|司会者?|案内役|まとめ役|世話役|代表|リーダー|責任者|"
+    r"指揮者|発表者|実行委員|書記|幹事|審査員|委員長|議長|副代表|部長|主将|班長|座長|"
+    r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))")
 _ASSIGNED_ROLE_EVENT = re.compile(
     r"(?:(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*)?"
     r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
-    r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:で|の|から|に))?(?:初めて)?"
-    r"(?P<role>進行役|司会者?|案内役|まとめ役|世話役|代表|リーダー|責任者|"
-    r"指揮者|発表者|実行委員|書記|幹事|審査員|委員長|議長|副代表|部長|主将|班長|座長|"
-    r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))"
+    r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:の|(?:で|から|に)[、，,]?[ \t\u3000]*))?(?:初めて[、，,]?[ \t\u3000]*)?"
+    rf"(?P<role>{_ASSIGNED_ROLE_NAME})"
     r"(?:を(?:頼まれ|任され|依頼され)|に指名され))")
 _ASSIGNED_ROLE_ALONE = re.compile(_ASSIGNED_ROLE_EVENT.pattern + r"(?:た|ました)[。．.]?")
 _ASSIGNED_ROLE_RESPONSE = re.compile(
@@ -132,12 +134,15 @@ _UNSPECIFIED_FUTURE = re.compile(
 )
 _PLUS_UNSPECIFIED_ENVIRONMENT = re.compile(
     r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?)?"
-    r"(?P<topic>(?:(?:明日|明後日|来週|来月|来年|次|今度|週末)(?:から)?の)?(?:今の|新しい|初めての)?"
+    r"(?P<topic>(?:(?:(?:明日|明後日|来週|来月|来年|次|今度|週末)(?:から)?|今後|これから)の)?(?:今の|新しい|初めての)?"
     r"(?:(?:職場|学校|クラス|部署|チーム|部活|異動先|転勤先|転校先|配属先|転職先)"
-    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修|会議|プレゼン|説明会|出張|大会))"
-    r"(?:のこと)?(?:(?:が|は|については?|(?:を|について)考えると)[、，,]?|[、，,])"
+    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修|会議|プレゼン|説明会|出張|大会|"
+    r"仕事|転職|異動|転勤|配属|進学|入学|入社|就職|引っ越し|引越し|"
+    rf"(?:(?:職場|学校|会議|研修|発表会|式典|チーム|部活)の)?{_ASSIGNED_ROLE_NAME}))"
+    r"(?:のこと)?(?:(?:が|は|に(?:ついては?)?|(?:を|について)考えると)[、，,]?|[、，,]|"
+    r"(?P<general>でうまく(?:やれる|やっていける)か(?:どうか)?)[、，,]?)"
     r"(?:少し|ちょっと|とても|すごく|かなり|漠然と|なんだか|なんとなく)?"
-    r"(?:(?P<concern>不安|心配)(?:です|だ|なんです|があります|がある|にな(?:る|ります|っている|っています)|"
+    r"(?:(?P<concern>不安|心配)(?:を感じて(?:いる|います)|です|だ|なんです|があります|がある|にな(?:る|ります|っている|っています)|"
     r"で(?:たまら|仕方が?|しかたが?|しょうが)(?:ない(?:です)?|ありません))?|気になって(?:いる|います))[。．.!！]?"
 )
 _THINKING_ABOUT_FUTURE = re.compile(
@@ -1338,7 +1343,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if (paid_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
                 and nucleus.grounding_kind == "explicit"
                 and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
+            from .natural_reply_cognition import source_context_allows_finite_hints
             role = _ASSIGNED_ROLE_RESPONSE.fullmatch(source.strip())
+            if role and respect_control and not source_context_allows_finite_hints(role['event']):
+                role = None
             if role and texts[1].strip():
                 # A separate, completed action does not tell us what the role meant.
                 action = texts[1].strip().rstrip('。．.')
@@ -1353,7 +1361,6 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             # means to them, not the name of the feeling or a bodily reaction.
             if (not role and not texts[1].strip()
                     and '不安' in (original.normalized_current_input.get('emotions') or ())):
-                from .natural_reply_cognition import source_context_allows_finite_hints
                 if source_context_allows_finite_hints(source):
                     role = _ASSIGNED_ROLE_ALONE.fullmatch(source.strip())
             if role and not role.groupdict().get("separate") and _paid_received_by_current_user(nucleus, role["event"]):

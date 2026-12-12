@@ -97,3 +97,75 @@ def test_ask_which_part_of_the_setting_is_uncertain(natural_questions, qdb, monk
         completed = run(answer(owner, user, started, '初対面の人に話しかけられるかが心配です。'))
         assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
         assert completed['pending_question'] is None and run(owner.get(user, parent)) == completed
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action,focus', [
+    ('職場の会議で、初めて進行役を頼まれて胸が高鳴った。', '', '進行役'),
+    ('委員会で、初めて書記を任されました。', '', '書記'),
+    ('昨日、読書会で、司会を任されました。', '', '司会'),
+    ('そのとき、胸が高鳴りました。', '職場の会議で、初めて進行役を頼まれた。', '進行役'),
+    ('新しい職場に少し不安を感じています。', '', '新しい職場'),
+    ('来月からの職場でうまくやれるか心配です。', '', '来月からの職場'),
+    ('来週の司会が不安です。', '', '来週の司会'),
+    ('明日の会議の進行役が不安です。', '', '明日の会議の進行役'),
+    ('来月の異動について、少し心配です。', '', '来月の異動'),
+    ('これからの仕事が不安です。', '', 'これからの仕事'),
+    ('時間が足りないので司会が不安です。', '', None),
+    ('妹の来週の司会が不安です。', '', None),
+    ('妹が委員会で、初めて書記を任されました。', '', None),
+    ('来月の異動が不安です。', '先輩に相談できるかが不安です。', None),
+    ('仮に職場の会議で、初めて進行役を頼まれて胸が高鳴った。', '', None),
+])
+def test_concrete_first_question_tracks_the_authors_own_missing_detail(
+        natural_questions, qdb, monkeypatch, tier, memo, action, focus):
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+
+    async def provider(material):
+        return NaturalReply('お話を聞かせてくださったのですね。', 'synthetic-single-provider',
+                            material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == started
+    ask = focus is not None and tier != 'free'
+    assert started['issued_count'] == int(ask)
+    if ask:
+        question = started['pending_question']
+        assert f'「{focus}」' in question['text']
+        reason = ('皆の前に立つ場面を想像しました。' if 'イメージ' in question['text']
+                  else '先輩に相談できるかが不安です。')
+        answered = run(answer(owner, user, started, reason))
+        assert answered['issued_count'] == 1 and run(owner.get(user, parent)) == answered
+        assert any(e['kind'] == 'ANSWER' and e['text'] == reason for e in answered['timeline'])
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('memo,opening,clarification,draft,expected,unsupported', [
+    ('職場の会議で、初めて進行役を頼まれて胸が高鳴った。',
+     '初めての重みと期待を感じます。', '意見を聞いて順番を決める役だと思いました。',
+     'Emlisも、その高鳴りに心から喜びを感じています。', '意見を聞いて順番を決める役だと思った', '喜び'),
+    ('新しい職場に少し不安を感じています。', 'その弱くても確かな不安を感じます。',
+     '職場で一人にならないかが不安です。', '誰かに認められたいという切実な願いがあるのですね。',
+     '新しい職場で一人にならないか', '認められ'),
+])
+def test_first_clarification_preserves_selected_anxiety_without_assigning_a_motive(
+        natural_questions, qdb, monkeypatch, tier, memo, opening, clarification, draft, expected, unsupported):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    replies = iter((opening, draft))
+
+    async def provider(material):
+        return NaturalReply(next(replies), QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == 1
+    assert run(owner.get(user, parent)) == started
+    result = run(answer(owner, user, started, clarification))
+    assert result['state'] == 'COMPLETED' and run(owner.get(user, parent)) == result
+    text = result['current_observation']['text']
+    assert expected in text and '不安' in text and unsupported not in text
+    assert any(e['kind'] == 'ANSWER' and e['text'] == clarification for e in result['timeline'])

@@ -21,6 +21,10 @@ from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_re
 
 
 @pytest.mark.parametrize(('memo', 'action', 'expected'), [
+    ('友達と初めて釣りに行った。\n魚は釣れなかった。\n少し悔しかった。\n次は大物を釣りたい。', '',
+     '友達と初めて釣りに行った。魚は釣れなかった。\n\n少し悔しかった。次は大物を釣りたい。'),
+    ('今日は散歩した。\r\n公園で鳥を見た。\r\n久しぶりに写真を撮った。\r\n楽しかった。\r\n次は海に行きたい。', '',
+     '今日は散歩した。公園で鳥を見た。\n\n久しぶりに写真を撮った。楽しかった。\n\n次は海に行きたい。'),
     ('テスト', '', 'テスト'),
     ('テスト。', '', 'テスト。'),
     ('散歩した', '', '散歩した'),
@@ -48,6 +52,9 @@ def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
 
 
 @pytest.mark.parametrize(('memo', 'action'), [
+    ('公園を歩いた。\n\n花を見た。\n嬉しかった。', ''),
+    ('公園を歩いた。\n資料を。\n花を見た。\n嬉しかった。', ''),
+    ('公園を歩いた。\n散歩した。\n花を見た。\n嬉しかった。', '写真を撮った。'),
     ('今朝は資料を', ''),
     ('それを読む', ''),
     ('それを読みたい。', ''),
@@ -1718,3 +1725,26 @@ def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, mo
         assert result['detail']['piece_text'] == '\n\n'.join(expected)
         assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action', [
+    ('また海を見に行きたい。', '駅で切符を買った。'),
+    *((memo, action) for memo in ('また海を見に行きたい！', '今夜は早く寝たい!', '明日の旅行が楽しみ！', '明日も頑張ろう！')
+      for action in ('', '駅で切符を買った。')),
+])
+def test_stopped_thought_keeps_its_own_punctuation(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('また海を見に行きたい！', '海を見た。', None),
+    ('明日の旅行が楽しみ？', '駅で切符を買った。', None),
+    ('今夜は早く寝たい！', '', ['今夜は早く寝た！']),
+    ('明日も頑張ろう！！', '', None),
+    ('明日の旅行は雨なら！', '', None),
+])
+def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, action, draft, False,
+                               receive_questions=False)

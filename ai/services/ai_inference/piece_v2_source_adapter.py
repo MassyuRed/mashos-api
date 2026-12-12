@@ -1831,7 +1831,9 @@ def _saved_answer_time_feelings_match(prepared, frozen, update):
         SAVED_PIECE_PARAGRAPH_BREAK, SAVED_PIECE_PARAGRAPH_SEPARATORS,
     )
 
-    text = frozen.source.answer_text_private
+    from cocolon_meaning_experience_engine.piece_refined import feeling_answer_for_grammar
+
+    text = feeling_answer_for_grammar(frozen.source.answer_text_private)
     if frozen.source.round_index != 1 or not text.endswith('。'):
         return False
     # The qualified span excludes the paragraph separator that precedes it.

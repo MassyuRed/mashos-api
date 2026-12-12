@@ -1189,3 +1189,18 @@ def test_selected_wish_and_scoped_denial(natural_refined_db, monkeypatch):
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks, visual_change=True)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('answer', ['今は嬉しいです', '今は嬉しいです！', '今は嬉しいです!', '現在は怖いです'])
+def test_bound_feeling_keeps_the_authors_ending(natural_refined_db, monkeypatch, tier, answer):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    state, handoff, _ = _prepare_natural(natural_refined_db, monkeypatch, tier=tier, first_answer=answer,
+        paid_reply_bodies=('褒められたのに、嬉しくなかったのですね。', '気持ちを教えてくださり、ありがとうございます。'))
+    blocks = [ONE, answer]
+    _provider(monkeypatch, state['case_id'], blocks, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert handoff.feeling_question_id == handoff.supplemental.question_id
+    assert result['source_unchanged'] and result['emlis_unchanged']

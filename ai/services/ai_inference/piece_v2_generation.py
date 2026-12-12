@@ -353,11 +353,13 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
         if (type(source) is PieceSourceSnapshot and model_candidate is not None
                 and layout_fit_max_characters is None and requested_format in (None, 'short_essay')
                 and (outcome.reason_codes == ('source_line_mid_sentence',)
+                     or outcome.reason_codes == ('expression_meaning_not_admitted',)
                      or (outcome.reason_codes == ('unresolved_reference',)
                          and _SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
-            fallback = saved_original_short_memo_piece(source)
+            fallback = saved_original_short_memo_piece(
+                source, require_single_thought=outcome.reason_codes == ('expression_meaning_not_admitted',))
             if fallback is not None:
                 blocks = validate_piece_model_input(request, model_candidate)
                 if _matches_written_memo(model_candidate, blocks, fallback.body_blocks):
@@ -491,6 +493,38 @@ def _matches_written_memo(candidate, blocks, paragraphs):
             and tuple(slot['literal'] for slot in slots.values()) == paragraphs)
 
 
+def _saved_complete_diary(source, text):
+    """Fit four to six short, complete lines without dropping or rewriting any sentence."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+        _WRITTEN_MEMO_CHOICE_START, long_piece_memo_span,
+    )
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+    from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
+    from piece_v2_contract import PieceContractError
+
+    lines = re.split(r'\r?\n', text)
+    if not (4 <= len(lines) <= min(6, ENVELOPES['short_essay'][2])):
+        return None
+    try:
+        _, _, fields = _saved_field_bounds(source)
+        if (len(fields) != 1 or fields[0][0] != 'memo' or _WRITTEN_MEMO_CHOICE_START.search(text)
+                or any(line != line.strip() or not line.endswith('。')
+                       or not _short_memo_written_argument(line, thought=True, memo_only=True) for line in lines)
+                or long_piece_memo_span(text) is not None or _role_bindings(text)):
+            return None
+        _selected_feeling_bindings(source, (), ())
+        check_existing_detectors(source.original_text)
+        paragraphs = tuple(''.join(lines[i:i+2]) for i in range(0, len(lines), 2))
+        rendered = '\n\n'.join(paragraphs)
+        artifact = PieceArtifact(paragraphs, rendered, hashlib.sha256(rendered.encode()).hexdigest(),
+                                 'short_essay', ('short_essay',))
+        validate_candidate_text(artifact.content_payload())
+        return artifact
+    except PieceContractError:
+        return None
+
+
 def saved_original_literal_piece(source: PieceSourceSnapshot):
     """Retain a standalone saved line whose wording does not support editing."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -505,6 +539,8 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
     if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
         return None
     text = source.original_text.strip()
+    if '\n' in text:
+        return _saved_complete_diary(source, text)
     word = text[:-1] if text.endswith('。') else text
     from piece_v2_expression import _REFERENCE
     short_label = len(word) < ENVELOPES['quote'][0] and word.isalnum()
@@ -890,7 +926,19 @@ def _linked_thought_arguments(units, arguments):
     return tuple(resolved)
 
 
-def saved_original_short_memo_piece(source: PieceSourceSnapshot):
+def _complete_stopped_thought(line):
+    """Recognize a single written state, wish or intention. Keep its original punctuation."""
+    if not line.endswith(('。', '！', '!')) or re.search(r'[。！？!?\r\n]', line[:-1]):
+        return None
+    words = line[:-1]
+    if _SHORT_MEMO_INTENTION.fullmatch(words):
+        return words
+    if _SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words):
+        return _short_memo_written_argument(words, thought=True, memo_only=True)
+    return None
+
+
+def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_single_thought=False):
     """Retain a complete selected field, including an action-only entry."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
@@ -908,7 +956,8 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         action = parts[1].strip() if len(fields) == 2 else ''
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(selected)
                            if (line := raw.strip()))
-        if not paragraphs or all(line.endswith('。') for line in paragraphs):
+        single = _complete_stopped_thought(selected) if not action_only else None
+        if not paragraphs or (not single and (require_single_thought or all(line.endswith('。') for line in paragraphs))):
             return None
         # Read each sentence independently, including the final one if the
         # author omitted its stop. The artifact keeps every original block.
@@ -919,7 +968,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         units = tuple(sentence.strip() for line in paragraphs
                       for sentence in re.split(r'(?<=[。！!])(?!$)', line))
         sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
-        if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
+        if len(sentences) > ENVELOPES['short_essay'][2] or (not action and not single and len(sentences) < 2):
             return None
         if action_only:
             if not all(_complete_action_sentence(sentence) for sentence in sentences):
@@ -927,8 +976,8 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         else:
             # Use one grammar for the selected thought. Prove separately
             # that every sentence in an unselected action can stay out.
-            arguments = tuple(_short_memo_written_argument(sentence, thought=True, memo_only=True)
-                              for sentence in sentences)
+            arguments = (single,) if single else tuple(
+                _short_memo_written_argument(sentence, thought=True, memo_only=True) for sentence in sentences)
             if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
                 arguments = _linked_thought_arguments(units, arguments)
                 if not arguments:

@@ -182,6 +182,9 @@ def _feeling_contrast(choices, records):
 
 
 def _appraisal_key(state):
+    # Spelling variants of a degree do not by themselves establish a contrast.
+    state = re.sub(r'^(?:とっても|すごく|かなり)', 'とても', state)
+    state = re.sub(r'^ちょっと', '少し', state)
     return (state.removesuffix('です').replace('でした', 'だった').replace('嬉し', 'うれし')
             .replace('こわ', '怖').replace('辛', 'つら'))
 
@@ -330,7 +333,7 @@ def _paired_context(mode, topic, choices, records, scenes):
             return None
         actions.append(action.removesuffix(ending) + choice.forms[0])
     states = [_EVENT_STATE.fullmatch(c.condition)['state'] for c in choices]
-    normalized = [re.sub(r'て(?:いました|た)$', 'ていた', state.removesuffix('です').replace('でした', 'だった'))
+    normalized = [re.sub(r'て(?:いました|た)$', 'ていた', _appraisal_key(state))
                   for state in states]
     if actions[0] != actions[1] or normalized[0] == normalized[1]:
         return None

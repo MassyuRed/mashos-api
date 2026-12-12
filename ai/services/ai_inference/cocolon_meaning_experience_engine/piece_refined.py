@@ -537,6 +537,9 @@ def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_questi
         from .piece_source import _qualified_self_topic, _literal_self_account
         _require(_qualified_self_topic(literal + '。') is not None
                  and _literal_self_account(literal + '。'), 'piece_refined_replacement_not_self_contained')
+    if (feeling_question_id and literal[-1] not in '。！？!?'
+            and _supplemental_feeling_prefix_end(literal, bound_answer=True)):
+        bound_complete_clause = True
     view = PieceSourceSnapshot(owner_id, answer.answer_id, answer.source_version,
                                literal + ('。' if grammar_stop else ''))
     parsed = build_piece_source_meaning(view, expected_owner_id=owner_id,
@@ -714,6 +717,13 @@ def refined_meaning_parts(meaning, plan):
     return parts
 
 
+def feeling_answer_for_grammar(text):
+    """Normalize only the terminal boundary for a bound feeling, never its saved evidence."""
+    if not text or text.endswith(('。', '？', '?')):
+        return text
+    return (text[:-1] if text.endswith(('！', '!')) else text) + '。'
+
+
 def _supplemental_feeling_prefix_end(text, *, bound_answer=False):
     """Read a complete SELF feeling without changing its written time.
 
@@ -724,6 +734,8 @@ def _supplemental_feeling_prefix_end(text, *, bound_answer=False):
     from piece_v2_expression import _SELF_TOPIC
     from .emlis_answer_update import _FEELING, _NOW, _THEN, colloquial_answer_time_feeling
     from .piece_source import _written_feeling_expression
+    if bound_answer and type(text) is str:
+        text = feeling_answer_for_grammar(text)
     if type(text) is not str or not text.endswith('。'):
         return None
     now = _NOW.match(text)
