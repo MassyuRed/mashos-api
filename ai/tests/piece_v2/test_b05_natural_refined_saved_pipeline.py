@@ -1204,3 +1204,43 @@ def test_bound_feeling_keeps_the_authors_ending(natural_refined_db, monkeypatch,
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert handoff.feeling_question_id == handoff.supplemental.question_id
     assert result['source_unchanged'] and result['emlis_unchanged']
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('memo,written', [
+    ('新しい職場に少し不安を感じています。', '職場で一人にならないかが不安です。'),
+    ('来月からの職場でうまくやれるか心配です。', '先輩に相談できるかが心配です。'),
+])
+def test_first_person_setting_concern_survives_selected_piece(natural_refined_db, monkeypatch, tier, memo, written):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from cocolon_meaning_experience_engine.emlis_answer_update import prepare_emlis_meaning
+    from emlis_thread_service import _request
+
+    state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch, tier=tier,
+        case_id='personal-setting-concern', memo_text=memo, first_answer=written,
+        paid_reply_bodies=('職場のことが気になっているのですね。', '具体的に心配なことを話してくださったのですね。'))
+    snapshot = state['snapshot_before']
+    checkpoint, = [e['payload'] for e in snapshot['events'] if e['kind'] == 'MEANING_UPDATE']
+    update, = checkpoint['answer_update']['updates']
+    assert update['operation'] == 'ADD' and len(update['target_meaning_refs']) == 1
+    prepared = prepare_emlis_meaning(_request(snapshot, checkpoint_ref=checkpoint['checkpoint_id']))
+    item, = prepared.accepted_nuclei
+    assert item.kind == 'reaction' and item.semantic_frame.actor == 'current_user'
+    assert item.semantic_frame.modality == 'feeling' and item.semantic_frame.time_scope == 'present'
+    material = snapshot['thread']['data']['analysis_material']
+    assert material['state'] == 'GENERATED', material['reason_codes']
+    observation = [e for e in snapshot['events'] if e['kind'] == 'OBSERVATION'][-1]
+    assert observation['payload']['artifact']['analysis_material'] == material
+    claim, = material['source_duties']['claims']
+    assert claim['proposition']['arguments'] == [['が', written.split('が')[0]]]
+    assert claim['proposition']['result_state'] == 'CURRENT_FEELING'
+    assert claim['proposition']['modality'] == 'feeling'
+    assert any(f['source_role'] == 'SUPPLEMENTAL_ANSWER' and f['text'].rstrip('。') == written.rstrip('。')
+               for f in material['active_fields'])
+    assert handoff.supplemental.answer_text_private == written
+    blocks = [memo, written]
+    seen = _provider(monkeypatch, state['case_id'], blocks,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
+    assert result['detail']['piece_text'] == '\n\n'.join(blocks)
+    assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1

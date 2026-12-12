@@ -28,6 +28,7 @@ from .emlis_thread_contracts import (
     AnswerTemporalBindingV1, EmlisAnswerUpdateItemV1, EmlisMeaningCheckpointV1,
     EmlisUnresolvedPartV1,
 )
+from .setting_concern import setting_concern_detail, _setting_question
 from .emlis_thread_source import AdmittedEmlisThread, admit_emlis_thread, identity
 
 _UNKNOWN = re.compile(r"^(?:まだ|よく)?(?:分からない|わからない|分かりません|わかりません)(?:です)?$")
@@ -1808,8 +1809,10 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             except ValueError as prior_exc:
                 if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
                     raise
-        if (thread.control.capability_snapshot == 'Q3_PLUS' and len(thread.answers) == 1
-                and witnessed_concern_answer_clauses(thread.answers[0].source.answer_text_private)):
+        if (len(thread.answers) == 1 and pending and pending.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN
+                and (witnessed_concern_answer_clauses(thread.answers[0].source.answer_text_private)
+                     or setting_concern_detail(thread.original.normalized_current_input,
+                                               thread.answers[0].source.answer_text_private))):
             try:
                 return _prepare_emlis_meaning_from_plan_version(request, thread, original,
                     allow_witnessed_concern=False, **legacy_options)
@@ -1924,6 +1927,13 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if written.denial:
                 wish_roles[spans[1].span_id] = 'disclaimed_wish'
     concern_claims = {}
+    if (allow_witnessed_concern and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
+            and len(thread.answers) == len(spans) == len(focus) == 1
+            and question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN
+            and not thread.control.interpretation_corrections):
+        detail = setting_concern_detail(thread.original.normalized_current_input, answer.source.answer_text_private)
+        if detail and question.prompt_private == _setting_question(detail):
+            concern_claims[spans[0].span_id] = "concern"
     if (allow_witnessed_concern and thread.control.capability_snapshot == 'Q3_PLUS'
             and len(thread.answers) == 1 and len(focus) == 1
             and question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN

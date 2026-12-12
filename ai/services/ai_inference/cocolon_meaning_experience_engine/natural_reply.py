@@ -4136,6 +4136,46 @@ _UNWRITTEN_CONCERN = re.compile(
     r'恐怖|一番|怯え|深刻|中程度|弱々し|弱め|弱く|裏側|不安の正体|誰もが|誰でも|証拠|失敗|前向き|真剣|重み|勇気|馴染')
 
 
+_UNWRITTEN_TRANSITION = re.compile(
+    r'引き受け|任され|頼まれ|決心|決断|自ら|自分から|期待|喜び|嬉し|うれし|楽しみ|新しい挑戦|緊張|プレッシャー|怖さ|恐れ|責任感|自信')
+
+
+def _added_transition_claim(visible, source):
+    return any(m[0] not in source for m in _UNWRITTEN_TRANSITION.finditer(visible))
+
+
+_DECLARED_TRAVEL_REASON = re.compile(
+    r'(?P<journey>通勤|通学|移動)に時間がかかる(?:ので|から)[、，,]?(?P<subject>.+)')
+
+
+def _receive_explained_change(memo, original, visible):
+    """Keep the one person or reason that is explicit, without inferring another."""
+    from .emlis_question import _ASSIGNED_ROLE_ALONE, _PLUS_UNSPECIFIED_ENVIRONMENT
+
+    if original.get('emotions') != ['不安'] or (original.get('memo_action') or '').strip():
+        return None
+    degree = _selected_emotion_degree(original, '不安')
+    other = re.fullmatch(r'(姉|妹|兄|弟|同僚|友人)[はが][、，,]?(.+)', memo)
+    if other:
+        role = _ASSIGNED_ROLE_ALONE.fullmatch(other[2])
+        if (not role or not role['arranged'] or re.match(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', role['event'])):
+            return None
+        if (_added_transition_claim(visible, memo) or re.search(r'知らせ|成功|見守|願って|応援|弱く|弱め', visible)
+                or other[1] not in visible or '不安' not in visible):
+            who = _SELF_UNDERSTANDING_REPORT_SPEAKER[other[1]]
+            return (f'{who}が{_assignment_lead(role)}たのですね。'
+                    f'あなたが{degree}不安な気持ちでいることも、Emlisに伝わりました。')
+    reason = _DECLARED_TRAVEL_REASON.fullmatch(memo)
+    if reason and (_added_transition_claim(visible, memo) or reason['journey'] not in visible
+                   or re.search(r'よく分かり|記録され|その「時間|確かに受け取|という事実', visible)):
+        setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(reason['subject'])
+        if (setting and setting['change'] and setting['concern'] and setting['with_koto']
+                and reason['subject'] == setting['topic'] + 'が' + setting['concern'] + 'です'):
+            return (f'{setting["topic"]}が、{degree}{setting["concern"]}なのですね。'
+                    f'{reason["journey"]}に時間がかかることが気になっているのだと、Emlisに伝わりました。')
+    return None
+
+
 def _receive_open_setting(original, visible, *, before_question):
     """Keep an open concern separate from a presumed cause, plan or motive."""
     from .emlis_question import (
@@ -4153,10 +4193,15 @@ def _receive_open_setting(original, visible, *, before_question):
         received = _receive_authored_reaction(original, visible, answer=action)
         if received:
             return received
+    if not action and not before_question:
+        explained = _receive_explained_change(memo, original, visible)
+        if explained:
+            return explained
     setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(memo) if not action else None
     added = (_PLUS_PREEMPTED_MEANING.search(visible) or _UNWRITTEN_RECEPTION.search(visible)
              or (setting and (any(m[0] not in memo for m in _UNWRITTEN_CONCERN.finditer(visible))
-                              or setting['general'] and setting['general'] not in visible))
+                              or setting['general'] and setting['general'] not in visible
+                              or setting['change'] and _added_transition_claim(visible, memo)))
              or (before_question and re.search(r'[。！？]\s*\S', visible))
              or (not action and _UNDO_CHOICE.fullmatch(memo) and _UNWRITTEN_CHOICE.search(visible)))
     if not action and (added or _EXTRA_DECISION_INTERPRETATION.search(visible)
@@ -4368,6 +4413,14 @@ _ROLE_ADDED_CLAIM = re.compile(
     r'引き受け|重み|真摯|慎重|準備不足|突然|その瞬間|依頼に応|記録され|敬意|よく分かり|反応として|喜んで受け止め')
 
 
+def _assignment_lead(role):
+    """Prepare the same written event for the plain た / て ending."""
+    event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
+    if role['arranged'] and event.endswith('なり'):
+        event = event[:-1] + 'っ'
+    return role.string[:role.start('event')] + event
+
+
 def _role_interpretation(role, interpretation, *, answered):
     """A role image belongs to the writer and the occasion, not an accomplished act."""
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -4377,8 +4430,7 @@ def _role_interpretation(role, interpretation, *, answered):
             or _WRITER_RELATIVE_REASON.search(image[1])):
         return None
     if answered:
-        event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
-        return f'{role.string[:role.start("event")]}{event}たとき、{image[1]}だと思ったのですね。'
+        return f'{_assignment_lead(role)}たとき、{image[1]}だと思ったのですね。'
     return f'「{role["role"]}」と聞いて、{image[1]}だと思ったのですね。'
 
 
@@ -4402,6 +4454,8 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
     interpretation = answer if answer is not None else action
     added = any(m[0] not in memo + interpretation for pattern in (
         _PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING, _ROLE_ADDED_CLAIM, _UNWRITTEN_CONCERN) for m in pattern.finditer(visible))
+    if role['arranged'] and not paired and _added_transition_claim(visible, memo + interpretation):
+        added = True
     if interpretation:
         opening = _role_interpretation(role, interpretation, answered=bound_follow is not None)
         if not opening:
@@ -4409,8 +4463,7 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
         if bound_follow is not None:
             opening += '\n\n'
     else:
-        event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
-        event = memo[:role.start("event")] + event
+        event = _assignment_lead(role)
         if paired:
             return _paired_role_feelings(metadata, visible, event + 'た', added=added, before_question=before_question)
         opening = f'{event}たのですね。'
@@ -4453,10 +4506,11 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     event = _ASSIGNED_ROLE_EVENT.match(memo)
     if not event or not source_context_allows_finite_hints(event[0]):
         return None
-    lead = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', event['event'])
-    lead = memo[:event.start('event')] + lead
+    lead = _assignment_lead(event)
     added = any(m[0] not in memo for pattern in (_PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING, _UNWRITTEN_CONCERN)
                 for m in pattern.finditer(visible))
+    if event['arranged'] and emotions == ['不安'] and _added_transition_claim(visible, memo):
+        added = True
     if paired:
         role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
         if not role or not source_context_allows_finite_hints(memo):
@@ -4499,6 +4553,40 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     return f'{scene}のですね。{degree}{feeling}ことも、Emlisに伝わりました。'
 
 
+def _receive_transition_with_history(records):
+    """A preceding occasion neither explains today's anxiety nor overrides 「初めて」."""
+    from .emlis_question import _ASSIGNED_ROLE_ALONE, _PLUS_UNSPECIFIED_ENVIRONMENT, _ROLE_OCCASION
+
+    if (len(records) != 2 or [r['scope'] for r in records] != ['CURRENT_INPUT', 'PAST_RECORD']
+            or any(r.get('active_state') != 'RESOLVED' or r.get('source_updates') or r.get('conflicts')
+                   or r.get('unresolved_sources') or r.get('correction_targets')
+                   or r['metadata'].get('emotions') != ['不安']
+                   or len(r['active_fields']) != 1
+                   or r['active_fields'][0]['source_role'] != 'ORIGINAL_INPUT'
+                   or r['active_fields'][0]['field_path'] != 'memo' for r in records)):
+        return None
+    now, past = (r['active_fields'][0]['text'].strip() for r in records)
+    degree = _selected_emotion_degree(records[0]['metadata'], '不安')
+    role = _ASSIGNED_ROLE_ALONE.fullmatch(now)
+    if role and role['arranged']:
+        performed = re.fullmatch(rf'(?:(?:前回|以前|前)の)?(?:{_ROLE_OCCASION})?'
+            rf'{re.escape(role["role"])}を(?:した|しました|務めた|務めました|担当した|担当しました)[。．.]?', past)
+        if performed:
+            return (f'以前の記録にも、{role["role"]}をしたお話がありましたね。'
+                    f'{_assignment_lead(role)}て、{degree}不安なのですね。')
+    setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(now)
+    moved = re.fullmatch(r'(?:以前|前に|前回)?[、，,]?(?P<place>別の(?:部署|チーム|職場))に異動した'
+                         r'(?:とき|時)(?:は)?[、，,]?(?P<degree>少し|ちょっと|とても|かなり|すごく)?'
+                         r'不安(?:だった|でした)[。．.]?', past)
+    if (moved and setting and setting['change'] and setting['concern']
+            and setting['topic'].endswith('異動すること')
+            and now.rstrip('。．.') == setting['topic'] + 'が' + setting['concern'] + 'です'):
+        previous = moved['degree'] or _selected_emotion_degree(records[1]['metadata'], '不安')
+        return (f'以前、{moved["place"]}に異動したときは{previous}不安で、'
+                f'今回は{setting["topic"]}が{degree}{setting["concern"]}なのですね。')
+    return None
+
+
 def preserve_plus_initial_separate_action(reply, request):
     """Receive the person's distinct reactions and independently written action."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
@@ -4512,6 +4600,11 @@ def preserve_plus_initial_separate_action(reply, request):
         return reply
     writer = json.loads(request.writer_material_json)
     records = writer.get('records')
+    if (records and writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+            and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION):
+        transition = _receive_transition_with_history(records)
+        if transition:
+            return replace(reply, text=transition)
     if not records or len(records) != 1 or records[0]['scope'] != 'CURRENT_INPUT':
         return reply
     current = material['current']
@@ -8218,18 +8311,18 @@ def _decision_after_question(original, memo, prompt, draft, answer):
 
 def _setting_after_question(original, prompt, draft, answer):
     """Keep the stated concern without upgrading it to fear or guessing the missing detail."""
-    from .emlis_question import _CONCERN_ANSWER_FOREIGN_OR_NONFACT, _PLUS_UNSPECIFIED_ENVIRONMENT
+    from .emlis_question import _CONCERN_ANSWER_FOREIGN_OR_NONFACT, _PLUS_UNSPECIFIED_ENVIRONMENT, _setting_question
 
     memo = (original.get('memo') or '').strip()
     setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(memo)
     if (not setting or not setting['concern'] or original.get('emotions') != ['不安']
             or (original.get('memo_action') or '').strip()
-            or prompt != f'「{setting["topic"]}」について、どんなことが{setting["concern"]}ですか？'):
+            or prompt != _setting_question(setting)):
         return None
     if answer is None:
         return _receive_open_setting(original, draft, before_question=False)
     if not any(m[0] not in memo + answer for pattern in (
-            _UNWRITTEN_CONCERN, _UNWRITTEN_RECEPTION, re.compile(r'恐れ|深い懸念|正体|認められ|裏には'))
+            _UNWRITTEN_CONCERN, _UNWRITTEN_RECEPTION, re.compile(r'恐れ|深い懸念|正体|認められ|裏には|根底|が鍵|本当の理由|根本|記録されて'))
                for m in pattern.finditer(draft)):
         return None
     focus = re.fullmatch(
@@ -8241,13 +8334,19 @@ def _setting_after_question(original, prompt, draft, answer):
         return None
     degree = _selected_emotion_degree(original, '不安')
     topic = setting['topic']
+    if setting['change'] and not setting['with_koto']:
+        topic += 'こと'
     detail = focus['detail']
+    if setting['general']:
+        # A reply can narrow the topic without identifying its root cause.
+        return (f'{topic}{setting["general"]}、{degree}{setting["concern"]}なのですね。'
+                f'{detail}という点が気になっていることも、Emlisに伝わりました。')
     # Keep an explicit place without repeating its shorter name.
     if detail.startswith('職場で') and topic.endswith('職場'):
         detail = detail.removeprefix('職場で')
         lead = topic + 'で'
     else:
-        lead = topic + 'のことで、'
+        lead = topic + ('について、' if setting['change'] else 'のことで、')
     return (f'{lead}{detail}、{degree}{focus["feeling"]}なのですね。'
             'Emlisは、その不安が少しでも和らぐことを願っています。')
 
@@ -8415,11 +8514,14 @@ def _choice_after_question(original, question, draft, answer=None):
             observation = _bound_answer_observation(dict(asked_event=memo.rstrip('。．.'), current_answer=answer))
             if draft.startswith(observation):
                 follow = draft[len(observation):]
-        if answer and original.get('emotions') == ['不安'] and not (original.get('memo_action') or '').strip():
+        if not (original.get('memo_action') or '').strip():
             from .emlis_question import _ASSIGNED_ROLE_RESPONSE
 
             role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
-            if (role and question.prompt_private == f'「{role["role"]}」と聞いて、どんなことをイメージしましたか？'
+            asked_role = role and question.prompt_private == f'「{role["role"]}」と聞いて、どんなことをイメージしましたか？'
+            if asked_role and answer is None:
+                return _assigned_role_reception(memo, original, _top_level_text(draft) or '')
+            if (asked_role and answer and original.get('emotions') == ['不安']
                     and any(m[0] not in memo + answer for m in re.finditer(
                         r'喜び|うれし|嬉し|勇気|誇らし|楽しみ|前向き|希望|期待', follow or draft))):
                 # A heartbeat is not a positive appraisal. The person's answer

@@ -1748,3 +1748,40 @@ def test_stopped_thought_keeps_its_own_punctuation(saved_piece_db, monkeypatch, 
 def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action', [
+    ('今夜は早く寝よう', '駅で切符を買った。'),
+    ('今夜は早く寝よう。', '駅で切符を買った。'),
+    ('明日も頑張ろう', '植物に水をあげた。'),
+    ('明日はゆっくり休もう', '駅で切符を買った。'),
+    ('今日は疲れた。明日はゆっくり休もう', '駅で切符を買った。'),
+    ('今日は疲れた\n明日はゆっくり休もう', '駅で切符を買った。'),
+    ('今日は仕事が終わった。\n今夜は早く寝よう', ''),
+    ('今日はたくさん歩いた\n今夜は早く寝よう', '駅で切符を買った。'),
+    ('今日も頑張った\n明日も頑張ろう', ''),
+])
+def test_diary_plan_does_not_need_a_typed_stop(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('今日は疲れた\n明日はゆっくり休もう', '駅で切符を買った。', ['今日は疲れた', '明日はゆっくり休んだ']),
+    ('今日は疲れた\n明日はゆっくり休もう', '駅で切符を買った。', ['明日はゆっくり休もう', '今日は疲れた']),
+    ('明日は散歩しよう', '散歩した。', None),
+    ('明日はゆっくり休もう', '公園で少し休んだ。', None),
+    ('今日は疲れた\n今夜は早く寝よう', 'だから、駅で切符を買った。', None),
+    ('今日は疲れた\n今夜は早く寝ようか', '', None),
+    ('今日は疲れた\n今夜は早く寝ようと聞いた', '', None),
+    ('母が言った。\n今夜は早く寝よう', '', None),
+    ('今日は聞いた\n今夜は早く寝よう', '', None),
+    ('もし疲れたら\n今夜は早く寝よう', '', None),
+    ('資料を\n今夜は早く寝よう', '', None),
+    ('今日は疲れた\n今夜は早く寝よう！！', '', None),
+])
+def test_diary_plan_preserves_actor_modality_and_independent_action(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, action, draft, False,
+                               receive_questions=False)

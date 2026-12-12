@@ -1020,6 +1020,7 @@ def build_refined_meaning(request):
             and source.supplemental_update_operation == 'ADD' and not source.effective_round_sources
             and circumstance is None, 'piece_refined_question_binding')
     witnessed_concern = False
+    setting_detail = False
     if circumstance is not None:
         _validate_feeling_circumstance_source(source)
     if source.effective_round_sources:
@@ -1058,16 +1059,22 @@ def build_refined_meaning(request):
         _require(not re.search(r'訂正|撤回|ではなく|じゃなく|違います|違った', answer.answer_text_private),
                  'piece_refined_update_not_supported')
         from .emlis_question import witnessed_concern_answer_clauses
+        from .setting_concern import setting_concern_detail
+        record = json.loads(original.saved_original_json)
         witnessed_concern = bool(witnessed_concern_answer_clauses(answer.answer_text_private)
-            and bound_future_concern_source_topics(json.loads(original.saved_original_json)))
+            and bound_future_concern_source_topics(record))
+        # A first answer naming its own concern can stand beside the exact
+        # original topic. Never promote the possibility to an actual event.
+        setting_detail = (answer.round_index == 1
+            and setting_concern_detail(record, answer.answer_text_private) is not None)
         original_meaning = build_piece_source_meaning(original,
             expected_owner_id=request.expected_owner_id,
             expected_saved_input_id=request.expected_saved_input_id,
             expected_source_version=request.expected_source_version,
-            bound_complete_clause=circumstance is not None or witnessed_concern)
+            bound_complete_clause=circumstance is not None or witnessed_concern or setting_detail)
         supplemental = _supplemental_meaning(answer, original.owner_id,
             feeling_question_id=source.feeling_question_id,
-            bound_complete_clause=circumstance is not None or (
+            bound_complete_clause=circumstance is not None or setting_detail or (
                 self_understanding is not None and not answered_wish_clauses(source)),
             witnessed_concern=witnessed_concern)
     else:
@@ -1080,7 +1087,7 @@ def build_refined_meaning(request):
         else:
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
-    if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern:
+    if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern and not setting_detail:
         _require(all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None

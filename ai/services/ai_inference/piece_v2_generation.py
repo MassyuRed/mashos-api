@@ -659,14 +659,16 @@ _SHORT_MEMO_IMPRESSION = re.compile(
     r'|(?:いい|(?:よ|良|おいし|美味し)(?:かった|くない|くなかった)|(?:良|おいし|美味し)い)(?:です)?'
     r'|(?:すっきり|びっくり|がっかり|ほっと)し(?:た|ました))')
 
-# In a memo-only pair, an explicitly future intention is kept as written.
-# It cannot establish an action, fill in a location or supply a narrator.
+# Keep an intention in the author's own words. Its stem can rule out
+# dropping a related action, but never establishes a completed action.
+_SHORT_MEMO_PLAN_EVENT = r'[一-龥々ァ-ヴー]{1,24}が(?:終わった|始まった|済んだ)'
 _SHORT_MEMO_PLAN_CONTEXT = re.compile(
-    r'(?:[一-龥々ァ-ヴー]{1,24}が(?:終わった|始まった|済んだ)|'
+    rf'(?:{_SHORT_MEMO_PLAN_EVENT}|'
     r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?' + _SHORT_MEMO_STATE_PREDICATE + r')')
 _SHORT_MEMO_INTENTION = re.compile(
     r'(?:明日|来週|次|今度|今夜)(?:は|も)[、，,]?[ \t　]*(?:早く|少し|もう少し|また|ゆっくり)?'
-    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう)')
+    r'(?=(?P<stem>[一-龥々]{1,8}))'
+    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう|[見寝来着居出煮得]よう)')
 _SHORT_MEMO_INTERVAL = r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
 _SHORT_MEMO_INTERVAL_PAST = re.compile(_SHORT_MEMO_INTERVAL + _SHORT_MEMO_PAST_VERB)
 _SHORT_MEMO_RECENT = r'(?:昨日|今日|今朝|昨夜|先日)(?:は|も)[、，,]?[ \t　]*'
@@ -736,8 +738,6 @@ def _complete_short_diary_pair(sentences, arguments):
     context = first.removesuffix('。')
     if arguments[1] and _SHORT_MEMO_CONVERSATION.fullmatch(context):
         return True
-    if arguments[0] and _SHORT_MEMO_INTENTION.fullmatch(last):
-        return bool(_SHORT_MEMO_PLAN_CONTEXT.fullmatch(context))
     # Keep the author's open ending. No decision, answer, or addressee
     # can be supplied. A repeated nominal must already occur as a topic.
     if arguments[0]:
@@ -926,13 +926,32 @@ def _linked_thought_arguments(units, arguments):
     return tuple(resolved)
 
 
-def _complete_stopped_thought(line):
-    """Recognize a single written state, wish or intention. Keep its original punctuation."""
-    if not line.endswith(('。', '！', '!')) or re.search(r'[。！？!?\r\n]', line[:-1]):
+def _diary_plan_after(context, ending):
+    """Bind a written plan to a complete state or dated past event, never to reported speech."""
+    plan = _SHORT_MEMO_INTENTION.fullmatch(ending)
+    if not plan:
         return None
-    words = line[:-1]
-    if _SHORT_MEMO_INTENTION.fullmatch(words):
-        return words
+    context = context.removesuffix('。')
+    if _SHORT_MEMO_PLAN_CONTEXT.fullmatch(context):
+        return plan['stem']
+    if (_SHORT_MEMO_TIME_PAST.fullmatch(context)
+            and not context.endswith(('言った', '話した', '聞いた', '伝えた', '書いた', '読んだ'))):
+        return plan['stem']
+    recent = re.match(_SHORT_MEMO_RECENT, context)
+    if recent and re.fullmatch(_SHORT_MEMO_PLAN_EVENT, context[recent.end():]):
+        return plan['stem']
+    return None
+
+
+def _complete_single_thought(line):
+    """The field boundary can end an explicit plan. Preserve the original punctuation."""
+    stopped = line.endswith(('。', '！', '!'))
+    words = line[:-1] if stopped else line
+    plan = _SHORT_MEMO_INTENTION.fullmatch(words)
+    if plan:
+        return plan['stem']
+    if not stopped or re.search(r'[。！？!?\r\n]', words):
+        return None
     if _SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words):
         return _short_memo_written_argument(words, thought=True, memo_only=True)
     return None
@@ -956,7 +975,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         action = parts[1].strip() if len(fields) == 2 else ''
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(selected)
                            if (line := raw.strip()))
-        single = _complete_stopped_thought(selected) if not action_only else None
+        single = _complete_single_thought(selected) if not action_only else None
         if not paragraphs or (not single and (require_single_thought or all(line.endswith('。') for line in paragraphs))):
             return None
         # Read each sentence independently, including the final one if the
@@ -978,6 +997,10 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             # that every sentence in an unselected action can stay out.
             arguments = (single,) if single else tuple(
                 _short_memo_written_argument(sentence, thought=True, memo_only=True) for sentence in sentences)
+            if len(arguments) == 2 and arguments[0] and not arguments[1]:
+                plan_stem = _diary_plan_after(*sentences)
+                if plan_stem:
+                    arguments = (arguments[0], plan_stem)
             if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
                 arguments = _linked_thought_arguments(units, arguments)
                 if not arguments:

@@ -34,7 +34,7 @@ def _reading(choice):
     context = choice.condition.rstrip('。')
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
-        return context + '。'
+        return context if context.endswith(('！', '!')) else context + '。'
     if choice.paired_topic:
         return context + ('、' if choice.kind == 'availability_reason' else '。') + action + '。'
     if choice.setting:
@@ -190,7 +190,7 @@ def _appraisal_key(state):
 
 
 def _action_experience_contrast(topic, choices, records, scenes):
-    from .ordinary_choice_evidence import _action_experience, _WISH_TIME
+    from .ordinary_choice_evidence import _action_experience, _REACTION_TIME, _WISH_TIME
 
     states = [_action_experience(c.condition)[1]['state'] for c in choices]
     keys = [_appraisal_key(s).replace('しました', 'した').replace('なりました', 'なった')
@@ -199,7 +199,7 @@ def _action_experience_contrast(topic, choices, records, scenes):
         return None
     # Keep the time attached to the appraisal. Neither a timestamp nor a
     # temporal phrase in one field can date the other field's action.
-    first, second = [c.condition if _WISH_TIME.match(c.condition) else state
+    first, second = [c.condition if _WISH_TIME.match(c.condition) or _REACTION_TIME.match(c.condition) else state
                      for c, state in zip(choices, states, strict=True)]
     criterion = f'一方では「{first}」、もう一方では「{second}」と書いています。'
     selections = [records[c.record][1] for c in choices]

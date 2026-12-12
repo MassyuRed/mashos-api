@@ -115,6 +115,24 @@ def test_ask_which_part_of_the_setting_is_uncertain(natural_questions, qdb, monk
     ('妹の来週の司会が不安です。', '', None),
     ('妹が委員会で、初めて書記を任されました。', '', None),
     ('来月の異動が不安です。', '先輩に相談できるかが不安です。', None),
+    ('妹が来週の会議で司会をすることになりました。', '', None),
+    ('来週の会議で司会をすることになったら、胸が高鳴ると思う。', '', None),
+    ('委員会で書記を担当することになった。', '話し合いを記録する役だと思いました。', None),
+    ('通勤に時間がかかるので、新しい職場で働くことが不安です。', '', None),
+    ('新しい職場で働くことになって不安です。', '先輩に相談できるかが不安です。', None),
+    ('弟が新しい部署に異動することが心配です。', '', None),
+    ('新しい部署に異動することが心配でしたが、今は安心です。', '', None),
+    ('来月から別の会社に通うことになり、少し心配です。', '', '来月から別の会社に通うこと'),
+    ('来週から新しい職場で働くのが少し不安です。', '', '来週から新しい職場で働く'),
+    ('新しい学校に通うのが心配です。', '', '新しい学校に通う'),
+    ('朝礼で初めて司会をすることになって、とても不安です。', '', '朝礼で初めて司会をすること'),
+    ('委員会で書記を務めるのが不安です。', '', '委員会で書記を務める'),
+    ('妹が新しい会社で働くのが心配です。', '', None),
+    ('委員会で書記を務めるのが不安です。話を聞き取れるか心配だからです。', '', None),
+    ('新しい学校に通うことになったら、不安かもしれない。', '', None),
+    ('司会をしたいけれど、今は引き受けられない。', '', None),
+    ('来週の発表会で案内役をすることになった。', '', '案内役'),
+    ('読書会の記録係を担当することになりました。', '', '記録係'),
     ('仮に職場の会議で、初めて進行役を頼まれて胸が高鳴った。', '', None),
 ])
 def test_concrete_first_question_tracks_the_authors_own_missing_detail(
@@ -143,6 +161,9 @@ def test_concrete_first_question_tracks_the_authors_own_missing_detail(
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('memo,opening,clarification,draft,expected,unsupported', [
+    ('来月からの職場でうまくやれるか心配です。', '失敗を恐れているのですね。',
+     '先輩に相談できるかが心配です。', '先輩への相談が不安の根底にあるのですね。',
+     '先輩に相談できるかという点', '根底'),
     ('職場の会議で、初めて進行役を頼まれて胸が高鳴った。',
      '初めての重みと期待を感じます。', '意見を聞いて順番を決める役だと思いました。',
      'Emlisも、その高鳴りに心から喜びを感じています。', '意見を聞いて順番を決める役だと思った', '喜び'),
@@ -167,5 +188,130 @@ def test_first_clarification_preserves_selected_anxiety_without_assigning_a_moti
     result = run(answer(owner, user, started, clarification))
     assert result['state'] == 'COMPLETED' and run(owner.get(user, parent)) == result
     text = result['current_observation']['text']
-    assert expected in text and '不安' in text and unsupported not in text
+    assert expected in text and ('心配' if '心配' in memo else '不安') in text and unsupported not in text
     assert any(e['kind'] == 'ANSWER' and e['text'] == clarification for e in result['timeline'])
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,focus,fragment', [
+    ('来週の会議で、初めて司会をすることになりました。', '司会', '司会をすることにな'),
+    ('来週の会議で進行役を務めることになって、胸が高鳴りました。', '進行役', '胸が高鳴'),
+    ('来月から新しい職場で働くことになって、少し不安です。', '来月から新しい職場で働くこと', '少し不安'),
+    ('新しい部署に異動することが心配です。', '新しい部署に異動すること', '心配'),
+])
+def test_upcoming_change_is_not_a_success_or_an_inferred_motive(
+        natural_questions, monkeypatch, tier, memo, focus, fragment):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+
+    async def provider(material):
+        return NaturalReply('新しい挑戦を引き受けた喜びや、失敗への恐れがありますね。', QWEN_9B_NATURAL_ALIAS,
+                            material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == started
+    assert started['issued_count'] == int(tier != 'free')
+    text = started['current_observation']['text']
+    assert fragment in text and all(x not in text for x in ('喜び', '引き受け', '失敗', 'なりた'))
+    if tier == 'free':
+        assert started['pending_question'] is None
+        return
+    question = started['pending_question']
+    assert f'「{focus}」' in question['text']
+    skipped = run(owner.action(user, started['thread_id'], action='skip', expected_revision=started['revision'],
+                               idempotency_key='skip-change', question_id=question['question_id']))
+    assert skipped['state'] == 'COMPLETED' and run(owner.get(user, parent)) == skipped
+    text = skipped['current_observation']['text']
+    assert fragment in text and all(x not in text for x in ('喜び', '引き受け', '失敗', 'なりた'))
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,draft,expected,removed', [
+    ('妹が来週の会議で司会をすることになりました。',
+     '妹の成功を願っているからこその不安ですね。', '妹さんが来週の会議で司会をする', '成功'),
+    ('通勤に時間がかかるので、新しい職場で働くことが不安です。',
+     '新しい職場への期待と緊張が入り交じっていますね。', '通勤に時間がかかる', '期待'),
+])
+def test_change_keeps_the_other_person_and_an_explained_concern(
+        natural_questions, monkeypatch, tier, memo, draft, expected, removed):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+
+    async def provider(material):
+        return NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(owner.start(user, parent))
+    assert result['issued_count'] == 0 and result['state'] == 'COMPLETED'
+    assert run(owner.get(user, parent)) == result
+    text = result['current_observation']['text']
+    assert expected in text and '不安' in text and removed not in text
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('written,legacy', [
+    ('職場で一人にならないかが不安です。', True),
+    ('先輩に相談できるかが心配です。', True),
+    ('「職場で一人にならないかが不安です」と友達が言いました。', False),
+    ('先輩に相談できるかが心配ですか？', False),
+    ('もし転職するなら、職場で一人にならないかが不安です。', False),
+    ('妹が先輩に相談できるかが心配です。', False),
+])
+def test_setting_answer_does_not_rewrite_an_old_checkpoint_or_assume_a_speaker(
+        natural_questions, monkeypatch, tier, written, legacy):
+    from cocolon_meaning_experience_engine import emlis_answer_update, setting_concern
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+    from emlis_thread_service import _json, _request
+
+    user, parent, _, _ = natural_questions(tier=tier, memo='新しい職場が不安です。')
+
+    async def provider(material):
+        return NaturalReply('新しい職場のことをお話しくださったのですね。',
+                            QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    with monkeypatch.context() as prior:
+        if legacy:
+            prior.setattr(emlis_answer_update, 'setting_concern_detail', lambda *_: None)
+            prior.setattr(setting_concern, 'setting_concern_detail', lambda *_: None)
+        completed = run(answer(owner, user, started, written))
+    assert completed['answer_saved'] and not completed['meaning_updated']
+    saved = run(owner.store.read(user, input_id=parent))
+    checkpoint, = [e['payload'] for e in saved['events'] if e['kind'] == 'MEANING_UPDATE']
+    restored = emlis_answer_update.prepare_emlis_meaning(_request(saved, checkpoint_ref=checkpoint['checkpoint_id']))
+    assert _json(restored.checkpoint) == checkpoint and not restored.accepted_nuclei
+    assert run(owner.get(user, parent)) == completed
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('memo,earlier,old,new', [
+    ('来週の会議で、初めて司会をすることになりました。', '前回の会議で司会をしました。',
+     '司会をした', '初めて司会をすることになって、とても不安'),
+    ('新しい部署に異動することが心配です。', '前に別の部署に異動したとき、少し不安でした。',
+     '別の部署に異動したときは少し不安', '新しい部署に異動することがとても心配'),
+])
+def test_history_before_transition_question_keeps_two_occasions_separate(
+        natural_questions, qdb, monkeypatch, tier, memo, earlier, old, new):
+    import json
+    from test_emlis_natural_reply_application import insert_past
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    history = insert_past(qdb, user, earlier, days=2)
+    for entry, strength in ((parent, 'strong'), (history, 'weak')):
+        assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+            [entry, ['不安'], json.dumps([dict(type='不安', strength=strength)])])
+
+    async def provider(material):
+        return NaturalReply('10日前の成功体験が不安につながったのでしょう。', QWEN_9B_NATURAL_ALIAS,
+                            material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    started = run(owner.start(user, parent))
+    assert started['issued_count'] == 1 and run(owner.get(user, parent)) == started
+    text = started['current_observation']['text']
+    assert old in text and new in text and '成功体験' not in text and '10日前' not in text

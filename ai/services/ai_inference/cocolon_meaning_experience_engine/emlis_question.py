@@ -17,6 +17,9 @@ from emlis_ai_grounded_observation_plan import (
 from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 
 from .emlis_thread_contracts import EmlisClarificationV1, EmlisQuestionDecisionV1
+from .setting_concern import (
+    _ASSIGNED_ROLE_NAME, _FIRST_TIME_ROLE, _ROLE_OCCASION, _PLUS_UNSPECIFIED_ENVIRONMENT, _setting_question,
+)
 from .emlis_thread_source import AdmittedEmlisThread, identity
 
 # Selection reads the same original for both paid plans. Issuance and
@@ -71,16 +74,17 @@ _PLUS_RECEIVED_TIME_LINK = (
     r"(?:(?:あと|後|場面)で[、，,]?|(?:とき|時|際|直後|あと|後|瞬間|途端)(?:には|に|は)?[、，,]?)"
 )
 # A physical response alone does not say what the new role meant to the writer.
-_ASSIGNED_ROLE_NAME = (
-    r"(?:進行役|司会者?|案内役|まとめ役|世話役|代表|リーダー|責任者|"
-    r"指揮者|発表者|実行委員|書記|幹事|審査員|委員長|議長|副代表|部長|主将|班長|座長|"
-    r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))")
+_ROLE_REQUEST = r"(?:を(?:頼まれ|任され|依頼され)|に指名され)"
+_ROLE_ARRANGEMENT = r"を(?:する|務める|担当する)ことにな(?:っ(?=た|て)|り(?=ました))"
+_RECEIVED_ROLE_CONTEXT = (
+    r"[^。！？、，,「」『』はがも\s]{1,26}?(?:の|(?:で|から|に)[、，,]?[ \t\u3000]*)"
+    rf"(?={_FIRST_TIME_ROLE}{_ASSIGNED_ROLE_NAME}{_ROLE_REQUEST})")
 _ASSIGNED_ROLE_EVENT = re.compile(
     r"(?:(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*)?"
     r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
-    r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:の|(?:で|から|に)[、，,]?[ \t\u3000]*))?(?:初めて[、，,]?[ \t\u3000]*)?"
+    rf"(?:{_ROLE_OCCASION}|{_RECEIVED_ROLE_CONTEXT})?{_FIRST_TIME_ROLE}"
     rf"(?P<role>{_ASSIGNED_ROLE_NAME})"
-    r"(?:を(?:頼まれ|任され|依頼され)|に指名され))")
+    rf"(?:{_ROLE_REQUEST}|(?P<arranged>{_ROLE_ARRANGEMENT})))")
 _ASSIGNED_ROLE_ALONE = re.compile(_ASSIGNED_ROLE_EVENT.pattern + r"(?:た|ました)[。．.]?")
 _ASSIGNED_ROLE_RESPONSE = re.compile(
     _ASSIGNED_ROLE_EVENT.pattern +
@@ -112,7 +116,8 @@ _NAMED_REASON_MENTION = re.compile(_NAMED_REASON_LEAD)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
 _PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され|依頼され|指名され)"
-_PLUS_RECEIVED_EVENT = re.compile(rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}")
+_PLUS_RECEIVED_EVENT = re.compile(
+    rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}|{_ASSIGNED_ROLE_NAME}{_ROLE_ARRANGEMENT}")
 _PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}(?:た|ました)$")
 _PLUS_OWNED_RECEIPT = re.compile(
     r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)の[^はがも、，,。．.!！?？「」『』\r\n]{1,30}に(?:連絡|返事|返信)が来(?:た|ました)$")
@@ -131,19 +136,6 @@ _FUTURE_TOPIC = r"(?:先の未来|未来|将来|今後|これから|この先|(?
 _UNSPECIFIED_FUTURE = re.compile(
     rf"(?P<topic>{_FUTURE_TOPIC})(?:のこと)?(?:が|は|については?)"
     r"(?:まだ|少し|とても|ずっと|漠然と){0,2}不安(?:だから(?:だ|です|だと思う)|だ|です|なんです|がある)?"
-)
-_PLUS_UNSPECIFIED_ENVIRONMENT = re.compile(
-    r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?)?"
-    r"(?P<topic>(?:(?:(?:明日|明後日|来週|来月|来年|次|今度|週末)(?:から)?|今後|これから)の)?(?:今の|新しい|初めての)?"
-    r"(?:(?:職場|学校|クラス|部署|チーム|部活|異動先|転勤先|転校先|配属先|転職先)"
-    r"(?:の(?:環境|雰囲気|人間関係|クラス|部署|仕事))?|環境|人間関係|役割|面接|試験|発表|発表会|研修|会議|プレゼン|説明会|出張|大会|"
-    r"仕事|転職|異動|転勤|配属|進学|入学|入社|就職|引っ越し|引越し|"
-    rf"(?:(?:職場|学校|会議|研修|発表会|式典|チーム|部活)の)?{_ASSIGNED_ROLE_NAME}))"
-    r"(?:のこと)?(?:(?:が|は|に(?:ついては?)?|(?:を|について)考えると)[、，,]?|[、，,]|"
-    r"(?P<general>でうまく(?:やれる|やっていける)か(?:どうか)?)[、，,]?)"
-    r"(?:少し|ちょっと|とても|すごく|かなり|漠然と|なんだか|なんとなく)?"
-    r"(?:(?P<concern>不安|心配)(?:を感じて(?:いる|います)|です|だ|なんです|があります|がある|にな(?:る|ります|っている|っています)|"
-    r"で(?:たまら|仕方が?|しかたが?|しょうが)(?:ない(?:です)?|ありません))?|気になって(?:いる|います))[。．.!！]?"
 )
 _THINKING_ABOUT_FUTURE = re.compile(
     rf"(?:(?P<topic>{_FUTURE_TOPIC})(?:のこと)?|先のこと)(?:を|について)(?:考えた|考えていた|考えました)"
@@ -562,10 +554,7 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
             and not (fields.get('memo_action') or '').strip()):
         setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
         if setting:
-            concern = setting['concern']
-            question = f'どんなことが{concern}ですか？' if concern else 'どんなことが気になっていますか？'
-            focus = (setting[0].rstrip('。．.!！'), 'environment',
-                     f'「{setting["topic"]}」について、{question}')
+            focus = (setting[0].rstrip('。．.!！'), 'environment', _setting_question(setting))
     if focus is None:
         return None
     anchor, kind, prompt = focus
