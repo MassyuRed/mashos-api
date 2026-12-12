@@ -5570,6 +5570,22 @@ _FREE_EVENING_ACTION = re.compile(
 _FREE_INFERRED_EVENING_CALM = re.compile(
     r'(?:\A|[。！？\r\n])\s*夜[には][^。！？\r\n]{1,70}(?:穏やか|落ち着|ほっと|安心|気持ちを整理)'
     r'[^。！？\r\n]{1,30}。')
+_FREE_EVENING_RETURN = re.compile(
+    r'(?P<action>夜(?:には|に|は)[、，]?(?P<place>[^はがもを。！？、，「」『』\s]{1,20}で)?'
+    r'(?P<box>返却(?:箱|ポスト)[へに])?(?P<item>本|絵本|雑誌|資料|図書|小説)を'
+    r'(?P<verb>(?:返却(?:箱|ポスト)[へに])?入れ|返し|返却し))ました')
+
+
+def _return_given_a_feeling(action, visible):
+    """A paraphrase may call a deposit a return and omit the word 夜."""
+    if not action or (not action['box'] and action['verb'] == '入れ'):
+        return False
+    place = re.escape(action['place'] or '')
+    return re.search(
+        rf'(?:\A|[。！？\r\n])\s*(?:{place})?{action["item"]}を(?:返却した|返した|返却(?:箱|ポスト)[へに]入れた)'
+        r'(?:こと|とき|時|後|あと)(?:も|に|で|は)?[、，]?(?:一日の(?:締めくくり|終わり)として)?'
+        r'(?:少し|心が)?(?:穏やかに感じ(?:られ)?た|穏やかな気持ちにな(?:っ|れ)た|ほっとした|安心した|落ち着いた)'
+        r'(?=ことと|のでしょう|のですね|んですね|のだと|ようです|と思|でしょう|。)', visible)
 
 
 def _preserve_free_timed_feelings_and_evening_action(reply, original, visible):
@@ -5581,10 +5597,11 @@ def _preserve_free_timed_feelings_and_evening_action(reply, original, visible):
     memo = (original.get('memo') or '').strip()
     action = (original.get('memo_action') or '').strip().removesuffix('。')
     feelings = _FREE_TIMED_FEELINGS.fullmatch(memo)
-    evening = _FREE_EVENING_ACTION.fullmatch(action)
+    returned = _FREE_EVENING_RETURN.fullmatch(action)
+    evening = _FREE_EVENING_ACTION.fullmatch(action) or returned
     if (feelings is None or evening is None or _INITIAL_AUTHORED_CALM.search(memo + action)
             or not source_context_allows_finite_hints(*feelings.groups(), action)
-            or not _FREE_INFERRED_EVENING_CALM.search(visible)):
+            or not (_FREE_INFERRED_EVENING_CALM.search(visible) or _return_given_a_feeling(returned, visible))):
         return reply
     received = (f"昨日は、{feelings['past']}のですね。今朝、{feelings['activity']}たら、"
                 f"{feelings['result']}と聞いて、その喜びがEmlisにも伝わってきました。")
@@ -6533,6 +6550,10 @@ def _preserve_initial_feeling_boundaries(text, original, written, source_text, *
 
 
 _LISTENER_PARTICLE_GAP = re.compile(r'Emlis[ \t\u3000]+(?=[もは][、，]?その(?:喜び|うれしさ|嬉しさ)を)')
+_VISIT_INTERVAL_AS_FEELING = re.compile(
+    r'(?<=。)\s*(?:その(?:瞬間|とき|時)の)?(?:「久しぶり」|久しぶり)'
+    r'(?P<claim>(?:という|の)(?:感覚|気持ち|感情))'
+    r'(?:と[、，]?[^。！？「」『』\r\n]{1,36})?[、，]Emlis[ \t]*(?:も|は)(?:よく)?(?:分|わ)かります。\Z')
 _FIRST_SHARED_RESULT = re.compile(
     r'(?P<topic>[^。！？、，「」『』\s]{2,54}[がに])初めて(?P<result>(?:[^。！？、，「」『』\s]{1,15}が)?'
     r'(?:そろっ|揃っ|咲い|実っ))て[、，]?(?:嬉し|うれし)かった(?:です)?')
@@ -6568,10 +6589,21 @@ def _free_listener_voice(reply, request, original):
         if ('初めて' in memo and _LISTENER_PARTICLE_GAP.match(follow.lstrip())
                 and _LISTENER_PARTICLE_GAP.match(visible[len(first) + 1:].lstrip())):
             return replace(reply, text=first + '。' + _LISTENER_PARTICLE_GAP.sub('Emlis', follow, count=1))
-    elif (original.get('emotions') == ['悲しみ'] and not action and _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo + '。')
-          and visible.endswith('その気持ち、Emlis もよく分かります。')):
-        return replace(reply, text=text.removesuffix('その気持ち、Emlis もよく分かります。') +
-                       'そのときのお気持ちも、Emlisに伝わりました。')
+    elif original.get('emotions') == ['悲しみ'] and not action:
+        visit = _FREE_REMEMBERED_AFTER_VISIT.fullmatch(memo + '。')
+        if not visit:
+            return reply
+        closing = 'そのときのお気持ちも、Emlisに伝わりました。'
+        if visible.endswith('その気持ち、Emlis もよく分かります。'):
+            return replace(reply, text=text.removesuffix('その気持ち、Emlis もよく分かります。') + closing)
+        # Keep the grounded visit and memory. 久しぶりに modifies the visit,
+        # not the name of a second feeling alongside the author's sadness.
+        interval = _VISIT_INTERVAL_AS_FEELING.search(text)
+        if (interval and visible.startswith(interval['claim'], interval.start('claim'))
+                and visit['visit'].startswith('久しぶりに') and '久しぶり' not in visit['memory']
+                and all(word in visible[:interval.start()] for word in
+                        (visit['visit'][:-1] + 'って', visit['memory'], visit['feeling'].removesuffix('かった')))):
+            return replace(reply, text=text[:interval.start()] + closing)
     return reply
 
 
