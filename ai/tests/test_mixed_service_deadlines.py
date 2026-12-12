@@ -351,3 +351,15 @@ def test_quiet_collection_closes_early_but_a_burst_can_keep_growing(monkeypatch)
     assert abs(clock[0] - 20.22) < .0001
     gate._collect(group, 20.22)
     assert len(calls) == 5
+
+
+def test_piece_burst_leaves_boundary_for_short_free():
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    assert not q.keep_piece_quartets()
+    q.serving_lane = 'compact'
+    assert q.keep_piece_quartets()
+    q.serving_lane = 'ordinary_free'
+    q.waiting = [ticket('compact', count=20), ticket('plus', count=8)]
+    assert q.keep_piece_quartets()
+    q.waiting.pop(0)
+    assert not q.keep_piece_quartets()

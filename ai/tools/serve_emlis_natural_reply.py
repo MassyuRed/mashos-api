@@ -3100,6 +3100,13 @@ class _GenerationQueue:
                 return piece
         return min(foreground, key=self._foreground_rank)
 
+    def keep_piece_quartets(self):
+        # A single wide Piece forward can consume the second short Free
+        # turn. Leave a scheduling boundary between quartets in a burst.
+        with self.condition:
+            return self.mixed_service_deadlines and (
+                self.serving_lane == 'compact' or any(row.lane == 'compact' for row in self.waiting))
+
     def note_completed_piece_quartet(self):
         # Caller owns the GPU lease and all four independent rows reached EOS.
         self.completed_piece_quartet = time.monotonic()
@@ -3522,7 +3529,10 @@ class _NaturalPairGate:
         if not (isinstance(self.gpu_lock, _GenerationQueue) and self.gpu_lock.mixed_service_deadlines):
             self.condition.wait_for(lambda: len(group) == self.max_rows, max(0, until - time.monotonic()))
             return
-        while len(group) < self.max_rows:
+        while len(group) < self.max_rows and (self.open_group is None or self.open_group is group):
+            if (len(group) == 4 and self.profile == 'piece' and self.max_rows > 4
+                    and self.open_group is None):
+                break
             size = len(group)
             remaining = until - time.monotonic()
             if remaining <= 0 or not self.condition.wait_for(lambda: len(group) > size, min(.080, remaining)):
@@ -3539,7 +3549,9 @@ class _NaturalPairGate:
                 group = []
                 self.open_group = group
             group.append((messages, ticket, admit_by))
-            if len(group) == self.max_rows:
+            if (len(group) == self.max_rows
+                    or (self.profile == 'piece' and self.max_rows > 4 and len(group) == 4
+                        and isinstance(self.gpu_lock, _GenerationQueue) and self.gpu_lock.keep_piece_quartets())):
                 self.open_group = None
             if not leader:
                 self.condition.notify_all()

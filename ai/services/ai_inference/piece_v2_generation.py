@@ -352,7 +352,9 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
             or outcome.artifact_plan is None or outcome.source_meaning is None):
         if (type(source) is PieceSourceSnapshot and model_candidate is not None
                 and layout_fit_max_characters is None and requested_format in (None, 'short_essay')
-                and outcome.reason_codes == ('source_line_mid_sentence',)
+                and (outcome.reason_codes == ('source_line_mid_sentence',)
+                     or (outcome.reason_codes == ('unresolved_reference',)
+                         and _SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             fallback = saved_original_short_memo_piece(source)
@@ -489,10 +491,11 @@ _SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
 # A line break can also end a plain past account. Require an overt case
 # argument and an inflected stem, not just a final た or だ. Keep the noun
 # for comparison with the action field; this never licenses a rewrite.
-_SHORT_MEMO_PLAIN_PAST = re.compile(
-    r'(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへとでが][ \t　]*'
+_SHORT_MEMO_PAST_VERB = (
     r'(?:[一-龥々]{1,8}(?:[いっしえけげせぜてねべめれきぎり]た|[いん]だ|'
     r'わった|ってきた)|[見寝来着居出煮得]た)\Z')
+_SHORT_MEMO_PLAIN_PAST = re.compile(
+    r'(?P<argument>[一-龥々ァ-ヴー]{1,24})[をにへとでが][ \t　]*' + _SHORT_MEMO_PAST_VERB)
 # A diary paragraph can end in a present feeling, a wish (including its
 # negative) or a contracted aspect. This only admits literal retention.
 # Require a stem so that a stranded particle or a bare たい cannot finish it.
@@ -507,16 +510,49 @@ _SHORT_MEMO_BARE_END = re.compile(
     r'[はがもをにへと](?:[てで]?みたい|(?:て|んで)(?:る|ない))(?:です)?\Z')
 # In a diary a state can stand alone without a copula or final stop. Match
 # the whole statement, not a suffix on an unfinished object or a question.
-# This is limited to retaining written thoughts, never evidence of an action.
-_SHORT_MEMO_STATE = re.compile(
-    r'(?!.*(?:何|なに|なん)(?:が|は))'
-    r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
+# A trailing ellipsis follows an already complete state. It remains part of
+# the original text, as does any negation or inability to decide. This is
+# limited to retaining written thoughts, never evidence of an action.
+_SHORT_MEMO_STATE_PREDICATE = (
     r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
     r'(?:(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
     r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
-    rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠|怖|こわ|つら|辛|しんど)'
+    rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠た?|怖|こわ|つら|辛|しんど)'
     r'(?:い|かった|くない|くなかった)(?:です)?'
-    r'|(?:疲れ|ほっとし)(?:た|ました))')
+    r'|気(?:持ち|分)が?いい(?:です)?'
+    r'|決められ(?:ない(?:です)?|ません)'
+    r'|(?:疲れ|ほっとし)(?:た|ました))…{0,2}')
+_SHORT_MEMO_STATE = re.compile(
+    r'(?!.*(?:何|なに|なん)(?:が|は))'
+    r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
+    + _SHORT_MEMO_STATE_PREDICATE)
+
+# In a memo-only pair, an explicitly future intention is kept as written.
+# It cannot establish an action, fill in a location or supply a narrator.
+_SHORT_MEMO_PLAN_CONTEXT = re.compile(
+    r'(?:[一-龥々ァ-ヴー]{1,24}が(?:終わった|始まった|済んだ)|'
+    r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?' + _SHORT_MEMO_STATE_PREDICATE + r')')
+_SHORT_MEMO_INTENTION = re.compile(
+    r'(?:明日|来週|次|今度|今夜)(?:は|も)[、，,]?[ \t　]*(?:早く|少し|もう少し|また|ゆっくり)?'
+    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう)')
+_SHORT_MEMO_INTERVAL_PAST = re.compile(
+    r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
+    + _SHORT_MEMO_PAST_VERB)
+_SHORT_MEMO_LOCAL_MOTION = re.compile(
+    r'(?:初めて|久しぶりに|今日|昨日|今朝|先日)[、，,]?[ \t　]*ここを(?:歩いた|走った|通った|散歩した)。')
+
+
+def _complete_short_diary_pair(sentences, arguments):
+    if len(sentences) != 2:
+        return False
+    first, last = sentences
+    if arguments[0] and _SHORT_MEMO_INTENTION.fullmatch(last):
+        return bool(_SHORT_MEMO_PLAN_CONTEXT.fullmatch(first.removesuffix('。')))
+    # Only ここを as the path of an already written motion followed by
+    # a standalone state. Never resolve it to a named place or allow a
+    # second reference, attributed feeling or additional clause.
+    return bool((_SHORT_MEMO_LOCAL_MOTION.fullmatch(first) or _SHORT_MEMO_INTERVAL_PAST.fullmatch(first))
+                and re.fullmatch(_SHORT_MEMO_STATE_PREDICATE + r'[！!]?', last))
 
 
 def _short_memo_written_argument(sentence, *, thought=False):
@@ -631,7 +667,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
             return None
         arguments = tuple(_short_memo_written_argument(sentence, thought=True) for sentence in sentences)
-        if not all(arguments) or _role_bindings(memo):
+        if not all(arguments) and (action or not _complete_short_diary_pair(sentences, arguments)):
+            return None
+        if _role_bindings(memo):
             return None
         if action and not _independent_short_memo_action(source, memo, action, arguments):
             return None
