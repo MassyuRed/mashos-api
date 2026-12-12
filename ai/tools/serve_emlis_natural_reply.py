@@ -460,7 +460,7 @@ def semantic_free_text_tokens(prefix, batch, sent, blocked, invalid_json_tokens=
 
 def _if_output_schema(material):
     """Constrain only the versioned IF protocol; the IF owner admits meaning."""
-    if (set(material) != {'model_schema', 'base_map_kind', 'branch_point_ref', 'anchors',
+    if (set(material) - {'reflection_answers'} != {'model_schema', 'base_map_kind', 'branch_point_ref', 'anchors',
             'fields', 'requested_candidate_count', 'constraints_confirmed'}
             or material['model_schema'] != IF_CANDIDATE_SCHEMA
             or material['base_map_kind'] != 'DERIVED_AI_MAP_ANCHOR'
@@ -479,6 +479,17 @@ def _if_output_schema(material):
         anchors.append(anchor['node_ref'])
     if len(set(anchors)) != len(anchors):
         raise ValueError('if_material_invalid')
+    if 'reflection_answers' in material:
+        rows = material['reflection_answers']
+        if type(rows) is not list or not 1 <= len(rows) <= 3:
+            raise ValueError('if_material_invalid')
+        for row in rows:
+            if (type(row) is not dict or set(row) != {'anchors', 'text'}
+                    or type(row['text']) is not str or not row['text'].strip() or len(row['text']) > 2000
+                    or '\x00' in row['text'] or type(row['anchors']) is not list or not row['anchors']
+                    or not all(type(ref) is str and ref in anchors for ref in row['anchors'])
+                    or len(set(row['anchors'])) != len(row['anchors'])):
+                raise ValueError('if_material_invalid')
     fields = []
     for index, field in enumerate(material['fields'], 1):
         if (type(field) is not dict or set(field) != {'field', 'source_role', 'purpose', 'text'}

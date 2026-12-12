@@ -826,6 +826,11 @@ BRANCH_INTENTに「行事が終わる前に」などの期限があれば、提�
 '''
 
 
+_IF_IMAGINED_SELF = '''
+三つのifでは、それぞれの選び方を重ねていく自分を想像できるようにします。行動、役割の捉え方、環境のどこを変えるかは、本人の言葉と条件から選びます。三分類に固定しません。
+AI案の各scenarioのlabelは必ず「〜する自分」「〜を大切にする自分」のように、末尾を「自分」にします。単発の手順名は避け、その選び方を続けたとき、何を大切にし、どう関わる自分かを短く描きます。choiceにはそれを体験する一場面を、実際に使える短い言葉や具体的な手段を含めて書きます。三案のどれでも本人の意向を実際に試せるようにします。例えば本人の意向が「伝えたい」なら、三案とも誰に何をどう伝えるかまでをchoiceに含めます。待つだけ、準備するだけで終えません。本人案のlabelとUSER_CHOICEは原文を保ちます。
+相手の反応、本人の好み、そうなりたいか、実際に行うかは決めません。条件を守って異なる三つの案にできなければ、同じ案を言い換えずclarificationで確認します。'''
+
 _IF_MODEL_ACTIONABILITY = '''AIが考える案では、本人が取れる具体的な最初の行動とその手段をSIMULATED_EXTENSIONに書きます。「届けたい」を「届ける」のように言い直すだけでは、手段になりません。期限が書かれていれば、中心の行動をその期限の前に実行する手順にします。相手の都合や、間に合うかどうかはUNKNOWNに残します。
 見出しは提案した手順に沿って付けます。元のマップで実行済みの行動を、今回の手順や見出しに付け足しません。本人が書いた案の全文と、本人が示した条件は保ちます。
 
@@ -908,6 +913,9 @@ def prepare_if_model_request(request, *, response=None):
         if len(choices) < request.requested_candidate_count:
             # Keep the exact prior prompt for receipts from operations already reserved.
             instructions = (_IF_MODEL_ACTIONABILITY + instructions[0], *instructions)
+        if request.requested_candidate_count == 3 and len(choices) < 3:
+            # Retain the old message variants for replay of an already bound operation.
+            instructions = ('三つのifでは、最初にBRANCH_INTENTを読み、三案すべてでその意向をどう実行するかを具体化します。制約だけを守る案では不十分です。AI案のlabelは最後を「自分」で結びます。\n' + instructions[0] + _IF_IMAGINED_SELF, *instructions)
         for instruction in instructions:
             messages = [dict(role='system', content=instruction), dict(role='user', content=_json(material))]
             request_ref = 'analysis-if-request:' + commitment([if_request_binding(request), seed, messages])[7:]

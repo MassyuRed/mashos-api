@@ -109,6 +109,7 @@ def test_model_choices_keep_separate_hypothetical_identity_and_same_saved_bytes(
     req = request(count=count)
     before = (req.base_projection_json, req.base_private_evidence_json)
     prepared = if_route.prepare_if_model_request(req)
+    assert ('選び方を重ねていく自分' in prepared.messages()[0]['content']) == (count == 3)
     assert type(prepared) is AnalysisIfModelPrepared
     result = if_route.admit_if_model_response(prepared, response(prepared))
     assert result.status is EngineStatus.GENERATED, result.reason_codes

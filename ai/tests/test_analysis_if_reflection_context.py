@@ -57,7 +57,13 @@ async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(sa
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
 
     async def propose(prepared):
+        from ai.tools.serve_emlis_natural_reply import semantic_output_schema, _if_output_schema
+        assert semantic_output_schema(prepared.messages())['properties']['scenarios']['maxItems'] == 1
         material = json.loads(prepared.messages()[1]['content'])
+        for rows in ([], [dict(anchors=['n999'], text='別の場面')], [dict(anchors=['n1'], text=' ')],
+                     [dict(anchors=['n1', 'n1'], text='重複')], material['reflection_answers'] * 4):
+            with pytest.raises(ValueError, match='if_material_invalid'):
+                _if_output_schema(dict(material, reflection_answers=rows))
         assert material['reflection_answers'] == [dict(anchors=['n1'], text=RELEVANT_ANSWER)]
         assert QUESTION not in prepared.messages_json and UNRELATED_ANSWER not in prepared.messages_json
         assert set(field['purpose'] for field in material['fields']) == {'BRANCH_INTENT', 'CONSTRAINT'}

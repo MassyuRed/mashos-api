@@ -171,6 +171,11 @@ from test_emlis_q2_application import answer, run
     ('私が仕事を頼まれました。少し不安です。', '', '「私が仕事を頼まれた」という場面で、どんなことが心に残りましたか？'),
     ('先輩にも仕事を頼まれました。少し不安です。', '', '先輩にも仕事を頼まれたとき、どんなことが心に残りましたか？'),
     ('私が当番を断ったことを後悔しています。', '', '「私が当番を断ったこと」を後悔しているのは、どんな理由からですか？'),
+    ('応募を見送ったのに、なぜか安心しました。', '', '「なぜか安心しました」という気持ちについて、何か思い当たることはありますか？'),
+    ('そのとき、なぜか嬉しかった。', '練習風景の写真を見た。', '練習風景の写真を見たときの「なぜか嬉しかった」という気持ちについて、何か思い当たることはありますか？'),
+    ('先生に「無理しないで」と言われて、なぜか嬉しかった。', '', '「無理しないで」という言葉を、どう受け取りましたか？'),
+    ('予定を確認してから返事をすればよかった。', '休日出勤を引き受けました。', '返事をしたとき、予定のことは頭にありましたか？'),
+    ('予定を確認してから返事をすればよかった。', '残業を引き受けました。', '返事をしたとき、予定のことは頭にありましたか？'),
 ])
 @pytest.mark.parametrize('operation', ('answer', 'skip', 'free'))
 def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, monkeypatch, memo, action, expected, operation):
@@ -364,6 +369,10 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
     ('試験に受かりました。とてもうれしかったです。', ''),
     ('試験に受かりました。なぜか寂しかったです。', '友人と離れるからです。'),
     ('妹が試験に受かりました。なぜか寂しかったです。', ''),
+    ('無事に帰れたので安心しました。', ''),
+    ('練習風景の写真を見たとき、嬉しかった。', ''),
+    ('妹はなぜか安心した。', ''),
+    ('予定を確認してから返事をすればよかった。', '上司に休日出勤を頼まれた。'),
 ])
 def test_does_not_infer_an_open_meaning_from_a_known_cause_or_someone_else(natural_questions, monkeypatch, qdb, memo, action):
     user, entry, _, _ = natural_questions(tier='plus', memo=memo)

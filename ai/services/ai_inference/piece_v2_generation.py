@@ -717,9 +717,12 @@ def _qualified_short_thought(line):
 
 
 # Distinguish a written conversation partner from a report of what
-# someone said. Require a time and an unmodified, unnamed relationship.
+# someone said. Only an unnamed relationship, optionally preceded by a time, identifies the partner.
 _SHORT_MEMO_CONVERSATION = re.compile(
-    rf'(?:{_SHORT_MEMO_RECENT}|{_SHORT_MEMO_INTERVAL})(?:{_ROLE}|友達|友だち|家族)と話し(?:た|ました)')
+    rf'(?:{_SHORT_MEMO_RECENT}|{_SHORT_MEMO_INTERVAL})?(?P<partner>{_ROLE}|友達|友だち|家族)と話し'
+    rf'(?:た|ました|て[、，,]?[ \t　]*(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}安心し(?:た|ました)))')
+_SHORT_MEMO_CONVERSATION_WISH = re.compile(
+    rf'(?:{_SHORT_MEMO_NEXT})?(?:また|もう一度|もっと)?(?P<partner>{_ROLE}|友達|友だち|家族)と話し(?:たい|たくない)(?:な|です)?')
 _SHORT_MEMO_POTENTIAL = r'[一-龥々]{1,8}(?:[えけげせてねべめれ]る|られる|できる)'
 _SHORT_MEMO_HOPE = re.compile(
     rf'(?:{_SHORT_MEMO_NEXT})?(?:また|もう一度)?'
@@ -736,8 +739,6 @@ def _complete_short_diary_pair(sentences, arguments):
         return False
     first, last = sentences
     context = first.removesuffix('。')
-    if arguments[1] and _SHORT_MEMO_CONVERSATION.fullmatch(context):
-        return True
     # Keep the author's open ending. No decision, answer, or addressee
     # can be supplied. A repeated nominal must already occur as a topic.
     if arguments[0]:
@@ -779,6 +780,9 @@ def _short_memo_written_argument(sentence, *, thought=False, memo_only=False):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
+    if thought and memo_only and (conversation := (_SHORT_MEMO_CONVERSATION.fullmatch(line)
+                                                  or _SHORT_MEMO_CONVERSATION_WISH.fullmatch(line))):
+        return conversation['partner']
     if (not line or re.search(r'[。！？!?「」『』"“”]', line)
             or _DEPENDENT_START.search(line) or _REFERENCE.search(line)
             or _OMITTED_ACCOUNT_QUESTION.search(line) or _OMITTED_LEXICAL_SCOPE.search(line)
@@ -928,11 +932,11 @@ def _linked_thought_arguments(units, arguments):
 
 def _diary_plan_after(context, ending):
     """Bind a written plan to a complete state or dated past event, never to reported speech."""
-    plan = _SHORT_MEMO_INTENTION.fullmatch(ending)
+    plan = _SHORT_MEMO_INTENTION.fullmatch(ending.removesuffix('。'))
     if not plan:
         return None
     context = context.removesuffix('。')
-    if _SHORT_MEMO_PLAN_CONTEXT.fullmatch(context):
+    if _SHORT_MEMO_PLAN_CONTEXT.fullmatch(context) or _SHORT_MEMO_SENSATION.fullmatch(context):
         return plan['stem']
     if (_SHORT_MEMO_TIME_PAST.fullmatch(context)
             and not context.endswith(('言った', '話した', '聞いた', '伝えた', '書いた', '読んだ'))):
@@ -952,7 +956,9 @@ def _complete_single_thought(line):
         return plan['stem']
     if not stopped or re.search(r'[。！？!?\r\n]', words):
         return None
-    if _SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words):
+    if (_SHORT_MEMO_STATE.fullmatch(words) or _SHORT_MEMO_PLAIN_END.search(words)
+            or _SHORT_MEMO_SENSATION.fullmatch(words) or _qualified_short_thought(words)
+            or _SHORT_MEMO_CONVERSATION.fullmatch(words) or _SHORT_MEMO_CONVERSATION_WISH.fullmatch(words)):
         return _short_memo_written_argument(words, thought=True, memo_only=True)
     return None
 

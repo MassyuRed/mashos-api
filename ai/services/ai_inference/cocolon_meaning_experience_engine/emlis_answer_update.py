@@ -1819,7 +1819,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             except ValueError as prior_exc:
                 if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
                     raise
-        if thread.control.capability_snapshot == 'Q3_PLUS' and any(
+        if thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'} and any(
                 'ちょっと' in answer.source.answer_text_private for answer in thread.answers):
             try:
                 return _prepare_emlis_meaning_from_plan_version(request, thread, original,
@@ -1909,7 +1909,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     question = thread.control.question_control_context.pending_question
     focus = question.decision.affected_meaning_refs
     outcome_standard = question.decision.target_kind == _APPRAISAL_STANDARD
-    colloquial_feeling = (allow_colloquial_feeling and thread.control.capability_snapshot == 'Q3_PLUS'
+    colloquial_feeling = (allow_colloquial_feeling and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
         and len(thread.answers) == 1 and question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
         and not thread.control.interpretation_corrections)
     spans = tuple(resolver.resolve(sid) for sid in resolver.span_ids
@@ -1934,7 +1934,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         detail = setting_concern_detail(thread.original.normalized_current_input, answer.source.answer_text_private)
         if detail and question.prompt_private == _setting_question(detail):
             concern_claims[spans[0].span_id] = "concern"
-    if (allow_witnessed_concern and thread.control.capability_snapshot == 'Q3_PLUS'
+    if (allow_witnessed_concern and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
             and len(thread.answers) == 1 and len(focus) == 1
             and question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN
             and not thread.control.interpretation_corrections):

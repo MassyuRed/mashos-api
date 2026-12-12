@@ -315,3 +315,38 @@ def test_history_before_transition_question_keeps_two_occasions_separate(
     assert started['issued_count'] == 1 and run(owner.get(user, parent)) == started
     text = started['current_observation']['text']
     assert old in text and new in text and '成功体験' not in text and '10日前' not in text
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,emotion,draft,kept,removed', [
+    ('市民講座で司会を任されました。', '喜び', '司会を引き受けたことで、大きな不安を感じているのですね。',
+     ('司会', '任され', 'とてもうれしい'), ('不安', '引き受け')),
+    ('音楽会で受付係を頼まれた。', '不安', '受付係を頼まれて、うれしかったのですね。',
+     ('受付係', '頼まれ', '不安'), ('うれし', '引き受け')),
+    ('休日出勤を引き受けるか、断るか迷っている。', '不安', '休日出勤を引き受けて、うれしかったのですね。',
+     ('迷って', '不安'), ('うれしい', '引き受けて')),
+    ('休日出勤を引き受けるか迷っています。', '不安', '休日出勤を引き受けたのですね。',
+     ('迷って', '不安'), ('引き受けた',)),
+    ('応募を見送ったのに、なぜか安心しました。', '平穏', '期待していた結果とは違っても、安心したのですね。',
+     ('応募を見送った', '安心した'), ('期待', '結果')),
+    ('先生に「無理しないで」と言われて、なぜか嬉しかった。', '喜び', '先生の温かい気遣いに、救われたのですね。',
+     ('無理しないで', '嬉しかった'), ('気遣い', '救われ')),
+])
+def test_shared_reception_keeps_the_selected_feeling_and_an_open_choice(
+        natural_questions, qdb, monkeypatch, tier, memo, emotion, draft, kept, removed):
+    import json
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2::text[],emotion_details=$3 where id=$1',
+        [parent, [emotion], json.dumps([dict(type=emotion, strength='strong')])])
+
+    async def provider(material):
+        return NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(owner.start(user, parent))
+    assert run(owner.get(user, parent)) == result
+    text = result['current_observation']['text']
+    assert all(fragment in text for fragment in kept) and not any(fragment in text for fragment in removed), text
+    assert result['issued_count'] == int(tier != 'free' and (emotion == '不安' or 'なぜか' in memo))

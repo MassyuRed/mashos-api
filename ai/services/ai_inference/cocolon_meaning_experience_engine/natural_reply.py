@@ -4102,7 +4102,7 @@ def _decision_words(decision):
     return decision['choice'] + ('かどうか' if 'かどうか' in decision[0] else 'か'), feeling
 
 
-def _receive_decision(memo, original, *, before_question):
+def _receive_decision(memo, original, *, before_question, committed=False):
     """Keep an explicit circumstance or another person's decision attached to its subject."""
     from .emlis_question import _DAILY_DECISION, _pending_decision
 
@@ -4111,14 +4111,14 @@ def _receive_decision(memo, original, *, before_question):
         return None
     context = _DECISION_CONTEXT.match(memo) if not before_question else None
     decision = _pending_decision(memo[context.end():] if context else memo)
-    if not decision or (not context and decision.re is not _DAILY_DECISION):
+    if not decision or (not context and not committed and decision.re is not _DAILY_DECISION):
         return None
     scene, state = _decision_words(decision)
     degree = _selected_emotion_degree(original, selected[0])
     feeling = '不安な' if selected == ['不安'] else '穏やかな'
     if before_question:
         # The question immediately following this sentence already names both options.
-        if decision['first']:
+        if decision.groupdict().get('first'):
             scene = 'どちらにしようか'
         return f'{scene}{state.removesuffix("いる")}いて、{degree}{feeling}気持ちもあるのですね。'
     if context and context['other']:
@@ -4197,6 +4197,14 @@ def _receive_open_setting(original, visible, *, before_question):
         explained = _receive_explained_change(memo, original, visible)
         if explained:
             return explained
+    # When an unexpected positive reaction is explicitly unexplained,
+    # do not fill in the speaker's kindness or the writer's expectations.
+    if (not action and original.get('emotions') in (['平穏'], ['喜び'])
+            and re.search(r'なぜか|なぜだか|なんだか|なんとなく|何となく|どういうわけか', memo)
+            and not re.search(r'[。．.\n]', memo)):
+        received = _unexplained_positive_event(memo, original, before_question)
+        if received:
+            return received
     setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(memo) if not action else None
     added = (_PLUS_PREEMPTED_MEANING.search(visible) or _UNWRITTEN_RECEPTION.search(visible)
              or (setting and (any(m[0] not in memo for m in _UNWRITTEN_CONCERN.finditer(visible))
@@ -4204,9 +4212,15 @@ def _receive_open_setting(original, visible, *, before_question):
                               or setting['change'] and _added_transition_claim(visible, memo)))
              or (before_question and re.search(r'[。！？]\s*\S', visible))
              or (not action and _UNDO_CHOICE.fullmatch(memo) and _UNWRITTEN_CHOICE.search(visible)))
-    if not action and (added or _EXTRA_DECISION_INTERPRETATION.search(visible)
+    # When the only reported action is weighing a choice, a draft must
+    # not turn one of the possibilities into a completed decision.
+    committed = not action and any(match[0] not in memo for match in re.finditer(
+        r'(?:引き受け|断っ|辞退し)て(?=[、，,]|忙し|大変|安心|うれし|嬉し|よかった)|'
+        r'引き受け(?:た(?!い)|ました)|断(?:った|りました)|辞退し(?:た|ました)|'
+        r'決(?:めた|めました|断し)|選(?:んだ|びました)|ことにし(?:た|ました)', visible))
+    if not action and (added or committed or _EXTRA_DECISION_INTERPRETATION.search(visible)
                        or re.search(r'不安は弱め|弱めの不安', visible)):
-        opening = _receive_decision(memo, original, before_question=before_question)
+        opening = _receive_decision(memo, original, before_question=before_question, committed=committed)
         if opening:
             return opening
     if not added and not (not action and _REQUEST_BOUNDARY.fullmatch(memo)
@@ -4260,6 +4274,43 @@ def _receive_open_setting(original, visible, *, before_question):
         lead = memo[setting.start('topic'):].removesuffix('います').removesuffix('いる')
         opening = f'{lead}いるのですね。'
     return opening if before_question else opening + 'Emlisは、その不安が少しでも和らぐといいなと思っています。'
+
+
+def _unexplained_positive_event(memo, original, before_question):
+    from .emlis_question import (_CONTRASTED_EVENT, _CONVERSATION_EVENT, _CONVERSATION_REACTION,
+                                _REPORTED_OR_HYPOTHETICAL_EXPERIENCE, _UNBOUND_CHOICE_SUBJECT)
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _SELF
+
+    event = _CONVERSATION_EVENT.match(memo)
+    contrast = _CONTRASTED_EVENT.fullmatch(memo)
+    if event and event['quote']:
+        lead, feeling = event['lead'], memo[event.end():]
+    elif contrast:
+        lead, feeling = contrast['event'], contrast['response']
+    else:
+        return None
+    if (_OTHER_ACTOR.search(lead) or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(lead)
+            or _UNBOUND_CHOICE_SUBJECT.search(_SELF.sub('', lead, count=1))):
+        return None
+    reaction = _CONVERSATION_REACTION.fullmatch(feeling)
+    if not reaction or not reaction['unexplained']:
+        return None
+    emotion, = original['emotions']
+    plain = _plain_reaction(feeling)
+    if not plain.endswith(('安心した', 'ほっとした', 'ホッとした') if emotion == '平穏'
+                          else ('嬉しかった', 'うれしかった', '楽しかった')):
+        return None
+    opening = _open_event_reception(memo)
+    if not opening:
+        return None
+    degree = _selected_emotion_degree(original, emotion)
+    if degree and opening.endswith(plain + 'のですね。') and not re.search('少し|ちょっと|とても|すごく|かなり', feeling):
+        opening = opening.removesuffix(plain + 'のですね。') + plain.replace(
+            reaction['unexplained'], reaction['unexplained'] + degree, 1) + 'のですね。'
+    if before_question:
+        return opening
+    return opening + ('そのときのほっとした気持ちが、Emlisにも伝わってきました。' if emotion == '平穏'
+                      else 'そのときの喜びを、Emlisにも聞かせてくださってありがとうございます。')
 
 
 def _plain_reaction(feeling):
@@ -4443,7 +4494,7 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
     emotions = metadata.get('emotions')
     paired = emotions in (['喜び', '不安'], ['不安', '喜び'])
     strengths = _paired_strengths(metadata, '不安') if paired else None
-    if not visible.strip() or (not strengths and emotions != ['不安']):
+    if not visible.strip() or (not strengths and emotions not in (['不安'], ['喜び'])):
         return None
     role = _ASSIGNED_ROLE_ALONE.fullmatch(memo)
     if not role or not source_context_allows_finite_hints(memo):
@@ -4454,6 +4505,12 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
     interpretation = answer if answer is not None else action
     added = any(m[0] not in memo + interpretation for pattern in (
         _PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING, _ROLE_ADDED_CLAIM, _UNWRITTEN_CONCERN) for m in pattern.finditer(visible))
+    if interpretation and emotions == ['喜び']:
+        return None
+    if not interpretation and not paired:
+        contrary = (r'喜ん|うれし|嬉し|喜び' if emotions == ['不安']
+                    else r'不安|怖|恐れ|心配|プレッシャー|心から祝|喜びが強い気持ち')
+        added = added or bool(re.search(contrary, visible))
     if role['arranged'] and not paired and _added_transition_claim(visible, memo + interpretation):
         added = True
     if interpretation:
@@ -4475,6 +4532,9 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
         degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
         return (opening + f'{degree[strengths["喜び"]]}うれしいお気持ちも、'
                 f'{degree[strengths["不安"]]}不安なお気持ちも、Emlisに伝わりました。')
+    if emotions == ['喜び']:
+        degree = _selected_emotion_degree(metadata, '喜び')
+        return opening + f'{degree}うれしい気持ちが、Emlisにも伝わってきました。'
     degree = _selected_emotion_degree(metadata, '不安')
     if before_question and not interpretation:
         return f'{event}て、{degree}不安なのですね。'
@@ -6972,7 +7032,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     for match in reversed(tuple(_INITIAL_CASUAL_CLOSING.finditer(visible))):
         received = match['plain'] or match['past']
         text = text[:match.start()] + received + 'んですね。' + text[match.end():]
-    if free_reception and not records and not _INITIAL_AUTHORED_WEAK_INTENSITY.search(current):
+    if not records and not _INITIAL_AUTHORED_WEAK_INTENSITY.search(current):
         weak = {item['type'] for item in original.get('emotion_details', ()) if item['strength'] == 'weak'}
         for match in reversed(tuple(_INITIAL_WEAK_STRENGTH_READOUT.finditer(_top_level_text(text)))):
             if match['emotion'] in weak:
@@ -6990,7 +7050,7 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             if len(emotions) > 1 and emotions <= selected:
                 start, end = match.span('readout')
                 text = text[:start] + 'が' + text[end:]
-        if free_reception and not records:
+        if not records:
             for match in reversed(tuple(_INITIAL_SINGLE_STRENGTH_READOUT.finditer(_top_level_text(text)))):
                 if match['emotion'] in medium:
                     start, end = match.span('readout')
@@ -8569,7 +8629,7 @@ def _choice_after_question(original, question, draft, answer=None):
         if answer is None:
             return _receive_reply_timing(original, before_question=False)
         priority = re.fullmatch(
-            r'予定のことは頭にありましたが[、，,]?(仕事|当番|依頼|手伝い|係)を優先しました[。．.]?', answer)
+            r'予定のことは頭にありましたが[、，,]?(仕事|休日出勤|残業|当番|依頼|手伝い|係)を優先しました[。．.]?', answer)
         if priority and action.endswith((priority[1] + 'を引き受けた', priority[1] + 'を引き受けました')):
             return (f'予定は頭にあって、{priority[1]}を優先したのですね。'
                     '返事の前に予定を確かめておきたかったというお気持ちも、Emlisに伝わりました。')

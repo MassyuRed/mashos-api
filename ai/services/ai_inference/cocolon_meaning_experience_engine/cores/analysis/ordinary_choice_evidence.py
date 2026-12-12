@@ -106,12 +106,12 @@ _ACTION_REACTION = re.compile(
     rf'(?P<state>{_WRITTEN_DEGREE}(?:(?:ほっと|安心|緊張|後悔|がっかり)(?:した|しました)|'
     r'(?:寂しく|悲しく|嬉しく|うれしく|つらく|楽しく|不安に|心配に)(?:なった|なりました)|'
     r'(?:怖|こわ|嬉し|うれし|楽し|悲し|寂し|恥ずかし|悔し|辛|つら|しんど)かった(?:です)?|'
-    r'疲れ(?:た|ました)|落ち着(?:いた|きました)))')
+    r'(?:不安|心配|平気|嫌|負担|苦痛)(?:だった|でした)|疲れ(?:た|ました)|落ち着(?:いた|きました)))')
 _ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
 _DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
 _REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
 _REASON_FORMS = re.compile(r'(?:たい|たかった)$')
-_PURPOSE_RESULT = re.compile(r'(?<=[るうくぐすつぬぶむ])(?:ために|ように)$')
+_PURPOSE_RESULT = re.compile(r'(?:(?<=[るうくぐすつぬぶむ])(?:ために|ように)|(?<=ない)ように)$')
 _ACTION_BRIDGE = re.compile(r'^(?:そこで|だから|そのため(?:に)?|その理由で)[、，,]\s*')
 _OUTCOME_BRIDGE = re.compile(r'^(?:そのあと|その後|それ(?:をした|を終えた)あと)[、，,]\s*')
 _TRAILING_REASON = re.compile(r'(.{2,120}?)(?:から|ため)です[。．.]?')
@@ -343,7 +343,7 @@ def _completed_timed_action(record, roots, condition, action, kind):
 
 
 _WISH_TIME = re.compile(r'^(?P<time>今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
-_REACTION_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)[、，,] *')
+_REACTION_TIME = re.compile(r'^(?P<time>今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)[、，,] *')
 
 
 def _wish_with_action(record, thought, action, *, allow_wish_contrast=False):

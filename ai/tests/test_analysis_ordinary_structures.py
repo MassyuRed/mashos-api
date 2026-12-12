@@ -1527,3 +1527,75 @@ def test_shared_reaction_rejects_unsupported_interactions(tier, first, act):
         dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=f['field'], quote=f['text'])])])
         for f in material['fields']]
     assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('memo_experience'))
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('first,second,emotion,strength,admit', [
+    ('会議に参加して、少し安心しました。', '会議に参加して、とても不安でした。', '平穏', 'strong', True),
+    ('昨日、上司に相談して不安になった。', '今日、上司に相談して不安になった。', '不安', 'strong', True),
+    ('昨日、上司に相談して不安になった。', '今日、上司に相談して不安になった。', '不安', 'weak', False),
+    ('昨日、上司に相談して不安になった。', '上司に相談して不安になった。', '不安', 'strong', False),
+    ('昨日、妹が上司に相談して不安になった。', '今日、上司に相談して不安になった。', '不安', 'strong', False),
+])
+def test_shared_experience_uses_distinct_written_scenes_and_selected_strength(tier, first, second, emotion, strength, admit):
+    snapshot = source_snapshot(2, tier=tier)
+    for row, memo, label, level in zip(snapshot['members'], (first, second), (emotion, '不安'), ('weak', strength), strict=True):
+        row['original'].update(memo=memo, memo_action='', category=['仕事'], emotions=[label],
+                               emotion_details=[dict(type=label, strength=level)])
+    stage = _merge_snapshot(snapshot)
+    artifact = merge_artifact(stage, source_reading=True)
+    if not admit:
+        with pytest.raises(KeyError, match='memo_experience'):
+            _bind_ordinarily(stage, artifact, ordinary_reading='memo_experience')
+        return
+    art = _bind_ordinarily(stage, artifact, ordinary_reading='memo_experience')
+    result = core.build_semantic_stage(stage, response(stage, art))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    view, text = map_projection_for_plan(projection, tier)
+    assert result.coverage['mapped_count'] == len(view['nodes']) == 2 and len(view['edges']) == 1
+    assert '強い不安' in text and ('少しの不安' if emotion == '不安' else '少しの穏やかさ') in text
+    if emotion == '不安':
+        assert all(word in text for word in ('昨日、', '今日、', '感情の強さ'))
+
+
+def _choices_for_view(reading, notes):
+    snapshot = source_snapshot(len(notes), tier='plus')
+    for row, note in zip(snapshot['members'], notes, strict=True):
+        memo, action = (note, '') if isinstance(note, str) else note
+        row['original'].update(memo=memo, memo_action=action, category=['仕事'])
+    stage = _merge_snapshot(snapshot)
+    data = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=reading)
+    result = core.build_semantic_stage(stage, response(stage, data))
+    return result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+
+
+@pytest.mark.parametrize('reading,notes,kind', [
+    ('role_in_setting', ROLE_IN_SETTING, '役割の捉え方'),
+    ('paired_context', AVAILABILITY_REASONS, '選んだ理由'),
+    ('original', ('忘れないように、私はメモを取った。', '忘れないように、私は写真を撮った。'), '行動の目的'),
+    ('original', ('後で確認するために、私はメモを取った。', '後で確認するために、私は写真を撮った。'), '行動の目的'),
+])
+def test_two_witnessed_choices_are_readable_without_a_second_structure(reading, notes, kind):
+    saved = _choices_for_view(reading, notes)
+    plus, original = map_projection_for_plan(saved, 'plus')
+    premium, body = map_projection_for_plan(saved, 'premium')
+    assert body != original and all(n['title'] in body for n in premium['nodes'])
+    assert premium['edges'] == plus['edges']
+    assert len(premium['nodes']) == 2
+    for node, old in zip(premium['nodes'], plus['nodes'], strict=True):
+        label, source = node['context']
+        assert label == kind and source in node['explanation']
+        assert dict(node, context=[]) == old
+    assert (plus, original) == map_projection_for_plan(saved, 'plus')
+    assert all(not n['context'] for n in map_projection_for_plan(saved, 'free')[0]['nodes'])
+    saved['nodes'][0]['unknowns'] = ['未確認です。']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+def test_chronology_is_not_a_reason_and_does_not_suppress_another_comparison():
+    saved = _choices_for_view('written_order', ('時刻表を確かめた後は、私は乗車券を買いました。',
+                               '手帳を閉じたら、心拍が落ち着いた。', '窓を開いたら、心拍が落ち着いた。'))
+    plus, body = map_projection_for_plan(saved, 'plus')
+    assert '心拍が落ち着いた' in body and '乗車券を買いました' in body
+    assert len(plus['edges']) == 1 and all(not node['context'] for node in plus['nodes'])
+    assert (plus, body) == map_projection_for_plan(saved, 'premium')
