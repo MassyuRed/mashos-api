@@ -363,3 +363,110 @@ def test_piece_burst_leaves_boundary_for_short_free():
     assert q.keep_piece_quartets()
     q.waiting.pop(0)
     assert not q.keep_piece_quartets()
+
+
+def test_second_piece_quartet_after_free_preserves_both_compact_turns_and_plus_slack(monkeypatch):
+    clock = [0.95]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    for ordinary_end in (20.26, 22.94):
+        q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True,
+                                      prefer_ready_piece_four=True)
+        first, second, third, fourth = [ticket('compact', i * .24, n)
+                                        for i, n in enumerate((20, 20, 20, 16))]
+        ordinary = ticket('ordinary_free', .04, 8)
+        plus = ticket('plus', .15, 8)
+        a, b = ticket('piece', .11), ticket('piece', .56)
+        q.waiting = [first, ordinary, a, plus, second, third, b, fourth]
+        clock[0] = .95
+        for expected, end in [(first, 6.1), (a, 10.2), (second, 16.1),
+                              (ordinary, ordinary_end), (b, ordinary_end + 4.9),
+                              (plus, ordinary_end + 14.5), (third, ordinary_end + 20.6),
+                              (fourth, ordinary_end + 26.0)]:
+            row = q._next()
+            assert row is expected
+            q.waiting.remove(row)
+            q.held, q.serving_lane = True, row.lane
+            clock[0] = end
+            if row.lane == 'piece':
+                q.note_completed_piece_quartet()
+            q.release()
+        assert not q.waiting
+
+
+def test_second_quartet_requires_current_success_regular_progress_and_real_plus_slack():
+    compact = ticket('compact', .48, 20)
+    tail = ticket('piece', .56, 4)
+    plus = ticket('plus', .15, 8)
+
+    def pick(now, *, duration=4.1, ordinary=19.9, short=compact, piece=tail, active=True, peers=()):
+        return provider._mixed_deadline_turn(
+            [short, piece, plus, *peers], now, 0, ordinary, 10.2, ordinary,
+            prefer_ready_piece_four=True, completed_quartet=10.19,
+            bound_piece_wait=active, last_quartet_seconds=duration)
+
+    assert pick(20.26) is tail
+    assert pick(20.26, active=False) is compact
+    assert pick(20.26, ordinary=0) is compact
+    assert pick(20.26, duration=float('inf')) is compact
+    assert pick(20.26, piece=ticket('piece', .56, 2)) is compact
+    recent = ticket('compact', 11, 20)
+    assert pick(20.26, short=recent) is recent
+    assert pick(22.94) is tail
+    assert pick(22.94, duration=5.8) is plus
+    assert pick(23.16) is plus
+    assert pick(20.26, peers=[ticket('plus', 1, 2)]) is plus
+
+
+def test_unsuccessful_piece_pass_clears_recent_duration(monkeypatch):
+    clock = [10.2]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True,
+                                  prefer_ready_piece_four=True)
+    q.last_compact_finished = 6.1
+    q.held, q.serving_lane = True, 'piece'
+    q.note_completed_piece_quartet()
+    q.release()
+    assert abs(q.last_quartet_seconds - 4.1) < .001
+    clock[0] = 12.0
+    q.held, q.serving_lane = True, 'piece'
+    q.release()
+    assert q.last_quartet_seconds == float('inf')
+
+
+def test_one_generation_thread_isolates_each_owner_and_carries_reclaim_on_split():
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import ContextVar
+    import threading
+    import pytest
+
+    owner = ContextVar('owner', default=None)
+    threads = set()
+
+    def generate(value, *, profile='natural'):
+        threads.add(threading.get_ident())
+        assert owner.get() == value
+        owner.set('inside this call only')
+        if profile == 'split':
+            provider._wide_reclaim_used.set(True)
+            raise provider._PairDoesNotFit()
+        return value, provider._wide_reclaim_used.get()
+
+    generate.natural_pair = generate
+    generate.piece_pair = generate
+    marker = provider._wide_reclaim_used.set(False)
+    start = owner.set('first')
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            run = provider._on_generation_thread(generate, executor)
+            assert run('first') == ('first', False)
+            with pytest.raises(provider._PairDoesNotFit):
+                run.natural_pair('first', profile='split')
+            assert run.piece_pair('first') == ('first', True)
+            provider._wide_reclaim_used.set(False)
+            owner.set('second')
+            assert run('second') == ('second', False)
+            assert owner.get() == 'second'
+            assert len(threads) == 1 and threading.get_ident() not in threads
+    finally:
+        provider._wide_reclaim_used.reset(marker)
+        owner.reset(start)

@@ -10,6 +10,19 @@ from test_emlis_q2_application import answer, run
 
 
 @pytest.mark.parametrize('memo,action,expected', [
+    ('転職しようか迷っています。', '', '転職しようかどうか、決めるうえで何が気になっていますか？'),
+    ('帰りに映画を観に行こうか迷っている。', '', '帰りに映画を観に行こうかどうか、決めるうえで何が気になっていますか？'),
+    ('友達に本当の気持ちを伝えようか悩んでいます。', '', '友達に本当の気持ちを伝えようかどうか、決めるうえで何が気になっていますか？'),
+    ('明日の練習を休むかどうか、まだ決められません。', '', '「明日の練習を休む」かどうか、決めるうえで何が気になっていますか？'),
+    ('明日の部活を休もうか迷っています。', '', '明日の部活を休もうかどうか、決めるうえで何が気になっていますか？'),
+    ('隣の駅まで歩こうか迷ってる。', '', '隣の駅まで歩こうかどうか、決めるうえで何が気になっていますか？'),
+    ('週末に実家に帰ろうか迷っています。', '', '週末に実家に帰ろうかどうか、決めるうえで何が気になっていますか？'),
+    ('家で仕事をするか、会社に行くか迷っています。', '', '「家で仕事をする」か「会社に行く」かを決めるとき、何を大事にしたいですか？'),
+    ('退職するか、今の仕事を続けるかで悩んでいる。', '', '「退職する」か「今の仕事を続ける」かを決めるとき、何を大事にしたいですか？'),
+    ('職場で残業を頼まれると、なかなか断れません。', '', '断れないと感じるのは、仕事の頼まれごとだからですか？'),
+    ('友達に誘われると、つい断れなくなります。', '', '断れないと感じるのは、友達からのお誘いだからですか？'),
+    ('家族から頼まれると、断りづらいです。', '', '断りづらいと感じるのは、家族からの頼まれごとだからですか？'),
+    ('上司から急な仕事を頼まれると、断りにくい。', '', '断りにくいと感じるのは、仕事の頼まれごとだからですか？'),
     ('引き受けるんじゃなかった。', '', '「引き受けるんじゃなかった」と思ったのは、どんな理由からですか？'),
     ('地域のお祭りの受付を引き受けるんじゃなかった。', '', '「地域のお祭りの受付を引き受けるんじゃなかった」と思ったのは、どんな理由からですか？'),
     ('友達の誘いを断るんじゃなかった。', '', '「友達の誘いを断るんじゃなかった」と思ったのは、どんな理由からですか？'),
@@ -123,6 +136,26 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
 
 
 @pytest.mark.parametrize('memo,action', [
+    ('通勤に時間がかかるので、転職しようか迷っています。', ''),
+    ('妹が週末に実家に帰ろうか迷っています。', ''),
+    ('誘われると必ず断ります。', ''),
+    ('会社まで歩こうか迷っています。', '運動不足を解消したいからです。'),
+    ('母から頼まれたので、夕食を作ろうか迷っている。', ''),
+    ('祖父が仕事を続けるか、退職するか迷っている。', ''),
+    ('もし転職するなら、東京に行こうか迷っています。', ''),
+    ('転職しようか迷っていません。', ''),
+    ('転職しようか迷っています。通勤が大変だからです。', ''),
+    ('転職しようか迷っていました。今は残ることに決めました。', ''),
+    ('やっぱり転職すると決めた。', ''),
+    ('明日誘われたら断ろうか迷っています。', ''),
+    ('友人が誘われると断れない。', ''),
+    ('職場で残業を頼まれると、なかなか断れません。', '上司を困らせたくないからです。'),
+    ('手伝いを頼まれると断りづらいです。家族だからです。', ''),
+    ('会社に行くか、会社に行くか迷っています。', ''),
+    ('週末の約束をどうするか悩んでいます。', ''),
+    ('誰に話そうか悩んでいます。', ''),
+    ('明日何時に行こうか迷っています。', ''),
+    ('どっちを買うか迷っている。', ''),
     ('練習時間が足りないから、伴奏を引き受けるんじゃなかった。', ''),
     ('どうせ忙しくなるから引き受けなきゃよかった。', ''),
     ('練習に間に合わなくなるので仕事を引き受けなきゃよかった。', ''),
@@ -210,6 +243,25 @@ def test_does_not_infer_an_open_meaning_from_a_known_cause_or_someone_else(natur
     assert run(owner.get(user, entry)) == result
 
 
+def test_an_already_issued_choice_about_time_still_accepts_an_answer(natural_questions, monkeypatch):
+    from cocolon_meaning_experience_engine import emlis_question
+
+    user, entry, _, _ = natural_questions(tier='plus', memo='明日何時に行こうか迷っています。')
+
+    async def provider(request):
+        return NaturalReply('お話しくださったことを受け止めました。', 'synthetic-single-provider', request.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    with monkeypatch.context() as old:
+        old.setattr(emlis_question, '_pending_decision', lambda text, **_: emlis_question._PENDING_CHOICE.fullmatch(text))
+        start = run(owner.start(user, entry))
+        assert start['issued_count'] == 1
+    assert run(owner.get(user, entry)) == start
+    final = run(answer(owner, user, start, '通勤時間と重なるのが気になります。'))
+    assert final['state'] == 'COMPLETED' and final['issued_count'] == 1
+    assert run(owner.get(user, entry)) == final
+
+
 @pytest.mark.parametrize(('memo', 'expected'), [
     ('友人に誘われました、少し不安でした。', '友人に誘われて、少し不安だったのですね。'),
     ('友人に誘われたけど、なぜか寂しかったんです。', '友人に誘われたけど、なぜか寂しかったのですね。'),
@@ -245,7 +297,56 @@ def test_pre_question_never_fills_in_the_missing_interpretation(memo, expected):
     assert response('REFINED', draft) == draft
 
 
+@pytest.mark.parametrize('tier,memo,feeling,strength,issued,draft,expected', [
+    ('plus', '隣の駅まで歩こうか迷ってる。', '平穏', 'medium', 1,
+     '隣駅の駅まで歩くかどうか、その選択に揺れているのを感じました。',
+     '隣の駅まで歩こうか迷っていて、穏やかな気持ちもあるのですね。'),
+    ('plus', '通勤に時間がかかるので、転職しようか迷っています。', '不安', 'medium', 0,
+     '今の状況が心身の負担になっていることが伝わってきます。',
+     '通勤に時間がかかるので、転職しようか迷っているのですね。不安な気持ちも、Emlisは受け止めています。'),
+    ('plus', '妹が週末に実家に帰ろうか迷っています。', '不安', 'medium', 0,
+     '妹が心を揺らし、決断に伴う不安があなたにもあるのですね。',
+     '妹さんは、週末に実家に帰ろうか迷っているのですね。あなたが不安な気持ちでいることも、Emlisに伝わりました。'),
+    ('free', '友達に本当の気持ちを伝えようか悩んでいます。', '不安', 'strong', 0,
+     'その不安が強いのは、とても大切なことを伝えようとしているからでしょう。',
+     '友達に本当の気持ちを伝えようか悩んでいるのですね。とても不安な気持ちも、Emlisは受け止めています。'),
+    ('free', '職場で残業を頼まれると、なかなか断れません。', '不安', 'strong', 0,
+     '残業を頼まれた時の葛藤が、今も残っているのですね。',
+     '職場で残業を頼まれると、なかなか断れないのですね。とても不安な気持ちも、Emlisは受け止めています。'),
+])
+def test_decision_preserves_person_reason_and_selection(
+        natural_questions, qdb, monkeypatch, tier, memo, feeling, strength, issued, draft, expected):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, entry, _, _ = natural_questions(tier=tier, memo=memo)
+    details = json.dumps([dict(type=feeling, strength=strength)])
+    assert 'code' not in qdb.query(
+        'update public.emotions set emotions=$2, emotion_details=$3 where id=$1', [entry, [feeling], details])
+
+    async def provider(request):
+        return NaturalReply(draft, provider.model, request.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    result = run(owner.start(user, entry))
+    assert result['current_observation']['text'] == expected
+    assert result['issued_count'] == issued
+    assert run(owner.get(user, entry)) == result
+
+
 @pytest.mark.parametrize('memo,action,feeling,authored,draft,refined,skipped', [
+    ('転職しようか迷っています。', '', '不安', '今の職場の人たちと離れるのが寂しいからです。',
+     '迷いの重さに、あなたの本音を感じました。',
+     '今の職場の人たちと離れるのが寂しいから、転職しようか迷っているのですね。Emlisにお話しくださってありがとうございます。',
+     '転職しようか迷っているのですね。不安な気持ちも、Emlisは受け止めています。'),
+    ('家で仕事をするか、会社に行くか迷っています。', '', '不安', '家だと集中できるけど、会社だとすぐに相談できるからです。',
+     'そのバランスに悩み、重要な課題を抱えているのですね。',
+     '家だと集中できるけど、会社だとすぐに相談できるのですね。どちらにしようか迷っている理由が、Emlisにも伝わりました。',
+     '家で仕事をするか、会社に行くか迷っているのですね。不安な気持ちも、Emlisは受け止めています。'),
+    ('職場で残業を頼まれると、なかなか断れません。', '', '不安', '仕事だからというより、上司に頼まれると断れません。',
+     '断れない葛藤が、人間関係や自分自身への期待と深く結びついているのですね。',
+     '仕事だからというより、上司に頼まれると断れないのですね。その違いを教えてくださって、ありがとうございます。',
+     '職場で残業を頼まれると、なかなか断れないのですね。不安な気持ちも、Emlisは受け止めています。'),
     ('引き受けるんじゃなかった。', '', '悲しみ', '週末に家族と過ごせなくなったからです。',
      'もしも引き受けなかったらと、深い悲しみを抱えているのですね。',
      '「引き受けるんじゃなかった」と思ったのは、週末に家族と過ごせなくなったからなのですね。悲しいお気持ちも、Emlisに伝わりました。',
@@ -262,7 +363,7 @@ def test_pre_question_never_fills_in_the_missing_interpretation(memo, expected):
      '返事をする前に予定を確認しておけばよかったと思っているのですね。不安な気持ちも、Emlisに伝わりました。'),
 ])
 @pytest.mark.parametrize('skip', (False, True))
-def test_regret_followup_preserves_the_answer_or_leaves_the_reason_open(
+def test_decision_followup_preserves_the_answer_or_leaves_the_reason_open(
         natural_questions, qdb, monkeypatch, memo, action, feeling, authored, draft, refined, skipped, skip):
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 

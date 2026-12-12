@@ -32,6 +32,7 @@ class WrittenChoice:
     role_appraisal: tuple[str, str] | None = None
     wish_and_performed: WishAndAction | None = None
     setting: str | None = None
+    paired_topic: str | None = None
 
     @property
     def choice(self):
@@ -85,6 +86,14 @@ _SETTING_DECISION = re.compile(
     r'(?P<setting>[一-鿿々ァ-ヺー]{2,18})では[、，, ]*'
     r'(?P<condition>[一-鿿々ぁ-ゖァ-ヺー]{2,32}た(?:日|とき|時))(?:は|も)[、，, ]*'
     r'(?P<action>.+)')
+_NAMED_CONTEXT = r'[一-鿿々ァ-ヺー]{1,14}(?:の[一-鿿々ァ-ヺー]{1,12})?'
+_AVAILABILITY_REASON = re.compile(
+    rf'(?P<topic>{_NAMED_CONTEXT}(?:に[一-鿿々ァ-ヺー]{{1,12}})?)が'
+    r'(?P<state>あった|なかった|ありました|ありませんでした)から')
+_EVENT_STATE = re.compile(
+    rf'(?P<topic>{_NAMED_CONTEXT}の(?:前|後|あと))(?:は|も)[、，, ]*'
+    r'(?P<state>(?:緊張して|落ち着いて|焦って|迷って|戸惑って|ほっとして|安心して|心配して|楽しみにして)'
+    r'(?:いた|いました|た)|(?:不安|平気|心配|楽しみ)(?:だった|でした)|(?:怖|嬉し|うれし|楽し|悲し)かった(?:です)?)')
 _ROLE_ARGUMENT = re.compile(r'([一-鿿々ァ-ヺー]{2,24})[をに]')
 _DISCUSSION_SCENE = re.compile(r'話し合い(?=で(?:は)?[、，,]\s*$)')
 _REPORTED_ROLE_SCENE = re.compile(r'(?:聞いた|聞かされた|読んだ|伝えられた|話していた)話で(?:は)?[、，,]')
@@ -410,6 +419,40 @@ def _setting_decision(record, root):
     return None
 
 
+def _paired_field_choice(record, thought, action=None):
+    """Only paired readings can use an unfinished reason or an independently described state."""
+    from .intent_compiler import _PAST_ARGUMENT
+
+    text = thought['quote'].strip(_STOPS)
+    if action is None:
+        reason = _AVAILABILITY_REASON.match(text)
+        if not reason:
+            return None
+        stated, text = text[reason.end():].strip(_STOPS), reason[0]
+        roots = (thought,)
+    else:
+        stated = action['quote'].strip(_STOPS)
+        reason = _AVAILABILITY_REASON.fullmatch(thought['quote'].strip())
+        roots = (thought, action)
+    context = reason or _EVENT_STATE.fullmatch(text)
+    if (not context or not source_context_allows_finite_hints(text, stated)
+            or any(_UNCERTAIN_CONTEXT.search(part) or _NONACTUAL_TIME.search(part)
+                   or _OTHER_ACTOR.search(part) for part in (text, stated))):
+        return None
+    actual = _SELF.sub('', stated, count=1)
+    target = _PAST_ARGUMENT.match(actual)
+    if not target or target['case'] not in ('を', 'に'):
+        return None
+    predicate = actual[target.end():]
+    forms = _past_forms(stated, text)
+    if not forms or not (predicate in forms or _SURU_ACTION.fullmatch(predicate)):
+        return None
+    if reason and (target['case'] != 'を' or not ('引き受けた' in forms or '断った' in forms)):
+        return None
+    return WrittenChoice(record, roots, text, stated, forms,
+                         'availability_reason' if reason else 'event_state', paired_topic=context['topic'])
+
+
 def _role_appraisal_choice(record, thought, action, *, shared_actor=False, allow_role_in_setting=False):
     appraisal = _WRITTEN_ROLE_APPRAISAL.fullmatch(thought['quote'])
     contextual = appraisal is None and shared_actor and allow_role_in_setting
@@ -484,7 +527,7 @@ def _read_adjacent(record, reason, action):
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
-                     decision_passages=()):
+                     decision_passages=(), allow_paired_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -536,6 +579,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                         and original.strip() == root['quote']
                         and (root['field'], root['quote'].strip(_STOPS)) in decision_passages):
                     choice = _setting_decision(record, root)
+                    if choice is None and allow_paired_context:
+                        choice = _paired_field_choice(record, root)
                 if choice is not None:
                     record_choices.append(choice)
             for first, second in zip(roots, roots[1:]):
@@ -577,6 +622,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         for root in (thought, action)))
                     choice = _role_appraisal_choice(record, thought, action, shared_actor=shared_actor,
                                                    allow_role_in_setting=allow_role_in_setting)
+                    if choice is None and shared_actor and allow_paired_context:
+                        choice = _paired_field_choice(record, thought, action)
                 if (choice is None and wish_passages and len(thoughts) == len(actions) == 1
                         and all((root['field'], root['quote'].strip(_STOPS)) in wish_passages
                                 for root in (thought, action))):

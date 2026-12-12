@@ -4902,3 +4902,151 @@ def test_plus_later_reading_only_repairs_a_generalization_that_loses_the_present
     assert receive(missing, free=True) == receive(missing, prior=True) == missing
     for kept in (reading, reading + received, reading + received + general):
         assert receive(kept) == kept
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('scene', ('invitation', 'opposite', 'move', 'new_role'))
+def test_distinct_feelings_keep_their_own_subjects_and_tier_on_reread(
+        natural_case, qdb, monkeypatch, tier, scene):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    memo = '高校の友達と会えるのが嬉しいです。でも、どんな話をすればいいか心配です。'
+    action = '駅の地図を確認しました。'
+    strengths = {'喜び': 'strong', '不安': 'weak'}
+    expected = ('とてもうれし', '少し心配')
+    if scene == 'opposite':
+        strengths = {'不安': 'strong', '喜び': 'weak'}
+        expected = ('少しうれし', 'とても心配')
+    elif scene == 'move':
+        memo = '新生活が始まるのが楽しみです。近所の友人と離れるのはさびしいです。'
+        action = '引っ越しの日を確認しました。'
+        strengths = {'悲しみ': 'strong', '喜び': 'weak'}
+        expected = ('少し楽しみ', 'とても寂し')
+    elif scene == 'new_role':
+        memo = '新人の指導を任されてうれしいです。一人で教えられるか不安です。'
+        action = '資料を印刷しました。'
+        strengths = {'喜び': 'medium', '不安': 'strong'}
+        expected = ('うれし', 'とても不安')
+    user, parent, _, _ = natural_case
+    qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+    details = [dict(type=name, strength=value) for name, value in strengths.items()]
+    qdb.query('update public.emotions set memo=$2,memo_action=$3,emotions=$4,emotion_details=$5 where id=$1',
+              [parent, memo, action, list(strengths), json.dumps(details)])
+    draft = '不安を和らげるために準備をしたのですね。前向きな一歩だとEmlisは感じています。'
+    wires = []
+
+    def provider(request):
+        wires.append(json.loads(request.content))
+        return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
+            {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}},
+        ]})
+
+    source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
+        model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
+    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner.kokoro_comparison_source = None
+    saved = run(owner.start(user, parent))
+    body = saved['current_observation']['text']
+    if tier == 'premium':
+        assert body == draft
+    else:
+        assert all(part in body for part in expected), body
+        assert '準備' not in body and '前向き' not in body
+    assert run(owner.get(user, parent)) == saved
+    assert saved['original']['memo'] == memo and saved['original']['memo_action'] == action
+    wire, = wires
+    assert bool(wire.get('emlis_batch_eligible')) is (tier == 'free')
+    assert bool(wire.get('emlis_plus_initial_pair')) is (tier == 'plus')
+
+
+def test_distinct_feelings_decline_reported_reversed_and_qualified_actions():
+    from cocolon_meaning_experience_engine.natural_reply import standard_free_initial_pair_source
+
+    memo = '久しぶりに会えるのがうれしいです。何を話せばいいか不安です。'
+    current = dict(memo=memo, memo_action='駅の地図を見ました。', emotions=['喜び', '不安'],
+                   emotion_details=[dict(type='不安', strength='weak'), dict(type='喜び', strength='strong')])
+    assert standard_free_initial_pair_source(current)
+    for changes in (
+            dict(memo='友達は' + memo), dict(memo='「' + memo + '」と言われました。'),
+            dict(memo='もし' + memo), dict(memo=memo + '今は違います。'),
+            dict(memo=memo.replace('うれしい', 'うれしくない')),
+            dict(memo=memo.replace('うれしい', '少しうれしい')),
+            dict(memo_action='待ち合わせに間に合うように準備しました。'),
+            dict(memo_action='友人が地図を調べました。'), dict(memo_action='確認したいです。'),
+            dict(emotions=['喜び', '悲しみ']), dict(emotions=['不安', '喜び', '平穏']),
+            dict(emotion_details=[dict(type='喜び', strength='weak')])):
+        assert not standard_free_initial_pair_source(dict(current, **changes)), changes
+
+
+@pytest.mark.parametrize('free', [True, False])
+def test_distinct_feelings_repair_only_explicit_conflicts_and_unwritten_claims(free):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
+    )
+    memo = '新しい仕事を任されて嬉しいけれど、一人でできるか不安です。'
+    current = dict(memo=memo, emotions=['喜び', '不安'], emotion_details=[
+        dict(type='不安', strength='strong'), dict(type='喜び', strength='weak')])
+
+    def receive(draft, *, prior=False, update=False):
+        record = dict(scope='CURRENT_INPUT', active_fields=[dict(source_role='ORIGINAL_INPUT', text=memo)])
+        if update:
+            record['source_updates'] = ['changed']
+        writer = dict(records=[record], source_context_version=None if free else SOURCE_CONTEXT_VERSION)
+        history = []
+        if prior:
+            writer['records'].append(dict(record, scope='PAST_RECORD'))
+            history.append(dict(original=current))
+        material = dict(current=current, past_user_records=history)
+        request = NaturalReplyInput('sample', json.dumps(material), writer_material_json=json.dumps(writer))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=free).text
+
+    for good in ('新しいお仕事を任されて少し嬉しいのですね。Emlisも、とてもうれしいです。',
+                 '一人でできるか、とても心配なのですね。少しでも不安が和らぎますように。',
+                 '任されたのが嬉しい一方で、一人でできるかという不安もあるのですね。'):
+        assert receive(good) == good
+    for incorrect in ('一人でできるか、少し不安なのですね。', '新しい仕事を任されてとても嬉しいのですね。',
+                      '新しい仕事を任されてとても不安なのですね。', '一人でできるか、楽しみなのですね。',
+                      '一人でできるかという強い不安は、責任の重さを感じている証拠ですね。'):
+        fixed = receive(incorrect)
+        assert '任されて少しうれしい' in fixed and '一人でできるか、とても不安' in fixed
+        assert receive(fixed) == fixed
+        assert receive(incorrect, prior=True) == receive(incorrect, update=True) == incorrect
+
+
+def test_short_pre_question_keeps_only_current_original_timed_reaction_and_separate_action():
+    from cocolon_meaning_experience_engine import natural_reply as reply
+    import copy
+
+    first = {'source_role': 'ORIGINAL_INPUT', 'field_path': 'memo', 'text': '会場の案内を頼まれたとき、少し怖かったです。'}
+    other = dict(first, field_path='memo_action', text='入口の数を先に数えました。')
+    record = dict(scope='CURRENT_INPUT', metadata={'emotions': ['不安']}, meaning_state='NOT_GENERATED',
+                  active_state='RESOLVED', active_fields=[first, other], unknowns=[], conflicts=[],
+                  annotations=[], source_updates=[])
+    original = dict(schema_version='source_grounded_active_meaning.v1', source_context_version=reply.SOURCE_CONTEXT_VERSION,
+                    user_frame_feedback=[], response_purpose={'stage': 'PRE_QUESTION'}, records=[record])
+
+    def prepare(material, name=None):
+        raw = json.dumps(material, ensure_ascii=False)
+        req = reply.NaturalReplyInput('ref', '{}', meaning_profile=reply.ACTIVE_MEANING_PROFILE,
+            writer_material_json=raw, recipient_voice_version=reply.RECIPIENT_VOICE_VERSION,
+            recipient_display_name_call=name)
+        result = reply.build_natural_reply_messages(req)
+        assert result[1]['content'] == raw
+        return result[0]['content']
+
+    assert prepare(original) == reply._TIMED_ACTION_BEFORE_QUESTION
+    assert prepare(original, '楓さん') != reply._TIMED_ACTION_BEFORE_QUESTION
+    for change in (
+        lambda d: d.pop('response_purpose'),
+        lambda d: d['records'].append(dict(record, scope='PAST_RECORD')),
+        lambda d: d['records'][0].update(source_updates=[{'type': 'CORRECTION'}]),
+        lambda d: d['records'][0]['active_fields'][0].update(source_role='ANSWER'),
+        lambda d: d['records'][0]['active_fields'][0].update(text=first['text'] + '初めてだったからです。'),
+        lambda d: d['records'][0]['active_fields'][1].update(text='入口の数を数えたい。'),
+        lambda d: d['records'][0]['active_fields'][1].update(text='安心するために入口の数を数えました。'),
+        lambda d: d['records'][0]['metadata'].update(emotions=['不安', '喜び']),
+    ):
+        sample = copy.deepcopy(original)
+        change(sample)
+        assert prepare(sample) != reply._TIMED_ACTION_BEFORE_QUESTION

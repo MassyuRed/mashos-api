@@ -170,6 +170,35 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    # The selected thought remains complete even when an unrelated action
+    # is present. Check *each* unselected sentence, including later lines.
+    ('free', '午前中に陶芸教室へ行きました\n思っていたより楽しかったです', '帰りに駅で切符を買いました。', None, True),
+    ('plus', '久しぶりに友達に会えた！\nすごく嬉しかった', '朝は庭で花を植えました。', None, True),
+    ('free', 'やっと仕事が終わった！今日はのんびり休みたい', '帰りにパンを買った。', None, True),
+    ('plus', '朝から雪が降っていました\n今はもう晴れています', '昨日は郵便局へ行った。', None, True),
+    ('free', '川沿いを歩いた。帰りに桜を見た\nとてもきれいだった', '昼は家で本を読んだ。', None, True),
+    ('plus', '庭で小鳥の声を聞いている', '午前中に窓を閉めました。夕方に郵便局へ行きました。', None, True),
+    ('free', 'まだ来月の予定を決めていない', '朝はパンを焼いた\n夜は本を読んだ', None, True),
+    ('plus', '今年の音楽会を楽しみにしている', '図書館に行きました。\n夕方は郵便局へ行きました。', None, True),
+    ('free', '庭で小鳥の声を聞いている', '窓を閉めた。\nそのため、郵便局へ行った。', None, False),
+    ('plus', 'まだ来月の予定を決めていない', '朝はパンを焼いた。夜は予定を決めた。', None, False),
+    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた\nそれを食べた', None, False),
+    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ', None, False),
+    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ行きたい', None, False),
+    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n雨が降れば雑誌を買った', None, False),
+    ('free', '朝から雪が降っていました\n今はもう晴れています', '昨日は郵便局へ行った。',
+     ['朝から雪が降っていました', '昨日は郵便局へ行った。'], False),
+    ('plus', '電車に乗りませんでした\n今はほっとしています', '朝はパンを焼いた',
+     ['電車に乗りました', '今はほっとしています'], False),
+    # Do not strengthen or complete colloquial accounts on the author's behalf.
+    ('free', '今週は予定が詰まっていて、毎日ばたばたしてた。今日はやっと一息つけた\n明日はゆっくり休みたい', '', None, True),
+    ('plus', '朝から雨だったけど、久しぶりに散歩した。思ってたより気分がよかった！\nまた歩きたいな', '', None, True),
+    ('free', '今日は家でのんびりしてた\n好きな本も読めたし、たまにはこんな日もいいな', '', None, True),
+    ('plus', '無事に発表が終わった。ちゃんと話せるか心配してたけど、今はほっとしてる\n今日は早く寝たい', '', None, True),
+    ('free', '図書館で本を読んでた\nまた行きたいな', '', ['図書館で本を読んでる', 'また行きたいな'], False),
+    ('plus', '散歩した\nまた歩きたいな', '', ['散歩した', 'また歩いた'], False),
+    ('free', '散歩した\nどこに行きたいな', '', None, False),
+    ('plus', '今日は家でのんびりしてた\n好きな本も読めたし、', '', None, False),
     # Hopes, uncertainty and direct thanks must keep the open ending.
     # A conversation partner is not a report of what somebody said.
     ('free', 'また旅行に行きたい。行けるといいな', '', None, True),
@@ -785,6 +814,46 @@ def test_ordinary_free_piece_recovers_exact_model_copy_of_two_authored_actions(s
     assert result['detail']['piece_text'] == memo + action
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize('tier, action, draft, eligible', [
+    ('free', '午前中に図書館に行きました\n午後は公園を歩きました', None, True),
+    ('plus', '家でコーヒーを入れた\n机の上を片付けた', None, True),
+    ('free', 'いつもより早く起きた。朝は近所の川沿いを歩いた\n駅で友達と会った',
+     ['いつもより早く起きた。朝は近所の川沿いを歩いた。', '駅で友達と会った。'], True),
+    ('plus', 'ずっと読みたかった本を買った！\n帰りにカフェで少し読んだ', None, True),
+    ('free', '駅に行きませんでした\n家で本を読んだ', ['駅に行きました', '家で本を読んだ'], False),
+    ('plus', '公園を歩いた\n図書館に行った', ['図書館に行った', '公園を歩いた'], False),
+    ('free', '公園を歩いた\n図書館に行った', ['公園を歩いた。図書館に行った。', '図書館に行った。'], False),
+    ('plus', '家で本を読んだ\n公園に行きたい', None, False),
+    ('free', '家で本を読んだ\n明日晴れたら公園に行った', None, False),
+    ('plus', '家で本を読んだ\n駅前で誰に会った', None, False),
+    ('free', '家で本を読んだ\n友人の田中さんに会った', None, False),
+    ('plus', '家で本を読んだ\n友達と会ったと聞いた', None, False),
+    ('free', '家で本を読んだ\n駅で資料を', None, False),
+    ('plus', '公園を歩いた\nそれを見た', None, False),
+    ('free', '資料を駅ました\n家で本を読んだ', None, False),
+])
+def test_action_only_piece_requires_complete_actions_in_source_order(
+        saved_piece_db, monkeypatch, tier, action, draft, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    record = dict(id='action-only-diary',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo='', memo_action=action, category=['生活'], emotions=['平穏'],
+        emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], draft or action.splitlines(),
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if eligible:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == action.splitlines()
+        assert result['detail']['piece_text'] == '\n\n'.join(action.splitlines())
+        assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+    else:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert len(seen) == 1
+    assert list(seen[0]['prepared']['control']['field_slots']) == ['memo_action_0', 'memo_action_1']
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])

@@ -2921,7 +2921,8 @@ def _compact_service_seconds(row):
 
 
 def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_piece, last_ordinary,
-                         *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False):
+                         *, prefer_ready_piece_four=False, completed_quartet=float('-inf'), bound_piece_wait=False,
+                         last_quartet_seconds=float('inf')):
     """Choose a legal cohort at a forward boundary using the observed 9B service times."""
     plus = [row for row in foreground if row.lane == 'plus']
     waiting = [row for row in foreground if row.lane != 'plus']
@@ -2931,6 +2932,7 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
     # Regular Free and other unclassified foreground work still make progress
     # as new cohorts arrive. Preserve FIFO among already aged work.
     pick = min(waiting, key=_GenerationQueue._foreground_rank)
+    followup_quartet = None
     if now - oldest.arrived >= 40:
         pick = oldest
     else:
@@ -2995,6 +2997,17 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
             pick = ordinary
         elif piece and now - piece.arrived >= 20 and now - last_piece >= 8:
             pick = piece
+        # During a burst the second quartet can be just under 20s old
+        # when ordinary Free finishes. Do not spend that gap on a third
+        # compact pass that cannot make its own deadline. Require a
+        # successful Piece turn and intervening Free work in this wave.
+        if (bound_piece_wait and piece and len(piece.cohort) == 4 and last_quartet_seconds < float('inf')
+                and piece.arrived <= completed_quartet <= last_piece < last_ordinary
+                and now - last_piece >= 8 and 18 <= now - piece.arrived < 28
+                and (pick is piece or (pick.lane == 'compact'
+                                       and now + _compact_service_seconds(pick) > pick.arrived + 20))):
+            pick = piece
+            followup_quartet = piece
     past_due = None
     if bound_piece_wait:
         past_due = next((row for row in waiting if row.lane == 'piece' and row.cohort is not None
@@ -3018,6 +3031,10 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
         6.5 if pick.lane == 'piece' else 8.5)
     if pick.lane == 'ordinary_free' and pick.cohort is not None and len(pick.cohort) > 4:
         service = 10.5
+    if pick is followup_quartet:
+        # Recent matching quartets took about 4–5s. Keep a margin over
+        # the preceding turn, and the full split reserve for every Plus.
+        service = min(service, max(5.5, last_quartet_seconds + 1.0))
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     if pick.lane == 'piece' and pick.cohort is not None and len(pick.cohort) > 4:
@@ -3044,6 +3061,7 @@ class _GenerationQueue:
         self.serving_lane = None
         self.consecutive_plus = 0
         self.completed_piece_quartet = float('-inf')
+        self.last_quartet_seconds = float('inf')
         self.last_ordinary_finished = float('-inf')
         self.last_piece_finished = float('-inf')
         self.last_compact_finished = float('-inf')
@@ -3072,7 +3090,8 @@ class _GenerationQueue:
                                             prefer_ready_piece_four=self.prefer_ready_piece_four,
                                             completed_quartet=self.completed_piece_quartet
                                             if self.prefer_ready_piece_four else float('-inf'),
-                                            bound_piece_wait=self.prefer_ready_piece_four)
+                                            bound_piece_wait=self.prefer_ready_piece_four,
+                                            last_quartet_seconds=self.last_quartet_seconds)
             plus = [row for row in foreground if row.lane == 'plus']
             if plus:
                 # Estimate a paired Plus forward at nine seconds. Allow one
@@ -3180,7 +3199,12 @@ class _GenerationQueue:
                     self.last_ordinary_finished = time.monotonic()
                 self.consecutive_plus = self.consecutive_plus + 1 if self.serving_lane == 'plus' else 0
                 if self.serving_lane == 'piece':
-                    self.last_piece_finished = time.monotonic()
+                    finished = time.monotonic()
+                    # The span from the last Free release also counts
+                    # intervening work, so it cannot understate Piece time.
+                    self.last_quartet_seconds = (finished - self.last_compact_finished
+                        if self.completed_piece_quartet > self.last_piece_finished else float('inf'))
+                    self.last_piece_finished = finished
                 elif self.serving_lane in ('compact', 'ordinary_free'):
                     self.last_compact_finished = time.monotonic()
                 self.serving_lane = None
@@ -3224,6 +3248,7 @@ def _original_observation_record(record, scope):
 # A changed writer uses the same normal single path until its paired output is checked.
 _PLUS_ONE_PAST_WRITER = '5147157f31798aafb215ed80b3e4013698d115c5289a05799383f4ad3be9e69b'
 _PLUS_INITIAL_WRITERS = {
+    'd78be62d5af84c6afde1df64671d63df568db6a01c8400c2cda6a6727dba382a': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
     _PLUS_ONE_PAST_WRITER: ('bound_field_and_answer_context.v1', None),
     # The alternate public instructions use a placeholder for the addressee.
     '951b8bcd91c49102dcd91abe1f39c38baed92769f3fb77d591421ee0081fa4c5': ('bound_field_and_answer_context.v1', None),
@@ -4579,6 +4604,30 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
     return generate
 
 
+def _on_generation_thread(generator, pool):
+    """After admission reuse one CUDA host thread, without sharing request state.
+
+    The caller still holds the normal generation lock until the call returns.
+    Carry the reclaim marker back even on a split or failure. Never reuse an
+    earlier caller's context or add another batching window.
+    """
+    from contextvars import copy_context
+
+    def invoke(fn, *args, **kwargs):
+        context = copy_context()
+        try:
+            return pool.submit(context.run, fn, *args, **kwargs).result()
+        finally:
+            if context.get(_wide_reclaim_used, False):
+                _wide_reclaim_used.set(True)
+
+    wrapped = partial(invoke, generator)
+    for name in ('natural_pair', 'piece_pair'):
+        if hasattr(generator, name):
+            setattr(wrapped, name, partial(invoke, getattr(generator, name)))
+    return wrapped
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qwen-9b', action='store_true',
@@ -4767,6 +4816,11 @@ def main():
         if args.ordinary_free_system_cache:
             runtime_options['ordinary_free_system_cache'] = True
     generator = load_generator(args.adapter, stop, **identity_options, **runtime_options, **piece_options, **event_plan_options)
+    generation_pool = None
+    if args.qwen_9b and args.analysis_service and args.mixed_service_deadlines:
+        from concurrent.futures import ThreadPoolExecutor
+        generation_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='emlis-inference')
+        generator = _on_generation_thread(generator, generation_pool)
     server_class = _ServingHTTPServer if args.analysis_service else ThreadingHTTPServer
     server = server_class((args.bind, args.port), make_handler(generator,
         api_key=key, model_name=args.model_name, deadline=deadline,
@@ -4791,6 +4845,8 @@ def main():
     finally:
         stop.set()
         server.server_close()
+        if generation_pool is not None:
+            generation_pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

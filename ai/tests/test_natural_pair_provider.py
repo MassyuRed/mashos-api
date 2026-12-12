@@ -816,3 +816,21 @@ def test_piece_pair_rows_keep_independent_parser_state_through_peer_eos():
         else:
             raise AssertionError('tokens admitted for another row must not pass')
     assert seen == [(0, 0), (1, 0), (1, 0)]
+
+
+def test_timed_initial_pair_requires_the_unchanged_pre_question_envelope():
+    from cocolon_meaning_experience_engine import natural_reply as reply
+
+    data = writer('会場の案内を頼まれたとき、少し怖かったです。')
+    data.update(source_context_version=reply.SOURCE_CONTEXT_VERSION, response_purpose={'stage': 'PRE_QUESTION'})
+    record = data['records'][0]
+    record['metadata']['emotions'] = ['不安']
+    record['active_fields'].append(dict(source_role='ORIGINAL_INPUT', field_path='memo_action', text='入口の数を先に数えました。'))
+    req = reply.NaturalReplyInput('ref', '{}', meaning_profile=reply.ACTIVE_MEANING_PROFILE,
+        writer_material_json=json.dumps(data), recipient_voice_version=reply.RECIPIENT_VOICE_VERSION)
+    messages = reply.build_natural_reply_messages(req)
+    assert messages[0]['content'] == reply._TIMED_ACTION_BEFORE_QUESTION
+    assert provider._plus_initial_pair_input(messages)
+    for additional in ({'response_purpose': {'stage': 'FINAL'}}, {'records': [record, record]},
+                       {'user_frame_feedback': ['changed']}):
+        assert not provider._plus_initial_pair_input([messages[0], {'content': json.dumps({**data, **additional})}])
