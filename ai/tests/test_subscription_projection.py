@@ -95,3 +95,20 @@ def test_build_subscription_state_ignores_paid_profile_tier_when_no_entitlement(
     assert state.subscription_tier == "free"
     assert state.plan_code is None
     assert state.entitlement_status == "none"
+
+
+def test_build_subscription_state_uses_enabled_legacy_profile_tier(monkeypatch):
+    async def fake_profile_tier(user_id: str):
+        return SubscriptionTier(user_id)
+
+    async def fake_entitlements(user_id: str):
+        return []
+
+    monkeypatch.setenv("COCOLON_SUBSCRIPTION_ALLOW_LEGACY_PROFILE_TIER", "true")
+    monkeypatch.setattr(sp, "get_profile_subscription_tier", fake_profile_tier)
+    monkeypatch.setattr(sp, "fetch_user_entitlement_rows", fake_entitlements)
+
+    for tier in ("free", "plus", "premium"):
+        state = asyncio.run(sp.build_subscription_state(tier))
+        assert state.subscription_tier == tier
+        assert state.plan_code == (None if tier == "free" else tier)

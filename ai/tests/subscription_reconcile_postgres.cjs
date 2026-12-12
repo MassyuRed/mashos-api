@@ -19,7 +19,8 @@ const financeFixture = `
         id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
         plan_code text NOT NULL CHECK (plan_code IN ('plus', 'premium')),
-        store text NOT NULL, product_id text NOT NULL,
+        store text NOT NULL CONSTRAINT subscription_entitlements_store_check CHECK (store IN ('ios', 'android', 'unknown')),
+        product_id text NOT NULL,
         status text NOT NULL CHECK (status IN ('pending', 'active', 'grace_period', 'account_hold',
             'paused', 'expired', 'revoked', 'cancelled')),
         starts_at timestamptz, expires_at timestamptz, auto_renew boolean NOT NULL DEFAULT false,
@@ -77,6 +78,111 @@ function purchase(store, ref, status, overrides = {}) {
         raw_payload: { synthetic_status: status },
         ...overrides,
     };
+}
+
+async function checkStripePlans(db, migrations, begin, reconcile, access) {
+    await db.exec("RESET ROLE");
+    await db.exec(fs.readFileSync(path.join(migrations, "20261210193600_emlis_stripe_web_plus.sql"), "utf8"));
+    const plusOwner = "00000000-0000-0000-0000-000000000021";
+    const premiumOwner = "00000000-0000-0000-0000-000000000022";
+    const testOwner = "00000000-0000-0000-0000-000000000023";
+    await db.query("INSERT INTO auth.users VALUES ($1), ($2), ($3)", [plusOwner, premiumOwner, testOwner]);
+    await db.query("INSERT INTO public.profiles VALUES ($1, 'free'), ($2, 'free'), ($3, 'free')", [plusOwner, premiumOwner, testOwner]);
+
+    const call = async (name, args) => (await db.query(
+        `SELECT public.${name}(${args.map((_, index) => `$${index + 1}`).join(", ")}) AS result`, args
+    )).rows[0].result;
+    const reserve = (user, live, price, plan) => call("emlis_stripe_checkout_reserve",
+        [user, live, price, "https://emlis.app", ...(plan ? [plan] : [])]);
+    const bind = (user, live, customer) => call("emlis_stripe_bind_customer", [user, live, customer]);
+    const settlement = async (event, {
+        user = premiumOwner, live = true, customer = "cus_premium", subscription = "sub_premium",
+        price = "price_premium", plan = "premium", status = "active", observed, legacyPrice = false,
+        paid = "2099-01-01T00:00:00Z", cancelAt = null, checkoutKey = null,
+    } = {}) => {
+        const args = [event, user, live, customer, subscription, price, status, paid, cancelAt,
+            status === "active" && !cancelAt, observed ?? await begin(), false];
+        if (plan !== "old_api") args.push(plan, legacyPrice, checkoutKey);
+        return call("emlis_stripe_apply_subscription", args);
+    };
+    const plus = {user: plusOwner, customer: "cus_plus", subscription: "sub_plus", price: "price_plus", plan: "old_api"};
+
+    await db.exec("SET ROLE service_role");
+    assert.equal((await reserve(plusOwner, true, plus.price)).status, "ok");
+    assert.deepEqual(await reserve(plusOwner, true, "price_premium"), {status: "checkout_in_progress"});
+    assert.deepEqual(await bind(plusOwner, true, plus.customer), {status: "ok"});
+    assert.deepEqual(await settlement("evt_plus_original", plus), {status: "ok", subscription_tier: "plus"});
+    const legacyCheckout = await reserve(testOwner, false, "price_plus");
+    assert.equal(legacyCheckout.status, "ok");
+
+    await db.exec("RESET ROLE");
+    await db.exec(fs.readFileSync(path.join(migrations, "20261212133000_emlis_stripe_web_plan_entitlements.sql"), "utf8"));
+    await db.exec("SET ROLE service_role");
+    assert.deepEqual((await db.query("SELECT plan_code FROM public.emlis_stripe_subscriptions WHERE subscription_id = $1", [plus.subscription])).rows,
+        [{plan_code: "plus"}]);
+    assert.deepEqual(await settlement("evt_plus_old_api_after_migration", plus), {status: "ok", subscription_tier: "plus"});
+    assert.deepEqual(await settlement("evt_wrong_plan", {...plus, plan: "premium"}), {status: "ownership_conflict"});
+    assert.deepEqual(await reserve(testOwner, false, "price_plus"), {...legacyCheckout, include_checkout_key: false});
+
+    const premiumCheckout = await reserve(premiumOwner, true, "price_premium", "premium");
+    assert.equal(premiumCheckout.status, "ok");
+    assert.equal(premiumCheckout.include_checkout_key, true);
+    assert.deepEqual(await reserve(premiumOwner, true, "price_plus"), {status: "checkout_in_progress"});
+    assert.deepEqual(await bind(premiumOwner, true, "cus_premium"), {status: "ok"});
+    assert.deepEqual(await settlement("evt_wrong_price", {price: "price_unknown", checkoutKey: premiumCheckout.key, legacyPrice: true}),
+        {status: "ownership_conflict"});
+    assert.deepEqual(await settlement("evt_wrong_reserved_plan", {plan: "plus", checkoutKey: premiumCheckout.key, legacyPrice: true}),
+        {status: "ownership_conflict"});
+    assert.deepEqual(await settlement("evt_wrong_owner", {customer: "cus_plus"}), {status: "ownership_conflict"});
+    assert.deepEqual(await settlement("evt_premium_missing_reservation_key"), {status: "ownership_conflict"});
+
+    // A delayed Premium event remains valid after the current reservation has changed to Plus.
+    await db.exec("RESET ROLE");
+    await db.query("UPDATE public.emlis_stripe_customers SET checkout_expires_at = '2001-01-01Z' WHERE user_id IN ($1, $2)",
+        [premiumOwner, testOwner]);
+    await db.exec("SET ROLE service_role");
+    const replacedCheckout = await reserve(premiumOwner, true, "price_plus");
+    assert.equal(replacedCheckout.status, "ok");
+    assert.notEqual(replacedCheckout.key, premiumCheckout.key);
+    assert.deepEqual(await settlement("evt_wrong_reservation", {checkoutKey: replacedCheckout.key}), {status: "ownership_conflict"});
+    assert.deepEqual(await settlement("evt_premium_pending", {status: "incomplete", paid: null, checkoutKey: premiumCheckout.key}),
+        {status: "ok", subscription_tier: "free"});
+    assert.deepEqual(await settlement("evt_premium_paid"), {status: "ok", subscription_tier: "premium"});
+    assert.deepEqual(await settlement("evt_premium_paid"), {status: "duplicate"});
+    assert.deepEqual(await settlement("evt_reservation_reused", {subscription: "sub_other", checkoutKey: premiumCheckout.key}),
+        {status: "ownership_conflict"});
+    assert.equal((await access(premiumOwner)).tier, "premium");
+    assert.deepEqual(await reserve(premiumOwner, true, "price_plus"), {status: "already_subscribed"});
+    assert.deepEqual(await call("emlis_stripe_begin_account_delete", [premiumOwner]), {status: "billing_active"});
+
+    const beforeCancel = await begin();
+    assert.deepEqual(await settlement("evt_premium_period_end", {cancelAt: "2098-01-01T00:00:00Z"}),
+        {status: "ok", subscription_tier: "premium"});
+    const cancelled = await db.query("SELECT status FROM public.subscription_entitlements WHERE store_ref = 'sub_premium'");
+    assert.deepEqual(cancelled.rows, [{status: "cancelled"}]);
+    // After the reserved checkout is gone, renewals are still bound to the original tier and price.
+    await db.exec("RESET ROLE");
+    await db.query("UPDATE public.emlis_stripe_customers SET checkout_price_id = NULL WHERE user_id = $1", [premiumOwner]);
+    await db.exec("SET ROLE service_role");
+    assert.deepEqual(await reconcile(premiumOwner, purchase("ios", "independent-native-plus", "active"), await begin()),
+        {status: "ok", subscription_tier: "premium"});
+    assert.deepEqual(await settlement("evt_premium_ended", {status: "canceled", legacyPrice: true}),
+        {status: "ok", subscription_tier: "plus"});
+    assert.deepEqual(await settlement("evt_premium_stale", {observed: beforeCancel}), {status: "retry"});
+    assert.equal((await access(premiumOwner)).tier, "plus");
+
+    const sandboxCheckout = await reserve(testOwner, false, "price_premium", "premium");
+    assert.equal(sandboxCheckout.status, "ok");
+    assert.deepEqual(await bind(testOwner, false, "cus_test_premium"), {status: "ok"});
+    assert.deepEqual(await settlement("evt_test_premium", {user: testOwner, live: false, customer: "cus_test_premium",
+        subscription: "sub_test_premium", checkoutKey: sandboxCheckout.key}), {status: "ok"});
+    assert.equal((await access(testOwner)).tier, "free");
+    const untrustedObservation = await begin();
+    await db.exec("RESET ROLE");
+    await db.exec("SET ROLE authenticated");
+    await assert.rejects(() => settlement("evt_untrusted", {observed: untrustedObservation}), {code: "42501"});
+    await assert.rejects(() => reserve(testOwner, false, "price_premium", "premium"), {code: "42501"});
+    await db.exec("RESET ROLE");
 }
 
 async function main() {
@@ -272,6 +378,7 @@ async function main() {
             (SELECT count(*)::int FROM public.subscription_purchase_claims WHERE user_id = $1) AS claims,
             (SELECT count(*)::int FROM public.subscription_entitlements WHERE user_id = $1) AS entitlements`, [deletedOwner]);
         assert.deepEqual(formerOwnerRows.rows, [{ claims: 0, entitlements: 0 }]);
+        await checkStripePlans(db, migrations, begin, reconcile, access);
         console.log("Subscription SQL checks passed");
     } finally {
         await db.close();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -8,12 +9,13 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from pydantic import BaseModel
 
 from api_account_visibility import _require_user_id
 from subscription_projection import _allow_legacy_profile_tier, build_subscription_state, fetch_rows
@@ -30,6 +32,8 @@ SUBSCRIPTION_EVENTS = {
 }
 INVOICE_EVENTS = {"invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided"}
 CHECKOUT_EVENTS = {"checkout.session.completed", "checkout.session.async_payment_succeeded"}
+PlanCode = Literal["plus", "premium"]
+MONTHLY_AMOUNTS = {"plus": 680, "premium": 1480}
 
 
 def fail(status: int, code: str) -> HTTPException:
@@ -44,15 +48,34 @@ def stripe_id(value: Any, prefix: str) -> str | None:
     return None
 
 
+def checkout_uuid(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        canonical = str(UUID(value))
+    except ValueError:
+        return None
+    return canonical if canonical == value else None
+
+
 @dataclass(frozen=True, repr=False)
 class StripeSettings:
     key: str
     secret: str
-    price: str
+    plus_price: str
+    premium_price: str | None
     portal_configuration: str
     origin: str
     livemode: bool
     checkout_open: bool
+    premium_checkout_open: bool
+
+    def price_for(self, plan_code: PlanCode) -> str | None:
+        return self.plus_price if plan_code == "plus" else self.premium_price
+
+
+class CheckoutRequest(BaseModel):
+    plan_code: PlanCode = "plus"
 
 
 @dataclass(frozen=True)
@@ -61,6 +84,7 @@ class WebBillingAccount:
     subscription_status: str | None = None
     payment_confirmed: bool = False
     checkout_pending: bool = False
+    reserved_price_id: str | None = None
 
 
 def owner_can_use_billing(owner: str, config: StripeSettings) -> bool:
@@ -89,7 +113,8 @@ def settings(*, for_account_delete: bool = False) -> StripeSettings | None:
     mode = os.getenv("EMLIS_STRIPE_MODE", "test")
     key = os.getenv("EMLIS_STRIPE_SECRET_KEY", "")
     secret = os.getenv("EMLIS_STRIPE_WEBHOOK_SECRET", "")
-    price = stripe_id(os.getenv("EMLIS_STRIPE_PLUS_PRICE_ID"), "price_")
+    plus_price = stripe_id(os.getenv("EMLIS_STRIPE_PLUS_PRICE_ID"), "price_")
+    premium_price = stripe_id(os.getenv("EMLIS_STRIPE_PREMIUM_PRICE_ID"), "price_")
     portal = stripe_id(os.getenv("EMLIS_STRIPE_PORTAL_CONFIGURATION_ID"), "bpc_")
     origin = os.getenv("EMLIS_STRIPE_WEB_ORIGIN", "")
     try:
@@ -98,12 +123,15 @@ def settings(*, for_account_delete: bool = False) -> StripeSettings | None:
     except ValueError:
         return None
     if (mode not in {"test", "live"} or not key.startswith((f"sk_{mode}_", f"rk_{mode}_"))
-            or not secret.startswith("whsec_") or not price or not portal or not clean_origin):
+            or not secret.startswith("whsec_") or not plus_price or not portal or not clean_origin):
         return None
     if mode == "live" and os.getenv("EMLIS_STRIPE_ACCOUNT_DELETE_GUARD") != "true":
         return None
-    return StripeSettings(key, secret, price, portal, origin, mode == "live",
-                          os.getenv("EMLIS_STRIPE_CHECKOUT_ENABLED") == "true")
+    return StripeSettings(
+        key, secret, plus_price, premium_price if premium_price != plus_price else None, portal, origin, mode == "live",
+        os.getenv("EMLIS_STRIPE_CHECKOUT_ENABLED") == "true",
+        os.getenv("EMLIS_STRIPE_PREMIUM_CHECKOUT_ENABLED") == "true",
+    )
 
 
 async def stripe_request(config: StripeSettings, method: str, path: str, *,
@@ -179,7 +207,7 @@ async def web_account(user_id: str, config: StripeSettings) -> WebBillingAccount
     owner = {"user_id": f"eq.{user_id}", "livemode": f"eq.{str(config.livemode).lower()}"}
     try:
         customers = await fetch_rows("emlis_stripe_customers", params={
-            **owner, "select": "customer_id,checkout_expires_at", "limit": "1",
+            **owner, "select": "customer_id,checkout_expires_at,checkout_price_id", "limit": "1",
         })
         if not customers:
             return WebBillingAccount()
@@ -194,22 +222,41 @@ async def web_account(user_id: str, config: StripeSettings) -> WebBillingAccount
     now = datetime.now(timezone.utc)
     paid = any(row["stripe_status"] == "active" and in_future(row.get("paid_through"), now)
                for row in subscriptions)
-    pending = current == "incomplete" or (current is None and in_future(customers[0].get("checkout_expires_at"), now))
-    return WebBillingAccount(customer, current, paid, pending)
+    reserved = (current is None or current in TERMINAL) and in_future(customers[0].get("checkout_expires_at"), now)
+    reserved_price_id = stripe_id(customers[0].get("checkout_price_id"), "price_") if reserved else None
+    return WebBillingAccount(customer, current, paid, current == "incomplete" or reserved, reserved_price_id)
 
 
-async def available_price(config: StripeSettings) -> dict:
-    result = await stripe_request(config, "GET", f"prices/{config.price}")
+async def available_price(config: StripeSettings, plan_code: PlanCode, price_id: str) -> dict:
+    result = await stripe_request(config, "GET", f"prices/{price_id}")
     amount = result.get("unit_amount")
     recurrence = result.get("recurring") or {}
     count = recurrence.get("interval_count")
-    if (result.get("id") != config.price or result.get("livemode") is not config.livemode
+    if (result.get("id") != price_id or result.get("livemode") is not config.livemode
             or result.get("active") is not True or result.get("type") != "recurring"
-            or result.get("currency") != "jpy" or type(amount) is not int or amount < 1
-            or recurrence.get("usage_type") != "licensed" or recurrence.get("interval") not in {"month", "year"}
-            or type(count) is not int or count < 1):
+            or result.get("currency") != "jpy" or type(amount) is not int or amount != MONTHLY_AMOUNTS[plan_code]
+            or recurrence.get("usage_type") != "licensed" or recurrence.get("interval") != "month"
+            or type(count) is not int or count != 1):
         raise fail(503, "billing_price_unavailable")
-    return {"amount": amount, "currency": "jpy", "interval": recurrence["interval"], "interval_count": count}
+    return {"amount": amount, "currency": "jpy", "interval": "month", "interval_count": count}
+
+
+def checkout_price_id(config: StripeSettings, plan_code: PlanCode) -> str | None:
+    if not config.checkout_open or (plan_code == "premium" and not config.premium_checkout_open):
+        return None
+    return config.price_for(plan_code)
+
+
+async def checkout_offer(config: StripeSettings | None, account: WebBillingAccount, plan_code: PlanCode) -> dict:
+    price = None
+    if config:
+        price_id = checkout_price_id(config, plan_code)
+        if price_id and account.reserved_price_id in (None, price_id):
+            try:
+                price = await available_price(config, plan_code, price_id)
+            except HTTPException:
+                pass
+    return {"checkout_available": price is not None, "price": price}
 
 
 def hosted_link(result: dict, host: str) -> dict:
@@ -315,25 +362,32 @@ async def reconcile_event(config: StripeSettings, event_id: str, subscription_id
         purchase = await stripe_request(config, "GET", f"subscriptions/{subscription_id}",
                                         params={"expand[]": "latest_invoice"})
         metadata = purchase.get("metadata") or {}
-        if metadata.get("emlis_product") != "plus":
+        plan_code = metadata.get("emlis_product")
+        if plan_code not in ("plus", "premium"):
             return "ignored"
         try:
             owner = str(UUID(metadata.get("emlis_owner", "")))
         except (ValueError, AttributeError, TypeError) as exc:
             raise fail(409, "billing_ownership_conflict") from exc
+        checkout_key = checkout_uuid(metadata.get("emlis_checkout_key"))
+        if checkout_key is None and "emlis_checkout_key" in metadata:
+            raise fail(409, "billing_ownership_conflict")
         customer = stripe_id(purchase.get("customer"), "cus_")
         price_id = stripe_id(metadata.get("emlis_price_id"), "price_")
         status = purchase.get("status")
         if (stripe_id(purchase, "sub_") != subscription_id or purchase.get("livemode") is not config.livemode
                 or not customer or not price_id):
             raise fail(409, "billing_ownership_conflict")
+        configured_price = config.price_for(plan_code)
+        if price_id in (config.plus_price, config.premium_price) and price_id != configured_price:
+            raise fail(409, "billing_ownership_conflict")
         subscription_items = purchase.get("items") or {}
         items = subscription_items.get("data") or []
-        plus_product = (len(items) == 1 and not subscription_items.get("has_more")
+        matches_plan = (len(items) == 1 and not subscription_items.get("has_more")
                         and stripe_id(items[0].get("price"), "price_") == price_id
                         and items[0].get("quantity") == 1 and purchase.get("collection_method") == "charge_automatically")
-        paid_through = await paid_period_end(config, purchase, items[0], price_id) if plus_product and status == "active" else None
-        if not plus_product or status not in STATUSES:
+        paid_through = await paid_period_end(config, purchase, items[0], price_id) if matches_plan and status == "active" else None
+        if not matches_plan or status not in STATUSES:
             status = "unknown"
         cancel_at = timestamp(purchase.get("cancel_at"))
         outcome = await rpc("emlis_stripe_apply_subscription", {
@@ -342,6 +396,8 @@ async def reconcile_event(config: StripeSettings, event_id: str, subscription_id
             "p_paid_through": paid_through, "p_cancel_at": cancel_at,
             "p_auto_renew": status == "active" and not cancel_at and purchase.get("cancel_at_period_end") is not True,
             "p_observed_at": observed, "p_allow_legacy": _allow_legacy_profile_tier(),
+            "p_plan_code": plan_code, "p_require_checkout_match": price_id != configured_price,
+            "p_checkout_key": checkout_key,
         })
         result = outcome.get("status")
         if result in {"ok", "duplicate"}:
@@ -369,48 +425,61 @@ def register_stripe_web_routes(app: FastAPI) -> None:
         response.headers.update(NO_STORE)
         config = settings()
         if not config or not owner_can_use_billing(owner, config):
+            unavailable = {"checkout_available": False, "price": None}
             return {"checkout_available": False, "portal_available": False, "subscription_status": None, "price": None,
-                    "billing_mode": None, "payment_confirmed": False, "checkout_pending": False}
+                    "billing_mode": None, "payment_confirmed": False, "checkout_pending": False,
+                    "offers": {"plus": unavailable, "premium": unavailable}}
         account = await web_account(owner, config)
-        price = None
-        if (config.checkout_open and (account.subscription_status is None or account.subscription_status in TERMINAL)
-                and (not config.livemode or (await build_subscription_state(owner)).subscription_tier == "free")):
-            try:
-                price = await available_price(config)
-            except HTTPException:
-                pass
-        return {"checkout_available": price is not None, "portal_available": account.customer_id is not None,
-                "subscription_status": account.subscription_status, "price": price,
+        can_checkout = (config.checkout_open and (account.subscription_status is None or account.subscription_status in TERMINAL)
+                        and (not config.livemode or (await build_subscription_state(owner)).subscription_tier == "free"))
+        checkout_config = config if can_checkout else None
+        plus, premium = await asyncio.gather(
+            checkout_offer(checkout_config, account, "plus"),
+            checkout_offer(checkout_config, account, "premium"),
+        )
+        return {**plus, "portal_available": account.customer_id is not None,
+                "subscription_status": account.subscription_status, "offers": {"plus": plus, "premium": premium},
                 "billing_mode": "live" if config.livemode else "test",
                 "payment_confirmed": account.payment_confirmed, "checkout_pending": account.checkout_pending}
 
     @app.post("/subscription/web/checkout")
-    async def checkout(response: Response, authorization: str | None = Header(default=None)) -> dict:
+    async def checkout(response: Response, purchase: CheckoutRequest | None = None,
+                       authorization: str | None = Header(default=None)) -> dict:
         owner = await _require_user_id(authorization)
         config = settings()
-        if not config or not config.checkout_open or not owner_can_use_billing(owner, config):
+        if not config or not owner_can_use_billing(owner, config):
             raise fail(503, "billing_checkout_unavailable")
-        await available_price(config)
+        plan_code = purchase.plan_code if purchase else "plus"
+        price_id = checkout_price_id(config, plan_code)
+        if not price_id:
+            raise fail(503, "billing_checkout_unavailable")
+        await available_price(config, plan_code, price_id)
         reserved = await rpc("emlis_stripe_checkout_reserve", {
-            "p_user_id": owner, "p_livemode": config.livemode, "p_price_id": config.price, "p_origin": config.origin,
+            "p_user_id": owner, "p_livemode": config.livemode, "p_price_id": price_id, "p_origin": config.origin,
+            "p_plan_code": plan_code,
         })
         state = reserved.get("status")
         if state in {"already_subscribed", "checkout_in_progress", "account_deletion_in_progress"}:
             raise fail(409, state)
-        if state != "ok" or not reserved.get("key") or type(reserved.get("expires_at")) is not int:
+        checkout_key = checkout_uuid(reserved.get("key"))
+        if state != "ok" or not checkout_key or type(reserved.get("expires_at")) is not int:
             raise fail(503, "billing_checkout_unavailable")
         customer = await owned_customer(config, owner, reserved)
         if await customer_has_open_subscription(config, customer):
             raise fail(409, "already_subscribed")
-        result = await stripe_request(config, "POST", "checkout/sessions", idempotency_key=f"emlis-checkout-{reserved['key']}", data={
+        checkout_data = {
             "mode": "subscription", "customer": customer, "client_reference_id": owner,
             "managed_payments[enabled]": "false", "allowed_payment_method_types[0]": "card",
-            "line_items[0][price]": config.price, "line_items[0][quantity]": "1",
-            "subscription_data[metadata][emlis_owner]": owner, "subscription_data[metadata][emlis_product]": "plus",
-            "subscription_data[metadata][emlis_price_id]": config.price,
+            "line_items[0][price]": price_id, "line_items[0][quantity]": "1",
+            "subscription_data[metadata][emlis_owner]": owner, "subscription_data[metadata][emlis_product]": plan_code,
+            "subscription_data[metadata][emlis_price_id]": price_id,
             "success_url": f"{config.origin}/app/settings?billing=success",
             "cancel_url": f"{config.origin}/app/settings?billing=cancelled", "expires_at": str(reserved["expires_at"]),
-        })
+        }
+        if reserved.get("include_checkout_key", True) is True:
+            checkout_data["subscription_data[metadata][emlis_checkout_key]"] = checkout_key
+        result = await stripe_request(config, "POST", "checkout/sessions", idempotency_key=f"emlis-checkout-{checkout_key}",
+                                      data=checkout_data)
         if (result.get("livemode") is not config.livemode or result.get("customer") != customer
                 or result.get("mode") != "subscription" or result.get("status") != "open"):
             raise fail(409, "checkout_in_progress")

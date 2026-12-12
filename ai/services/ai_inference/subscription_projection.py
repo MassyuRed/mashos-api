@@ -499,7 +499,7 @@ async def build_subscription_state(user_id: str) -> CanonicalSubscriptionState:
     else:
         if _allow_legacy_profile_tier():
             tier = await get_profile_subscription_tier(user_id)
-            plan_code = profile_tier.value if profile_tier in (SubscriptionTier.PLUS, SubscriptionTier.PREMIUM) else None
+            plan_code = tier.value if tier in (SubscriptionTier.PLUS, SubscriptionTier.PREMIUM) else None
             entitlement_status = ENTITLEMENT_STATUS_LEGACY_PROFILE_TIER if plan_code else ENTITLEMENT_STATUS_NONE
             can_downgrade_to_free = bool(plan_code)
         else:
