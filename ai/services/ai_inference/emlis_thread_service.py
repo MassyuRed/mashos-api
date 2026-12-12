@@ -1712,6 +1712,7 @@ class EmlisThreadService:
             QWEN_9B_NATURAL_ALIAS,
             CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION, RECIPIENT_VOICE_VERSION, RECIPIENT_VOICE_VERSIONS,
             compact_free_initial_source, standard_free_initial_pair_source,
+            DISTINCT_FIELDS_PROJECTION, project_distinct_feeling_fields,
             PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             RECEIVED_ANSWER_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_CONTEXT_VERSION,
             SCOPED_FEELING_ANSWER_CIRCUMSTANCE_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_HISTORY_CONTEXT_VERSION,
@@ -1989,6 +1990,21 @@ class EmlisThreadService:
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
+        # The message digest covers serialized key order. Old operations have
+        # no projection version and must reconstruct the original wire bytes.
+        saved_projection = prior is not None and 'writer_projection_version' in prior['payload']
+        if saved_projection and prior['payload']['writer_projection_version'] != DISTINCT_FIELDS_PROJECTION:
+            raise NaturalReplyError('natural_reply_writer_identity_changed')
+        if saved_projection or (prior is None and response_stage == 'FINAL'
+                and (material.standard_free_initial_pair or (material.plus_initial_pair and has_reply_history))
+                and len(snapshot['original'].get('emotions') or ()) == 2
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+            projected = project_distinct_feeling_fields(material)
+            if projected is not None:
+                material = projected
+                writer_identity['writer_projection_version'] = DISTINCT_FIELDS_PROJECTION
+            elif saved_projection:
+                raise NaturalReplyError('natural_reply_writer_identity_changed')
         if current_only:
             writer_identity['first_skip_current_only'] = True
         history_line = None
@@ -2019,6 +2035,10 @@ class EmlisThreadService:
         initial_original_only = bool(received and received['payload'].get('initial_original_only') is True)
         if received:
             check_writer_identity(received)
+            if started and (saved_projection or 'writer_projection_version' in started['payload']):
+                check_writer_identity(started)
+                if not saved_projection:
+                    raise NaturalReplyError('natural_reply_writer_identity_changed')
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
             if history_line:
                 provider_reply = replace(candidate, text=received['payload'].get('provider_reply_text'))

@@ -2394,8 +2394,15 @@ def test_item_correction_keeps_an_independent_original_choice_visible(choice_sql
     notify, queued = AsyncMock(), AsyncMock(return_value='queued')
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', notify)
     monkeypatch.setattr(service, 'request_map_refresh', queued)
-    profile, = db.query('select subscription_tier from public.profiles where id=$1', [OWNER])['rows']
-    monkeypatch.setattr('subscription_store._fetch_profile_row', AsyncMock(return_value=profile))
+
+    async def effective_tier(name, payload, *, timeout):
+        assert name == 'subscription_effective_tier' and payload == {'p_user_id': OWNER}
+        # This fixture has a profile-only Plus assignment, with no store entitlements.
+        profile, = db.query('select subscription_tier from public.profiles where id=$1', [OWNER])['rows']
+        return httpx.Response(200, json=profile['subscription_tier'],
+                              request=httpx.Request('POST', 'https://test.invalid/rest/v1/rpc/' + name))
+
+    monkeypatch.setattr('subscription_store.sb_post_rpc', effective_tier)
     monkeypatch.setattr('analysis_observed_service._rpc', service._rpc)
     monkeypatch.setattr(latest, '_resolve_user_id_from_token', AsyncMock(return_value=OWNER))
     monkeypatch.setattr(reports, '_require_user_id', AsyncMock(return_value=OWNER))

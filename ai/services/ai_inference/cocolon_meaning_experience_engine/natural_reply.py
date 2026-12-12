@@ -5959,6 +5959,61 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
     return replace(reply, text=f'{attributive}のですね。{second}というお気持ちも、Emlisに伝わりました。')
 
 
+def _earlier_distinct_strengths(current, distinct, prior):
+    from publish_governance import parse_iso_utc
+
+    earlier = prior['original']
+    past_at = parse_iso_utc(earlier.get('created_at'))
+    current_at = parse_iso_utc(current.get('created_at'))
+    past = _distinct_feeling_targets(earlier)
+    if (prior.get('answers') or not past_at or not current_at or past_at >= current_at
+            or not past or past[0].groupdict() != distinct[0].groupdict()
+            or earlier.get('category') != current.get('category') or past[1] == distinct[1]):
+        return None
+    return past[1]
+
+
+DISTINCT_FIELDS_PROJECTION = 'distinct_feeling_fields.v1'
+
+
+def project_distinct_feeling_fields(request):
+    """Only move an object key. Never renumber fields or reorder records or selections."""
+    if (request.meaning_profile != ACTIVE_MEANING_PROFILE or not request.writer_material_json
+            or not request.recipient_display_name_call):
+        return None
+    writer = json.loads(request.writer_material_json)
+    records = writer.get('records') or ()
+    free = (request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
+            and 'source_context_version' not in writer)
+    plus = (request.recipient_voice_version == RECIPIENT_VOICE_VERSION
+            and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION)
+    keys = {'schema_version', 'records', 'user_frame_feedback'}
+    if plus:
+        keys.add('source_context_version')
+    if (not (free or plus) or set(writer) != keys or writer['schema_version'] != 'source_grounded_active_meaning.v1'
+            or writer['user_frame_feedback'] or [row['scope'] for row in records] != (
+                ['CURRENT_INPUT'] if free else ['CURRENT_INPUT', 'PAST_RECORD'])):
+        return None
+    source = json.loads(request.material_json)
+    current = source['current']
+    prior = source.get('past_user_records') or ()
+    pair = _distinct_feeling_targets(current)
+    if (not pair or (free and pair[0].re is not _DISTINCT_OTHER_FIRST) or len(prior) != int(plus)
+            or any(source.get(k) for k in ('current_answers', 'interpretation_corrections', 'user_frame_feedback'))
+            or (plus and not _earlier_distinct_strengths(current, pair, prior[0]))):
+        return None
+    for row in records:
+        if (set(row) != {'scope', 'metadata', 'meaning_state', 'active_state', 'active_fields', 'source_duties',
+                         'unknowns', 'conflicts', 'annotations', 'source_updates'}
+                or row['active_state'] != 'RESOLVED' or not row['active_fields']
+                or any(row[key] != [] for key in ('unknowns', 'conflicts', 'annotations', 'source_updates'))
+                or any(field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] not in ('memo', 'memo_action')
+                       for field in row['active_fields'])):
+            return None
+        row['active_fields'] = row.pop('active_fields')
+    return replace(request, writer_material_json=_compact_json(writer))
+
+
 def _receive_written_appraisal(reply, request, material, *, free_reception):
     """Repair invented explanations, retaining the current and prior scopes."""
     from emlis_ai_grounded_observation_plan import _top_level_text
@@ -5985,18 +6040,10 @@ def _receive_written_appraisal(reply, request, material, *, free_reception):
     if distinct:
         if not prior:
             return _receive_distinct_feeling_targets(reply, visible, current, distinct)
-        from publish_governance import parse_iso_utc
-
-        earlier = prior[0]['original']
-        past_at = parse_iso_utc(earlier.get('created_at'))
-        current_at = parse_iso_utc(current.get('created_at'))
-        past = _distinct_feeling_targets(earlier)
-        if (records[1].get('scope') != 'PAST_RECORD' or prior[0].get('answers')
-                or not past_at or not current_at or past_at >= current_at
-                or not past or past[0].groupdict() != distinct[0].groupdict()
-                or earlier.get('category') != current.get('category') or past[1] == distinct[1]):
+        previous = _earlier_distinct_strengths(current, distinct, prior[0])
+        if records[1].get('scope') != 'PAST_RECORD' or not previous:
             return reply
-        return _receive_distinct_feeling_targets(reply, visible, current, distinct, previous=past[1])
+        return _receive_distinct_feeling_targets(reply, visible, current, distinct, previous=previous)
     emotion, = current['emotions']
     degree = _selected_emotion_degree(current, emotion)
     if reading.re is _RECONSIDERED_FEELING:
