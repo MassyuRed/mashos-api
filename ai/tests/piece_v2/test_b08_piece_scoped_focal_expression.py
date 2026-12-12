@@ -164,8 +164,19 @@ def test_a_bound_reference_in_the_premise_and_new_object_keep_separate_roles():
                 ('piece:s1', 'piece:s2', '時間'), ('piece:s2', 'piece:s3', 'こと')]
 
 
+@pytest.mark.parametrize('prefix,rendered,relation', (
+    ('今は、', '今は、私は', 'SOURCE_EXPLICIT_TIME_CONTEXT'),
+    ('私は迷っているけれど、', '私は迷っているけれど、', 'SOURCE_EXPLICIT_CONCESSION'),
+))
+def test_explicit_scope_keeps_the_decision_open(prefix, rendered, relation):
+    text = prefix + '私が選びたいのは、' + TARGET + 'です。' + TAIL
+    out = generated(text, rendered + TARGET + 'を選びたい。' + TAIL)
+    scope, = out.source_meaning.expression_scopes
+    assert scope.relation == relation
+    assert outcome(text.replace('私が', '同僚が'))[1].status == EngineStatus.UNAVAILABLE
+
+
 @pytest.mark.parametrize('text', (
-    '今は、私が選びたいのは、' + TARGET + 'です。',
     '都合が合うから、私が選びたいのは、' + TARGET + 'です。',
     '都合が合うなら、先輩が選びたいのは、' + TARGET + 'です。',
     '都合が合うなら、私が選んだのは、' + TARGET + 'です。',
@@ -173,7 +184,6 @@ def test_a_bound_reference_in_the_premise_and_new_object_keep_separate_roles():
     '都合が合うなら、私が選びたいのは、' + TARGET + 'だと聞いた。',
     '都合が合うなら、私が選びたいのは、彼が望んでいるのは休む時間というものです。',
     '都合が合うなら、私が選びたいのは、それを続けることです。',
-    '私は迷っているけれど、私が選びたいのは、' + TARGET + 'です。',
     'その時間が取れるなら、私が選びたいのは、手帳を開くことです。',
     '都合が合うなら、私が選びたいのは、' + TARGET + 'です。'
     '私にとって散歩する時間が必要です。私はその時間が好きです。',

@@ -1112,6 +1112,31 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "new_people", "priority"): "最初の話題を選ぶ手がかりは何ですか？",
+    ("人間関係", "group", "cue"): "参加する人たちの都合について、先に何を聞いておきたいですか？",
+    ("人間関係", "new_people", "boundary"): "自分のことを、どこまでなら話せそうですか？",
+    ("人間関係", "introduce", "boundary"): "それぞれのことを、どこまで詳しく紹介しますか？",
+    ("人間関係", "contact_channel", "cue"): "相手が落ち着いて読んだり聞いたりできそうか、まず何を確かめますか？",
+    ("自分の価値観", "competing_commitments", "cue"): "どちらかの予定を動かせそうか、まず何を確かめますか？",
+    ("自分の価値観", "money", "cue"): "この先の支払いについて、何を確認しておきたいですか？",
+    ("自分の価値観", "shortcut", "priority"): "速さと仕上がりのどちらを優先するか、何が決め手になりますか？",
+    ("自分の価値観", "shortcut", "change"): "途中で別の方法に切り替えるきっかけは何ですか？",
+    ("自分の価値観", "giving_credit", "outcome"): "一人ひとりの貢献がきちんと伝わったと感じるのは、どんな反応があったときですか？",
+    ("仕事・学び", "stuck", "cue"): "どこでつまずいたのかを知るために、まず何を確かめますか？",
+    ("仕事・学び", "feedback", "outcome"): "手直ししたところがどう変われば、指摘を取り入れてよかったと思いますか？",
+    ("仕事・学び", "deadlines", "cue"): "どれから始めるかを決める前に、各作業の何を確かめますか？",
+    ("仕事・学び", "transfer", "boundary"): "覚えた方法を一度に試すなら、作業のどこまでにしますか？",
+    ("仕事・学び", "scope", "cue"): "今の作業にどんな影響が出そうか、まず何を確かめますか？",
+    ("日々の過ごし方", "short_day", "cue"): "どのくらいの時間を続けて使えそうか、まず何を確かめますか？",
+    ("日々の過ごし方", "space", "priority"): "何か所か気になったら、最初に片づける場所をどう選びますか？",
+    ("日々の過ごし方", "transition", "priority"): "ひと休みするか、やりたいことを先にするか、何が決め手になりますか？",
+    ("日々の過ごし方", "rest_day", "priority"): "時間が足りない日は、用事と休息のどちらを優先するか、何が決め手になりますか？",
+    ("日々の過ごし方", "rest_day", "outcome"): "一日の終わりにどう感じられたら、用事と休息のバランスがよかったと思えますか？",
+    ("これからのこと", "milestone", "first_action"): "どこで一区切りつけられそうかを考えるために、まず何をしますか？",
+    ("これからのこと", "milestone", "outcome"): "一区切りついたとき、どんな手応えがあれば、その区切りが役立ったと思いますか？",
+    ("これからのこと", "postpone", "outcome"): "始めたあと、どんなことがあれば、その時期に始めてよかったと思えますか？",
+    ("これからのこと", "leave_space", "priority"): "どの時間帯を空けておくか、何を目安に決めますか？",
+    ("これからのこと", "leave_space", "outcome"): "毎日の過ごし方がどう変われば、その時間を空けておいてよかったと思えますか？",
     ("人間関係", "disagreement", "outcome"): "考えが違うままでも、その後どんな関係でいられたら、話してよかったと思いますか？",
     ("人間関係", "favors", "outcome"): "あとでどんなことがあれば、自分の返事に納得できそうですか？",
     ("人間関係", "feedback", "priority"): "直してほしい点がいくつかあれば、どれを伝えるかは何を基準に決めますか？",
@@ -1264,6 +1289,10 @@ THEME_EDITING_FORMS = {
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
+    ("日々の過ごし方", "transition", "priority"): (
+        THEME_TARGET_FORMS["日々の過ごし方", "transition", "priority"],
+        "休むこととやりたいことが重なったとき、先にすることを選ぶ決め手はなんでしょうか？",
+    ),
     ("日々の過ごし方", "library", "priority"): (
         "気になる本が何冊かあるとき、その中から一冊を選ぶ決め手は何ですか？",
         "気になる本が何冊かあるとき、一冊を選ぶ決め手は何ですか？",
@@ -1328,6 +1357,11 @@ THEME_REDUNDANT_BODIES = {
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "introduce", "boundary"),
+    ("自分の価値観", "competing_commitments", "cue"),
+    ("仕事・学び", "transfer", "boundary"),
+    ("日々の過ごし方", "rest_day", "priority"),
+    ("これからのこと", "leave_space", "priority"),
     ("人間関係", "group_entry", "first_action"),
     ("人間関係", "feedback", "priority"),
     ("自分の価値観", "privacy", "priority"),

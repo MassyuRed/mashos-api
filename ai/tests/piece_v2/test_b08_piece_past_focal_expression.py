@@ -115,6 +115,19 @@ def test_source_line_break_keeps_a_later_explicit_self_topic(gap):
     assert_body(source, '私は、' + TIME + 'を大切にしていた。私は、その時間が好きです。' + TAIL)
 
 
+@pytest.mark.parametrize('expression,reading', (
+    ('私が望んでいたかもしれないのは、その時間です。', '私は、その時間を望んでいたかもしれない。'),
+    ('以前は、私が大切にしたかったのは、その時間です。', '以前は、私はその時間を大切にしたかった。'),
+))
+def test_bound_past_expression_keeps_its_own_time_or_reservation(expression, reading):
+    intro = '私が選びたいのは、' + TIME + 'です。私が選びたいのは、' + ACT + 'です。'
+    text = intro + expression + TAIL
+    out = assert_body(text, '私は、' + TIME + 'を選びたい。私は、' + ACT + 'を選びたい。' + reading + TAIL)
+    ref, = out.source_meaning.nominal_references
+    assert text[slice(*ref.antecedent_scalar_span)] == TIME
+    assert outcome(expression + TAIL).status == EngineStatus.UNAVAILABLE
+
+
 @pytest.mark.parametrize('expression', (
     '大切にしたかったのは、その時間です。',
     '彼が大切にしたかったのは、その時間です。',
@@ -126,9 +139,7 @@ def test_source_line_break_keeps_a_later_explicit_self_topic(gap):
     '私が大切にしたかったのは、その時間かこのことです。',
     '私が振り返ったのは、その時間です。',
     '私が望んでいましたのは、その時間です。',
-    '私が望んでいたかもしれないのは、その時間です。',
     '私が大切にしたかったのは、その時間でした。',
-    '以前は、私が大切にしたかったのは、その時間です。',
 ))
 def test_past_surface_does_not_infer_author_other_predicate_or_unresolved_reference(expression):
     intro = '私が選びたいのは、' + TIME + 'です。私が選びたいのは、' + ACT + 'です。'

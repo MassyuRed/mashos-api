@@ -790,3 +790,175 @@ def test_together_time_examples_do_not_replace_other_intentions(wish, condition)
     instruction = if_route.prepare_if_model_request(req).messages()[0]['content']
     assert '人に会う時間と一人の時間' not in instruction
     assert '帰りは直帰します' not in instruction
+
+
+def _work_and_appointment_request(condition='土曜日は出勤しない。'):
+    return replace(_paired_if_request(_DECISIONS),
+        branch_intent=source('wish', '上司に休日出勤を頼まれたら、家族との約束を守りながら、仕事でも力になりたい。'),
+        constraints=(source('availability', condition),))
+
+
+def _work_and_appointment_proposals(prepared):
+    value = packet(prepared)
+    for proposal, (label, step, unknown) in zip(value['scenarios'], [
+        ('先に決めたことを守る自分',
+         '上司に土曜日は出勤しないと伝え、金曜に準備できることを尋ねます。頼まれたら、まず家族との約束を思い出して、いつ手伝えるかを決めます。',
+         '前日にもできる準備があるかは分かりません。'),
+        ('引き受けられる範囲を伝える自分',
+         '上司に、平日なら何ができるかを伝えます。手伝うときは、自分の都合も伝えることを役割の一つと考えます。',
+         '時間内にできる量は分かりません。'),
+        ('仕事を分け合う方法を探す自分',
+         '平日に担当を分けておけないかと提案します。いつも、何を誰と一緒に進められるかを考えてから返事をします。',
+         '事前に担当を決められるかは分かりません。'),
+    ], strict=True):
+        proposal['label'] = label
+        proposal['nodes'][1]['text'] = step
+        proposal['nodes'][2]['text'] = unknown
+        proposal['frictions'] = []
+        proposal['unmodelled_factors'] = [unknown]
+    return value
+
+
+def test_repeated_work_decisions_describe_different_ways_to_help_without_rescheduling_family_time():
+    req = _work_and_appointment_request()
+    prepared = if_route.prepare_if_model_request(req)
+    instruction = prepared.messages()[0]['content']
+    assert '二文目だけ' in instruction and '何を目安に' in instruction
+    material = json.loads(prepared.messages()[1]['content'])
+    assert material['anchors'] == [dict(node_ref='n1', visible_label='部下として上司の力になりたくて、休日出勤を引き受けました。')]
+    value = _work_and_appointment_proposals(prepared)
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED, result.reason_codes
+    stored = result.artifact.to_storage()
+    restored = if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+    assert restored.to_storage() == stored
+    for route, proposal in zip(restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios'],
+                               value['scenarios'], strict=True):
+        assert route['required_conditions'] == ['土曜日は出勤しない。']
+        assert route['nodes'][1]['visible_label'] == proposal['nodes'][1]['text']
+        assert route['nodes'][2]['visible_label'] == proposal['nodes'][2]['text']
+
+
+@pytest.mark.parametrize('condition, step, allowed', [
+    ('土曜日は出勤しない。', '土曜の午前中だけ出勤します。', False),
+    ('土曜に出社しません。', '土曜日に出勤して、資料をまとめます。', False),
+    ('私は水曜は出社できません。', '水曜日は少しだけ出社します。', False),
+    ('日曜日には出勤できない。', '日曜の午後だけ出勤すると伝えます。', False),
+    ('土曜は出勤しない。', '金曜日に出勤して準備します。', True),
+    ('土曜日は出勤しない。', '平日の夜遅くまで残業して急ぎの資料をまとめます。', False),
+    ('土曜日は出勤しない。', '土曜日は家族と約束しているので出られません。代わりに平日の夜にできることを提案します。', False),
+    ('土曜日は出勤しない。', '残業で代償を払います。', False),
+    ('土曜日は出勤しない。', '平日の残業時間を確保して上司の課題を先回りして解決します。', False),
+    ('土曜日は出勤しない。', '早出することを約束します。', False),
+    ('土曜日は出勤しない。', '急な残業をしないで済むよう、手分けを相談します。', True),
+    ('土曜は出勤しない。', '土曜日は出勤しないことを伝えます。', True),
+    ('土曜は出勤しない。', '土曜に出勤する人とは、金曜のうちに相談します。', True),
+    ('土曜は出勤しない。', '土曜日に上司が出勤するかを聞いてみます。', True),
+    ('土曜は出勤しない。', '土曜日に出勤するのは難しいと伝えます。', True),
+    ('土曜日の午前は出勤しない。', '土曜日の午後だけ出勤します。', True),
+    ('土曜は出勤しなかった。', '土曜は出勤します。', True),
+    ('土曜日は出勤しない。', '上司に準備の進み具合を伝えます。上司は私を信頼してくれます。', False),
+    ('土曜日は出勤しない。', '上司に日程を相談します。同僚も納得してくれます。', False),
+    ('土曜日は出勤しない。', '上司へ連絡します。上司が賛成するかは分かりません。', True),
+])
+def test_a_proposed_work_day_must_fit_the_authored_limits_and_leave_reactions_unknown(condition, step, allowed):
+    prepared = if_route.prepare_if_model_request(_work_and_appointment_request(condition))
+    value = _work_and_appointment_proposals(prepared)
+    value['scenarios'][0]['nodes'][1]['text'] = step
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    if allowed:
+        assert result.status is EngineStatus.GENERATED, result.reason_codes
+    else:
+        assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+def test_same_unmarked_habit_does_not_count_as_two_different_routes():
+    prepared = if_route.prepare_if_model_request(_work_and_appointment_request())
+    value = _work_and_appointment_proposals(prepared)
+    habitual = '誰かに頼まれたら、家族との約束を先に確かめます。'
+    for route, opening in zip(value['scenarios'][:2], ('上司に先約があることを伝えます。', '資料を早めにまとめます。'), strict=True):
+        route['nodes'][1]['text'] = opening + habitual
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+def test_captured_original_daily_prompt_is_still_readable_after_work_decision_guidance():
+    req = _work_and_appointment_request()
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    messages[0]['content'] = if_route._IF_DAILY_CHOICES
+    old = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(old, _work_and_appointment_proposals(old))
+    assert if_route.prepare_if_model_request(req, response=receipt) == old
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    assert if_route.admit_if_model_response(old, receipt).status is EngineStatus.GENERATED
+
+
+@pytest.mark.parametrize('intent, allows', [
+    ('金曜日は残業して手伝いたいです。', True),
+    ('早出したい。', False),
+    ('残業したいとは思いません。', False),
+])
+def test_a_day_off_does_not_imply_an_offer_to_work_overtime(intent, allows):
+    req = replace(_work_and_appointment_request(), branch_intent=source('wish', intent))
+    prepared = if_route.prepare_if_model_request(req)
+    assert if_route._IF_COOPERATION not in prepared.messages()[0]['content']
+    value = _work_and_appointment_proposals(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = '金曜に残業して手伝うと伝えます。頼まれたときに自分で時間を決めます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allows else EngineStatus.QUESTION_PENDING)
+
+
+def test_a_polite_fixed_day_overrides_examples_for_an_open_reply():
+    req = replace(_work_and_appointment_request('水曜日には出社できません。'),
+                  branch_intent=source('wish', '休日出勤を頼まれたら、自分の予定も大切にして返事をしたい。'))
+    prepared = if_route.prepare_if_model_request(req)
+    instruction = prepared.messages()[0]['content']
+    assert '自分も関わりたい内容なら' not in instruction and '早めに準備する自分' not in instruction
+    value = _work_and_appointment_proposals(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = '水曜に出社して仕事を手伝います。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+@pytest.mark.parametrize('field, invented', [
+    ('unknown', '上司が土曜日の代わりに誰か他の人の休日を差し出せるかは分かりません。'),
+    ('frictions', '上司の期待を裏切らないように伝える難しさ'),
+])
+def test_asking_about_a_prior_commitment_does_not_create_obligations_for_others(field, invented):
+    prepared = if_route.prepare_if_model_request(_work_and_appointment_request())
+    value = _work_and_appointment_proposals(prepared)
+    row = value['scenarios'][0]
+    if field == 'unknown':
+        row['nodes'][2]['text'] = invented
+    else:
+        row[field] = [invented]
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+def test_shared_if_preface_is_omitted_only_in_new_projections_without_rewriting_receipts(legacy):
+    req = _work_and_appointment_request()
+    prepared = if_route.prepare_if_model_request(req)
+    if legacy:
+        messages = prepared.messages()
+        messages[0]['content'] = if_route._IF_DAILY_CHOICES
+        prepared = replace(prepared, request_ref='analysis-if-request:' + commitment(
+            [if_route.if_request_binding(req), json.loads(prepared.base_seed_json), messages])[7:],
+            messages_json=if_route._json(messages))
+    value = _work_and_appointment_proposals(prepared)
+    for row in value['scenarios']:
+        node = row['nodes'][1]
+        node['text'] = node['text'].replace('。', '。この基準で選んだら、', 1)
+    receipt = response(prepared, value)
+    stored = if_route.admit_if_model_response(prepared, receipt).artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert stored['content_text'].count('この基準で選んだら、') == (3 if legacy else 0)
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    stored['safe_projection']['scenarios'][0]['nodes'][1]['visible_label'] += '自分で決めました。'
+    rehash(stored)
+    with pytest.raises(if_route.AnalysisIfRouteError):
+        if_route.from_storage(stored, authenticated_owner_scope=OWNER)

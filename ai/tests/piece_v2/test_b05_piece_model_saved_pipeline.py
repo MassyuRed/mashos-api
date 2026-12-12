@@ -2131,3 +2131,180 @@ def test_keep_complete_diary_prose_and_its_tentative_endings(saved_piece_db, mon
 def test_complete_diary_prose_does_not_infer_or_drop_words(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('頭がずっとぼーっとしてる。', ''),
+    ('朝からずっとそわそわしてる。', ''),
+    ('帰りのバスで少しウトウトしてる。', ''),
+    ('何をしても空回りしてる気がする。', ''),
+    ('もう少しだけ頑張ってみよう。', ''),
+    ('明日の発表がうまくいくか心配。', ''),
+    ('準備してきたことをきちんと話せるか不安。', ''),
+    ('明日の発表が気になって眠れない。もう少し練習しようかな', ''),
+    ('頑張りたい気持ちはある。でも今日はもう休みたい', ''),
+    ('誰にも会いたくない日もある。今日は一人でいたい', ''),
+    ('最近なんだか落ち着かない。深呼吸したら少し楽になった', ''),
+    ('美味しいものでも食べて、早く寝よう。', ''),
+    ('今日は大変だったなぁ。明日こそ早く帰ろう。', ''),
+    ('久しぶりにゆっくりできた気がする。', ''),
+    ('仕事帰りに久しぶりに空を見上げた。雲の間から夕日が見えた。明日も少し歩いてみようと思う', ''),
+    ('もっと上手に話せたらいいな。', '家で練習した。'),
+    ('みんなと話せるようになりたい。', 'カフェで休憩した。'),
+    ('明日のことを考えると不安になる。', 'お風呂に入った。'),
+    ('思ったより早く終わってほっとした', '帰りにパンを買った'),
+    ('うまく断れた気がする。', 'お茶を飲んだ。'),
+    ('のんびりしたい。', '家で音楽を聴いた。'),
+    ('明日の朝は早く起きたい', '目覚ましをセットした'),
+    ('今日はつらい', '帰った'),
+    ('とても悲しかった', 'たくさん泣いた'),
+    ('疲れたから休みたいと思った', '寝た'),
+    ('思ってたより楽しかった', 'しばらく歩いた'),
+])
+def test_spoken_diary_predicates_reread_verbatim(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('母がもう少しだけ頑張ってみよう。', '', None),
+    ('何をしても。', '', None),
+    ('頑張りたい気持ちはある。でも今日はもう休みたい', '', ['今日はもう休みたい']),
+    ('誰にも会いたくない日もある。今日は一人でいたい', '', ['誰にも会いたくない。今日は一人でいたい']),
+    ('明日の発表が気になって眠れない。もう少し練習しようかな', '', ['明日の発表が気になって眠れない。もう少し練習しよう。']),
+    ('最近なんだか落ち着かない。深呼吸したら少し楽になった', '', ['最近なんだか落ち着かない。深呼吸したから楽になった']),
+    ('もう少しだけ頑張ってみよう。', '', ['もう少しだけ頑張ってみた。']),
+    ('何をしても空回りしてる気がする。', '', ['何をしても空回りしてる。']),
+    ('もっと上手に話せたらいいな。', '家で練習した。', ['もっと上手に話せた。']),
+    ('もっと上手に話せたらいいな。', '友達と話した。', None),
+    ('なんだか少し疲れてる。', 'それを捨てた。', None),
+    ('明日の朝は早く起きたい', '目覚ましをセットした', ['明日の朝は早く起きた']),
+    ('明日の朝は早く起きたい', '明日の目覚ましをセットした', None),
+    ('今日はつらい', 'だから帰った', None),
+    ('今日はつらい', '寝だ', None),
+    ('今日はつらい', '何かをセットした', None),
+    ('もっと上手に話せたらいいな。', '先生に言われた', None),
+    ('もっと上手に話せたらいいな。', '友達が帰った', None),
+    ('来月は帰りたい', '帰った', None),
+])
+def test_spoken_diary_predicates_reject_missing_context_and_rewrites(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('今日は久しぶりに母と電話で話した。声を聞いたら安心した', ''),
+    ('朝から雨だった。でも散歩に出かけてよかった', ''),
+    ('思っていたよりうまく話せた気がする。', '発表が終わったあと友達に電話した。'),
+    ('電車で席を譲った。帰り道にありがとうと言われて嬉しかった', ''),
+    ('たまには自分の気持ちを優先してもいいのかな。', ''),
+    ('目が覚めたらもう昼だった\nよく寝た\n今日は好きな音楽を聴きたい', ''),
+])
+def test_spoken_diary_context_and_open_endings(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('もし目が覚めたらもう昼だった\nよく寝た\n今日は好きな音楽を聴きたい', '', None),
+    ('昨日は早く寝た。誰にありがとうと言われて嬉しかった', '', None),
+    ('電車で席を譲った。帰り道にありがとうと言われて母が嬉しかった', '', None),
+    ('電車で席を譲った。帰り道にありがとうと言われて嬉しかった', '', ['電車で席を譲った。ありがとうと言って嬉しかった']),
+    ('今日は久しぶりに母と電話で話した。声を聞いたら', '', None),
+    ('朝から雨だった。でもそれを使ってよかった', '', None),
+    ('思っていたよりうまく話せた気がする。', '発表が終わったあと友達と話した。', None),
+    ('たまには自分の気持ちを優先してもいいのかな？', '', None),
+    ('たまには自分の気持ちを優先してもいいのかな。', '', ['たまには自分の気持ちを優先してもいい。']),
+])
+def test_spoken_diary_context_requires_complete_source_and_exact_roles(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    '書きかけの手紙を読み直した。やっぱり直接会って伝えたい',
+    '朝からずっと落ち着かなかったけど、今は少し平気。',
+    '気を遣いすぎたかも。もう少し気楽に話せたらいいな',
+    '今はまだ何をしたいのか分からない',
+    '気づいたらもうこんな時間。夢中で絵を描いてた',
+    '静かな部屋で紅茶を飲むのが好き。',
+    '頑張っても結果が出ないとやっぱり悔しい。明日また考えよう',
+])
+def test_personal_diary_retains_embedded_doubt_and_intent(saved_piece_db, monkeypatch, memo, tier):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, draft', [
+    ('書きかけの手紙を読み直した。やっぱり直接会って伝えたい', ['書きかけの手紙を読み直した。直接会って伝えた']),
+    ('書きかけの手紙を読み直した。友達が会って伝えたい', None),
+    ('朝からずっと落ち着かなかったけど、今は。', None),
+    ('気を遣いすぎたかも。もう少し気楽に話せたらいいな', ['気を遣いすぎた。もう少し気楽に話せたらいいな']),
+    ('今はまだ何をしたいのか分からない', ['今は何もしたくない']),
+    ('今はまだ何をしたいのか分からない？', ['今はまだ何をしたいのか分からない']),
+    ('今はまだ何をしたいのか', None),
+    ('気づいたらこんな時間。夢中で絵を', None),
+    ('静かな部屋でそれを飲むのが好き。', None),
+    ('静かな部屋で紅茶を飲むのが好き。', ['紅茶を飲むのが好き。']),
+    ('頑張っても結果が出ないとやっぱり悔しい。明日また考えよう', ['頑張っても結果が出ない。明日また考えよう']),
+])
+def test_personal_diary_stops_at_changed_voice_or_lost_words(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, '', draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('words', ['朝からずっと落ち着かなかったけど、今は', '今はまだ何をしたいのか分からない？'])
+def test_uncertainty_requires_a_complete_assertion(words):
+    # A literal fragment or an unchanged question can have its own Piece.
+    # Neither supplies evidence for a completed reflective statement.
+    from piece_v2_generation import _diary_predicate
+    assert _diary_predicate(words, standalone=True) is None
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('桜が咲いていた。春になったんだなあ', ''),
+    ('今度こそ続けられそうな気がする。', '朝のうちに日記を書いた。'),
+])
+def test_spoken_reflection_keeps_personal_tense_and_uncertainty(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('桜が咲いていた。春になったんだなあ', '', ['桜が咲いていた。春になった']),
+    ('桜が咲いていた。春になったんだと聞いた', '', ['桜が咲いていた。春になったんだなあ']),
+    ('今度こそ続けられそうな気がする。', '朝のうちに日記を書いた。', ['今度こそ続けられる。']),
+    ('今度こそ続けられそうな気がする。', '結局、続けられなかった。', None),
+])
+def test_spoken_reflection_rejects_lost_conditions(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    'たまには寄り道するのもいいな。',
+    '寝る前に読みたかった小説を開いた。続きが気になる',
+    'よく頑張ったと思う。今夜はゆっくり休もう',
+])
+def test_diary_wishes_and_unfinished_business_remain_reflections(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, draft', [
+    ('たまには寄り道するのもいいな。', ['たまには寄り道する。']),
+    ('寝る前に読みたかった小説を開いた。続きが気になる', ['続きが気になる']),
+    ('寝る前に読みたかった小説を開いた。誰が気になる', None),
+    ('よく頑張ったと思う。今夜はゆっくり休もう', ['よく頑張った。今夜はゆっくり休もう']),
+    ('よく頑張ったと思う。今夜はゆっくり休もう', ['よく頑張ったと思う。今夜はゆっくり休んだ']),
+])
+def test_diary_reflections_cannot_become_actions(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, '', draft, False,
+                               receive_questions=False)

@@ -151,24 +151,25 @@ def test_viewpoint_focus_contrast_and_report_are_not_plain_self_topics(second, e
 
 def test_an_explicit_value_viewpoint_does_not_become_a_focal_topic():
     text = '僕にとって' + TARGET + 'が大切です。僕はその時間が好きです。' + TAIL
-    assert generated(text).artifact.piece_text == '僕にとって、' + TARGET + 'が大切です。僕は、その時間が好きです。' + TAIL
+    assert generated(text).artifact.piece_text == '僕にとって、' + TARGET + 'が大切です。その時間が好きです。' + TAIL
 
 
 def test_third_preference_does_not_skip_over_its_direct_predecessor():
     text = focal() + '僕はその時間が好きです。僕はこの時間が苦手でした。' + TAIL
-    expected = '僕は、' + TARGET + 'を大切にしたい。その時間が好きです。僕は、この時間が苦手でした。' + TAIL
+    expected = '僕は、' + TARGET + 'を大切にしたい。その時間が好きです。この時間が苦手でした。' + TAIL
     out = generated(text)
     assert out.artifact.piece_text == expected
     assert len(out.source_meaning.graph.nodes) == 4
-    assert len(out.source_meaning.personal_evaluations) == 2
+    assert [f.temporal_scope for f in out.source_meaning.personal_evaluations] == ['NONPAST', 'PAST']
+    assert [r.antecedent_node_id for r in out.source_meaning.nominal_references] == ['piece:s1', 'piece:s1']
 
 
-def test_below_minimum_edit_is_declined_without_padding_or_refusal():
+def test_short_focal_keeps_reference_and_single_author_without_padding():
     text = 'わたしが選びたいのは、ものだ。わたしはそのものが好きだ。'
-    expected = 'わたしは、ものを選びたい。わたしは、そのものが好きだ。'
-    shortened = 'わたしは、ものを選びたい。そのものが好きだ。'
-    assert len(shortened) < 24 <= len(expected)
-    assert generated(text).artifact.piece_text == expected
+    out = generated(text)
+    assert out.artifact.piece_text == 'わたしは、ものを選びたい。そのものが好きだ。'
+    ref, = out.source_meaning.nominal_references
+    assert text[slice(*ref.antecedent_scalar_span)] == 'もの'
 
 
 @pytest.mark.parametrize('mutation', ('speaker', 'reference', 'antecedent', 'target', 'scope', 'duty', 'paragraph'))

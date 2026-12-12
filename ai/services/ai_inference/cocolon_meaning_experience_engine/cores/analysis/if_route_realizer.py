@@ -736,6 +736,13 @@ def _validate_receipt_binding(payload):
              and packet['schema_version'] == IF_MODEL_SCHEMA and packet['clarification'] is None
              and type(packet['scenarios']) is list
              and len(packet['scenarios']) == len(primary['scenarios']))
+    # The display rule is part of the new set identity. Earlier sets retain
+    # their exact wording, even if the model used the same opening there.
+    receipt = payload['model_receipt']
+    trim_opener = (primary['candidate_set_id'] == 'scenario-set:' +
+                   _plain_choice_suffix(receipt['request_ref'], receipt['raw_sha256']))
+    if trim_opener:
+        _require(_repeated_choice_opener(packet))
     commitments = {source['source_id']: source for source in parent['source_commitments']}
     refs = dict(enumerate(commitments, 1))
     constraint_refs = set(payload['scenario_graphs'][0]['constraint_source_refs'])
@@ -793,7 +800,7 @@ def _validate_receipt_binding(payload):
                      and public['frictions'] == proposed['frictions']
                      and public['unmodelled_factors'] == proposed['unmodelled_factors'])
             _require([row['visible_label'] for row in public['nodes']] ==
-                     [_if_display_text(row, choice_flow) for row in proposed['nodes']])
+                     [_if_display_text(row, choice_flow, trim_opener) for row in proposed['nodes']])
             _require([edge['visible_condition_labels'] for edge in public['edges']] ==
                      [[condition_labels[ref] for ref in edge['condition_refs']] for edge in proposed['edges']])
 
@@ -905,6 +912,66 @@ _IF_DIRECT_RETURN = """
 _IF_CHECKABLE_CONDITIONS = """
 書かれていない約束や同意は前提にできません。誘いや提案として書きます。choiceの二文目は自然な口調で、毎回違う書き出しにします。指示文の用語「判断基準」「選び続ける自分の日常」は文章に入れません。
 unknownは、その行動の実行に必要な点を一つだけ。「〜できるかは分かりません。」。frictionsは自分の手間だけ。unmodelled_factorsはその案で確かめる事柄を一つだけ。本人や他の人の気持ちを仮定したり、結果を評価したりしません。"""
+
+
+_IF_HABIT = _IF_DAILY_CHOICES + """
+選択の二文目だけでも三人の違いが伝わるように、どんな時に何を目安に決めるか、普段の人との関わりを描きます。"""
+_IF_ABSENCE = """
+出勤できない曜日は空けたまま、普段の勤務時間内でできることを考えます。条件はrequired_conditionsに表示するので、choiceはその先の行動から始めます。"""
+_IF_COOPERATION = """
+仕事でも力になりたいなら、以下の三案の違いを大切にします。各choiceは必ず二文。各unknownは自分で確かめられる点を一つだけ。
+① 先に準備を進める自分
+choice：前もって手伝えることがあるかを相手に聞きます。頼まれるたびに、何を先に済ませれば当日の仕事が減るかを考えます。
+unknown：前もって進められる作業があるかは分かりません。
+frictions：準備の手間。unmodelled_factors：作業の内容。
+② できる範囲を伝える自分
+choice：普段の勤務時間のうち、手伝える時間を確かめて伝えます。自分の状況も正直に話すことを、相手と一緒に働くうえでの自分の役割に含めます。
+unknown：自分が使える時間で足りるかは分かりません。
+frictions：自分の予定を整理する手間。unmodelled_factors：必要な時間。
+③ 分担を一緒に考える自分
+choice：勤務時間内に仕事の分け方を相談しようと提案します。みんなで進める仕事では、それぞれの都合を聞いてから担当を決める機会を作るようにします。
+unknown：分担を話し合う時間が取れるかは分かりません。
+frictions：相談の日程調整。unmodelled_factors：相談できる時間。"""
+
+
+def _attendance_limits(fields):
+    """Only unqualified days of absence, never a past choice or a partial day."""
+    for field in fields:
+        for sentence in field.split('。'):
+            match = re.fullmatch(
+                r'(?:私は|わたしは)?(?P<day>[月火水木金土日]曜)日?(?:に?は|に)?[、 ]*'
+                r'(?:出勤|出社)(?:しない|しません|できない|できません|しないでおきたい|したくない)(?:です)?',
+                sentence.strip())
+            if match:
+                yield match['day']
+
+
+def _proposes_attending(text, days):
+    """Bind the proposed attendance itself to that day, excluding mentions or refusals."""
+    for day in days:
+        if re.search(
+            rf'(?:^|[「。！？、])(?:私は)?{day}日?(?:に?は|に|も|なら)?[、 ]*'
+            r'(?:の?(?:午前中?|午後|朝|夕方|短時間|少し|ちょっと|[0-9０-９一二三四五六七八九]+時間)(?:だけ|に|は|でも)?[、 ]*)?'
+            r'(?:出勤|出社)(?:します(?=[。！」「、]|$|ので)|する(?=[。！」「、]|$|と(?:伝え|申し出)|自分)'
+            r'|し(?:て)?、|して(?=手伝|準備|仕事|資料|対応|作業|助け))', text):
+            return True
+    return False
+
+
+def _adds_unrequested_overtime(text, written):
+    # Respect the person's own offer when one is provided, but do not
+    # offer their time in exchange for a day off on the model's initiative.
+    if re.search(r'代償を払い|犠牲にし(?:て|ます)', text):
+        return True
+    if ('夜' not in written and re.search(
+            r'(?:平日|[月火水木金土日]曜日?)の夜(?:遅くまで|に)(?:できること|作業|仕事|対応|準備|手伝)', text)):
+        return True
+    for kind in ('残業', '早出', '時間外勤務'):
+        if not re.search(kind + r'(?:し(?:て|、|ます)|する(?:こと|と|。)|を(?:し(?:ます|て)|引き受け|申し出)|時間を確保)', text):
+            continue
+        if not re.search(kind + r'を?(?:したい|してもいい|します|して手伝いたい)(?:です)?(?:[。、！]|$)', written):
+            return True
+    return False
 
 
 def _three_choice_instruction(intent, constraints):
@@ -1029,6 +1096,17 @@ def prepare_if_model_request(request, *, response=None):
         if request.requested_candidate_count == 3 and not choices and not reflection:
             prompt = _three_choice_instruction(intent['text'], constraints)
             variants.insert(0, (prompt, selected))
+            fields = [intent['text'], *(s['text'] for s in constraints)]
+            if any(_attendance_limits(fields)) and not tuple(_direct_return_events(fields)):
+                # A named day off is a fixed limit, even when the planned
+                # reply itself is open. Keep the previous prompt for replay.
+                guidance = _IF_HABIT
+                if not re.search(r'残業|早出|時間外勤務', intent['text']):
+                    guidance += _IF_ABSENCE
+                    if (re.search(r'力になりたい|役に立ちたい|協力したい|手伝いたい', intent['text'])
+                            and not re.search(r'協力したくない|手伝いたくない|頼まれたくない', intent['text'])):
+                        guidance += _IF_COOPERATION
+                variants.insert(0, (guidance + _IF_CHECKABLE_CONDITIONS, selected))
             if response is not None and prompt.startswith(_IF_DAILY_CHOICES):
                 variants.insert(1, (_IF_REPEATED_CHOICES, selected))
         if response is not None:
@@ -1103,13 +1181,19 @@ def _recurring_decision(text, *, compare_wording=False):
     # Full stops inside a proposed line of dialogue are not a transition
     # from the example to what this person would choose on similar days.
     text = re.sub(r'「[^「」]*」', lambda m: m[0].replace('。', ''), text)
-    for sentence in reversed(text.split('。')[1:]):
+    following = [s.strip() for s in text.split('。')[1:] if s.strip()]
+    for sentence in reversed(following):
         if re.search(r'たび(?:に|、)|度に|毎回|そのつど|その都度|日々|日常|繰り返|選び続け|似た場面|これからも', sentence):
             if compare_wording:
                 # Only fold equivalent leading adverbs. A time, trigger, verb
                 # or negation in the stated criterion must stay distinct.
                 sentence = re.sub(r'^(?:毎回|そのつど|その都度)(?:、|，|,)?', '毎回', sentence.strip())
             return _choice_identity(sentence)
+    # The second sentence can describe a way of choosing without using
+    # a frequency word. Keep the stated trigger and any negation intact.
+    if compare_wording and len(following) == 1 and re.search(
+            r'いつも|そのたび|(?:とき|時|場合)は|たら、|なら、|ようにし(?:ます|ていま)', following[0]):
+        return _choice_identity(following[0])
     return None
 
 
@@ -1149,7 +1233,16 @@ def _assumes_evaluation(text, written):
     """A hypothetical route is not evidence of a verdict, even in an UNKNOWN."""
     # "We don't know if guilt will fill the evening" still invents guilt
     # and a broken promise. Don't prevent quoting the person's own concern.
-    if any(word in text and word not in written for word in ('罪悪感', '後ろめたさ', '約束を破った')):
+    if any(word in text and word not in written
+           for word in ('罪悪感', '後ろめたさ', '約束を破った', '期待を裏切', '休日を差し出', '休みを差し出')):
+        return True
+    # Observed approval on a previous occasion does not establish the
+    # response to the proposed action. Leave conditional questions open.
+    if re.search(
+            r'(?:^|[。、！？])(?:上司|後輩|同僚|先輩|相手|家族|友達|友人)(?:は|が|も)[、 ]*'
+            r'(?:(?:きっと|もっと|必ず|私のことを|私を|こちらを|私に|それを|それに)[、 ]*){0,3}'
+            r'(?:(?:信頼|評価|感謝|理解|納得|安心|賛成|承諾|同意)し(?:てくれ)?|喜び|喜んでくれ)'
+            r'(?:ます|るでしょう|るはずです|るに違いありません)(?=。|！|$)', text):
         return True
     return bool(re.search(
         r'あなたは[^。！？「」]{0,32}(?:こんな|そんな|この|その)自分に(?:なりたい|なりたくない)'
@@ -1314,9 +1407,30 @@ def _misses_action_deadline(actions, after_end, stated_action):
             return False
     return late_count > 0
 
-def _if_display_text(node, choice_flow):
+
+_CHOICE_OPENER = 'この基準で選んだら、'
+
+
+def _plain_choice_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'omit-repeated-choice-opener-v1'])[7:]
+
+
+def _repeated_choice_opener(packet):
+    """Only a shared preamble outside dialogue, never part of authored text."""
+    if len(packet['scenarios']) != 3:
+        return False
+    for route in packet['scenarios']:
+        texts = [node['text'] for node in route['nodes'] if node['origin'] == 'SIMULATED_EXTENSION']
+        if len(texts) != 1 or not re.fullmatch(r'[^。]+。' + _CHOICE_OPENER + r'[^。「」『』]+。', texts[0]):
+            return False
+    return True
+
+
+def _if_display_text(node, choice_flow, trim_opener=False):
     """Retain the open question, without putting an invented reply in another person's mouth."""
     text = node['text']
+    if trim_opener and node['origin'] == 'SIMULATED_EXTENSION':
+        text = text.replace('。' + _CHOICE_OPENER, '。', 1)
     if not choice_flow:
         return text
     if node['origin'] == 'UNKNOWN':
@@ -1365,11 +1479,14 @@ def _realize_model_set(prepared, response, packet):
     daily = instruction.startswith(_IF_DAILY_CHOICES)
     written = [source['text'] for source in sources]
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
+    absences = tuple(_attendance_limits(written)) if daily else ()
     supplied_text = '\n'.join(written + [a['visible_label'] for a in anchors.values()])
     if instruction.startswith((_IF_MODEL_ACTIONABILITY, _IF_REPEATED_CHOICES)):
         restated_intent = _wish_restatements(request.branch_intent.text)
     invalid_ai_choice = False
-    suffix = commitment([prepared.request_ref, response.raw_sha256])[7:]
+    trim_opener = instruction.startswith(_IF_HABIT) and _repeated_choice_opener(packet)
+    suffix = (_plain_choice_suffix(prepared.request_ref, response.raw_sha256) if trim_opener
+              else commitment([prepared.request_ref, response.raw_sha256])[7:])
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
     scenarios, graphs, shown, route_keys = [], [], [], []
     ids, labels = set(), set()
@@ -1453,7 +1570,7 @@ def _realize_model_set(prepared, response, packet):
             nodes.append(dict(node_id=node['node_id'], step_kind=node['step_kind'], origin=node['origin'],
                               source_refs=refs, unknown_reasons=node['unknown_reasons']))
             visible_nodes.append(dict(node_ref=node['node_id'], origin=node['origin'],
-                                      visible_label=_if_display_text(node, choice_flow)))
+                                      visible_label=_if_display_text(node, choice_flow, trim_opener)))
         # A condition may cite this option's source in addition to general material.
         # A different person-authored option cannot establish a condition for this route.
         _require(not condition_choice_refs or condition_choice_refs == {authored_choice},
@@ -1476,7 +1593,10 @@ def _realize_model_set(prepared, response, packet):
                 if (_action_identity(opening) in restated_intent | non_choice_texts
                         or _suggests_stop(action['visible_label'], direct_returns)):
                     invalid_ai_choice = True
-            decision = _recurring_decision(action['visible_label'], compare_wording=daily)
+            decision_text = action['visible_label']
+            if trim_opener:
+                decision_text = next(n['text'] for n in proposal['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            decision = _recurring_decision(decision_text, compare_wording=daily)
             if decision is not None:
                 recurring_decisions.append(decision)
         normal = _choice_identity(label)
@@ -1519,6 +1639,12 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
+        if absences:
+            plans = [label] + [node['visible_label'] for node in visible_nodes
+                               if node['origin'] == 'SIMULATED_EXTENSION']
+            if any(_proposes_attending(plan, absences) or _adds_unrequested_overtime(plan, request.branch_intent.text)
+                   for plan in plans):
+                invalid_ai_choice = True
         if daily:
             proposed_words = [node['visible_label'] for node in visible_nodes
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]

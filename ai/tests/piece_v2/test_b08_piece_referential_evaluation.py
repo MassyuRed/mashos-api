@@ -48,7 +48,8 @@ def case_text(speaker='僕', word_order='finite', demonstrative='その'):
 @pytest.mark.parametrize('demonstrative', ('その', 'この'))
 def test_same_referent_can_receive_its_own_explicit_evaluation(speaker, word_order, demonstrative):
     text = case_text(speaker, word_order, demonstrative)
-    expected = speaker + 'にとって、' + TARGET + 'が大切です。' + speaker + 'は、' + demonstrative + '時間が好きです。' + TAIL
+    topic = '' if word_order == 'finite' else speaker + 'は、'
+    expected = speaker + 'にとって、' + TARGET + 'が大切です。' + topic + demonstrative + '時間が好きです。' + TAIL
     out = generated(text)
     meaning = out.source_meaning
     assert out.artifact.piece_text == expected
@@ -123,7 +124,7 @@ def test_references_do_not_become_new_competing_antecedents(target, head):
     assert len(out.source_meaning.personal_evaluations) == 3
     assert len(out.source_meaning.nominal_references) == 2
     assert all(ref.antecedent_node_id == 'piece:s1' for ref in out.source_meaning.nominal_references)
-    assert out.artifact.piece_text == '私にとって、' + target + 'が大切です。私は、その' + head + 'が好きです。私にとって、この' + head + 'が必要かもしれない。' + TAIL
+    assert out.artifact.piece_text == '私にとって、' + target + 'が大切です。その' + head + 'が好きです。私にとって、この' + head + 'が必要かもしれない。' + TAIL
 
 
 def test_scope_and_argument_mentions_are_both_bound_in_source_order():
@@ -139,7 +140,7 @@ def test_scope_and_argument_mentions_are_both_bound_in_source_order():
 def test_original_names_are_publicized_only_after_the_reference_is_bound():
     text = '僕にとって友人の林さんの同僚の井上さんと落ち着いて話す時間が大切です。僕はその時間が好きです。まだ、会う日は決めていない。'
     out = generated(text)
-    assert out.artifact.piece_text == '僕にとって、友人の同僚と落ち着いて話す時間が大切です。僕は、その時間が好きです。まだ、会う日は決めていない。'
+    assert out.artifact.piece_text == '僕にとって、友人の同僚と落ち着いて話す時間が大切です。その時間が好きです。まだ、会う日は決めていない。'
     ref, = out.source_meaning.nominal_references
     assert text[slice(*ref.antecedent_scalar_span)] == '友人の林さんの同僚の井上さんと落ち着いて話す時間'
 

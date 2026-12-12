@@ -106,6 +106,15 @@ def test_existing_scope_operator_binds_the_evaluation_arguments_in_original_coor
         '🌱を眺めて過ごす時間が必要かもしれない。まだ、自分でもよく分からない。')
 
 
+def test_reason_with_its_own_subject_keeps_the_first_person_value_viewpoint():
+    text = '私は気持ちを伝えたいので、私にとって大切なのは、一人で過ごす時間です。'
+    out = generated(text, tier='premium')
+    assert out.artifact.piece_text == '私は気持ちを伝えたいので、私にとって一人で過ごす時間が大切です。'
+    scope, = out.source_meaning.expression_scopes
+    assert scope.relation == 'SOURCE_EXPLICIT_REASON'
+    assert run(text.replace('私にとって', '友人にとって'), tier='premium').status == EngineStatus.UNAVAILABLE
+
+
 @pytest.mark.parametrize('text', [
     '落ち着いて過ごせるなら、友人にとって大切なのは、一人で考える時間です。',
     '落ち着いて過ごせるなら、大切なのは、一人で考える時間です。',
@@ -114,7 +123,6 @@ def test_existing_scope_operator_binds_the_evaluation_arguments_in_original_coor
     '落ち着いて過ごせるなら、私にとって大切なのは、その時間です。',
     '落ち着いて過ごせるなら、私にとって大切なのは、友人が好きなのは一人で過ごす時間です。',
     '落ち着いて過ごせるから、私にとって大切なのは、一人で過ごす時間です。',
-    '私は気持ちを伝えたいので、私にとって大切なのは、一人で過ごす時間です。',
     '落ち着いて過ごせるなら、私が必要なのは、一人で過ごす時間です。',
     '落ち着いて過ごせるなら、私が好きなのは、東京大学教授です。',
     '落ち着いて過ごせるなら、私にとって大切なのは、佐藤さんと話す時間です。',

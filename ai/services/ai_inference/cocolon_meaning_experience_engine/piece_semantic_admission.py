@@ -172,7 +172,7 @@ PIECE_FIELD_SLOTS_FORMAT = 'piece.field_slots.v1'
 
 
 def _exact_two_line_echo(material, slots, fields):
-    """Recognize a complete two-line memo followed by an exact duplicate of line two."""
+    """Recognize both original lines in the first slot and line two in the second."""
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     control = material['control']
@@ -183,10 +183,19 @@ def _exact_two_line_echo(material, slots, fields):
         return False
     original = material['sources'][0].get('original')
     first, second = (slot.get('literal') for slot in slots.values())
-    return (type(original) is dict and original.get('memo_action', False) in ('', None)
-            and type(first) is str and type(second) is str and first != second
-            and fields['memo_1'] == second and fields['memo_0'] == original.get('memo')
-            and fields['memo_0'] in (first + '\n' + second, first + '\r\n' + second))
+    if (type(original) is not dict or original.get('memo_action', False) not in ('', None)
+            or type(first) is not str or type(second) is not str or first == second
+            or original.get('memo') not in (first + '\n' + second, first + '\r\n' + second)):
+        return False
+    if fields['memo_0'] == original['memo']:
+        return fields['memo_1'] == second
+    # A collapsed newline is unambiguous only when the author already
+    # closed both sentences. Keep the second slot for normal review.
+    # No inferred stop inside a clause, no reordered or invented words.
+    if not all(re.fullmatch(r'[^。！？!?{}:]+。', part) for part in (first, second)):
+        return False
+    endings = (second, second[:-1])
+    return fields['memo_1'] in endings and fields['memo_0'] in (first + second, first + second[:-1])
 
 
 def _piece_model_body(raw, *, prepared=None, candidate_format=None):
@@ -204,7 +213,7 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
         for key, slot in slots.items():
             block = value['field_blocks'][key]
             require(type(block) is str and block.strip(), 'piece_model_field_slots_shape')
-            if ('\n' in block or '\r' in block) and key == 'memo_0' and _exact_two_line_echo(
+            if key == 'memo_0' and _exact_two_line_echo(
                     material, slots, value['field_blocks']):
                 # Only the parsed representation is split. Keep the original
                 # bytes in the receipt for independent validation on replay.

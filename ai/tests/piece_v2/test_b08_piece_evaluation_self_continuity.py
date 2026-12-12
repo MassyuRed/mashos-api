@@ -83,6 +83,13 @@ def test_non_line_whitespace_does_not_break_source_adjacency(gap):
                 f'僕にとって、{TARGET}が大切。その時間が好き。{TAIL}')
 
 
+def test_unbroken_chain_keeps_both_evaluations_bound_to_the_first_target():
+    out = assert_body(f'私にとって{TARGET}が大切。私はその時間が好き。私はその時間が苦手ではない。{TAIL}',
+                      f'私にとって、{TARGET}が大切。その時間が好き。その時間が苦手ではない。{TAIL}')
+    assert [r.antecedent_node_id for r in out.source_meaning.nominal_references] == ['piece:s1', 'piece:s1']
+    assert [f.polarity for f in out.source_meaning.personal_evaluations] == ['AFFIRMATIVE', 'AFFIRMATIVE', 'NEGATIVE']
+
+
 PRESERVED = (
     ('other_author', f'私にとって{TARGET}が大切。僕はその時間が好き。{TAIL}',
      f'私にとって、{TARGET}が大切。僕は、その時間が好き。{TAIL}'),
@@ -104,8 +111,6 @@ PRESERVED = (
      f'私にとって、友人が戻ってくる時間が大切。私は、その時間が好き。{TAIL}'),
     ('prior_contrast', f'私にとって夜は静かに過ごす時間が大切。私はその時間が好き。{TAIL}',
      f'私にとって、夜は静かに過ごす時間が大切。私は、その時間が好き。{TAIL}'),
-    ('reference_chain_not_directly_adjacent', f'私にとって{TARGET}が大切。私はその時間が好き。私はその時間が苦手ではない。{TAIL}',
-     f'私にとって、{TARGET}が大切。その時間が好き。私は、その時間が苦手ではない。{TAIL}'),
 )
 
 

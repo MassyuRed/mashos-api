@@ -1940,6 +1940,60 @@ def _map_refresh_queue_enabled():
         os.getenv('ASTOR_WORKER_QUEUE_ENABLED', 'false').strip().lower() in {'1', 'true', 'yes', 'y', 'on'})
 
 
+async def _new_map_material_after(owner, end):
+    """Recover a missed enqueue on a paid view. Never load a memo or an answer.
+
+    A saved input can outlive its background enqueue. A failed analysis only
+    describes the inputs available to that attempt. Check strictly later rows,
+    bounded by the same UTC convention as the cumulative snapshot. The worker
+    still verifies the full, current snapshot and all admission rules.
+    """
+    from datetime import datetime, timezone
+    from supabase_client import sb_get
+
+    def stamp(raw, *, naive_utc=False):
+        if not isinstance(raw, str):
+            return None
+        try:
+            when = datetime.fromisoformat(raw[:-1] + '+00:00' if raw.endswith('Z') else raw)
+            if when.tzinfo is None:
+                return when.replace(tzinfo=timezone.utc) if naive_utc else None
+            return when.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            return None
+
+    after = stamp(end)
+    until = datetime.now(timezone.utc)
+    if after is None or after >= until:
+        return False
+
+    async def changed(table, clock):
+        via_thread = table == 'emlis_thread_events'
+        naive = table == 'emotions'
+        owner_key = 'emlis_input_threads.user_id' if via_thread else 'user_id'
+        identity = ('emlis_input_threads!emlis_thread_events_thread_id_fkey!inner(user_id)'
+                    if via_thread else 'user_id')
+        start, stop = (t.replace(tzinfo=None).isoformat() if naive else t.isoformat() for t in (after, until))
+        params = {'select': clock + ',' + identity, owner_key: 'eq.' + owner, 'limit': '1',
+                  'and': f'({clock}.gt.{start},{clock}.lt.{stop})'}
+        if via_thread:
+            params['kind'] = 'eq.ANSWER'
+        try:
+            reply = await sb_get('/rest/v1/' + table, params=params, timeout=2.0, read_retry_count=0)
+            rows = reply.json() if reply.status_code == 200 else None
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                return False
+            user = rows[0].get('emlis_input_threads') if via_thread else rows[0]
+            when = stamp(rows[0].get(clock), naive_utc=naive)
+            return isinstance(user, dict) and user.get('user_id') == owner and when is not None and after < when < until
+        except (ValueError, httpx.HTTPError, TimeoutError):
+            return False
+
+    return any(await asyncio.gather(changed('emotions', 'created_at'),
+                                    changed('deep_insight_questions', 'answered_at'),
+                                    changed('emlis_thread_events', 'recorded_at')))
+
+
 async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_analysis_outcome=False):
     """Read only the authenticated owner's existing refresh-job state."""
     owner = _owner(user_id)
@@ -1949,7 +2003,8 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
     from supabase_client import sb_get
     include_reason = for_automatic_refresh or include_analysis_outcome
     response = await sb_get(f'/rest/v1/{JOBS_TABLE}', params={
-        'select': 'status,job_type,last_error' if include_reason else 'status,job_type',
+        'select': ('status,job_type,last_error,finished_at' if for_automatic_refresh else
+                   'status,job_type,last_error' if include_reason else 'status,job_type'),
         'user_id': 'eq.' + owner,
         'job_key': 'eq.myprofile_latest_refresh:' + owner, 'limit': '1'}, timeout=3.0)
     if response.status_code != 200:
@@ -1965,8 +2020,11 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
                 reason = row.get('last_error')
                 if include_analysis_outcome and reason in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                     return reason
-                if for_automatic_refresh and reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
-                    return None
+                if for_automatic_refresh:
+                    if reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
+                        return None
+                    if reason == NO_ACCEPTED_MAP_STRUCTURE and await _new_map_material_after(owner, row.get('finished_at')):
+                        return None
             if status in {'queued', 'running', 'failed'}:
                 return status
         return None
@@ -1996,7 +2054,7 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
         if current['items']:
             return await map_refresh_status(owner)
         declined_fallback = current.get('withheld', False)
-    status = (await map_refresh_status(owner, for_automatic_refresh=True) if automatic_refresh
+    status = (await map_refresh_status(owner, for_automatic_refresh=True) if automatic_refresh and not declined_fallback
               else await map_refresh_status(owner))
     if not force and trigger in {'map_view', 'manual'} and status in {'queued', 'running'}:
         return status

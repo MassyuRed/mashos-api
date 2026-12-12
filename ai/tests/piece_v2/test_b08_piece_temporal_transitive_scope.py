@@ -170,6 +170,17 @@ def test_prior_context_is_not_moved_behind_a_time_qualified_wish():
     assert out.artifact_plan.block_node_ids == (('piece:s1', 'piece:s2', 'piece:s3'),)
 
 
+@pytest.mark.parametrize('text,expected', (
+    ('以前は、私は' + TARGET + 'を望んでいたかもしれない。', '以前は、私は' + TARGET + 'を望んでいたかもしれない。'),
+    ('今は、私が大切にしたいのは' + TARGET + 'です。', '今は、私は' + TARGET + 'を大切にしたい。'),
+))
+def test_explicit_author_keeps_time_across_direct_modal_and_focal_forms(text, expected):
+    out = assert_artifact(text, expected)
+    scope, = out.source_meaning.expression_scopes
+    assert text[slice(*scope.scope_scalar_span)] == text.split('、')[0]
+    assert outcome(text.replace('私', '友人')).status == EngineStatus.UNAVAILABLE
+
+
 @pytest.mark.parametrize('text', (
     '以前は、彼は' + TARGET + 'を望んでいた。',
     '以前は、' + TARGET + 'を望んでいた。',
@@ -177,11 +188,9 @@ def test_prior_context_is_not_moved_behind_a_time_qualified_wish():
     '今後は、私は' + TARGET + 'を大切にしたい。',
     '以前は、今は、私は' + TARGET + 'を望んでいた。',
     '以前は、私はその時間を望んでいた。',
-    '以前は、私は' + TARGET + 'を望んでいたかもしれない。',
     '以前は、私は' + TARGET + 'を望んでいましたと聞いた。',
     '以前は、私は' + TARGET + 'を選びました。',
     '以前は、私は' + TARGET + 'を大切にしたいでした。',
-    '今は、私が大切にしたいのは' + TARGET + 'です。',
     '今は、私は一人で静かに手帳を開きたい。',
     '私は以前は、私は' + TARGET + 'を大切にしていた。',
     '予定を空けられるなら、今は、私は' + TARGET + 'を大切にしている。',
@@ -241,8 +250,6 @@ def test_past_and_current_clauses_both_reach_the_unchanged_layout(ratio):
     assert layout['piece_text_hash'] == candidate['piece_text_hash']
 
 
-def test_short_temporal_source_does_not_bypass_the_existing_envelope():
-    out = outcome('今は、私は本を読むことを望んでいる。', tier='premium')
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
-    assert out.artifact is None
+def test_short_temporal_body_keeps_the_written_present_choice():
+    text = '今は、私は本を読むことを望んでいる。'
+    assert_artifact(text, text, tier='premium')

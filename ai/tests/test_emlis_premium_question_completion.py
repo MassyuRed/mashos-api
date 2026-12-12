@@ -332,7 +332,7 @@ def test_another_speakers_image_or_a_result_cannot_start_a_role_chain(answer_tex
 ])
 @pytest.mark.parametrize('answers,next_topic,third_topic,reason,alternative,priority', [
     (('部下として上司の力になりたかったからです。', '同僚からの依頼なら、まず予定を確認します。', '先にした約束を大切にしています。'),
-     '別の人から', '予定を確かめる', '上司の力になりたかった', '同僚からの依頼なら、まず予定を確認する', '先にした約束'),
+     '別の人から', '上司から同じことを頼まれて、先約と重なっていたら', '上司の力になりたかった', '同僚からの依頼なら、まず予定を確認する', '先にした約束'),
     (('資料作りそのものに興味があったからです。', '予定があるときは断ります。', '家族との時間を大切にしています。'),
      '興味のある仕事', '大切に', '資料作りそのものに興味があった', '予定があるときは断る', '家族との時間'),
     (('頼まれたら引き受けるものだと思っていたからです。', 'はい。', '先約があるときは断ります。'),
@@ -444,6 +444,7 @@ def test_daily_choices_remain_decisions_and_use_only_the_stated_reason(
 
 
 @pytest.mark.parametrize('text', [
+    '明日の朝は中央公園に行こうと決めた。', '日曜日の午後は家に帰ることにした。',
     '私は今日は一人で過ごすことにしました。', '来週から毎日歩こうと決めました。',
     '日曜日は自宅で読書することにした。', '今夜は早く寝ようと決めた。', '明日は外出しないことにしました。',
     '週末は散歩に行くことにした。', '家族との旅行を見送ることにしました。', '読書会には参加しないことにした。',
@@ -457,6 +458,8 @@ def test_more_than_one_way_to_write_a_daily_decision(text):
 @pytest.mark.parametrize('memo,action', [
     ('仕事で疲れていたから今日は一人で過ごすことにした。', ''),
     ('今日は一人で過ごすことにした。', '仕事で疲れていたからです。'),
+    ('母が明日の朝は中央公園に行こうと決めた。', ''),
+    ('明日の朝は中央公園に行こうと決めた。', '友人と待ち合わせているからです。'),
     ('母が今日は一人で過ごすことにした。', ''),
     ('姉は週末の旅行は見送ることにした。', ''),
     ('週末の旅行は見送ることにしたと聞いた。', ''),
@@ -539,3 +542,136 @@ def test_premium_decision_keeps_saved_answers_when_a_draft_adds_another_question
     else:
         assert dto['state'] == 'RESPONSE_FAILED' and not dto.get('current_observation')
     assert len(calls) == 4
+
+
+@pytest.mark.parametrize('tier,third,rendered,previous', [
+    ('free', None, None, False),
+    ('plus', None, None, False),
+    ('premium', '先約があるときは断ります。', '断るという', False),
+    ('premium', '先約があれば引き受けると思います。', '引き受けると思っている', False),
+    ('premium', '先にした約束を優先します。', '先にした約束を優先する', False),
+    ('premium', '家族との約束を大切にしています。', '家族との約束を大切に', True),
+])
+def test_response_distinguishes_actual_choice_and_hypothetical_conflict(
+        natural_questions, qdb, monkeypatch, tier, third, rendered, previous):
+    from cocolon_meaning_experience_engine import emlis_question
+    from test_emlis_natural_reply_application import insert_past
+    task = '説明会で進行役' if not previous else '説明会の進行役'
+    memo = '店長から' + ('' if previous else '、') + task + 'を頼まれました。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    prior = insert_past(qdb, user, f'店長に{task}を頼まれて、断りました。')
+    for record, strength in [(prior, 'weak'), (parent, 'strong')]:
+        assert 'code' not in qdb.query('update public.emotions set emotions=array[$2::text], emotion_details=$3 where id=$1',
+            [record, '不安', json.dumps([dict(type='不安', strength=strength)])])
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1',
+                                  [parent, '引き受けることにしました。'])
+
+    async def chart(user_id, before, *, current_record, history_start_utc, source_id=None, **kwargs):
+        assert user_id == user and source_id in (prior, None)
+        return dict(version='emlis.kokoro.comparison.v1', revision='a' * 64, source_id=prior, same_day=False,
+                    previous={'不安': 'weak'}, current={'不安': 'strong'})
+
+    owner = _decision_owner(monkeypatch)
+    owner.kokoro_comparison_source = chart
+    dto = run(owner.start(user, parent))
+    assert dto == run(owner.get(user, parent))
+    text = dto['current_observation']['text']
+    assert all(x in text for x in ('店長', task, '引き受けることにした', 'とても不安'))
+    assert '引き受けた' not in text and '責任感' not in text and '先約' not in text
+    assert ('断った' in text) == ('少しの不安' in text) == (tier != 'free')
+    limit = {'free': 0, 'plus': 1, 'premium': 3}[tier]
+    boundary = '同僚からの依頼なら、まず予定を確認します。' if previous else '同僚なら、先に予定を見てから決めます。'
+    for n, words in enumerate(('店長の力になりたかったからです。', boundary, third)[:limit], 1):
+        prompt = dto['pending_question']['text']
+        final_topic = '予定を確かめるとき' if previous else 'もし店長から同じことを頼まれて、先約と重なっていたら'
+        assert ('決め手', '別の人から', final_topic)[n - 1] in prompt
+        with monkeypatch.context() as legacy:
+            if previous and n == 2:
+                # The next prompt is prepared when the answer is saved.
+                legacy.setattr(emlis_question, 'decision_step',
+                    lambda event, answers, work, **_: emlis_question._decision_next(event[0], answers, work))
+            dto = run(answer(owner, user, dto, words, f'response-{n}'))
+        assert dto == run(owner.get(user, parent))
+        text = dto['current_observation']['text']
+        assert '店長の力になりたかった' in text and '責任感' not in text
+        if n == 1:
+            assert text.count('そのときより強く') == 1
+            assert '少しの不安' not in text
+        if n < limit:
+            assert dto['can_continue'] and not dto['pending_question']
+            with monkeypatch.context() as legacy:
+                if previous and n == 2:
+                    # Emit an already deployed prompt, then restore the new
+                    # implementation before GET, answer and final replay.
+                    legacy.setattr(emlis_question, 'decision_step',
+                        lambda event, answers, work, **_: emlis_question._decision_next(event[0], answers, work))
+                dto = run(owner.action(user, dto['thread_id'], action='continue', expected_revision=dto['revision'],
+                                       idempotency_key=f'continue-{n}'))
+            assert dto == run(owner.get(user, parent))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == limit
+    assert not dto['pending_question'] and not dto['can_continue']
+    if third:
+        assert rendered in text and '同僚' in text
+        assert ('もし店長からの同じ依頼が先約と重なったら' in text) == (not previous)
+
+
+@pytest.mark.parametrize('why,boundary,work,ask', [
+    ('課長の力になりたかったから。', '先輩に頼まれたらスケジュールを確かめます。', True, True),
+    ('課長の力になりたかったから。', '先輩から頼まれたら予定を確認してから返事をします。', True, True),
+    ('上司の力になりたかったから。', '同僚なら予定を見ます。', True, False),
+    ('課長の力になりたかったから。', '課長なら予定を見ます。', True, False),
+    ('課長の力になりたかったから。', '同僚なら断ります。', True, False),
+    ('課長の力になりたかったから。', '同僚なら予定を見ます。', False, False),
+    ('課長の力になりたかったから。', '同僚なら友人が予定を見ます。', True, False),
+])
+def test_schedule_question_requires_two_distinct_roles_and_the_authors_schedule_check(why, boundary, work, ask):
+    from cocolon_meaning_experience_engine.emlis_question import completed_reply, decision_step
+    event = completed_reply('課長から会議の資料作りを頼まれ、引き受けた。', '')
+    step = decision_step(event, [why, boundary], work)
+    assert bool(step and step[0] == 'prior_commitment') == ask
+
+
+@pytest.mark.parametrize('memo,action,expected', [
+    ('上司から、式典で受付を頼まれた。', '断ることにしました。', '式典で受付を頼まれて、断ることにした'),
+    ('同僚に研修で、進行役を頼まれた。', '引き受けないことにした。', '引き受けないことにした'),
+    ('友達から、飲み会に誘われました。', '断ることにしました。', '飲み会に誘われて、断ることにした'),
+    ('家族から、旅行に誘われた。', '参加することにした。', '旅行に誘われて、参加することにした'),
+    ('週末は実家に帰ることにした。', '', '実家に帰ることにした'),
+    ('仕事帰りに図書館に寄ることにした。', '', '図書館に寄ることにした'),
+    ('今日は会社に行かないことにした。', '', '会社に行かないことにした'),
+    ('今日は残業しないことにした。', '', '残業しないことにした'),
+    ('明日は映画を見に行くことにしました。', '', '映画を見に行くことにした'),
+    ('練習に行くか少し迷っている。', '', '少し迷っていて'),
+    ('明日の朝は中央公園に行こうと決めた。', '', '明日の朝は中央公園に行こうと決めた'),
+])
+def test_an_open_choice_keeps_qualification_and_asks_one_question(natural_questions, qdb, monkeypatch, memo, action, expected):
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    assert dto == run(owner.get(user, parent))
+    assert dto['issued_count'] == 1 and dto['pending_question']['text'].count('？') == 1
+    assert 'に断る' not in dto['pending_question']['text']
+    text = dto['current_observation']['text']
+    assert expected in text and '責任感' not in text and '？' not in text
+
+
+@pytest.mark.parametrize('memo,action,expected', [
+    ('同僚が上司から、研修で司会を頼まれた。', '', '同僚の方が上司から'),
+    ('同僚から、研修で司会を頼まれた。', '上司が引き受けました。', '上司が引き受けた'),
+    ('上司から、式典で受付を頼まれた。', '家族との予定があるので断りました。', '家族との予定があるので、断った'),
+    ('課長から、送別会で幹事を頼まれた。', '手伝いたいと思っています。', '手伝いたいと思っている'),
+    ('上司から、会議の資料作りを頼まれたら引き受けることにした。', '', '頼まれたら引き受けることにした'),
+    ('友人に、映画に誘われたらどうしよう。', '', '誘われたらどうしよう'),
+    ('仕事で疲れたから、今日は会社に行かないことにした。', '', '疲れたから、今日は会社に行かないことにした'),
+    ('兄が仕事帰りに図書館に寄ることにした。', '', 'お兄さんが仕事帰りに図書館に寄ることにした'),
+])
+def test_explained_or_nonpersonal_choices_do_not_create_new_motives(natural_questions, qdb, monkeypatch, memo, action, expected):
+    user, parent, _, _ = natural_questions(tier='plus', memo=memo)
+    qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    assert dto == run(owner.get(user, parent))
+    assert dto['issued_count'] == 0 and not dto['pending_question']
+    text = dto['current_observation']['text']
+    assert expected in text and '責任感' not in text and '？' not in text

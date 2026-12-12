@@ -4091,6 +4091,7 @@ def _decision_words(decision):
     state = decision['state']
     feeling = ('迷っている' if state.startswith('迷') else
                '悩んでいる' if state.startswith('悩') else '決められずにいる')
+    feeling = (decision['degree'] or '') + feeling
     first = decision.groupdict().get('first')
     if decision.groupdict().get('negative'):
         for relative, address in _DECISION_RELATIVES.items():
@@ -4206,6 +4207,54 @@ def _invitation_context(memo, action):
     return None
 
 
+def _qualified_decision(memo, action, received):
+    """Keep another actor, an explicit reason or a condition out of open personal choices."""
+    from .emlis_question import (
+        _DECISION_SELF, _REQUESTED_TASK, _INVITATION, _CHOICE_PAST, _HELD_ACTION,
+        _WORK_PERSON, _plain_invitation_reply, daily_decision,
+    )
+    actor = rf'(?:{_WORK_PERSON}|友人|友達|友だち|家族|先生|姉|妹|兄|弟|母|父)'
+    other = rf'(?P<other>{actor})が'
+    reason = (r'(?P<reason>(?:(?:仕事|学校|練習|部活|勉強|家事)で)?疲れ(?:た|ていた)|'
+              r'(?:(?:家族|友達|友人)との)?(?:約束|予定|先約|用事)が(?:ある|あった|ない|なかった)|'
+              r'(?:一人で|ゆっくり)?休みたかった)(?:ので|から)[、，,]?')
+    if not action:
+        # Only a fully bound daily choice can follow a stated reason or actor.
+        prefix = re.match(rf'{reason}|{other}', memo)
+        if prefix and (daily := daily_decision(memo[prefix.end():])):
+            event = daily['choice'] + daily['ending'] + 'た'
+            if prefix['other']:
+                who = _DECISION_RELATIVES.get(prefix['other'], prefix['other'])
+                return f'{who}が{event}のですね。あなたの{received}も、Emlisに伝わりました。'
+            return _receive_daily_reason(event, prefix['reason']) + f'{received}も、Emlisに伝わりました。'
+        conditional = re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + rf'たら[、，,]?(?P<decision>{_CHOICE_PAST})', memo)
+        if conditional:
+            choice = _plain_invitation_reply(conditional['decision'])
+            return f"{memo[:conditional.start('decision')]}{choice}のですね。{received}も、Emlisに伝わりました。"
+        possible = re.fullmatch(_INVITATION + r'たら[、，,]?どうしよう', memo)
+        if possible:
+            return (f"{possible['person']}から{possible['outing']}に誘われたらどうしよう、と考えているのですね。"
+                    f"{received}も、Emlisに伝わりました。")
+    request = re.fullmatch((_DECISION_SELF if action else other) + _REQUESTED_TASK + r'(?:た|ました)', memo)
+    if not request or not request['person'] or re.search(r'何|誰|仮定|伝聞', request['task']):
+        return None
+    scene = f"{request['person']}から{request['occasion'] or ''}{request['task']}を頼まれ"
+    if not action:
+        who = _DECISION_RELATIVES.get(request['other'], request['other'])
+        return f'{who}が{scene}たのですね。あなたの{received}も、Emlisに伝わりました。'
+    response = re.fullmatch(rf'(?:{other}|{reason})'
+                            rf'(?P<act>引き受けた|引き受けました|断った|断りました|{_CHOICE_PAST}|{_HELD_ACTION})', action)
+    if response:
+        act = _plain_invitation_reply(response['act'])
+        if response['other']:
+            who = _DECISION_RELATIVES.get(response['other'], response['other'])
+            return f'{scene}て、{who}が{act}のですね。あなたの{received}も、Emlisに伝わりました。'
+        return f"{scene}て、{response['reason']}ので、{act}のですね。{received}も、Emlisに伝わりました。"
+    wish = re.fullmatch(r'((?:引き受け|手伝い|断り|協力し|参加し)たい|引き受けたくない)と思って(?:いる|います)', action)
+    if wish:
+        return f'{scene}て、{wish[1]}と思っているのですね。{received}も、Emlisに伝わりました。'
+
+
 def _decision_reception(original, memo, action, *, before_question=False, compare_outing=False):
     """A requested task, the reply and the selected emotion have distinct owners."""
     from .emlis_question import (_REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION,
@@ -4234,7 +4283,10 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if detail['task'] and re.fullmatch(_CHOICE_PAST, detail['act']):
             who = detail['person'] + 'から' if detail['person'] else ''
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
-            scene = f"{who}頼まれた{detail['task']}を、{how}{event.removeprefix(detail['task'] + 'を')}"
+            if detail['occasion']:
+                scene = f"{who}{detail['occasion']}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
+            else:
+                scene = f"{who}頼まれた{detail['task']}を、{how}{event.removeprefix(detail['task'] + 'を')}"
             if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
                 selected = emotions[0]
                 degree = _selected_emotion_degree(original, selected)
@@ -4250,7 +4302,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         elif detail['task']:
             who = detail['person'] + 'から' if detail['person'] else ''
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
-            scene = f"{who}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
+            scene = f"{who}{detail['occasion'] or ''}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
         else:
             scene = (detail['weighed'] + '末に、' if detail['weighed'] else '') + event
         if detail['weighed']:
@@ -4258,6 +4310,9 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if before_question and len(emotions) == 1:
             return f'{scene}と聞いて、{received}も一緒に伝わってきました。'
         return f'{scene}のですね。{received}も、Emlisに伝わりました。'
+    qualified = _qualified_decision(memo, action, received)
+    if qualified:
+        return qualified
     context = _invitation_context(memo, action)
     if context:
         return f'{context}のですね。{received}も、Emlisに伝わりました。'
@@ -4270,7 +4325,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         return None
     request = re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo)
     if request and request['person'] and not re.search(r'何|誰|仮定|伝聞', request['task']):
-        return (f"{request['person']}から{request['task']}を頼まれたのですね。"
+        return (f"{request['person']}から{request['occasion'] or ''}{request['task']}を頼まれたのですね。"
                 f"{received}も、Emlisに伝わりました。")
     joined = re.fullmatch(rf'(.+?)(?:ので|から)[、，,]?({_HELD_ACTION})', memo)
     if joined and _EXPECTED_EFFECT.fullmatch(joined[1]):
@@ -4789,11 +4844,25 @@ def _earlier_invitation(request, current, *, writer=None):
         stated = completed_reply(memo, action)
         if not stated or not stated[2]['task'] or not stated[2]['person']:
             return ''
-        choices.append(('request', stated[2]['person'], stated[2]['task']))
+        choices.append(('request', stated[2]['person'], stated[2]['occasion'], stated[2]['task']))
     if choices[0] != choices[1]:
         return ''
     prior = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-    return f'以前の記録には、{prior[0]}とありましたね。' if prior else ''
+    if not prior:
+        return ''
+    # A selected degree belongs to the entire record. Compare it only
+    # for the same request, single feeling and unedited earlier choice.
+    # Responses to an answer can have a separate chart comparison.
+    if (choices[0][0] == 'request' and writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+            and now['metadata'].get('emotions') == past['metadata'].get('emotions')):
+        moods = now['metadata'].get('emotions') or []
+        if len(moods) == 1 and moods[0] in ('不安', '喜び', '悲しみ', '怒り'):
+            mood = moods[0]
+            degree = _selected_emotion_degree(past['metadata'], mood)
+            if degree and _selected_emotion_degree(now['metadata'], mood) not in ('', degree):
+                size = '強い' if degree == 'とても' else '少しの'
+                return f'以前、{prior[0]}ときの記録には、{size}{mood}もありましたね。'
+    return f'以前の記録には、{prior[0]}とありましたね。'
 
 
 def _receive_transition_with_history(records):
@@ -8744,7 +8813,8 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
 
 def premium_decision_text(request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
-    from .emlis_question import (_decision_next, decision_boundary, authored_decision_reason, completed_reply,
+    from .emlis_question import (decision_step, decision_boundary, authored_decision_reason, completed_reply,
+                                 _PRIOR_COMMITMENT,
                                  _SETTING_YES, _SETTING_NO, _WORK_REASONS, _DECISION_VALUE,
                                  _INVITATION_DECISION, outing_choice)
 
@@ -8787,7 +8857,8 @@ def premium_decision_text(request, prepared):
         if n >= len(questions) or questions[n].question_id != answer.source.question_id:
             return None
         if n:
-            step = _decision_next(event[0], answers[:n], '仕事' in thread.original.categories)
+            step = decision_step(event, answers[:n], '仕事' in thread.original.categories,
+                                 issued_prompt=questions[n].prompt_private)
             if not step or step[1] != questions[n].prompt_private:
                 return None
             steps.append(step[0])
@@ -8838,11 +8909,21 @@ def premium_decision_text(request, prepared):
                     if verb.endswith(ending):
                         verb = verb.removesuffix(ending) + stem
                         break
-            if '予定を' in verb:
-                verb = verb.replace('確認します', '確認する').replace('確かめます', '確かめる')
-            different = limit['condition'] + ('、' if '予定を' in verb else '') + verb
+            if limit['schedule']:
+                for suffix, plain in (('します', 'する'), ('確かめます', '確かめる'), ('見ます', '見る'),
+                                      ('決めます', '決める')):
+                    if verb.endswith(suffix):
+                        verb = verb.removesuffix(suffix) + plain
+                        break
+            different = limit['condition'] + ('、' if limit['schedule'] else '') + verb
             text += f'{different}のですね。'
-            if steps[-1] == 'criterion':
+            if steps[-1] == 'prior_commitment' and (match := _PRIOR_COMMITMENT.fullmatch(answers[2])):
+                choice = {'断ります': '断る', '引き受けます': '引き受ける'}.get(match['choice'], match['choice'])
+                choice = choice.removesuffix('します') + 'する' if choice.endswith('します') else choice
+                requester = event[2]['person']
+                text += f'もし{requester}からの同じ依頼が先約と重なったら、{choice}'
+                text += 'と思っているのですね。' if match['tentative'] else 'というお考えも伝わってきました。'
+            elif steps[-1] in ('criterion', 'prior_commitment'):
                 value = _DECISION_VALUE.fullmatch(answers[2])
                 if not value:
                     return None
@@ -8855,7 +8936,7 @@ def premium_decision_text(request, prepared):
                 if daily:
                     text = (_receive_daily_reason(action, reason)
                             + f'{different}というお話から、{priority}お気持ちも伝わってきました。')
-                elif outing or '予定を' in verb:
+                elif outing or limit['schedule']:
                     text = (f'今回、{action}のは、{reason}からなのですね。'
                             f'{different}というお話から、{priority}お気持ちもEmlisに伝わりました。')
                 elif 'に興味があった' in reason or 'に関心があった' in reason:

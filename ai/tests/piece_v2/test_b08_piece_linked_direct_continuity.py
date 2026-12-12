@@ -176,12 +176,9 @@ def test_role_publicization_and_unicode_keep_original_coordinates():
     assert text[slice(*out.source_meaning.nominal_references[0].antecedent_scalar_span)] == target
 
 
-def test_an_optional_edit_cannot_make_an_admitted_short_essay_too_short():
-    # Deliberately minimal synthetic grammar, not a proposed product example.
+def test_brief_linked_condition_is_not_padded_by_a_duplicate_author():
     text = '私はものを選びたい。そのものとなら、私は寝たい。'
-    expected = '私は、ものを選びたい。そのものとなら、私は、寝たい。'
-    assert len(expected) == 26 and len(expected.replace('、私は、', '、')) == 23
-    assert_body(text, expected)
+    assert_body(text, '私は、ものを選びたい。そのものとなら、寝たい。')
 
 
 @pytest.mark.parametrize('text', (

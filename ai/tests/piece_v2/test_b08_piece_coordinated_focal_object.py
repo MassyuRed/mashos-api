@@ -158,6 +158,23 @@ def test_original_utf8_binding_precedes_existing_role_publicization():
     assert '森田' not in out.artifact.piece_text
 
 
+@pytest.mark.parametrize('predicate', ('大切にしたかった', '望んでいるかもしれない'))
+def test_joint_focal_keeps_past_or_uncertainty_with_both_antecedents(predicate):
+    out = assert_body(source(predicate), body(predicate))
+    assert [r.antecedent_node_id for r in out.source_meaning.nominal_references] == ['piece:s1', 'piece:s2']
+    assert outcome(source(predicate).replace('このこと', 'このもの')).status == EngineStatus.UNAVAILABLE
+
+
+def test_temporal_joint_focal_keeps_the_new_topic_and_prior_references():
+    text = intro() + '以前は、私が大切にしたいのは、その時間とこのことです。' + TAIL
+    expected = ('私は、' + TIME + 'を大切にしたい。私は、' + ACT + 'を選びたい。'
+                '以前は、私はその時間とこのことを大切にしたい。' + TAIL)
+    out = assert_body(text, expected)
+    scope, = out.source_meaning.expression_scopes
+    assert scope.relation == 'SOURCE_EXPLICIT_TIME_CONTEXT'
+    assert [r.antecedent_node_id for r in out.source_meaning.nominal_references] == ['piece:s1', 'piece:s2']
+
+
 @pytest.mark.parametrize('expression', (
     '大切にしたいのは、その時間とこのことです。',
     '彼が大切にしたいのは、その時間とこのことです。',
@@ -169,9 +186,6 @@ def test_original_utf8_binding_precedes_existing_role_publicization():
     '私が大切にしたいのは、その時間よりこのことです。',
     '私が大切にしたいのは、その時間かこのことです。',
     '私が振り返ったのは、その時間とこのことです。',
-    '私が大切にしたかったのは、その時間とこのことです。',
-    '私が望んでいるかもしれないのは、その時間とこのことです。',
-    '以前は、私が大切にしたいのは、その時間とこのことです。',
 ))
 def test_no_author_referent_comparison_or_new_focal_grammar_is_inferred(expression):
     out = outcome(intro() + expression + TAIL)

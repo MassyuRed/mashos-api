@@ -719,6 +719,9 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
+    if (_practice_or_difficulty(anchor.quote)
+            and _EXPLICIT_GROUND.search(prefix + anchor.quote)):
+        return True
     if anchor.source.field in {"thought", "action"} and not suffix.strip():
         sentence = prefix + anchor.quote
         subject = _AUTHORED_REASON_SUBJECT.match(sentence)
@@ -751,7 +754,8 @@ def _reason_in_matching_record_field(anchor, sources):
     if sentence is None or sentence.end() != anchor.end:
         return False
     subject = _AUTHORED_REASON_SUBJECT.match(sentence.group())
-    if subject is None or anchor.start > subject.end():
+    if not (anchor.start == 0 and _practice_or_difficulty(anchor.quote)) and (
+            subject is None or anchor.start > subject.end()):
         return False
     # Match the complete first-person statement in the other field of this record.
     # A partial quotation, a differently framed occurrence, or another author's
@@ -772,6 +776,11 @@ def _foreign_reason_anchor(anchor):
         return True
     # The quote may begin after the explicit subject in the same clause.
     preceding = anchor.source.text[anchor.span_start:anchor.start]
+    # A named actor of a difficulty/routine is distinct from the
+    # subject of a prediction such as 後輩が断りづらくなると思った.
+    if (_practice_or_difficulty(anchor.quote)
+            and _OTHER_PERSON_STATEMENT.match(preceding + anchor.quote)):
+        return True
     clauses = re.split(r"[、,，]", preceding)
     # A comma immediately after the subject (同僚は、…) does not
     # change its speaker. A complete preceding clause may have another.
@@ -799,6 +808,14 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         selected = sources.get(source)
         if selected is None:
             return "source_unbound"
+        # 急な頼みには、…しないことにしています may be labelled as
+        # a preference, even though the planner wants the reason for that
+        # exact rule. Only normalize the particle after the same condition.
+        if (focus == "PREFERENCE" and selected.field in {"thought", "action"} and not condition
+                and ask.endswith("理由") and (practice := _PRACTICE_END.search(quote.removesuffix("。")))):
+            rule = quote[:practice.start()]
+            if ask in {rule + "理由", rule.replace("には、", "で", 1) + "理由"}:
+                focus = "REASON"
         if (focus == "REASON" and selected.field in {"thought", "action"}
                 and quote.endswith("。") and quote in selected.text):
             # A literal sentence-ending mark may be present in the model's
@@ -812,12 +829,22 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         # possibility never becomes a completed action on display.
         if focus == "REASON" and selected.field in {"thought", "action"} and not condition:
             tail = re.split(r"[。！？!?\n\r]", selected.text[anchor.end:], maxsplit=1)[0]
-            endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END)
+            endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END, _PRACTICE_END, _DIFFICULTY_END)
             if tail and any((match := end.search(quote + tail)) and match.start() <= len(quote) for end in endings):
                 anchor = _bind_anchor(selected, quote + tail)
                 if anchor is None or _state_reason_question(anchor) is None:
                     return "quote_unbound"
                 quote = anchor.quote
+            if _practice_or_difficulty(quote):
+                # Keep the condition in the same sentence even if the planner
+                # only cites the final predicate. Never invent a subject or
+                # turn an indirect report into the author's own rule.
+                prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1]
+                if prefix.strip() and _CONDITIONAL_INTRO.search(prefix):
+                    quote = prefix.lstrip() + quote
+                    anchor = _bind_anchor(selected, quote)
+                if anchor is None or _state_reason_question(anchor) is None:
+                    return "quote_unbound"
         # Preserve the time and comparator when the writer has selected
         # only the second half of an explicit present preference.
         if (focus == "PREFERENCE" and selected.field == "thought" and not condition
@@ -888,6 +915,28 @@ _UNWILLING_END = re.compile(_WISH_STEM + r"たく(?:ない|なかった)(?:で�
 _DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z")
 
 
+# A personal rule and a difficulty call for different follow-ups from a
+# single action. Keep the condition and the negative ending inside the citation.
+_PRACTICE_END = re.compile(r"(?:こと|よう)にして(?:いる|います|いた|いました)\Z")
+_DIFFICULTY_END = re.compile(
+    r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき)"
+    r"(?:なかった|ませんでした)\Z")
+_OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
+_CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|なら|たら|れば|ても|でも|けれど|けど)[、，,]\s*\Z")
+_EXPLICIT_GROUND = re.compile(r"(?:ので|だから|るから|ないから|たくて|たくなくて|るために)[、，,]")
+
+
+def _practice_or_difficulty(quote):
+    return bool(_PRACTICE_END.search(quote) or _DIFFICULTY_END.search(quote))
+
+
+def _difficulty_reason(quote):
+    match = _DIFFICULTY_END.search(quote)
+    if match:
+        return f"そのとき、どんな事情で{match['stem']}なかったのですか？"
+    return None
+
+
 _HESITATION = r"か(?:どうか)?[、,， ]*(?:まだ|少し|ちょっと|ずっと|今も)?迷"
 _PAST_HESITATION = re.compile(_HESITATION + r"(?:った|いました|ってい?(?:た|ました))\Z")
 _CURRENT_HESITATION = re.compile(_HESITATION + r"ってい?(?:る|ます)\Z")
@@ -906,6 +955,12 @@ def _state_reason_question(anchor):
     if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
     quote = anchor.quote
+    if practice := _PRACTICE_END.search(quote):
+        if practice.group().startswith("よう"):
+            return "そう心がけるようになったきっかけは何でしたか？"
+        return "そのように決めたきっかけは何でしたか？"
+    if difficulty := _difficulty_reason(quote):
+        return difficulty
     if _REGRET_END.search(quote):
         return _REPLY_QUESTION if _UNCHECKED_REPLY.search(quote) else _REGRET_QUESTION
     if _PAST_HESITATION.search(quote):
@@ -958,6 +1013,22 @@ def _accept_surface(raw, *, plan, theme):
         # An explicitly stated wish may be echoed as a thought. A different
         # action, a paraphrase or an extra premise is still not admissible.
         if state_question:
+            if _practice_or_difficulty(plan.quote):
+                echo = re.sub(r"にしています\Z", "にしている", plan.quote)
+                echo = re.sub(r"にしていました\Z", "にしていた", echo)
+                echo = re.sub(r"ませんでした\Z", "なかった", echo)
+                body = body.removeprefix(f"{echo}のは、")
+                if practice := _PRACTICE_END.search(plan.quote):
+                    rule = plan.quote[:practice.start()]
+                    if plan.ask == rule.replace("には、", "で", 1) + "理由":
+                        body = body.removeprefix(plan.ask[:-2] + "のは、")
+                # When the writer echoes only the difficulty after a
+                # condition, the full bound citation still appears above.
+                if _DIFFICULTY_END.search(plan.quote):
+                    echo, mark, reason = body.partition("。")
+                    if (mark and _DIFFICULTY_END.search(echo) and plan.quote.endswith(echo)
+                            and _CONDITIONAL_INTRO.search(plan.quote[:-len(echo)])):
+                        body = reason
             if _WISH_END.search(plan.quote) or _UNWILLING_END.search(plan.quote):
                 body = body.removeprefix(f"{plan.quote}と思ったのは、")
             if (_CURRENT_HESITATION.search(plan.quote) or _REGRET_END.search(plan.quote)) and _record_reason_body(
@@ -1670,6 +1741,13 @@ async def generate_question(prepared, sources, *, material, generate):
                           "後悔していることまで含め、本人が書いた原文全体を一続きに引用し、"
                           "focusはREASON、askは「引用した内容の理由」です。"
                           "すでに分かっていること、本人以外の気持ち、見送った問いは尋ねません。")
+    if any(row.field in {"thought", "action"} and
+           _practice_or_difficulty(row.text.rstrip("。！!"))
+           for row in sources.values()):
+        plan_guidance += ("\n本人が決めていることと、一度の行動を区別します。できなかったことを、"
+                          "自分からしないと決めたことにしません。理由が書かれていなければ、"
+                          "本人の方針やそのときの難しさの理由を尋ねられます。"
+                          "条件と文末を含む原文を一続きに引用し、focusはREASON、askは「引用した内容の理由」です。")
     decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, prepared))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
@@ -1772,6 +1850,15 @@ async def generate_question(prepared, sources, *, material, generate):
                             "迷った理由を聞く問いのfocusはREASONです。選択や実行の有無は別の事実です。"
                             "選択済みと決めつける問い、本人の迷いと確認できない問い、"
                             "理由が既に書かれた問いはrejectにします。")
+    elif (plan.is_record_reason and not plan.condition
+          and _practice_or_difficulty(plan.quote)
+          and _state_reason_question(plan.anchor)
+          and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\n本人が決めていることの理由と、できなかった事情を確認する問いはREASONです。"
+                            "原文にない実行や判断を前提にした問い、別の人の事情を本人のものにした問い、"
+                            "理由や事情がすでに分かっている問いはrejectにします。")
     elif (plan.is_record_reason and not plan.condition and _REGRET_END.search(plan.quote)
           and _state_reason_question(plan.anchor) and _display_citation_matches(question, plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote,

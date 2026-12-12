@@ -206,3 +206,32 @@ def test_only_exact_original_two_line_echo_is_split(memo, action, echo, second, 
         assert json.loads(receipt.candidate_json) == {'body_blocks': memo.splitlines()}
     else:
         assert receipt.status == 'INVALID_FORMAT' and receipt.candidate_json is None
+
+
+@pytest.mark.parametrize('first, second, draft, echo, split', [
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い。', 'まだ寒い。', True),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い', 'まだ寒い。', True),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い。', 'まだ寒い', True),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い。', '寒い。', False),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い。', 'まだ寒い。。', False),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。まだ寒い？', 'まだ寒い。', False),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだまだ寒い。', 'まだ寒い。', False),
+    ('風がやんだ。', 'まだ寒い。', 'まだ寒い。風がやんだ。', 'まだ寒い。', False),
+    ('風がやんだ。', 'まだ寒い。', '風がやんだ。もう寒くない。', 'まだ寒い。', False),
+    ('まだ寒い。', 'まだ寒い。', 'まだ寒い。まだ寒い。', 'まだ寒い。', False),
+    ('風がやんだけど、', 'まだ寒い。', '風がやんだけど、。まだ寒い。', 'まだ寒い。', False),
+    ('風がやんだ。晴れた。', 'まだ寒い。', '風がやんだ。晴れた。まだ寒い。', 'まだ寒い。', False),
+])
+def test_folded_line_echo_preserves_wire_bytes_and_only_supplies_a_proven_boundary(
+        first, second, draft, echo, split):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE as profile
+
+    req = request(source(first + '\r\n' + second, field='memo', other=''))
+    prepared = prepare_piece_model_request(req, realization_profile=profile)
+    raw = wire({'memo_1': echo, 'memo_0': draft})
+    receipt = receive_piece_model_candidate(prepared, raw_output=raw, finish_reason='stop',
+        candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
+    assert receipt.raw_output == raw and receipt.adoption_state == 'NOT_ADOPTED'
+    assert receipt.status == 'CANDIDATE_UNREVIEWED'
+    # If either sentence changed, leave the draft intact for semantic rejection.
+    assert json.loads(receipt.candidate_json) == {'body_blocks': [first if split else draft, echo]}

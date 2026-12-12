@@ -139,7 +139,11 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
             assert set(ids) == {earlier, later, current} or (
                 extra_ids and len(ids) in {3, len(extra_ids) + 3}
                 and current in ids and set(ids) <= {earlier, later, current, *extra_ids})
-            result = db.query('select id,user_id,created_at,memo,memo_action,is_secret from public.emotions '
+            # PostgREST returns the stored UTC timestamp as a JSON string.
+            # A JS Date would interpret this timezone-free column in Node's
+            # local zone and break both identity checks on a JST test host.
+            result = db.query('select id,user_id,to_json(created_at) as created_at,memo,memo_action,is_secret '
+                              'from public.emotions '
                               'where user_id=$1 and id=any($2::uuid[]) and not is_secret', [owner, ids])
         return httpx.Response(200, json=result['rows'])
 
@@ -150,7 +154,8 @@ def _mapped_thread(choice_sql_source, monkeypatch, earlier_memo, *, target=TARGE
         if record_id:
             clause = ' and (id=$3 or id=$4)'
             params.append(record_id)
-        return db.query("select id,user_id,created_at,emotion_details,to_json(emotions) as emotions,is_secret "
+        return db.query("select id,user_id,to_json(created_at) as created_at,emotion_details,"
+                        "to_json(emotions) as emotions,is_secret "
                         "from public.emotions where user_id=$1 and (created_at < $2::timestamptz at time zone 'UTC' or id=$3) "
                         'and not is_secret' + clause, params)['rows']
 

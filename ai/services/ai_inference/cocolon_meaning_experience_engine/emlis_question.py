@@ -908,7 +908,7 @@ _REQUEST_BOUNDARY = re.compile(
     r'(?P<rule>引き受け(?:るものだ|ないといけない|るべきだ))と'
     r'(?P<thought>思う|思っている|思っています|思っていた|思っていました|思った|思いました))')
 _DECISION_STATE = (
-    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
+    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<degree>少し|ちょっと)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
 _PENDING_CHOICE = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
     r'(?P<choice>(?:[一-鿿々ァ-ヺー]{1,12}の){0,3}(?:[一-鿿々ァ-ヺー]{1,18}|誘い|手伝い)'
@@ -948,7 +948,12 @@ _REPLY_TASK = (r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|
                r'[一-鿿々ァ-ヺー]{1,10}(?:作り|づくり|当番|係|担当|作業|対応|作成|確認|整理))')
 _REQUEST_NOUN = rf'(?:{_REPLY_TASK}|(?:[一-鿿々ァ-ヺー]{{1,16}}の){{0,2}}[一-鿿々ァ-ヺー]{{2,16}})'
 _WORK_PERSON = r'(?:上司|同僚|部下|先輩|後輩|上長|部長|課長|店長|チームリーダー)'
-_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|友人|友達|友だち|家族|先生)(?:に|から))?'
+# Keep an explicit occasion distinct from the person making the request.
+# 「講習会で受付を頼まれた」does not put the speaker in charge of the entire event.
+_REQUEST_OCCASION = (r'(?:(?:今度|今回|次回|来週|来月|週末)の)?'
+                     r'[一-鿿々ァ-ヺー]{0,12}(?:会|式|式典|研修|祭|教室|行事|イベント|セミナー|催し)で')
+_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|友人|友達|友だち|家族|先生)(?:に|から)[、，,]?[ 　]*)?'
+                   rf'(?:(?P<occasion>{_REQUEST_OCCASION})[、，,]?[ 　]*)?'
                    rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され)')
 # A decision is not necessarily a reply. Keep an explicitly stated intention
 # to take something on separate from having done so or having given an answer.
@@ -968,19 +973,19 @@ _EXPECTED_EFFECT = re.compile(
 _REQUEST_RULE = re.compile(
     r'頼まれ(?:たら|ると)引き受け(?:るもの|るのが当たり前|るべき)(?:だ)?と(?:思っていた|思ってた|考えていた|思った)')
 _SUPPORT_REASON = re.compile(
-    rf'(?:{_WORK_PERSON}として)?(?:{_WORK_PERSON}|相手)'
+    rf'(?:{_WORK_PERSON}として)?(?P<beneficiary>{_WORK_PERSON}|相手)'
     r'(?:の力になり|の役に立ち|を手伝い|を助け|を支え)たかった')
 _INTEREST_REASON = re.compile(rf'(?P<subject>{_REQUEST_NOUN})(?:そのもの|自体)?に(?:興味|関心)があった')
 _WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
 _SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
 _SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
-_INVITATION_EVENT = (r'(?P<person>友人|友達|友だち|家族|同僚|先輩|後輩|上司|同級生|知人)(?:に|から)'
+_INVITATION_EVENT = (r'(?P<person>友人|友達|友だち|家族|同僚|先輩|後輩|上司|同級生|知人)(?:に|から)[、，,]?[ 　]*'
                      r'(?P<outing>食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行|お茶|散歩|'
                      r'(?:[一-鿿々ァ-ヺー]{1,10})?(?:会|教室|イベント|ライブ|試合))に誘われ')
 _INVITATION = _DECISION_SELF + _INVITATION_EVENT
 _INVITATION_LINK = r'(?:て[、，,]?|[、，,]|(?:た|ました)[。．.]\s*)'
 _OUTING_OPTION = r'(?:行く|行かない|参加する|参加しない|出席する|出席しない)'
-_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|{_OUTING_OPTION}'
+_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|(?:断る|{_OUTING_OPTION})'
                  r'(?:ことに(?:した|しました)|と(?:決めた|決めました|答えた|答えました|伝えた|伝えました|'
                  r'(?:返事|返信)(?:を)?(?:した|しました))))')
 # Only a stated choice/answer qualifies. Wanting to go and actually
@@ -1000,14 +1005,17 @@ _DECISION_BOUNDARY = re.compile(
     r'(?P<condition>(?:(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
     r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
     r'(?:(?:翌日|次の日)が|明日(?:も|が))(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
-    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あったら|なかったら)|'
+    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あれば|なければ|あったら|なかったら)|'
     r'(?P<daily_condition>雨の日|晴れの日|仕事の日|休みの日|休日|平日)(?:は|なら)|'
-    rf'(?P<request_condition>{_WORK_PERSON}(?:からの(?:依頼|頼み|頼まれごと)なら|に頼まれたら|から頼まれたら)))[、，,]?'
+    rf'(?P<request_condition>(?P<requester>{_WORK_PERSON})(?:からの(?:依頼|頼み|頼まれごと)なら|'
+    r'なら|だったら|(?:に|から)頼まれ(?:たら|た(?:とき|時)は))))[、，,]?'
     rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
     r'行きます|行きません|参加します|参加しません|出席します|出席しません|'
     r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)(?:する|します)|'
     r'(?:早く|早めに|ゆっくり)?(?:寝る|寝ます|休む|休みます|走る|走ります|歩く|歩きます))|'
-    r'(?:まず|先に|最初に)?(?:自分の)?予定を(?:確認(?:する|します)|確かめ(?:る|ます)))')
+    r'(?P<schedule>(?:まず|先に|最初に)?(?:自分の)?(?:予定|スケジュール)を'
+    r'(?:確認(?:する|します)|確かめ(?:る|ます)|見(?:る|ます)|'
+    r'(?:確認し|確かめ|見)てから(?:決め(?:る|ます)|返事を(?:する|します)))))')
 
 
 def authored_decision_reason(text):
@@ -1030,6 +1038,8 @@ def _plain_invitation_reply(reply):
 def outing_choice(outing):
     """The action that the writer chose, distinct from being invited."""
     act = _plain_invitation_reply(outing['reply'])
+    if act.startswith('断る'):
+        return f"{outing['outing']}の誘いを{act}"
     return act if re.fullmatch(_HELD_ACTION, act) else f"{outing['outing']}に{act}"
 
 
@@ -1037,21 +1047,24 @@ def outing_choice(outing):
 # and either the chosen action or its negative. Free text before the verb
 # could supply the reason, a different actor or a condition, so bind it as
 # a topic, place, companion or date rather than stripping it.
-_DAILY_DATE = (r'(?:今日|今夜|今朝|明日|明後日|昨日|今度|今回|週末|平日|休日|毎日|毎朝|毎晩|'
-               r'(?:今|来|先|再来)(?:週|月|年)|[月火水木金土日]曜日?|朝|昼|夕方|夜|午後|午前|仕事の後|仕事帰り)')
+_DAILY_DATE = (r'(?:(?:今日|明日|明後日|昨日|週末|[月火水木金土日]曜日)(?:の(?:朝|昼|夕方|夜|午前|午後|昼休み))?|'
+               r'今夜|今朝|今度|今回|平日|休日|毎日|毎朝|毎晩|'
+               r'(?:今|来|先|再来)(?:週|月|年)|[月火水木金土日]曜日?|朝|昼|夕方|夜|午後|午前|昼休み|仕事の後|仕事帰り|学校帰り|帰り)')
 _DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
                    r'(?:旅行|外出|集まり|勉強会|食事会|飲み会|読書会|練習|買い物|予定|約束|'
                    r'誘い|仕事|習い事|散歩|運動|ジョギング|ランニング|部活|イベント|ライブ|試合|大会|'
-                   r'勉強|読書|趣味|料理|映画|習慣|連絡|休み|お出かけ|お誘い)')
+                   r'勉強|残業|読書|趣味|料理|映画|習慣|連絡|休み|お出かけ|お誘い)')
+_DAILY_PLACE = (r'(?:家|自宅|実家|部屋|外|職場|'
+                r'[一-鿿々ァ-ヺー]{0,8}(?:館|公園|駅|教室|病院|会社|学校|劇場|会場))')
 _CHOSEN_DAILY = re.compile(
     _DECISION_SELF + r'(?P<choice>'
     rf'(?:{_DAILY_DATE}(?:から|まで|に|は)?[、，,]?){{0,2}}'
     rf'(?:(?P<activity>{_DAILY_ACTIVITY})(?:は|を|には?|も)?[、，,]?)?'
-    r'(?:(?:一人|ひとり|家族|友達|友人|みんな|家|自宅|部屋|外|公園)(?:で|と|に|へ|まで)|'
-    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|料理|読書|参加|出席|連絡){0,3}'
-    r'(?P<verb>過ごす|見送る|走る|寝る|起きる|行く|帰る|休む|歩く|する|やめる|続ける|始める|'
+    rf'(?:(?:一人|ひとり|家族|友達|友人|みんな|{_DAILY_PLACE})(?:で|と|に|へ|まで)|'
+    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|料理|読書|参加|出席|連絡|見に|観に){0,3}'
+    r'(?P<verb>過ごす|見送る|走る|寝る|起きる|行く|帰る|休む|歩く|する|やめる|続ける|始める|寄る|寄らない|'
     r'行かない|しない|休まない|出かける|出かけない|会う|会わない|話す|話さない|'
-    r'(?P<volition>過ごそう|見送ろう|走ろう|寝よう|起きよう|行こう|帰ろう|休もう|歩こう|'
+    r'(?P<volition>過ごそう|見送ろう|走ろう|寝よう|起きよう|行こう|帰ろう|休もう|歩こう|寄ろう|'
     r'しよう|やめよう|続けよう|始めよう|出かけよう|会おう|話そう)))'
     r'(?P<ending>(?(volition)と決め|(?:ことにし|と決め)))(?:た|ました)')
 
@@ -1087,11 +1100,11 @@ def decision_boundary(event, answer, work):
     if not limit:
         return None
     if daily_decision(event):
-        if limit['request_condition'] or limit['act'].startswith(('断', '引き受け', '返事')) or '予定を' in limit['act']:
+        if limit['request_condition'] or limit['act'].startswith(('断', '引き受け', '返事')) or limit['schedule']:
             return None
     elif limit['daily_condition'] or limit['daily_act']:
         return None
-    elif limit['request_condition'] or '予定を' in limit['act']:
+    elif limit['request_condition'] or limit['schedule']:
         if not work or _INVITATION_DECISION.fullmatch(event) or event.endswith('誘いを断った'):
             return None
     return limit
@@ -1125,7 +1138,7 @@ def completed_reply(memo, action):
             or (done['task'] and done['object'] and done['task'] != done['object'])):
         return None
     task = done['task'] or done['object']
-    if re.search(r'何|誰|仮定|伝聞', task):
+    if re.search(r'何|誰|仮定|伝聞', (done['occasion'] or '') + task):
         return None
     decision = _plain_invitation_reply(done['act'])
     event = f'{task}を{decision}'
@@ -1173,7 +1186,7 @@ def _decision_next(event, answers, work):
                 return 'criterion', 'その選び方で、特に大切にしていることは何ですか？'
             if limit['act'].startswith(('行', '参加', '出席')) and not (outing or event.endswith('誘いを断った')):
                 return None
-            if '予定を' in limit['act']:
+            if limit['schedule']:
                 return 'criterion', '予定を確かめるとき、何を大切にしていますか？'
             if (work and (_INTEREST_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
                           or _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or ''))):
@@ -1238,7 +1251,31 @@ def role_exchange(fields, issued, answers):
     return None
 
 
-def _decision_followup(thread, plan, parent_request_id, *, replay):
+_PRIOR_COMMITMENT = re.compile(
+    r'(?P<condition>(?:先約|予定|別の予定|先に入っている予定|先にした約束)が(?:ある(?:時|とき|場合)(?:は|なら)|あれば|あったら)[、，,]?)?'
+    r'(?P<choice>断る|断ります|引き受ける|引き受けます|返事を保留する|返事を保留します|'
+    r'(?:先約|先にした約束|先に入っている予定)を優先(?:します|する))'
+    r'(?P<tentative>(?<!ます)と思(?:う|います))?')
+
+
+def decision_step(event, answers, work, *, issued_prompt=None):
+    # Do not ask who takes precedence from a role alone. Only consider the
+    # clash when the author actually cited BOTH the requester and a schedule
+    # check for a different person. A prior appointment remains hypothetical.
+    step = _decision_next(event[0], answers, work)
+    if (not work or len(answers) != 2 or not step or step[0] != 'criterion'
+            or step[1] == issued_prompt or isinstance(event[2], dict)):
+        return step
+    requester = event[2]['person']
+    support = _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
+    limit = decision_boundary(event[0], answers[1].strip().rstrip('。．.'), work)
+    if (not requester or not support or support['beneficiary'] != requester or not limit
+            or not limit['requester'] or limit['requester'] == requester or not limit['schedule']):
+        return step
+    return 'prior_commitment', f'もし{requester}から同じことを頼まれて、先約と重なっていたら、どう返事をしますか？'
+
+
+def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt=None):
     """Rebuild each round from the original event and the admitted preceding answer only."""
     control = thread.control.question_control_context
     count = control.issued_count
@@ -1258,7 +1295,7 @@ def _decision_followup(thread, plan, parent_request_id, *, replay):
             previous = _decision_next(event[0], answers[:1], work)
             if not previous or previous[1] != issued[1].prompt_private:
                 return None
-        next_step = _decision_next(event[0], answers, work)
+        next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
     else:
         next_step = role_exchange(fields, issued, answers)
     if not next_step:
@@ -1646,7 +1683,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if plan.input_profile.safety_kind != TRIAGE_SAFE_OBSERVATION:
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
     if q3 and thread.answers and (respect_control or replay_experience_reason or replay_received_target):
-        follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control)
+        follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control,
+                                    replay_prompt=replay_experience_reason)
         if follow and (respect_control or follow[1].prompt_private == replay_experience_reason
                        or follow[0].target_ref == replay_received_target):
             return follow

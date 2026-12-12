@@ -1926,7 +1926,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
-    from .emlis_question import (authored_decision_reason, completed_reply, _decision_next, decision_boundary,
+    from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
+                                 _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
     if explicit_experience_reason:
@@ -1936,13 +1937,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         if (event and thread.control.capability_snapshot == 'Q3_PREMIUM' and len(thread.answers) > 1
                 and thread.control.question_control_context.issued_questions[0].prompt_private == event[1]):
             prior = [a.source.answer_text_private for a in thread.answers[:-1]]
-            next_step = _decision_next(event[0], prior, '仕事' in thread.original.categories)
+            next_step = decision_step(event, prior, '仕事' in thread.original.categories,
+                                      issued_prompt=question.prompt_private)
             if next_step and next_step[1] == question.prompt_private:
                 plain = answer.source.answer_text_private.strip().rstrip('。．.')
                 completed = True
                 if ((next_step[0] == 'boundary' and decision_boundary(event[0], plain, '仕事' in thread.original.categories))
                         or (next_step[0] == 'setting' and plain in _SETTING_YES + _SETTING_NO)
-                        or (next_step[0] == 'criterion' and _DECISION_VALUE.fullmatch(plain))):
+                        or (next_step[0] == 'prior_commitment' and _PRIOR_COMMITMENT.fullmatch(plain))
+                        or (next_step[0] in ('criterion', 'prior_commitment') and _DECISION_VALUE.fullmatch(plain))):
                     decision_detail = next_step[0]
     wish_roles = {}
     if (question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'

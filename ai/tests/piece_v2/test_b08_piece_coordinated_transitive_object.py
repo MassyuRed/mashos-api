@@ -171,6 +171,13 @@ def test_original_name_role_and_utf8_ranges_precede_publicization():
     assert '秋山' not in out.artifact.piece_text
 
 
+def test_focal_and_transitive_orders_bind_the_same_two_sources():
+    focal = intro() + '私が大切にしたいのは、その時間とこのことです。' + TAIL
+    out = assert_body(focal, expected())
+    assert out.artifact == outcome(text()).artifact
+    assert [r.antecedent_node_id for r in out.source_meaning.nominal_references] == ['piece:s1', 'piece:s2']
+
+
 @pytest.mark.parametrize('expression', (
     'その時間とこのことを大切にしたい。',
     '彼はその時間とこのことを大切にしたい。',
@@ -183,7 +190,6 @@ def test_original_name_role_and_utf8_ranges_precede_publicization():
     '私はその時間かこのことを大切にしたい。',
     '私はその時間とこのことを振り返った。',
     '私はその時間とこのことを大切にしていますかもしれない。',
-    '私が大切にしたいのは、その時間とこのことです。',
 ))
 def test_unwritten_author_unresolved_operand_and_other_constructions_are_not_inferred(expression):
     out = outcome(intro() + expression + TAIL)

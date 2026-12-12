@@ -51,6 +51,8 @@ _REQUEST_ANSWERS = ('部下として上司の力になりたかったからで�
     ('plus', _REQUEST_MEMO, _DECISION, ('資料作りそのものに興味があったからです。',)),
     ('premium', _REQUEST_MEMO, _DECISION, _REQUEST_ANSWERS[:2]),
     ('premium', _REQUEST_MEMO, _DECISION, _REQUEST_ANSWERS),
+    ('premium', '上司から、講習会で受付を頼まれました。', _DECISION,
+     (*_REQUEST_ANSWERS[:2], '先約があるときは断ります。')),
 ])
 def test_selected_role_or_decision_answer_survives_saved_piece(
         selected_answer_db, monkeypatch, tier, memo, action, answers):
@@ -85,6 +87,9 @@ def test_selected_role_or_decision_answer_survives_saved_piece(
     (_REQUEST_MEMO, _DECISION, 'その仕事に興味があったからです。', 1),
     (_REQUEST_MEMO, _DECISION, '接客そのものに興味があったからです。', 1),
     (_REQUEST_MEMO, _DECISION, _REQUEST_ANSWERS[1], 1),
+    (_REQUEST_MEMO, _DECISION, '断ります。', 3),
+    (_REQUEST_MEMO, _DECISION, '同僚は先約があるときは断ります。', 3),
+    (_REQUEST_MEMO, _DECISION, '先約を優先します。', 3),
 ])
 def test_selected_reply_needs_a_complete_personal_clause(memo, action, answer, number):
     record = dict(memo=memo, memo_action=action, category=['仕事'])

@@ -170,10 +170,11 @@ def test_register_projection_cannot_grant_format_choice(tier, requested):
 
 
 def test_short_source_is_not_padded():
-    _, out = outcome('僕は選びたいです。')
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
-    assert out.artifact is None
+    source, out = outcome('僕は選びたいです。')
+    assert out.status == EngineStatus.GENERATED
+    assert out.artifact.piece_text == '僕は、選びたいです。'
+    assert out.source_meaning.envelope.raw_utf8 == source.original_text.encode()
+    assert out.artifact.as_candidate()['quota_effect'] == 0
 
 
 @pytest.mark.parametrize('damage', ('drop_duty', 'reorder', 'change_source'))

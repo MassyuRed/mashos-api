@@ -85,9 +85,9 @@ PRESERVED = (
     ('written_paragraph_boundary',
      '私は自分で納得して選びたい。\n\n私は小さく試して確かめたい。',
      '私は、自分で納得して選びたい。私は、小さく試して確かめたい。'),
-    ('minimum_envelope_not_lowered',
+    ('brief_adjacent_wishes',
      '私は自分で選びたい。私は少しだけ試してみたい。',
-     '私は、自分で選びたい。私は、少しだけ試してみたい。'),
+     '私は、自分で選びたい。少しだけ試してみたい。'),
 )
 
 
@@ -163,22 +163,23 @@ def test_continuity_does_not_license_damaged_source_or_plan(damage):
         realize_piece_artifact(meaning, plan, tier='free', requested_format=None)
 
 
-def test_still_short_source_is_not_rescued():
-    _, out = outcome('私は自分で選びたい。私は小さく試したい。')
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.artifact is None
-    assert out.reason_codes == ('format_not_eligible',)
+def test_short_source_keeps_both_wishes_without_padding():
+    text = '私は自分で選びたい。私は小さく試したい。'
+    _, out = outcome(text)
+    assert out.status == EngineStatus.GENERATED
+    assert out.artifact.piece_text == '私は、自分で選びたい。小さく試したい。'
+    assert out.source_meaning.envelope.raw_utf8 == text.encode()
+    assert out.artifact_plan.block_node_ids == (('piece:s1', 'piece:s2'),)
 
 
 @pytest.mark.parametrize('speaker', ('わたし', '僕', 'ぼく', '俺', 'おれ'))
-def test_existing_unadmitted_polite_source_stays_unavailable(speaker):
-    # The shared provisional-role parser does not yet admit these complete
-    # inputs. An optional writer edit is not permission to change that owner.
+def test_polite_adjacent_wishes_keep_both_source_speakers_and_one_visible_topic(speaker):
     text = f'{speaker}は自分で納得して選びたいです。{speaker}は小さく試して確かめたいです。'
     _, out = outcome(text)
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('expression_meaning_not_admitted',)
-    assert out.artifact is None
+    assert out.status == EngineStatus.GENERATED
+    assert out.artifact.piece_text == f'{speaker}は、自分で納得して選びたいです。小さく試して確かめたいです。'
+    assert [n.value for n in out.source_meaning.graph.nodes] == [
+        f'{speaker}は自分で納得して選びたいです。', f'{speaker}は小さく試して確かめたいです。']
 
 
 @pytest.mark.parametrize('case_index', (0, 1, 2, 4))

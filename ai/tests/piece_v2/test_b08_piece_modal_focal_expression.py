@@ -269,8 +269,10 @@ def test_shared_modal_owner_works_in_each_cold_import_order(first):
     assert result.returncode == 0, result.stderr
 
 
-def test_unresolved_deictic_in_later_context_is_not_silently_removed():
-    text = '以前は、私が望んでいたかもしれないのは、' + TIME + 'です。' + 'ただ、これから毎日続けるかはまだ決めていない。'
-    out = outcome(text)
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('unresolved_reference',)
+def test_temporal_adverb_keeps_both_times_and_the_unresolved_decision():
+    text = '以前は、私が望んでいたかもしれないのは、' + TIME + 'です。ただ、これから毎日続けるかはまだ決めていない。'
+    out = assert_body(text, '以前は、私は' + TIME + 'を望んでいたかもしれない。ただ、これから毎日続けるかはまだ決めていない。')
+    assert not out.source_meaning.nominal_references
+    ambiguous = outcome(text.replace('これから毎日', 'これを毎日'))
+    assert ambiguous.status == EngineStatus.UNAVAILABLE
+    assert ambiguous.reason_codes == ('unresolved_reference',)

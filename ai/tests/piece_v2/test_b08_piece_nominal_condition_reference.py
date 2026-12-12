@@ -255,18 +255,14 @@ def test_a_later_mention_still_points_to_the_original_object_not_the_condition()
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-def test_resolving_a_short_condition_does_not_lower_the_existing_text_envelope(tier):
-    # Boundary fixture only, not a proposed product example or padded fallback.
-    # The unchanged lower bound is 24: the 25-character complete body
-    # remains available by declining an optional 3-character author omission.
-    text = '私はものを選びたい。そのものなら、私は寝たい。'
-    body = '私は、ものを選びたい。そのものなら、私は、寝たい。'
-    assert len(body) == 25
-    assert_body(text, body, tier=tier)
-    # This whole source is too short even with both explicit topics retained.
-    short = '私はものが好き。そのものなら、私は寝たい。'
-    assert len('私は、ものが好き。そのものなら、私は、寝たい。') == 23
-    out = outcome(short, tier=tier)
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
-    assert out.artifact is None
+def test_short_conditions_bind_the_original_object_without_repeating_the_same_speaker(tier):
+    for text, body in (
+        ('私はものを選びたい。そのものなら、私は寝たい。', '私は、ものを選びたい。そのものなら、寝たい。'),
+        ('私はものが好き。そのものなら、私は寝たい。', '私は、ものが好き。そのものなら、寝たい。'),
+    ):
+        out = assert_body(text, body, tier=tier)
+        ref, = out.source_meaning.nominal_references
+        assert text[slice(*ref.antecedent_scalar_span)] == 'もの'
+        scope, = out.source_meaning.expression_scopes
+        assert scope.relation == 'SOURCE_EXPLICIT_CONDITION'
+        assert outcome(text.replace('そのもの', 'その時間'), tier=tier).status == EngineStatus.UNAVAILABLE

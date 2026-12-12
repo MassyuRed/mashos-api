@@ -960,7 +960,7 @@ def _complete_role_or_decision_answer(record, text, round_index):
     """
     from .emlis_question import (
         _ASSIGNED_ROLE_RESPONSE, _ROLE_IMAGE, _ROLE_WISH, _DECISION_VALUE,
-        _decision_next, completed_reply, decision_boundary,
+        _decision_next, completed_reply, decision_boundary, _PRIOR_COMMITMENT, _WORK_PERSON,
     )
     memo, action = record.get('memo') or '', record.get('memo_action') or ''
     role = not action.strip() and _ASSIGNED_ROLE_RESPONSE.fullmatch(memo.strip())
@@ -969,6 +969,12 @@ def _complete_role_or_decision_answer(record, text, round_index):
         return False
     clause = text.removesuffix('。')
     if round_index == 3:
+        # 「断ります」 alone could falsely look like the actual reply.
+        # The answer must independently state the conditional.
+        if (decision and '仕事' in (record.get('category') or ())
+                and not isinstance(decision[2], dict) and re.fullmatch(_WORK_PERSON, decision[2]['person'] or '')
+                and (limit := _PRIOR_COMMITMENT.fullmatch(clause)) and limit['condition']):
+            return True
         value = _DECISION_VALUE.fullmatch(clause)
         return bool(value and re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー]+', value[1]))
     if role:

@@ -486,7 +486,10 @@ def _matches_written_memo(candidate, blocks, paragraphs):
         return False
     first, second = paragraphs
     boundary = '' if first.endswith(('。', '！', '!')) else '。'
-    endings = (second,) if second.endswith(('。', '！', '!')) else (second, second + '。')
+    # The repeated final line may have gained or lost its full stop,
+    # independently in each slot. Never strip a sentence boundary.
+    stem = second.removesuffix('。')
+    endings = (second,) if second.endswith(('！', '!')) else (stem, stem + '。')
     if (_SHORT_MEMO_JOIN.search(first) or first == second
             or not any(blocks[0] == first + boundary + end for end in endings)
             or (blocks[1] not in (*endings, blocks[0], ':', ':}}')
@@ -970,11 +973,30 @@ def _independent_short_memo_action(source, memo, action, arguments):
                for sentence in sentences)
 
 
+# Intransitive pasts can be complete with no explicit object. Keep this
+# proof separate from the action-only writer: it just checks whether an
+# adjacent, unrequested field is independent of the selected thought.
+_SHORT_INTRANSITIVE = re.compile(
+    r'(?:少し|早めに|早く|すぐに?|しばらく|たくさん|ひとりで|一人で|ゆっくり|ぐっすり|思いきり|思い切り)?'
+    r'(?P<verb>帰った|寝た|泣いた|眠った|休んだ|歩いた|走った|笑った|起きた)')
+_KANA_END_OBJECT = re.compile(r'(?P<object>[一-龥々ァ-ヴ][一-龥々ァ-ヴーぁ-ん]{0,22}[ぁ-ん])を'
+                              r'[ァ-ヴー]{2,16}し(?:た|ました)')
+
+
 def _separate_action_sentence(memo, sentence):
     line = sentence.removesuffix('。')
     cases = _ACTION_CASE.findall(line)
     if line.startswith('結果として') or any(word in memo for word in cases + _ACTION_TOPIC.findall(line)):
         return False
+    if not cases:
+        activity = _SHORT_INTRANSITIVE.fullmatch(line)
+        if activity:
+            return activity['verb'][0] not in memo
+        object_action = _KANA_END_OBJECT.fullmatch(line)
+        if (object_action and not re.search('[何誰]', object_action['object'])
+                and not _unproved_explicit_account_object(object_action['object'])):
+            return bool(_short_memo_written_argument(line + '。')
+                        and not _shares_diary_term(line, memo))
     # A separate account needs its own case argument or verbal noun. Its
     # field boundary delimits the existing finite-ending check even when
     # the writer omitted 。. No action word or punctuation is rendered.
@@ -1019,7 +1041,11 @@ def _diary_plan_after(context, ending):
     if not plan:
         return None
     context = context.removesuffix('。')
-    if _SHORT_MEMO_PLAN_CONTEXT.fullmatch(context) or _SHORT_MEMO_SENSATION.fullmatch(context):
+    if (_SHORT_MEMO_PLAN_CONTEXT.fullmatch(context) or _SHORT_MEMO_SENSATION.fullmatch(context)
+            or (_DIARY_NEGATIVE.search(context) and not _DIARY_OTHER_VOICE.search(context))):
+        return plan['stem']
+    if (_DIARY_PLAIN_REFLECTION.fullmatch(context) and not _DIARY_OTHER_VOICE.search(context)
+            and not _OMITTED_LEXICAL_SCOPE.search(context)):
         return plan['stem']
     if (_SHORT_MEMO_TIME_PAST.fullmatch(context)
             and not context.endswith(('言った', '話した', '聞いた', '伝えた', '書いた', '読んだ'))):
@@ -1049,9 +1075,9 @@ def _complete_single_thought(line):
     return None
 
 
-# Additional readings are for a whole thought, without omitting an action
-# or rewriting the narrator. A paragraph break can stand in for the final
-# stop, but cannot complete a case particle or supply a missing predicate.
+# Read a whole thought without rewriting the narrator. An adjacent field
+# requires a separate proof. A break can stand in for a stop but cannot
+# supply a missing predicate or argument.
 _DIARY_PAST = re.compile(_SHORT_MEMO_PAST_VERB +
     r'|[一-龥々][ぁ-ん]{0,6}(?:[いっけげせぜてねべめれきぎみり]た|[いん]だ)\Z'
     r'|[一-龥々ァ-ヴー][ぁ-ん]{0,6}をした\Z')
@@ -1062,7 +1088,7 @@ _DIARY_WHATEVER = re.compile(
     r'(?:(?:最近|今|今日|昨日)(?:は|も)?[、，,]?[ \t　]*)?'
     r'(?:何|なに)を(?:して|やって|[一-龥々](?:[ぁ-ん]{0,4}(?:[っえけげせねべめれいし]て|[いん]で)|て))も(?!ら|っ)')
 _DIARY_PLAN = re.compile(
-    rf'(?:{_PLAN_VERB}{_PLAN_THOUGHT}|'
+    rf'(?:(?:{_PLAN_VERB}|[一-龥々][ぁ-ん]{{0,6}}(?:て|んで)みよう){_PLAN_THOUGHT}|'
     rf'(?:{_SHORT_MEMO_POTENTIAL}|[一-龥々][ぁ-ん]{{0,4}}[えけげせてねべめれ]る)ようになりたい(?:です)?)\Z')
 _DIARY_HOPE = re.compile(
     rf'(?:{_PLAN_WHEN})?(?:一緒に|自分で|一人で|みんなで){_PLAN_HOW}?'
@@ -1070,7 +1096,9 @@ _DIARY_HOPE = re.compile(
 _DIARY_NOMINAL = re.compile(r'[一-龥々][ぁ-ん]{0,5}[はが](?:ある|ない|(?:得意|苦手|好き|嫌い)だ)\Z')
 _DIARY_OTHER_VOICE = re.compile(
     rf'(?:{_ROLE}|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|彼女|さん)(?:が|は|も|の)'
-    r'|(?:と|って)(?:話|聞|伝|書|語|言)|(?:言った|言われた|そうだった)\Z')
+    # A spoken potential (と話せる) may name a partner or follow an adverb.
+    # It is not the report と話した or と話していた.
+    r'|(?:と|って)(?:話(?!せる)|聞|伝|書|語|言)|(?:言った|言われた|そうだった)\Z')
 
 
 def _dated_negative_impression(text):
@@ -1079,12 +1107,140 @@ def _dated_negative_impression(text):
     return bool(_DIARY_RECENT.match(text) and _diary_predicate(text, standalone=True))
 
 
-def _diary_predicate(sentence, *, standalone=False, previous=''):
-    """Recognize finite, fully retained prose only in a saved memo without an action."""
+# Match a written final predicate even when the subject was omitted and
+# the writer chose conversational aspect, a softer ending or an intention.
+# Never convert these to statements of fact or conjecture the subject.
+_DIARY_LINKED_VERB = (
+    r'(?:[一-龥々][ぁ-ん]{0,7}|[ァ-ヴー]{2,16}し|[ぁ-ん]{1,6}ーっとし|(?P<echo>[ぁ-ん]{2,3})(?P=echo)し)'
+    r'(?<![はがもをにへとで])(?:て|んで)')
+_DIARY_ASPECT = re.compile(
+    _DIARY_LINKED_VERB + r'(?:い?る|い?た|い?ない|います|いました|しまう|みたい|みよう|くれてありがとう(?:ございます)?)\Z')
+_DIARY_PERMISSION = re.compile(_DIARY_LINKED_VERB + r'も(?:いい|良い)(?:の)?かな[ぁあ]?\Z')
+_DIARY_CHANGE = rf'(?:{_SHORT_MEMO_NOMINAL_STATE}|穏やか|元気|楽|大変|嫌)に'
+_DIARY_REACTION = r'(?:ほっと|ホッと|安心|がっかり|びっくり|すっきり|のんびり|ゆっくり)し(?:た|ました)'
+_DIARY_PAST_RESULT = re.compile(
+    rf'(?:{_SHORT_MEMO_DEGREE}(?:{_DIARY_CHANGE}(?:なった|なりました)|{_DIARY_REACTION})|'
+    r'(?:もう|まだ|すでに)(?:朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時)(?:だった|でした))')
+_DIARY_SPOKEN_END = re.compile(
+    rf'(?:[うくぐすつぬぶむる]か(?:どうか)?(?:不安|心配)(?:です)?|[ァ-ヴー]{{2,16}}する|'
+    rf'(?:ゆっくり|のんびり|リラックス)し(?:たい|たくない)(?:です)?|'
+    rf'{_DIARY_REACTION}|{_DIARY_CHANGE}(?:なる|なった|なってい?る|なりました)|'
+    rf'(?:大変|{_SHORT_MEMO_NOMINAL_STATE})だったな[ぁあ]?)\Z')
+_DIARY_RECOLLECTION = re.compile(
+    r'(?:[一-龥々][ぁ-ん]{0,6}(?:[いきぎしじちにびみりえけげせぜてねべめれ]たい|たくない)と思った|'
+    r'[一-龥々][ぁ-ん]{0,6}(?:く|に)なった|(?:ゆっくり|のんびり|[一-龥々]{2,10})できた)\Z')
+_DIARY_PLAN_AFTER_PAUSE = re.compile(
+    rf'(?:{_PLAN_WHEN}(?:こそ|もうちょっと|もう少し)?{_PLAN_HOW}?|{_PLAN_HOW}){_PLAN_VERB}(?:かな)?')
+_DIARY_MATERIAL_TERM = re.compile(r'[一-龥々]+|[ァ-ヴー]{2,}|のんびり|ゆっくり')
+
+
+def _shares_diary_term(line, other):
+    # This path has no edited text or syntactic subject reconstruction.
+    # When the source of a verb or its object could carry over into the
+    # other field (e.g. 話せたら / 話した), do not use this path to omit it.
+    # A verb starts a word. Do not read 話せた in the noun 電話.
+    terms = _DIARY_MATERIAL_TERM.findall(other)
+    for match in _DIARY_MATERIAL_TERM.finditer(line):
+        stem = match.group()
+        if re.match(r'[えけげせてねべめれ]た(?:気が|ら)', line[match.end():]):
+            if any(term.startswith(stem) for term in terms):
+                return True
+        elif stem in other:
+            return True
+    return False
+
+
+# Only for a completely retained thought with no other field to elide.
+# The object of an embedded question may be unresolved *by the writer*.
+# It is the writer's uncertainty that closes the sentence. A quotation,
+# an actual question or a clipped expression cannot use this reading.
+_DIARY_SELF_UNCERTAINTY = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:まだ|もう|結局|自分でも)?'
+    r'(?:何を(?:し|選び|食べ|読み|書き)|どこに行き|どうし)(?:たい|たかった)(?:の)?か'
+    r'(?:自分でも|よく)?(?:わから|分から)(?:ない|なかった|なくなった|ずにいる)(?:です)?')
+_DIARY_DIRECT_WISH = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:やっぱり|やはり|今度こそ|できれば)?(?:直接|もう一度|ちゃんと)?'
+    r'(?:会って|顔を見て)(?:自分の言葉で|きちんと|ちゃんと)?(?:話し|伝え|謝り|お礼を言い)(?:たい|たかった)(?:です)?')
+_DIARY_CLOCK = re.compile(
+    r'(?:気[づ付]いたら|気が[つ付]いたら|ふと時計を見たら)(?:、)?(?:もう|いつの間にか)?'
+    r'(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?')
+# A written observation may close with a reflective んだな. Do not
+# introduce a referent or complete a trailing modal on its own.
+_DIARY_REALIZATION = re.compile(
+    r'[一-龥々ァ-ヴー]{1,15}になった(?:んだ|のだ)な[あぁ]?')
+_DIARY_POSSIBILITY = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:今度こそ|今度は|次こそ|次は|もう少し|少しずつ|やっと|ようやく)?'
+    r'(?:[一-龥々](?:[ぁ-ん]{0,3}[えけげせてねべめれ]られ|れ|え)|[一-龥々]{2,6}でき)'
+    r'そうな気が(?:する|します|した|しました)')
+_DIARY_PLAIN_REFLECTION = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:よく|ちゃんと|充分|十分|思ったより|精一杯|自分なりに)?'
+    r'[一-龥々]{1,6}[ぁ-ん]{0,5}(?:[っいしえけげせてねべめれきぎみり]た|[いん]だ)' + _PLAN_THOUGHT)
+_DIARY_OPEN_PREFERENCE = re.compile(
+    r'(?:たまには|時には|ときには|偶には|久しぶりに|休みの日は|今日は)?'
+    r'[一-龥々ァ-ヴー][一-龥々ァ-ヴーぁ-ん]{0,22}(?:する|[うくぐすつぬぶむる])'
+    r'(?:の|こと)も(?:いい|良い)な[あぁ]?')
+_DIARY_INTEREST = re.compile(r'[一-龥々ァ-ヴー][一-龥々ァ-ヴーぁ-ん]{0,14}が気にな(?:る|ってい?る|った|ります)')
+
+
+_DIARY_PREFERENCE = re.compile(
+    r'[一-龥々ァ-ヴー][一-龥々ァ-ヴーぁ-ん]{0,24}[をにでとへ]'
+    r'(?:[一-龥々][ぁ-ん]{0,5}[うくぐすつぬぶむる]|[一-龥々]{2,8}する)'
+    r'(?:の|こと)が(?:大?好き|嫌い|得意|苦手)(?:だ|です|だった|でした)?\Z')
+_DIARY_EXCESS = re.compile(
+    r'[一-龥々][ぁ-ん]{0,4}[いきぎしじちびみりえけげせぜてねべめれ](?:過ぎ|すぎ)た'
+    r'(?:かも(?:しれない|しれません)?)?\Z')
+_DIARY_INTENT = re.compile(
+    rf'{_PLAN_WHEN}{_PLAN_HOW}?[一-龥々][ぁ-ん]{{0,4}}[えいけげせてねべめれ]よう(?:かな)?')
+
+
+def _retained_diary_clause(line):
+    # The prefix and suffix must each be complete. Keep the connective,
+    # tense, change of feeling, and hedging exactly as written.
+    if (_DIARY_PREFERENCE.search(line) or _DIARY_EXCESS.search(line)
+            or _DIARY_INTENT.fullmatch(line) or _DIARY_REALIZATION.fullmatch(line)):
+        return True
+    parts = re.split(r'(?:けれども?|けど)[、，,]?[ \t　]*', line, maxsplit=1)
+    if len(parts) != 2 or not _SHORT_MEMO_STATE.fullmatch(parts[1]):
+        return False
+    before = parts[0]
+    return bool(_DIARY_PAST.search(before) or _SHORT_MEMO_STATE.fullmatch(before)
+                or (before.endswith('なかった') and _DIARY_NEGATIVE.search(before[:-4] + 'ない')))
+
+
+def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
+    """Recognize complete, fully retained prose with no inferred action."""
     from cocolon_meaning_experience_engine.piece_source import _FINITE_RESERVATION_QUESTION
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
+    if adjacent and (not _DIARY_MATERIAL_TERM.search(line) or _shares_diary_term(line, adjacent)
+                     or _DIARY_OTHER_VOICE.search(adjacent.rstrip('。!！'))
+                     or _OMITTED_LEXICAL_SCOPE.search(adjacent)):
+        return None
+    previous_line = previous.rstrip('。!！')
+    retain_only = (not adjacent and not _DIARY_OTHER_VOICE.search(previous_line)
+                   and not previous_line.endswith(('言った', '聞いた', '伝えた', '言われた', '聞かされた')))
+    if retain_only and any(pattern.fullmatch(line) for pattern in (
+            _DIARY_SELF_UNCERTAINTY, _DIARY_DIRECT_WISH, _DIARY_CLOCK)):
+        return line
+    # でも can contrast two complete thoughts in the same field.
+    # Never infer a missing first thought from the adjacent action.
+    if (line.startswith('でも') and previous.endswith(('。', '！', '!'))
+            and not _DIARY_OTHER_VOICE.search(previous_line)):
+        tail = line[2:].removeprefix('、').lstrip()
+        if (not _DIARY_OTHER_VOICE.search(tail)
+                and (_SHORT_MEMO_PLAIN_END.search(tail) or _SHORT_MEMO_STATE.fullmatch(tail)
+                     or re.search(_DIARY_LINKED_VERB + r'(?:よかった|良かった|しまった)\Z', tail))):
+            return _short_memo_written_argument(tail, thought=True, memo_only=True)
+    # Keep both the words received and the writer's own reaction.
+    # Only an explicit passive with a complete thank-you qualifies.
+    if (not adjacent and _DIARY_PAST.search(previous_line) and not _DIARY_OTHER_VOICE.search(previous_line)
+            and not _OMITTED_ACCOUNT_QUESTION.search(line)):
+        words, receipt, reaction = line.partition('と言われて')
+        words = re.sub(r'^[一-龥々][一-龥々ぁ-ん]{0,8}(?:時|道|中|後)に', '', words)
+        if (receipt and _SHORT_MEMO_THANKS.fullmatch(words)
+                and re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, reaction)):
+            return line
     if standalone:
         # An interrogative object bound by ても / でも can mean "whatever".
         # Only read it that way before a complete negative impression.
@@ -1096,7 +1252,8 @@ def _diary_predicate(sentence, *, standalone=False, previous=''):
             line = line[whatever.end():]
         if recent or whatever:
             ending = _SHORT_MEMO_TENTATIVE_END.search(line)
-            if not (ending and _DIARY_NEGATIVE.search(line[:ending.start()])):
+            if not (ending and (_DIARY_NEGATIVE.search(line[:ending.start()])
+                               or (whatever and _DIARY_ASPECT.search(line[:ending.start()])))):
                 return None
     if (not line or re.search(r'[。！？!?「」『』"“”\r\n]|(?:何|なに|なん)(?:が|に|へ|と|は)', line)
             or any(guard.search(line) for guard in (_DEPENDENT_START, _REFERENCE, _DIARY_OTHER_VOICE,
@@ -1107,8 +1264,9 @@ def _diary_predicate(sentence, *, standalone=False, previous=''):
     if any(not obj.rstrip() or _unproved_explicit_account_object(obj.rstrip())
            for clause in re.split(r'[、，,]', line) for obj in clause.split('を')[:-1]):
         return None
-    if '何' not in line and (_SHORT_MEMO_POTENTIAL_HOPE.fullmatch(line) or _DIARY_HOPE.fullmatch(line)):
-        return line
+    hope = _SHORT_MEMO_POTENTIAL_HOPE.fullmatch(line)
+    if '何' not in line and (hope or _DIARY_HOPE.fullmatch(line)):
+        return None if adjacent and hope and not hope['stem'] else line
     # A written past event may introduce a second past event. Keep both
     # and the author's たら, without treating it as an inferred cause.
     clause, link, tail = line.partition('たら')
@@ -1121,14 +1279,26 @@ def _diary_predicate(sentence, *, standalone=False, previous=''):
         # completed event. Keep the whole wish, including its ending.
         if re.fullmatch(r'(?:いい|良い)な[あぁ]?', tail):
             return line
+        # A finite change of state after a written event also closes
+        # an unpunctuated diary line. Keep たら, never substitute から.
+        if (not _OMITTED_LEXICAL_SCOPE.search(first)
+                and _DIARY_PAST_RESULT.fullmatch(tail.removeprefix('、').lstrip())):
+            return line
         if standalone or not (sentence.endswith('。') or tail.startswith('、')):
             return None
         tail = tail.removeprefix('、').lstrip()
         if _DIARY_PAST.search(tail) and _short_memo_written_argument(tail + '。', thought=True, memo_only=True):
             return line
         return None
-    if _OMITTED_LEXICAL_SCOPE.search(line) or _has_unread_explicit_account_scope(line):
+    if (_OMITTED_LEXICAL_SCOPE.search(line) or _has_unread_explicit_account_scope(line)
+            or _SHORT_MEMO_BARE_END.search(line)):
         return None
+    if retain_only and (_retained_diary_clause(line) or _DIARY_PLAIN_REFLECTION.fullmatch(line)
+                        or _DIARY_OPEN_PREFERENCE.fullmatch(line)
+                        or (previous_line and _DIARY_INTEREST.fullmatch(line))):
+        return line
+    if _DIARY_POSSIBILITY.fullmatch(line) and not _DIARY_OTHER_VOICE.search(previous_line):
+        return line
     # The thing being contemplated and the sensation stay together.
     topic, thinking, reaction = line.partition('と思うと')
     if thinking and (re.search(r'[一-龥々ァ-ヴー]+だ\Z', topic) or _DIARY_PAST.search(topic)):
@@ -1144,12 +1314,19 @@ def _diary_predicate(sentence, *, standalone=False, previous=''):
         line = line[:modal.start()]
         if line.endswith(('です', 'ます', 'ました', 'でした', 'ません')) or _DIARY_OTHER_VOICE.search(line):
             return None
-        if _DIARY_NEGATIVE.search(line):
+        if _DIARY_NEGATIVE.search(line) or _DIARY_RECOLLECTION.search(line) or _DIARY_ASPECT.search(line):
             return line
-    elif _DIARY_PLAN.search(line):
+    elif (_DIARY_PLAN.search(line) or _DIARY_ASPECT.search(line) or _DIARY_NEGATIVE.search(line)
+          or re.search(r'(?:たい|たくない|ない|かった)(?:日|時|とき|こと|事)もある\Z', line)
+          or _DIARY_PERMISSION.search(line) or _DIARY_SPOKEN_END.search(line)
+          or _DIARY_RECOLLECTION.search(line)
+          or (_DIARY_PLAN_AFTER_PAUSE.fullmatch(line) and not _SHORT_MEMO_INTENTION.fullmatch(line))
+          or (re.search(r'[一-龥々][ぁ-ん]{0,6}[てで]、', line)
+              and _DIARY_PLAN_AFTER_PAUSE.fullmatch(line.rpartition('、')[2]))):
         # A following plan cannot stand in for the narrator's intention
         # if it could be the contents of the preceding report.
-        if previous.rstrip('。!！').endswith(('言った', '聞いた', '伝えた', '言われた', '聞かされた')):
+        if (_DIARY_OTHER_VOICE.search(previous_line)
+                or previous_line.endswith(('言った', '聞いた', '伝えた', '言われた', '聞かされた'))):
             return None
         return line
     elif standalone:
@@ -1161,19 +1338,19 @@ def _diary_predicate(sentence, *, standalone=False, previous=''):
     return None
 
 
-def _single_thought_arguments(line, *, has_action):
+def _single_thought_arguments(line, *, action):
     argument = _complete_single_thought(line)
     if argument:
         return (argument,)
     words = line[:-1] if line.endswith(('。', '！', '!')) else line
     if re.search(r'[。！？!?\r\n]', words):
         return None
-    if not has_action and _diary_predicate(words, standalone=True):
+    if _diary_predicate(words, standalone=True, adjacent=action):
         return (words,)
     hope = _SHORT_MEMO_POTENTIAL_HOPE.fullmatch(words)
     if hope and '何' not in words:
         # Without a stem we cannot exclude a connection to another field.
-        if not hope['stem'] and has_action:
+        if not hope['stem'] and action:
             return None
         return (hope['stem'] or words,)
     # A state and its intended response can share a line. Prove both
@@ -1207,7 +1384,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         action = parts[1].strip() if len(fields) == 2 else ''
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(selected)
                            if (line := raw.strip()))
-        single = _single_thought_arguments(selected, has_action=bool(action)) if not action_only else None
+        single = _single_thought_arguments(selected, action=action) if not action_only else None
         if not paragraphs:
             return None
         # Read each sentence independently, including the final one if the
@@ -1229,7 +1406,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             if action_only or len(units) < 2:
                 return None
             closed = tuple(_complete_single_thought(unit)
-                           or (not action and _diary_predicate(unit, previous=units[i - 1] if i else ''))
+                           or _diary_predicate(unit, previous=units[i - 1] if i else '', adjacent=action)
                            for i, unit in enumerate(units))
             if not all(closed):
                 return None
@@ -1241,7 +1418,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             # that every sentence in an unselected action can stay out.
             arguments = single or closed or tuple(
                 _short_memo_written_argument(sentence, thought=True, memo_only=True)
-                or (not action and _diary_predicate(sentence, previous=sentences[i - 1] if i else ''))
+                or _diary_predicate(sentence, previous=sentences[i - 1] if i else '', adjacent=action)
                 for i, sentence in enumerate(sentences))
             if len(arguments) >= 2 and all(arguments[:-1]) and not arguments[-1]:
                 plan_stem = _diary_plan_after(*sentences[-2:])

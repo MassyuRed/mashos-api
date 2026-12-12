@@ -96,7 +96,10 @@ def test_two_prior_objects_form_one_complete_evaluation_argument(heads, operator
     text = intro(heads, speaker) + last + TAIL
     out = generated(text)
     expected = ''.join(speaker + 'にとって、' + OBJECTS[h] + 'が大切です。' for h in heads)
-    assert out.artifact.piece_text == expected + speaker + 'は、' + target + 'が好きです。' + TAIL
+    # A written topical speaker can continue across both resolved objects.
+    # A focused evaluation still needs the explicit topic in its new order.
+    topic = '' if order == 'finite' else speaker + 'は、'
+    assert out.artifact.piece_text == expected + topic + target + 'が好きです。' + TAIL
     check_bindings(out, text, heads, target)
 
 
@@ -147,7 +150,8 @@ def test_original_order_delimiters_and_utf8_ranges_survive(gap):
 def test_operand_order_does_not_reorder_or_merge_distinct_antecedents():
     text = intro() + '私はそのことより、この時間が好きかもしれません。' + TAIL
     out = generated(text)
-    assert out.artifact.piece_text.endswith('私は、そのことより、この時間が好きかもしれません。' + TAIL)
+    assert out.artifact.piece_text == ('私にとって、' + OBJECTS['時間'] + 'が大切です。'
+        '私にとって、' + OBJECTS['こと'] + 'が大切です。そのことより、この時間が好きかもしれません。' + TAIL)
     assert [ref.antecedent_node_id for ref in out.source_meaning.nominal_references] == ['piece:s2', 'piece:s1']
 
 
@@ -166,9 +170,20 @@ def test_both_antecedents_are_publicized_without_replacing_the_joint_target():
     out = generated(text)
     assert out.artifact.piece_text == ('僕にとって、友人と落ち着いて話す時間が大切です。'
         '僕にとって、先輩へ手紙を書くことが必要です。'
-        '僕は、その時間と、このことが好きかもしれません。まだ、始める日は決めていません。')
+        'その時間と、このことが好きかもしれません。まだ、始める日は決めていません。')
     assert all(name not in out.artifact.piece_text for name in ('森さん', '原さん'))
     assert len(out.source_meaning.nominal_references) == 2
+
+
+def test_two_distinct_bound_operands_do_not_require_a_comma_after_the_conjunction():
+    heads = ('時間', 'こと')
+    target = argument(heads, 'と', gap='')
+    text = intro() + '私はその時間とこのことが好きです。' + TAIL
+    out = generated(text)
+    expected = ''.join('私にとって、' + OBJECTS[h] + 'が大切です。' for h in heads)
+    assert out.artifact.piece_text == expected + 'その時間とこのことが好きです。' + TAIL
+    check_bindings(out, text, heads, target)
+    assert run(text.replace('このこと', 'この時間')).status == EngineStatus.UNAVAILABLE
 
 
 @pytest.mark.parametrize('text', (
@@ -178,7 +193,6 @@ def test_both_antecedents_are_publicized_without_replacing_the_joint_target():
     intro() + '友人は散歩する時間を取った。私はその時間より、このことが好きです。',
     intro() + '私はその時間と、この時間が好きです。' + TAIL,
     intro() + '私はその時間より、この時間が好きです。' + TAIL,
-    intro() + '私はその時間とこのことが好きです。' + TAIL,
     intro() + '私はその時間よりも、このことが好きです。' + TAIL,
     intro() + '私はその時間と、このことと、そのものが好きです。',
     intro() + '私はその時間より、このことより、そのものが好きです。',

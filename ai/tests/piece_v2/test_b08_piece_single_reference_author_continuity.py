@@ -154,9 +154,9 @@ def test_complete_non_time_nominal_heads_are_preserved(target, head):
                 '私は、' + target + 'を大切にしています。その' + head + 'を望んでいます。' + TAIL)
 
 
-def test_no_padding_or_reduced_minimum_when_optional_edit_would_be_too_short():
+def test_short_bound_repetition_preserves_both_wishes_and_one_topic():
     assert_body('私は読むことを選びたい。私はそのことを選びたい。',
-                '私は、読むことを選びたい。私は、そのことを選びたい。')
+                '私は、読むことを選びたい。そのことを選びたい。')
 
 
 @pytest.mark.parametrize('text', (

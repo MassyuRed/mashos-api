@@ -142,6 +142,14 @@ def test_whitespace_and_emoji_preserve_original_scope_and_object_coordinates(sep
     assert text[slice(*out.source_meaning.nominal_references[0].antecedent_scalar_span)] == target
 
 
+def test_temporal_focal_keeps_a_tentative_past_state():
+    text = '以前は、私が望んでいたかもしれないのは、' + TIME + 'です。'
+    out = assert_body(text, '以前は、私は' + TIME + 'を望んでいたかもしれない。')
+    scope, = out.source_meaning.expression_scopes
+    assert text[slice(*scope.scope_scalar_span)] == '以前は'
+    assert outcome(text.replace('私が', '友人が')).status == EngineStatus.UNAVAILABLE
+
+
 @pytest.mark.parametrize('text', (
     '以前は、彼が望んでいたのは、' + TIME + 'です。',
     '以前は、望んでいたのは、' + TIME + 'です。',
@@ -149,7 +157,6 @@ def test_whitespace_and_emoji_preserve_original_scope_and_object_coordinates(sep
     '今後は、私が大切にしたいのは、' + TIME + 'です。',
     '以前は、今は、私が望んでいたのは、' + TIME + 'です。',
     '以前は、私が望んでいたのは、その時間です。',
-    '以前は、私が望んでいたかもしれないのは、' + TIME + 'です。',
     '以前は、私が望んでいましたのは、' + TIME + 'です。',
     '以前は、私が望んでいたのは、' + TIME + 'でした。',
     '以前は、私が振り返ったのは、' + TIME + 'です。',
@@ -214,7 +221,5 @@ def test_actual_time_scoped_canonical_body_reaches_the_existing_measured_layout(
     assert not layout['native_device_verified']
 
 
-def test_short_source_keeps_the_existing_content_envelope():
-    out = outcome('今は、私が望んでいるのは、本を読むことです。', tier='premium')
-    assert out.status == EngineStatus.UNAVAILABLE
-    assert out.reason_codes == ('format_not_eligible',)
+def test_short_temporal_focal_is_complete_without_padding():
+    assert_body('今は、私が望んでいるのは、本を読むことです。', '今は、私は本を読むことを望んでいる。', tier='premium')

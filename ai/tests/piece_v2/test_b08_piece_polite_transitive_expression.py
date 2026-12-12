@@ -70,7 +70,7 @@ def generated(text, expected):
 @pytest.mark.parametrize('plain,polite', PAIRS)
 def test_polite_expression_introduces_its_whole_argument_without_register_rewrite(target, head, plain, polite):
     text = '私は' + target + 'を' + polite + '。私はその' + head + 'が好きです。' + TAIL
-    expected = '私は、' + target + 'を' + polite + '。私は、その' + head + 'が好きです。' + TAIL
+    expected = '私は、' + target + 'を' + polite + '。その' + head + 'が好きです。' + TAIL
     out = generated(text, expected)
     _, old_register = outcome(text.replace(polite, plain))
     assert old_register.status == EngineStatus.GENERATED
@@ -87,7 +87,8 @@ def test_polite_negative_reference_keeps_written_author_and_original_antecedent(
     first = speaker + 'は' + TARGET + 'を大切にしています。'
     second = speaker + 'は' + determiner + '時間を望んでいません。'
     out = generated(first + second + TAIL, speaker + 'は、' + TARGET + 'を大切にしています。'
-                    + speaker + 'は、' + determiner + '時間を望んでいません。' + TAIL)
+                    + determiner + '時間を望んでいません。' + TAIL)
+    assert out.source_meaning.graph.nodes[1].value == second
     ref, = out.source_meaning.nominal_references
     assert ref.antecedent_node_id == 'piece:s1'
     assert out.artifact_plan.duties[1].operation == 'SOURCE_TRANSITIVE_SELF_TOPIC'
@@ -135,9 +136,23 @@ def test_polite_scoped_antecedent_retains_original_unicode_and_role_ranges():
     assert '秋山' not in out.artifact.piece_text
 
 
-@pytest.mark.parametrize('predicate', ('望んでいました', '望んでいませんでした',
+@pytest.mark.parametrize('predicate', ('望んでいました', '望んでいませんでした', '大切にしていました'))
+def test_past_polite_reference_retains_tense_polarity_and_the_whole_concession(predicate):
+    sentence = '私はその時間を' + predicate + '。'
+    assert _direct_transitive_expression(sentence) is not None
+    later = 'まだ迷っているけれど、' + sentence + TAIL
+    text = '私にとって大切なのは、' + TARGET + 'です。' + later
+    out = generated(text, '私にとって、' + TARGET + 'が大切です。' + later)
+    scope, = out.source_meaning.expression_scopes
+    assert scope.relation == 'SOURCE_EXPLICIT_CONCESSION'
+    ref, = out.source_meaning.nominal_references
+    assert text[slice(*ref.antecedent_scalar_span)] == TARGET
+    assert outcome(later)[1].reason_codes == ('unresolved_reference',)
+
+
+@pytest.mark.parametrize('predicate', (
     '望んでいますかもしれない', '望んでいるです', '望んでいないです',
-    '大切にしたいでした', '大切にしていました', '選びます', '選びません',
+    '大切にしたいでした', '選びます', '選びません',
     '好きです', '望んでいますと聞いた'))
 def test_other_tense_modal_predicate_and_report_are_not_granted_transitive_authority(predicate):
     sentence = '私はその時間を' + predicate + '。'
