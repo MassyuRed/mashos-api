@@ -2308,3 +2308,33 @@ def test_diary_wishes_and_unfinished_business_remain_reflections(saved_piece_db,
 def test_diary_reflections_cannot_become_actions(saved_piece_db, monkeypatch, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, '', draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('焦ってばかりな自分が嫌になる。', ''),
+    ('やっぱり運動するのは気持ちいいね。', ''),
+    ('なんだかひとりになりたい気分。', ''),
+    ('これからどうしよう。', '散歩した。'),
+    ('一日中何もする気になれなかった', '何もしなかった'),
+])
+def test_spoken_feeling_and_prospective_doubt_are_retained(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('焦ってばかりな自分が嫌になる。', '', ['自分が嫌になる。']),
+    ('やっぱり運動するのは気持ちいいね。', '', ['運動したら気持ちよかった。']),
+    ('なんだかひとりになりたい気分。', '', ['ひとりになった。']),
+    ('これからどうしよう。', '散歩した。', ['これから散歩しよう。']),
+    ('これからそれをどうしよう。', '散歩した。', None),
+    ('これからどうしようと姉が言った。', '散歩した。', None),
+    ('このままでいいのかな。', '久しぶりに日記を書いた。', None),
+    ('一日中何もする気になれなかった', '何もしなかった', ['一日中何もしなかった']),
+    ('一日中何もする気になれなかった', '何もしなかったと聞いた。', None),
+])
+def test_spoken_feeling_and_prospective_doubt_require_the_original_context(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)

@@ -356,7 +356,8 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                      or outcome.reason_codes == ('expression_meaning_not_admitted',)
                      or (outcome.reason_codes == ('unresolved_reference',)
                          and (_SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())
-                              or _dated_negative_impression(source.original_text.strip()))))
+                              or _dated_negative_impression(source.original_text.strip())
+                              or _future_deliberation_source(source))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             fallback = saved_original_short_memo_piece(
@@ -988,6 +989,12 @@ def _separate_action_sentence(memo, sentence):
     cases = _ACTION_CASE.findall(line)
     if line.startswith('結果として') or any(word in memo for word in cases + _ACTION_TOPIC.findall(line)):
         return False
+    # The selected thought is about motivation, not a claim that the
+    # writer did or did not act. Only the matching negative action can
+    # stay outside it here. Do not drop a reversal, reason or qualifier.
+    if (_DIARY_NO_MOTIVATION.fullmatch(memo.removesuffix('。'))
+            and re.fullmatch(r'何も(?:しなかった|しませんでした)', line)):
+        return True
     if not cases:
         activity = _SHORT_INTRANSITIVE.fullmatch(line)
         if activity:
@@ -1099,6 +1106,38 @@ _DIARY_OTHER_VOICE = re.compile(
     # A spoken potential (と話せる) may name a partner or follow an adverb.
     # It is not the report と話した or と話していた.
     r'|(?:と|って)(?:話(?!せる)|聞|伝|書|語|言)|(?:言った|言われた|そうだった)\Z')
+
+
+# In a complete prospective self-question これから is a time adverb.
+# Bind it to the entire saved thought. Do not license an arbitrary この,
+# それ or あの, or a reference in an adjacent action field.
+_DIARY_FUTURE_DELIBERATION = re.compile(
+    r'これから(?:先)?(?:、)?どう(?:しよう|すればいい|したらいい)(?:かな|か(?:迷ってい?る|考えてい?る))?')
+_DIARY_SELF_FEELING = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + _SHORT_MEMO_DEGREE
+    + r'(?:[一-龥々][ぁ-ん]{0,4}(?:って|いて|して|んで)ばかり(?:な|の)自分が(?:嫌になる|嫌になった|もどかしい)'
+      r'|(?:一人|ひとり|自由|素直)になりたい気分(?:だ|です|だった|でした)?'
+      r'|(?:やっぱり|やはり|久しぶりに)?(?:[一-龥々]{2,8}する|[一-龥々][ぁ-ん]{0,3}[うくぐすつぬぶむる])'
+      r'の(?:は|も|って)(?:気持ち(?:が)?(?:いい|良い)|楽しい|難しい)(?:です)?ね)')
+_DIARY_NO_MOTIVATION = re.compile(
+    r'(?:(?:今日|昨日|朝から|最近)(?:は|も)?(?:、)?)?(?:一日中|ずっと)?'
+    r'何も(?:する|やる)気に(?:なれなかった|ならなかった|なれませんでした)')
+
+
+def _future_deliberation_source(source):
+    # Check the immutable field itself. A line break inside the memo
+    # cannot turn the rest of that memo into a separate action.
+    from cocolon_meaning_experience_engine.piece_source import _saved_field_bounds
+    from piece_v2_contract import PieceContractError
+
+    if not source.original_text.strip().startswith('これから'):
+        return False
+    try:
+        _, parts, fields = _saved_field_bounds(source)
+    except PieceContractError:
+        return False
+    return (fields[0][0] == 'memo'
+            and _DIARY_FUTURE_DELIBERATION.fullmatch(parts[0].strip().removesuffix('。')) is not None)
 
 
 def _dated_negative_impression(text):
@@ -1213,7 +1252,9 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
-    if adjacent and (not _DIARY_MATERIAL_TERM.search(line) or _shares_diary_term(line, adjacent)
+    prospective = standalone and _DIARY_FUTURE_DELIBERATION.fullmatch(line)
+    if adjacent and ((not prospective and not _DIARY_MATERIAL_TERM.search(line))
+                     or _shares_diary_term(line, adjacent)
                      or _DIARY_OTHER_VOICE.search(adjacent.rstrip('。!！'))
                      or _OMITTED_LEXICAL_SCOPE.search(adjacent)):
         return None
@@ -1222,6 +1263,10 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
                    and not previous_line.endswith(('言った', '聞いた', '伝えた', '言われた', '聞かされた')))
     if retain_only and any(pattern.fullmatch(line) for pattern in (
             _DIARY_SELF_UNCERTAINTY, _DIARY_DIRECT_WISH, _DIARY_CLOCK)):
+        return line
+    if retain_only and _DIARY_SELF_FEELING.fullmatch(line):
+        return line
+    if prospective:
         return line
     # でも can contrast two complete thoughts in the same field.
     # Never infer a missing first thought from the adjacent action.
