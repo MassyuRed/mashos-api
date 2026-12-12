@@ -610,10 +610,20 @@ BASKET_GROUNDED_GOAL = (BASKET_OPENING + '完成度に対する確実性を求�
     (BASKET_PRIOR, BASKET_WRITTEN_EFFORT,
      '今回は、何度も編み直した持ち手を自分で直せるか確かめたかったのですね。'
      'その場の不安や焦りがあなたの喜びを覆い隠していたのでしょう。', True),
+    (BASKET_PRIOR, BASKET_CHECK,
+     '前回と今回の言葉が重なり、自分自身への期待や確認が満たされなかったことへの落胆が表れています。', True),
+    ('', BASKET_CHECK,
+     '褒められた瞬間の喜びよりも、自分の技術や完成度に対する不安や確認の欲求が先に立ち、'
+     'その結果として嬉しさが薄れてしまったのですね。', True),
+    ('', '不安や確認の欲求が先に立ち、' + BASKET_CHECK,
+     BASKET_OPENING + '不安や確認の欲求が先に立ち、' + BASKET_CHECK + 'のですね。', False),
+    ('', '期待が満たされなかったことへの落胆もあり、' + BASKET_CHECK,
+     BASKET_OPENING + '期待が満たされなかったことへの落胆もあり、' + BASKET_CHECK + 'のですね。', False),
     ('', BASKET_WRITTEN_GOAL, BASKET_GROUNDED_GOAL, False),
     (BASKET_PRIOR, BASKET_WRITTEN_GOAL,
      BASKET_GROUNDED_GOAL + '自分の技術への不安や確認への焦りがあったようですね。', True),
 ], ids=['paired-response', 'legacy-response', 'current-record-only', 'authored-effort',
+        'unwritten-disappointment', 'unwritten-anxiety', 'written-anxiety', 'written-disappointment',
         'authored-goal', 'authored-goal-with-unwritten-feeling'])
 def test_plus_preserves_the_authored_goal_or_effort_in_history_verification(
         natural_questions, qdb, monkeypatch, previous, reason, draft, repair):
