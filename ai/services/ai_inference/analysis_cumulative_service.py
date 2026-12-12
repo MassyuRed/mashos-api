@@ -486,6 +486,9 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
              for node in projection['nodes'] if node['node_ref'] in visible_refs]
     edges = [dict(edge, explanation=explanations[edge['edge_ref']]) for edge in projection['edges']
              if edge['edge_ref'] in explanations]
+    if tier == 'premium':
+        from cocolon_meaning_experience_engine.cores.analysis.choice_flow import add_choice_flows
+        add_choice_flows(axes, sections, nodes, edges)
     body = '\n\n'.join(section['title'] + '\n' + section['description'] for section in sections) or _NO_SUPPORTED_STRUCTURE
     overview = dict(title=projection['overview']['title'], summary=body, primary_structures=sections)
     view = dict(projection, overview=overview, nodes=nodes, edges=edges,

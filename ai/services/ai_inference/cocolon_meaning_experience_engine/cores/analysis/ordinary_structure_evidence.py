@@ -87,6 +87,9 @@ def _common_statement(choice):
         return None
     if choice.kind == 'observed_after' and not _GENERAL_OUTCOME.fullmatch(statement):
         return ('outcome', statement)
+    if (choice.kind == 'reason' and statement.endswith(('ために', 'できるように', 'ないように'))
+            and not re.search(r'は|が|[、，,]', statement)):
+        return ('written_purpose', statement)
     if statement.endswith('たくて'):
         return ('purpose', statement.removesuffix('たくて') + 'たい')
     return None
@@ -195,23 +198,34 @@ def _action_experience_contrast(topic, choices, records, scenes):
     states = [_action_experience(c.condition)[1]['state'] for c in choices]
     keys = [_appraisal_key(s).replace('しました', 'した').replace('なりました', 'なった')
             .replace('疲れました', '疲れた').replace('落ち着きました', '落ち着いた') for s in states]
-    if keys[0] == keys[1]:
-        return None
+    same_state = keys[0] == keys[1]
+    selections = [records[c.record][1] for c in choices]
+    if same_state:
+        # A spelling difference is not a change. Keep two distinguishable
+        # scenes only when the writer actually selected different strengths.
+        times = {match['time'] for c in choices
+                 if (match := _WISH_TIME.match(c.condition) or _REACTION_TIME.match(c.condition))}
+        if (len(times) != 2 or not all(selections) or selections[0] == selections[1]
+                or dict(selections[0]).keys() != dict(selections[1]).keys()):
+            return None
     # Keep the time attached to the appraisal. Neither a timestamp nor a
     # temporal phrase in one field can date the other field's action.
     first, second = [c.condition if _WISH_TIME.match(c.condition) or _REACTION_TIME.match(c.condition) else state
                      for c, state in zip(choices, states, strict=True)]
     criterion = f'一方では「{first}」、もう一方では「{second}」と書いています。'
-    selections = [records[c.record][1] for c in choices]
     if all(selections) and selections[0] != selections[1]:
         x, y = (_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in selections)
         comparison = f'「{first}」と書いた記録には{x}が、「{second}」と書いた記録には{y}があります。'
         if len(comparison) <= 160:
             criterion = comparison
+        elif same_state:
+            return None
     if len(criterion) > 160:
         return None
     description = criterion + f'{topic}ことは、二つの記録に共通しています。'
     scenes = [(c.roots, c.condition, scene[2]) for c, scene in zip(choices, scenes, strict=True)]
+    if same_state:
+        return f'{topic}二つの記録での感情の強さ', criterion, description, '同じ行動を記した場面での感情の強さの違い', scenes
     return f'{topic}二つの記録での感じ方', criterion, description, '同じ行動を記した場面での感じ方の違い', scenes
 
 
@@ -379,6 +393,18 @@ def _structure(comparison, choices, records=None):
             title = f'{topic}と書いた二つの場面'
             criterion = f'どちらの場面でも、行動したあとに、{topic}と記録しています。'
             connection = ('SHARED_MEANING', '行動のあとに共通して記録したこと')
+        elif mode == 'written_purpose':
+            normalized = []
+            for choice, action in zip(choices, actions, strict=True):
+                ending = max((form for form in choice.forms if action.endswith(form)), key=len, default=None)
+                if not ending:
+                    return None
+                normalized.append(action.removesuffix(ending) + choice.forms[0])
+            if normalized[0] == normalized[1]:
+                return None
+            title = f'{topic}取った二つの行動'
+            criterion = f'どちらの場面でも「{topic}」と目的を書いています。'
+            connection = ('SHARED_MEANING', '二つの行動に共通して書いた目的')
         elif mode == 'purpose':
             title = f'{topic}と思った二つの場面'
             criterion = f'どちらの場面でも、{topic}という目的をもって行動しています。'
@@ -485,8 +511,15 @@ def _structure(comparison, choices, records=None):
         context = choices[0].condition.rstrip('。')
         lead = 'その後、' if choices[0].kind == 'observed_after' else 'そのとき、'
         description = criterion + f'{lead}{context}と記録しています。'
-        if choices[0].kind == 'written_order':
-            description = scenes[0][2]
+        if choices[0].kind in ('written_order', 'written_time'):
+            timing = 'とき' if choices[0].kind == 'written_time' else ''
+            title = f'{context}{timing}の選択'
+            criterion = f'{context}{timing}のことです。'
+            description = criterion + f'「{scenes[0][1]}」と記録しています。'
+        elif choices[0].kind == 'reason' and context.endswith(('ために', 'できるように', 'ないように')):
+            title = f'{context}取った行動'
+            criterion = f'「{context}」と目的を書いています。'
+            description = criterion + f'そのために「{scenes[0][1]}」と記録しています。'
     if len(title) > 60 or len(description) > 360:
         return None
     visible = dict(title=title, criterion=criterion, description=description, scope=scope, node_refs=[])
