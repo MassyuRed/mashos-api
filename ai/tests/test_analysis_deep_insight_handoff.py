@@ -843,3 +843,81 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
     assert set(comparison['records']) == {original['id'], QUESTION_ID}
     assert comparison['roots'] == proof['roots'] and evidence['evidence_id'] in comparison['roots']
     assert phases == expected
+
+
+@pytest.mark.parametrize("lane", ["theme", "records"])
+def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(choice_sql_source, monkeypatch, lane):
+    from test_analysis_v24_direct_capacity_recovery import bind_reply
+    from report_artifact_read_service import get_detail
+
+    db = choice_sql_source
+    accepted = '後輩が断りづらくなるかもしれないと思ったので、返事を保留した。'
+    reply = '後輩が休みやすくなると思ったので、休日出勤を引き受けた。'
+    theme = '仕事・学び' if lane == 'theme' else None
+    question = ('出勤を頼まれたとき、何を基準に決めますか？' if theme
+                else '「休日出勤を引き受けた」と書いていましたが、そのとき、何が決め手になりましたか？')
+    assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
+    assert 'code' not in db.query("insert into public.profiles values ($1,'plus')", [OWNER])
+    original = source_snapshot(1)['members'][0]['original']
+    assert 'code' not in db.query('''insert into public.emotions values
+        ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['生活'],array['平穏'],'[]')''',
+        [original['id'], OWNER, accepted])
+    assert 'code' not in db.query('''insert into public.deep_insight_questions
+        (id,user_id,lane,theme,question_text,issued_on,question_key,text_key)
+        values($1,$2,$4,$5,$3,(now() at time zone 'Asia/Tokyo')::date,'direct-key','direct-text')''',
+        [QUESTION_ID, OWNER, question, lane, theme])
+    saved_answer = run(cumulative._rpc('deep_insight_answer',
+        dict(p_user_id=OWNER,p_question_id=QUESTION_ID,p_answer_text=reply)))
+    assert saved_answer['question']['answer_text'] == reply
+
+    phases = []
+    expected = [('DIRECT', phase) for phase in ('PLAN', 'NODES', 'RELATIONS')]
+    def author(request):
+        body = json.loads(request.content)
+        stage, phase, packet = bind_reply(body['messages'])
+        phases.append((stage, phase))
+        if phase == 'NODES':
+            packet['nodes']['n2']['units']['u1']['source_mode'] = 'PERSON_WISH'
+        if stage != 'LEAF' and phase == 'RELATIONS':
+            packet['primary_structures'] = []
+        return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
+            choices=[dict(finish_reason='stop', message=dict(role='assistant',
+                content=json.dumps(packet, ensure_ascii=False)))]))
+
+    model = model_sources.SelfHostedSemanticAnalysisModelSource(endpoint='https://isolated.invalid/chat/completions',
+        model=model_sources.SEMANTIC_OCCURRENCE_V24_9B_MODEL, api_key='synthetic-only',
+        transport=httpx.MockTransport(author), semantic_prompt_version=admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE)
+    for key, value in (('COCOLON_ANALYSIS_OBSERVED_MODE', 'development'),
+                        ('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1'),
+                        ('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+
+    generated = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, model_source=model)), 'semantic.v3')
+    assert phases == expected
+    report = generated['report_id']
+    axis, = generated['meta']['overview']['primary_structures']
+    edge, = generated['meta']['edges']
+    assert axis['scope'] == 'across_records'
+    assert all(part in axis['description'] for part in ('休みやすくなると思った', '返事を保留しました'))
+    stored, _, _ = run(cumulative.read_watashi_map_report(OWNER, report))
+    premium, _ = cumulative.map_report_for_plan(stored, 'premium')
+    assert question not in premium['content_text']
+    assert [n['context'] for n in premium['content_json']['watashiMap']['nodes']] == [
+        ['選んだ理由', '後輩が断りづらくなるかもしれないと思った'],
+        ['選んだ理由', '後輩が休みやすくなると思った'],
+    ]
+    assert question not in generated['content_text']
+    current = cumulative.map_response_for_renderer(run(cumulative.ensure_map(OWNER, ensure=False)), 'semantic.v3')
+    detail = cumulative.map_response_for_renderer(run(get_detail(user_id=OWNER,
+        family='self_structure', report_id=report)), 'semantic.v3')['item']
+    assert current['report_id'] == detail['id'] == report
+    assert current['content_text'] == detail['content_text'] == generated['content_text']
+    assert current['meta'] == detail['content_json']['watashiMap'] == generated['meta']
+    saved, = db.query("select private_evidence->'graph' as graph from public.analysis_observed_artifacts "
+                      'where id=$1 and user_id=$2', [report, OWNER])['rows']
+    recorded, = [node for node in saved['graph']['nodes'] if node['record_refs'] == [QUESTION_ID]]
+    assert recorded['record_refs'] == [QUESTION_ID]
+    evidence, = recorded['evidence_refs']
+    assert evidence['field_path'] == 'memo'
+    assert evidence['literal_sha256'] == sha256(reply.encode()).hexdigest()

@@ -91,6 +91,8 @@ def _decision_owner(monkeypatch):
 @pytest.mark.parametrize('memo,action,expected,open_reason', [
     ('上司に休日出勤を頼まれた。', '返事を保留しました。', '返事を保留した', True),
     ('先輩が返事を保留した。', '', '先輩が返事を保留した', False),
+    ('友達に食事に誘われた。', '', '食事に誘われた', False),
+    ('友人に映画に誘われた。', '断りました。', '映画の誘いを断った', True),
     ('後輩が断りづらくなるかもしれないと思った。', '返事を保留した。', 'かもしれないと思った', False),
 ])
 def test_keeps_pending_decision_and_owner(natural_questions, qdb, monkeypatch, tier, memo, action, expected, open_reason):
@@ -114,6 +116,12 @@ def test_keeps_pending_decision_and_owner(natural_questions, qdb, monkeypatch, t
     ('上司に休日出勤を頼まれた。返事を保留した。',
      ('後輩が断りづらくなるかもしれないと思ったからです。', '自分も先輩に助けてもらったからです。', 'その時はうれしかったです。'),
      'きっかけ', '先輩に助けてもらった', ('かもしれないと思った', '返事を保留した', 'うれしかった')),
+    ('友達に食事に誘われて、断った。',
+     ('疲れてたから。', '余裕があるときは行く。', '自分の時間を大切にしてる。'),
+     'お誘い', '余裕があるとき', ('疲れていた', '余裕があるときは行く', '自分の時間を大切に')),
+    ('同僚に追加の作業を頼まれ、引き受けた。',
+     ('仕事だから。', '先約があったら断る。', '先にした約束を大切にしてる。'),
+     '返事が変わり', '先約があったら', ('仕事だから追加の作業を引き受けた', '先約があったら断る', '先にした約束を大切に')),
     ('同僚に追加の作業を頼まれ、引き受けた。',
      ('仕事だからです。', '先約があるときは断ります。', '先にした約束を大切にしています。'),
      '返事が変わり', '先約があるとき', ('仕事だから追加の作業を引き受けた', '先約があるときは断る', '先にした約束を大切に')),
@@ -149,3 +157,9 @@ def test_decision_questions_follow_authored_answers(natural_questions, monkeypat
     else:
         assert final[-1] not in text
     assert dto == run(owner.get(user, parent))
+
+
+@pytest.mark.parametrize('words', ['母が自分の時間を大切にしてる', '友人は自分の時間を優先してる', '今思えば自分の時間を守りたい'])
+def test_decision_value_is_not_inferred_from_another_actor_or_retrospective(words):
+    from cocolon_meaning_experience_engine.emlis_question import _DECISION_VALUE
+    assert not _DECISION_VALUE.fullmatch(words)

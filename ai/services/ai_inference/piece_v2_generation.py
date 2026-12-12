@@ -626,6 +626,11 @@ _SHORT_MEMO_BARE_END = re.compile(
 # limited to retaining written thoughts, never evidence of an action.
 _SHORT_MEMO_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
 _SHORT_MEMO_NOMINAL_STATE = r'(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
+# A soft な follows a complete plain predicate. Bare nouns followed
+# by な may still be waiting for the noun they qualify.
+_DIARY_STATE_END = (r'(?:(?<=[いただ])(?<!ました)(?<!でした)(?<!いっぱい)な[あぁ]?)?'
+                    r'(?:…{1,2}|[〜～‥]|\.{2,3}|・{2,3}|･{2,3})?')
+_DIARY_SETTING = r'(?:(?!何)[一-龥々ァ-ヴー]{1,24}で)?'
 _SHORT_MEMO_STATE_PREDICATE = _SHORT_MEMO_DEGREE + (
     rf'(?:{_SHORT_MEMO_NOMINAL_STATE}'
     r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
@@ -633,11 +638,11 @@ _SHORT_MEMO_STATE_PREDICATE = _SHORT_MEMO_DEGREE + (
     r'(?:い|かった|くない|くなかった)(?:です)?'
     r'|気(?:持ち|分)が?いい(?:です)?'
     r'|決められ(?:ない(?:です)?|ません)'
-    r'|(?:疲れ|ほっとし)(?:た|ました))(?:…{1,2}|[〜～‥]|\.{2,3}|・{2,3}|･{2,3})?')
+    r'|(?:疲れ|ほっとし)(?:た|ました))' + _DIARY_STATE_END)
 _SHORT_MEMO_STATE = re.compile(
     r'(?!.*(?:何|なに|なん)(?:が|は))'
     r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
-    + _SHORT_MEMO_STATE_PREDICATE)
+    + _DIARY_SETTING + _SHORT_MEMO_STATE_PREDICATE)
 
 # A described sensation is a complete thought. Keep its subject and
 # inflection exactly as written, without treating it as the cause of an
@@ -648,7 +653,7 @@ _SHORT_MEMO_SENSATION = re.compile(
     + _SHORT_MEMO_DEGREE +
     r'(?:(?:軽|重|痛|冷た|熱|温か|暖か|だる|かゆ|痒|苦し|つら|辛|重た)'
     r'(?:(?:い|かった|くない|くなかった)(?:です)?|くありません(?:でした)?)'
-    r'|いっぱい(?:だ|です|だった|でした)?)(?:…{1,2}|[〜～‥]|\.{2,3}|・{2,3}|･{2,3})?')
+    r'|いっぱい(?:だ|です|だった|でした)?)' + _DIARY_STATE_END)
 
 # A written evaluation can close the complete diary even if the predicate
 # is entirely in kana. No adjective, intensifier or target is inferred.
@@ -664,7 +669,7 @@ _SHORT_MEMO_IMPRESSION = re.compile(
 _SHORT_MEMO_PLAN_EVENT = r'[一-龥々ァ-ヴー]{1,24}が(?:終わった|始まった|済んだ)'
 _SHORT_MEMO_PLAN_CONTEXT = re.compile(
     rf'(?:{_SHORT_MEMO_PLAN_EVENT}|'
-    r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?' + _SHORT_MEMO_STATE_PREDICATE + r')')
+    r'(?:(?:今日|昨日|今朝|今夜|今)(?:は|も)?[、，,]?[ \t　]*)?' + _DIARY_SETTING + _SHORT_MEMO_STATE_PREDICATE + r')')
 _PLAN_WHEN = r'(?:今日|今夜|明日|来週|来月|次|今度)(?:は|も)?[、，,]?[ \t　]*'
 _PLAN_HOW = r'(?:早く|少し|もう少し|もう一度|もう|また|ゆっくり)'
 _SHORT_MEMO_INTENTION = re.compile(
@@ -705,7 +710,7 @@ def _qualified_short_thought(line):
     inner = line[:ending.start()]
     # A bare nominal takes な before 気がする. Neither modal can complete
     # a polite ending, an extra copula or an interrupted predicate.
-    if inner.endswith(('だ', 'です', 'ます', 'ました', 'でした', 'ません', '…', '‥', '〜', '～', '.', '・', '･')):
+    if inner.endswith(('だ', 'です', 'ます', 'ました', 'でした', 'ません', '…', '‥', '〜', '～', '.', '・', '･', 'な', 'あ', 'ぁ')):
         return None
     if (ending['impression']
             and ending['impression'].startswith('な') != bool(_SHORT_MEMO_NOMINAL_END.search(inner))):

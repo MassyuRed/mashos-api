@@ -692,6 +692,10 @@ def _split_decision(record, thought, action):
     """One complete, connected thought and a separate, independently witnessed act."""
     clause = thought['quote'].rstrip('、，, ')
     stated = action['quote'].strip(_STOPS)
+    return _connected_decision(record, (thought, action), clause, stated)
+
+
+def _connected_decision(record, roots, clause, stated):
     if clause.endswith(('ので', 'から')):
         reason = clause[:-2]
         expectation = _FORECAST.fullmatch(reason)
@@ -701,17 +705,33 @@ def _split_decision(record, thought, action):
             forms = next(pair for pair in (('引き受けた', '引き受けました'), ('断った', '断りました'),
                                            ('保留した', '保留しました'), ('伝えた', '伝えました'))
                          if stated.endswith(pair))
-            return WrittenChoice(record, (thought, action), reason, stated, forms, 'forecast',
+            return WrittenChoice(record, roots, reason, stated, forms, 'forecast',
                                  paired_topic=expectation['person'])
     if clause.endswith('たくて') or _PURPOSE_RESULT.search(clause):
-        return _reason_choice(record, (thought, action), clause, stated)
+        return _reason_choice(record, roots, clause, stated)
+
+
+def _written_decision(record, root):
+    """One whole recorded clause. A question or an adjacent note cannot complete it."""
+    text = root['quote'].strip(_STOPS)
+    predicted = _FORECAST.match(text)
+    if predicted and text[predicted.end():].startswith(('ので', 'から')):
+        end = predicted.end() + 2
+    else:
+        goal = re.match(r'[^。！？!?、，,「」]{1,60}?(?:ない|できる)ように', text)
+        if not goal or text.count('ように') != 1:
+            return None
+        end = goal.end()
+    action = re.sub(r'^[、，,]?\s*', '', text[end:])
+    if action:
+        return _connected_decision(record, (root,), text[:end], action)
 
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
                      allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
-                     allow_action_experience=False, memo_events=(), allow_split_decision=False):
+                     allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -728,8 +748,13 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
     revised = {i for i, member in enumerate(view.frozen.members, 1) if member.saved_record_ref in revised_refs}
     originals = {number: text for number, text, *_ in view.fields}
     records = {}
+    # Both DeepInsight lanes store the answer as a separate source.
+    # Retain the question link but never read it as the writer's account.
+    answers = {r['record'] for r in material['records'] if r.get('deep_insight_question')} if allow_written_decision else set()
     for field in material['fields']:
-        if (field['record'] in revised or (field['source_role'], field['field_path']) not in
+        if (field['record'] in revised or (field['record'] not in answers or
+                (field['source_role'], field['field_path']) != ('USER_DEEP_INSIGHT_ANSWER', 'memo'))
+                and (field['source_role'], field['field_path']) not in
                 (('ORIGINAL_INPUT', 'memo'), ('ORIGINAL_INPUT', 'memo_action'))):
             continue
         number = field['field']
@@ -751,6 +776,13 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                     roots.append(dict(field=field['field'], quote=sentence))
                 else:
                     roots.append(None)
+            if field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER':
+                if (len(roots) == 1 and roots[0] and original.strip() == roots[0]['quote']
+                        and (field['field'], original.strip(_STOPS)) in decision_passages):
+                    decision = _written_decision(record, roots[0])
+                    if decision:
+                        record_choices.append(decision)
+                continue
             for root in roots:
                 if root is None:
                     continue
@@ -763,6 +795,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                         and original.strip() == root['quote']
                         and (root['field'], root['quote'].strip(_STOPS)) in decision_passages):
                     choice = _setting_decision(record, root)
+                    if choice is None and allow_written_decision:
+                        choice = _written_decision(record, root)
                     if choice is None and allow_paired_context:
                         choice = _paired_field_choice(record, root)
                 if choice is not None:

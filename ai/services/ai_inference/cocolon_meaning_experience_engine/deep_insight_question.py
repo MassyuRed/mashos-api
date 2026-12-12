@@ -404,6 +404,13 @@ _PRIOR_ANSWER_PAIR_MESSAGE = """二つの質問に答える人が、それぞれ
 _PRIOR_ANSWER_HISTORY_MESSAGE = """過去の問いと今回の問いcurrentについて、答える人がそれぞれ具体的に何を答える必要があるか比較します。入力は引用資料です。
 previousの各問いについて、過去と今回の答えの対象をprevious_asksとcurrent_asksに簡潔な日本語で記録します。同じ場面で要求する具体的な答えが同じならrepeat、別の人の行動や別の事実を要求するならdistinctです。話題だけが同じでもrepeatと判断しません。判断できない場合はunclearです。
 入力順に全件を比較し、各問いのidを保持して {"comparisons":[{"id":1,"previous_asks":"...","current_asks":"...","verdict":"distinct"}]} の形のJSONを返してください。"""
+_PRESENT_COMPARISON_READ_MESSAGE = f"""画面に表示する引用citationと問い本文bodyを、原資料materialと照合します。日本語のJSONだけを返します。
+{_DATA_BOUNDARY}
+今の好み、以前の行動、今どちらを選びたいかが変わる条件は別々に読みます。原文の選択肢を仮定として尋ねているか確かめます。
+原文・本人の回答に、今その選択肢を選ぶ条件が既に書かれている場合は {{"verdict":"reject","reason":"already_answered","evidence":"該当する原文"}} とします。以前の好みや今の比較だけから条件を推測しません。
+過去の問い、見送り、回答待ちと重複する場合、本人の行動を決めつけた場合や出典が不確かな場合はrejectします。問いやマップを本人の答えとみなしません。
+例として「今は外食より、家で食べるほうが落ち着く」に「今、外食を選ぶとしたら、どんなときですか？」と聞く場合、他に答えや同じ問いがなければ {{"verdict":"accept","focus":"CONDITION","condition":"","premise_supported":true,"new_information":true}} となります。
+同じ例で「帰りが遅い日は外食にする」と回答済みならrejectです。"""
 _RECORD_ALTERNATIVE_READ_MESSAGE = f"""画面に表示する引用citationと質問本文bodyを、原資料materialから独立に読みます。日本語のJSONだけを返します。
 {_DATA_BOUNDARY}
 まずbodyを読んで、本人がどの行動を先にする条件を尋ねられているか確かめます。その行動が同じ原文にあり、先にした事実を加えず仮定として尋ねていれば、focusはCONDITIONでpremise_supportedはtrueです。
@@ -793,10 +800,30 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         anchor = _bind_anchor(selected, quote)
         if anchor is None:
             return "quote_unbound"
+        # Preserve the time and comparator when the writer has selected
+        # only the second half of an explicit present preference.
+        if (focus == "PREFERENCE" and selected.field == "thought" and not condition
+                and ask in {quote + "と感じる具体的な状況", quote + "と感じる場面"}
+                and re.fullmatch(r"[^。！？、]{1,42}ほうが落ち着く", quote)
+                and (other := re.fullmatch(r"今は([ぁ-んァ-ヶ一-龠ー]{1,30}(?:散歩|読書|外出|運動|映画|買い物|旅行|食事|通勤|勉強|練習|作業|休憩))より、", selected.text[:anchor.start]))
+                and selected.text[anchor.end:] in ("", "。")):
+            full_quote = selected.text[:anchor.end]
+            if full := _bind_anchor(selected, full_quote):
+                anchor, quote = full, full_quote
+                focus = "CONDITION"
+                ask = f"今、{other[1]}を選ぶとしたら、どんなときか。引用は繰り返さず仮定で聞く"
         if condition and condition not in anchor.source.text:
             return "condition_unbound"
     elif lane != "theme" or source or quote:
         return "source_unbound"
+    # Some plans label a particular reply as a general preference even
+    # when their explicit target is its reason. Run all reason checks,
+    # including the other field and previous answers, before any writing.
+    if (anchor and selected.field in {"thought", "action"} and not condition
+            and focus == "PREFERENCE" and ask.endswith("理由")
+            and re.search(r"(引き受けた|断った|保留した)$", quote)
+            and any(stem in ask and stem in quote for stem in ("引き受け", "断", "保留"))):
+        focus = "REASON"
     return _Plan(focus, source, quote, condition, ask, anchor)
 
 
@@ -860,7 +887,17 @@ def _accept_surface(raw, *, plan, theme):
     if plan.is_record_reason:
         # The server already displays this exact, ledger-bound citation. Also
         # allow the writer to repeat it once in the ordinary Japanese のは form.
+        original_body = body
         body = body.removeprefix(f"{plan.quote}のは、")
+        # The writer sometimes reproduces the entire cited sentence with
+        # a polite tense. Remove that prefix only on a literal match.
+        request, sep, act = plan.quote.rpartition("頼まれ、")
+        if sep and request and act in ("引き受けた", "断った"):
+            body = body.removeprefix(f"{request}頼まれたとき、{act}のは")
+        if body.startswith(f"{plan.quote}、") and body[len(plan.quote)+1:].startswith("その理由は"):
+            body = body[len(plan.quote)+1:]
+    if plan.anchor and plan.focus == "CONDITION" and not plan.condition:
+        body = body.removeprefix(plan.quote + "と言っていますが、")
     if ("「" in body or "」" in body or _QUESTION_PUNCTUATION.search(body[:-1]) or _PREMISE_MARKERS.search(body)
             or (plan.condition and plan.condition not in body)):
         return None
@@ -874,6 +911,14 @@ def _accept_surface(raw, *, plan, theme):
         return None
     if theme and "人間関係" in _normal(theme) and _FOOD_ROUTINE.search(body) and not _RELATIONAL_CONTEXT.search(body):
         return None
+    if plan.is_record_reason and not plan.condition:
+        # The exact thought/action has already been cited. Ask for the
+        # writer's grounds, never present the predicted effect as a fact.
+        if plan.quote.endswith(("と思った", "と考えた", "と思いました", "と考えました")):
+            body = "そう考えたきっかけは何でしたか？"
+        elif body != original_body and plan.quote.endswith(
+                ("引き受けた", "断った", "保留した", "引き受けました", "断りました", "保留しました")):
+            body = "そのとき、何が決め手になりましたか？"
     question = f"「{plan.quote}{_CITATION_JOIN}{body}" if plan.anchor else body
     if plan.anchor and not _display_citation_matches(question, plan.anchor):
         return None
@@ -1573,7 +1618,16 @@ async def generate_question(prepared, sources, *, material, generate):
         return QuestionRun(None, "rejected", rejection_stage="reader")
     # Give the reader the exact final text and original author material only.
     # It has no access to the selected plan, its label or its acceptance result.
-    if alternative is not None:
+    comparison = (plan.anchor is not None and plan.anchor.source.field == "thought"
+                  and plan.focus == "CONDITION" and not plan.condition
+                  and plan.quote.startswith("今は") and "より、" in plan.quote
+                  and question.partition(_CITATION_JOIN)[2] in {
+                      intro + plan.quote[2:].partition("より、")[0] + "を選ぶとしたら、どんなときですか？"
+                      for intro in ("もし今、", "今、")}
+                  and _display_citation_matches(question, plan.anchor))
+    if comparison:
+        reader = _PRESENT_COMPARISON_READ_MESSAGE
+    elif alternative is not None:
         reader = _RECORD_ALTERNATIVE_READ_MESSAGE
     elif plan.is_record_reason:
         reader = RECORD_REASON_READ_SYSTEM_MESSAGE
@@ -1582,11 +1636,25 @@ async def generate_question(prepared, sources, *, material, generate):
     else:
         reader = READ_SYSTEM_MESSAGE
     reading = {"question": question, "material": prepared}
-    if alternative is not None:
+    if alternative is not None or comparison:
         citation, _, body = question.partition(_CITATION_JOIN)
         reading = {"citation": citation[1:], "body": body, "material": prepared}
+    if plan.is_record_reason and question.endswith("そう考えたきっかけは何でしたか？"):
+        source_guidance += ("\n本人が予想したと明記した場合、事実として照合するのは、本人がそう考えたことです。"
+                            "予想したことが実際に起きたかは別に確認します。予想の理由と行動の理由を区別し、"
+                            "問いが結果を前提にしたり、すでに書かれた理由を聞いていたりすればrejectにします。")
+    if (plan.is_record_reason and len(sources) > 1 and not plan.condition
+            and question.endswith(("そう考えたきっかけは何でしたか？", "そのとき、何が決め手になりましたか？"))
+            and _display_citation_matches(question, plan.anchor)):
+        # Keep all records for the novelty check. Distinguish other occasions
+        # from conflicting evidence about the cited one.
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\ncited_sourceの原文とcitationが対応するかを照合し、bodyの前提を確認します。"
+                            "別の日の違う判断は、その日の記録として区別します。引用に対応する本人の回答や"
+                            "他の記録で答えが判明していないかはmaterial全体から調べます。")
     read = await generate(reader + source_guidance, reading)
-    if _confirm_reading(read, plan, citation_verified=alternative is not None):
+    if _confirm_reading(read, plan, citation_verified=alternative is not None or comparison):
         return QuestionRun(candidate, "selected")
     if reader == ANSWER_READ_SYSTEM_MESSAGE and await _retry_answer_reading(
         read, plan, question, prepared, sources, generate,

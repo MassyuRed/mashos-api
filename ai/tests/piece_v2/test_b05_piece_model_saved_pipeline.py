@@ -1903,3 +1903,33 @@ def test_spoken_plan_and_wish_keep_the_authored_words(saved_piece_db, monkeypatc
 def test_spoken_plan_does_not_change_or_lose_an_action(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    '今日は疲れたな\n早く寝たい', '今日は楽しかったなあ\nまた行きたい', '今日は眠いな〜\n早く寝たい',
+    '今はうれしいな…\n明日は休もう', '肩が痛いな\n早く寝たい', '明日が楽しみだな\n早く寝たい',
+    '今日は楽しくなかったな\n早く寝たい', '今日は疲れたなぁ\n早く寝たい', '仕事で疲れた\n明日は休もう',
+    '今日も残業で疲れた。明日は早く帰ろう', '今日は、会議で少し疲れた\nもう寝よう',
+    '今日は部活で疲れた\n明日も頑張ろう', '仕事でとても疲れた\n今夜は寝よう',
+])
+def test_diary_state_and_next_intention(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '駅で切符を買った。', None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('仕事が不安な\n早く寝たい', '駅で切符を買った。', None),
+    ('今日は疲れたな気がする\n明日は休もう', '駅で切符を買った。', None),
+    ('肩が痛いな\n早く寝たい', '肩を冷やした。', None),
+    ('仕事で疲れた\n明日は休もう', '仕事を終えた。', None),
+    ('仕事で疲れた\n明日は休もう', '公園で休んだ。', None),
+    ('何で疲れた\n明日は休もう', '駅で切符を買った。', None),
+    ('今日も残業で疲れて\n明日は早く帰ろう', '駅で切符を買った。', None),
+    ('今日は疲れたな\n早く寝たい', '駅で切符を買った。', ['今日は疲れた', '早く寝たい']),
+    ('今日は楽しくなかったな\n早く寝たい', '駅で切符を買った。', ['今日は楽しかったな', '早く寝たい']),
+    ('仕事で疲れた\n明日は休もう', '駅で切符を買った。', ['仕事で疲れた', '明日は休んだ']),
+])
+def test_diary_state_cannot_hide_an_action_or_rewrite(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)

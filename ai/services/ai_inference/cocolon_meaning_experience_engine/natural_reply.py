@@ -4181,7 +4181,7 @@ _NAMED_DECISION_ACTOR = r'同僚|上司|部下|先輩|後輩|友人|友達|家�
 
 def _decision_reception(original, memo, action, *, before_question=False):
     """A requested task, the reply and the selected emotion have distinct owners."""
-    from .emlis_question import _REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, completed_reply
+    from .emlis_question import _REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION, completed_reply
 
     emotions = original.get('emotions') or []
     if not emotions:
@@ -4223,6 +4223,9 @@ def _decision_reception(original, memo, action, *, before_question=False):
     if joined and _EXPECTED_EFFECT.fullmatch(joined[1]):
         act = joined[2].replace('しました', 'した').replace('伝えました', '伝えた')
         return f'{act}のは、{joined[1]}からなのですね。{received}も、Emlisに伝わりました。'
+    if invitation := re.fullmatch(_INVITATION + r'(?:た|ました)', memo):
+        return (f"{invitation['person']}から{invitation['outing']}に誘われたのですね。"
+                f"{received}も、Emlisに伝わりました。")
     someone = re.fullmatch(rf'((?:{_NAMED_DECISION_ACTOR})が)({_HELD_ACTION})', memo)
     if someone:
         act = someone[2].replace('しました', 'した').replace('伝えました', '伝えた')
@@ -8682,22 +8685,27 @@ def preserve_premium_decision(reply, request, prepared):
             else:
                 return reply
         else:
-            text = f'今回は仕事だから、{action}のですね。'
+            reason = '疲れていた' if reason == '疲れてた' else reason
+            text = f'今回{action}のは、{reason}からなのですね。'
         if 'boundary' in steps:
             limit = _DECISION_BOUNDARY.fullmatch(answers[steps.index('boundary') + 1])
             if not limit:
                 return reply
-            verb = {'断ります': '断る', '引き受けます': '引き受ける', '返事を保留します': '返事を保留する'}.get(
-                limit['act'], limit['act'])
-            text += f'{limit["condition"]}は{verb}と、返事を分けているのですね。'
+            verb = {'断ります': '断る', '引き受けます': '引き受ける', '返事を保留します': '返事を保留する',
+                    '行きます': '行く'}.get(limit['act'], limit['act'])
+            different = limit['condition'] + verb
+            text += f'{different}のですね。'
             if steps[-1] == 'criterion':
                 value = _DECISION_VALUE.fullmatch(answers[2])
                 if not value:
                     return reply
-                purpose = value[1] + {'を大切にしています': 'を大切にする', 'を優先しています': 'を優先する',
-                                      'を守りたいです': 'を守りたいという'}[value[2]]
-                text = (f'今回は仕事だから{action}一方で、{limit["condition"]}は{verb}のですね。'
-                        f'そこには、{purpose}お気持ちがあるのですね。')
+                priority = value[1] + ('を大切にする' if value[2].startswith('を大切') else
+                                       'を優先する' if value[2].startswith('を優先') else 'を守りたいという')
+                if reason in _WORK_REASONS:
+                    text = f'今回は{reason}から{action}一方で、{different}のですね。'
+                else:
+                    text = f'今回{action}のは、{reason}からで、{different}のですね。'
+                text += f'そこには、{priority}お気持ちがあるのですね。'
     try:
         return validate_reply(replace(reply, text=text), request)
     except NaturalReplyError:

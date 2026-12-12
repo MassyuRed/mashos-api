@@ -92,7 +92,7 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
         else:
             assert system.startswith((
                 READ_SYSTEM_MESSAGE, ANSWER_READ_SYSTEM_MESSAGE, RECORD_REASON_READ_SYSTEM_MESSAGE,
-                _RECORD_ALTERNATIVE_READ_MESSAGE,
+                _RECORD_ALTERNATIVE_READ_MESSAGE, deep_insight_question._PRESENT_COMPARISON_READ_MESSAGE,
             ))
             selected_plan = plan if alternative is None else {**ask(), **alternative}
             response = reading if reading is not None else read(
@@ -2744,3 +2744,74 @@ def test_valid_skip_is_not_conflated_with_malformed_plan():
     assert result.disposition == "no_merit" and len(calls) == 1
     result, calls = run(original, {"decision": "ask"})
     assert result.disposition == "rejected" and len(calls) == 1
+
+
+@pytest.mark.parametrize('theme', THEME_SCENES)
+def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme):
+    # Every scene has at least four different answer targets. Drive the
+    # normal planner and review process, including pre-existing keys.
+    assert len(THEME_SCENES[theme]) >= 20
+    keys, questions = set(), set()
+    for scene in list(THEME_SCENES[theme])[15:]:
+        for angle in THEME_SCENE_ANGLE_TARGETS[theme][scene]:
+            position = (theme, scene, angle)
+            body = THEME_EDITING_FORMS.get(position) or THEME_TARGET_FORMS[position]
+            picks = iter([scene, angle])
+
+            def select(options):
+                target = next(picks)
+                return next(option for option in options if option[0] == target)
+
+            result, calls = theme_run(theme, body, choose_theme=select)
+            key = _theme_position_key(*position)
+            assert result.disposition == "selected" and result.candidate.question_key == key
+            assert calls[-1][1]["answer_kind"] == angle
+            text = result.candidate.text
+            assert key not in keys and text not in questions and text.count("？") == 1
+            keys.add(key)
+            questions.add(text)
+            previous = dict(question_key=key, question_text=text)
+            prepared, _ = prepare_question_material(dict(questions=[previous]), lane="theme", theme=theme)
+            assert prepared["question_key"] != key
+    assert len(keys) >= 20
+
+
+def test_record_question_distinguishes_a_prediction_from_its_result():
+    quote = '後輩が断りづらくなるかもしれないと思った'
+    thought = quote + 'ので、返事を保留した。'
+    material_rows = material(source(thought), source('後輩が休みやすくなると思ったので、休日出勤を引き受けた。', id=ANSWER_ID))
+    plan = ask(quote=quote)
+    result, calls = run(material_rows, plan, quote + '、その理由は何ですか？', reading=read(plan, record_reason=True))
+    assert result.candidate.text == f'「{quote}」と書いていましたが、そう考えたきっかけは何でしたか？'
+    assert calls[-1][1]['cited_source'] == plan['source'] and len(calls[-1][1]['material']['sources']) == 2
+    assert not run(material_rows, plan, '後輩が断ったのはどうしてですか？')[0].candidate
+    assert not run(material_rows, plan, BODY, reading={'verdict':'reject','reason':'already_answered'})[0].candidate
+
+
+def test_a_specific_reply_reason_is_checked_even_if_planned_as_preference():
+    quote = '同僚から追加の作業を頼まれ、引き受けた'
+    plan = ask(quote=quote, focus='PREFERENCE', ask='同僚から頼まれた追加の作業を引き受ける判断をした理由')
+    question = '同僚から追加の作業を頼まれたとき、引き受けたのはどんな理由からですか？'
+    result, calls = run(material(source(quote+'。')), plan, question, reading=read(ask(), record_reason=True))
+    assert result.candidate.text == f'「{quote}」と書いていましたが、そのとき、何が決め手になりましたか？'
+    assert result.candidate.receipt['focus'] == 'REASON'
+    result, _ = run(material(source('時間に余裕があったので、'+quote+'。')), plan, question)
+    assert result.plan_rejection_reason == 'known_reason'
+
+
+def test_present_comparison_keeps_both_options_and_asks_one_hypothetical_condition():
+    quote = "家で本を読むほうが落ち着く"
+    full = "今は朝の散歩より、" + quote
+    records = material(source("以前は朝の散歩に行くのが楽しみだった。"),
+                       source(full + "。", id=ANSWER_ID))
+    plan = ask(source="r2.thought", quote=quote, focus="PREFERENCE", ask=quote + "と感じる具体的な状況")
+    body = "もし今、朝の散歩を選ぶとしたら、どんなときですか？"
+    draft = full + "と言っていますが、" + body
+    result, calls = run(records, plan, draft, reading=read(ask(focus="CONDITION"), record_reason=True))
+    assert result.candidate.text == f"「{full}」と書いていましたが、{body}"
+    assert calls[-1][1]["citation"] == full and calls[-1][1]["body"] == body
+    assert result.candidate.receipt["focus"] == "CONDITION"
+    assert result.candidate.receipt["source_id"] == ANSWER_ID
+    for reason in ("already_answered", "repeated_question", "unsupported_premise"):
+        assert not run(records, plan, draft, reading={"verdict": "reject", "reason": reason})[0].candidate
+    assert not run(records, plan, draft, reading=read(ask(focus="PREFERENCE"), record_reason=True))[0].candidate

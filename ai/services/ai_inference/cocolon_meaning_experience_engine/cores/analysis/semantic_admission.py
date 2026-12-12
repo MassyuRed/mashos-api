@@ -6163,6 +6163,35 @@ def _v3_answer_wish_root(root, wishes):
             and _ANSWER_WISH_RESERVATION.fullmatch(parts[1]) is not None)
 
 
+def _ground_written_answer_choices(material, nodes):
+    """Resolve a wish label only for a complete first-person past decision.
+
+    A prediction about another person is not a future plan by the writer.
+    A fragment, a quotation in the question, or an unresolved unit cannot
+    witness past conduct. Keep the provider receipt intact.
+    """
+    from .ordinary_choice_evidence import _written_decision
+    answered = {r['record'] for r in material['records'] if r.get('deep_insight_question')}
+    answers = {f['field']: f for f in material['fields'] if f['record'] in answered
+               and f['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' and f['field_path'] == 'memo'
+               and f.get('fragment_is_complete_field') is not False}
+    for node in nodes:
+        if node['perspective'] != 'SELF' or len(node['units']) != 1:
+            continue
+        unit, = node['units']
+        if unit['unknowns'] or unit['source_mode'] != 'PERSON_WISH' or len(unit['evidence']) != 1:
+            continue
+        root, = unit['evidence']
+        field = answers.get(root['field'])
+        if not field or root['quote'] != field['text'] or len(root['quote']) > 240:
+            continue
+        choice = _written_decision(field['record'], root)
+        if choice and choice.kind == 'forecast':
+            unit['source_mode'] = 'RECORDED'
+            node['meaning'] = ''
+            node['title'] = choice.action
+
+
 def _v3_grounded_answer_wishes(material, nodes):
     """Keep complete, explicit future wishes from lending support as past acts."""
     answer_fields = [field for field in material['fields'] if field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER']
@@ -6693,6 +6722,8 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
         _v3_grounded_answer_wishes(material, nodes)
+        if ordinary_reading == 'written_decision':
+            _ground_written_answer_choices(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
              for edge in raw_edges] if source_cued else raw_edges
@@ -6850,7 +6881,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8005,7 +8036,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision')
 
 
 def _ordinary_reading_options(reading):
@@ -8025,7 +8056,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
     from .ordinary_choice_evidence import (_ACTION_APPRAISAL, _AVAILABILITY_REASON, _EVENT_STATE,
-                                           _FORECAST, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
+                                           _FORECAST, _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
@@ -8089,6 +8120,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             memo_readings = ordinary_structure_candidates(prepared, material, nodes,
                 pending_appraisals=appraisals | experiences, **_ordinary_reading_options('memo_experience'))
     split = memo_readings
+    forecasts = set()
     if (any(re.search(r'(?:ので|から|ために|ように|たくて)[、，,]?\s*$', root['quote']) for root in self_roots)
             and any(f['field_path'] == 'memo_action' for f in material['fields'])):
         # Only preview the candidate for qualification review. The final
@@ -8099,8 +8131,16 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                      and _FORECAST.fullmatch(root['quote'].rstrip('、，, ')[:-2])}
         split = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts, **_ordinary_reading_options('split_decision'))
+    complete = split
+    written = {(root['field'], root['quote']) for root in self_roots
+               if len(root['quote']) <= 240 and ('ように' in root['quote'] or _FORECAST.match(root['quote']))
+               and _written_decision(0, root)}
+    if written:
+        _ground_written_answer_choices(material, nodes)
+        complete = ordinary_structure_candidates(prepared, material, nodes,
+            pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('written_decision'))
     if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
-            or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split):
+            or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8152,6 +8192,9 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                            + '両欄に同じ行動が明記されているときは、行動の共通点と、本人が言葉にした感じ方の違いを比べます。'
                              '本人が感じ方に添えた時刻を行動の時刻と決めず、理由や順序を補いません。')
     for reading, admitted, guidance in (
+        ('written_decision', complete and complete != split,
+         '本人が一文で書いた予想や目的と実際の選択を対応づけます。本人回答と元の記録は別の資料です。'
+         '問いの文面は根拠に含めず、予想と実際に起きた結果を区別します。'),
         ('split_decision', split and split != memo_readings,
          '思考欄の目的や予想が行動欄へ続くときは、本人の考えと取った行動を分けて読みます。'
          '相手への影響についての本人の予想を、相手の実際の気持ちや起きた結果に置き換えません。'),

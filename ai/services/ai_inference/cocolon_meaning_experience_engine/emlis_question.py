@@ -954,11 +954,20 @@ _EXPECTED_EFFECT = re.compile(
 _WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
 _SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
 _SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
-_DECISION_VALUE = re.compile(r'([^、。!?？「」\r\n]{1,48})(を大切にしています|を優先しています|を守りたいです)')
+_INVITATION = (_DECISION_SELF + r'(?P<person>友人|友達|家族|同僚|先輩|後輩)(?:に|から)'
+               r'(?P<outing>食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行)に誘われ')
+_DECLINED_INVITATION = re.compile(
+    _INVITATION + r'(?:て[、，,]?|[、，,]|(?:た|ました)。)(?:断った|断りました)')
+_REST_REASONS = ('疲れてた', '疲れていた', '休みたかった', '一人で休みたかった', 'ゆっくりしたかった',
+                 '一人でいたかった', '自分の時間がほしかった', '先約があった', '予定があった')
+_DECISION_VALUE = re.compile(
+    r'((?!今思えば|今になって|振り返ると)[^、。!?？「」はがも\r\n]{1,48})'
+    r'(を大切にして(?:る|います)|を優先して(?:る|います)|を守りたい(?:です)?)')
 _DECISION_BOUNDARY = re.compile(
-    r'(?P<condition>(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
-    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある)(?:とき|時|場合))(?:は|なら)[、，,]?'
-    r'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する)')
+    r'(?P<condition>(?:(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
+    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある)(?:とき|時|場合))(?:は|なら)|'
+    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あったら|なかったら))[、，,]?'
+    r'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|行く|行きます)')
 
 
 def authored_decision_reason(text):
@@ -978,9 +987,13 @@ def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    source = memo + ('。' + action if action else '')
+    invite = _DECLINED_INVITATION.fullmatch(source)
+    if invite and (not action or action in ('断った', '断りました')):
+        event = f"{invite['person']}からの{invite['outing']}の誘いを断った"
+        return event, f'{event}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
     if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
         return None
-    source = memo + ('。' + action if action else '')
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = held['act'].replace('しました', 'した').replace('伝えました', '伝えた')
@@ -1006,13 +1019,17 @@ def _decision_next(event, answers, work):
             return 'setting', f'{reason}とき、仕事の依頼だったことも、返事に関係していましたか？'
         if _EXPECTED_EFFECT.fullmatch(reason):
             return 'expectation', f'「{reason}」とのことですが、何がそう思うきっかけになりましたか？'
+        if event.endswith('誘いを断った') and reason in _REST_REASONS:
+            return 'boundary', 'お誘いへの返事が変わるのは、どんなときですか？'
         if reason in _WORK_REASONS:
             return 'boundary', '仕事の依頼でも、どんなときに返事が変わりますか？'
     if len(answers) == 2:
         prior = _decision_next(event, answers[:1], work)
         if not prior:
             return None
-        if prior[0] == 'boundary' and _DECISION_BOUNDARY.fullmatch(last):
+        if prior[0] == 'boundary' and (limit := _DECISION_BOUNDARY.fullmatch(last)):
+            if limit['act'] in ('行く', '行きます') and not event.endswith('誘いを断った'):
+                return None
             return 'criterion', f'「{last}」と判断するとき、何を大切にしていますか？'
         if prior[0] == 'setting':
             if last in _SETTING_YES or reason in _WORK_REASONS:
