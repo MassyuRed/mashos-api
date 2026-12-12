@@ -4864,3 +4864,41 @@ def test_free_batch_appraisal_keeps_other_speakers_and_uncertain_actions_out():
         dict(emotion_details=[dict(type='喜び', strength='weak')]),
     ]:
         assert not standard_free_initial_pair_source(dict(current, **variant))
+
+
+@pytest.mark.parametrize('memo,emotion,strength,reading,general,received,expected', [
+    ('あのときは不安だと思っていました。今思うと、楽しみだったのかもしれません。',
+     '喜び', 'weak', 'あのときは不安だと思っていて、今は楽しみだったのかもしれないと感じているのですね。',
+     '見方が少し違うことに気づいたのですね。時間が経つと見方が変わるのはよくあることです。',
+     '今の小さな喜びも、Emlisに伝わりました。', '少しうれしい'),
+    ('当時は平気だと思っていた。今振り返ると、怖かったのかもしれない。',
+     '不安', 'strong', '当時は平気だと思っていて、今振り返ると怖かったのかもしれないのですね。',
+     'その「今になって気づく恐怖」が当時の自分と今の自分をつなぐ大切な記録ですね。',
+     '今の不安がとても強いことも、Emlisは心に留めています。', '強い不安'),
+])
+def test_plus_later_reading_only_repairs_a_generalization_that_loses_the_present_feeling(
+        memo, emotion, strength, reading, general, received, expected):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
+    )
+
+    def receive(draft, *, free=False, prior=False):
+        current = dict(memo=memo, emotions=[emotion], emotion_details=[dict(type=emotion, strength=strength)])
+        record = dict(scope='CURRENT_INPUT', active_fields=[dict(source_role='ORIGINAL_INPUT', text=memo)])
+        writer = dict(records=[record], source_context_version=None if free else SOURCE_CONTEXT_VERSION)
+        history = []
+        if prior:
+            writer['records'].append(dict(record, scope='PAST_RECORD'))
+            history.append(dict(original=current))
+        material = dict(current=current, past_user_records=history)
+        request = NaturalReplyInput('sample', json.dumps(material), writer_material_json=json.dumps(writer))
+        reply = NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=free).text
+
+    missing = reading + general
+    corrected = receive(missing)
+    assert expected in corrected and 'かもしれない' in corrected and general not in corrected
+    assert receive(corrected) == corrected
+    assert receive(missing, free=True) == receive(missing, prior=True) == missing
+    for kept in (reading, reading + received, reading + received + general):
+        assert receive(kept) == kept

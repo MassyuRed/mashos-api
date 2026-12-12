@@ -5663,6 +5663,16 @@ _APPRAISAL_EXTRA_CLAIM = re.compile(
 _REINTERPRETATION_AS_FACT = re.compile(
     r'実は|本当は|最初から|どれほど|とても温かい|大切なこと|よく分かります|'
     r'かもしれないね[。！]|受け取った。')
+_REINTERPRETATION_GENERALIZATION = re.compile(
+    r'よくあること|よくある話|大切な記録|貴重な記録|大きな気づき')
+_CURRENT_READING_STRENGTH = {
+    ('喜び', 'weak'): re.compile(
+        r'(?:少しの?|小さな|ちょっとした|ほのかな|ささやかな|ほんのり)(?:喜び|嬉し|うれし|楽しい|楽しみな)'
+        r'|(?:喜び|うれしさ|嬉しさ)(?:が|も|を|は)少し'),
+    ('不安', 'strong'): re.compile(
+        r'(?:強い|大きな|とても|すごく|かなり)(?:不安|心配)'
+        r'|(?:不安|心配)(?:が|も|を|は)(?:とても|かなり)?(?:強|大き)|不安でいっぱい'),
+}
 _ACTIVITY_POTENTIAL = {
     '弾く': '弾ける', '歌う': '歌える', '話す': '話せる', '泳ぐ': '泳げる', '走る': '走れる',
     '踊る': '踊れる', '読む': '読める', '演奏する': '演奏できる', '発表する': '発表できる',
@@ -5716,7 +5726,15 @@ def _receive_written_appraisal(reply, request, material, *, free_reception):
     emotion, = current['emotions']
     degree = _selected_emotion_degree(current, emotion)
     if reading.re is _RECONSIDERED_FEELING:
+        # A tentative reading of the past can be correct even if the follow
+        # replaces the present feeling with a general remark about reflection.
+        # Only repair that combination. A degree elsewhere ("少し違う") is
+        # not a degree of joy, and a natural reply needn't recite every field.
+        strength = _CURRENT_READING_STRENGTH.get((emotion, current['emotion_details'][0]['strength']))
+        missing_follow = (not free_reception and strength and _REINTERPRETATION_GENERALIZATION.search(visible)
+                          and not strength.search(reply.text))
         if prior or (not _REINTERPRETATION_AS_FACT.search(visible)
+                     and not missing_follow
                      and re.search(r'かもしれ|可能性|かもと', reply.text)):
             return reply
         # The later reading is about the earlier feeling. Neither a certain
