@@ -29,6 +29,16 @@ def test_reported_location_uncertainty_is_recovered_from_the_source_even_with_a_
     assert _receive(_MEMO, _CACHE_DRAFT) == _EXPECTED
 
 
+def test_asking_whether_one_can_find_the_entrance_does_not_make_one_responsible_for_guiding_people():
+    draft = ('隣の人から「初めての会場だけど楽しみ」と言われたのですね。'
+             '入口の案内について、あなたが「分かるか不安」と感じているのは、'
+             '自分が役割を全うできるかという責任感からでしょう。')
+    assert _receive(_MEMO, draft) == _EXPECTED
+    assert _receive(_MEMO, _EXPECTED) == _EXPECTED
+    for other in (draft.replace('入口', '改札'), draft.replace('分かるか不安', '間に合うか不安')):
+        assert _receive(_MEMO, other) == other
+
+
 @pytest.mark.parametrize('wish', [
     '入口が分かりやすいといいなと、Emlisは思いました。',
     'Emlisも、入口を見つけられるといいなと思いました。',

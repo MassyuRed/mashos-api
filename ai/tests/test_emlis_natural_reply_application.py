@@ -5079,6 +5079,33 @@ def test_distinct_feelings_compare_only_admitted_records_and_the_same_subject(
     assert [record['input_id'] for record in call['past_user_records']] == ([previous] if tier == 'plus' else [])
 
 
+@pytest.mark.parametrize('free', [True, False])
+def test_separate_action_cannot_displace_two_differently_weighted_feelings(free):
+    from cocolon_meaning_experience_engine.natural_reply import (
+        QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
+    )
+    memo = '仲間と別れるのはさびしいけれど、新しい町で暮らすのは楽しみです。'
+    draft = '荷物をまとめられたんですね。仲間と別れるさびしさと、新しい町で暮らす楽しみ、どちらも大切ですね。'
+
+    def receive(body, *, action='荷物をまとめました。', sadness='strong'):
+        current = dict(memo=memo, memo_action=action, emotions=['喜び', '悲しみ'], emotion_details=[
+            dict(type='喜び', strength='weak'), dict(type='悲しみ', strength=sadness)])
+        record = dict(scope='CURRENT_INPUT', active_fields=[
+            dict(source_role='ORIGINAL_INPUT', text=text) for text in (memo, action)])
+        writer = dict(records=[record], source_context_version=None if free else SOURCE_CONTEXT_VERSION)
+        request = NaturalReplyInput('sample', json.dumps(dict(current=current)), writer_material_json=json.dumps(writer))
+        reply = NaturalReply(body, QWEN_9B_NATURAL_ALIAS, request.source_prefix_ref)
+        return preserve_initial_request_and_time(reply, request, free_reception=free).text
+
+    fixed = receive(draft)
+    assert '仲間と別れるのはとても寂しい' in fixed and '新しい町で暮らすのは少し楽しみ' in fixed
+    assert '荷物をまとめられ' not in fixed and receive(fixed) == fixed
+    assert receive(draft, sadness='weak') == receive(draft, action='') == draft
+    for focused in ('荷物をまとめたのですね。仲間と別れるのはとても寂しいのですね。',
+                    '仲間と別れる寂しさも、新しい町で暮らす楽しみも伝わりました。'):
+        assert receive(focused) == focused
+
+
 def test_prior_intensity_needs_same_targets_and_strict_time_order():
     from cocolon_meaning_experience_engine.natural_reply import (
         QWEN_9B_NATURAL_ALIAS, SOURCE_CONTEXT_VERSION, preserve_initial_request_and_time,
@@ -5157,11 +5184,41 @@ def test_role_nomination_does_not_imply_acceptance_or_a_reason_for_anxiety(
     assert saved['state'] == 'COMPLETED' and len(calls) == len(bodies)
     assert ('席まで連れていく役だと思' in bodies[0]) == (route == 'action')
     assert ('席まで連れていく役だと思' in bodies[-1]) == (route in ('answer', 'action'))
+    if route == 'answer':
+        assert bodies[-1].startswith(
+            '展示会で初めて案内役を頼まれたとき、初めて来た人を一人ずつ席まで連れていく役だと思ったのですね。\n\n')
+        assert [item['text'] for item in saved['timeline'] if item['kind'] == 'ANSWER'] == [image]
+        snapshot = run(owner.store.read(user, input_id=parent))
+        receipt = next(row['payload'] for row in reversed(snapshot['events'])
+                       if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED')
+        assert receipt['reply']['text'] == bodies[-1]
+        assert '喜んで受け止め' in receipt['provider_reply_text']
     for body in bodies:
         assert not any(word in body for word in ('引き受け', '責任', '緊張', '喜んで受け止め', 'お導き'))
         assert ('少し不安' in body if strengths['不安'] == 'weak' else re.search('とても不安|強い不安', body)), body
         if '喜び' in strengths:
             assert ('少しうれし' if strengths['喜び'] == 'weak' else 'とてもうれし') in body, body
+
+
+def test_bound_role_reply_accepts_legacy_quotes_but_cannot_change_the_occasion_or_interpretation():
+    from cocolon_meaning_experience_engine.natural_reply import (
+        _answered_role_observation, _bound_answer_observation, _validate_bound_answer_follow,
+    )
+    scene = dict(asked_event='昨日、読書会で進行役に指名された', current_answer='全員の意見を順番に聞く役だと思った。')
+    natural = '昨日、読書会で進行役に指名されたとき、全員の意見を順番に聞く役だと思ったのですね。'
+    follow = 'どんな役をイメージしたのか、Emlisにも伝わりました。'
+    assert _answered_role_observation(scene) == natural
+    _validate_bound_answer_follow(_bound_answer_observation(scene) + follow, scene)
+    _validate_bound_answer_follow(natural + '\n\n' + follow, scene)
+    for altered in (natural.replace('昨日', '今朝'), natural.replace('進行役', '書記'),
+                    natural.replace('全員', '一人'), natural.replace('役だと思った', '役を引き受けた')):
+        with pytest.raises(NaturalReplyError):
+            _validate_bound_answer_follow(altered + '\n\n' + follow, scene)
+    for changed in (dict(asked_event='友人が読書会で進行役を頼まれた'),
+                    dict(current_answer='妹は全員の意見を聞く役だと思った。'),
+                    dict(current_answer='全員の意見を聞く役だとは思いませんでした。'),
+                    dict(current_answer='全員の意見を聞く役だと思ったかもしれません。')):
+        assert _answered_role_observation(dict(scene, **changed)) is None
 
 
 def test_short_pre_question_keeps_only_current_original_timed_reaction_and_separate_action():

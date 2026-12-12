@@ -4293,8 +4293,22 @@ _ROLE_ADDED_CLAIM = re.compile(
     r'引き受け|重み|真摯|慎重|準備不足|突然|その瞬間|依頼に応|記録され|敬意|よく分かり|反応として|喜んで受け止め')
 
 
+def _role_interpretation(role, interpretation, *, answered):
+    """A role image belongs to the writer and the occasion, not an accomplished act."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    image = re.fullmatch(r'([^。！？「」『』はが\s]{2,60}役)だと思(?:った|いました)[。．.]?', interpretation)
+    if (not image or not source_context_allows_finite_hints(image[1])
+            or _WRITER_RELATIVE_REASON.search(image[1])):
+        return None
+    if answered:
+        event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
+        return f'{role.string[:role.start("event")]}{event}たとき、{image[1]}だと思ったのですね。'
+    return f'「{role["role"]}」と聞いて、{image[1]}だと思ったのですね。'
+
+
 def _receive_role_assignment(memo, metadata, visible, *, before_question=False, prompt=None, answer=None,
-                             quoted_observation=None):
+                             bound_follow=None):
     """A request or nomination is not acceptance, performance or an explanation of anxiety."""
     from .emlis_question import _ASSIGNED_ROLE_ALONE
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -4314,11 +4328,11 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
     added = any(m[0] not in memo + interpretation for pattern in (
         _PLUS_ROLE_INFERENCE, _PLUS_PREEMPTED_MEANING, _ROLE_ADDED_CLAIM) for m in pattern.finditer(visible))
     if interpretation:
-        image = re.fullmatch(r'([^。！？「」『』はが\s]{2,60}役)だと思(?:った|いました)[。．.]?', interpretation)
-        if (not image or not source_context_allows_finite_hints(image[1])
-                or _WRITER_RELATIVE_REASON.search(image[1])):
+        opening = _role_interpretation(role, interpretation, answered=bound_follow is not None)
+        if not opening:
             return None
-        opening = quoted_observation or f'「{role["role"]}」と聞いて、{image[1]}だと思ったのですね。'
+        if bound_follow is not None:
+            opening += '\n\n'
     else:
         event = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)[はが]', '', role['event'])
         event = memo[:role.start("event")] + event
@@ -4328,7 +4342,7 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
     if (not added
             and not (interpretation and not re.search('と思|イメージ|と捉え', visible))
             and not (before_question and re.search(r'[。！？]\s*\S', visible))):
-        return None
+        return opening + bound_follow if bound_follow is not None else None
     if strengths:
         degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
         return (opening + f'{degree[strengths["喜び"]]}うれしいお気持ちも、'
@@ -5566,7 +5580,7 @@ _FREE_REPORTED_SPEECH_SELF_ANXIETY = re.compile(
     r'(?P<concern>[^。！？「」『』\r\n]{2,65}か)[、，]?(?P<degree>少し|ちょっと|とても|かなり)?不安です。')
 _FREE_INFERRED_SOCIAL_MOTIVE = re.compile(
     r'期待の重さから|期待に応えなければ|期待に応えたいという|期待が(?:重く|プレッシャー)|'
-    r'(?:との時間|との関係)を大切にしたいと(?:願|思)|'
+    r'(?:との時間|との関係)を大切にしたいと(?:願|思)|責任感(?=から|ゆえ|の表れ)|'
     r'楽しさの裏側で|(?:皆|みんな)を(?:想|思)う|優しさの表れ|(?:準備|支度)のために頑張|'
     r'誰かの役に立てるかどうか[^。！？\r\n]{0,32}(?:責任感|気にしているその心遣い)')
 _FREE_FIRST_PERSON_SPEAKERS = frozenset({'私', 'わたし', '僕', 'ぼく', '自分', 'わたくし', '俺', 'おれ'})
@@ -5888,18 +5902,28 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
                 return reply
     elif not added:
         second_target = pair['other'] + (pair['topic'] or 'か')
+        mentioned = set()
+        qualified = False
         for match in _DISTINCT_FEELING_MENTION.finditer(visible):
             before = visible[:match.start()].rstrip(' 、，,')
             if re.search(r'Emlis\s*[はもが]$', before):
                 continue
             feeling = '喜び' if match['joy'] else '不安' if match['concern'] else '悲しみ'
+            mentioned.add(feeling)
+            qualified |= bool(match['strong'] or match['weak'])
             if ((before.endswith(pair['welcome']) and feeling != '喜び')
                     or (before.endswith(second_target) and feeling != other)
                     or (match['strong'] and strengths.get(feeling) != 'strong')
                     or (match['weak'] and strengths.get(feeling) != 'weak')):
                 break
         else:
-            return reply
+            # A separate deed can displace the point of the record when the
+            # reply leads with it and flattens two opposite intensity levels.
+            action = _PLUS_SEPARATE_ACTION.fullmatch((current.get('memo_action') or '').strip().removesuffix('。'))
+            if (not action or qualified or mentioned != set(strengths)
+                    or set(strengths.values()) != {'strong', 'weak'}
+                    or not visible.lstrip().startswith(action['object'] + 'を')):
+                return reply
     looking_forward = pair['joy'] == '楽しみ'
     concern = pair['concern']
     degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
@@ -6495,6 +6519,16 @@ def _can_quote_answer_scene(scene):
 def _bound_answer_observation(scene):
     return (f"「{scene['asked_event']}」場面のことを、"
             f"「{scene['current_answer']}」と教えてくださったんですね。\n\n")
+
+
+def _answered_role_observation(scene):
+    from .emlis_question import _ASSIGNED_ROLE_ALONE
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    role = _ASSIGNED_ROLE_ALONE.fullmatch(scene['asked_event'])
+    if not role or not source_context_allows_finite_hints(scene['asked_event']):
+        return None
+    return _role_interpretation(role, scene['current_answer'].strip(), answered=True)
 
 
 def _answered_contrast_observation(scene):
@@ -7744,15 +7778,15 @@ def _choice_after_question(original, question, draft, answer=None):
         from emlis_ai_grounded_observation_plan import _top_level_text
 
         memo = (original.get('memo') or '').strip()
-        # A bound follow must reproduce the observation verbatim. Only keep
-        # a quote matching this very event and this question's own answer.
-        quoted = None
+        # Replace the quoted observation only when it is the one bound
+        # to this exact event and answer. Keep a grounded provider follow.
+        follow = None
         if answer:
             observation = _bound_answer_observation(dict(asked_event=memo.rstrip('。．.'), current_answer=answer))
             if draft.startswith(observation):
-                quoted = observation
+                follow = draft[len(observation):]
         return _receive_role_assignment(memo, original, _top_level_text(draft) or '',
-                                        prompt=question.prompt_private, answer=answer, quoted_observation=quoted)
+                                        prompt=question.prompt_private, answer=answer, bound_follow=follow)
     if question.decision.target_kind != PERSONAL_EXPERIENCE_REASON:
         return None
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
@@ -7989,7 +8023,7 @@ def _validate_bound_answer_follow(text, scene):
     observation = _bound_answer_observation(scene)
     if not text.startswith(observation):
         # Previously saved receipts use the original quoted observation.
-        natural = _answered_contrast_observation(scene)
+        natural = _answered_contrast_observation(scene) or _answered_role_observation(scene)
         if natural is None or not text.startswith(natural + '\n\n'):
             raise _NaturalReplyValidationError('bound_answer_source')
         observation = natural + '\n\n'
