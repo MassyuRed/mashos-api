@@ -8000,7 +8000,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 # of its saved receipt. Earlier requests retain their prior reading.
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
-                             'mixed_feelings')
+                             'mixed_feelings', 'role_in_setting', 'setting_decision')
 
 
 def _ordinary_reading_options(reading):
@@ -8019,6 +8019,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             or material.get('history_stage', {}).get('kind') == 'LEAF' or _semantic_received_answer_plan(material)):
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
+    from .ordinary_choice_evidence import _ROLE_IN_SETTING, _SETTING_DECISION
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
@@ -8050,8 +8051,15 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             feelings = candidates('feeling_contrast')
         mixed = (candidates('mixed_feelings') if len(selections) >= 2 and any(len(items) > 1 for items in selections)
                  else feelings)
+    # A shared word such as 役 or 依頼 alone should not start another pass
+    # over a long history. The two original settings must be readable first.
+    role_fields = {root['field'] for root in self_roots if _ROLE_IN_SETTING.fullmatch(root['quote'])}
+    contextual = candidates('role_in_setting') if len(role_fields) >= 2 else mixed
+    decision_fields = {root['field'] for root in self_roots if _SETTING_DECISION.fullmatch(root['quote'])
+                       and re.search('引き受け|断っ|断り', root['quote'])}
+    decisions = candidates('setting_decision') if len(decision_fields) >= 2 else contextual
     if not (original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
-            or contrast or feelings or mixed):
+            or contrast or feelings or mixed or contextual or decisions):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
                               'それに続く行動欄冒頭の実際の選択とのつながりを確かめます。'
@@ -8085,7 +8093,16 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                                          '思考欄から確かめます。行動だけから本人の希望や動機を決めません。')
     feeling_guidance = (contrast_guidance + '希望と実際の行動が同じでも、本人が場面ごとに示した感情や強さに違いがあれば比べます。'
                                             '感情の原因や行動の動機は決めません。')
+    contextual_guidance = (
+        (feeling_guidance if contrast_fields else unpunctuated_guidance + timed_guidance + ordered_guidance)
+        + appraisal_guidance + '同じ場での役割の捉え方と、本人が実際にしたことを記録ごとに照合します。'
+          '主語のない文では話者と行動の対象を確かめ、記録日時から解釈の順序を決めません。')
     for reading, admitted, guidance in (
+        ('setting_decision', decisions and decisions != contextual,
+         (contextual_guidance if contextual != mixed else unpunctuated_guidance + timed_guidance + ordered_guidance)
+         + '思考欄に本人が引き受けたことや断ったことが明記されていれば、同じ条件での場面による違いを比べます。'
+           '場面や感情を理由と決めず、他の依頼へ一般化しません。'),
+        ('role_in_setting', contextual and contextual != mixed, contextual_guidance),
         ('mixed_feelings', mixed and mixed != feelings, feeling_guidance + '複数の感情はそれぞれの強さと組にして比べます。'),
         ('feeling_contrast', feelings and feelings != contrast, feeling_guidance),
         ('wish_contrast', contrast and contrast != wished, contrast_guidance),

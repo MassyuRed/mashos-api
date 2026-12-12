@@ -251,6 +251,129 @@ SHARED_ROLE_ACTIONS = (
     ('午前の当番では、私は連絡係を、予定を確かめる役だと思っていました。', '予定を確かめました。'),
     ('夕方の当番では、私は連絡係を、予定を伝える役だと捉えました。', '予定を伝えました。'),
 )
+ROLE_IN_SETTING = (
+    ('読書会では、進行役は順番を決める役だと思っていました。', '順番を決めました。'),
+    ('読書会では、進行役は意見を整理する役だと捉えました。', '意見を整理しました。'),
+)
+SETTING_DECISIONS = (
+    ('仕事では、予定が詰まっていた日も、私は依頼を引き受けました。', ''),
+    ('私生活では、予定が詰まっていた日は、私は依頼を断りました。', ''),
+)
+
+
+@pytest.mark.parametrize('variant', (
+    'written', 'plain', 'same_setting', 'same_decision', 'different_condition', 'different_request',
+    'other', 'reported', 'guess', 'quoted', 'wish', 'not_declined', 'not_accepted', 'planned',
+    'disputed', 'unknown', 'partial', 'observed', 'second_statement', 'reversed', 'same_feeling',
+))
+def test_same_condition_in_two_settings_compares_only_completed_choices_in_the_thought(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    records = SETTING_DECISIONS if variant != 'reversed' else SETTING_DECISIONS[::-1]
+    snapshot = source_snapshot(2, tier='plus')
+    for member, (thought, action) in zip(snapshot['members'], records, strict=True):
+        work = thought.startswith('仕事')
+        label, strength = ('不安', 'strong') if work and variant != 'same_feeling' else ('平穏', 'medium')
+        member['original'].update(memo=thought, memo_action=action, category=['仕事' if work else '生活'],
+                                  emotions=[label], emotion_details=[dict(type=label, strength=strength)])
+    first = snapshot['members'][0]['original']
+    thought = first['memo']
+    first['memo'] = {
+        'plain': '仕事では予定が詰まっていた日は依頼を引き受けた',
+        'same_setting': thought.replace('仕事', '私生活'),
+        'same_decision': thought.replace('引き受けました', '断りました'),
+        'different_condition': thought.replace('詰まっていた', '空いていた'),
+        'different_request': thought.replace('依頼', '当番'),
+        'other': thought.replace('私は', '先輩が'),
+        'reported': thought.replace('ました。', 'たと聞きました。'),
+        'guess': thought.replace('予定', 'たぶん予定'),
+        'quoted': f'「{thought}」',
+        'wish': thought.replace('ました。', 'たかった。'),
+        'not_accepted': thought.replace('ました。', 'ませんでした。'),
+        'not_declined': thought.replace('引き受けました。', '断りませんでした。'),
+        'second_statement': thought + '今のは仮の話です。',
+    }.get(variant, thought)
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        modes = ('RECORDED', 'PERSON_WISH') if variant == 'disputed' else (
+            'DECIDED_PLAN' if variant == 'planned' else 'RECORDED',)
+        nodes.append(dict(node_id=f"n{field['field']}",
+            perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF',
+            units=[dict(source_mode=mode, unknowns=['未確定'] if variant == 'unknown' else [],
+                        evidence=[dict(field=field['field'], quote=quote)]) for mode in modes]))
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('role_in_setting'))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('setting_decision'))
+    if variant not in ('written', 'plain', 'reversed', 'same_feeling'):
+        assert not entries
+        return
+    entry, = entries
+    axis = entry['visible']
+    assert axis['description'].startswith('どちらも予定が詰まっていた日でしたが、依頼への対応は異なりました。'
+                                          '仕事では引き受け、私生活では断りました。')
+    assert ('仕事の記録には強い不安が、私生活の記録には穏やかさが' in axis['description']) is (variant != 'same_feeling')
+
+
+@pytest.mark.parametrize('variant', (
+    'written', 'negated', 'plain', 'separate_scene', 'separate_role', 'same_task', 'third_party', 'reported',
+    'other_actor', 'other_task', 'other_object', 'intended', 'no_action', 'uncertain', 'other_perspective',
+    'unresolved', 'wish', 'partial', 'missing_thought', 'missing_action',
+))
+def test_role_in_its_written_setting_requires_independent_evidence_of_both_tasks(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for member, (thought, action) in zip(snapshot['members'], ROLE_IN_SETTING, strict=True):
+        member['original'].update(memo=thought, memo_action=action)
+    first = snapshot['members'][0]['original']
+    first['memo'] = {
+        'plain': '読書会では進行役を順番を決める役だと思っていた',
+        'third_party': '読書会では、同僚は進行役を順番を決める役だと思っていました。',
+        'reported': '先輩から聞いた話では、進行役は順番を決める役だと思っていました。',
+        'uncertain': '読書会では、たぶん進行役は順番を決める役だと思っていました。',
+        'separate_scene': first['memo'].replace('読書会', '練習会'),
+        'separate_role': first['memo'].replace('進行役', '連絡係'),
+        'same_task': '読書会では、進行役は意見を整理する係だと思っていました。',
+    }.get(variant, first['memo'])
+    first['memo_action'] = {
+        'plain': '順番を決めた',
+        'same_task': '意見を整理しました。',
+        'negated': '順番を決めませんでした。',
+        'other_actor': '先輩が順番を決めました。',
+        'other_task': '私は順番を伝えました。',
+        'other_object': '私は予定を決めました。',
+        'intended': '順番を決めることにしました。',
+        'no_action': '',
+    }.get(variant, first['memo_action'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        action = field['field_path'] == 'memo_action'
+        if variant == ('missing_action' if action else 'missing_thought'):
+            continue
+        quote = field['text'][:2] if action and variant == 'partial' else field['text']
+        mode = ('PERSON_WISH' if variant == 'wish' else 'RECORDED') if action else 'PERSON_JUDGMENT'
+        nodes.append(dict(node_id=f"n{field['field']}",
+            perspective='OBSERVED_INTERACTION' if variant == 'other_perspective' else 'SELF',
+            units=[dict(source_mode=mode, unknowns=['未確認'] if variant == 'unresolved' else [],
+                        evidence=[dict(field=field['field'], quote=quote)])]))
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('mixed_feelings'))
+    candidates = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('role_in_setting'))
+    if variant not in ('written', 'plain', 'negated'):
+        assert not candidates
+        return
+    entry, = candidates
+    axis = entry['visible']
+    assert axis['scope'] == 'across_records' and axis['title'] == '読書会での進行役の捉え方と行動'
+    assert '順番を決める役' in axis['criterion'] and '意見を整理する役' in axis['criterion']
+    assert ('重なっています' in axis['description']) is (variant != 'negated')
+    if variant == 'negated':
+        assert '順番を決めませんでした' in axis['description']
 
 
 @pytest.mark.parametrize('variant', [
@@ -561,6 +684,8 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('setting_decision', SETTING_DECISIONS, '同じ条件での場面による違いを比べます。'),
+    ('role_in_setting', ROLE_IN_SETTING, '同じ場での役割の捉え方と、本人が実際にしたことを記録ごとに照合します。'),
     ('mixed_feelings', MIXED_FEELINGS, '複数の感情はそれぞれの強さと組にして比べます。'),
     ('feeling_contrast', SHARED_WISH_AND_ACTION, '本人が場面ごとに示した感情や強さに違いがあれば比べます。'),
     ('wish_contrast', OPPOSITE_WISHES, '同じ行動が書かれた二つの記録では、'),
@@ -642,6 +767,14 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         if reading == 'wish_contrast':
             assert 'どちらの場面でも練習に参加しました' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {t.rstrip('。') for t, _ in records}
+        if reading == 'role_in_setting':
+            assert axis['description'] == ('読書会での進行役を、一方では「順番を決める役」、もう一方では「意見を整理する役」と捉えていました。'
+                                           'どちらの場面でも、役割の捉え方と実際の行動が重なっています。')
+            assert {n['title'] for n in saved['meta']['nodes']} == {'順番を決めました', '意見を整理しました'}
+        if reading == 'setting_decision':
+            assert axis['description'] == ('どちらも予定が詰まっていた日でしたが、依頼への対応は異なりました。'
+                                           '仕事では引き受け、私生活では断りました。')
+            assert {n['title'] for n in saved['meta']['nodes']} == {'仕事では依頼を引き受けました', '私生活では依頼を断りました'}
         if reading == 'feeling_contrast':
             assert '朝の記録には喜びが、夜の記録には不安が' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {'朝の記録にある喜び', '夜の記録にある不安'}
@@ -654,7 +787,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert saved['meta']['edges'][0]['explanation'] == difference
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading == 'mixed_feelings':
+            if reading == 'setting_decision':
+                expected = '予定が詰まっていた日'
+            elif reading == 'role_in_setting':
+                expected = thought.split('進行役は')[1].split('だと')[0]
+            elif reading == 'mixed_feelings':
                 expected = '本を読みたいという気持ちも、本を読んだことも'
             elif reading == 'feeling_contrast':
                 expected = '手紙を書きたいという気持ちも、手紙を書いたことも'
@@ -691,6 +828,8 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
     ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'), ('wish_contrast', 'feeling_contrast'),
     ('feeling_contrast', 'mixed_feelings'),
+    ('mixed_feelings', 'role_in_setting'),
+    ('role_in_setting', 'setting_decision'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -717,10 +856,14 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = OPPOSITE_WISHES + SHARED_WISH_AND_ACTION
     if fresh_reading == 'mixed_feelings':
         records = MIXED_FEELINGS + SHARED_WISH_AND_ACTION
+    if fresh_reading == 'role_in_setting':
+        records = MIXED_FEELINGS + ROLE_IN_SETTING
+    if fresh_reading == 'setting_decision':
+        records = ROLE_IN_SETTING + SETTING_DECISIONS
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)
-    if fresh_reading == 'mixed_feelings':
+    if fresh_reading in ('mixed_feelings', 'role_in_setting'):
         for row, details in zip(snapshot['members'][:2], MIXED_DETAILS, strict=True):
             row['original'].update(emotions=[item['type'] for item in details], emotion_details=details)
     if fresh_reading in ('feeling_contrast', 'mixed_feelings'):
