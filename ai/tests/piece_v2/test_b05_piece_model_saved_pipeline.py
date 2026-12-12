@@ -169,6 +169,56 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    ('free', '朝から歩いた。今は川辺で休んでいる', '', None, True),
+    ('plus', 'パンが焼けた。\n家族と朝食を楽しんでいる', '',
+     ['パンが焼けた。', '家族と朝食を楽しんでいる。'], True),
+    ('free', '午後は雨が降った。\n遠足が延期になって悲しかった', '机の引き出しを開けました。', None, True),
+    ('plus', '久しぶりに陶器の市へ行きました。青い小皿を見ました', '夕方に手紙を読みました', None, True),
+    ('plus', '店先で水仙を見ました\n小さな神社に入りました', '', None, True),
+    ('free', '買い物を頼まれた。まだ返事をしていない', '', None, True),
+    ('free', '買い物を頼まれた。まだ返事をしていない', '',
+     ['買い物を頼まれた。もう返事をした。'], False),
+    ('plus', 'パンが焼けた。\n家族と朝食を楽しんでいる', '',
+     ['家族と朝食を楽しんでいる。', 'パンが焼けた。'], False),
+    ('free', '午後は雨が降った。\n遠足が延期になって悲しかった', '机の引き出しを開けました。',
+     ['午後は雨が降った。', '机の引き出しを開けました。'], False),
+    ('plus', '朝から歩いた。今は川辺で休んでいる', '', ['今は川辺で休んでいる。'], False),
+    ('plus', '朝から歩いた。今は川辺で休んでいる', '', ['朝から歩いた。今は川辺で休んでいた。'], False),
+    ('free', '朝から歩いた。川辺で休んでいるので', '', None, False),
+    ('plus', '駅前の地図を\n小さな神社に入りました', '', None, False),
+    ('free', '朝から歩いた。どこで休んでいる', '', None, False),
+    ('plus', '朝から歩いた。条件が合えば川辺で休んでいる', '', None, False),
+    ('free', '朝から歩いた。今は川辺で休んでいる', 'そのため、手紙を読みました。', None, False),
+    ('plus', '古い手紙を見ました。\n返事を考えている', '手紙を読みました。', None, False),
+    ('free', '朝から歩いた。\nそれを見ました', '', None, False),
+    ('plus', '朝から歩いた。。今は川辺で休んでいる', '', None, False),
+    ('free', '朝から歩いた。友人の田中さんと休んでいる', '', None, False),
+    ('plus', '朝から歩いた。' * 6 + '今は川辺で休んでいる', '', None, False),
+])
+def test_piece_keeps_complete_sentences_across_missing_paragraph_stops(
+        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+
+    paragraphs = memo.splitlines()
+    record = dict(id='saved-unpunctuated-memo-context',
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+        memo=memo, memo_action=action, category=['生活'],
+        emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    seen = _provider(monkeypatch, record['id'], draft or paragraphs,
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    if eligible:
+        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        assert result['detail']['content_payload']['body_blocks'] == paragraphs
+        assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
+        assert result['source_unchanged'] and result['emlis_unchanged']
+        assert result['quota_consumptions'] == 1
+    else:
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize('tier, paragraphs, draft, action, eligible', [
     ('plus', ['公園で花を見ました。', '売店には入りませんでした'],
      ['公園で花を見ました。', '売店には入りませんでした。'], '帰宅後に窓を開けました。', True),

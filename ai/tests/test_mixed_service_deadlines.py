@@ -227,3 +227,15 @@ def test_plus_prefill_and_fallback_keep_the_same_total_budget():
         with pytest.raises(provider._PairDoesNotFit) as rejected:
             provider._wide_plus_options(count, width, gib << 30, 32768)
         assert rejected.value.fallback_rows == 2
+
+
+def test_first_ordinary_turn_after_two_short_groups_with_plus_reserve():
+    short, ordinary = ticket('compact', .1, 16), ticket('ordinary_free', .3)
+    plus = [ticket('plus', .4, 4), ticket('plus', .5, 4)]
+    def choice(now, last_ordinary=float('-inf')):
+        return provider._mixed_deadline_turn([short, ordinary, *plus], now, 0, now - .01, 12.9, last_ordinary,
+            prefer_ready_piece_four=True, completed_quartet=12.89, bound_piece_wait=True)
+    assert choice(13.4) is short
+    assert choice(18.9) is ordinary
+    assert choice(18.9, last_ordinary=13) is short
+    assert choice(20.9) is plus[0]

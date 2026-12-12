@@ -2926,10 +2926,18 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
                     # with a warm public prefix took 5.1–5.6s. When both
                     # cannot finish by 20s, protect the larger waiting group.
                     full = [row for row in waiting if row.lane == 'compact'
-                            and row.cohort is not None and len(row.cohort) == 12]
-                    if (len(full) >= 2 and now + 5 <= full[0].arrived + 20
-                            and now + 10.5 > min(ordinary.arrived, full[0].arrived) + 20):
+                            and row.cohort is not None and 12 <= len(row.cohort) <= 16]
+                    cost = 6.0 if full and len(full[0].cohort) > 12 else 5.0
+                    if (len(full) >= 2 and now + cost <= full[0].arrived + 20
+                            and now + cost + 5.5 > min(ordinary.arrived, full[0].arrived) + 20):
                         pick = full[0]
+            elif (ordinary and last_ordinary < ordinary.arrived and compact
+                  and last_compact >= completed_quartet >= oldest.arrived
+                  and now + (6.0 if len(compact.cohort) > 12 else 5.0) > compact.arrived + 20):
+                # The quick turns have run and another short group cannot
+                # meet its deadline. Give the still-unserved ordinary group
+                # this slot before the Plus reserve and aged queue take over.
+                pick = ordinary
             elif compact:
                 pick = compact
             else:
@@ -2958,6 +2966,8 @@ def _mixed_deadline_turn(foreground, now, consecutive_plus, last_compact, last_p
     # and compact12 4.72 s. Include one forced non-Plus turn per two Plus.
     # Handle each arrival's own deadline, including later overlapping waves.
     service = {'compact': 5.0, 'ordinary_free': 8.5, 'piece': 6.5}.get(pick.lane, 8.5)
+    if pick.lane == 'compact' and pick.cohort is not None and len(pick.cohort) > 12:
+        service = 6.0
     if pick is past_due:
         service = 7.5  # measured overdue pair 6.96s, full quartet 7.46s
     plus_seconds = 0.0
@@ -3311,11 +3321,15 @@ def _wide_free_options(count, width, writer, free_bytes):
         if not 3 <= count <= 4 or not 0 < width <= 1536 or free_bytes < 7 * gib // 2:
             raise _PairDoesNotFit(fallback_rows=2)
     elif writer == _COMPACT_FREE_WRITER_SHA256:
-        if not 9 <= count <= 12 or not 0 < width <= 640 or free_bytes < 15 * gib // 4:
+        # The 13–16 row path is enabled only for the recognized short Free
+        # prompt. Keep at least 64 output tokens even at the widest input.
+        minimum = 17 * gib // 4 if count > 12 else 15 * gib // 4
+        if not 9 <= count <= 16 or not 0 < width <= 640 or free_bytes < minimum:
             raise _PairDoesNotFit(fallback_rows=8)
     else:
         raise _PairDoesNotFit(fallback_rows=2)
-    budget = min(2048, 8192 // count - width)
+    total_tokens = 11264 if count > 12 else 8192
+    budget = min(2048, total_tokens // count - width)
     if budget < 64:
         raise _PairDoesNotFit(fallback_rows=8 if count > 8 else 2)
     chunk = 64 * (4096 // (64 * count))
@@ -3356,7 +3370,8 @@ class _NaturalPairGate:
 
     def submit(self, messages, seconds):
         ticket = Future()
-        admit_by = min(self.deadline, time.monotonic() + self.queue_seconds)
+        arrived = time.monotonic()
+        admit_by = min(self.deadline, arrived + self.queue_seconds)
         with self.condition:
             group = self.open_group
             leader = group is None
@@ -3377,7 +3392,7 @@ class _NaturalPairGate:
                 with self.condition:
                     if acquired:
                         self.condition.wait_for(lambda: len(group) == self.max_rows,
-                            min(self.window, max(0, admit_by - time.monotonic())))
+                            max(0, min(arrived + self.window, admit_by) - time.monotonic()))
                     if self.open_group is group:
                         self.open_group = None
                 if acquired:
@@ -3530,7 +3545,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
         raise ValueError('ordinary_free_four_requires_natural_pairing')
     ordinary_gate = (_NaturalPairGate(generate, lock, natural_pair_window_ms / 1000, natural_queue_seconds,
                                       deadline, max_rows=4, lane='ordinary_free') if ordinary_free_four else None)
-    if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, *range(4, 13)):
+    if type(compact_free_max_rows) is not int or compact_free_max_rows not in (0, *range(4, 17)):
         raise ValueError('compact_free_max_rows_invalid')
     compact_rows = compact_free_max_rows or (4 if compact_free_four else 0)
     if compact_rows and pair_gate is None:
@@ -4099,7 +4114,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
         # This path is installed only on the pinned, adapter-free 9B model.
         # Encode each conversation separately before adding left padding.
         rows = [encode(conversation) for conversation in messages]
-        if len(rows) not in (range(2, 5) if piece else range(2, 13)) or any(
+        if len(rows) not in (range(2, 5) if piece else range(2, 17)) or any(
                 set(row) != {'input_ids', 'attention_mask'} for row in rows):
             raise _PairDoesNotFit()
         width = max(row['input_ids'].shape[1] for row in rows)
@@ -4368,7 +4383,7 @@ def main():
                         help='Allocate queued Free, Piece, and Plus using measured service budgets.')
     parser.add_argument('--ordinary-free-four', action='store_true',
                         help='Group up to four eligible ordinary Free observations with bounded prefill blocks.')
-    parser.add_argument('--compact-free-max-rows', type=int, choices=range(4, 13), default=0,
+    parser.add_argument('--compact-free-max-rows', type=int, choices=range(4, 17), default=0,
                         help='Maximum fixed batch size for the verified short Free writer.')
     parser.add_argument('--compact-free-four', action='store_true',
                         help='Allow up to four short Free writers in one bounded fixed batch.')

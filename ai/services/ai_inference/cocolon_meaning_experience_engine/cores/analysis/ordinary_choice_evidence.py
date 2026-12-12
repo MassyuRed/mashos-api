@@ -302,12 +302,37 @@ def _completed_timed_action(record, roots, condition, action, kind):
     return None
 
 
-def _role_appraisal_choice(record, thought, action):
+def _same_role_work(interpretation, action_text):
+    """An omitted actor needs the same complete argument and predicate, not a shared noun."""
+    from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES
+
+    argument = _ROLE_ARGUMENT.match(action_text)
+    if not argument or not interpretation.startswith(argument[0]):
+        return False
+    predicate = action_text[argument.end():]
+    expected = re.sub(r'(?:役|係|担当)$', '', interpretation[argument.end():])
+    if any(lemma == expected and predicate == surface and (mode, scope) == ('fact', 'past')
+           for surface, lemma, _, mode, scope in (*_FINITE_PREDICATES, *_PAST_DECISION_PREDICATES)):
+        return True
+    if compound := _SURU_ACTION.fullmatch(predicate):
+        return expected == predicate[:compound.start('form')] + 'する'
+    # Only use the ordinary inventory's vowel-stem verbs when its plain
+    # and polite forms agree on the complete stem. Keep negation as written.
+    if not re.search(r'[えけげせぜてでねへべぺめれ]る$', expected):
+        return False
+    stem = expected[:-1]
+    forms = (stem + 'た', stem + 'ました', stem + 'なかった', stem + 'ませんでした')
+    return forms in _PAST_FORMS and predicate in forms
+
+
+def _role_appraisal_choice(record, thought, action, *, shared_actor=False):
     appraisal = _WRITTEN_ROLE_APPRAISAL.fullmatch(thought['quote'])
     action_text = action['quote'].strip(_STOPS)
-    if not appraisal or not _SELF.match(action_text) or not 2 <= len(action_text) <= 120:
+    if not appraisal or not 2 <= len(action_text) <= 120:
         return None
     scene, role, interpretation = appraisal.group('scene', 'role', 'interpretation')
+    if not _SELF.match(action_text) and not (shared_actor and _same_role_work(interpretation, action_text)):
+        return None
     # A scene noun can contain the same characters as a reported story.
     # Keep the original quote, while screening qualifications around the noun.
     scene_context = _DISCUSSION_SCENE.sub('会合', scene or '')
@@ -360,7 +385,8 @@ def _read_adjacent(record, reason, action):
 
 
 def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, allow_written_time=False,
-                     allow_written_order=False, allow_role_appraisal=False, allow_field_time=False):
+                     allow_written_order=False, allow_role_appraisal=False, allow_field_time=False,
+                     self_passages=()):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -442,7 +468,12 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 if choice is None and allow_field_time:
                     choice = _field_time_choice(record, thought, action)
                 if choice is None and allow_role_appraisal:
-                    choice = _role_appraisal_choice(record, thought, action)
+                    # With no repeated pronoun, both complete original fields
+                    # must independently survive the SELF and source-mode checks.
+                    shared_actor = (len(thoughts) == len(actions) == 1 and
+                                    all((root['field'], root['quote'].strip(_STOPS)) in self_passages
+                                        for root in (thought, action)))
+                    choice = _role_appraisal_choice(record, thought, action, shared_actor=shared_actor)
                 if choice is not None:
                     record_choices.append(choice)
         choices.extend(choice for choice in record_choices if not _source_conflicts(choice, all_sentences, record_choices))
