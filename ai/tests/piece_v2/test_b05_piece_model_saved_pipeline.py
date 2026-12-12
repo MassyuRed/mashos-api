@@ -170,6 +170,27 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    # Only complete states can end with an ellipsis. Do not remove it,
+    # turn indecision into a decision or supply a missing predicate.
+    ('free', '仕事が終わった。今は眠たい', '', None, True),
+    ('plus', '仕事が終わった。少し疲れた…', '', None, True),
+    ('free', '長い話だった\nまだ決められない', '', None, True),
+    ('plus', '打ち合わせが終わった。今はまだ決められません', '', None, True),
+    ('free', '昼休みが終わった。もう眠たくない', '', None, True),
+    ('plus', '長い話だった\nまだ決められない……', '', None, True),
+    ('free', '仕事が終わった。今は眠たい', '', ['仕事が終わった。今は眠たくない'], False),
+    ('plus', '仕事が終わった。少し疲れた…', '', ['仕事が終わった。少し疲れた'], False),
+    ('free', '長い話だった\nまだ決められない', '', ['長い話だった', 'もう決めた'], False),
+    ('plus', '長い話だった\nまだ決められないので…', '', None, False),
+    ('free', '長い話だった\n何が決められない', '', None, False),
+    ('plus', '長い話だった\nまだ決められませんか…', '', None, False),
+    ('free', '仕事が終わった。今は眠たい？…', '', None, False),
+    ('plus', '仕事が終わった。少し疲れて…', '', None, False),
+    ('free', '仕事が終わった。今は…', '', None, False),
+    ('plus', '仕事が終わった。何が不安…', '', None, False),
+    ('free', '今日は疲れた。明日も頑張ろう', '', None, False),
+    ('plus', '初めてここを歩いた。楽しかった！', '', None, False),
+    ('free', '久しぶりに泳いだ\nちょっと疲れた', '', None, False),
     # A plain past verb can end a diary line without changing the event,
     # the feeling in a later line or the author's paragraph order.
     ('free', '朝は海辺を歩いた\n今は少し眠い', '', None, True),

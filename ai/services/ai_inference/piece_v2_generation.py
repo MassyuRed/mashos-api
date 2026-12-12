@@ -507,16 +507,19 @@ _SHORT_MEMO_BARE_END = re.compile(
     r'[はがもをにへと](?:[てで]?みたい|(?:て|んで)(?:る|ない))(?:です)?\Z')
 # In a diary a state can stand alone without a copula or final stop. Match
 # the whole statement, not a suffix on an unfinished object or a question.
-# This is limited to retaining written thoughts, never evidence of an action.
+# A trailing ellipsis follows an already complete state. It remains part of
+# the original text, as does any negation or inability to decide. This is
+# limited to retaining written thoughts, never evidence of an action.
 _SHORT_MEMO_STATE = re.compile(
     r'(?!.*(?:何|なに|なん)(?:が|は))'
     r'(?:(?:[一-龥々ァ-ヴーぁ-ん]{1,32}[はがも]|今|今日|昨日|今朝|今夜|最近)[、，,]?[ \t　]*)?'
     r'(?:少し|ちょっと|とても|すごく|かなり|本当に|まだ|もう|なんだか|とっても|あまり|全然|全く){0,2}'
     r'(?:(?:不安|心配|安心|幸せ|楽しみ|残念|憂鬱|平気|満足|不満)'
     r'(?:だ|です|だった|でした|(?:では|じゃ)な(?:い|かった)(?:です)?)?'
-    rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠|怖|こわ|つら|辛|しんど)'
+    rf'|(?:{_SHORT_FEELING_STEM}|気(?:持ち|分)が?[よ良悪]|眠た?|怖|こわ|つら|辛|しんど)'
     r'(?:い|かった|くない|くなかった)(?:です)?'
-    r'|(?:疲れ|ほっとし)(?:た|ました))')
+    r'|決められ(?:ない(?:です)?|ません)'
+    r'|(?:疲れ|ほっとし)(?:た|ました))…{0,2}')
 
 
 def _short_memo_written_argument(sentence, *, thought=False):
