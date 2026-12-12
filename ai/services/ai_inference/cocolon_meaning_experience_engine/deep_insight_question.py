@@ -60,7 +60,7 @@ _THEME_EMBEDDED_POLAR_QUESTION = re.compile(
     r"|[、, ]*(?:を示す)?(?:その|具体的な)?(?:目安|条件|例|基準|手がかり|きっかけ)はあります)か[？?]\Z"
 )
 _THEME_ADVICE_QUESTION = re.compile(
-    r"(?:べき(?:です|でしょう)か|"
+    r"(?:べき(?:です|でしょう)か|(?:たら|れば)(?:いい|よい)(?:です|でしょう)か|"
     r"のが(?:適切|妥当)(?:です|でしょう)か|"
     r"べき(?:タイミング|時期)は[、, ]*(?:どんな(?:とき|時)|いつ)(?:です|でしょう)か)[？?]\Z"
 )
@@ -160,9 +160,9 @@ _RECORD_REASON_BODY = re.compile(
 )
 _CITATION_JOIN = "」と書いていましたが、"
 _RECORD_UNBOUND_QUESTION = re.compile(
-    r"(?:(?:そのとき|その場面では|そういうとき|それについて))?"
-    r"(?:どんな(?:とき|時|場合|条件|場面|こと)|どういう(?:とき|場合|条件|こと)|"
-    r"どのような(?:とき|場合|条件|こと)|どう(?:でした|思い(?:ました|ます)))"
+    r"(?:(?:そのとき|その場面では|そういうとき|それについて|その場合は|そのときは))?"
+    r"(?:(?:どんな|どういう|どのような)(?:とき|時|場合|条件|場面|こと|状況)|"
+    r"どう(?:でした|思い(?:ました|ます))|何(?:が変わり|を変え|を選び)ます)"
     r"(?:です|でした|でしょう)?か\Z"
 )
 _CONDITION_QUESTION = re.compile(r"どんな(?:とき|時|場合|条件|場面)|どういう(?:とき|場合|条件)")
@@ -863,6 +863,35 @@ def _record_alternative(plan):
     return None
 
 
+_WISH_END = re.compile(
+    # みたい may describe an impression, and いたい may mean pain.
+    r"(?:[しきぎえ見れべけびちりせめねげ出寝]|[てで休読飲住頼]み|楽しみ|[会買使思習笑歌言]い)"
+    r"た(?:い(?:です)?|かった(?:です)?)\Z"
+)
+
+
+def _state_reason_question(anchor):
+    """Ask about the recorded state, without turning it into a completed act."""
+    # A clipped predicate may be negated or attributed to someone else in
+    # the remainder of the sentence. Never supply a stance for such a clip.
+    if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
+        return None
+    quote = anchor.quote
+    if quote.endswith(("か迷った", "か迷いました", "か迷っていた", "か迷っていました")):
+        return "そのとき、どんな理由で迷いましたか？"
+    if quote.endswith(("か迷っている", "か迷っています")):
+        return "どんな理由で迷っていますか？"
+    if quote.endswith(("心配だった", "心配でした", "不安だった", "不安でした")):
+        return "そう感じたきっかけは何でしたか？"
+    if quote.endswith(("心配だ", "心配です", "不安だ", "不安です")):
+        return "そう感じるようになったきっかけは何ですか？"
+    if quote.endswith(("つもりだった", "つもりでした", "つもりです", "つもりだ")):
+        return "そうしようと考えたきっかけは何でしたか？"
+    if _WISH_END.search(quote):
+        return "そうしたいと思ったきっかけは何でしたか？"
+    return None
+
+
 def _accept_surface(raw, *, plan, theme):
     value = _json_object(raw)
     if value is None and theme and isinstance(raw, str):
@@ -884,10 +913,18 @@ def _accept_surface(raw, *, plan, theme):
             body = body.removesuffix("。") + "？"
     if not 7 <= len(body) <= 280 or body[-1:] not in "？?" or not _safe_text(body):
         return None
+    state_question = _state_reason_question(plan.anchor) if plan.is_record_reason and not plan.condition else None
     if plan.is_record_reason:
         # The server already displays this exact, ledger-bound citation. Also
         # allow the writer to repeat it once in the ordinary Japanese のは form.
         original_body = body
+        # An explicitly stated wish may be echoed as a thought. A different
+        # action, a paraphrase or an extra premise is still not admissible.
+        if state_question:
+            if _WISH_END.search(plan.quote):
+                body = body.removeprefix(f"{plan.quote}と思ったのは、")
+            if body == f"{plan.quote}、その理由はどんなことですか？":
+                body = "その理由は何ですか？"
         body = body.removeprefix(f"{plan.quote}のは、")
         # The writer sometimes reproduces the entire cited sentence with
         # a polite tense. Remove that prefix only on a literal match.
@@ -914,7 +951,9 @@ def _accept_surface(raw, *, plan, theme):
     if plan.is_record_reason and not plan.condition:
         # The exact thought/action has already been cited. Ask for the
         # writer's grounds, never present the predicted effect as a fact.
-        if plan.quote.endswith(("と思った", "と考えた", "と思いました", "と考えました")):
+        if state_question:
+            body = state_question
+        elif plan.quote.endswith(("と思った", "と考えた", "と思いました", "と考えました")):
             body = "そう考えたきっかけは何でしたか？"
         elif body != original_body and plan.quote.endswith(
                 ("引き受けた", "断った", "保留した", "引き受けました", "断りました", "保留しました")):
@@ -1561,6 +1600,13 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
+    if any(row.field in {"thought", "action"} and re.search(r"か迷(?:っ|い)", row.text)
+           for row in sources.values()):
+        plan_guidance += ("\nこれは記録をふりかえる入口です。sourceとquoteを空欄にしません。"
+                          "本人が迷っている場合、その理由がまだ書かれていなければ、迷いのもとを"
+                          "確認できます。選択が済んだと扱わず、迷いまで含む原文を引用し、"
+                          "focusはREASON、askは「引用した内容の理由」です。"
+                          "すでに説明済みの迷いや見送った問いは聞き直しません。")
     decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, prepared))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
@@ -1639,6 +1685,21 @@ async def generate_question(prepared, sources, *, material, generate):
     if alternative is not None or comparison:
         citation, _, body = question.partition(_CITATION_JOIN)
         reading = {"citation": citation[1:], "body": body, "material": prepared}
+    if (plan.is_record_reason and not plan.condition
+            and question.endswith(("どんな理由で迷っていますか？", "そのとき、どんな理由で迷いましたか？"))
+            and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\ncited_sourceの原文とcitationを照合し、bodyで尋ねる内容を読みます。"
+                            "本人が迷ったと書いていれば、事実として照合するのはその迷いです。"
+                            "迷った理由を聞く問いのfocusはREASONです。選択や実行の有無は別の事実です。"
+                            "選択済みと決めつける問い、本人の迷いと確認できない問い、"
+                            "理由が既に書かれた問いはrejectにします。")
+    elif plan.is_record_reason and not plan.condition and _state_reason_question(plan.anchor):
+        source_guidance += ("\n本人が書いた希望、迷い、予定、心配について尋ねています。"
+                            "その気持ちや考えに至った理由、迷いや心配のもとが確認点です。"
+                            "実行や結果は前提にしません。引用の続きに否定や別の話者があれば照合し、"
+                            "前提が違う場合、理由が既に分かる場合はrejectにします。")
     if plan.is_record_reason and question.endswith("そう考えたきっかけは何でしたか？"):
         source_guidance += ("\n本人が予想したと明記した場合、事実として照合するのは、本人がそう考えたことです。"
                             "予想したことが実際に起きたかは別に確認します。予想の理由と行動の理由を区別し、"

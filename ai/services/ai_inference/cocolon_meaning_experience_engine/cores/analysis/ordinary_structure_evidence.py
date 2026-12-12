@@ -324,7 +324,7 @@ def bind_distinct_scene_titles(nodes, comparisons):
 
 def _paired_context(mode, topic, choices, records, scenes):
     """Contrast only the distinction actually expressed in the two original pairs."""
-    from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE
+    from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE, _forecast_parts
     from .semantic_admission import _named_choice_object
 
     left, right = choices
@@ -337,13 +337,18 @@ def _paired_context(mode, topic, choices, records, scenes):
             return None
         actions = [_action_text(c).replace('引き受けました', '引き受けた').replace('断りました', '断った')
                    .replace('保留しました', '保留した').replace('伝えました', '伝えた') for c in choices]
-        if actions[0] == actions[1] or left.condition == right.condition:
+        # Two different initial options alone do not prove that the
+        # anticipated effect itself changed.
+        thoughts = [_forecast_parts(c.condition) for c in choices]
+        if (actions[0] == actions[1] or not all(m for _, m in thoughts)
+                or thoughts[0][1][0] == thoughts[1][1][0]):
             return None
         title = f'{topic}のことを考えて決めた返事'
         criterion = f'どちらの返事にも、{topic}の立場で考えたことが関わっています。'
         polite = [a.removesuffix(c.forms[0]) + c.forms[1] for a, c in zip(actions, choices)]
-        description = (criterion + f'一方では、{left.condition}ので、{polite[0]}。'
-                       f'もう一方では、{right.condition}ので、{polite[1]}。')
+        description = criterion
+        for lead, (_, prediction), reply in zip(('一方では', 'もう一方では'), thoughts, polite, strict=True):
+            description += f'{lead}、{prediction[0]}ので、{reply}。'
         return title, criterion, description, '相手について考えたことと返事の違い', scenes
     if not all(categories) or set(categories[0]) != set(categories[1]):
         return None
@@ -582,6 +587,49 @@ def _repeated_wish_pair(node, unit, fields):
                     and other['evidence'] == roots for other in node['units']))
 
 
+def _answered_reason_passages(material, nodes):
+    """Recover a complete reported choice even when PLAN split the two clauses.
+
+    Only exact in-order coverage of one answer qualifies. A model wish label
+    cannot erase an explicit first-person past action, but a fragment, a plan,
+    a hypothetical question or a disputed reading can never supply one.
+    """
+    from .ordinary_choice_evidence import (_SELF, _STOPS, _CORRECTION, _NONACTUAL_TIME,
+                                           _UNCERTAIN_CONTEXT, _reason_choice, _reason_link)
+    from .structure_relations import choice_evidence_fields
+    answered = {r['record'] for r in material['records'] if r.get('deep_insight_question')}
+    fields = {f['field']: f for f in choice_evidence_fields(material)
+              if f['record'] in answered and f['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' and f['field_path'] == 'memo'
+              and f.get('fragment_is_complete_field', True)}
+    owners = defaultdict(set)
+    for index, node in enumerate(nodes):
+        for unit in node['units']:
+            for root in unit['evidence']:
+                owners[root['field']].add(index)
+    found = {}
+    for number, field in fields.items():
+        text = field['text']
+        if (len(owners[number]) != 1 or not 2 <= len(text) <= 240
+                or _CORRECTION.search(text) or _NONACTUAL_TIME.search(text)
+                or _UNCERTAIN_CONTEXT.search(text) or re.search(r'[。！？!?「」『』\r\n]', text.rstrip('。'))):
+            continue
+        node = nodes[next(iter(owners[number]))]
+        units = node['units']
+        if node['perspective'] != 'SELF' or len(units) not in (1, 2) or any(
+                u['source_mode'] not in ('RECORDED', 'PERSON_WISH', 'PERSON_JUDGMENT') or u['unknowns']
+                or len(u['evidence']) != 1 or u['evidence'][0]['field'] != number for u in units):
+            continue
+        parts = [u['evidence'][0]['quote'] for u in units]
+        if not (parts == [text] * len(parts) or (len(parts) == 2 and text.rstrip('。') == '、'.join(parts))):
+            continue
+        split = _reason_link(text)
+        if (not split or not _SELF.match(split[1]) or len(parts) == 2 and parts[1] not in (text, split[1])
+                or not _reason_choice(field['record'], (), *split)):
+            continue
+        found[number] = (text.strip(_STOPS), set(parts))
+    return found
+
+
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
@@ -589,7 +637,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
                                   allow_action_appraisal=False, allow_action_experience=False,
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
-                                  pending_appraisals=()):
+                                  allow_linked_reply=False, allow_answer_reason=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -609,6 +657,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     field_text = {number: text for number, text, *_ in source.fields}
     source_fields = {field['field']: field for field in source_material['fields']}
     original_sentences = _semantic_display_sentences(source_material)
+    recovered = _answered_reason_passages(source_material, nodes) if allow_answer_reason else {}
     blocked = defaultdict(list)
     self_passages, decision_passages = set(), set()
     wish_passages, disputed = set(), set()
@@ -619,6 +668,11 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         if (pending_appraisals and len(unit['unknowns']) == 1
                 and (unit['unknowns'][0]['source_field'], unit['unknowns'][0]['source_quote']) in pending_appraisals):
             unit = dict(unit, unknowns=[])
+        if field['field'] in recovered and quote in recovered[field['field']][1]:
+            whole = (field['field'], recovered[field['field']][0])
+            self_passages.add(whole)
+            decision_passages.add(whole)
+            continue
         if (node['perspective'] != 'SELF' or unit['source_mode'] in ('PERSON_WISH', 'DECIDED_PLAN')
                 or unit['unknowns']):
             blocked[field['field']].append(quote)
@@ -664,7 +718,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    decision_passages=decision_passages & self_passages,
                                    allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
                                    allow_action_experience=allow_action_experience, memo_events=memo_events,
-                                   allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision):
+                                   allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision,
+                                   allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

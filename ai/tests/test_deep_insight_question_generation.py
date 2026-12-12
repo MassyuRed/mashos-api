@@ -123,7 +123,10 @@ def test_plan_write_read_are_separate_and_receipt_resolves_original():
     assert candidate.question_key == "deep-insight-target-" + receipt["target_key"]
 
 
-@pytest.mark.parametrize("vague", ["どんなときですか？", "そのとき、どう思いましたか？"])
+@pytest.mark.parametrize("vague", [
+    "どんなときですか？", "そのとき、どう思いましたか？", "その場合は、どういう状況ですか？",
+    "どのような場面ですか？", "そのときは、何を変えますか？",
+])
 def test_record_question_rewrites_an_unbound_body_before_issue(vague):
     text = "発表前には話す順番を何度も確認した"
     plan = ask(focus="CONDITION", quote=text, ask="話す順番を一度確認するだけで進められる条件")
@@ -2622,7 +2625,7 @@ def test_theme_catalog_has_distinct_compatible_judgments_for_every_supported_sce
     for theme, scenes in THEME_SCENES.items():
         targets = THEME_SCENE_ANGLE_TARGETS[theme]
         assert set(targets) == set(scenes)
-        assert sum(len(angles) for angles in targets.values()) >= 50
+        assert sum(len(angles) for angles in targets.values()) >= (100 if theme in ("人間関係", "自分の価値観") else 115)
         for scene, angles in targets.items():
             assert len(angles) >= 4 and len(set(angles.values())) == len(angles)
             for angle in angles:
@@ -2750,7 +2753,7 @@ def test_valid_skip_is_not_conflated_with_malformed_plan():
 def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme):
     # Every scene has at least four different answer targets. Drive the
     # normal planner and review process, including pre-existing keys.
-    assert len(THEME_SCENES[theme]) >= 20
+    assert len(THEME_SCENES[theme]) >= 25
     keys, questions = set(), set()
     for scene in list(THEME_SCENES[theme])[15:]:
         for angle in THEME_SCENE_ANGLE_TARGETS[theme][scene]:
@@ -2773,7 +2776,7 @@ def test_additional_theme_positions_are_reachable_and_once_per_issued_key(theme)
             previous = dict(question_key=key, question_text=text)
             prepared, _ = prepare_question_material(dict(questions=[previous]), lane="theme", theme=theme)
             assert prepared["question_key"] != key
-    assert len(keys) >= 20
+    assert len(keys) >= 40
 
 
 def test_record_question_distinguishes_a_prediction_from_its_result():
@@ -2815,3 +2818,109 @@ def test_present_comparison_keeps_both_options_and_asks_one_hypothetical_conditi
     for reason in ("already_answered", "repeated_question", "unsupported_premise"):
         assert not run(records, plan, draft, reading={"verdict": "reject", "reason": reason})[0].candidate
     assert not run(records, plan, draft, reading=read(ask(focus="PREFERENCE"), record_reason=True))[0].candidate
+
+@pytest.mark.parametrize("quote,question", [
+    ("語学留学に行きたい", "そうしたいと思ったきっかけは何でしたか？"),
+    ("自分でも試してみたかった", "そうしたいと思ったきっかけは何でしたか？"),
+    ("朝の当番を休もうか迷った", "そのとき、どんな理由で迷いましたか？"),
+    ("作品を展示に出すか迷っている", "どんな理由で迷っていますか？"),
+    ("乗り換えの時間が足りるか心配だった", "そう感じたきっかけは何でしたか？"),
+    ("試験に間に合うか不安です", "そう感じるようになったきっかけは何ですか？"),
+    ("映画を見に行くつもりだった", "そうしようと考えたきっかけは何でしたか？"),
+])
+def test_record_question_keeps_wishes_uncertainty_and_plans_separate_from_completed_actions(quote, question):
+    original = material(source(quote + "。"))
+    plan = ask(quote=quote)
+    result, calls = run(original, plan, "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{question}"
+    assert calls[-1][1]["question"] == result.candidate.text
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    assert not run(original, plan, BODY, reading={"verdict": "reject", "reason": "already_answered"})[0].candidate
+    seen = material(source(quote + "。", emlis_skipped_question=question))
+    assert not run(seen, plan, BODY)[0].candidate
+    assert not run(original, plan, "申し込んだのはなぜですか？")[0].candidate
+
+
+def test_unfinished_quote_does_not_assign_a_wish_or_feeling_to_the_writer():
+    for quote, rest in (("仲間と走りたい", "とは言っていない。"), ("私も心配だった", "わけではない。"),
+                        ("一人で行くつもりだ", "と兄が言った。")):
+        _, calls = run(material(source(quote + rest)), ask(quote=quote), BODY, reading={"verdict": "reject"})
+        assert calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{BODY}"
+
+
+@pytest.mark.parametrize("theme,scene,angle,term", [
+    ("人間関係", "invitation", "boundary", "食事に行く"),
+    ("自分の価値観", "shared_cost", "cue", "一人分の金額"),
+    ("仕事・学び", "mentor", "boundary", "後輩の作業"),
+    ("日々の過ごし方", "messages", "boundary", "返信"),
+    ("これからのこと", "long_trip", "cue", "行き先"),
+])
+def test_existing_ambiguous_theme_examples_are_clarified_before_review(theme, scene, angle, term):
+    position = (theme, scene, angle)
+    result, calls = theme_run(theme, THEME_TARGET_FORMS[position], choose_theme=select_theme_angle(scene, angle))
+    assert calls[0][1]["form"] == calls[-1][1]["body"] == THEME_EDITING_FORMS[position]
+    assert result.candidate.text.endswith(THEME_EDITING_FORMS[position])
+    assert term in calls[-1][1]["body"]
+    assert result.candidate.question_key == _theme_position_key(*position)
+
+
+def test_theme_asks_for_the_users_own_cue_instead_of_advice_about_the_right_time():
+    position = ("人間関係", "introduce", "change")
+    draft = "二人の会話の進行から、自分が離れるのはどんな様子が見えたらいいですか？"
+    result, calls = theme_run(position[0], draft, choose_theme=select_theme_angle(*position[1:]))
+    assert result.candidate.text.endswith("どんな様子が見えたら、あとは二人に話を任せますか？")
+    assert calls[-1][1]["body"] == THEME_EDITING_FORMS[position]
+    advice = "いつ二人に会話を任せたらいいですか？"
+    result, _ = theme_run(position[0], advice, choose_theme=select_theme_angle(*position[1:]))
+    assert not result.candidate
+
+
+@pytest.mark.parametrize("theme,scene,angle,draft", [
+    ("仕事・学び", "interrupt", "cue", "その質問は、今すぐ答えが必要なものですか？"),
+    ("仕事・学び", "interrupt", "cue", "どれくらい急いでいるのですか？"),
+    ("日々の過ごし方", "library", "priority", "気になる本が何冊かあるとき、その中から一冊を選ぶ決め手は何ですか？"),
+    ("日々の過ごし方", "library", "priority", "気になる本が何冊かあるとき、一冊を選ぶ決め手は何ですか？"),
+])
+def test_real_theme_drafts_clarify_the_question_without_repeating_the_scene(theme, scene, angle, draft):
+    result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene, angle))
+    body = THEME_EDITING_FORMS[theme, scene, angle]
+    assert calls[-1][1]["body"] == body
+    assert result.candidate.text == f"{THEME_SCENES[theme][scene]}、{body}"
+    assert result.candidate.question_key == _theme_position_key(theme, scene, angle)
+
+
+@pytest.mark.parametrize("quote,draft,body", [
+    ("語学留学に行きたい", "語学留学に行きたいと思ったのは、どんな理由からですか？",
+     "そうしたいと思ったきっかけは何でしたか？"),
+    ("乗り換えの時間が足りるか心配だった", "乗り換えの時間が足りるか心配だった、その理由はどんなことですか？",
+     "そう感じたきっかけは何でしたか？"),
+])
+def test_real_reason_echoes_are_bound_to_the_original_state_only(quote, draft, body):
+    rows = material(source(quote + "。"))
+    result, calls = run(rows, ask(quote=quote), draft)
+    assert result.candidate.text == calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{body}"
+    assert result.candidate.text.count(quote) == 1
+    assert not run(rows, ask(quote=quote), draft.replace(quote, "事故があった"))[0].candidate
+
+
+def test_uncertain_record_cannot_use_an_unanchored_theme_plan():
+    quote = "作品を展示に出すか迷っている"
+    rows = material(source(quote + "。"))
+    bad, calls = run(rows, ask(quote="", source="", focus="VALUE", ask="作品を展示に出すかどうかの基準"))
+    assert not bad.candidate and bad.plan_rejection_reason == "source_unbound"
+    assert "迷いまで含む原文を引用" in calls[0][0]
+    draft = "作品を展示に出すか迷っているのは、どんな理由からですか？"
+    result, calls = run(rows, ask(quote=quote), draft)
+    assert result.candidate.receipt["source_id"] == RECORD_ID
+    assert result.candidate.text.endswith("どんな理由で迷っていますか？")
+    reading = calls[-1][1]
+    assert reading["cited_source"] == "r1.thought" and reading["citation"] == quote
+    assert reading["body"] == "どんな理由で迷っていますか？"
+    assert not run(rows, ask(quote=quote), draft, reading={"verdict": "reject", "reason": "unsupported_premise"})[0].candidate
+
+
+@pytest.mark.parametrize("quote", ["新しい喫茶店みたい", "今日は頭がいたい"])
+def test_similitude_and_pain_are_not_treated_as_wishes(quote):
+    rows = material(source(quote + "。"))
+    _, sources = prepare_question_material(rows, lane="records", theme=None)
+    assert deep_insight_question._state_reason_question(_bind_anchor(sources["r1.thought"], quote)) is None
