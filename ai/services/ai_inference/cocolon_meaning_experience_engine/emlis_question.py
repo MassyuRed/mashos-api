@@ -86,12 +86,16 @@ _ASSIGNED_ROLE_EVENT = re.compile(
     rf"(?P<role>{_ASSIGNED_ROLE_NAME})"
     rf"(?:{_ROLE_REQUEST}|(?P<arranged>{_ROLE_ARRANGEMENT})))")
 _ASSIGNED_ROLE_ALONE = re.compile(_ASSIGNED_ROLE_EVENT.pattern + r"(?:た|ました)[。．.]?")
+# The degree of a physical response is not the recorded strength of an emotion.
+_BODILY_DEGREE = r"(?:ほんの少し|少し|ちょっと|かなり|とても|すごく|強く|大きく)"
 _ASSIGNED_ROLE_RESPONSE = re.compile(
     _ASSIGNED_ROLE_EVENT.pattern +
     r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て|"
     r"(?P<separate>(?:た|ました)[。．.]\s*その(?:とき|時|瞬間|直後)(?:には|に|は)?))[、，,]?"
-    r"(?P<response>胸が高鳴(?:った|りました)|(?:胸|心臓)が(?:どきどき|ドキドキ|ばくばく|バクバク)(?:した|しました)|"
-    r"(?:緊張で)?手が震え(?:た|ました))"
+    rf"(?P<response>(?P<degree>{_BODILY_DEGREE})?(?:"
+    rf"胸が(?(degree)|{_BODILY_DEGREE}?)高鳴(?:った|りました)|"
+    rf"(?:胸|心臓)が(?(degree)|{_BODILY_DEGREE}?)(?:どきどき|ドキドキ|ばくばく|バクバク)(?:した|しました)|"
+    rf"(?:緊張で)?手が(?(degree)|{_BODILY_DEGREE}?)震え(?:た|ました)))"
     r"[。．.]?"
 )
 _PLUS_RECEIVED_DATE_PREFIX = re.compile(r"^(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*")
@@ -1081,6 +1085,50 @@ def _decision_next(event, answers, work):
     return None
 
 
+_ROLE_IMAGE = re.compile(
+    r'(?P<image>(?:(?:みんな|みなさん|皆|全員|参加者|一人ひとり)が'
+    r'(?:話し|発言し|参加し|相談し|意見を言い)やすい(?:ようにする|場を作る|雰囲気を作る)|'
+    r'(?:(?:みんな|全員|一人ひとり|参加者)の)?(?:発言|意見|話)を(?:聞く|まとめる|整理する|引き出す))役)'
+    r'だと思(?:った|いました)')
+_ROLE_WISH = re.compile(
+    r'(?P<wish>(?:一人ずつ|一人ひとりに|順番に|丁寧に|ゆっくり)?'
+    r'(?:(?:みんな|参加者|全員|一人ひとり)の)?(?:話を聞き|意見を聞き|話を振り|声をかけ|'
+    r'意見をまとめ|発言を整理し|話を引き出し|意見を引き出し)たい)(?:です)?')
+
+
+def has_bodily_degree(role):
+    return re.search(_BODILY_DEGREE, role['response']) is not None
+
+
+def role_exchange(fields, issued, answers):
+    """An image of the role, a wish and a priority each require their own answer."""
+    if ((fields.get('memo_action') or '').strip() or not 1 <= len(answers) <= 3 or len(issued) != len(answers)
+            or any(q.decision.target_kind != 'PERSONAL_RECEIVED_MEANING' for q in issued)):
+        return None
+    role = _ASSIGNED_ROLE_RESPONSE.fullmatch((fields.get('memo') or '').strip())
+    # This chain is for the newly admitted, explicitly qualified reactions.
+    # Keep the checkpoint interpretation of earlier unqualified replies.
+    if (not role or not has_bodily_degree(role)
+            or issued[0].prompt_private != f"「{role['role']}」と聞いて、どんなことをイメージしましたか？"):
+        return None
+    written = [a.strip().rstrip('。．.') for a in answers]
+    image = _ROLE_IMAGE.fullmatch(written[0])
+    if not image:
+        return None
+    prompt = f"「{image['image']}」だとしたら、ご自身はどんなふうに関わりたいですか？"
+    if len(answers) == 1:
+        return 'role_image', prompt
+    wish = _ROLE_WISH.fullmatch(written[1])
+    if not wish or issued[1].prompt_private != prompt:
+        return None
+    prompt = f"「{wish['wish']}」というお気持ちの中で、大切にしていることは何ですか？"
+    if len(answers) == 2:
+        return 'role_wish', prompt
+    if issued[2].prompt_private == prompt and _DECISION_VALUE.fullmatch(written[2]):
+        return 'role_priority', None
+    return None
+
+
 def _decision_followup(thread, plan, parent_request_id, *, replay):
     """Rebuild each round from the original event and the admitted preceding answer only."""
     control = thread.control.question_control_context
@@ -1091,18 +1139,19 @@ def _decision_followup(thread, plan, parent_request_id, *, replay):
         return None
     fields = thread.original.normalized_current_input
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-    if not event:
-        return None
     issued = control.issued_questions
-    if issued[0].prompt_private != event[1] or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
-        return None
-    work = '仕事' in thread.original.categories
     answers = [a.source.answer_text_private for a in thread.answers[:count]]
-    if count == 2:
-        previous = _decision_next(event[0], answers[:1], work)
-        if not previous or previous[1] != issued[1].prompt_private:
+    if event:
+        if issued[0].prompt_private != event[1] or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
             return None
-    next_step = _decision_next(event[0], answers, work)
+        work = '仕事' in thread.original.categories
+        if count == 2:
+            previous = _decision_next(event[0], answers[:1], work)
+            if not previous or previous[1] != issued[1].prompt_private:
+                return None
+        next_step = _decision_next(event[0], answers, work)
+    else:
+        next_step = role_exchange(fields, issued, answers)
     if not next_step:
         return None
     answer = thread.answers[count - 1]
@@ -1116,17 +1165,19 @@ def _decision_followup(thread, plan, parent_request_id, *, replay):
     if len(focus) != 1:
         return None
     row = focus[0]
-    if not set(row.semantic_frame.attribute_codes).intersection(
-            ('thread_subject:authored_experience_reason', 'thread_subject:decision_detail')):
-        return None
     purpose, prompt = next_step
+    subjects = (('thread_subject:authored_experience_reason', 'thread_subject:decision_detail')
+                if event else ('thread_subject:' + purpose,))
+    if not set(row.semantic_frame.attribute_codes).intersection(subjects):
+        return None
     target = identity('emlis-target', answer.envelope.envelope_id, row.nucleus_id, purpose)
     if target in control.asked_target_refs:
         return None
     evidence = (*issued[-1].decision.supporting_evidence_refs, resolver.qualified_ref(spans[0]).evidence.evidence_id)
     bound = (row.nucleus_id,)
-    decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_EXPERIENCE_REASON, evidence,
-        'personal_experience_reason', bound, bound, control.asked_target_refs, 'source_bound_experience_reason_missing')
+    decision = EmlisQuestionDecisionV1('ASK', target, issued[0].decision.target_kind, evidence,
+        'personal_experience_reason' if event else 'personal_received_meaning', bound, bound, control.asked_target_refs,
+        'source_bound_experience_reason_missing' if event else 'source_bound_event_personal_meaning_missing')
     return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, thread.original.envelope.envelope_id, decision, prompt)
 
@@ -1485,9 +1536,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("END", decision_reason="free_round_complete"), None
     if plan.input_profile.safety_kind != TRIAGE_SAFE_OBSERVATION:
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
-    if q3 and thread.answers and (respect_control or replay_experience_reason):
+    if q3 and thread.answers and (respect_control or replay_experience_reason or replay_received_target):
         follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control)
-        if follow and (respect_control or follow[1].prompt_private == replay_experience_reason):
+        if follow and (respect_control or follow[1].prompt_private == replay_experience_reason
+                       or follow[0].target_ref == replay_received_target):
             return follow
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
         candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,

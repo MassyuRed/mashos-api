@@ -1056,6 +1056,10 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
     assert bool(axes) == (variant == 'same_pair')
 
 
+DAILY_REASONS = (
+    ('仕事で疲れていたから', '練習に行かなかった。'),
+    ('友達に会いたかったから', '練習に行った。'),
+)
 REPLY_REASONS = (
     ('友達と約束があったから', '休日出勤を断った。'),
     ('午後に時間があったから', '休日出勤を引き受けた。'),
@@ -1067,6 +1071,7 @@ LINKED_REPLIES = (
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('daily_reasons', DAILY_REASONS, '同じ行動をしたときとしなかったとき、'),
     ('reply_reasons', REPLY_REASONS, '同じ対象を引き受けたときと断ったときに、'),
     ('linked_reply', LINKED_REPLIES, '本人が一度考えた返事、その後の予想、実際の返事を分けます。'),
     ('memo_experience', MEMO_REACTIONS, '行動欄が空でも、思考欄に本人が書いた出来事と感じ方、'),
@@ -1109,6 +1114,8 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         if reading == 'action_experience':
             label = '平穏' if records == ACTION_REACTIONS else '喜び'
             details = [dict(type=label, strength='strong') if i == 1 else dict(type='悲しみ', strength='medium')]
+        if reading == 'daily_reasons':
+            details = [dict(type='不安', strength='weak') if i == 1 else dict(type='喜び', strength='strong')]
         if reading == 'action_appraisal':
             details = [dict(type='不安', strength='strong') if i == 1 else dict(type='喜び', strength='medium')]
             if i == 2 and records == ACTION_STRENGTHS:
@@ -1263,6 +1270,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
             if reading in ('action_appraisal', 'action_experience'):
                 expected = action.rstrip('。')
+            elif reading == 'daily_reasons':
+                assert '「練習に行かなかった」という記録には少しの不安が、「練習に行った」という記録には強い喜びがあります。' in axis['description']
+                expected = thought + ('、練習に行きませんでした。' if '行かな' in action else '、練習に行きました。')
             elif reading == 'reply_reasons':
                 expected = ('断ったのは' if '断った' in action else '引き受けたのは') + f'「{thought}」'
             elif reading == 'linked_reply':
@@ -1317,6 +1327,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('paired_context', 'action_appraisal'),
     ('action_appraisal', 'action_experience'),
     ('action_experience', 'memo_experience'),
+    ('unpunctuated_reason', 'daily_reasons'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -1325,6 +1336,10 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         ('外の工事音が続いていたので', '私は窓側の席を選びませんでした。'),
         ('手帳を閉じたら、心拍が落ち着いた。', ''),
     )
+    # A standalone action now also supports a direct comparison of the
+    # two reasons. Keep testing the earlier guidance on a multi-event note.
+    if fresh_reading != 'daily_reasons':
+        records = ((records[0][0], records[0][1] + 'そこで録音を聞き直しました。'), *records[1:])
     if fresh_reading in ('written_time', 'written_order'):
         records += tuple((text, '') for text in WRITTEN_TIMES)
     if fresh_reading == 'written_order':
@@ -1836,3 +1851,76 @@ def test_reply_reasons_must_belong_to_two_confirmed_replies(variant):
                         evidence=[dict(field=field['field'], quote=quote)])]))
     entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('reply_reasons'))
     assert not any(e['visible']['scope'] == 'across_records' for e in entries)
+
+
+@pytest.mark.parametrize('notes', [
+    DAILY_REASONS,
+    DAILY_REASONS[::-1],
+    (('時間がないから', '練習に行かなかった。'), ('友達に会いたいから', '練習に行った。')),
+    (('疲れていたから', '読書会への参加を見送った。'), ('本の感想を話したかったから', '読書会に参加した。')),
+    (('疲れていたから', '休日出勤を断った。'), ('少しでも役に立ちたかったから', '休日出勤を引き受けた。')),
+    (('仕事で疲れていたので', '練習に行きませんでした。'), ('友達に会いたかったので', '練習に行きました。')),
+])
+def test_daily_reasons_separate_what_was_wanted_from_what_was_done(notes):
+    saved = _choices_for_view('daily_reasons', notes)
+    plus, comparison = map_projection_for_plan(saved, 'plus')
+    premium, reading = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert all(not n['context'] for n in plus['nodes'])
+    assert all(not n['context'] for n in map_projection_for_plan(saved, 'free')[0]['nodes'])
+    for thought, action in notes:
+        node, = [n for n in premium['nodes'] if n['context'] == ['選んだ理由', thought]]
+        assert node['title'] == action.rstrip('。')
+        assert node['explanation'] == thought + '、' + action
+        assert thought in comparison and thought[:-2] + 'からです。' in reading
+    assert (plus, comparison) == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('variant', ('location', 'unlinked', 'other', 'other_thought', 'future', 'other_target',
+                                     'unknown', 'observed', 'different', 'partial', 'wish_action', 'same_action',
+                                     'same_reason', 'hypothetical', 'fragment', 'guess'))
+def test_daily_reasons_require_two_distinct_written_past_choices_about_the_same_thing(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for i, (row, (thought, action)) in enumerate(zip(snapshot['members'], DAILY_REASONS, strict=True)):
+        if not i:
+            thought = {'location': '駅から', 'unlinked': '仕事で疲れていた。',
+                       'other_thought': '兄が疲れていたから', 'guess': 'たぶん' + thought,
+                       'same_reason': '友達に会いたかったので', 'hypothetical': 'もし疲れていたから'}.get(variant, thought)
+            action = {'other': '兄が' + action, 'future': '練習に行かないつもりだ。',
+                      'other_target': '打ち合わせに行かなかった。', 'same_action': '練習に行きました。'}.get(variant, action)
+        row['original'].update(memo=thought, memo_action=action, category=['生活' if i and variant == 'different' else '趣味'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        if variant == 'fragment':
+            field['fragment_is_complete_field'] = False
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        mode = 'PERSON_WISH' if variant == 'wish_action' and field['field_path'] == 'memo_action' else 'RECORDED'
+        nodes.append(dict(node_id=f"n{field['field']}", perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF',
+            units=[dict(source_mode=mode, unknowns=['未確認'] if variant == 'unknown' else [],
+                        evidence=[dict(field=field['field'], quote=quote)])]))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('daily_reasons'))
+    assert not any(e['visible']['scope'] == 'across_records' for e in entries)
+
+
+def test_one_stated_reason_reads_naturally_in_saved_plus_and_premium_views():
+    saved = _choices_for_view('split_decision', (('友達の力になりたくて、', '受付を引き受けました。'), ('休みたい。', '')))
+    for tier in ('plus', 'premium'):
+        result, text = map_projection_for_plan(saved, tier)
+        assert text == '受付を引き受けた理由\n友達の力になりたくて、受付を引き受けました。'
+        assert not result['edges']
+    assert saved['overview']['primary_structures'][0]['title'] == '受付を引き受けました場面'
+
+
+def test_daily_reasons_can_share_one_field_with_the_action_but_never_cross_records():
+    saved = _choices_for_view('daily_reasons', tuple(t + '、' + a for t, a in DAILY_REASONS))
+    premium, text = map_projection_for_plan(saved, 'premium')
+    assert len(premium['edges']) == 1
+    for thought, action in DAILY_REASONS:
+        assert action[:-1] + 'のは、' + thought + 'です。' in text
+        node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
+        assert node['context'] == ['選んだ理由', thought]

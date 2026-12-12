@@ -266,3 +266,62 @@ def test_history_comparison_requires_matching_unrevised_original_fields():
                   dict(active_fields=[dict(field, text='先輩から読書会に誘われて、断った。')]),
                   dict(active_fields=[dict(field, text='友人から飲み会に誘われて、断った。')])):
         assert not _earlier_invitation(None, original, writer=dict(writer, records=[now, dict(past, **delta)]))
+
+
+@pytest.mark.parametrize('tier,emotion', [
+    ('free', '不安'), ('free', '喜び'), ('plus', '喜び'), ('plus', '不安'),
+    ('premium', '喜び'), ('premium', '不安')])
+def test_role_image_is_not_an_acceptance_or_an_outcome(natural_questions, qdb, monkeypatch, tier, emotion):
+    memo = '自治会の集まりで初めて進行役を頼まれたとき、少し胸が高鳴りました。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    assert 'code' not in qdb.query(
+        'update public.emotions set category=array[$2::text], emotion_details=$3, emotions=array[$4::text] where id=$1',
+        [parent, '人間関係', json.dumps([dict(type=emotion, strength='strong')]), emotion])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    limit = {'free': 0, 'plus': 1, 'premium': 3}[tier]
+    assert dto['question_limit'] == limit
+    selected = 'とてもうれしかった' if emotion == '喜び' else 'とても不安だった'
+    opening = dto['current_observation']['text']
+    assert '自治会の集まりで初めて進行役を頼まれた' in opening and '少し胸が高鳴' in opening
+    assert selected in opening and '引き受け' not in opening
+    assert run(owner.get(user, parent)) == dto
+    details = (
+        ('「進行役」と聞いて、どんなことをイメージしましたか？', 'みんなが話しやすいようにする役だと思いました。', '話しやすいようにする役だと思った'),
+        ('「みんなが話しやすいようにする役」だとしたら、ご自身はどんなふうに関わりたいですか？', '一人ずつ話を聞きたいです。', '一人ずつ話を聞きたい'),
+        ('「一人ずつ話を聞きたい」というお気持ちの中で、大切にしていることは何ですか？', '一人ひとりの意見を大切にしています。', '一人ひとりの意見を大切にしている'))
+    ids = []
+    for n, (question, words, _) in enumerate(details[:limit], 1):
+        issued = dto['pending_question']
+        assert issued and issued['text'] == question and dto['issued_count'] == n
+        ids.append(issued['question_id'])
+        dto = run(answer(owner, user, dto, words, f'answer-{n}'))
+        text = dto['current_observation']['text']
+        assert '責任感' not in text and '引き受けた' not in text and '話しやすくなった' not in text
+        assert all(detail in text for _, _, detail in details[:n])
+        if n == 1:
+            assert '少し胸が高鳴った' in text and selected in text
+        assert dto['meaning_updated'] and not dto['pending_question']
+        assert run(owner.get(user, parent)) == dto
+        if n < limit:
+            assert dto['can_continue']
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key=f'continue-{n}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and not dto['pending_question']
+    assert len(set(ids)) == dto['issued_count'] == limit
+    assert [e['question_id'] for e in dto['timeline'] if e['kind'] == 'ANSWER'] == ids
+
+
+@pytest.mark.parametrize('answer_text', [
+    '姉はみんなが話しやすいようにする役だと思いました。', 'みんなが話せるようになりました。',
+    '話を聞く役かもしれません。', 'すでに話を聞きました。', '最初の説明は間違いです。'])
+def test_another_speakers_image_or_a_result_cannot_start_a_role_chain(answer_text):
+    from types import SimpleNamespace
+    from cocolon_meaning_experience_engine.emlis_question import role_exchange
+    fields = dict(memo='勉強会で司会を任されて、心臓がかなりドキドキしました。')
+    q = SimpleNamespace(prompt_private='「司会」と聞いて、どんなことをイメージしましたか？',
+                        decision=SimpleNamespace(target_kind='PERSONAL_RECEIVED_MEANING'))
+    image = '話を聞く役だと思いました。'
+    assert role_exchange(fields, [q], [image])[0] == 'role_image'
+    assert role_exchange(fields, [q], [answer_text]) is None
+    assert role_exchange(fields, [q, q], [image, '一人ずつ話を聞きたいです。']) is None

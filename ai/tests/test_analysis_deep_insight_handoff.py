@@ -846,9 +846,10 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
 
 
 @pytest.mark.parametrize("lane", ["theme", "records"])
-@pytest.mark.parametrize('different_motives', [False, True], ids=['forecast', 'same-action'])
+@pytest.mark.parametrize('different_motives,implicit', [(False, False), (True, False), (True, True)],
+                         ids=['forecast', 'same-action', 'implicit-actor'])
 def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
-        choice_sql_source, monkeypatch, lane, different_motives):
+        choice_sql_source, monkeypatch, lane, different_motives, implicit):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
 
@@ -858,6 +859,8 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
     if different_motives:
         accepted = '部下として上司の力になりたくて、私は休日出勤を引き受けました。'
         reply = '仕事そのものに興味があったので、私は休日出勤を引き受けました。'
+        if implicit:
+            reply = reply.replace('私は', '')
     theme = '仕事・学び' if lane == 'theme' else None
     question = ('出勤を頼まれたとき、何を基準に決めますか？' if theme
                 else '「休日出勤を引き受けた」と書いていましたが、そのとき、何が決め手になりましたか？')
@@ -881,7 +884,7 @@ def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
         body = json.loads(request.content)
         stage, phase, packet = bind_reply(body['messages'])
         phases.append((stage, phase))
-        if phase == 'NODES' and not different_motives:
+        if phase == 'NODES' and (not different_motives or implicit):
             packet['nodes']['n2']['units']['u1']['source_mode'] = 'PERSON_WISH'
         if stage != 'LEAF' and phase == 'RELATIONS':
             packet['primary_structures'] = []
@@ -972,3 +975,34 @@ def test_reason_in_full_answer_cannot_turn_plans_or_incomplete_spans_into_acts(v
                   source_mode='PERSON_WISH') for part in pieces]
     result = _answered_reason_passages(material, [dict(perspective='SELF', units=units)])
     assert bool(result) == (variant in ('whole', 'expanded', 'split'))
+
+
+@pytest.mark.parametrize('reason,act,eligible', [
+    ('今回の企画に興味があったので', '受付を引き受けました', True),
+    ('時間に余裕がなかったので', '資料の確認を断った', True),
+    ('友達の力になりたくて', '受付を引き受けた', True),
+    ('妹が今回の企画に興味があったので', '受付を引き受けました', False),
+    ('今回の企画に興味があったので', '妹が受付を引き受けました', False),
+    ('今回の企画に興味があったので', '受付を引き受けるつもりでした', False),
+    ('今回の企画に興味があったので', '受付を引き受けたと聞きました', False),
+    ('今回の企画に興味があったので', '受付を引き受けたかった', False),
+    ('今回の企画に興味があったので', '受付を引き受けたかもしれません', False),
+    ('今回の企画に興味があったので', '引き受けました', False),
+])
+def test_answer_with_omitted_subject_still_requires_the_writers_completed_reply(reason, act, eligible):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import _answered_reason_passages
+
+    question = '何が決め手になりましたか？'
+    text = f'{reason}、{act}。'
+    record = dict(record=1, deep_insight_question=question)
+    field = dict(field=1, record=1, field_path='memo', source_role=DEEP_INSIGHT_ANSWER_ROLE, text=text)
+    material = dict(records=[record], fields=[field])
+    for parts in ([text], [reason, act], [reason], [act]):
+        units = [dict(evidence=[dict(field=1, quote=part)], unknowns=[], source_mode='PERSON_WISH') for part in parts]
+        node = dict(perspective='SELF', units=units)
+        result = _answered_reason_passages(material, [node])
+        assert bool(result) == (eligible and parts not in ([reason], [act]))
+        assert not _answered_reason_passages(material, [dict(node, perspective='OBSERVED_INTERACTION')])
+    record['deep_insight_question'] = 'もし受付を頼まれたら、どうしますか？'
+    whole = dict(evidence=[dict(field=1, quote=text)], unknowns=[], source_mode='RECORDED')
+    assert not _answered_reason_passages(material, [dict(node, units=[whole])])

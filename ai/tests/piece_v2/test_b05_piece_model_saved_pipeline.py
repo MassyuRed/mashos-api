@@ -2013,3 +2013,46 @@ def test_written_cause_contrast_and_soft_wish(saved_piece_db, monkeypatch, tier,
 def test_diary_links_cannot_change_the_account(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier,memo,action,draft', [
+    ('free', '明日は少し休めるといいな。', '', None),
+    ('plus', '今日は早く寝られるといいな。', '', None),
+    ('premium', '今度はうまく話せるといいな。', '', None),
+    ('free', '明日はゆっくりできるといいな。', '', None),
+    ('plus', '明日は少し休めるといいなぁ', '駅で切符を買った。', ['明日は少し休めるといいなぁ。']),
+    ('premium', '今日は少し食べられるといいな。', '駅で切符を買った。', None),
+    ('free', '疲れたから、今日はもう寝よう。', '', ['疲れたから今日はもう寝よう。']),
+    ('plus', 'まだ眠いけど、今日は早く起きよう。', '', None),
+    ('premium', '今は疲れたから明日は休もうかな。', '', ['今は疲れたから、明日は休もうかな。']),
+    ('free', '今日は疲れたから早く寝よう！', '', None),
+    ('plus', '頭が痛いから、今夜は早く寝よう', '駅で切符を買った。', None),
+    ('premium', '少し不安だから、もう一度確認しよう。', '', None),
+])
+def test_single_line_hope_and_linked_plan_reread(saved_piece_db, monkeypatch, tier, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo,action,draft', [
+    ('明日は少し休めるといいな。', '', ['明日は少し休もう。']),
+    ('今日は早く寝られるといいな。', '', ['今日は早く寝られた。']),
+    ('今度はうまく話せるといいな。', '', ['今度はうまく話せないといいな。']),
+    ('明日は少し休めるといいなぁ', '駅で切符を買った。', ['明日は少し休めるといいな']),
+    ('明日は少し休めるといいな。', '公園で休んだ。', None),
+    ('今日は少し食べられるといいな。', 'ご飯を食べた。', None),
+    ('明日は早く寝られるといいな？', '', None),
+    ('明日は少し休めるといいなと聞いた。', '', ['明日は少し休めるといいな。']),
+    ('明日は少し休めるといいなら。', '', None),
+    ('疲れたから、今日はもう寝よう。', '', ['疲れたけど、今日はもう寝よう。']),
+    ('今は疲れたから明日は休もうかな。', '', ['今は疲れたから明日は休もう。']),
+    ('今日は疲れたから早く寝よう！', '', ['今日は疲れたから早く寝た！']),
+    ('疲れたから、今日はもう寝よう。', '布団で寝た。', None),
+    ('頭が痛いから、今夜は早く寝よう', '頭を冷やした。', None),
+    ('母が言ったから、今日は早く寝よう。', '', None),
+    ('もし疲れたから、今日は早く寝よう。', '', None),
+    ('今日は疲れたから、早く寝ようか。', '', None),
+])
+def test_single_line_hope_and_linked_plan_scope(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)

@@ -863,11 +863,11 @@ def _record_alternative(plan):
     return None
 
 
-_WISH_END = re.compile(
-    # みたい may describe an impression, and いたい may mean pain.
-    r"(?:[しきぎえ見れべけびちりせめねげ出寝]|[てで休読飲住頼]み|楽しみ|[会買使思習笑歌言]い)"
-    r"た(?:い(?:です)?|かった(?:です)?)\Z"
-)
+# みたい may describe an impression, and いたい may mean pain.
+_WISH_STEM = r"(?:[しきぎえ見れべけびちりせめねげ出寝]|[てで休読飲住頼]み|楽しみ|[会買使思習笑歌言]い)"
+_WISH_END = re.compile(_WISH_STEM + r"た(?:い|かった)(?:です)?\Z")
+_UNWILLING_END = re.compile(_WISH_STEM + r"たく(?:ない|なかった)(?:です)?\Z")
+_DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z")
 
 
 def _state_reason_question(anchor):
@@ -887,6 +887,12 @@ def _state_reason_question(anchor):
         return "そう感じるようになったきっかけは何ですか？"
     if quote.endswith(("つもりだった", "つもりでした", "つもりです", "つもりだ")):
         return "そうしようと考えたきっかけは何でしたか？"
+    if quote.endswith(("ことにした", "ことにしました")):
+        return "そう決めたのは、どんな理由からですか？"
+    if _DECISION_END.search(quote):
+        return "そのとき、何が決め手になりましたか？"
+    if _UNWILLING_END.search(quote):
+        return "そう感じたのは、どんな理由からですか？"
     if _WISH_END.search(quote):
         return "そうしたいと思ったきっかけは何でしたか？"
     return None
@@ -921,8 +927,10 @@ def _accept_surface(raw, *, plan, theme):
         # An explicitly stated wish may be echoed as a thought. A different
         # action, a paraphrase or an extra premise is still not admissible.
         if state_question:
-            if _WISH_END.search(plan.quote):
+            if _WISH_END.search(plan.quote) or _UNWILLING_END.search(plan.quote):
                 body = body.removeprefix(f"{plan.quote}と思ったのは、")
+            if _DECISION_END.search(plan.quote) and body == "どんな理由から、そうされたのですか？":
+                body = "どんな理由からですか？"
             if body == f"{plan.quote}、その理由はどんなことですか？":
                 body = "その理由は何ですか？"
         body = body.removeprefix(f"{plan.quote}のは、")
@@ -1607,6 +1615,12 @@ async def generate_question(prepared, sources, *, material, generate):
                           "確認できます。選択が済んだと扱わず、迷いまで含む原文を引用し、"
                           "focusはREASON、askは「引用した内容の理由」です。"
                           "すでに説明済みの迷いや見送った問いは聞き直しません。")
+    if any(row.field in {"thought", "action"} and
+           (_DECISION_END.search(row.text.rstrip("。！!")) or _UNWILLING_END.search(row.text.rstrip("。！!")))
+           for row in sources.values()):
+        plan_guidance += ("\n記録にある本人の決断や、したくない気持ちの理由を確認するときは、"
+                          "その決断や気持ちまで含む原文を引用し、実際の行動は推測しません。"
+                          "すでに書かれた理由は聞きません。")
     decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, prepared))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
@@ -1648,8 +1662,22 @@ async def generate_question(prepared, sources, *, material, generate):
     if alternative is not None:
         writer = _RECORD_ALTERNATIVE_WRITE_MESSAGE
         writing["alternatives"] = alternative["alternatives"]
-    question = _accept_surface(await generate(writer, writing), plan=plan, theme=theme)
+    draft = await generate(writer, writing)
+    question = _accept_surface(draft, plan=plan, theme=theme)
     rewrite_reason = _record_question_rewrite_reason(question, plan)
+    if (question is None and plan.is_record_reason and not plan.condition
+            and _DECISION_END.search(plan.quote) and _state_reason_question(plan.anchor)):
+        # The writer may inflect a repeated decision differently from the
+        # source. Discard that draft and ask once for just the reason clause.
+        value = _json_object(draft)
+        if value and isinstance(value.get("question"), str) and "のは、" in value["question"]:
+            echo, _, reason = value["question"].rpartition("のは、")
+            if _DECISION_END.search(echo) and _record_reason_body(reason, ""):
+                # The writer needs no access to the citation to ask only
+                # for the grounds. The original stays bound for rereading.
+                writing = {**writing, "quote": ""}
+                rewrite_reason = ("決断の引用はそのまま別に表示します。引用も言い換えも含めず、"
+                                  "「どんな理由からですか？」のように理由だけを尋ねてください。")
     if rewrite_reason:
         question = _accept_surface(await generate(writer, {**writing, "rewrite": rewrite_reason}), plan=plan, theme=theme)
     if question is None or _record_question_rewrite_reason(question, plan):
@@ -1695,6 +1723,18 @@ async def generate_question(prepared, sources, *, material, generate):
                             "迷った理由を聞く問いのfocusはREASONです。選択や実行の有無は別の事実です。"
                             "選択済みと決めつける問い、本人の迷いと確認できない問い、"
                             "理由が既に書かれた問いはrejectにします。")
+    elif (plan.is_record_reason and not plan.condition and _DECISION_END.search(plan.quote)
+          and _state_reason_question(plan.anchor)):
+        if question.endswith("そう決めたのは、どんな理由からですか？") and _display_citation_matches(question, plan.anchor):
+            reading = {"cited_source": plan.source, "citation": plan.quote,
+                       "body": question.partition(_CITATION_JOIN)[2], **reading}
+            source_guidance += ("\ncited_sourceの原文とcitationを照合し、bodyの前提を確認してください。"
+                                "「〜することにした」は「〜すると決めた」という意味です。"
+                                "その判断の理由だけを聞く場合、判断の対象や否定の有無を照合します。")
+        source_guidance += ("\n本人が決めたと書いた場合、確かめる事実は決断そのものです。"
+                            "決め手はその判断の理由であり、実際に行動したかは別です。"
+                            "実行を前提にした問い、本人の判断と確認できない問い、"
+                            "既に理由が分かっている問いはrejectにします。")
     elif plan.is_record_reason and not plan.condition and _state_reason_question(plan.anchor):
         source_guidance += ("\n本人が書いた希望、迷い、予定、心配について尋ねています。"
                             "その気持ちや考えに至った理由、迷いや心配のもとが確認点です。"

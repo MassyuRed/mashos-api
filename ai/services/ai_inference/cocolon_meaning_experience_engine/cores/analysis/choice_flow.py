@@ -6,7 +6,10 @@ alternative alone is insufficient to put a reason above an action.
 from collections import Counter
 import re
 
-from .ordinary_choice_evidence import _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON
+from .ordinary_choice_evidence import (
+    _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
+    _daily_action, _past_forms,
+)
 
 
 def _recorded_action(node):
@@ -82,6 +85,24 @@ def _pair(axis, edge, pair):
         return None
     if edge['relation_kind'] != 'CONTEXT_CONTRAST':
         return None
+    if edge['label'] == _DAILY_EDGE:
+        reasons, actions, grounds = [], [], []
+        for node in pair:
+            reason, _, stated = node['explanation'].partition('、')
+            match = _DAILY_REASON.fullmatch(reason)
+            action = _daily_action(node['title'])
+            if not match or not action or stated != node['title'] + '。' or axis['title'] != action[0] + 'かどうか':
+                return None
+            reasons.append(reason)
+            actions.append(action)
+            grounds.append(match['ground'])
+        if actions[0][1] == actions[1][1] or grounds[0] == grounds[1]:
+            return None
+        description = (f'{actions[0][2][0]}のは、{grounds[0]}からです。'
+                       f'一方、{actions[1][2][0]}のは、{grounds[1]}からです。')
+        if axis['criterion'].startswith('「'):
+            description += axis['criterion']
+        return '選んだ理由', reasons, description
     if axis['title'].endswith('のことを考えて決めた返事') and edge['label'] == '相手について考えたことと返事の違い':
         from .ordinary_choice_evidence import _forecast_parts
         topic = axis['title'].removesuffix('のことを考えて決めた返事')
@@ -137,12 +158,38 @@ def _pair(axis, edge, pair):
             f'「{reasons[1][0]}」と書いたときには「{right}」という選択をしています。')
 
 
+def _single_reason(axis, section):
+    # Older saved maps can still contain 「〜ました場面」「〜たくてと記録」.
+    # Only rephrase the exact single-scene template, never a free-form reading.
+    action = axis['title'].removesuffix('場面')
+    criterion = f'この場面では、{action}と記録しています。'
+    prefix, ending = criterion + 'そのとき、', 'と記録しています。'
+    description = axis['description']
+    if (axis['title'] != action + '場面' or axis['criterion'] != criterion
+            or not description.startswith(prefix) or not description.endswith(ending)):
+        return
+    reason = description[len(prefix):-len(ending)]
+    forms = _past_forms(action, reason)
+    if not forms or not reason or re.search(r'[。！？「」\n]', reason):
+        return
+    ending = max((form for form in forms if action.endswith(form)), key=len, default=None)
+    if not ending:
+        return
+    stem = action.removesuffix(ending)
+    link = '' if reason.endswith(('たくて', 'ために', 'ように')) else 'ため'
+    section['title'] = stem + forms[0] + '理由'
+    section['description'] = f'{reason}{link}、{stem}{forms[1]}。'
+
+
 def add_choice_flows(axes, sections, nodes, edges, *, tier):
-    """Only decorate unambiguous pairs on fresh, plan-specific view objects."""
+    """Only decorate unambiguous choices on fresh, plan-specific view objects."""
     by_ref = {n['node_ref']: n for n in nodes}
     uses = Counter(ref for axis in axes for ref in axis['node_refs'])
     for axis, section in zip(axes, sections, strict=True):
         refs = section['node_refs']
+        if axis['scope'] == 'in_this_record' and len(axis['node_refs']) == 1:
+            _single_reason(axis, section)
+            continue
         if (axis['scope'] != 'across_records' or len(refs) != 2 or refs != axis['node_refs']
                 or any(uses[r] != 1 or r not in by_ref for r in refs)):
             continue

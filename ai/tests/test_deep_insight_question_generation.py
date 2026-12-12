@@ -24,8 +24,8 @@ from cocolon_meaning_experience_engine.deep_insight_question import (
 )
 
 from cocolon_meaning_experience_engine.deep_insight_theme import (
-    THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_SCENES,
-    THEME_TARGET_FORMS, THEME_VERIFIED_BODIES,
+    THEME_CLARIFIED_FORMS, THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS,
+    THEME_SCENES, THEME_TARGET_FORMS, THEME_VERIFIED_BODIES,
 )
 from cocolon_meaning_experience_engine.deep_insight_theme_intents import THEME_SCENE_ANGLE_TARGETS
 
@@ -2924,3 +2924,75 @@ def test_similitude_and_pain_are_not_treated_as_wishes(quote):
     rows = material(source(quote + "。"))
     _, sources = prepare_question_material(rows, lane="records", theme=None)
     assert deep_insight_question._state_reason_question(_bind_anchor(sources["r1.thought"], quote)) is None
+
+
+@pytest.mark.parametrize("position,form", THEME_CLARIFIED_FORMS.items())
+def test_existing_question_keeps_its_key_and_reviews_the_revised_text(position, form):
+    theme, scene, angle = position
+    previous = THEME_TARGET_FORMS[position]
+    assert form != previous
+    result, calls = theme_run(theme, previous, choose_theme=select_theme_angle(scene, angle))
+    assert len(calls) == 2 and calls[0][1]["form"] == form
+    assert calls[-1][1]["body"] == form
+    assert result.candidate.text == f'{calls[-1][1]["scene"]}、{form}'
+    assert result.candidate.question_key == _theme_position_key(*position)
+
+
+def test_a_spoken_explanation_does_not_assume_the_listener_has_it_in_writing():
+    result, calls = theme_run("仕事・学び", "どんなときに、説明を読み返す以外の確かめ方に切り替えますか？",
+                              choose_theme=select_theme_angle("question", "change"))
+    assert "説明を聞いて" in result.candidate.text and "別の方法で確かめ" in result.candidate.text
+    assert "読み返" not in json.dumps(calls, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("quote,body", [
+    ("友達との旅行は今回は見送ることにした", "そう決めたのは、どんな理由からですか？"),
+    ("今夜の誘いは断ることにしました", "そう決めたのは、どんな理由からですか？"),
+    ("来月から朝に走ろうと決めた", "そのとき、何が決め手になりましたか？"),
+    ("来週の当番は水曜日に決めました", "そのとき、何が決め手になりましたか？"),
+    ("みんなの前で意見を言いたくなかった", "そう感じたのは、どんな理由からですか？"),
+    ("今日はあまり人に会いたくないです", "そう感じたのは、どんな理由からですか？"),
+])
+def test_record_reason_is_about_the_choice_or_feeling_without_implying_action(quote, body):
+    rows, plan = material(source(quote + "。")), ask(quote=quote)
+    result, calls = run(rows, plan, "そうしたのはなぜですか？")
+    assert calls[-1][1]["question"] == result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    assert not run(rows, plan, "参加したのはなぜですか？")[0].candidate
+    assert not run(rows, plan, reading={"verdict": "reject", "reason": "unsupported_premise"})[0].candidate
+    explained = material(source("翌日は仕事だったので、" + quote + "。"))
+    assert run(explained, plan)[0].plan_rejection_reason == "known_reason"
+    skipped = material(source(quote + "。", emlis_skipped_question=body))
+    assert not run(skipped, plan)[0].candidate
+
+
+def test_a_partial_statement_is_not_a_decision_or_a_negative_wish():
+    for quote, rest in (("参加することにした", "とはまだ言っていない。"),
+                        ("もう家に帰りたくない", "と弟が言った。")):
+        _, sources = prepare_question_material(material(source(quote + rest)), lane="records", theme=None)
+        anchor = _bind_anchor(sources["r1.thought"], quote)
+        assert deep_insight_question._state_reason_question(anchor) is None
+
+
+def test_rephrased_decision_is_rewritten_once_and_never_substitutes_for_the_source():
+    quote = "友達との旅行は今回は見送ることにした"
+    rows, plan = material(source(quote + "。")), ask(quote=quote)
+    draft = "友達との旅行を今回は見送ることにしたのは、どんな理由からですか？"
+    result, calls = run(rows, plan, draft, rewrite="どんな理由から、そうされたのですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、そう決めたのは、どんな理由からですか？"
+    assert calls[3][1]["citation"] == quote and calls[3][1]["body"] == "そう決めたのは、どんな理由からですか？"
+    assert len(calls) == 4 and calls[1][1]["quote"] == quote
+    assert calls[2][1]["quote"] == "" and "rewrite" in calls[2][1]
+    assert calls[3][1]["question"] == result.candidate.text
+    for bad in (draft, "旅行に行ってみたのはなぜですか？"):
+        failed, calls = run(rows, plan, draft, rewrite=bad)
+        assert not failed.candidate and failed.rejection_stage == "writer" and len(calls) == 3
+    assert not run(rows, plan, draft, rewrite=BODY, reading={"verdict": "reject", "reason": "already_answered"})[0].candidate
+
+
+def test_known_reason_cannot_be_requested_as_a_general_preference():
+    reason = "母の通院に付き添う予定があったので"
+    rows = material(source(reason + "、友達との旅行は今回は見送ることにした。"))
+    plan = ask(focus="PREFERENCE", quote=reason, ask="母の通院に付き添う予定がある場合、旅行を見送る判断をする")
+    result, _ = run(rows, plan, "母の通院に付き添う予定がある場合、旅行を見送る判断をするのは、どのような理由からですか？")
+    assert not result.candidate

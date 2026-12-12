@@ -4586,8 +4586,10 @@ def _assignment_lead(role):
 def _role_interpretation(role, interpretation, *, answered):
     """A role image belongs to the writer and the occasion, not an accomplished act."""
     from .natural_reply_cognition import source_context_allows_finite_hints
+    from .emlis_question import _ROLE_IMAGE
 
-    image = re.fullmatch(r'([^。！？「」『』はが\s]{2,60}役)だと思(?:った|いました)[。．.]?', interpretation)
+    image = (_ROLE_IMAGE.fullmatch(interpretation.rstrip('。．.'))
+             or re.fullmatch(r'([^。！？「」『』はが\s]{2,60}役)だと思(?:った|いました)[。．.]?', interpretation))
     if (not image or not source_context_allows_finite_hints(image[1])
             or _WRITER_RELATIVE_REASON.search(image[1])):
         return None
@@ -4655,7 +4657,7 @@ def _receive_role_assignment(memo, metadata, visible, *, before_question=False, 
 
 def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
     """A heartbeat alone establishes neither the feeling nor what the role meant."""
-    from .emlis_question import _ASSIGNED_ROLE_EVENT, _ASSIGNED_ROLE_RESPONSE
+    from .emlis_question import _ASSIGNED_ROLE_EVENT, _ASSIGNED_ROLE_RESPONSE, has_bodily_degree
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     emotions = metadata.get('emotions')
@@ -4682,8 +4684,14 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
                 for m in pattern.finditer(visible))
     if event['arranged'] and emotions == ['不安'] and _added_transition_claim(visible, memo):
         added = True
+    role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
+    specified = role and has_bodily_degree(role)
+    if specified:
+        # The same degree word can occur on the reaction or the emotion.
+        response = _plain_reaction(role['response'].replace('震えました', '震えた'))
+        added |= (response not in visible or role['role'] not in visible
+                  or any(m[0] not in memo for m in _ROLE_ADDED_CLAIM.finditer(visible)))
     if paired:
-        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(memo)
         if not role or not source_context_allows_finite_hints(memo):
             return None
         return _paired_role_feelings(metadata, visible, _assigned_role_scene(memo, role, lead),
@@ -4709,6 +4717,8 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
         return None
     joy = r'喜び|(?:うれ|嬉)し'
     expected, contrary = ('不安', joy) if selected == '不安' else (joy, '不安')
+    if specified:
+        added |= not re.search(degree + '(?:' + expected + ')', visible)
     if not (added or not re.search(expected, visible) or re.search(contrary, visible)
             or re.search(r'Emlis\s*も伝わ|弱々し', visible)
             or (degree and degree not in visible)
@@ -8725,6 +8735,27 @@ def preserve_premium_decision(reply, request, prepared):
     if control.admitted_history and not earlier:
         return reply
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    if not event and not control.admitted_history:
+        from .emlis_question import role_exchange, _ASSIGNED_ROLE_RESPONSE, _ROLE_WISH
+        answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
+        if (not role_exchange(fields, questions, answers)
+                or any(q.question_id != a.source.question_id for q, a in zip(questions, thread.answers))):
+            return reply
+        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(fields['memo'].strip())
+        opening = _role_interpretation(role, answers[0], answered=True)
+        if not opening:
+            return reply
+        wish = _ROLE_WISH.fullmatch(answers[1])['wish']
+        if len(answers) == 2:
+            text = opening + f'ご自身なら、{wish}というお気持ちも、Emlisに伝わりました。'
+        else:
+            value = _DECISION_VALUE.fullmatch(answers[2])
+            priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
+            text = opening + f'「{wish}」というお気持ちと、{priority}ことも、Emlisに伝わりました。'
+        try:
+            return validate_reply(replace(reply, text=text), request)
+        except NaturalReplyError:
+            return reply
     if not event or not questions or questions[0].prompt_private != event[1]:
         return reply
     answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
@@ -8857,6 +8888,16 @@ def _choice_after_question(original, question, draft, answer=None):
             asked_role = role and question.prompt_private == f'「{role["role"]}」と聞いて、どんなことをイメージしましたか？'
             if asked_role and answer is None:
                 return _assigned_role_reception(memo, original, _top_level_text(draft) or '')
+            if asked_role and answer and original.get('emotions') in (['喜び'], ['不安']):
+                from .emlis_question import has_bodily_degree
+                if has_bodily_degree(role):
+                    opening = _role_interpretation(role, answer, answered=True)
+                    if opening:
+                        selected = original['emotions'][0]
+                        degree = _selected_emotion_degree(original, selected)
+                        feeling = '不安だった' if selected == '不安' else 'うれしかった'
+                        bodily = _plain_reaction(role['response'].replace('震えました', '震えた'))
+                        return opening + f'\n\n{bodily}とき、{degree}{feeling}ことも、Emlisに伝わりました。'
             if (asked_role and answer and original.get('emotions') == ['不安']
                     and any(m[0] not in memo + answer for m in re.finditer(
                         r'喜び|うれし|嬉し|勇気|誇らし|楽しみ|前向き|希望|期待', follow or draft))):

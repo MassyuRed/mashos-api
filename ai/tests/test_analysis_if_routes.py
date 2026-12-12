@@ -559,3 +559,99 @@ def test_unknown_outcome_does_not_quote_an_imaginary_reply_or_date_the_selected_
     assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
     assert if_route._if_display_text(nodes[-1], False) == nodes[-1]['text']
     assert if_route._if_display_text(dict(nodes[1], origin='USER_CHOICE'), True) == nodes[1]['text']
+
+
+def test_previous_choice_reading_receipt_keeps_its_prompt_and_branch_when_resumed():
+    req = _paired_if_request(_DECISIONS)
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    assert messages[0]['content'] != if_route._IF_THREE_CHOICES
+    messages[0]['content'] = if_route._IF_THREE_CHOICES
+    previous = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(previous)
+    assert if_route.prepare_if_model_request(req, response=receipt) == previous
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    saved = if_route.admit_if_model_response(previous, receipt).artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    assert '部下として' in saved['safe_projection']['scenarios'][0]['nodes'][0]['visible_label']
+
+
+def test_three_routes_keep_different_ways_of_deciding_beyond_the_first_scene():
+    req = replace(_paired_if_request(_DECISIONS), branch_intent=source('wish',
+        '休日出勤を頼まれたら、自分の予定も大切にして返事をしたい。'))
+    prepared = if_route.prepare_if_model_request(req)
+    instruction = prepared.messages()[0]['content']
+    assert '判断の基準を変えます' in instruction and '選び続ける自分の日常' in instruction
+    assert '自分も関わりたい内容なら' in instruction
+    routes = [
+        ('自分で決めた予定も守る自分', '先約があるので今回は休むと伝えます。頼まれるたびに、自分のために空けた時間も一つの約束に数えます。'),
+        ('手伝える範囲を一緒に決める自分', '出勤の代わりに平日に資料を揃えられると伝えます。何かを頼まれるたび、どこまでなら力になれるかを相手と相談します。'),
+        ('関わりたい仕事を自分で選ぶ自分', '約束の時間と重ならず、自分もやりたい仕事なら出勤を申し出ます。頼まれるたび、予定を守れるかと、その仕事に関わりたいかの両方を考えます。'),
+    ]
+    value = packet(prepared)
+    for scenario, (label, action) in zip(value['scenarios'], routes, strict=True):
+        scenario['label'] = label
+        scenario['nodes'][1]['text'] = action
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED, result.reason_codes
+    saved = result.artifact.to_storage()
+    restored = if_route.from_storage(saved, authenticated_owner_scope=OWNER)
+    shown = restored.safe_projection(authenticated_owner_scope=OWNER)
+    assert [(s['visible_label'], s['nodes'][1]['visible_label']) for s in shown['scenarios']] == routes
+    assert saved['bundle']['epistemic_partition'] == 'HYPOTHETICAL'
+
+
+@pytest.mark.parametrize('wish', [
+    '休日出勤を頼まれたら、自分の予定があるので断ると返事をしたい。',
+    '休日出勤を頼まれたら、後輩も私も希望を言えるように返事をしたい。',
+    '遊びに誘われたら、自分の予定を確かめて返事をしたい。',
+    '仕事を頼まれたら、後輩にも予定を言えるように返事をしたい。',
+    '自分の予定を知らせたい。',
+])
+def test_other_wishes_do_not_get_the_open_ended_invitation_example(wish):
+    req = replace(request(count=3), branch_intent=source('wish', wish))
+    prepared = if_route.prepare_if_model_request(req)
+    assert '選び続ける自分の日常' in prepared.messages()[0]['content']
+    assert '自分も関わりたい内容なら' not in prepared.messages()[0]['content']
+
+
+def test_same_repeated_decision_cannot_hide_behind_different_opening_actions():
+    prepared = if_route.prepare_if_model_request(_paired_if_request(_DECISIONS))
+    value = packet(prepared)
+    for index, scenario in enumerate(value['scenarios']):
+        opening = ['「すみません。今回は休みます。」と断ります。', '自分の都合を伝えます。', '別の日を提案します。'][index]
+        repeated = 'また、似た場面が来るたびに、自分が守った約束の重さを何より大切にする人でいます。'
+        scenario['nodes'][1]['text'] = opening + (repeated.replace('、', '') if index == 1 else repeated)
+    value['scenarios'][0]['nodes'][1]['text'] += '相手の都合や、間に合うかどうかは分かりません。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert result.reason_codes == ('analysis_if_choices_required',)
+
+
+def test_fixed_answer_in_constraints_is_respected_when_the_wish_alone_is_open():
+    req = replace(_paired_if_request(_DECISIONS),
+        branch_intent=source('wish', '休日出勤を頼まれたら、自分の予定を考えて返事をしたい。'),
+        constraints=(source('constraint', '休日は出勤しない。'),))
+    prepared = if_route.prepare_if_model_request(req)
+    assert '自分も関わりたい内容なら' not in prepared.messages()[0]['content']
+    assert json.loads(prepared.messages()[1]['content'])['fields'][1]['text'] == '休日は出勤しない。'
+
+
+def test_persons_own_way_of_replying_is_not_rephrased_as_a_repeated_self():
+    own = '「明日の朝に予定を確認してからお答えします」と上司に伝えます。'
+    req = replace(_paired_if_request(_DECISIONS),
+        branch_intent=source('wish', '休日出勤を頼まれたら、自分の予定を考えて返事をしたい。'),
+        scenario_choices=(source('mine', own),))
+    prepared = if_route.prepare_if_model_request(req)
+    assert '自分も関わりたい内容なら' not in prepared.messages()[0]['content']
+    value = packet(prepared)
+    value['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED, result.reason_codes
+    saved = result.artifact.to_storage()
+    restored = if_route.from_storage(saved, authenticated_owner_scope=OWNER)
+    first = restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios'][0]
+    assert first['visible_label'] == first['nodes'][1]['visible_label'] == own
+    assert first['nodes'][1]['origin'] == 'USER_CHOICE'

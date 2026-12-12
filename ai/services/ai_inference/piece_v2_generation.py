@@ -455,7 +455,8 @@ def _matches_written_paragraph(draft, written):
     after = written[link.end():].removeprefix('、')
     if (re.search(r'[、，,。！？!?]', before + after)
             or not _short_memo_written_argument(before, thought=True, memo_only=True)
-            or not _short_memo_written_argument(after, thought=True, memo_only=True)):
+            or not (_short_memo_written_argument(after, thought=True, memo_only=True)
+                    or _diary_plan_after(before, after))):
         return False
     return draft in (written[:link.end()] + after, written[:link.end()] + '、' + after)
 
@@ -710,7 +711,7 @@ _PLAN_HOW = r'(?:早く|少し|もう少し|もう一度|もう|また|ゆっく
 _SHORT_MEMO_INTENTION = re.compile(
     rf'(?:{_PLAN_WHEN}{_PLAN_HOW}?|{_PLAN_HOW})'
     r'(?=(?P<stem>[一-龥々]{1,8}))'
-    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう|[見寝来着居出煮得]よう)'
+    r'(?:[一-龥々]{1,8}[おこごとのぼもろ]う|[一-龥々]{2,8}しよう|[一-龥々][けげせてねべめれ]よう|起きよう|[見寝来着居出煮得]よう)'
     r'(?:かな|と思(?:う|った|います|いました|って(?:る|た|い(?:る|た|ます|ました))))?')
 _SHORT_MEMO_INTERVAL = r'(?:久し|[0-9０-９一二三四五六七八九十]{1,3}(?:年|か月|週間|日))ぶりに[、，,]?[ \t　]*'
 _SHORT_MEMO_INTERVAL_PAST = re.compile(_SHORT_MEMO_INTERVAL + _SHORT_MEMO_PAST_VERB)
@@ -770,6 +771,13 @@ _SHORT_MEMO_POTENTIAL = r'[一-龥々]{1,8}(?:[えけげせてねべめれ]る|�
 _SHORT_MEMO_HOPE = re.compile(
     rf'(?:{_SHORT_MEMO_NEXT})?(?:また|もう一度)?'
     rf'(?:{_SHORT_MEMO_POTENTIAL}|[一-龥々]{{1,8}}[かさしつなまやらわ]?い)と(?:いい|良い)な')
+# A standalone hope needs its own predicate. Keep the verb stem when
+# checking whether the action field describes that very activity.
+_SHORT_MEMO_POTENTIAL_HOPE = re.compile(
+    rf'(?:{_PLAN_WHEN})?(?:(?:{_PLAN_HOW}|うまく|もっと|ぐっすり|ちゃんと)?'
+    rf'(?=(?P<stem>[一-龥々]{{1,8}}))(?:{_SHORT_MEMO_POTENTIAL}|[一-龥々]{{1,8}}[きけげせてねべめれ]られる)'
+    r'|(?:ゆっくり|のんびり)できる)'
+    r'と(?:いい|良い)な[あぁ]?(?:…{1,2}|[〜～‥])?')
 _SHORT_MEMO_WONDER = re.compile(
     rf'{_SHORT_MEMO_NEXT}(?:(?:もう|また)?{_SHORT_MEMO_POTENTIAL}|(?P<topic>(?!何)[一-龥々ァ-ヴー]{{1,16}}))かな')
 _SHORT_MEMO_THANKS = re.compile(rf'(?:{_SHORT_MEMO_RECENT})?(?:本当に|どうも)?ありがとう(?:ございます|ございました)?')
@@ -1038,6 +1046,32 @@ def _complete_single_thought(line):
     return None
 
 
+def _single_thought_arguments(line, *, has_action):
+    argument = _complete_single_thought(line)
+    if argument:
+        return (argument,)
+    words = line[:-1] if line.endswith(('。', '！', '!')) else line
+    if re.search(r'[。！？!?\r\n]', words):
+        return None
+    hope = _SHORT_MEMO_POTENTIAL_HOPE.fullmatch(words)
+    if hope and '何' not in words:
+        # Without a stem we cannot exclude a connection to another field.
+        if not hope['stem'] and has_action:
+            return None
+        return (hope['stem'] or words,)
+    # A state and its intended response can share a line. Prove both
+    # sides of the written link and retain both for the omission check.
+    link = _SHORT_MEMO_CONNECTIVE.search(words)
+    if link:
+        context = words[:link.start()]
+        ending = words[link.end():].removeprefix('、').lstrip(' \t　')
+        argument = _short_memo_written_argument(context, thought=True, memo_only=True)
+        plan = _diary_plan_after(context, ending)
+        if argument and plan:
+            return argument, plan
+    return None
+
+
 def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_single_thought=False):
     """Retain a complete selected field, including an action-only entry."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -1056,7 +1090,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         action = parts[1].strip() if len(fields) == 2 else ''
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(selected)
                            if (line := raw.strip()))
-        single = _complete_single_thought(selected) if not action_only else None
+        single = _single_thought_arguments(selected, has_action=bool(action)) if not action_only else None
         if not paragraphs:
             return None
         # Read each sentence independently, including the final one if the
@@ -1086,7 +1120,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         else:
             # Use one grammar for the selected thought. Prove separately
             # that every sentence in an unselected action can stay out.
-            arguments = (single,) if single else closed or tuple(
+            arguments = single or closed or tuple(
                 _short_memo_written_argument(sentence, thought=True, memo_only=True) for sentence in sentences)
             if len(arguments) >= 2 and all(arguments[:-1]) and not arguments[-1]:
                 plan_stem = _diary_plan_after(*sentences[-2:])

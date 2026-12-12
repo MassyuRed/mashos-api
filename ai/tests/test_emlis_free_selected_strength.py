@@ -145,3 +145,22 @@ def test_two_role_feelings_keep_a_grounded_reply_and_do_not_join_an_unrelated_fi
         assert receive(thought, event, incomplete) == incomplete
     assert receive(memo, action, incomplete, emotion_details=[]) == incomplete
     assert receive(memo, action, incomplete, emotions=['喜び', '不安', '悲しみ']) == incomplete
+
+
+@pytest.mark.parametrize('body,plain', [
+    ('胸が少し高鳴りました', '胸が少し高鳴った'),
+    ('ちょっと心臓がどきどきした', 'ちょっと心臓がどきどきした'),
+    ('手がかなり震えました', '手がかなり震えた'),
+    ('少し胸が高鳴りました', '少し胸が高鳴った')])
+@pytest.mark.parametrize('emotion,strength,selected', [
+    ('喜び', 'strong', 'とてもうれしかった'), ('不安', 'weak', '少し不安だった'),
+    ('不安', 'strong', 'とても不安だった')])
+def test_bodily_degree_does_not_set_the_selected_feeling_degree(body, plain, emotion, strength, selected):
+    memo = f'研修で初めてまとめ役を任された直後、{body}。'
+    draft = '期待と責任感から引き受けたのですね。'
+    response = _ordinary(memo, draft, strength, emotion)
+    assert '研修で初めてまとめ役を任された直後、' + plain in response
+    assert selected in response and '引き受け' not in response and '期待' not in response
+    assert _ordinary(memo, response, strength, emotion) == response
+    for other in ('妹が' + memo, 'もし' + memo, '「' + memo + '」と同僚から聞きました。'):
+        assert _ordinary(other, draft, strength, emotion) == draft

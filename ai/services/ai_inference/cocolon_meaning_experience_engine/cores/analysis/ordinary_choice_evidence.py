@@ -464,6 +464,73 @@ def _appraised_predicate(predicate):
     return _appraisal_predicates().get(predicate)
 
 
+# Keep the entire finite clause. In particular, 駅から is a place of
+# departure, not a reason; 友達に会いたかったから is a stated wish.
+_DAILY_REASON = re.compile(r'(?P<ground>[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,44}?(?:かった|った|した|いた|れた|たい|がある|がない))'
+                           r'(?:から|ので)')
+_DAILY_EDGE = '行動が分かれた理由'
+
+
+def _daily_action(action):
+    """Require the full argument and predicate, preserving polarity."""
+    from .intent_compiler import _PAST_ARGUMENT
+
+    actual = _SELF.sub('', action, count=1)
+    target = _PAST_ARGUMENT.match(actual)
+    if not target or target['case'] not in ('を', 'に', 'と') or len(actual) > 40:
+        return None
+    reading = _appraised_predicate(actual[target.end():])
+    if not reading or not _past_forms(action, ''):
+        return None
+    lemma, forms = reading
+    positive = not forms[0].endswith('なかった')
+    key = target[0] + lemma
+    if target['case'] == 'を' and forms[0] == '断った':
+        key, positive = target[0] + '引き受ける', False
+    elif target['noun'].endswith('への参加') and target['case'] == 'を' and forms[0] == '見送った':
+        key, positive = target['noun'].removesuffix('への参加') + 'に参加する', False
+    return key, positive, tuple(target[0] + form for form in forms)
+
+
+def _daily_choice(record, fields, self_passages, decision_passages, wishes):
+    """A written reason and independently recorded action, in one or two fields."""
+    if 'memo' not in fields:
+        return None
+    roots = []
+    for path in ('memo', 'memo_action'):
+        if path not in fields:
+            continue
+        field, original = fields[path]
+        text = original.strip()
+        if (field['source_role'] != 'ORIGINAL_INPUT' or field.get('fragment_is_complete_field') is False
+                or field['text'].strip() != text or not 1 <= len(text) <= 120):
+            return None
+        roots.append(dict(field=field['field'], quote=text))
+    thought = roots[0]['quote']
+    match = _DAILY_REASON.match(thought)
+    if not match:
+        return None
+    reason = match['ground']
+    if (_OTHER_ACTOR.search(reason) or _UNCERTAIN_CONTEXT.search(reason)
+            or _NONACTUAL_TIME.search(reason) or _NONACTUAL_ACTION.search(reason)
+            or re.search(r'なら|たら|だったら|と聞い|らしい|そうだ|聞いた話|と仮定', reason)
+            or not source_context_allows_finite_hints(_REASON_FORMS.sub('', reason))):
+        return None
+    rest = thought[match.end():].lstrip('、，, ')
+    if len(roots) == 2:
+        marker = (roots[0]['field'], match[0])
+        if rest or not (marker in self_passages or reason.endswith(('たい', 'たかった')) and marker in wishes):
+            return None
+        rest = roots[1]['quote']
+    if (roots[-1]['field'], roots[-1]['quote'].strip(_STOPS)) not in decision_passages:
+        return None
+    action = rest.rstrip('。．.')
+    reading = _daily_action(action)
+    if reading:
+        key, _, forms = reading
+        return WrittenChoice(record, tuple(roots), match[0], action, forms, 'daily_reasons', paired_topic=key)
+
+
 def _action_experience(text):
     """Keep a time written in the thought distinct from the time of the action."""
     timing = _WISH_TIME.match(text)
@@ -818,7 +885,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      self_passages=(), wish_passages=(), allow_wish_contrast=False, allow_role_in_setting=False,
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
-                     allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False):
+                     allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
+                     allow_daily_reasons=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -862,6 +930,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 and (linked := _linked_reply(record, fields, self_passages, decision_passages))):
             choices.append(linked)
             continue
+        if allow_daily_reasons and (daily := _daily_choice(record, fields, self_passages, decision_passages, wish_passages)):
+            choices.append(daily)
         all_sentences = []
         record_choices = []
         roots_by_path = {}
