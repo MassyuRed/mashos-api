@@ -2770,7 +2770,7 @@ def piece_output_schema(messages):
                 additionalProperties=False)
 
 
-def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=None):
+def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=None, token_lists=False):
     # The pinned Transformers prefix processor indexes a scores row with
     # this return value. Reuse large index tensors only within one row of
     # this forward, and only for an identical list of parser choices.
@@ -2781,8 +2781,11 @@ def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=Non
     def allowed(row, sent):
         if finished[row]:
             return list(eos)
-        if len(sent) > width:
-            token = int(sent[-1])
+        # The pinned LMFE wrapper materializes exactly this list for
+        # get_allowed_tokens. Validate the last token from the same copy.
+        history = sent.tolist() if token_lists else sent
+        if len(history) > width:
+            token = int(history[-1])
             if token not in previous[row] or token in invalid_tokens:
                 raise _PairDoesNotFit(started=True)
             if token in eos:
@@ -2800,7 +2803,8 @@ def _piece_pair_prefix(prefixes, width, eos, invalid_tokens, *, make_indices=Non
         # Piece has no extra blocked prose tokens. Its parser still runs
         # on every step. Never key by a free-text shortcut or a list id:
         # a changed schema state can change the legal continuations.
-        raw = prefixes[row](0, sent)
+        raw = (prefixes[row].token_enforcer.get_allowed_tokens(history).allowed_tokens
+               if token_lists else prefixes[row](0, sent))
         if len(raw) >= 4096:
             cached = last_large[row]
             if cached is not None and cached[0] == raw:
@@ -3218,7 +3222,9 @@ def _original_observation_record(record, scope):
 
 # Bound to ordinary Plus initial final/pre-question writers and one scoped history.
 # A changed writer uses the same normal single path until its paired output is checked.
+_PLUS_ONE_PAST_WRITER = '5147157f31798aafb215ed80b3e4013698d115c5289a05799383f4ad3be9e69b'
 _PLUS_INITIAL_WRITERS = {
+    _PLUS_ONE_PAST_WRITER: ('bound_field_and_answer_context.v1', None),
     # The alternate public instructions use a placeholder for the addressee.
     '951b8bcd91c49102dcd91abe1f39c38baed92769f3fb77d591421ee0081fa4c5': ('bound_field_and_answer_context.v1', None),
     'dc5865edd6bf119efdc06405b1c1cf4df5eedef6c190acaf06f5fcb5e2fbbc90': ('bound_field_and_answer_context.v1', 'PRE_QUESTION'),
@@ -3244,6 +3250,10 @@ def _plus_initial_pair_input(messages):
         keys.add('response_purpose')
     if version == 'scoped_initial_history.v4':
         keys.add('history_followup')
+        scopes.append('PAST_RECORD')
+    elif signature == _PLUS_ONE_PAST_WRITER:
+        # This writer carries exactly one original record in addition to
+        # the current one, without the scoped follow-up envelope.
         scopes.append('PAST_RECORD')
     return (type(material) is dict and set(material) == keys
         and material['schema_version'] == 'source_grounded_active_meaning.v1'
@@ -3535,7 +3545,10 @@ class _NaturalPairGate:
                 break
             size = len(group)
             remaining = until - time.monotonic()
-            if remaining <= 0 or not self.condition.wait_for(lambda: len(group) > size, min(.080, remaining)):
+            # Close an idle, solitary request sooner. Do not split a Plus
+            # cohort being collected while another foreground pass runs.
+            quiet = .025 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
+            if remaining <= 0 or not self.condition.wait_for(lambda: len(group) > size, min(quiet, remaining)):
                 break
 
     def submit(self, messages, seconds):
@@ -4338,7 +4351,7 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                 piece_json_parser(conversation, tokenizer_data.tokenizer_alphabet)) for conversation in messages]
             indices = partial(torch.tensor, dtype=torch.long, device=model.device)
             options.update(prefix_allowed_tokens_fn=_piece_pair_prefix(
-                prefixes, width, eos, invalid_json_tokens, make_indices=indices), eos_token_id=eos_ids)
+                prefixes, width, eos, invalid_json_tokens, make_indices=indices, token_lists=True), eos_token_id=eos_ids)
         try:
             with torch.inference_mode():
                 batch = {}
@@ -4497,7 +4510,22 @@ def load_generator(adapter, process_stop, *, weights_sha256=None, config_sha256=
                         authored_roots=_semantic_wire_authored_roots(logical) if compact_prefix else None)]
                 elif material.get('author_profile') in {OCCURRENCE_V6_PROFILE, OCCURRENCE_V7_PROFILE, OCCURRENCE_V8_PROFILE, *SOURCE_CUED_PROFILES} and material.get('author_phase') == 'RELATIONS':
                     format_options['logits_processor']=[_occurrence_greedy_relation_filter(allowed_prefix, prompt_tokens=prefix_offset)]
-            format_options['prefix_allowed_tokens_fn'] = private_prefix
+            if profile == 'piece' and qwen_9b:
+                # The lone Piece has the same source-bound token contract
+                # as one row of a batch. Keep its index cache local too.
+                stop_ids = tokenizer_data.eos_token_id
+                piece_prefix = _piece_pair_prefix([allowed_prefix], count,
+                    set(stop_ids if isinstance(stop_ids, list) else [stop_ids]), invalid_json_tokens,
+                    make_indices=partial(torch.tensor, dtype=torch.long, device=model.device), token_lists=True)
+
+                def single_piece_prefix(batch, sent):
+                    try:
+                        return piece_prefix(batch, sent)
+                    except _PairDoesNotFit:
+                        raise ValueError('semantic_prefix_constraint_violation') from None
+                format_options['prefix_allowed_tokens_fn'] = single_piece_prefix
+            else:
+                format_options['prefix_allowed_tokens_fn'] = private_prefix
             format_options['eos_token_id'] = tokenizer_data.eos_token_id
             generation_stage('decode')
         def decode_to(encoding, remaining):

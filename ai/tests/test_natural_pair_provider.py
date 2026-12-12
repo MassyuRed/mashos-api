@@ -399,6 +399,27 @@ class NaturalPairProviderTest(unittest.TestCase):
         self.assertEqual(calls, [(16, 124), (8, 124), (8, 124)])
         self.assertEqual([t.result()[0][0] for t in futures], [str(i) for i in range(16)])
 
+    def test_plus_one_past_has_exact_version_roles_and_order(self):
+        system = 'plus plain one history'
+        signature = hashlib.sha256(system.encode()).hexdigest()
+        material = writer('today')
+        material.update(source_context_version='bound_field_and_answer_context.v1')
+        prior = writer('last week')['records'][0]
+        prior['scope'] = 'PAST_RECORD'
+        both = material['records'] + [prior]
+        def eligible(rows, **extra):
+            value = dict(material, records=rows, **extra)
+            return provider._plus_initial_pair_input([{'content': system}, {'content': json.dumps(value)}])
+        with patch.object(provider, '_PLUS_ONE_PAST_WRITER', signature), patch.dict(
+                provider._PLUS_INITIAL_WRITERS, {signature: ('bound_field_and_answer_context.v1', None)}):
+            self.assertTrue(eligible(both))
+            for rows in (both[:1], both[::-1], both + [prior]):
+                self.assertFalse(eligible(rows))
+            self.assertFalse(eligible(both, history_followup={}))
+            self.assertFalse(eligible(both, response_purpose={'stage':'REFINED'}))
+            prior['active_fields'][0]['source_role'] = 'SUPPLEMENTAL_ANSWER'
+            self.assertFalse(eligible(both))
+
     def test_twenty_short_free_limits_and_fallback_preserve_deadline_and_order(self):
         compact = provider._COMPACT_FREE_WRITER_SHA256
         minimum = 9 * (1024 ** 3) // 2

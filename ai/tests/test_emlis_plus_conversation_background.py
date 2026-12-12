@@ -10,6 +10,19 @@ from test_emlis_q2_application import answer, run
 
 
 @pytest.mark.parametrize('memo,action,expected', [
+    ('引き受けるんじゃなかった。', '', '「引き受けるんじゃなかった」と思ったのは、どんな理由からですか？'),
+    ('地域のお祭りの受付を引き受けるんじゃなかった。', '', '「地域のお祭りの受付を引き受けるんじゃなかった」と思ったのは、どんな理由からですか？'),
+    ('友達の誘いを断るんじゃなかった。', '', '「友達の誘いを断るんじゃなかった」と思ったのは、どんな理由からですか？'),
+    ('あの仕事を引き受けなきゃよかった。', '', '「あの仕事を引き受けなきゃよかった」と思ったのは、どんな理由からですか？'),
+    ('発表会の出演を断らなければよかった。', '', '「発表会の出演を断らなければよかった」と思ったのは、どんな理由からですか？'),
+    ('引き受けたことを少し後悔しています。', '', '「引き受けたこと」を後悔しているのは、どんな理由からですか？'),
+    ('断ったことを後悔してる。', '', '「断ったこと」を後悔しているのは、どんな理由からですか？'),
+    ('予定を確認してから返事をすればよかった。', '', '返事をしたとき、予定のことは頭にありましたか？'),
+    ('週末の予定を見てから返事をすればよかったです。', '', '返事をしたとき、週末の予定のことは頭にありましたか？'),
+    ('予定を確認せずに即答してしまったことを後悔しています。', '', '返事をしたとき、予定のことは頭にありましたか？'),
+    ('仕事を引き受けたこと自体はよかった。でも、予定を確認せずに返事をしたことを後悔しています。', '',
+     '返事をしたとき、仕事と予定のどちらを優先するか考えていましたか？'),
+    ('予定を確認してから返事をすればよかった。', '土曜日の当番を引き受けた。', '返事をしたとき、予定のことは頭にありましたか？'),
     ('そのとき、胸が高鳴りました。', '合奏会で指揮者を任されました。',
      '「指揮者」と聞いて、どんなことをイメージしましたか？'),
     ('その瞬間、手が震えた。', 'バレー部の主将に指名された。',
@@ -110,6 +123,23 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
 
 
 @pytest.mark.parametrize('memo,action', [
+    ('練習時間が足りないから、伴奏を引き受けるんじゃなかった。', ''),
+    ('どうせ忙しくなるから引き受けなきゃよかった。', ''),
+    ('練習に間に合わなくなるので仕事を引き受けなきゃよかった。', ''),
+    ('友達との約束を守れなかったから当番を引き受けなきゃよかった。', ''),
+    ('引き受けるんじゃなかった。翌日も仕事だからです。', ''),
+    ('引き受けるんじゃなかった。', '理由は体調が悪かったからです。'),
+    ('引き受けるんじゃなかったとは思いません。', ''),
+    ('引き受けたことを後悔していません。', ''),
+    ('「当番を引き受けるんじゃなかった」と弟が言った。', ''),
+    ('妹が引き受けたことを後悔しています。', ''),
+    ('佐藤が当番を引き受けるんじゃなかった。', ''),
+    ('もし頼まれていたら断らなきゃよかった。', ''),
+    ('予定を確認してから返事をすればよかった。', '予定のことは考えず仕事を優先した。'),
+    ('予定を確認してから返事をすればよかった。返事をしたときは予定のことを忘れていた。', ''),
+    ('仕事を引き受けたこと自体はよかった。でも、予定を確認してから返事をすればよかった。', '仕事を優先すると決めていた。'),
+    ('仕事を引き受けたこと自体はよかった。でも、予定を確認してから返事をすればよかったそうです。', ''),
+    ('妹は仕事を引き受けたこと自体はよかった。でも、予定を確認せずに返事をしたことを後悔しています。', ''),
     ('そのとき、胸が高鳴りました。', '妹が合奏会で指揮者を任されました。'),
     ('そのとき、胸が高鳴りました。', '合奏会で指揮者を任されるかもしれません。'),
     ('そのとき、手が震えた。', 'バレー部の主将に指名された。みんなをまとめる役だと思った。'),
@@ -213,3 +243,50 @@ def test_pre_question_never_fills_in_the_missing_interpretation(memo, expected):
     assert response('PRE_QUESTION', draft) == expected
     assert response('PRE_QUESTION', expected) == expected
     assert response('REFINED', draft) == draft
+
+
+@pytest.mark.parametrize('memo,action,feeling,authored,draft,refined,skipped', [
+    ('引き受けるんじゃなかった。', '', '悲しみ', '週末に家族と過ごせなくなったからです。',
+     'もしも引き受けなかったらと、深い悲しみを抱えているのですね。',
+     '「引き受けるんじゃなかった」と思ったのは、週末に家族と過ごせなくなったからなのですね。悲しいお気持ちも、Emlisに伝わりました。',
+     '引き受けたことを悔やんでいて、悲しいのですね。'),
+    ('仕事を引き受けたこと自体はよかった。でも、予定を確認せずに返事をしたことを後悔しています。',
+     '', '悲しみ', 'そのときは予定のことを考えていませんでした。',
+     '仕事を引き受けた喜びと、予定の確認を忘れたことで後悔しているのですね。',
+     '返事をしたときは、予定のことを考えていなかったのですね。仕事を引き受けてよかったという思いも、Emlisは心に留めています。',
+     '仕事を引き受けたこと自体はよかったけれど、予定を確認せずに返事をしたことは後悔しているのですね。'),
+    ('予定を確認してから返事をすればよかった。', '土曜日の当番を引き受けた。', '不安',
+     '予定のことは頭にありましたが、当番を優先しました。',
+     '当番への責任から返事を遅らせてしまったことで、不安を感じたのですね。',
+     '予定は頭にあって、当番を優先したのですね。返事の前に予定を確かめておきたかったというお気持ちも、Emlisに伝わりました。',
+     '返事をする前に予定を確認しておけばよかったと思っているのですね。不安な気持ちも、Emlisに伝わりました。'),
+])
+@pytest.mark.parametrize('skip', (False, True))
+def test_regret_followup_preserves_the_answer_or_leaves_the_reason_open(
+        natural_questions, qdb, monkeypatch, memo, action, feeling, authored, draft, refined, skipped, skip):
+    from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
+
+    user, entry, _, _ = natural_questions(tier='plus', memo=memo)
+    details = json.dumps([dict(type=feeling, strength='medium')])
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo_action=$2, emotions=$3, emotion_details=$4 where id=$1',
+        [entry, action, [feeling], details])
+    calls = []
+
+    async def provider(request):
+        calls.append(json.loads(request.material_json))
+        return NaturalReply(draft, provider.model, request.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    start = run(owner.start(user, entry))
+    assert start['issued_count'] == 1 and run(owner.get(user, entry)) == start
+    if skip:
+        final = run(owner.action(user, start['thread_id'], action='skip', expected_revision=start['revision'],
+                                 idempotency_key='skip-regret', question_id=start['pending_question']['question_id']))
+    else:
+        final = run(answer(owner, user, start, authored))
+    assert [row['text'] for row in calls[-1]['current_answers']] == ([] if skip else [authored])
+    assert final['current_observation']['text'] == (skipped if skip else refined)
+    assert final['state'] == 'COMPLETED' and final['issued_count'] == 1 and final['pending_question'] is None
+    assert run(owner.get(user, entry)) == final and len(calls) == 2

@@ -360,3 +360,24 @@ def test_eight_pieces_keep_each_schema_and_split_on_low_memory(monkeypatch):
         finally:
             server.shutdown()
             thread.join(2)
+
+
+def test_piece_checks_the_same_copy_as_its_own_enforcer():
+    from types import SimpleNamespace
+    calls = []
+    def prefix(owner):
+        def get_allowed_tokens(history):
+            calls.append((owner, history))
+            return SimpleNamespace(allowed_tokens=[owner, 9, 0])
+        return SimpleNamespace(token_enforcer=SimpleNamespace(get_allowed_tokens=get_allowed_tokens))
+    allow = provider._piece_pair_prefix([prefix(1), prefix(2)], 2, {9}, {0},
+                                        make_indices=tuple, token_lists=True)
+    def ids(*values):
+        return SimpleNamespace(tolist=lambda: list(values))
+    assert allow(0, ids(7, 8)) == [1, 9]
+    assert allow(1, ids(3, 4)) == [2, 9]
+    assert allow(1, ids(3, 4, 2)) == [2, 9]
+    assert allow(0, ids(7, 8, 9)) == [9]
+    with pytest.raises(provider._PairDoesNotFit):
+        allow(1, ids(3, 4, 2, 1))
+    assert calls == [(1, [7, 8]), (2, [3, 4]), (2, [3, 4, 2])]
