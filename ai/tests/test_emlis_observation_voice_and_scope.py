@@ -267,3 +267,50 @@ def test_saved_reception_preserves_the_writers_reaction_before_any_question(
                   else '「指揮者」と聞いて、どんなことをイメージしましたか？')
         assert result['pending_question']['text'] == prompt
     assert run(owner.get(user, entry)) == result
+
+
+@pytest.mark.parametrize('memo,action,emotion,strength,asking,draft,expected', [
+    ('その直後、何となく寂しかった。', '先輩から「ありがとう」と言われました。', '悲しみ', 'medium', True,
+     '喜びと安心感の裏側で寂しさを感じたのですね。',
+     '先輩から「ありがとう」と言われた直後、何となく寂しかったのですね。'),
+    ('そのとき、複雑でした。', '同級生に勉強会に誘われました。', '悲しみ', 'weak', True,
+     '弱くても、その複雑さを感じています。', '同級生に勉強会に誘われたとき、複雑な気持ちだったのですね。'),
+    ('少し戸惑いました。', '先生に「次も来てね」と言われた。', '不安', 'medium', False,
+     '声をかけられた瞬間、温かさもあったのですね。',
+     '先生に「次も来てね」と言われたのですね。少し戸惑ったことも、Emlisに伝わりました。'),
+    ('来週の試験が心配です。', '', '不安', 'strong', True,
+     '試験を大切に思うからこそ準備をしているのですね。', '来週の試験がとても心配なのですね。'),
+    ('新しい学校のことを考えると不安です。', '', '不安', 'medium', True,
+     'その先が見えないからこそ、中程度の不安を感じているのですね。', '新しい学校のことを考えると、不安なのですね。'),
+    ('今の部署の雰囲気が気になっています。', '', '不安', 'medium', True,
+     '中程度の不安が揺れているのですね。', '今の部署の雰囲気が気になっているのですね。'),
+    ('配属先の人間関係が少し心配です。', '', '不安', 'strong', False,
+     '新しい人間関係の準備をしているのですね。ありのままの自分を認めてください。',
+     '配属先の人間関係が少し心配なのですね。Emlisは、その不安が少しでも和らぐといいなと思っています。'),
+    ('職場で残業を頼まれると、つい断れなくなってしまいます。', '', '不安', 'medium', False,
+     '辛かったですね。それでも残業を引き受けたのですね。',
+     '職場で残業を頼まれると、つい断れなくなってしまうのですね。不安な気持ちも、Emlisは受け止めています。'),
+    ('試合に参加するんじゃなかった。', '', '悲しみ', 'medium', False,
+     '中程度の悔しさを感じたのですね。', '「試合に参加するんじゃなかった」と思ったのですね。悲しい気持ちも、Emlisに伝わりました。'),
+])
+def test_initial_reception_never_supplies_the_answer_or_a_causal_link(
+        memo, action, emotion, strength, asking, draft, expected):
+    from cocolon_meaning_experience_engine.natural_reply import _receive_open_setting
+    current = dict(memo=memo, memo_action=action, emotions=[emotion],
+                   emotion_details=[dict(type=emotion, strength=strength)])
+    assert _receive_open_setting(current, draft, before_question=asking) == expected
+    assert _receive_open_setting(current, expected, before_question=asking) is None
+
+
+@pytest.mark.parametrize('memo,action,emotions', [
+    ('試験が不安です。まだ準備ができていないからです。', '', ['不安']),
+    ('試験が心配です。', '参考書を買った。', ['不安']),
+    ('試験が不安です。', '', ['不安', '喜び']),
+    ('そのとき、なぜか寂しかった。', '弟が先生から「また来てね」と言われた。', ['悲しみ']),
+    ('そのとき、少し不安でした。', 'もし委員を頼まれたら。', ['不安']),
+    ('友人が「参加するんじゃなかった」と言った。', '', ['悲しみ']),
+])
+def test_opening_repair_leaves_other_evidence_and_speakers_alone(memo, action, emotions):
+    from cocolon_meaning_experience_engine.natural_reply import _receive_open_setting
+    current = dict(memo=memo, memo_action=action, emotions=emotions)
+    assert _receive_open_setting(current, '準備の重みと安心感を感じました。', before_question=False) is None

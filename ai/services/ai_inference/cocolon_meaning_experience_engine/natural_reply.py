@@ -3990,11 +3990,70 @@ def _receive_written_request_scope(memo, visible):
     return None
 
 
-def _open_event_reception(memo):
-    """Keep a pre-question opening within the reported occasion and reaction."""
+_UNWRITTEN_RECEPTION = re.compile(
+    r'弱くても|重さ|重く|という事実|準備|受け止めてしま|ください|辛かっ|つらかっ|揺れて|悔しさ|'
+    r'挑戦|温かさ|裏側|違和感|安心感|よく分かります')
+_UNDO_CHOICE = re.compile(
+    r'(?:(?:[一-鿿々ァ-ヺー]{1,16}の){0,2}[一-鿿々ァ-ヺー]{1,16}(?:を|に))?'
+    r'(?:引き受ける|断る|選ぶ|決める|言う|答える|返信する|参加する|申し込む|約束する|辞める|やめる|送る)'
+    r'(?:んじゃ|べきじゃ|べきでは)なかった')
+
+
+def _receive_open_setting(original, visible, *, before_question):
+    """Keep an open concern separate from a presumed cause, plan or motive."""
+    from .emlis_question import (
+        _CONVERSATION_EVENT, _CONVERSATION_TIME, _PLUS_UNSPECIFIED_ENVIRONMENT,
+        _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY,
+    )
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if not (_PLUS_PREEMPTED_MEANING.search(visible) or _UNWRITTEN_RECEPTION.search(visible)
+            or (before_question and re.search(r'[。！？]\s*\S', visible))):
+        return None
+    memo = (original.get('memo') or '').strip().rstrip('。．.！!')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if action:
+        # Adjacent fields alone do not say when or why the feeling arose.
+        event = _CONVERSATION_EVENT.fullmatch(action)
+        if (not event or event['link'] or not action.endswith(('た', 'ました'))
+                or not source_context_allows_finite_hints(event['lead']) or re.search(r'[はがも]', event['lead'])):
+            return None
+        linked = _CONVERSATION_TIME.match(memo) or (event['quote'] and _QUOTED_WORD_REACTION.fullmatch(memo))
+        if before_question and not linked:
+            return None
+        return _open_event_reception(action + '。' + memo, separate_reaction=not linked)
+    selected = original.get('emotions')
+    if selected == ['悲しみ'] and _UNDO_CHOICE.fullmatch(memo):
+        degree = _selected_emotion_degree(original, '悲しみ')
+        return f'「{memo}」と思ったのですね。{degree}悲しい気持ちも、Emlisに伝わりました。'
+    if selected != ['不安']:
+        return None
+    degree = _selected_emotion_degree(original, '不安')
+    request = _REQUEST_BOUNDARY.fullmatch(memo)
+    if request and request['decline']:
+        opening = _open_event_reception(memo)
+        return opening if before_question else opening + f'{degree}不安な気持ちも、Emlisは受け止めています。'
+    setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch(memo)
+    if not setting:
+        return None
+    if setting['concern']:
+        lead = memo[setting.start('topic'):setting.start('concern')]
+        if lead.endswith(('少し', 'ちょっと', 'とても', 'すごく', 'かなり', '漠然と')):
+            degree = ''
+        if lead.endswith('考えると'):
+            lead += '、'
+        opening = f'{lead}{degree}{setting["concern"]}なのですね。'
+    else:
+        lead = memo[setting.start('topic'):].removesuffix('います').removesuffix('いる')
+        opening = f'{lead}いるのですね。'
+    return opening if before_question else opening + 'Emlisは、その不安が少しでも和らぐといいなと思っています。'
+
+
+def _open_event_reception(memo, *, separate_reaction=False):
+    """Preserve the reported occasion, timing and the writer's own reaction."""
     from .emlis_question import (
         _CONTRASTED_EVENT, _CONVERSATION_EVENT, _CONVERSATION_REACTION, _OPEN_REFLECTION, _REGRETTED_CHOICE,
-        _PENDING_CHOICE, _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY,
+        _PENDING_CHOICE, _QUOTED_WORD_REACTION, _REQUEST_BOUNDARY, _CONVERSATION_TIME,
     )
 
     source = memo.rstrip('。．.！!')
@@ -4049,6 +4108,9 @@ def _open_event_reception(memo):
     if event and len(clauses) == 1 and not event['link'] and event['ending'] in ('た', 'ました'):
         lead = lead[:event.start('ending')] + 'て、'
     lead = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ)(?=[はがも])', 'ご自身', lead)
+    when = _CONVERSATION_TIME.match(feeling)
+    if when and event and len(clauses) == 2 and event.end() == len(clauses[0]):
+        feeling = feeling[when.end():]
     feeling = re.sub(r'^(?:私|わたし|僕|ぼく|自分)は[、，,]?', '', feeling)
     for polite, plain in (('でした', 'だった'), ('戸惑いました', '戸惑った'), ('りました', 'った'),
                           ('しました', 'した'), ('ています', 'ている'), ('ありません', 'ない'), ('んです', ''), ('です', '')):
@@ -4057,7 +4119,15 @@ def _open_event_reception(memo):
             break
     if len(clauses) == 2:
         if event and event.end() == len(clauses[0]):
-            lead = lead.removesuffix(event['ending']) + 'て、'
+            lead = lead.removesuffix(event['ending'])
+            feeling = re.sub(r'複雑だった$', '複雑な気持ちだった', feeling)
+            if when:
+                lead += 'た' + when[0].removeprefix('その').rstrip('、，,') + '、'
+            elif separate_reaction:
+                feeling = re.sub(r'(不安|心配|複雑)だ?$', r'\1な', feeling)
+                return f'{lead}たのですね。{feeling}ことも、Emlisに伝わりました。'
+            else:
+                lead += 'て、'
         elif reaction['unexplained']:
             opening = lead + ('ね。' if lead.endswith('ました') else 'のですね。')
             return opening + f'{feeling}という気持ちを、Emlisは受け取りました。'
@@ -4204,24 +4274,15 @@ def preserve_plus_initial_separate_action(reply, request):
     current_only = (writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
                     and not material.get('past_user_records') and not re.search(r'もし|ならば|だったら', memo))
     if current_only:
-        before_question = writer.get('response_purpose', {}).get('stage') == 'PRE_QUESTION'
+        stage = writer.get('response_purpose', {}).get('stage', 'FINAL')
+        before_question = stage == 'PRE_QUESTION'
         received = _assigned_role_reception(memo, current, visible, before_question=before_question)
         if received:
             return replace(reply, text=received)
-        if (action and before_question and visible and
-                (_PLUS_PREEMPTED_MEANING.search(visible) or re.search(r'[。！？]\s*\S|重さ|という事実', visible))):
-            from .emlis_question import _CONVERSATION_EVENT, _QUOTED_WORD_REACTION
-
-            # The two fields identify the quoted words and the writer's
-            # reaction. The still-open question is what those words meant.
-            event = _CONVERSATION_EVENT.fullmatch(action)
-            if (event and event['quote'] and not event['link'] and event['ending'] != 'て'
-                    and _QUOTED_WORD_REACTION.fullmatch(memo.rstrip('。．.'))
-                    and source_context_allows_finite_hints(event['lead'])
-                    and not re.search(r'[はがも]', event['lead'])):
-                opening = _open_event_reception(action + '。' + memo)
-                if opening:
-                    return replace(reply, text=opening)
+        if stage in {'PRE_QUESTION', 'FINAL'}:
+            received = _receive_open_setting(current, visible, before_question=before_question)
+            if received:
+                return replace(reply, text=received)
     if current_only and (not action or separate):
         if (not action and current.get('emotions') == ['不安']
                 and writer.get('response_purpose', {}).get('stage', 'FINAL') == 'FINAL'):
@@ -5719,6 +5780,9 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
             role = _assigned_role_reception((original.get('memo') or '').strip(), original, visible)
             if role:
                 return replace(reply, text=role)
+            opening = _receive_open_setting(original, visible, before_question=False)
+            if opening:
+                return replace(reply, text=opening)
             received = _receive_standalone_joy(reply, original, visible)
             if received != reply:
                 return received

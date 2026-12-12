@@ -170,6 +170,33 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
+    # An intention stays in the future. An elapsed interval or a local
+    # path can accompany a standalone state without inventing a place.
+    ('free', '今日は疲れた。明日も頑張ろう', '', None, True),
+    ('plus', '練習が終わった。次は早く行こう', '', None, True),
+    ('free', '試験が終わった。来週はゆっくり休もう', '', None, True),
+    ('plus', '初めてここを歩いた。楽しかった！', '', None, True),
+    ('free', '今朝ここを走った。とても気持ちがいい', '', None, True),
+    ('free', '久しぶりに泳いだ\nちょっと疲れた', '', None, True),
+    ('plus', '三年ぶりに踊った\nとても嬉しかった！', '', None, True),
+    ('plus', '今日は疲れた。明日も頑張ろう', '', ['今日は疲れた。明日も頑張った'], False),
+    ('free', '練習が終わった。次は早く行こう', '', ['練習が終わった。次は早く行こうと思う'], False),
+    ('plus', '今日は疲れた。明日も頑張ろうか', '', None, False),
+    ('free', '今日は疲れた。明日も頑張ろうと聞いた', '', None, False),
+    ('plus', '仲間は疲れたそうだった。明日も頑張ろう', '', None, False),
+    ('free', '先生が言った。明日も頑張ろう', '', None, False),
+    ('plus', '今日は疲れた。明日も頑張ろう', '明日は仕事に行きます。', None, False),
+    ('plus', '今日は疲れた。明日も頑張ろうと', '', None, False),
+    ('free', '初めてここを歩いた。楽しかった！', '', ['初めて公園を歩いた。楽しかった！'], False),
+    ('plus', '初めてそこを歩いた。楽しかった！', '', None, False),
+    ('free', '初めてここを見た。楽しかった！', '', None, False),
+    ('plus', '初めてここを歩いた。それが楽しかった！', '', None, False),
+    ('free', '初めてここを歩いた。楽しかった？', '', None, False),
+    ('plus', '初めてここを歩いた。友人は楽しかった！', '', None, False),
+    ('free', '初めてここを歩いた。楽しかった！', '駅へ向かいました。', None, False),
+    ('plus', '久しぶりに泳いで\nちょっと疲れた', '', None, False),
+    ('free', '久しぶりに泳いだと聞いた\nちょっと疲れた', '', None, False),
+    ('plus', '久しぶりに泳いだ\nちょっと疲れた', '', ['久しぶりに泳いだ', 'とても疲れた'], False),
     # Only complete states can end with an ellipsis. Do not remove it,
     # turn indecision into a decision or supply a missing predicate.
     ('free', '仕事が終わった。今は眠たい', '', None, True),
@@ -188,9 +215,6 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '仕事が終わった。少し疲れて…', '', None, False),
     ('free', '仕事が終わった。今は…', '', None, False),
     ('plus', '仕事が終わった。何が不安…', '', None, False),
-    ('free', '今日は疲れた。明日も頑張ろう', '', None, False),
-    ('plus', '初めてここを歩いた。楽しかった！', '', None, False),
-    ('free', '久しぶりに泳いだ\nちょっと疲れた', '', None, False),
     # A plain past verb can end a diary line without changing the event,
     # the feeling in a later line or the author's paragraph order.
     ('free', '朝は海辺を歩いた\n今は少し眠い', '', None, True),
