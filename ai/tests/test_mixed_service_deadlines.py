@@ -500,7 +500,7 @@ def test_idle_addressed_history_keeps_busy_overlap_window(monkeypatch):
     for held, system in [(False, 'one'), (True, 'one'), (False, 'default')]:
         q.held = held
         gate._collect([([{'content': system}], None, None)], float('inf'))
-    assert timings == [.010, .080, .016]
+    assert timings == [.010, .080, .025]
 
 
 def test_mixed_public_free_turn_requires_cache_both_known_writers_and_plus_reserve(monkeypatch):
@@ -538,3 +538,31 @@ def test_public_plus_requires_long_rows_and_matched_shapes_or_one_template(monke
     assert not can_share('history history unknown unknown', [1550, 1550, 1650, 1650])
     assert not can_share('short short short', [1400, 1400, 1400])
     assert not can_share('history history', [1400, 1400])
+
+
+def test_interleaved_free_plus_keeps_ordinary_free_cohort(monkeypatch):
+    q = provider._GenerationQueue(foreground_deadlines=True, mixed_service_deadlines=True)
+    clock = [20.]
+    monkeypatch.setattr(provider.time, 'monotonic', lambda: clock[0])
+
+    def generate(*args, **kwargs):
+        raise AssertionError('collection only')
+
+    generate.natural_pair = None
+    gate = provider._NaturalPairGate(generate, q, .5, 60, float('inf'), lane='ordinary_free', max_rows=8)
+    group = [object()]
+
+    def wait(received, timeout):
+        # Alternating Free and Plus at 11 ms intervals puts the next
+        # Free row 22 ms away. Closing at 16 ms splits 5 rows into 1 + 4.
+        if len(group) < 5 and timeout >= .022:
+            clock[0] += .022
+            group.append(object())
+            return received()
+        clock[0] += timeout
+        return False
+
+    monkeypatch.setattr(gate.condition, 'wait_for', wait)
+    gate._collect(group, 20.5)
+    assert len(group) == 5
+    assert clock[0] < 20.18

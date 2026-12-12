@@ -3656,7 +3656,7 @@ class _NaturalPairGate:
             remaining = until - time.monotonic()
             # Close an idle, solitary request sooner. Do not split a Plus
             # cohort being collected while another foreground pass runs.
-            quiet = .016 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
+            quiet = .025 if size == 1 and not (self.collect_before_lock and self.gpu_lock.held) else .080
             # An isolated addressed history request previously bypassed
             # collection. Keep the full overlap window when the GPU is busy.
             if (self.collect_before_lock and size == 1 and not self.gpu_lock.held
