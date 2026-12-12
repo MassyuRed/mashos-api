@@ -32,6 +32,9 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
+    if choice.kind == 'action_reaction':
+        # The complete action is already named in this sentence.
+        return context + '。'
     if choice.paired_topic:
         return context + ('、' if choice.kind == 'availability_reason' else '。') + action + '。'
     if choice.setting:
@@ -176,13 +179,43 @@ def _feeling_contrast(choices, records):
     return common, difference, label, (f'{a}の記録にある{x}', f'{b}の記録にある{y}')
 
 
+def _appraisal_key(state):
+    return (state.removesuffix('です').replace('でした', 'だった').replace('嬉し', 'うれし')
+            .replace('こわ', '怖').replace('辛', 'つら'))
+
+
+def _action_experience_contrast(topic, choices, records, scenes):
+    from .ordinary_choice_evidence import _action_experience, _WISH_TIME
+
+    states = [_action_experience(c.condition)[1]['state'] for c in choices]
+    keys = [_appraisal_key(s).replace('しました', 'した').replace('なりました', 'なった')
+            .replace('疲れました', '疲れた').replace('落ち着きました', '落ち着いた') for s in states]
+    if keys[0] == keys[1]:
+        return None
+    # Keep the time attached to the appraisal. Neither a timestamp nor a
+    # temporal phrase in one field can date the other field's action.
+    first, second = [c.condition if _WISH_TIME.match(c.condition) else state
+                     for c, state in zip(choices, states, strict=True)]
+    criterion = f'一方では「{first}」、もう一方では「{second}」と書いています。'
+    selections = [records[c.record][1] for c in choices]
+    if all(selections) and selections[0] != selections[1]:
+        x, y = (_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in selections)
+        comparison = f'「{first}」と書いた記録には{x}が、「{second}」と書いた記録には{y}があります。'
+        if len(comparison) <= 160:
+            criterion = comparison
+    if len(criterion) > 160:
+        return None
+    description = criterion + f'{topic}ことは、二つの記録に共通しています。'
+    scenes = [(c.roots, c.condition, scene[2]) for c, scene in zip(choices, scenes, strict=True)]
+    return f'{topic}二つの記録での感じ方', criterion, description, '同じ行動を記した場面での感じ方の違い', scenes
+
+
 def _action_appraisal(topic, choices, records, scenes):
     """Keep the evaluation and the act separate even if they name the same activity."""
     from .ordinary_choice_evidence import _ACTION_APPRAISAL, _SELF
 
     states = [_ACTION_APPRAISAL.fullmatch(_SELF.sub('', c.condition, count=1))['state'] for c in choices]
-    normalized = [s.removesuffix('です').replace('でした', 'だった').replace('嬉し', 'うれし')
-                  .replace('こわ', '怖').replace('辛', 'つら') for s in states]
+    normalized = [_appraisal_key(s) for s in states]
     left, right = choices
     title = f'{topic}ことへの気持ちと行動'
     if left.forms != right.forms:
@@ -254,6 +287,8 @@ def _paired_context(mode, topic, choices, records, scenes):
         return None
     if mode == 'action_appraisal':
         return _action_appraisal(topic, choices, records, scenes)
+    if mode in ('timed_appraisal', 'action_reaction'):
+        return _action_experience_contrast(topic, choices, records, scenes)
     if mode == 'availability_reason':
         targets = [_named_choice_object((c.condition, c.action, c.forms, '')) for c in choices]
         if (not all(targets) or targets[0][0] != targets[1][0] or not _short_text(targets[0][0], 24)
@@ -460,7 +495,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
                                   allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False,
-                                  allow_action_appraisal=False, pending_appraisals=()):
+                                  allow_action_appraisal=False, allow_action_experience=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -521,7 +556,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    self_passages=self_passages, wish_passages=wish_passages,
                                    allow_wish_contrast=allow_wish_contrast, allow_role_in_setting=allow_role_in_setting,
                                    decision_passages=decision_passages & self_passages,
-                                   allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal):
+                                   allow_paired_context=allow_paired_context, allow_action_appraisal=allow_action_appraisal,
+                                   allow_action_experience=allow_action_experience):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
