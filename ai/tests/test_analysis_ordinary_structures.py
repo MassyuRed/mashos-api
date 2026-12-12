@@ -259,6 +259,98 @@ SETTING_DECISIONS = (
     ('仕事では、予定が詰まっていた日も、私は依頼を引き受けました。', ''),
     ('私生活では、予定が詰まっていた日は、私は依頼を断りました。', ''),
 )
+AVAILABILITY_REASONS = (
+    ('時間に余裕があったから', '資料の確認を引き受けた'),
+    ('時間に余裕がなかったから', '資料の確認を断った'),
+)
+EVENT_STATES = (
+    ('発表の前は緊張していた', '資料を説明した'),
+    ('発表の前は落ち着いていた', '資料を説明した'),
+)
+
+
+@pytest.mark.parametrize(('records', 'variant'), (
+    *((AVAILABILITY_REASONS, variant) for variant in (
+        'written', 'polite', 'one_field', 'reverse_decision', 'reordered', 'no_link', 'finished', 'other_factor',
+        'other_object', 'same_decision', 'no_contrast', 'other_person', 'reported', 'wish', 'planned',
+        'observed', 'not_done', 'uncertain', 'disputed', 'partial', 'category')),
+    *((EVENT_STATES, variant) for variant in (
+        'written', 'plain', 'polite', 'negative', 'other_event', 'other_time', 'other_object',
+        'other_person', 'no_contrast', 'same_state', 'observed', 'reported', 'unknown', 'disputed',
+        'partial', 'category', 'unequal_action', 'no_action', 'missing_strength')),
+))
+def test_paired_context_never_turns_an_independent_state_into_a_cause(records, variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    reason = records == AVAILABILITY_REASONS
+    for i, (row, (thought, action)) in enumerate(zip(snapshot['members'], records, strict=True)):
+        if i == 0:
+            thought = ({
+                'polite': '時間に余裕がありましたから',
+                'no_link': '時間に余裕があった',
+                'finished': '時間に余裕があったから。',
+                'other_factor': '体力に余裕があったから',
+                'uncertain': 'たぶん時間に余裕があったから',
+            } if reason else {
+                'polite': '発表の前は、緊張していました。',
+                'plain': '発表の前は緊張してた',
+                'other_event': '練習の前は緊張していた',
+                'other_time': '発表の後は緊張していた',
+                'same_state': '発表の前は落ち着いていました',
+            }).get(variant, thought)
+            thought = {'reported': '人から聞いた話では、' + thought,
+                       'no_contrast': records[1][0]}.get(variant, thought)
+            action = {
+                'other_object': action.replace('資料', '予定'), 'other_person': '先輩が' + action,
+                'same_decision': '資料の確認を断った', 'no_action': '', 'unequal_action': '資料を説明しなかった',
+                'wish': '資料の確認を引き受けたかった', 'not_done': '資料の確認を引き受けなかった',
+                'planned': '資料の確認を引き受けることにした',
+                'polite': '私は資料の確認を引き受けました。' if reason else '私は資料を説明しました。',
+            }.get(variant, action)
+        if variant == 'one_field':
+            thought, action = thought + action, ''
+        if variant == 'negative':
+            action = ('資料を説明しませんでした', '資料を説明しなかった')[i]
+        if variant == 'reverse_decision':
+            action = records[1 - i][1]
+        feeling, strength = ('不安', 'strong') if not i else ('平穏', 'medium')
+        row['original'].update(memo=thought, memo_action=action, category=['生活' if i and variant == 'category' else '仕事'],
+                               emotions=[feeling], emotion_details=[dict(type=feeling, strength=strength)])
+    if variant == 'reordered':
+        snapshot['members'].reverse()
+    if variant == 'missing_strength':
+        snapshot['members'][0]['original']['emotion_details'] = []
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for field in material['fields']:
+        quote = field['text'][:3] if variant == 'partial' else field['text']
+        modes = ('RECORDED', 'PERSON_WISH') if variant == 'disputed' else ('RECORDED',)
+        nodes.append(dict(node_id=f"n{field['field']}",
+            perspective='OBSERVED_INTERACTION' if variant == 'observed' else 'SELF',
+            units=[dict(source_mode=mode, unknowns=['未確定'] if variant == 'unknown' else [],
+                        evidence=[dict(field=field['field'], quote=quote)]) for mode in modes]))
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('setting_decision'))
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('paired_context'))
+    if variant not in ('written', 'plain', 'polite', 'negative', 'one_field', 'reverse_decision', 'reordered', 'missing_strength'):
+        assert not entries
+        return
+    entry, = entries
+    assert entry['visible']['scope'] == 'across_records'
+    description = entry['visible']['description']
+    if reason:
+        assert '資料の確認を引き受けた理由にも、断った理由にも、時間に余裕があるかどうかが関わっています。' in description
+        expected = '断り、なかったときは引き受けました。' if variant == 'reverse_decision' else '引き受け、なかったときは断りました。'
+        assert description.endswith(expected)
+    elif variant == 'missing_strength':
+        assert '緊張していた' in description and '落ち着いていた' in description
+        assert '不安' not in description and '穏やかさ' not in description
+    else:
+        assert '発表の前' in description and '強い不安' in description and '穏やかさ' in description
+        assert '理由' not in description and 'ため' not in description
+        assert ('資料を説明しなかったこと' if variant == 'negative' else '資料を説明したこと') in description
 
 
 @pytest.mark.parametrize('variant', (
@@ -684,6 +776,8 @@ def test_a_repeated_wish_only_coexists_with_a_separately_attested_action(variant
 
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
+    ('paired_context', AVAILABILITY_REASONS, '本人が「から」で行動の理由を明記した場合と、'),
+    ('paired_context', EVENT_STATES, '本人が「から」で行動の理由を明記した場合と、'),
     ('setting_decision', SETTING_DECISIONS, '同じ条件での場面による違いを比べます。'),
     ('role_in_setting', ROLE_IN_SETTING, '同じ場での役割の捉え方と、本人が実際にしたことを記録ごとに照合します。'),
     ('mixed_feelings', MIXED_FEELINGS, '複数の感情はそれぞれの強さと組にして比べます。'),
@@ -775,6 +869,10 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert axis['description'] == ('どちらも予定が詰まっていた日でしたが、依頼への対応は異なりました。'
                                            '仕事では引き受け、私生活では断りました。')
             assert {n['title'] for n in saved['meta']['nodes']} == {'仕事では依頼を引き受けました', '私生活では依頼を断りました'}
+        if reading == 'paired_context':
+            expected = {a if records == AVAILABILITY_REASONS else t for t, a in records}
+            assert {n['title'] for n in saved['meta']['nodes']} == expected
+            assert ('引き受けた理由' in axis['description']) == (records == AVAILABILITY_REASONS)
         if reading == 'feeling_contrast':
             assert '朝の記録には喜びが、夜の記録には不安が' in axis['description']
             assert {n['title'] for n in saved['meta']['nodes']} == {'朝の記録にある喜び', '夜の記録にある不安'}
@@ -787,7 +885,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert saved['meta']['edges'][0]['explanation'] == difference
         for thought, action in records:
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
-            if reading == 'setting_decision':
+            if reading == 'paired_context':
+                expected = '時間に余裕があったときは引き受け、なかったときは断りました。' if records == AVAILABILITY_REASONS else '資料を説明したこと'
+            elif reading == 'setting_decision':
                 expected = '予定が詰まっていた日'
             elif reading == 'role_in_setting':
                 expected = thought.split('進行役は')[1].split('だと')[0]
@@ -830,6 +930,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('feeling_contrast', 'mixed_feelings'),
     ('mixed_feelings', 'role_in_setting'),
     ('role_in_setting', 'setting_decision'),
+    ('setting_decision', 'paired_context'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
         monkeypatch, prior_reading, fresh_reading):
@@ -860,6 +961,8 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
         records = MIXED_FEELINGS + ROLE_IN_SETTING
     if fresh_reading == 'setting_decision':
         records = ROLE_IN_SETTING + SETTING_DECISIONS
+    if fresh_reading == 'paired_context':
+        records = SETTING_DECISIONS + EVENT_STATES
     snapshot = source_snapshot(len(records), tier='plus')
     for row, (thought, action) in zip(snapshot['members'], records, strict=True):
         row['original'].update(memo=thought, memo_action=action)

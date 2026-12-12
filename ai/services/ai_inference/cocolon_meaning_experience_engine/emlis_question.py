@@ -887,22 +887,64 @@ _REQUEST_BOUNDARY = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
     r'(?:(?P<scope>仕事|職場|会社|学校|プライベート|私生活)で(?:は)?[、，,]?)?'
     r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生|人)(?:に|から))?'
-    r'(?:(?P<object>仕事|当番|手伝い|残業|休日出勤|進行役|幹事)を)?'
-    r'(?:頼まれると|頼まれたら)[、，,]?(?:なぜか|どうしても|つい|いつも)?'
-    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります|なくなってしまう|なくなってしまいます)|断ることができない)|'
+    r'(?:(?:急な|追加の|週末の)?(?P<object>仕事|当番|手伝い|残業|休日出勤|進行役|幹事)を)?'
+    r'(?P<event>頼まれ|誘われ)(?:ると|たら)[、，,]?(?:なぜか|どうしても|つい|いつも|なかなか|どうも)?'
+    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります|なくなってしまう|なくなってしまいます)|断ることができない|'
+    r'断り(?:にくい|づらい)(?:です)?)|'
     r'(?P<accept>引き受け(?:てしまう|てしまいます|ちゃう|ちゃいます))|'
     r'(?P<rule>引き受け(?:るものだ|ないといけない|るべきだ))と'
     r'(?P<thought>思う|思っている|思っています|思っていた|思っていました|思った|思いました))')
+_DECISION_STATE = (
+    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
 _PENDING_CHOICE = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
     r'(?P<choice>(?:[一-鿿々ァ-ヺー]{1,12}の){0,3}(?:[一-鿿々ァ-ヺー]{1,18}|誘い|手伝い)'
     r'(?:を(?:(?:引き受け|続け|やめ|辞め|受け)(?:る|よう)|断る|断ろう|選ぶ|選ぼう)|'
     r'に(?:(?:参加|応募)(?:する|しよう)|行く|行こう|申し込む|申し込もう|出る|出よう)))'
-    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
+    + _DECISION_STATE)
+
+# Keep a whole self-directed choice, including an addressee, place or time.
+# A second option is only admitted when the writer has separated it explicitly.
+_DECISION_VERB = (
+    r'(?:する|しよう|行く|行こう|来る|来よう|帰る|帰ろう|休む|休もう|歩く|歩こう|買う|買おう|'
+    r'会う|会おう|話す|話そう|送る|送ろう|断る|断ろう|書く|書こう|働く|働こう|'
+    r'(?:伝え|始め|続け|やめ|辞め|引き受け|受け|変え|出|見)(?:る|よう))')
+_OPTION_END = re.compile(_DECISION_VERB + '$')
+_UNBOUND_OPTION = re.compile(
+    r'は|が|も|ので|から|ため|たら|なら|仮に|例えば|たとえば|という|そうだ|けど|けれど|'
+    r'か(?:[一-鿿]|$)|らしい|と言|って言|と聞|の話|どう|どこ|どちら|どっち|どれ|どの|どんな|何|いつ|誰|だれ')
+_DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{1,40}?' + _DECISION_VERB
+_DAILY_DECISION = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
+    rf'(?:(?P<first>{_DECISION_OPTION})か[、，,]\s*)?(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
+
+
+def _pending_decision(text, *, replay=False):
+    existing = _PENDING_CHOICE.fullmatch(text)
+    if existing:
+        # 何時に行く asks about time, not whether to go. Still bind any
+        # question that was already issued with this wording.
+        if not replay and re.search(r'誰|何', existing['choice']):
+            return None
+        return existing
+    decision = _DAILY_DECISION.fullmatch(text)
+    if not decision or decision['choice'] == decision['first']:
+        return None
+    for option in (decision['first'], decision['choice']):
+        if not option:
+            continue
+        # Test the subject and qualifiers separately from the conjugated ending
+        # (e.g. the も in 休もう is not a topic marker).
+        lead = _OPTION_END.sub('', option)
+        if not lead or _UNBOUND_OPTION.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead):
+            return None
+    return decision
 
 
 def _choice_question(request, choice, categories):
     if choice:
+        if choice.re is _DAILY_DECISION and choice['first']:
+            return f'「{choice["first"]}」か「{choice["choice"]}」かを決めるとき、何を大事にしたいですか？'
         if choice['choice'].endswith('う'):
             return f'{choice["choice"]}かどうか、決めるうえで何が気になっていますか？'
         return f'「{choice["choice"]}」かどうか、決めるうえで何が気になっていますか？'
@@ -915,7 +957,13 @@ def _choice_question(request, choice, categories):
         past = request['thought'].endswith('た')
         focus = f'「{request["rule"]}」と{"思った" if past else "思う"}のは'
     elif request['decline']:
-        focus = '断れないと感じるのは'
+        state = request['decline'].removesuffix('です') if request['decline'].startswith('断り') else '断れない'
+        focus = f'{state}と感じるのは'
+        if request['event'] == '誘われ':
+            person = request['person']
+            return focus + (f'、{person}からのお誘いだからですか？' if person and person != '人' else '、どんな理由からですか？')
+        if not work and request['person'] not in (None, '人') and request['decline'].startswith('断り'):
+            return focus + f'、{request["person"]}からの頼まれごとだからですか？'
     else:
         focus = '引き受けてしまうのは'
     return focus + ('、仕事の頼まれごとだからですか？' if work else '、どんな理由からですか？')
@@ -982,7 +1030,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                   _CONVERSATION_REACTION.fullmatch(spans[-1].raw_text) if len(spans) == 2 else None)
     asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
     request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
-    choice = _PENDING_CHOICE.fullmatch(first) if len(spans) == 1 else None
+    choice = _pending_decision(first, replay=not respect_control) if len(spans) == 1 else None
+    if request and request['event'] == '誘われ' and (not request['decline'] or request['object']):
+        return None
     role = None
     if len(spans) == 2:
         role = _ASSIGNED_ROLE_RESPONSE.fullmatch(first + '。' + memo if linked else memo)

@@ -32,6 +32,8 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
+    if choice.paired_topic:
+        return context + ('、' if choice.kind == 'availability_reason' else '。') + action + '。'
     if choice.setting:
         return choice.roots[0]['quote'].rstrip('。．.') + '。'
     if choice.kind == 'wish_action':
@@ -174,6 +176,58 @@ def _feeling_contrast(choices, records):
     return common, difference, label, (f'{a}の記録にある{x}', f'{b}の記録にある{y}')
 
 
+def _paired_context(mode, topic, choices, records, scenes):
+    """Contrast only the distinction actually expressed in the two original pairs."""
+    from .ordinary_choice_evidence import _AVAILABILITY_REASON, _EVENT_STATE
+    from .semantic_admission import _named_choice_object
+
+    left, right = choices
+    categories = [records.get(c.record, (None, ()))[0] for c in choices]
+    if not all(categories) or set(categories[0]) != set(categories[1]):
+        return None
+    if mode == 'availability_reason':
+        targets = [_named_choice_object((c.condition, c.action, c.forms, '')) for c in choices]
+        if (not all(targets) or targets[0][0] != targets[1][0] or not _short_text(targets[0][0], 24)
+                or left.forms == right.forms):
+            return None
+        present = [_AVAILABILITY_REASON.fullmatch(c.condition)['state'] in ('あった', 'ありました') for c in choices]
+        if present[0] == present[1]:
+            return None
+        target = targets[0][0]
+        accepted = present[0] == ('引き受けた' in left.forms)
+        yes, no = ('引き受け', '断りました') if accepted else ('断り', '引き受けました')
+        title = f'{target}を引き受けるかどうか'
+        criterion = f'{target}を引き受けた理由にも、断った理由にも、{topic}があるかどうかが関わっています。'
+        description = criterion + f'{topic}があったときは{yes}、なかったときは{no}。'
+        return title, criterion, description, f'{topic}があったときとなかったとき', scenes
+    # The independent action need not have happened at the time named in
+    # the thought. Make no temporal or causal link between the two fields.
+    actions = []
+    for choice in choices:
+        action = _action_text(choice)
+        # しました also ends in した. Match the complete polite ending first.
+        ending = max((form for form in choice.forms if action.endswith(form)), key=len, default=None)
+        if not ending:
+            return None
+        actions.append(action.removesuffix(ending) + choice.forms[0])
+    states = [_EVENT_STATE.fullmatch(c.condition)['state'] for c in choices]
+    normalized = [re.sub(r'て(?:いました|た)$', 'ていた', state.removesuffix('です').replace('でした', 'だった'))
+                  for state in states]
+    if actions[0] != actions[1] or normalized[0] == normalized[1]:
+        return None
+    title = f'{topic}の様子と共通する行動'
+    criterion = f'{topic}の様子を、一方では「{states[0]}」、もう一方では「{states[1]}」と書いています。'
+    selections = [records[c.record][1] for c in choices]
+    if all(selections) and selections[0] != selections[1]:
+        x, y = (_join_feelings([_feeling_phrase(*item) for item in selection]) for selection in selections)
+        comparison = f'{topic}の様子を「{states[0]}」と書いた記録には{x}が、「{states[1]}」と書いた記録には{y}があります。'
+        if len(comparison) <= 160:
+            criterion = comparison
+    description = criterion + f'{actions[0]}ことは、二つの場面で共通しています。'
+    scenes = [(c.roots, c.condition, scene[2]) for c, scene in zip(choices, scenes, strict=True)]
+    return title, criterion, description, f'{topic}の様子の違い', scenes
+
+
 def _structure(comparison, choices, records=None):
     from .semantic_admission import _primary_structure_text_key
 
@@ -185,7 +239,16 @@ def _structure(comparison, choices, records=None):
         if not _short_text(action, 52) or not _short_text(context, 78):
             return None
         scenes.append((choice.roots, action, _reading(choice)))
-    if comparison:
+    if comparison and choices[0].paired_topic:
+        mode, topic = comparison
+        paired = _paired_context(mode, topic, choices, records, scenes)
+        if not paired:
+            return None
+        title, criterion, description, label, scenes = paired
+        connection = ('CONTEXT_CONTRAST', label)
+        different_actions = mode == 'availability_reason'
+        scope = 'across_records'
+    elif comparison:
         mode, topic = comparison
         actions = [scene[1] for scene in scenes]
         different_actions = mode not in ('wish_contrast', 'feeling_contrast') and len(set(actions)) == 2
@@ -322,7 +385,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
                                   allow_wish_contrast=False, allow_feeling_contrast=False, allow_mixed_feelings=False,
-                                  allow_role_in_setting=False, allow_setting_decision=False):
+                                  allow_role_in_setting=False, allow_setting_decision=False, allow_paired_context=False):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -335,7 +398,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     if allow_feeling_contrast:
         for row in source_material.get('records', ()):
             selection = _selected_feelings(row)
-            if selection and (allow_mixed_feelings or len(selection) == 1):
+            # A missing strength cannot supply a feeling comparison. The
+            # original statements and category can still support a pair.
+            if allow_paired_context or (selection and (allow_mixed_feelings or len(selection) == 1)):
                 records[row['record']] = row.get('selected_categories'), selection
     field_text = {number: text for number, text, *_ in source.fields}
     source_fields = {field['field']: field for field in source_material['fields']}
@@ -374,7 +439,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_role_appraisal=allow_role_appraisal, allow_field_time=allow_field_time,
                                    self_passages=self_passages, wish_passages=wish_passages,
                                    allow_wish_contrast=allow_wish_contrast, allow_role_in_setting=allow_role_in_setting,
-                                   decision_passages=decision_passages & self_passages):
+                                   decision_passages=decision_passages & self_passages,
+                                   allow_paired_context=allow_paired_context):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -399,6 +465,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     occupied = set(consumed)
     topics, common, feelings = defaultdict(list), defaultdict(list), defaultdict(list)
     for choice in choices:
+        if choice.paired_topic:
+            topics[choice.kind, choice.paired_topic].append(choice)
+            continue
         if choice.setting:
             item = _named_choice_object((choice.condition, choice.action, choice.forms, ''))
             if item and _short_text(item[0], 24):
@@ -439,7 +508,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             used.update((left.record, right.record))
             break
     for choice in choices:
-        if (choice.role_appraisal is not None or choice.setting or choice.kind == 'wish_action'
+        if (choice.role_appraisal is not None or choice.setting or choice.paired_topic or choice.kind == 'wish_action'
                 or choice.record in used or choice.record in occupied
                 or (choice.record, choice.action, choice.condition) not in novel_paths):
             continue
