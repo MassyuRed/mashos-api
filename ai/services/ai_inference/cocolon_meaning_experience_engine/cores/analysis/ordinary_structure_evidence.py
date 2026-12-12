@@ -162,8 +162,8 @@ def _structure(comparison, choices):
 
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
-                                  allow_field_time=False):
-    from .ordinary_choice_evidence import ordinary_choices
+                                  allow_field_time=False, allow_shared_actor=False):
+    from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _primary_structure_origins, _primary_structure_text_key,
         _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
 
@@ -175,15 +175,22 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     source_fields = {field['field']: field for field in source_material['fields']}
     original_sentences = _semantic_display_sentences(source_material)
     blocked = defaultdict(list)
+    self_passages = set()
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
         if (node['perspective'] != 'SELF' or unit['source_mode'] in ('PERSON_WISH', 'DECIDED_PLAN')
                 or unit['unknowns']):
             blocked[field['field']].append(quote)
+        elif allow_shared_actor and (unit['source_mode'] == 'RECORDED'
+                or field['field_path'] == 'memo' and unit['source_mode'] == 'PERSON_JUDGMENT'):
+            self_passages.add((field['field'], quote.strip(_STOPS)))
+    if allow_shared_actor and blocked:
+        self_passages = {passage for passage in self_passages if passage[0] not in blocked}
 
     choices, novel_paths = [], set()
     for choice in ordinary_choices(source, source_material, allow_unpunctuated_reason=allow_unpunctuated_reason,
                                    allow_written_time=allow_written_time, allow_written_order=allow_written_order,
-                                   allow_role_appraisal=allow_role_appraisal, allow_field_time=allow_field_time):
+                                   allow_role_appraisal=allow_role_appraisal, allow_field_time=allow_field_time,
+                                   self_passages=self_passages):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

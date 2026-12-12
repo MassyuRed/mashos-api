@@ -249,6 +249,48 @@ class NaturalPairProviderTest(unittest.TestCase):
                     self.assertEqual({r[1]['X-Emlis-Batch-Size'] for r in responses}, {str(expected)})
                     self.assertEqual([r[2]['choices'][0]['message']['content'] for r in responses], names)
 
+    def test_sixteen_short_requests_keep_their_own_row_and_prompt(self):
+        self.start(500, compact_free_max_rows=16, ordinary_free_four=True)
+        with patch.object(provider, '_COMPACT_FREE_WRITER_SHA256', hashlib.sha256(b'short').hexdigest()):
+            names = [f'free-{idx}' for idx in range(16)]
+            barrier = threading.Barrier(len(names), timeout=4)
+            def send(name):
+                barrier.wait()
+                return self.post(name, system='short')
+            with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+                rows = list(pool.map(send, names))
+            self.assertEqual({row[0] for row in rows}, {200})
+            self.assertEqual({row[1]['X-Emlis-Batch-Size'] for row in rows}, {'16'})
+            self.assertEqual({int(row[1]['X-Emlis-Batch-Row']) for row in rows}, set(range(16)))
+            self.assertEqual([row[2]['choices'][0]['message']['content'] for row in rows], names)
+
+    def test_larger_short_free_prefill_bounds_and_oom(self):
+        compact = provider._COMPACT_FREE_WRITER_SHA256
+        minimum = 17 * (1024 ** 3) // 4
+        for count in range(13, 17):
+            for width in (588, 618, 640):
+                budget, options = provider._wide_free_options(count, width, compact, minimum)
+                self.assertLessEqual(count * (budget + width), 11264)
+                self.assertGreaterEqual(budget, 64)
+                self.assertLessEqual(count * options['prefill_chunk_size'], 4096)
+        for count, width, system, free in [(17, 588, compact, minimum), (16, 641, compact, minimum),
+                (16, 588, compact, minimum - 1), (16, 588, provider._ORDINARY_FREE_WRITER_SHA256, minimum)]:
+            with self.assertRaises(provider._PairDoesNotFit):
+                provider._wide_free_options(count, width, system, free)
+        calls = []
+        def generate(rows, end):
+            calls.append((len(rows), end))
+            if len(rows) > 8:
+                raise provider._PairDoesNotFit(started=True)
+            return [(str(row), 'stop') for row in rows]
+        self.generate.natural_pair = generate
+        gate = provider._NaturalPairGate(self.generate, threading.Lock(), .1, 210, float('inf'), max_rows=16)
+        futures = [concurrent.futures.Future() for _ in range(16)]
+        with patch.object(provider.time, 'monotonic', side_effect=range(100, 200)):
+            gate._run([(i, t, 310) for i, t in enumerate(futures)], 23)
+        self.assertEqual(calls, [(16, 124), (8, 124), (8, 124)])
+        self.assertEqual([t.result()[0][0] for t in futures], [str(i) for i in range(16)])
+
     def test_native_chunking_preserves_prefill_and_total_cache_envelopes(self):
         compact, ordinary = provider._COMPACT_FREE_WRITER_SHA256, provider._ORDINARY_FREE_WRITER_SHA256
         gib = 1024**3

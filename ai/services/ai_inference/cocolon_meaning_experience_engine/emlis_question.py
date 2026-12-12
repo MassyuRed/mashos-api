@@ -68,11 +68,15 @@ _PLUS_RECEIVED_TIME_LINK = (
 )
 # A physical response alone does not say what the new role meant to the writer.
 _PLUS_ROLE_RESPONSE = re.compile(
+    r"(?:(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*)?"
     r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
     r"(?:[^。！？、，,「」『』はがも\s]{1,26}?(?:で|の|から|に))?(?:初めて)?"
-    r"(?P<role>進行役|司会者?|案内役|まとめ役|代表|リーダー|進行係|案内係|責任者)を(?:頼まれ|任され))"
-    r"(?:た(?:とき|時|瞬間)(?:には|に|は)?|て)[、，,]?"
-    r"(?P<response>胸が高鳴(?:った|りました)|胸がどきどき(?:した|しました)|緊張で手が震え(?:た|ました))"
+    r"(?P<role>進行役|司会者?|案内役|まとめ役|世話役|代表|リーダー|責任者|"
+    r"(?:進行|案内|受付|記録|会計|連絡|発表|準備)(?:係|の?担当))"
+    r"(?:を(?:頼まれ|任され|依頼され)|に指名され))"
+    r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て)[、，,]?"
+    r"(?P<response>胸が高鳴(?:った|りました)|(?:胸|心臓)が(?:どきどき|ドキドキ)(?:した|しました)|"
+    r"(?:緊張で)?手が震え(?:た|ました))"
     r"[。．.]?"
 )
 _PLUS_RECEIVED_DATE_PREFIX = re.compile(r"^(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*")
@@ -116,6 +120,13 @@ _FUTURE_TOPIC = r"(?:先の未来|未来|将来|今後|これから|この先|(?
 _UNSPECIFIED_FUTURE = re.compile(
     rf"(?P<topic>{_FUTURE_TOPIC})(?:のこと)?(?:が|は|については?)"
     r"(?:まだ|少し|とても|ずっと|漠然と){0,2}不安(?:だから(?:だ|です|だと思う)|だ|です|なんです|がある)?"
+)
+_PLUS_UNSPECIFIED_ENVIRONMENT = re.compile(
+    r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?)?"
+    r"(?P<topic>(?:(?:明日|来週|来月|来年)からの)?(?:今の|新しい|初めての)?"
+    r"(?:(?:職場|学校|クラス|部署|チーム|部活)(?:の(?:環境|雰囲気|人間関係))?|環境|人間関係|役割))"
+    r"(?:のこと)?(?:が|は|については?)[、，,]?(?:少し|ちょっと|とても|すごく|かなり|漠然と)?"
+    r"不安(?:です|だ|なんです|があります|がある)?[。．.!！]?"
 )
 _THINKING_ABOUT_FUTURE = re.compile(
     rf"(?:(?P<topic>{_FUTURE_TOPIC})(?:のこと)?|先のこと)(?:を|について)(?:考えた|考えていた|考えました)"
@@ -527,6 +538,15 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
         return None
     original = thread.original
     focus = unspecified_concern_focus(original.normalized_current_input)
+    # A named setting is not yet the aspect the writer is worried about.
+    # Do not ask when another clause or field could already supply that detail.
+    fields = original.normalized_current_input
+    if (focus is None and thread.control.capability_snapshot == 'Q3_PLUS'
+            and not (fields.get('memo_action') or '').strip()):
+        setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
+        if setting:
+            focus = (setting[0].rstrip('。．.!！'), 'environment',
+                     f'「{setting["topic"]}」について、どんなことが不安ですか？')
     if focus is None:
         return None
     anchor, kind, prompt = focus
@@ -723,7 +743,8 @@ def _next_received_reaction(nucleus, event, source, source_spans, source_positio
 
 
 _EXPLICIT_OPEN_EXPERIENCE_REASON = re.compile(
-    r"その(?:理由|わけ|決め手)(?:は|が)[、，,]?[ \t　]*"
+    r"(?:その(?:理由|わけ|決め手)(?:は|が)|(?:なぜ|どうして)"
+    r"(?:なのか|(?P<action>そうした)のか|(?P<feeling>そう感じた)のか)(?:は|が)?)[、，,]?[ \t　]*"
     r"(?:(?:私|わたし|自分|僕|ぼく|俺|おれ)(?:でも|にも|には))?(?:まだ|よく|はっきり){0,2}"
     r"(?:分かりません|わかりません|分からない|わからない)(?:です)?"
 )
@@ -752,7 +773,8 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
     if len(spans) < 2:
         return None
     scene, uncertainty = spans[-2:]
-    if (not _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
+    open_reason = _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
+    if (not open_reason
             or any(_EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(span.raw_text) for span in spans[:-1])
             or memo[uncertainty.end_index:].strip('。．.！! \t　\r\n')
             or not re.fullmatch(r'[。．.]\s*', memo[scene.end_index:uncertainty.start_index])
@@ -771,7 +793,8 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
     feeling = (experienced.semantic_frame.modality == 'feeling'
                and experienced.kind in {'state', 'reaction', 'self_evaluation'})
     choice = experienced.semantic_frame.modality == 'fact' and _past_forms(scene.raw_text, '')
-    if not (feeling or choice):
+    if (not (feeling or choice) or (open_reason['action'] and not choice)
+            or (open_reason['feeling'] and not feeling)):
         return None
     action = fields.get('memo_action', '').strip().rstrip('。．.')
     if action:
@@ -855,9 +878,18 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             continue
         source = original.normalized_current_input[nucleus.source_fields[0]]
         if (plus_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
-                and not texts[1].strip() and nucleus.grounding_kind == "explicit"
+                and nucleus.grounding_kind == "explicit"
                 and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
             role = _PLUS_ROLE_RESPONSE.fullmatch(source.strip())
+            if role and texts[1].strip():
+                # A separate, completed action does not tell us what the role meant.
+                action = texts[1].strip().rstrip('。．.')
+                other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
+                if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
+                        or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
+                        or role['role'] in action or _WRITTEN_EXPERIENCE_CAUSE.search(action)
+                        or _PERSONAL_MEANING.search(action) or re.search(r'ために|ように|たい|気持ち|緊張|不安', action)):
+                    role = None
             if role and _plus_received_by_current_user(nucleus, role["event"]):
                 target = identity("emlis-target", original.envelope.envelope_id,
                                   nucleus.nucleus_id, "personal_role_image")

@@ -488,12 +488,14 @@ _SHORT_MEMO_PAST_WITH_ARGUMENT = re.compile(
     r'(?P<argument>[一-龥々ぁ-んァ-ヴー]{1,24}?)(?:を(?:見|消し)|には?入り)(?:ました|ませんでした)\Z')
 
 
-def _short_memo_written_argument(paragraph):
-    """Recognize complete literal paragraphs without supplying a narrator."""
+def _short_memo_written_argument(sentence):
+    """Recognize a complete written account without supplying a narrator."""
+    from cocolon_meaning_experience_engine.piece_v1c import _WRITTEN_ACCOUNT_END, _written_current_account
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
-    line = paragraph.removesuffix('。')
-    if (_DEPENDENT_START.search(line) or _REFERENCE.search(line)
+    line = sentence.removesuffix('。')
+    if (not line or re.search(r'[。！？!?「」『』"“”]', line)
+            or _DEPENDENT_START.search(line) or _REFERENCE.search(line)
             or _OMITTED_ACCOUNT_QUESTION.search(line) or _OMITTED_LEXICAL_SCOPE.search(line)
             or _has_unread_explicit_account_scope(line)):
         return None
@@ -505,7 +507,10 @@ def _short_memo_written_argument(paragraph):
     account = _SHORT_MEMO_PAST_WITH_ARGUMENT.fullmatch(line)
     if account:
         return account['argument']
-    from cocolon_meaning_experience_engine.piece_v1c import _written_current_account
+    # A prior sentence with its own written stop can supply context. Never
+    # use this broader finite-ending check to complete an unterminated line.
+    if _WRITTEN_ACCOUNT_END.search(sentence) and re.search(r'[一-龥々ァ-ヴ]', line):
+        return line
     # Only classify the ending. A punctuation mark used here is never
     # inserted into the saved or rendered paragraph.
     if (_written_current_account(line + '。')
@@ -515,12 +520,12 @@ def _short_memo_written_argument(paragraph):
 
 
 def saved_original_short_memo_piece(source: PieceSourceSnapshot):
-    """Retain complete short thought paragraphs before an independent action."""
+    """Retain a complete saved thought, with or without a separate action."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
     )
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
-    from piece_v2_content_policy import check_existing_detectors, validate_candidate_text
+    from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
     from piece_v2_contract import PieceContractError
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
@@ -528,21 +533,30 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot):
         return None
     try:
         _, parts, fields = _saved_field_bounds(source)
-        if len(fields) != 2:
+        if fields[0][0] != 'memo':
             return None
-        memo, action = (part.strip() for part in parts)
+        memo = parts[0].strip()
+        action = parts[1].strip() if len(fields) == 2 else ''
         paragraphs = tuple(line for raw in SAVED_PIECE_PARAGRAPH_BREAK.split(memo)
                            if (line := raw.strip()))
         if not paragraphs or all(line.endswith('。') for line in paragraphs):
             return None
-        arguments = tuple(_short_memo_written_argument(line) for line in paragraphs)
+        # Read each sentence independently, including the final one if the
+        # author omitted its stop. The artifact keeps every original block.
+        sentences = tuple(sentence.strip() for line in paragraphs
+                          for sentence in re.split(r'(?<=。)(?!$)', line))
+        if len(sentences) > ENVELOPES['short_essay'][2] or (not action and len(sentences) < 2):
+            return None
+        arguments = tuple(_short_memo_written_argument(sentence) for sentence in sentences)
+        if not all(arguments) or _role_bindings(memo):
+            return None
         # The other field has its own written object and finite action. A
         # reference across fields or repeated topic keeps its normal route.
         obj = re.search(r'([一-龥々ァ-ヴー]{1,24})[ \t　]*を', action)
-        if (any(not argument or argument in action for argument in arguments)
-                or (obj and obj[1] in memo and any(arg == line.removesuffix('。')
-                                                   for arg, line in zip(arguments, paragraphs)))
-                or _DEPENDENT_START.search(action) or _REFERENCE.search(action) or _role_bindings(memo)
+        if action and (any(argument in action for argument in arguments)
+                or (obj and obj[1] in memo and any(arg == sentence.removesuffix('。')
+                                                   for arg, sentence in zip(arguments, sentences)))
+                or _DEPENDENT_START.search(action) or _REFERENCE.search(action)
                 or _sentences(action, saved_paragraphs=True, allow_unpunctuated_account=True) != [action]
                 or not _is_unpunctuated_account(action.removesuffix('。'))):
             return None
