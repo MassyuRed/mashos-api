@@ -122,6 +122,7 @@ class AnalysisSource:
     feeling_circumstance_ranges: tuple[tuple[int, int], tuple[int, int]] | None = None
     feeling_circumstance_no_update: bool = False
     received_meaning_ranges: tuple[tuple[int, int], tuple[int, int]] | None = None
+    bound_setting_concern: bool = False
     # The saved reply excerpt locates an update. It is control, not evidence.
     direct_feeling_target: str | None = field(default=None, repr=False)
 
@@ -220,11 +221,19 @@ def analysis_received_answer_control(admitted):
     control = admitted.control
     questions = control.question_control_context
     question = questions.pending_question
-    if (question is None or question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
-            or questions.issued_questions != (question,) or len(admitted.answers) != 1
+    if (question is None or questions.issued_questions != (question,) or len(admitted.answers) != 1
             or control.interpretation_corrections):
         return None
-    return AnalysisReceivedAnswerControl(question, admitted.answers[0].source)
+    answer = admitted.answers[0].source
+    if question.decision.target_kind == 'PERSONAL_UNSPECIFIED_CONCERN':
+        from ...setting_concern import setting_concern_detail, _setting_question
+        setting = setting_concern_detail(admitted.original.normalized_current_input, answer.answer_text_private)
+        if (control.capability_snapshot not in {'Q3_PLUS', 'Q3_PREMIUM'} or not setting
+                or question.prompt_private != _setting_question(setting)):
+            return None
+    elif question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING':
+        return None
+    return AnalysisReceivedAnswerControl(question, answer)
 
 
 def _checked_received_answer(supplement, original):
@@ -241,7 +250,7 @@ def _checked_received_answer(supplement, original):
             or type(control.answer) is not SupplementalAnswerSource):
         raise AnalysisSourceError('analysis_supplement_binding_invalid')
     question, answer = control.question, control.answer
-    if (question.decision.target_kind != 'PERSONAL_RECEIVED_MEANING'
+    if (question.decision.target_kind not in {'PERSONAL_RECEIVED_MEANING', 'PERSONAL_UNSPECIFIED_CONCERN'}
             or answer.answer_id != supplement.source_id or answer.answer_text_private != supplement.text
             or answer.question_id != question.question_id or answer.thread_id != question.thread_id
             or answer.round_index != 1 or answer.original_source_ref != question.original_source_ref
@@ -253,6 +262,13 @@ def _checked_received_answer(supplement, original):
         original['id'], execution_mode='EMLIS_APPLICATION')
     if question.original_source_ref != freeze_text_source(request).envelope.envelope_id:
         raise AnalysisSourceError('analysis_supplement_binding_invalid')
+    if question.decision.target_kind == 'PERSONAL_UNSPECIFIED_CONCERN':
+        from ...setting_concern import setting_concern_detail, _setting_question
+        setting = setting_concern_detail(adapted, answer.answer_text_private)
+        if (not setting or question.prompt_private != _setting_question(setting)
+                or len(question.decision.affected_meaning_refs) != 1):
+            raise AnalysisSourceError('analysis_supplement_binding_invalid')
+        return {'bound_setting_concern': True}
     question_control = EmlisQuestionControlV1(question, (question.decision.target_ref,), 1,
         issued_questions=(question,), question_limit=3)
     thread = EmlisThreadInputV1(question.thread_id, question.original_source_ref, answers=(answer,),
@@ -263,9 +279,9 @@ def _checked_received_answer(supplement, original):
     except ValueError:
         # A saved question that cannot be proven by this isolated current
         # source remains subject to the ordinary supplement admission.
-        return None
+        return {'received_meaning_ranges': None}
     if anchors is None:
-        return None
+        return {'received_meaning_ranges': None}
     memo = adapted['memo']
     event, reaction = anchors
     event_start, reaction_start = memo.find(event), memo.find(reaction)
@@ -273,8 +289,8 @@ def _checked_received_answer(supplement, original):
     if (not 0 <= event_start < event_end <= reaction_start < reaction_end
             or memo.find(event, event_start + 1) != -1
             or memo.find(reaction, reaction_start + 1) != -1):
-        return None
-    return (event_start, event_end), (reaction_start, reaction_end)
+        return {'received_meaning_ranges': None}
+    return {'received_meaning_ranges': ((event_start, event_end), (reaction_start, reaction_end))}
 
 
 def _checked_feeling_circumstance(supplement, original, corrections):
@@ -529,7 +545,7 @@ def freeze_analysis_sources(request: AnalysisObservedMapRequest) -> AnalysisSour
                     child = replace(child, **_checked_feeling_circumstance(
                         supplement, original, member.interpretation_corrections))
                 if supplement.received_answer_control is not None:
-                    child = replace(child, received_meaning_ranges=_checked_received_answer(
+                    child = replace(child, **_checked_received_answer(
                         supplement, original))
                 sources.append(child)
                 children.append(child.envelope.envelope_id)
@@ -609,9 +625,15 @@ def emlis_analysis_source_request(request, *, owner_scope, original_record, as_o
         admitted, include_corrected=include_corrected_circumstance)
     if request.request_id != 'emlis-' + admitted.control.thread_id:
         circumstance = None
+    received = None
+    question = admitted.control.question_control_context.pending_question
+    if (question and question.decision.target_kind == 'PERSONAL_UNSPECIFIED_CONCERN'
+            and request.request_id == 'emlis-' + admitted.control.thread_id):
+        received = analysis_received_answer_control(admitted)
     answers = tuple(AnalysisSupplement(a.source.answer_id, owner_scope,
         original['id'], version, a.source.answer_text_private,
-        commitment(a.source.answer_text_private), circumstance_control=circumstance) for a in admitted.answers)
+        commitment(a.source.answer_text_private), circumstance_control=circumstance,
+        received_answer_control=received) for a in admitted.answers)
     member = AnalysisSavedRecord(owner_scope, original['id'], version,
         original_json, answers,
         interpretation_corrections=admitted.control.interpretation_corrections,

@@ -343,6 +343,7 @@ def _completed_timed_action(record, roots, condition, action, kind):
 
 
 _WISH_TIME = re.compile(r'^(?P<time>今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)(?:は|も)[、，, ]*')
+_REACTION_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|朝|昼|夜|夕方|午前|午後|休日|平日|週末)[、，,] *')
 
 
 def _wish_with_action(record, thought, action, *, allow_wish_contrast=False):
@@ -465,8 +466,44 @@ def _action_experience(text):
     body = _SELF.sub('', text[timing.end():] if timing else text, count=1)
     if timing and (appraisal := _ACTION_APPRAISAL.fullmatch(body)):
         return 'timed_appraisal', appraisal
-    if reaction := _ACTION_REACTION.fullmatch(body):
+    if not timing and (time := _REACTION_TIME.match(text)):
+        body = _SELF.sub('', text[time.end():], count=1)
+    if reaction := _ACTION_REACTION.fullmatch(_reaction_text(body)):
         return 'action_reaction', reaction
+
+
+def _reaction_text(text):
+    # A single final exclamation does not turn a completed reaction into
+    # a question. Keep the source and the quoted sentence unchanged.
+    return text[:-1] if text.endswith(('！', '!')) else text
+
+
+_PERSONAL_INTERACTION = re.compile(
+    r'(?P<person>友達|友人|親友|家族|父|母|兄|姉|弟|妹|子ども|子供|夫|妻|同僚|上司|先輩|後輩|先生|仲間|相手)'
+    r'と(?P<verb>話して|会って|電話して|相談して)')
+_INTERACTION_ENDINGS = {'話して': ('話した', '話しました'), '会って': ('会った', '会いました'),
+                        '電話して': ('電話した', '電話しました'), '相談して': ('相談した', '相談しました')}
+
+
+def _interaction_choice(record, thought, text, experience, action=None):
+    """Distinguish a companion in 友達と話して from the content of reported speech."""
+    if not experience or experience[0] != 'action_reaction':
+        return None
+    # The complete thought has already matched a bounded personal reaction.
+    # Accept only a named relationship and an affirmative verb in that clause.
+    topic = experience[1]['topic']
+    match = _PERSONAL_INTERACTION.fullmatch(topic)
+    if not match:
+        return None
+    forms = _INTERACTION_ENDINGS[match['verb']]
+    prefix = match['person'] + 'と'
+    roots, stated = (thought,), topic
+    if action is not None:
+        stated = action['quote'].strip(_STOPS)
+        if _SELF.sub('', stated, count=1) not in (prefix + forms[0], prefix + forms[1]):
+            return None
+        roots = (thought, action)
+    return WrittenChoice(record, roots, text, stated, forms, 'action_reaction', paired_topic=prefix + forms[0])
 
 
 def _memo_reaction(record, root):
@@ -475,7 +512,9 @@ def _memo_reaction(record, root):
 
     text = root['quote'].strip(_STOPS)
     experience = _action_experience(text)
-    if (not experience or experience[0] != 'action_reaction' or not source_context_allows_finite_hints(text)
+    if interaction := _interaction_choice(record, root, text, experience):
+        return interaction
+    if (not experience or experience[0] != 'action_reaction' or not source_context_allows_finite_hints(_reaction_text(text))
             or _UNCERTAIN_CONTEXT.search(text) or _OTHER_ACTOR.search(text) or _NONACTUAL_TIME.search(text)):
         return None
     written = experience[1]['topic']
@@ -519,7 +558,9 @@ def _paired_field_choice(record, thought, action=None, *, allow_action_appraisal
     experience = None
     if allow_action_experience and action is not None and (experience := _action_experience(text)):
         context = experience[1]
-    if (not context or not source_context_allows_finite_hints(text, stated)
+        if interaction := _interaction_choice(record, thought, text, experience, action):
+            return interaction
+    if (not context or not source_context_allows_finite_hints(_reaction_text(text) if experience else text, stated)
             or any(_UNCERTAIN_CONTEXT.search(part) or _NONACTUAL_TIME.search(part)
                    or _OTHER_ACTOR.search(part) for part in (text, stated))):
         return None

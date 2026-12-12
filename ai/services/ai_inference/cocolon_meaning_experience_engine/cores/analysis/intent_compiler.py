@@ -2522,6 +2522,20 @@ def _fragment(source, nucleus, plan=None, *, _protective_contrast=False):
     span = next((s for s in source.spans if s.span_id == span_id), None)
     if ref is None or span is None:
         return None
+    if (source.bound_setting_concern and source.envelope.source_role == 'SUPPLEMENTAL_ANSWER'
+            and len(source.evidence) == 1 and source.scoped_memo_range is None):
+        # Only the present feeling is asserted. Its entire uncertain object
+        # stays a single argument; it cannot generate a past event or cause.
+        from ...setting_concern import _SETTING_CONCERN_DETAIL
+        text = span.raw_text
+        detail = _SETTING_CONCERN_DETAIL.fullmatch(text)
+        if (detail and ref.field_path == 'memo' and ref.scalar_start == 0
+                and source_field_text(source, 'memo')[:ref.scalar_end] == text):
+            end = detail.start('degree') if detail['degree'] else detail.start('feeling')
+            return text, ref, ObservedProposition('SELF', (('が', text[:end - 1]),),
+                detail['feeling'] + 'だ', 'positive', 'feeling', 'current_input',
+                (('CONCERN_OBJECT', 0, end), ('FINITE_FEELING', end, len(text))),
+                result_state='CURRENT_FEELING')
     a, b = 0, len(span.raw_text)
     codes = nucleus.semantic_frame.attribute_codes
     compound = any('semantic_dependency:action_before_change' in n.semantic_frame.attribute_codes

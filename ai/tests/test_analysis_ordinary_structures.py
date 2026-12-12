@@ -1460,3 +1460,70 @@ def test_degree_words_stay_in_the_same_supported_comparison(tier, reading, befor
     assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
     assert result.coverage['mapped_count'] == 2
     assert all(part in plus_text and part in premium_text for part in (first, second))
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('before,after,action,common,check_time', [
+    ('友達と話して、少し安心した。', '友達と話して、とても寂しくなった。', '', '友達と話した', False),
+    ('私は友達と話して、少し安心しました。', '友達と話して、とても寂しくなった。',
+     '友達と話しました。', '友達と話した', False),
+    ('同僚と電話して少し安心した！', '同僚と電話してとても寂しくなった。', '', '同僚と電話した', False),
+    ('昨日、母と会って少し安心した。', '今日、母と会ってとても寂しくなった。', '', '母と会った', True),
+    ('昨日、映画を見て少し安心した！', '今日、映画を見てとても寂しくなった。', '', '映画を見た', True),
+    ('手紙を読んで少し安心した!', '手紙を読んでとても寂しくなった。', '手紙を読んだ。', '手紙を読んだ', False),
+])
+def test_shared_reaction_keeps_the_person_time_and_selected_feelings(tier, before, after, action, common, check_time):
+    snapshot = source_snapshot(2, tier=tier)
+    for row, thought, emotion, strength in zip(snapshot['members'], (before, after),
+                                              ('平穏', '悲しみ'), ('weak', 'strong'), strict=True):
+        row['original'].update(memo=thought, memo_action=action, category=['人間関係' if 'と' in common else '趣味'],
+                               emotions=[emotion], emotion_details=[dict(type=emotion, strength=strength)])
+    stage = _merge_snapshot(snapshot)
+    reading = 'action_experience' if action else 'memo_experience'
+    artifact = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading=reading)
+    result = core.build_semantic_stage(stage, response(stage, artifact))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    plus, text = map_projection_for_plan(projection, 'plus')
+    premium, premium_text = map_projection_for_plan(projection, 'premium')
+    assert result.coverage['mapped_count'] == 2
+    assert len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    for body in (text, premium_text):
+        assert common + 'ことは、二つの記録に共通しています。' in body
+        assert all(s in body for s in ('少し安心し', '少しの穏やかさ', 'とても寂しくなった', '強い悲しみ'))
+        assert all(s not in body for s in ('からです', 'ためです', '！。', '!。'))
+        if check_time:
+            assert '昨日、' in body and '今日、' in body
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('first,act', [
+    ('母が友達と話して少し安心した。', ''),
+    ('「友達と話して少し安心した」と聞いた。', ''),
+    ('友達と話して少し安心したらしい。', ''),
+    ('友達と話して少し安心した？', ''),
+    ('友達と話して少し安心した！？', ''),
+    ('明日、友達と話して少し安心した。', ''),
+    ('仮に友達と話して少し安心した。', ''),
+    ('同僚と話して少し安心した。', ''),
+    ('友達と電話して少し安心した。', ''),
+    ('友達と話してとても寂しくなりました！', ''),
+    ('友達と話して少し安心した。', '友達と話さなかった。'),
+    ('友達と話して少し安心した。', '母が友達と話した。'),
+    ('友達と話して少し安心した。', '友達と話したかった。'),
+    ('友達と話して少し安心した。', '同僚と話した。'),
+])
+def test_shared_reaction_rejects_unsupported_interactions(tier, first, act):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier=tier)
+    for row, thought, action, emotion in zip(snapshot['members'], (first, '友達と話してとても寂しくなった。'),
+                                            (act, ''), ('平穏', '悲しみ'), strict=True):
+        row['original'].update(memo=thought, memo_action=action, category=['人間関係'],
+                               emotions=[emotion], emotion_details=[dict(type=emotion, strength='strong')])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = [dict(node_id=f"n{f['field']}", perspective='SELF', units=[
+        dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=f['field'], quote=f['text'])])])
+        for f in material['fields']]
+    assert not ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('memo_experience'))
