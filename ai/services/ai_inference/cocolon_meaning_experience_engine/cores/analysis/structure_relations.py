@@ -69,10 +69,11 @@ _CITED_REFLECTION = re.compile(r'「(?P<citation>[^「」\r\n]{6,70})」と書�
 _EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
     r'(?:^|[、，。])\s*(?:仮に|もし(?!よければ|よろしければ|よかったら|差し支えなければ|可能なら)'
     r'(?=[^。！？?]{1,80}(?:[ただ]ら|なら|とすれば|場合))'
-    r'|次(?:回)?も同じ(?:場面|状況|立場|条件)(?:だったら|なら|だとしたら))'
+    r'|(?:次(?:回)?も|今度も|また)?同じ(?:場面|状況|立場|条件)(?:だったら|なら|だとしたら))'
     r'|(?:架空|仮想|仮定)の(?:場面|状況)'
     # 行こうとしたら can describe an actual attempt. 選ぶとしたら proposes an alternative.
-    r'|(?:(?<![よおこごそとのぼもろ])う|[くぐすつぬぶむるただ]|ない)と(?:したら|すれば)[、，,]'
+    r'|(?:(?<![よおこごそとのぼもろ])う|[くぐすつぬぶむるただ]|ない)と(?:したら|すれば)'
+    r'(?=[、，,]|[ \t　]*(?:何|なに|ど[うんれのこち]|いつ|誰|だれ))'
     r'|を想像したとき[、，]')
 
 
@@ -98,7 +99,10 @@ def choice_evidence_fields(material):
 
 _PAST_OCCASION = r"(?:初回|前回|先週|先月|去年|昨年|昨日|先日)"
 _ACTUAL_EVENT_INTRO = re.compile(
-    rf"^(?:(?:実際に(?:は|{_PAST_OCCASION}は)?|実際は|実際の経験では|私の実体験では)[、，,]?"
+    # Match the full introduction before the shorter 実際に. It describes
+    # the example, and must not become part of the reason in the diagram.
+    r"^(?:(?:実際にあったこと|実際の(?:話|経験)|(?:私の)?実体験)(?:ですが|だけど|を挙げると|では)[、，,]"
+    rf"|(?:実際に(?:は|{_PAST_OCCASION}は)?|実際は|実際の経験では|私の実体験では)[、，,]?"
     rf"|{_PAST_OCCASION}は?[、，,]実際に[、，,]?)")
 _EXPERIENCE_SUBJECT = r"(?:私|わたし|僕|ぼく|自分|俺)は"
 _EXPERIENCE_CAUSE = r"[^。、，,]{2,90}(?:ので|から|ため)[、，,]"

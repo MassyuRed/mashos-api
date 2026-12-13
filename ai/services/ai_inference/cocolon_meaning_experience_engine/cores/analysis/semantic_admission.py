@@ -4739,10 +4739,9 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         bound_answer = field['record'] in answer_records and (not is_merge or (
             field.get('fragment_is_complete_field') is True and (field['field'], quote) in leaf_answers))
         regular = field['field'] in regular_fields
-        case = _original_complete_choice(field, quote, sentences, allow_completed_answer=bound_answer) if regular else None
-        if case is None and bound_answer and (event := explicit_experience_passage(field)):
-            # Parse only the literal, expressly reported experience. The original
-            # field, PLAN evidence and stored answer stay complete below.
+        if bound_answer and (event := explicit_experience_passage(field)):
+            # 実体験ですが introduces the example, not a condition of the
+            # choice. Keep the full answer as evidence for both question lanes.
             event_field = dict(field, text=event)
             case = _original_complete_choice(event_field, event, _semantic_display_sentences(
                 {'fields': [event_field]}), allow_completed_answer=True)
@@ -4750,7 +4749,9 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
                 continue
             experiences[field['field']] = event
             quote = event
-        elif not regular:
+        elif regular:
+            case = _original_complete_choice(field, quote, sentences, allow_completed_answer=bound_answer)
+        else:
             continue
         if case is not None:
             choices[field['field']] = case
@@ -6738,7 +6739,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
         _v3_grounded_answer_wishes(material, nodes)
-        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation'):
+        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context'):
             _ground_written_answer_choices(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
@@ -6897,7 +6898,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8052,7 +8053,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context')
 
 
 def _ordinary_reading_options(reading):
@@ -8077,7 +8078,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                                            _ACTIVITY_VISIT, _REPLY_FORM, _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE,
                                            _SWAPPED_REASON_EDGE, _ROUTINE_RESULT, _ACTIVITY_STATE,
                                            _SCENE_REASON_EDGE, _scene_reason, _SCENE_REASON, _ACTIVITY_TIMING,
-                                           _DECISION_SETTING, _SCENE_THOUGHT_EDGE,
+                                           _DECISION_SETTING, _SCENE_THOUGHT_EDGE, _REQUEST_EVENT, _REQUEST_EDGE,
                                            _CARRY_OBJECT, _HELP_REPLY, _TRANSIT, _AVAILABLE_TIME, _saved_context_parts,
                                            _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
@@ -8296,7 +8297,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if not any(item['connection'] and item['connection'][1] in (_SCENE_REASON_EDGE, _SCENE_THOUGHT_EDGE)
                    for item in deliberations):
             deliberations = []
-    if not (deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
+    requests = []
+    if len({f['record'] for f in material['fields'] if f['field_path'] == 'memo' and len(f['text']) <= 120
+            and _REQUEST_EVENT.match(f['text'])}) >= 2:
+        requests = candidates('request_context')
+        if not any(item['connection'] and item['connection'][1] == _REQUEST_EDGE for item in requests):
+            requests = []
+    if not (requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
             or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete or linked or answered or replies or daily or repeated):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
@@ -8351,10 +8358,30 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     context_guidance = ('行動が同じ場合も異なる場合も、各記録にある思考と行動を組にして比べます。'
                         if any(c['connection'] and c['connection'][1] == _REPEATED_CONTEXT_EDGE for c in contexts)
                         else '同じ行動をした場面としなかった場面では、各記録にある思考と行動を組にして比べます。')
+    # A time-qualified wish and its opposite can also be parsed as two
+    # generic settings. Prefer the explicit contrast for the same evidence,
+    # keeping the older prompt available for saved and in-flight receipts.
+    def cited_fields(axis):
+        return frozenset((root['field'], root['quote']) for roots, _, _ in axis['scenes'] for root in roots)
+
+    prefer_wishes = False
+    if deliberations and contrast and contrast != wished:
+        wishes = {cited_fields(c) for c in contrast
+                  if c['connection'] == ('CONTEXT_CONTRAST', '同じ行動に対する気持ちの違い')}
+        # Defer only when every other comparison is still covered. In a
+        # mixed history this keeps the more specific feeling variants first.
+        prefer_wishes = bool(wishes) and all(
+            c in mixed or (c['connection'] and c['connection'][1] == _SCENE_THOUGHT_EDGE
+                           and cited_fields(c) in wishes)
+            for c in deliberations)
+    deliberation_guidance = (
+        'どんな状況で何を考え、どう行動したかを記録ごとに確かめます。'
+        '相手への影響の予想を実際の反応にせず、返事の保留を承諾や断りに変えません。')
     for reading, admitted, guidance in (
-        ('deliberation', deliberations and deliberations != scenes,
-         'どんな状況で何を考え、どう行動したかを記録ごとに確かめます。'
-         '相手への影響の予想を実際の反応にせず、返事の保留を承諾や断りに変えません。'),
+        ('request_context', requests,
+         '依頼と返事は同じ記録の中で結びつけます。相手の呼び方だけで同じ人とは決めません。'
+         '理由として書いたことと、その場で考えたことを分け、実際の返事を比べます。'),
+        ('deliberation', not prefer_wishes and deliberations and deliberations != scenes, deliberation_guidance),
         ('scene_reason', scenes and scenes != (situated or related or connected or contexts),
          '場面と本人が理由として書いた考えを分け、同じ記録で実際に選んだ行動と結びつけます。'
          '相手の気持ちや、別の状況ならどうするかは補いません。'),
@@ -8402,6 +8429,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         ('mixed_feelings', mixed and mixed != feelings, feeling_guidance + '複数の感情はそれぞれの強さと組にして比べます。'),
         ('feeling_contrast', feelings and feelings != contrast, feeling_guidance),
         ('wish_contrast', contrast and contrast != wished, contrast_guidance),
+        ('deliberation', prefer_wishes and deliberations != scenes, deliberation_guidance),
         ('wish_action', wished and wished != shared, wish_guidance),
         ('shared_actor', shared and shared != field_time,
          unpunctuated_guidance + timed_guidance + ordered_guidance + appraisal_guidance

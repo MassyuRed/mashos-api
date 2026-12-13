@@ -914,8 +914,133 @@ def _written_context_action(action):
         return modifier + lemma, not forms[0].endswith('なかった'), tuple(modifier + f for f in forms)
 
 
+# A short reply can omit its object only after a single, completed
+# request in the same entry. Never borrow a task from the other record.
+_REQUEST_EDGE = '頼まれたことと返事'
+_REQUEST_TARGET = (rf'(?:[一-鿿々ァ-ヺー]{{1,14}}'
+                   rf'|子ども|こども|お迎え|引っ越し|引越し|{_TASK_NOUN}|お?手伝い|見守り|付き添い|後片付け'
+                   r'|[一-鿿々]{1,8}(?:卸し|直し|渡し|出し|取り|付け))')
+_REQUEST_EVENT = re.compile(
+    rf'(?P<event>(?:(?:仕事|職場|会社|学校|家庭|家|私生活|プライベート)では?[、，, ]*)?'
+    rf'(?:(?:(?:職場|会社|学校|近所|部活|チーム)の)?(?:{_COMPANION}|店長|部長|課長|先生|顧客|お客さん)(?:から|に))?'
+    rf'(?P<target>{_REQUEST_TARGET}(?:の{_REQUEST_TARGET})?)を'
+    r'(?:頼まれ|依頼され)(?:た|ました))')
+_RESPONSE_FORMS = (
+    ('引き受けた', '引き受けました'), ('断った', '断りました'),
+    ('お断りした', 'お断りしました'), ('お引き受けした', 'お引き受けしました'),
+    ('予定を確認してから返事をしたいと伝えた', '予定を確認してから返事をしたいと伝えました'),
+    ('予定を確認したいと伝えた', '予定を確認したいと伝えました'),
+)
+_HELD_RESPONSE = re.compile(r'(?:返事|回答|返答)を(?:いったん|一旦|一度)?保留(?:した|しました)')
+
+
+@dataclass(frozen=True, slots=True)
+class _RequestReply:
+    event: str
+    target: str
+    thought: str
+    link: str
+    forms: tuple[str, str]
+    modifier: str
+
+
+# A book, a route or a task can be the object of a feeling. Do not
+# generalize this to arbitrary nouns before が: it could be someone
+# else's name and their experience rather than the writer's.
+_REQUEST_CIRCUMSTANCE = re.compile(
+    r'(?:(?:(?:暗い|狭い|遠い|慣れない|知らない)?(?:道|夜道|道順|場所|会場|道のり)|'
+    r'本|読書|音楽|料理|運転|撮影|掃除|旅行|勉強|スポーツ|英語|数字|計算|'
+    r'(?:(?:人前|みんなの前|大勢の前|舞台|会議)で)?'
+    r'(?:話す|歌う|発表する|説明する|進行する|運転する|教える|演奏する)(?:の|こと))'
+    r'が(?:(?:好き|苦手|心配|楽しみ|不安|負担)(?:だった|でした)|(?:怖|こわ|難し|楽し)かった(?:です)?)|'
+    r'(?:必要な|自分の|手元に)?(?:機材|道具|材料|設備|資格|資金|経験|車|免許|切符|チケット|資料)'
+    r'が(?:あった|なかった|足りなかった|ありました|ありませんでした))')
+
+
+def _request_reply(context, action):
+    request = _REQUEST_EVENT.match(context)
+    if not request or not source_context_allows_finite_hints(request[0]):
+        return None
+    target = request['target']
+    tail = context[request.end():]
+    if tail and not re.match(r'(?:。|(?:とき|時|日)は)', tail):
+        return None
+    thought = re.sub(r'^(?:。|(?:とき|時|日)は)[、，, ]*', '', tail)
+    link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
+    if thought:
+        # A thought alongside the reply is not automatically its motive.
+        # A prediction never establishes the other person's response.
+        reason = thought.removesuffix(link)
+        # A degree of availability modifies the circumstance. Preserve
+        # the original phrase, including 少し, in the explanation.
+        check = re.sub(r'^(?:少し|ちょっと)(?=(?:時間|余裕)が)', '', thought)
+        parts = _saved_context_parts(check)
+        if not ((parts and not parts[0] and parts[2] == bool(link))
+                or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
+                or _FORECAST.fullmatch(reason) or _CONSIDERED_OPTION.fullmatch(reason)):
+            return None
+        thought = reason
+    text = _SELF.sub('', action, count=1)
+    # A stated object must be the request's own target. A different
+    # person, a second task, an intention or an imagined reply fails here.
+    modifier = re.match(r'(?:その場で|すぐに|今回は)?', text)[0]
+    text = text[len(modifier):]
+    reply = re.sub(rf'^(?:{re.escape(target)}を|その依頼を|それを)', '', text)
+    # 予定を確認したいと伝えた records a completed speech act, not
+    # that the writer checked the schedule. Match the whole phrase.
+    if reply != text and reply.startswith('予定'):
+        return None
+    forms = next((f for f in _RESPONSE_FORMS if reply in f), None)
+    if not forms:
+        held = re.sub(rf'^{re.escape(target)}(?:については?|への|の)', '', text)
+        if not _HELD_RESPONSE.fullmatch(held):
+            return None
+        stem = re.sub(r'し(?:た|ました)$', '', held)
+        forms = (stem + 'した', stem + 'しました')
+    return _RequestReply(request[0], target, thought, link, forms, modifier)
+
+
+def _request_choice(record, roots, thoughts, events, memo_events):
+    from .semantic_admission import _semantic_qualification_spans
+
+    first, last = roots[0], roots[-1]
+    number = first['field']
+    memo = first['quote']
+    spans = _semantic_qualification_spans(memo)
+    if not spans or ''.join(spans) != memo or len(spans) > 3:
+        return None
+    if len(roots) == 2:
+        context, action = memo.strip(_STOPS), last['quote'].rstrip('。．.')
+        if (last['field'], action) not in events:
+            return None
+        selected = thoughts
+    else:
+        # Either a separately written reply or an explicit causal
+        # connective must delimit the final recorded action.
+        start = _REQUEST_EVENT.match(memo).end()
+        split = re.fullmatch(r'(.+?(?:ので|から))[、，, ]*([^。]{2,48})', memo[start:].rstrip('。．.'))
+        if split:
+            context, action = memo[:start] + split[1], split[2]
+        elif len(spans) >= 2:
+            context, action = ''.join(spans[:-1]).rstrip('。'), spans[-1].rstrip('。')
+        else:
+            return None
+        selected = memo_events
+    # The complete, contiguous original field is the evidence even
+    # when the two sentences were selected independently.
+    if ((number, memo.strip(_STOPS)) not in selected
+            and ((number, spans[-1].strip(_STOPS)) not in selected
+                 or not all((number, s.strip(_STOPS)) in thoughts for s in spans[:-1]))):
+        return None
+    reply = _request_reply(context, action)
+    if not reply:
+        return None
+    return WrittenChoice(record, tuple(roots), context, action, reply.forms,
+                         'request_context', paired_topic=reply.target)
+
+
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
-                      situated_context=False, scene_reason=False, deliberation=False):
+                      situated_context=False, scene_reason=False, deliberation=False, request_context=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -930,6 +1055,8 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
                 or field['text'].strip() != text or not 1 <= len(text) <= 120):
             return None
         roots.append(dict(field=field['field'], quote=text))
+    if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
+        return _request_choice(record, roots, thoughts, events, memo_events)
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
     bridge = _NEXT_THOUGHT.search(written) if linked_context else None
@@ -1410,7 +1537,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
-                     allow_scene_reason=False, allow_deliberation=False):
+                     allow_scene_reason=False, allow_deliberation=False, allow_request_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1464,7 +1591,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
                                         linked_context=allow_linked_context, related_context=allow_related_context,
                                         situated_context=allow_situated_context, scene_reason=allow_scene_reason,
-                                        deliberation=allow_deliberation)
+                                        deliberation=allow_deliberation, request_context=allow_request_context)
             if context:
                 choices.append(context)
         all_sentences = []

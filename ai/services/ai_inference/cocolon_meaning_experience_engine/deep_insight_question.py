@@ -792,7 +792,13 @@ def _stated_reason(anchor):
         return True
     if _NOT_DONE_END.search(anchor.quote) and re.search(r"(?:ので|だから|たくなくて|なくて|たため)", prefix + anchor.quote):
         return True
-    if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote))
+    if (reflection := _REFLECTION_END.search(anchor.quote)) and reflection["wish"]:
+        # 「楽しくて帰りたくなくなった」 already gives the trigger.
+        if re.search(r"ので|だったから|だから|[しらな]くて|疲れて|用事があって",
+                     prefix + anchor.quote[:reflection.start()]):
+            return True
+    if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
+         or _REFLECTION_END.search(anchor.quote))
             and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
         return True
@@ -837,7 +843,7 @@ def _reason_in_matching_record_field(anchor, sources):
         return False
     subject = _AUTHORED_REASON_SUBJECT.match(sentence.group())
     if not (anchor.start == 0 and (_practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor)
-                                   or _recorded_choice_question(anchor))) and (
+                                   or _recorded_choice_question(anchor) or _REFLECTION_END.search(anchor.quote))) and (
             subject is None or anchor.start > subject.end()):
         return False
     # Match the complete first-person statement in the other field of this record.
@@ -861,7 +867,8 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    choice = _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
+    choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
+              or _REFLECTION_END.search(anchor.quote))
     if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
@@ -922,6 +929,23 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             # The scene or person can be just before a clipped non-action.
             # Restore only a complete sentence whose predicate the quote touches.
             prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1].lstrip()
+            # A clipped 参加した can be the start of 参加したくなった.
+            # Keep the speaker, any negation and the evaluation together.
+            if prefix or tail:
+                sentence = prefix + quote + tail
+                for reflection in _REFLECTION_PREDICATE.finditer(sentence):
+                    if not reflection.start() < len(prefix + quote) <= reflection.end():
+                        continue
+                    if reflection.end() != len(sentence):
+                        # The continuation may deny or attribute that wish.
+                        return "quote_unbound"
+                    anchor = _bind_anchor(selected, sentence)
+                    if anchor is None or _state_reason_question(anchor) is None:
+                        return "quote_unbound"
+                    quote, tail, prefix = anchor.quote, "", ""
+                    break
+            if _REFLECTION_END.search(quote) and _state_reason_question(anchor) is None:
+                return "quote_unbound"
             if (prefix or tail) and (omitted := _NOT_DONE_END.search(prefix + quote + tail)):
                 if omitted.start() < len(prefix + quote):
                     anchor = _bind_anchor(selected, prefix + quote + tail)
@@ -1022,6 +1046,11 @@ def _record_alternative(plan):
 _WISH_STEM = r"(?:[しきぎえ見れべけびちりせめねげ出寝]|[てで休読飲住頼]み|楽しみ|[会買使思習笑歌言]い)"
 _WISH_END = re.compile(_WISH_STEM + r"た(?:い|かった)(?:です)?\Z")
 _UNWILLING_END = re.compile(_WISH_STEM + r"たく(?:ない|なかった)(?:です)?\Z")
+_REFLECTION_PREDICATE = re.compile(
+    rf"(?P<wish>{_WISH_STEM}たく(?P<negative>なく)?な(?:った|りました|ってきた|ってきました))"
+    r"|(?:(?P<alternative>[えけげせてねべめれ]ば)|[いえきくけげしせぜてでねへべぺめれっ]て|[んい]で)"
+    r"(?:よかった|良かった)(?:です)?")
+_REFLECTION_END = re.compile(rf"(?:{_REFLECTION_PREDICATE.pattern})\Z")
 _DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z")
 
 
@@ -1132,6 +1161,14 @@ def _state_reason_question(anchor):
     if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
     quote = anchor.quote
+    if reflection := _REFLECTION_END.search(quote):
+        if reflection["negative"]:
+            return "気持ちが変わったきっかけは何でしたか？"
+        if reflection["wish"]:
+            return "どんなことがきっかけで、そうしたくなりましたか？"
+        if reflection["alternative"]:
+            return "振り返ってそう思ったのは、どんな理由からですか？"
+        return "どんな点で、よかったと感じましたか？"
     if practice := _PRACTICE_END.search(quote):
         if practice.group().startswith("よう"):
             return "そう心がけるようになったきっかけは何でしたか？"
@@ -2082,6 +2119,13 @@ async def generate_question(prepared, sources, *, material, generate):
                             "決め手はその判断の理由であり、実際に行動したかは別です。"
                             "実行を前提にした問い、本人の判断と確認できない問い、"
                             "既に理由が分かっている問いはrejectにします。")
+    elif (plan.is_record_reason and not plan.condition and _REFLECTION_END.search(plan.quote)
+          and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\n気持ちが変わったきっかけや、振り返ってそう思う理由を尋ねる問いはREASONです。"
+                            "「したくなった」「すればよかった」を実行済みと扱う問い、本人以外の気持ちを"
+                            "本人に当てはめる問い、すでに理由が分かる問いはrejectにします。")
     elif (plan.is_record_reason and not plan.condition and (feeling := _feeling_reason_question(plan.anchor))
           and question.endswith(feeling)):
         source_guidance += ("\n引用した気持ちや変化のきっかけを尋ねる問いはREASONです。"
