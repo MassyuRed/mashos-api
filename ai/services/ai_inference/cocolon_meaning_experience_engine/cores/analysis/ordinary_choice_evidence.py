@@ -523,6 +523,7 @@ _COMPETING_EDGE = '二つの事情と選んだ理由'
 _REPEATED_REASON_EDGE = '同じ行動を選んだときの事情'
 _COMMON_REASON_EDGE = '同じ理由から選んだ二つの行動'
 _EVENT_SELECTION_EDGE = '同じ活動についての二つの選択'
+_SWAPPED_REASON_EDGE = '同じ二つの事情と選んだ理由の違い'
 _CONCESSION = re.compile(r'けれども?|けど|(?<=[ただすい])が(?=[、，,])')
 _NEXT_THOUGHT = re.compile(r'。 *(?:それでも|だけど|でも|しかし|けれども?|けど)[、，, ]*')
 _DIARY_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|先週|今週|前回|今回)(?:は|も|[、，,])[、，, ]*')
@@ -561,7 +562,7 @@ _CONVERSATION_WISH = re.compile(
     r'メンバー|みんな|皆|相手)と話し(?:たい|たかった)')
 
 
-def _context_parts(text, *, linked_context=False, related_context=False):
+def _context_parts(text, *, linked_context=False, related_context=False, situated_context=False):
     """Keep concessions in order. Only an explicit final connective names a reason."""
     linked = text.endswith(('ので', 'から'))
     body = text[:-2] if linked else text
@@ -579,7 +580,14 @@ def _context_parts(text, *, linked_context=False, related_context=False):
     if len(parts) > 2:
         return None
     clauses = [part.lstrip('、，, ') for part in parts]
-    for clause in clauses:
+    for index, clause in enumerate(clauses):
+        # An unfinished なくて may introduce either a reason or just
+        # another circumstance. Validate the state only at the end of the
+        # thought, and never upgrade this connective to an explicit cause.
+        if situated_context and not linked and index == len(clauses) - 1 and clause.endswith('なくて'):
+            if not clause.endswith(('がなくて', 'はなくて', 'が足りなくて', 'が取れなくて')):
+                return None
+            clause = clause[:-3] + 'なかった'
         if linked_context:
             # Check the complete predicate, but keep the original time and
             # colloquial wording in the evidence and on screen.
@@ -596,6 +604,7 @@ def _context_parts(text, *, linked_context=False, related_context=False):
                 or linked_context and re.match(r'[一-鿿々ァ-ヺー]{1,12}も', body)
                 or any(not _IMPERSONAL.fullmatch(s) and not (linked_context and _OTHER_CIRCUMSTANCE.fullmatch(s))
                        and not (related_context and _TASK_STATE.fullmatch(s))
+                       and not (situated_context and _ACTIVITY_STATE.fullmatch(s))
                        for s in re.split('[はが]', body)[:-1])
                 or re.search(r'とか|に聞い|と書い|が話し|が言っ|ようだった|間違|伝聞|と感じていた', body)
                 or _past_forms(body, '') and not body.endswith(('ていた', 'でいた', 'ていました', 'でいました'))
@@ -608,7 +617,11 @@ def _context_parts(text, *, linked_context=False, related_context=False):
 
 def _saved_context_parts(text):
     return (_context_parts(text) or _context_parts(text, linked_context=True)
-            or _context_parts(text, linked_context=True, related_context=True))
+            or _context_parts(text, linked_context=True, related_context=True, situated_context=True))
+
+
+def _context_separator(thought):
+    return '、' if thought.endswith(('ので', 'から', 'たくて', 'なくて')) else '。'
 
 
 # Compare participation only for a named event. Going to a venue is a
@@ -620,6 +633,13 @@ _NAMED_EVENT = (
     r'(?:会議|会合|研究会|読書会|講演会|懇親会|発表会|説明会|演奏会|交流会|食事会|飲み会|'
     r'勉強会|総会|打ち合わせ|打合せ|集まり|練習|稽古|研修|授業|講義|講座|'
     r'ミーティング|イベント|レッスン|セミナー|ワークショップ|部活|試合|式典|清掃)')
+_TASK_NOUN = (r'(?:引き?継ぎ|申し送り|受け渡し|受け取り|申し込み|待ち合わせ|手続き|段取り|片付け|'
+              r'打ち合わせ|送り迎え|帰り支度|買い出し|持ち帰り|移動|通勤|通学|通院|通所|帰省|受診|送迎)')
+_ACTIVITY_STATE = re.compile(
+    rf'(?:(?:{_NAMED_EVENT}|{_TASK_NOUN})(?:の(?:準備|支度|用意|段取り|予定|時間|開始時間|終了時間|こと))?|'
+    r'(?:薬|お薬|飲み薬|常備薬|食材|水|日用品|材料|燃料|切符|電池|在庫|手持ち|残り|交通費|残金)(?:の(?:残り|在庫))?)')
+_ROUTINE_RESULT = re.compile(
+    rf'(?P<name>{_TASK_NOUN})(?:を)?(?P<ending>した|しました|しなかった|しませんでした)')
 _ACTIVITY_VISIT = re.compile(
     rf'(?P<name>{_NAMED_EVENT}|[一-鿿々ァ-ヺー]{{1,12}}教室)'
     r'(?:(?P<visit>[にへ]行(?:った|きました))|を休(?:んだ|みました)|を欠席(?:した|しました))')
@@ -719,7 +739,7 @@ def _reply_form(action):
     return m['task'] + '引き受ける', m['polite'] != 'お断り', tuple(m['task'] + form for form in forms)
 
 
-def _context_action(action, topic=None, *, linked_context=True, related_context=True):
+def _context_action(action, topic=None, *, linked_context=True, related_context=True, situated_context=True):
     original = _written_context_action(action)
     if original and (topic is None or topic == original[0]):
         return original
@@ -730,6 +750,14 @@ def _context_action(action, topic=None, *, linked_context=True, related_context=
         return other
     if related_context and (reply := _reply_form(action)) and (topic is None or topic == reply[0]):
         return reply
+    if situated_context and (m := _ROUTINE_RESULT.fullmatch(_SELF.sub('', action, count=1))):
+        # Preserve the writer's optional particle. Do not treat an intention
+        # to go somewhere as evidence that the activity took place.
+        title = m['name'] + ('する' if m['name'] in ('移動', '通勤', '通学', '通院', '通所', '帰省', '受診', '送迎') else 'をする')
+        if (topic is None or topic == title) and source_context_allows_finite_hints(action):
+            positive = m['ending'] in ('した', 'しました')
+            endings = ('した', 'しました') if positive else ('しなかった', 'しませんでした')
+            return title, positive, tuple(m[0][:m.start('ending')] + e for e in endings)
 
 
 def _written_context_action(action):
@@ -751,7 +779,8 @@ def _written_context_action(action):
         return modifier + lemma, not forms[0].endswith('なかった'), tuple(modifier + f for f in forms)
 
 
-def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False):
+def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
+                      situated_context=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -799,7 +828,8 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
     elif len(roots) == 2:
         context, action = written.rstrip('、，, '), last['quote'].rstrip('。．.')
         if ((first['field'], context) not in thoughts or (last['field'], action) not in events
-                or not context.endswith(('ので', 'から')) and written != context):
+                or not context.endswith(('ので', 'から')) and written != context
+                and not (situated_context and context.endswith(('なくて', 'たくて')))):
             return None
     else:
         # Two independent clauses separated by a full stop, or a complete
@@ -817,11 +847,15 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
                          dict(field=first['field'], quote=first['quote'][separate.start(2):])]
         else:
             linked = re.fullmatch(r'(.{2,76}(?:ので|から))[、，, ]*(.{2,48})', written)
+            if situated_context and whole and not linked:
+                linked = re.fullmatch(r'(.{2,76}(?:なくて|たくて))[、，,] *(.{2,48})', written)
             if not (whole and linked and (_CONCESSION.search(linked[1]) or _parallel_action(linked[2]))):
                 return None
             context, action = linked.groups()
-    if (not _context_parts(context, linked_context=linked_context, related_context=related_context)
-            or not (read := _context_action(action, linked_context=linked_context, related_context=related_context))
+    if (not _context_parts(context, linked_context=linked_context, related_context=related_context,
+                           situated_context=situated_context)
+            or not (read := _context_action(action, linked_context=linked_context, related_context=related_context,
+                                            situated_context=situated_context))
             or _NONACTUAL_TIME.match(_SELF.sub('', action))):
         return None
     return WrittenChoice(record, tuple(roots), context, action, read[2], 'recorded_context', paired_topic=read[0])
@@ -1234,7 +1268,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
-                     allow_linked_context=False, allow_related_context=False):
+                     allow_linked_context=False, allow_related_context=False, allow_situated_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1286,7 +1320,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 choices.append(same)
         if allow_recorded_context:
             context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
-                                        linked_context=allow_linked_context, related_context=allow_related_context)
+                                        linked_context=allow_linked_context, related_context=allow_related_context,
+                                        situated_context=allow_situated_context)
             if context:
                 choices.append(context)
         all_sentences = []

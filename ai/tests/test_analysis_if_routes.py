@@ -1422,3 +1422,153 @@ def test_different_event_and_vocabulary_require_consistent_timing_and_action(con
         saved_at='2026-12-13T09:00:00+00:00').to_storage()
     restored = if_route.from_storage(saved, authenticated_owner_scope=OWNER)
     assert restored.to_storage() == saved and restored.bundle['epistemic_partition'] == 'USER_SAVED_INTENT'
+
+
+def _open_help_request():
+    return replace(request(count=3), constraints_confirmed=True,
+                   branch_intent=source('wish', '次に発表会の準備を頼まれたらどこまで手伝うかを自分で決めたい。'),
+                   constraints=(source('constraint', '友達との約束は動かしたくない。'),))
+
+
+@pytest.mark.parametrize('step, allowed', [
+    ('友達との約束の日程を別の日に変更します。', False),
+    ('友達との約束の時間を少しずらせるか相談します。', False),
+    ('友達との約束を変えてもいいか聞きます。', False),
+    ('友達との約束を変更できるかどうかを確認します。', False),
+    ('友達との約束の時間を短くして参加します。', False),
+    ('友達との約束をずらせるか聞きません。', True),
+    ('友達との約束を変える必要があれば、手伝いを断ります。', True),
+    ('友達との約束の時間はそのままにして、準備の時間を調整できるか確認します。', True),
+    ('家族との約束の時間をずらせるか相談します。', True),
+])
+def test_help_within_limits_does_not_make_the_named_promise_negotiable(step, allowed):
+    prepared = if_route.prepare_if_model_request(_open_help_request())
+    instruction = prepared.messages()[0]['content']
+    assert if_route._IF_OFFER_EXAMPLES in instruction and if_route._IF_OPEN_SELF in instruction
+    value = packet(prepared)
+    value['scenarios'][0]['nodes'][1]['text'] = step + '頼まれるたびに使える時間を先に調べます。'
+    actual = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert actual.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('choice, allowed', [
+    ('練習の後で会場にしばらく残って友達と話します。', False),
+    ('練習が終わったら仲間とお茶をしてから帰ります。', False),
+    ('練習後は現地に少しだけ残ります。', False),
+    ('練習後は会場に残らずに帰って、別の日に友達とお茶をします。', True),
+    ('練習の後はすぐ家に帰って、一人でお茶をします。', True),
+    ('練習前に友達とお茶をしてから会場に行きます。', True),
+])
+def test_a_stay_after_an_event_and_a_later_meeting_are_different(choice, allowed):
+    prepared = if_route.prepare_if_model_request(replace(
+        _practice_request(), constraints_confirmed=True,
+        constraints=(source('constraint', '練習の後はまっすぐ家に帰りたい。'),)))
+    value = _practice_routes(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = choice
+    actual = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert actual.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('field, feeling', [
+    ('frictions', '仲間と別れるときの気まずさ'),
+    ('unmodelled_factors', 'ほかの人に任せることへの申し訳なさ'),
+    ('unknown', '相手の失望が続くか分かりません。'),
+])
+def test_open_choices_do_not_assign_a_feeling_to_either_side(field, feeling):
+    prepared = if_route.prepare_if_model_request(_open_help_request())
+    value = packet(prepared)
+    row = value['scenarios'][2]
+    if field == 'unknown':
+        row['nodes'][2]['text'] = feeling
+    else:
+        row[field] = [feeling]
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.QUESTION_PENDING
+
+
+def test_stated_feelings_are_available_as_a_subject_for_consideration():
+    req = replace(_open_help_request(), branch_intent=source('wish', '断るときの気まずさについて考えたい。'))
+    prepared = if_route.prepare_if_model_request(req)
+    assert if_route._IF_OFFER_EXAMPLES not in prepared.messages()[0]['content']
+    value = packet(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = '気まずさを感じたときは、何を伝えるかを考えます。'
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.GENERATED
+
+
+@pytest.mark.parametrize('scope', ['community', 'daily'])
+def test_open_self_prompt_keeps_unfinished_sends_and_their_receipts_bound_to_old_wording(scope):
+    req = _open_help_request() if scope == 'community' else _practice_request()
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    assert messages[0]['content'].endswith(if_route._IF_OPEN_SELF)
+    messages[0]['content'] = messages[0]['content'].removesuffix(
+        if_route._IF_OPEN_SELF).removesuffix(if_route._IF_OFFER_EXAMPLES)
+    prior = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(prior, packet(prior) if scope == 'community' else _practice_routes(prior))
+    assert if_route.prepare_if_model_request(req, response=receipt) == prior
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    stored = if_route.admit_if_model_response(prior, receipt).artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+@pytest.mark.parametrize('intent', [
+    '次に発表会の準備を頼まれたらどこまで手伝うかにかかわらず断りたい。',
+    '準備は手伝いたくない。どこまで頼まれたか整理したい。',
+    '集まりで自分から話すことが少ない理由を考えたい。',
+])
+def test_open_help_examples_do_not_override_an_already_made_decision(intent):
+    req = replace(_open_help_request(), branch_intent=source('wish', intent))
+    prepared = if_route.prepare_if_model_request(req)
+    assert if_route._IF_OFFER_EXAMPLES not in prepared.messages()[0]['content']
+
+
+@pytest.mark.parametrize('lead', ['普段から、', 'ふだんも', '日ごろは、', '日常でも、'])
+def test_same_future_choice_with_a_different_habit_word_is_not_a_different_self(lead):
+    prepared = if_route.prepare_if_model_request(_open_help_request())
+    value = packet(prepared)
+    first, second, _ = value['scenarios']
+    first['nodes'][1]['text'] = '手伝える時間を伝えます。いつも、先に予定を入れた人との時間を守ります。'
+    second['nodes'][1]['text'] = '日程を確認します。' + lead + '先に予定を入れた人との時間を守ります。'
+    actual = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert actual.status is EngineStatus.QUESTION_PENDING and actual.artifact is None
+
+
+@pytest.mark.parametrize('helping', [True, False])
+def test_display_leaves_the_verdict_with_the_person_and_preserves_the_original_steps(helping):
+    req = _open_help_request() if helping else _practice_request()
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    if helping:
+        actions = ('友達との約束を守り、手伝える時間を区切って参加する。',
+                   '友達との約束を変えず、興味がある作業を申し出る。',
+                   '友達との約束を優先し、ほかの人と分担して進める。')
+        habits = ('時間内で何ができるかを伝える。', '興味のある作業から選ぶ。', '手伝える人と話し合って分担する。')
+        steps = [action + 'ふだんは、友達の時間を確保してから、' + habit for action, habit in zip(actions, habits)]
+    else:
+        steps = ['集合前に話せないか友人を誘う。日頃も、話せる時間を先に取る人になる。',
+                 '練習の準備を一緒にしようと誘う。日頃も、いつもの予定の中で友人に声をかける人になる。',
+                 '一人で休めるように連絡し、ほかの日に会わないかと提案する。日頃も、休む日を確かめてから誘う人になる。']
+    for row, step in zip(value['scenarios'], steps, strict=True):
+        row['nodes'][1]['text'] = step
+        row['frictions'] = []
+        if helping:
+            row['unmodelled_factors'] = ['同僚との関係性']
+    receipt = response(prepared, value)
+    stored = if_route.admit_if_model_response(prepared, receipt).artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    rows = stored['safe_projection']['scenarios']
+    for row, habit in zip(rows, habits if helping else ('話せる時間', 'いつもの予定', '休む日'), strict=True):
+        action = row['nodes'][1]
+        assert action['origin'] == 'SIMULATED_EXTENSION'
+        assert habit in action['visible_label'] and action['visible_label'].endswith('？')
+        assert row['required_conditions'] == [req.constraints[0].text]
+    if helping:
+        assert len({tuple(row['unmodelled_factors']) for row in rows}) == 3
+    else:
+        assert 'ほかの日に会わないかと連絡します。' in rows[2]['nodes'][1]['visible_label']
+    rows[0]['nodes'][1]['visible_label'] = steps[0]
+    rehash(stored)
+    with pytest.raises(if_route.AnalysisIfRouteError):
+        if_route.from_storage(stored, authenticated_owner_scope=OWNER)

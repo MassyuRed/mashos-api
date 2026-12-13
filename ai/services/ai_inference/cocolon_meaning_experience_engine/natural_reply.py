@@ -6433,6 +6433,12 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
     # attribution or an explicit mismatch, not a missing label.
     written = current['memo'] + (current.get('memo_action') or '')
     added = any(match[0] not in written for match in _DISTINCT_INFERENCE.finditer(visible))
+    action = _PLUS_SEPARATE_ACTION.fullmatch((current.get('memo_action') or '').strip().removesuffix('。'))
+    if action and not previous and action['object'] in visible:
+        # An action recorded alongside two feelings does not tell us which
+        # feeling preceded it, what it was for, or how it affected either.
+        added |= bool(re.search(r'からも|ことから|ことで|ために|ようと|に備え|につなが|準備|対処|対策|慎重|具体的な行動|'
+                                r'を抱えながら|感じながら|抱きながら|ながらも|不安を[^。]{0,12}和らげ', visible))
     if previous:
         # A reference to the earlier degree is not a mismatch with today's.
         # Don't turn the previous record into "yesterday" or fill in the
@@ -6469,10 +6475,9 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
         else:
             # A separate deed can displace the point of the record when the
             # reply leads with it and flattens two opposite intensity levels.
-            action = _PLUS_SEPARATE_ACTION.fullmatch((current.get('memo_action') or '').strip().removesuffix('。'))
             if (not action or qualified or mentioned != set(strengths)
                     or set(strengths.values()) != {'strong', 'weak'}
-                    or not visible.lstrip().startswith(action['object'] + 'を')):
+                    or action['object'] not in visible):
                 return reply
     looking_forward = pair['joy'] == '楽しみ'
     concern = pair['concern']
@@ -6507,6 +6512,35 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
         received = joy + ('だ' if looking_forward else '')
         return replace(reply, text=f'{second}のですね。{received}というお気持ちも、Emlisは心に留めています。')
     return replace(reply, text=f'{attributive}のですね。{second}というお気持ちも、Emlisに伝わりました。')
+
+
+def compared_distinct_reception(current, text, comparison):
+    """The chart can compare feelings, never supply yesterday's subject."""
+    if comparison.get('previous_day_id') or comparison['previous'].keys() != {'喜び', '不安'}:
+        return None
+    distinct = _distinct_feeling_targets(current)
+    if not distinct:
+        return None
+    pair, levels, other = distinct
+    if other != '不安' or comparison['current'] != levels or pair['joy'] == '楽しみ':
+        return None
+    previous = comparison['previous']
+    if set(levels.values()) != {'strong', 'weak'} or previous != {'喜び': levels['不安'], '不安': levels['喜び']}:
+        return None
+    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    concern = pair['other'] + 'か、'
+    if levels['喜び'] == 'strong':
+        joy = pair['welcome'] + 'とてもうれしい'
+        worry = concern + '少し' + pair['concern']
+        if text == f'{joy}と聞いて、Emlisもうれしいです。{worry}な気持ちもあるのですね。':
+            return (f'{joy}一方で、{worry}なのですね。'
+                    f'{period}と比べると、今回は不安が弱く、喜びが強く伝わってきます。'
+                    'その喜びを聞かせてもらえて、Emlisもうれしいです。')
+    else:
+        opening = f'{pair["welcome"]}少しうれしい一方で、{concern}とても{pair["concern"]}なのですね。'
+        follow = f'その{pair["concern"]}が少しでも和らぐよう、Emlisも願っています。'
+        if text == opening + follow:
+            return opening + f'{period}と比べると、今回は喜びが弱く、不安が強く伝わってきます。' + follow
 
 
 def _earlier_distinct_strengths(current, distinct, prior):
@@ -7169,6 +7203,10 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     received = _receive_written_appraisal(reply, request, material, free_reception=free_reception)
     if received != reply:
         return received
+    if not free_reception and records and original.get('emotions') == ['平穏']:
+        received = _receive_separate_selections(original, records, _top_level_text(reply.text) or '')
+        if received:
+            return replace(reply, text=received)
     received = _receive_initial_open_check(reply, request, original)
     if received != reply:
         return received
@@ -7807,6 +7845,46 @@ def receive_initial_separate_appraisals(reply, request, thread_request):
 def _initial_choice_reception(choice):
     target, _, details, completed, _ = choice
     return f'{details[0]}ので、{target}を{completed}んですね。'
+
+
+_ACTIVITY_SELECTION = re.compile(
+    r'(?P<activity>[^。！？、，,「」『』はがも\s]{2,50}を(?:写し|描き|作り|切り|縫い|編み|使い|並べ)ました)。'
+    r'(?P<time>前|前回|以前|今回|今日)は(?P<object>[^はもがを。！？、，,「」『』\s]{2,28})を選びました。'
+    r'(?:(?P<level>少し|とても)?(?P<relief>ほっと|安心)しました。?)?')
+
+
+def _receive_separate_selections(current, records, visible):
+    """Distinguish a changed selection from a second choice with a written reason."""
+    from emlis_watashi_map_context import _current_choice
+    from publish_governance import parse_iso_utc
+
+    if not re.search(r'昨日|先週|今朝|だから|ことで|きっかけ|変化|変わ|共有でき|つなが|安心感を|おかげで', visible):
+        return None
+    now = _ACTIVITY_SELECTION.fullmatch((current.get('memo') or '').strip())
+    if not now or not now['relief'] or now['time'] not in ('今回', '今日'):
+        return None
+    earlier = [row for row in records if (row['original'].get('memo') or '').strip()]
+    if len(earlier) != 1 or any(row.get('answers') for row in records):
+        return None
+    prior = earlier[0]['original']
+    then = _ACTIVITY_SELECTION.fullmatch((prior.get('memo') or '').strip())
+    if (not then or then['relief'] or then['time'] not in ('前', '以前', '前回')
+            or now['activity'] != then['activity'] or now['object'] == then['object']
+            or current.get('category') != prior.get('category') or not current.get('category')
+            or _WRITER_RELATIVE_REASON.search(current['memo'] + prior['memo'])):
+        return None
+    current_at = parse_iso_utc(current.get('created_at'))
+    past_at = parse_iso_utc(prior.get('created_at'))
+    if not past_at or not current_at or past_at >= current_at:
+        return None
+    purchase = _current_choice(current)
+    if not purchase or purchase != _current_choice(prior) or purchase[0] in (now['object'], then['object']):
+        return None
+    degree = now['level'] or _selected_emotion_degree(current, '平穏')
+    opening = (f'{now["activity"]}ね。{then["time"]}は{then["object"]}を、'
+               f'{now["time"]}は{now["object"]}を選んだのですね。')
+    follow = f'{degree}{now["relief"]}したと聞けて、Emlisもうれしいです。'
+    return opening + follow + '\n\n' + _initial_choice_reception(purchase)
 
 
 def repeated_initial_choice_in_map(text, original, map_reception):
@@ -9070,7 +9148,7 @@ def _decision_follow(original, reason, *, different_choices=False):
     if original.get('emotions') == ['喜び']:
         degree = _selected_emotion_degree(original, '喜び')
         if degree == '少し':
-            return '少しうれしい気持ちも聞かせてもらえて、Emlisもうれしいです。'
+            return '少しうれしい今のお気持ちも、Emlisに聞かせてくださってありがとうございます。'
         feeling = '大きな喜び' if degree else '喜び'
         return f'今の{feeling}がEmlisにも伝わってきて、うれしいです。'
     if original.get('emotions') == ['不安']:

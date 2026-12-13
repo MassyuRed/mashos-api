@@ -51,3 +51,48 @@ def test_diary_progression_is_kept(saved_piece_db, monkeypatch, tier, memo):
 def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, monkeypatch, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo,expected", [
+    ("free", "朝は怖かった。\nそれでも電車に乗った。\n\n無事に着いた。\nほっとした。",
+     "朝は怖かった。それでも電車に乗った。\n\n無事に着いた。ほっとした。"),
+    ("plus", "楽しかった\r\n嬉しかった\r\n　\r\nもっと話したかった\r\nまた会いたい",
+     "楽しかった。嬉しかった\n\nもっと話したかった。また会いたい"),
+    ("premium", "緊張した。\nうまく話せなかった。\n\nでも、最後まで話せた。\n嬉しかった。",
+     "緊張した。うまく話せなかった。\n\nでも、最後まで話せた。嬉しかった。"),
+    ("plus", "少し不安だった。\n\nそれでも行ってみた。\n\n行ってよかった。\n\nまた行きたい。",
+     "少し不安だった。それでも行ってみた。\n\n行ってよかった。\n\nまた行きたい。"),
+    ("premium", "おはよう。\n今日は早起きできた。\n\n外はまだ暗い。\n散歩に行こうかな。",
+     "おはよう。今日は早起きできた。\n\n外はまだ暗い。散歩に行こうかな。"),
+    ("free", "久しぶりに実家に帰った。\n母と話した。\n\n少し安心した。\n\nまた帰りたい。",
+     "久しぶりに実家に帰った。母と話した。\n\n少し安心した。\n\nまた帰りたい。"),
+])
+def test_blank_lines_separate_complete_thoughts(saved_piece_db, monkeypatch, tier, memo, expected):
+    record = dict(id="diary-paragraphs",
+        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"],
+        memo=memo, memo_action="", category=["生活"], emotions=["平穏"],
+        emotion_details=[dict(type="平穏", strength="medium")])
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
+    assert result["detail"]["piece_text"] == result["preview"]["piece_text"] == expected
+    assert result["source_unchanged"] and result["emlis_unchanged"]
+    assert result["quota_consumptions"] == 1
+
+
+@pytest.mark.parametrize("memo,action", [
+    ("怖かった。\n\nそれでも妹が電車に乗った。\n無事に着いた。\nほっとした。", ""),
+    ("不安だった。\n\nでも、\n今日は早く帰った。\n疲れた。", ""),
+    ("嫌だった。\n\nそれでもそれをした。\n帰った。\n疲れた。", ""),
+    ("でも、最後まで話せた。\nうれしかった。\n\n頑張った。\n少し疲れた。", ""),
+    ("昨日は休んだ。\n今日は仕事に行った。\n\n少し緊張した。\n寂しかった。", "早めに帰った。"),
+    ("今日は眠かった。\n\n早く起きた。\nパンを焼いた。\n本を読んだ。\n仕事に行った。\n疲れた。\n帰った。", ""),
+])
+def test_blank_lines_do_not_waive_source_checks(memo, action):
+    from piece_v2_contract import canonical_json_bytes
+    from piece_v2_generation import PieceSourceSnapshot, saved_original_literal_piece
+
+    record = dict(id="diary", created_at="2026-12-13T00:00:00Z", memo=memo, memo_action=action,
+                  category=["生活"], emotions=["平穏"], emotion_details=[dict(type="平穏", strength="medium")])
+    source = PieceSourceSnapshot("owner", record["id"], "emlis.current_input_bundle.v1",
+        "\n\n".join(filter(None, (memo, action))), saved_original_json=canonical_json_bytes(record))
+    assert saved_original_literal_piece(source) is None

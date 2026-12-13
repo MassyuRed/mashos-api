@@ -39,7 +39,8 @@ def _reading(choice):
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
     if choice.kind == 'recorded_context':
-        return context + ('、' if context.endswith(('ので', 'から', 'たくて')) else '。') + action + '。'
+        from .ordinary_choice_evidence import _context_separator
+        return context + _context_separator(context) + action + '。'
     if choice.paired_topic:
         return context + ('、' if choice.kind in ('availability_reason', 'daily_reasons', 'shared_action') else '。') + action + '。'
     if choice.setting:
@@ -330,6 +331,7 @@ def _context_key(text):
     key = _SELF.sub('', _DIARY_TIME.sub('', text, count=1), count=1)
     key = _PAST_STATE.sub(lambda m: m[0][:-1] + 'いた', key)
     key = _CONTINUING_STATE.sub(lambda m: m[0][:-1] + 'いた', key)
+    key = re.sub(r'なくて$', 'なかった', key)
     key = key.replace('がありませんでした', 'がなかった').replace('がありました', 'があった')
     key = re.sub('(て|で)いました$', r'\1いた', key)
     key = re.sub('(て|で)います$', r'\1いる', key)
@@ -430,6 +432,7 @@ def _paired_context(mode, topic, choices, records, scenes):
     if mode in ('recorded_context', 'repeated_context', 'repeated_reason'):
         from .ordinary_choice_evidence import (
             _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _saved_context_parts, _context_action,
+            _SWAPPED_REASON_EDGE, _context_parts,
         )
 
         parts = [_saved_context_parts(c.condition) for c in choices]
@@ -484,13 +487,21 @@ def _paired_context(mode, topic, choices, records, scenes):
                 descriptions.append(f'{c.condition}、{c.forms[1]}。')
         criterion = descriptions[0]
         description = criterion + '一方、' + descriptions[1]
+        edge = _COMPETING_EDGE if competing else _CONTEXT_EDGE
+        if (competing and (a[0], a[1]) == (b[1], b[0])
+                and any(not _context_parts(c.condition, linked_context=True, related_context=True) for c in choices)):
+            # Both accounts explicitly name both considerations. Neither
+            # can be treated as missing from the other situation.
+            edge = _SWAPPED_REASON_EDGE
+            criterion = f'{left.forms[0]}理由に「{a[1]}」を挙げています。'
+            description = criterion + f'一方、{right.forms[0]}理由に挙げたのは「{b[1]}」です。'
         selections = [records.get(c.record, (None, ()))[1] for c in choices]
         if all(selections) and selections[0] != selections[1]:
             x, y = (_join_feelings([_feeling_phrase(*item) for item in selected]) for selected in selections)
             feelings = f'「{scenes[0][1]}」という記録には{x}が、「{scenes[1][1]}」という記録には{y}があります。'
             if len(feelings) <= 160 and len(feelings) + len(description) <= 360:
                 criterion, description = feelings, feelings + description
-        return title, criterion, description, _COMPETING_EDGE if competing else _CONTEXT_EDGE, scenes
+        return title, criterion, description, edge, scenes
     if mode == 'daily_reasons':
         from .ordinary_choice_evidence import _DAILY_EDGE, _daily_action
         acts = [_daily_action(c.action) for c in choices]
@@ -869,7 +880,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                                   allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
-                                  allow_linked_context=False, allow_related_context=False, pending_appraisals=()):
+                                  allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
+                                  pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -961,7 +973,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason,
                                    allow_reply_reasons=allow_reply_reasons, allow_daily_reasons=allow_daily_reasons,
                                    allow_shared_action=allow_shared_action, allow_recorded_context=allow_recorded_context,
-                                   allow_linked_context=allow_linked_context, allow_related_context=allow_related_context):
+                                   allow_linked_context=allow_linked_context, allow_related_context=allow_related_context,
+                                   allow_situated_context=allow_situated_context):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

@@ -2537,3 +2537,94 @@ def test_written_diary_attempts_cannot_lose_qualifications_or_absorb_a_voice(
         saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('思ってたのと違ったけど、これはこれでいいか。', ''),
+    ('予定が変わったけどこれはこれで楽しい。', ''),
+    ('急に予定がなくなった。これはこれでいいな。', ''),
+    ('明日は少し早めに帰るつもり。', '帰りに本を買った。'),
+    ('明日は早く帰りたい。', '帰りに花を買った。'),
+    ('来週は早く帰るつもり。', '仕事帰りに本を買った。'),
+    ('今度は早めに出る予定。', '水筒を洗った。'),
+    ('明日は無理しないつもり。', '夜に散歩をした。'),
+    ('今日は早く寝るつもりだったのに、もうこんな時間。', ''),
+    ('何もしてないのに、もうこんな時間。', ''),
+    ('のんびりしていたらもうこんな時間。', ''),
+    ('今度こそちゃんと伝えたいなあ。', ''),
+    ('久しぶりに買い物に行けて楽しかったなぁ。', ''),
+])
+def test_reappraisal_and_dated_plan_survive_reread(
+        saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('思ってたのと違ったけど、これはこれでいいか。', '', ['これはこれでいいか。']),
+    ('予定が変わったけどこれはこれで楽しい。', '', ['予定が変わって楽しい。']),
+    ('急に予定がなくなった。これはこれでいいな。', '', ['急に予定がなくなった。']),
+    ('それを選んだけど、これはこれでいいか。', '', None),
+    ('思ってたのと違ったけど、これはそれでいいか。', '', None),
+    ('思ってたのと違ったけど、これはこれでいいか。', '予定を変更した。', None),
+    ('姉は疲れたけど、これはこれでいいか。', '', None),
+    ('明日は少し早めに帰るつもり。', '帰りに本を買った。', ['明日は少し早めに帰った。']),
+    ('明日は少し早めに帰るつもり。', '帰りに本を買った。', ['帰りに本を買った。']),
+    ('明日は少し早めに帰るつもり。', '早めに帰った。', None),
+    ('明日は少し早めに帰るつもり。', '帰りに本を買った。早めに帰った。', None),
+    ('明日は少し早めに帰るつもり。', '帰りにそれを買った。', None),
+    ('明日は無理しないつもり。', '夜に散歩をした。', ['明日は無理するつもり。']),
+    ('何もしてないのに、もうこんな時間。', '', ['何もしなかった。']),
+    ('のんびりしていたらもうこんな時間。', '', ['のんびりしていたらもう夜だった。']),
+    ('今度こそちゃんと伝えたいなあ。', '', ['今度こそちゃんと伝えた。']),
+])
+def test_reappraisal_and_dated_plan_reject_reference_time_or_voice_changes(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier, memo, settled', [
+    ('free', '考えてみたけどやっぱり迷うなあ。', '考えてみて決めた。'),
+    ('plus', 'そろそろ本気で片付けないとなあ。', '本気で片付けた。'),
+    ('premium', '今日こそ早く寝ようと思っていたのに。', '今日こそ早く寝ようと思っていたのに寝られなかった。'),
+    ('premium', '今日はゆっくり休めたから、明日は少し頑張れそう。', '今日はゆっくり休めたから、明日は頑張る。'),
+    ('free', '何もしない日があってもいいよね。', '何もしない日があった。'),
+])
+@pytest.mark.parametrize('unchanged', [True, False])
+def test_spoken_reservations_keep_the_inner_predicate_and_open_ending(
+        saved_piece_db, monkeypatch, tier, memo, settled, unchanged):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '',
+                               None if unchanged else [settled], unchanged, receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, eligible', [
+    ('久しぶりに汗をかいた。それはそれで気持ちよかった。', '', True),
+    ('雨が降ったけど、これはこれで嬉しかったな。', '', True),
+    ('予定が変わった。それはそれで気分が良かった。', '', True),
+    ('明日は早めに家を出る予定。', '近所の公園を歩いた。', True),
+    ('来月は引っ越す予定。', 'コーヒーを飲んだ。', True),
+    ('週末は靴を買い替えるつもり。', '公園で本を読んだ。', True),
+    ('明日は図書館に早めに行く予定。', '水筒を洗った。', True),
+    ('明日は早めに家を出る予定。', '早めに家を出た。', False),
+    ('週末は靴を買い替えるつもり。', '靴を洗った。', False),
+    ('来月は引っ越す予定。', '引っ越しを決めた。', False),
+    ('明日はそれを買い替える予定。', '散歩をした。', False),
+    ('父が汗をかいた。それはそれで気持ちよかった。', '', False),
+    ('汗をかいた。それはこれで気持ちよかった。', '', False),
+    ('汗をかいた。それはそれで気持ちよかった。', 'タオルを洗った。', False),
+])
+def test_selected_sensations_and_compound_plans_keep_their_own_context(memo, action, eligible):
+    from piece_v2_contract import canonical_json_bytes
+    from piece_v2_generation import PieceSourceSnapshot, saved_original_short_memo_piece
+
+    record = dict(id='plan-context', created_at='2026-12-13T00:00:00Z', memo=memo, memo_action=action,
+                  category=['生活'], emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    source = PieceSourceSnapshot('owner', record['id'], 'emlis.current_input_bundle.v1',
+        '\n\n'.join(field for field in (memo, action) if field), saved_original_json=canonical_json_bytes(record))
+    piece = saved_original_short_memo_piece(source, require_single_thought=True)
+    if eligible:
+        assert piece is not None and piece.body_blocks == (memo,)
+    else:
+        assert piece is None

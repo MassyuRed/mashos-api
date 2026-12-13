@@ -1116,6 +1116,9 @@ class EmlisThreadService:
             elif current_reply and version == _KOKORO_STRENGTH_COMPARISON_VERSION:
                 from cocolon_meaning_experience_engine.observation_voice import separate_concern
                 evidence['selection_reply'] = separate_concern(original, current_reply, comparison=comparison)
+            elif current_reply and version == _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION:
+                from cocolon_meaning_experience_engine.natural_reply import compared_distinct_reception
+                evidence['selection_reply'] = compared_distinct_reception(original, current_reply, comparison)
             return evidence
         return None
 

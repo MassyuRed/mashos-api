@@ -306,6 +306,7 @@ _THEME_REPAIR_CUE = (
 PLAN_SYSTEM_MESSAGE = f"""Emlisの「わたしを知る問い」で、本人に確かめる一点を選びます。日本語のJSONだけを返します。
 {_DATA_BOUNDARY}
 記録の入口では、同じ場面について思考・行動・有効な本人回答を照合し、まだ本人が説明していない観点を一つ選びます。
+同じ依頼を断った記録と引き受けた記録などで、片方だけ判断の理由が不明なら、その場面の選択を目的語から文末まで引用し、そのときの決め手を一つ尋ねます。別の日の理由や、同じ記録の事情を今回の理由と決めつけません。両方の理由が分かっていれば聞き直しません。
 既に書いた理由、別表現の既出質問、スキップしたEmlisの問いを繰り返しません。理由が確認済みでも別の条件が有用ならCONDITIONにします。
 「〜ので、〜した」では、前半は本人が記した後半の理由です。その理由や、文中の相手がなぜそうしたかは尋ねません。本人に新しく確かめる点がなければskipです。
 「話が途切れて、少し寂しかった」のように本人が同じ文で出来事と気持ちをつないだ場合、その気持ちの理由をもう一度聞きません。もし本人がすでに述べたこととは別に、同じ場面での具体的な選択や条件が確かめられるなら、その対象をaskに明記します。
@@ -732,11 +733,49 @@ def _bind_anchor(source, quote):
     return None
 
 
+# These are completed decisions with an explicit object. 見送った alone
+# may refer to seeing a person off, so require a named proposal or activity.
+_CHOICE_END = re.compile(
+    r"(?:[をはも](?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
+    r"(?:辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
+    r"[をはも](?P<defer>見送(?:った|りました)))\Z")
+_CHOICE_GROUND = re.compile(
+    r"(?:ので|たから|ないから|だから|たくて|なくて|るために|たため|ないため)[、，,]\s*")
+_CHOICE_ACTOR = re.compile(r"(?:[一-鿿々ぁ-んァ-ヺー]{1,12}(?:さん|くん|ちゃん)|家族|両親|同級生)(?:は|が|も)")
+
+
+def _recorded_choice_question(anchor):
+    if anchor.source.field not in {"thought", "action"}:
+        return None
+    # A shorter clip may omit the chooser, modality, or a negation.
+    before = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1]
+    if before.strip() or anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
+        return None
+    choice = _CHOICE_END.search(anchor.quote)
+    if not choice or not source_context_allows_finite_hints(anchor.quote):
+        return None
+    if choice["defer"]:
+        return "どんな事情で見送りましたか？"
+    act = choice["act"]
+    if act.startswith("引き受け"):
+        return "引き受ける決め手になったのは何でしたか？"
+    if act.startswith("断"):
+        return "断る決め手になったのは何でしたか？"
+    if act.startswith("選"):
+        return "そのとき、何を重視して選びましたか？"
+    if act.startswith("辞退"):
+        return "どんな事情で辞退しましたか？"
+    return "そのとき、どんな事情で保留しましたか？"
+
+
 def _stated_reason(anchor):
     text = anchor.source.text
     prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
+        return True
+    if (_CHOICE_END.search(anchor.quote) and not suffix.strip()
+            and _CHOICE_GROUND.search(prefix + anchor.quote)):
         return True
     if _practice_or_difficulty(anchor.quote):
         sentence = prefix + anchor.quote
@@ -778,7 +817,8 @@ def _reason_in_matching_record_field(anchor, sources):
     if sentence is None or sentence.end() != anchor.end:
         return False
     subject = _AUTHORED_REASON_SUBJECT.match(sentence.group())
-    if not (anchor.start == 0 and (_practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor))) and (
+    if not (anchor.start == 0 and (_practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor)
+                                   or _recorded_choice_question(anchor))) and (
             subject is None or anchor.start > subject.end()):
         return False
     # Match the complete first-person statement in the other field of this record.
@@ -802,12 +842,13 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    if _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
+    choice = _CHOICE_END.search(anchor.quote)
+    if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
         # citation. A recipient (先輩には) is not a subject (先輩は).
         if any(_OTHER_PERSON_STATEMENT.match(part.strip()) or _FOREIGN_ACTOR.match(part.strip())
-               for part in clauses):
+               or (choice and _CHOICE_ACTOR.match(part.strip())) for part in clauses):
             return True
     clauses = re.split(r"[、,，]", preceding)
     # A comma immediately after the subject (同僚は、…) does not
@@ -1041,6 +1082,8 @@ def _state_reason_question(anchor):
         return "そのように決めたきっかけは何でしたか？"
     if difficulty := _difficulty_reason(quote):
         return difficulty
+    if choice_question := _recorded_choice_question(anchor):
+        return choice_question
     if _REGRET_END.search(quote):
         return _REPLY_QUESTION if _UNCHECKED_REPLY.search(quote) else _REGRET_QUESTION
     if _PAST_HESITATION.search(quote):
@@ -1956,6 +1999,13 @@ async def generate_question(prepared, sources, *, material, generate):
                             "予定を確認せずに返事をしたときの考えを確かめる問いは、どちらも理由を聞くREASONです。"
                             "当時の判断と後からの評価を取り違える問いや、後悔の理由を決めつけたり、"
                             "既に書かれたことを聞き直したりする問いはrejectです。")
+    elif (plan.is_record_reason and not plan.condition and _recorded_choice_question(plan.anchor)
+          and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\n決め手を尋ねる問いはREASONです。引用した選択を本人がしたか、"
+                            "同じ場面の理由が本人の記録や回答で既に分かっていないかを確かめてください。"
+                            "他人の選択、仮定や予定を実行済みとする問い、答えが既にある問いはrejectです。")
     elif (plan.is_record_reason and not plan.condition and _DECISION_END.search(plan.quote)
           and _state_reason_question(plan.anchor)):
         if question.endswith("そう決めたのは、どんな理由からですか？") and _display_citation_matches(question, plan.anchor):

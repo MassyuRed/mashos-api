@@ -55,10 +55,19 @@ _CONVERSATION_FOCUS = re.compile(
     r'|「[^「」\r\n]+」とのことですが、きっかけに心当たりはありますか？)')
 
 
-def conversation_prompt(occasion, reaction):
+def conversation_prompt(occasion, reaction, *, specific=False):
     """Do not echo そのとき after the event has already supplied the time."""
     text = re.sub(r'^(?:その(?:とき|時|直後|瞬間)(?:には|は|に)?[、，,]?)?'
                   r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?', '', reaction)
+    if specific:
+        feeling = re.fullmatch(
+            rf'({_CONVERSATION_DEGREE})(寂し|さびし|さみし|悲し|怖|こわ|苦し|つら|辛)(かった|い)(?:んです|です)?', text)
+        if feeling:
+            tense = 'ました' if feeling[3] == 'かった' else 'ています'
+            return f'{occasion}、どんなことに{feeling[1]}{_NOUN[feeling[2]]}を感じ{tense}か？'
+        tension = re.fullmatch(rf'({_CONVERSATION_DEGREE})緊張(?:した|しました)', text)
+        if tension:
+            return f'{occasion}、どんなことに{tension[1]}緊張しましたか？'
     match = re.fullmatch(rf'({_CONVERSATION_DEGREE})(不安|心配|複雑|戸惑)(.*)', text)
     if match:
         degree, feeling, ending = match.groups()

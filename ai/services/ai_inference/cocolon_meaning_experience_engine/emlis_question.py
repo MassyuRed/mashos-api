@@ -560,7 +560,7 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
     # A named setting is not yet the aspect the writer is worried about.
     # Do not ask when another clause or field could already supply that detail.
     fields = original.normalized_current_input
-    if (focus is None and thread.control.capability_snapshot in _PAID_Q3
+    if (focus is None and (thread.control.capability_snapshot in _PAID_Q3 or not respect_control)
             and not (fields.get('memo_action') or '').strip()):
         setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
         if setting:
@@ -871,7 +871,10 @@ _CONVERSATION_EVENT = re.compile(
     r'(?P<lead>[^。．.!！?？「」『』\r\n]{0,44}?)'
     r'(?:「(?P<quote>[^「」『』。！？?\r\n]{1,42})」(?:と|って)(?P<verb>言われ|伝えられ|声をかけられ)|'
     r'(?:誘われ|頼まれ|任され|断られ|褒められ|ほめられ|注意され|指摘され|相談され|'
-    r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され))'
+    r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され|'
+    r'(?P<contact>話し(?:かけ|掛け)られ|呼ばれ|(?:手伝って|助けて|教えて|声をかけて)もらっ|'
+    r'を(?:もらっ|受け取っ)|'
+    r'(?:連絡|返事|返信|メール|メッセージ|知らせ)が(?:来|届い))))'
     r'(?P<ending>て|た|ました)(?P<link>ときに?|時に?|瞬間|直後|のに|けれども?|けど|が)?[、，,]?')
 _REGRETTED_CHOICE = re.compile(
     r'(?P<act>[^。．.!！?？「」『』\r\n]{0,48}?(?:引き受け|断っ|選ん|決め|答え|返事を?し|返信し|即答し|'
@@ -954,20 +957,25 @@ _REPLY_TASK = (r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|
                r'[一-鿿々ァ-ヺー]{1,10}(?:作り|づくり|当番|係|担当|作業|対応|作成|確認|整理))')
 # Limited noun endings also cover nominalised verbs inside an explicit
 # object. No subject marker, conditional or reason can cross this boundary.
-_ACTIVITY_NOUN = r'[一-鿿々ァ-ヺー]{1,16}(?:[らわ][しり]|[みしりい])?'
-_REQUEST_NOUN = rf'(?:{_REPLY_TASK}|(?:{_ACTIVITY_NOUN}の){{0,2}}(?=[一-鿿々ァ-ヺー]{{2}}){_ACTIVITY_NOUN})'
-_WORK_PERSON = r'(?:上司|同僚|部下|先輩|後輩|上長|部長|課長|店長|チームリーダー)'
+_ACTIVITY_NOUN = (r'(?:[一-鿿々ァ-ヺー]{1,16}(?:[らわ][しり]|[みしりいけ])?|'
+                  r'[一-鿿々]{1,6}[っちきりみい][一-鿿々]{1,6}(?:わせ|[しりせいけぎ])?)')
+_REQUEST_NOUN = (rf'(?:(?:新しい|いつもの|お昼の)?{_REPLY_TASK}|'
+                 rf'(?:{_ACTIVITY_NOUN}の){{0,2}}(?=[一-鿿々ァ-ヺー]{{2}}){_ACTIVITY_NOUN})')
+_WORK_PERSON = r'(?:上司|同僚|同期|部下|先輩|後輩|上長|部長|課長|店長|チームリーダー)'
+_FAMILY_PERSON = r'(?:家族|兄|姉|弟|妹|父|母|両親|祖父母|祖父|祖母|兄弟|姉妹|きょうだい)'
+_FRIEND = (r'(?:(?:昔の|以前の|学生時代の|地元の|高校の|大学の|仲の(?:いい|良い))?'
+           r'(?:友人|友達|友だち|親友|幼なじみ|幼馴染|仲間|同級生|知人))')
 # Keep an explicit occasion distinct from the person making the request.
 # 「講習会で受付を頼まれた」does not put the speaker in charge of the entire event.
 _REQUEST_OCCASION = (r'(?:(?:今度|今回|次回|来週|来月|週末)の)?'
                      r'[一-鿿々ァ-ヺー]{0,12}(?:会|式|式典|研修|祭|教室|行事|イベント|セミナー|催し)で')
-_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|友人|友達|友だち|家族|先生)(?:に|から)[、，,]?[ 　]*)?'
+_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|{_FRIEND}|{_FAMILY_PERSON}|先生)(?:に|から)[、，,]?[ 　]*)?'
                    rf'(?:(?P<occasion>{_REQUEST_OCCASION})[、，,]?[ 　]*)?'
                    rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され)')
 # A decision is not necessarily a reply. Keep an explicitly stated intention
 # to take something on separate from having done so or having given an answer.
 _REPLY_TIMING = r'(?:その場で|すぐに?|今回は|その日は)[、，,]?'
-_CHOICE_PAST = (rf'(?:{_REPLY_TIMING})?(?:引き受ける|断る|引き受けない)(?:ことに(?:した|しました)|と(?:決めた|決めました|'
+_CHOICE_PAST = (rf'(?:{_REPLY_TIMING})?(?:引き受ける|断る|引き受けない)(?:ことに(?:し|決め)(?:た|ました)|と(?:決めた|決めました|'
                 r'答えた|答えました|伝えた|伝えました|(?:返事|返信)(?:を)?(?:した|しました)))')
 _REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPLY_TASK})を)?'
                    rf'(?P<act>(?:{_REPLY_TIMING})?(?:引き受けた|引き受けました|断った|断りました)|{_CHOICE_PAST})')
@@ -997,8 +1005,7 @@ _INTEREST_REASON = re.compile(rf'(?P<subject>{_REQUEST_NOUN})(?:そのもの|自
 _WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
 _SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
 _SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
-_INVITER = (r'(?P<person>友人|友達|友だち|家族|兄|姉|弟|妹|父|母|両親|祖父母|祖父|祖母|兄弟|姉妹|きょうだい|'
-            r'同僚|先輩|後輩|上司|同級生|知人)(?:に|から)[、，,]?[ 　]*')
+_INVITER = rf'(?P<person>{_FRIEND}|{_FAMILY_PERSON}|{_WORK_PERSON})(?:に|から)[、，,]?[ 　]*'
 _OUTING = (r'(?:(?:今日|明日|明後日|週末|今週|来週|今月|来月|[月火水木金土日]曜日?)の)?'
            r'(?:食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行|お茶|散歩|'
            r'(?:[一-鿿々ァ-ヺー]{1,10})?(?:会|教室|イベント|ライブ|試合))')
@@ -1006,15 +1013,17 @@ _INVITATION_EVENT = _INVITER + rf'(?P<outing>{_OUTING})に誘われ'
 _INVITATION = _DECISION_SELF + _INVITATION_EVENT
 _INVITATION_LINK = r'(?:て[、，,]?|[、，,]|(?:た|ました)[。．.]\s*)'
 _OUTING_OPTION = r'(?:行く|行かない|参加する|参加しない|出席する|出席しない)'
-_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|(?:断る|{_OUTING_OPTION})'
-                 r'(?:ことに(?:した|しました)|と(?:決めた|決めました|答えた|答えました|伝えた|伝えました|'
+_ATTEND_DECISION = rf'(?:(?:一緒に|ひとりで|一人で)(?:行く|参加する|出席する)|{_OUTING_OPTION})'
+_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|(?:断る|{_ATTEND_DECISION})'
+                 r'(?:ことに(?:し|決め)(?:た|ました)|と(?:決めた|決めました|答えた|答えました|伝えた|伝えました|'
                  r'(?:返事|返信)(?:を)?(?:した|しました))))')
 # Only a stated choice/answer qualifies. Wanting to go and actually
 # attending belong to different times and do not imply a reply.
 # Accept an unfamiliar noun only when the same record explicitly states
 # whether to attend. Keep the entire invitation in the question.
-_NAMED_OUTING = (r'(?P<named_outing>(?!何|誰|仮定|伝聞)(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}[一-鿿々ァ-ヺー]{2,16})'
-                 rf'(?=に誘われ{_INVITATION_LINK}(?:{_REPLY_TIMING})?{_OUTING_OPTION})')
+_NAMED_OUTING = (rf'(?P<named_outing>(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}の){{0,2}}[おご]?'
+                 rf'(?!何|誰|仮定|伝聞)(?=[一-鿿々ァ-ヺー][一-鿿々ァ-ヺーぁ-ん]){_ACTIVITY_NOUN})'
+                 rf'(?=に誘われ{_INVITATION_LINK}(?:{_REPLY_TIMING})?{_ATTEND_DECISION})')
 _INVITATION_DECISION = re.compile(
     _DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?P<outing>{_OUTING}|{_NAMED_OUTING})に誘われ'
     + _INVITATION_LINK + rf'(?P<reply>(?P<timing>{_REPLY_TIMING})?(?P<act>{_OUTING_REPLY}))')
@@ -1087,6 +1096,8 @@ def outing_choice(outing):
 # a topic, place, companion or date rather than stripping it.
 _DAILY_DATE = (r'(?:(?:今日|明日|明後日|昨日|週末|[月火水木金土日]曜日)(?:の(?:朝|昼|夕方|夜|午前|午後|昼休み))?|'
                r'今夜|今朝|今度|今回|平日|休日|毎日|毎朝|毎晩|[春夏冬]休み|連休|年末年始|'
+               r'(?:今|来|昨|再来)?(?:年度|学期)(?:末|初め)?|(?:年|月|週)(?:末|初め)|年始|'
+               r'(?:今度|次|今月|来月|今年|来年)の(?:連休|休み|休日|祝日|週末|休暇|[春夏冬]休み)|'
                r'(?:(?:今|来|昨|再来)年の|今|来|昨)?[春夏秋冬]|'
                r'(?:今|来|先|再来)(?:週|月|年)|[月火水木金土日]曜日?|朝|昼|夕方|夜|午後|午前|昼休み|仕事の後|仕事帰り|学校帰り|帰り)')
 _DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
@@ -1097,7 +1108,8 @@ _DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
 # it as the object of a decision. Do not consume a subject, reason or
 # conditional in the slot for the activity.
 _NAMED_ACTIVITY = (rf'(?:{_ACTIVITY_NOUN}の){{0,2}}{_ACTIVITY_NOUN}'
-                   r'(?=を(?:始め|続け|再開|やめ|辞め|休|見送|やってみ|試してみ|習|学|勉強|練習)|には?(?:出る|出ない|参加|出席|応募|申し?込))')
+                   r'(?=を(?:始め|続け|再開|やめ|辞め|休|見送|やってみ|試してみ|習|学|勉強|練習|つけ|書|記録)|'
+                   r'には?(?:出る|出ない|参加|出席|応募|申し?込|入る|入ろう|入らない)|は欠席)')
 _DAILY_PLACE = (r'(?:家|自宅|実家|部屋|外|職場|'
                 r'[一-鿿々ァ-ヺー]{0,8}(?:館|公園|駅|教室|病院|会社|学校|劇場|会場))')
 _CHOSEN_DAILY = re.compile(
@@ -1105,22 +1117,24 @@ _CHOSEN_DAILY = re.compile(
     rf'(?:{_DAILY_DATE}(?:から|まで|に|は|で(?=[^。！？]{{1,48}}を(?:やめ|辞め)))?[、，,]?){{0,2}}'
     r'(?:(?:久々に|久しぶりに|再び|また)[、，,]?)?'
     rf'(?:(?P<activity>{_DAILY_ACTIVITY}|{_NAMED_ACTIVITY})(?:は|を|には?|も)?[、，,]?)?'
-    rf'(?:(?:一人|ひとり|家族|友達|友人|みんな|{_DAILY_PLACE})(?:で|と|に|へ|まで)|'
+    rf'(?:(?:一人|ひとり|家族|友達|友人|みんな|{_DAILY_PLACE})(?:で|と|には?|へは?|まで)|'
     r'(?:自転車|電車|バス|車|徒歩)で(?:通勤|通学)|'
-    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|練習|料理|読書|参加|出席|連絡|見に|観に){0,3}'
+    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|練習|料理|読書|参加|出席|欠席|記録|連絡|見に|観に){0,3}'
     r'(?P<verb>過ごす|見送る|走る|寝る|起きる|行く|帰る|休む|歩く|する|やめる|辞める|続ける|始める|寄る|寄らない|出る|出ない|'
     r'行かない|しない|休まない|出かける|出かけない|会う|会わない|話す|話さない|やってみる|試してみる|再開する|再開しない|'
-    r'応募する|応募しない|申し?込む|申し?込まない|習う|学ぶ|'
+    r'応募する|応募しない|申し?込む|申し?込まない|習う|学ぶ|入る|入らない|帰らない|つける|つけない|書く|書かない|'
     r'(?P<volition>過ごそう|見送ろう|走ろう|寝よう|起きよう|行こう|帰ろう|休もう|歩こう|寄ろう|'
-    r'しよう|やめよう|続けよう|始めよう|出かけよう|会おう|話そう|やってみよう|試してみよう|再開しよう|応募しよう|申し?込もう|習おう|学ぼう)))'
-    r'(?P<ending>(?(volition)と決め|(?:ことにし|と決め)))(?:た|ました)')
+    r'しよう|やめよう|続けよう|始めよう|出かけよう|会おう|話そう|やってみよう|試してみよう|再開しよう|応募しよう|申し?込もう|習おう|学ぼう|入ろう|つけよう|書こう)))'
+    r'(?P<ending>(?(volition)と決め|(?:ことに(?:し|決め)|と決め)))(?:た|ました)')
 
 
 def daily_decision(text):
     selected = _CHOSEN_DAILY.fullmatch(text)
     if (not selected or selected['choice'] == selected['verb']
             or (selected['verb'].startswith(('再開', '習', '学')) and not selected['activity'])
-            or (selected['verb'].startswith(('応募', '申')) and (not selected['activity']
+            or (selected['verb'].startswith(('書', 'つけ')) and (not selected['activity']
+                or not selected['choice'].removesuffix(selected['verb']).endswith('を')))
+            or (selected['verb'].startswith(('応募', '申', '入')) and (not selected['activity']
                 or not selected['choice'].removesuffix(selected['verb']).endswith(('に', 'には'))))
             or re.search(r'何|誰|仮定|伝聞', selected['choice'])):
         return None
@@ -1232,6 +1246,8 @@ def completed_reply(memo, action):
         else:
             event = f"{invite['person']}から{invite['outing']}に誘われて、{act}"
             focus = outing_choice(invite)
+        if act.endswith('ことに決めた'):
+            return event, f'{focus}のは、どうしてですか？', dict(task=None, weighed=None)
         return event, f'{focus}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
     if action and not re.fullmatch(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)', memo):
         return None
@@ -1257,6 +1273,9 @@ def completed_reply(memo, action):
         return None
     decision = _plain_invitation_reply(done['act'])
     event = f'{task}を{decision}'
+    if decision.endswith('ことに決めた'):
+        when = f"{done['request_date']}頼まれた" if done['request_date'] else ''
+        return event, f'{when}{event}のは、どうしてですか？', done
     if done['request_date']:
         return event, f"{done['request_date']}頼まれた{event}とき、何が決め手になりましたか？", done
     if re.fullmatch(_CHOICE_PAST, done['act']) and not re.match(_REPLY_TIMING, done['act']):
@@ -1334,13 +1353,13 @@ def _decision_next(event, answers, work, *, task=None):
 
 _ROLE_IMAGE = re.compile(
     r'(?P<image>(?:(?:みんな|みなさん|皆|全員|参加者|一人ひとり)が'
-    r'(?:話し|発言し|参加し|相談し|意見を言い)やすい(?:ようにする|場を作る|雰囲気を作る)|'
+    r'(?:話し|発言し|参加し|相談し|意見を言い|質問し)やすい(?:ようにする|(?:場|雰囲気)を(?:作る|つくる))|'
     r'(?:(?:みんな|全員|一人ひとり|参加者)の)?(?:発言|意見|話)を(?:聞く|まとめる|整理する|引き出す))役)'
     r'だと思(?:った|いました)')
 _ROLE_WISH = re.compile(
-    r'(?P<wish>(?:一人ずつ|一人ひとりに|順番に|丁寧に|ゆっくり)?'
+    r'(?P<wish>(?:一人ずつ|ひとりずつ|一人ひとりに|一人一人に|順番に|丁寧に|ゆっくり)?'
     r'(?:(?:みんな|参加者|全員|一人ひとり)の)?(?:話を聞き|意見を聞き|話を振り|声をかけ|'
-    r'意見をまとめ|発言を整理し|話を引き出し|意見を引き出し)たい)(?:です)?')
+    r'意見をまとめ|発言を整理し|話を引き出し|意見を引き出し|質問を聞き)たい)(?:です)?')
 
 
 def has_bodily_degree(role):
@@ -1747,6 +1766,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if not received:
             return None
         lead = received['lead']
+        if received['contact'] and (
+                re.search(r'は|が|も|なら|たら|仮に|ために|ので|くて|だけど|という話', _SELF.sub('', lead))
+                or (received['contact'] == '呼ばれ' and not re.fullmatch(
+                    r'(?:.{1,40}(?:で|から|に)[、，,]?)?(?:(?:私|自分)の)?(?:名前|名)を', lead))):
+            return None
         if (_OTHER_ACTOR.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead)
                 or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(lead)
                 or _UNBOUND_CHOICE_SUBJECT.search(_MATERIAL_PREFIX.sub('', _SELF.sub('', lead)))
@@ -1765,7 +1789,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         else:
             event = first[:received.start('ending')] + 'た'
             occasion = f'「{event}」という場面で' if _SELF.match(event) else f'{event}とき'
-            prompt = conversation_prompt(occasion, reaction[0])
+            prompt = conversation_prompt(occasion, reaction[0], specific=bool(received['contact']))
         kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
         purpose = 'conversation_reaction'
     # A self-reported reaction can be optional for the initial response
@@ -1862,6 +1886,17 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             parent_request_id=parent_request_id, respect_control=respect_control)
         if feeling is not None:
             return feeling
+    # When the writer records a request and their actual answer, a generic
+    # reception question about the request would ignore the second field.
+    # Do not replace the target of a previously issued reception question.
+    if (q3 and not thread.answers and texts[1].strip()
+            and ((respect_control and thread.control.capability_snapshot in _PAID_Q3) or replay_experience_reason)
+            and completed_reply(*texts)):
+        decision = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
+            respect_control=respect_control, replay_received_target=replay_received_target,
+            replay_experience_reason=replay_experience_reason)
+        if decision is not None:
+            return decision
     index = {row.nucleus_id: row for row in plan.nuclei}
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}
@@ -1885,9 +1920,13 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if paid_received and respect_control and len(nucleus.source_span_ids) == 1:
             # The reception anchor can omit quotation marks. A feeling inside
             # someone else's words is not the author's reaction to them.
-            utterance = _CONVERSATION_EVENT.fullmatch(resolver.resolve(nucleus.source_span_ids[0]).raw_text)
+            raw = resolver.resolve(nucleus.source_span_ids[0]).raw_text
+            utterance = _CONVERSATION_EVENT.match(raw)
             if utterance and utterance['quote']:
-                continue
+                # For a reaction to quoted words, keep the exact utterance
+                # instead of the reception anchor stripped of its quotes.
+                if utterance.end() == len(raw) or _CONVERSATION_REACTION.fullmatch(raw[utterance.end():]):
+                    continue
         if (paid_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
                 and nucleus.grounding_kind == "explicit"
                 and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
@@ -2046,7 +2085,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
              if paid_received else f"「{event}」は、あなたにはどんな意味として届きましたか。"),
         )
         return decision, question
-    if thread.control.capability_snapshot in _PAID_Q3 or paid_received:
+    # History can be read under Free after an earlier paid question. Only
+    # reconstruct an already issued reason target, never issue a new one.
+    if (thread.control.capability_snapshot in _PAID_Q3 or paid_received
+            or (q3 and not respect_control and replay_experience_reason)):
         missing = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
             respect_control=respect_control, replay_received_target=replay_received_target,
             replay_experience_reason=replay_experience_reason)

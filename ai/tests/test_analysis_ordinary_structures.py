@@ -1068,6 +1068,10 @@ RELATED_CONTEXT = (
     ('準備ができた。', '応募書類を出した。'),
     ('予定があった。', '応募書類を出さなかった。'),
 )
+SITUATED_CONTEXT = (
+    ('引き継ぎが心配だったけど、後輩に任せたかったから', '当番を断った。'),
+    ('後輩に任せたかったけど、引き継ぎが心配だったから', '当番を引き受けた。'),
+)
 COMPETING_REASONS = (
     ('友達に会いたかったけど、仕事で疲れていたので', '練習に行かなかった。'),
     ('仕事で疲れていたけど、友達に会いたかったので', '練習に行った。'),
@@ -1089,6 +1093,7 @@ LINKED_REPLIES = (
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
     ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
+    ('situated_context', SITUATED_CONTEXT, '同じ記録で迷った二つの事情は、'),
     ('recorded_context', RECORDED_CONTEXT, '理由が書かれていないときは因果を補いません。'),
     ('daily_reasons', DAILY_REASONS, '同じ行動をしたときとしなかったとき、'),
     ('reply_reasons', REPLY_REASONS, '同じ対象を引き受けたときと断ったときに、'),
@@ -1291,6 +1296,9 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 expected = action.rstrip('。')
             elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
+            elif reading == 'situated_context':
+                expected = f'{action[:-1]}理由'
+                assert '「' + thought.split('、')[-1][:-2] + '」' in axis['description']
             elif reading == 'linked_context':
                 earlier, reason = thought.split('。でも、')
                 expected = f'「{earlier}」と書いた場面では、{action[:-1]}理由に「{reason[:-2]}」を挙げています。'
@@ -2499,3 +2507,92 @@ def test_related_choices_keep_verbs_and_distinguish_shared_and_swapped_reasons(n
 ))
 def test_related_context_rejects_unconfirmed_actions_and_different_targets(thought, action):
     assert not _recorded_pairs((('時間があった。', '練習に行った。'), (thought, action)), 'related_context')
+
+
+@pytest.mark.parametrize('reverse', (True, False))
+@pytest.mark.parametrize('separate', (True, False))
+def test_situated_context_traces_both_considerations_and_the_reason_named_for_each_outcome(reverse, separate):
+    notes = SITUATED_CONTEXT[::-1] if reverse else SITUATED_CONTEXT
+    assert not _recorded_pairs(notes, 'related_context')
+    saved = _choices_for_view('situated_context', notes if separate else tuple(t + '、' + a for t, a in notes))
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    assert 'どちらの記録にも' in detail and '入れ替わっています' in detail
+    for thought, action in notes:
+        reason = thought.split('、')[-1][:-2]
+        assert action[:-1] + '理由' in text and '「' + reason + '」' in text
+        assert action[:-1] + '理由は「' + reason + '」' in detail
+        node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
+        assert node['context'] == ['選んだ理由', thought] and node['explanation'] == thought + '、' + action
+    assert map_projection_for_plan(saved, 'plus') == (plus, text)
+
+
+@pytest.mark.parametrize('notes', (
+    (('薬が足りてた。', '通院しなかった。'), ('薬がなかった。', '通院した。')),
+    (('打ち合わせの準備が整ってた。', '打ち合わせに出た。'), ('体調が良くなかった。', '打ち合わせを欠席した。')),
+    (('用事があった。', '帰省しなかった。'), ('時間が残ってた。', '帰省した。')),
+    (('集まりに出たかったけど、時間がなくて', '読書会を休んだ。'), ('久しぶりに友達と会いたくて', '読書会に行った。')),
+))
+@pytest.mark.parametrize('separate', (True, False))
+def test_situated_context_holds_the_limits_of_each_source_when_a_reason_is_missing(notes, separate):
+    def sentence(thought, action):
+        return thought + ('' if thought.endswith('。') else '、') + action
+
+    assert not _recorded_pairs(notes, 'related_context')
+    saved = _choices_for_view('situated_context', notes if separate else tuple(sentence(*n) for n in notes))
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert len(graph['edges']) == 1 and '理由' not in text and '入れ替わって' not in text
+        for thought, action in notes:
+            node, = [n for n in graph['nodes'] if n['title'] == action[:-1]]
+            assert node['explanation'] == sentence(thought, action)
+            assert node['context'] == ([] if tier == 'plus' else ['一緒に書いたこと', thought.rstrip('。')])
+
+
+@pytest.mark.parametrize(('thought','action'), (
+    ('姉が心配だった。', '通院しなかった。'),
+    ('薬が足りてた。', '母が通院しなかった。'),
+    ('薬が足りてた。', '通院しなかったと聞いた。'),
+    ('通院が心配だったらしい。', '通院しなかった。'),
+    ('明日は時間がなくて', '通院しなかった。'),
+    ('通勤時間が足りなくて', '通院しない予定だ。'),
+    ('時間がなくて', '通勤しなかった。'),
+    ('昨日は薬がなかった。', '通院しなかった。'),
+))
+def test_situated_context_requires_owner_event_distinct_circumstances_and_the_same_activity(thought, action):
+    assert not _recorded_pairs((('薬がなかった。', '通院した。'), (thought, action)), 'situated_context')
+
+
+@pytest.mark.parametrize('exact', [True, False])
+def test_situated_context_may_preview_a_complete_reason_but_still_requires_resolution(exact):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (thought, action) in zip(snapshot['members'], SITUATED_CONTEXT, strict=True):
+        row['original'].update(memo=thought, memo_action=action, category=['仕事'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    plan, bodies = dict(nodes=[]), dict(nodes={})
+    for i, record in enumerate(material['records'], 1):
+        memo, action = [f for f in material['fields'] if f['record'] == record['record']]
+        reason = memo['text'].split('、')[1]
+        key = f'n{i}'
+        plan['nodes'].append(dict(node_id=key, units=[
+            dict(evidence=[dict(field=f['field'], quote=f['text']) for f in (action, memo)]),
+            dict(evidence=[dict(field=memo['field'], quote=memo['text'])])]))
+        bodies['nodes'][key] = dict(node_kind='CHOICE_OUTPUT', perspective='SELF', title=action['text'], meaning='',
+            units=dict(u1=dict(source_mode='RECORDED', fact=action['text'] + memo['text'],
+                               unknowns=[dict(source_field=memo['field'], source_quote=reason if exact else reason[:4])]),
+                       u2=dict(source_mode='PERSON_WISH', fact=memo['text'], unknowns=[])))
+    variants = dict(core.semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies,
+                    [dict(role='system', content=''), dict(role='user', content='{}')]))
+    assert ('situated_context' in variants) == exact
+    options = core._ordinary_reading_options('situated_context')
+    nodes = core._semantic_v4_join(plan, bodies)
+    assert not ordinary_structure_candidates(prepared, material, nodes, **options)
+    for node in nodes:
+        node['units'][0]['unknowns'] = []
+    entry, = ordinary_structure_candidates(prepared, material, nodes, **options)
+    assert entry['connection'][1] == '同じ二つの事情と選んだ理由の違い'
