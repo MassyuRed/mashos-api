@@ -1293,7 +1293,7 @@ _DIARY_RECALL = re.compile(
 # A remembered alternative keeps its conditional. Nothing here
 # establishes what happened, or fills in an unnamed interlocutor.
 _DIARY_PAST_ALTERNATIVE = re.compile(
-    r'(?:あの|その)(?:時|とき|日|頃|ころ)に?、?(?:もっと|もう少し|ちゃんと|きちんと|素直に|早く){0,2}'
+    r'(?:あの|その)(?:時|とき|日|頃|ころ)に?、?(?:もっと|もう少し|もうちょっと|ちゃんと|きちんと|素直に|早く){0,2}'
     r'(?:(?:(?:話|気持ち|本音|意見|お礼)を)?(?:聞け|聴け|言え|伝えれ|話せ|尋ねれ)|'
     r'謝れ|相談すれ|休め|断れ|行け)ば(?:よ|良)かった(?:な[あぁ]?|です)?')
 _DIARY_PRESENT_DOUBT = re.compile(
@@ -1373,6 +1373,7 @@ def _personal_reflection_source(source):
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
         or (len(fields) == 1 and (bool(_DEICTIC_WISH.fullmatch(words)) or _unsettled_doubt(words)
+                                  or _written_self_question(words)
                                   or _retained_reappraisal(words)
                                   or _dated_diary_reflection(words)
                                   or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
@@ -1682,6 +1683,98 @@ _DIARY_WHY_STATE = re.compile(
     r'(?:なんで|なぜ|どうして)(?:こんなにも?|いつも|まだ)?'
     r'(?:(?:疲れ|緊張し|安心し|焦っ|迷っ)(?:てい?る|た)|落ち込ん(?:でい?る|だ)'
     rf'|(?:眠|怖|辛|つら|しんど|{_SHORT_FEELING_STEM})い)(?:ん|の)だろうか?')
+
+# A diary can contain a question the author asks themselves. Check the
+# time/speaker, the interrogative and a complete inner predicate together.
+# Retain the uncertainty and any unnamed occasion. Never supply an answer.
+_DIARY_SELF = r'(?:自分|私|わたし|僕|ぼく|俺|おれ)'
+_DIARY_WHEN = (r'(?:(?:この時間、)?(?:昨日|先週|先月|去年|昨年|一昨年|前の年)(?:の今頃|の今ごろ)?'
+               r'|(?:あの|その)(?:時|とき|日|頃|ころ)|今|今日|最近)')
+_DIARY_TOPIC = rf'(?:{_DIARY_WHEN}(?:[にはも]、?|、|の(?={_DIARY_SELF}は)))?(?:{_DIARY_SELF}は、?)?'
+_DIARY_WONDER_END = r'(?:(?:ん|の)だろうか?|の?かな[あぁ]?)'
+_DIARY_WONDER = re.compile(
+    _DIARY_TOPIC + r'(?:何を(?:してい?た|考えてい?た|思ってい?た)|何[がを](?:(?:大事|大切)に)?'
+    r'(?:し|やり|言い|伝え|話し|選び|守り)(?:たい|たかった)|どうしてい?た|どこにいた)' + _DIARY_WONDER_END)
+_DIARY_WHY = re.compile(
+    rf'{_DIARY_TOPIC}(?:どうして|なぜ|なんで)、?(?:{_DIARY_WHEN}[にはも]?、?)?(?:あんなに|こんなに|いつも|まだ)?'
+    r'(?:(?:あんな|こんな)(?:事|こと|言い方|話)を)?'
+    r'(?P<predicate>こうなっちゃう|した|してしまった|[一-龥々]{1,6}(?:[きぎしちびみりっ][一-龥々])?[ぁ-ん]{1,10}?)'
+    + _DIARY_WONDER_END)
+
+
+def _written_self_question(line):
+    if _DIARY_WONDER.fullmatch(line):
+        return True
+    why = _DIARY_WHY.fullmatch(line)
+    if not why or _DIARY_OTHER_VOICE.search(line):
+        return False
+    verb = why['predicate']
+    if re.match(r'(?:何(?!も)|誰|母|父|姉|妹|兄|弟|彼女?|先生|友達|友人|家族|同僚|上司|部下)', verb):
+        return False
+    return bool(verb in ('こうなっちゃう', 'した', 'してしまった')
+                or _DIARY_ASPECT.search(verb) or any(form.fullmatch(verb) for form in (
+                    _DIARY_PAST, _DIARY_NEGATIVE, _DIARY_CONTRACTED_RESULT, _SHORT_MEMO_STATE))
+                or (verb.endswith('なかった') and _DIARY_NEGATIVE.fullmatch(verb[:-4] + 'ない')))
+
+
+# These forms are self-contained only with the vocative or repeated terms
+# still present. Never turn reported speech into a first-person claim or
+# choose just one half of a paired evaluation.
+_DIARY_SELF_ADDRESS = re.compile(
+    rf'(?:(?:今日|今週|今月|今年)(?:も|は)?(?:一日|一週間)?、?)?(?:本当に|よく|よくぞ|いっぱい|たくさん){{0,2}}'
+    rf'(?:お(?:疲れ|つかれ)(?:様|さま)?(?:でした)?|(?:頑張|がんば|や)った)(?:ね|な[あぁ]?)?[、，,]{_DIARY_SELF}')
+_DIARY_NAMED_WISH = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?P<value>好き|嫌い|嫌|苦手|無理|大切|大事)な(?:こと|事|もの|物)[はをも]、?'
+    r'(?P=value)(?:だ)?(?:って|と)(?:ちゃんと|素直に|はっきり)?'
+    r'(?:言い|伝え|(?:言え|伝えられ)るようになり)(?:たい|たかった)(?:です)?')
+_DIARY_PAIR_ITEM = r'(?![何誰]も)[一-龥々ァ-ヴぁ-んー]{1,24}(?<![がをにへで])(?:(?<!と)|(?<=こと))'
+_DIARY_PAIR_EVALUATION = re.compile(
+    rf'{_DIARY_PAIR_ITEM}も、?{_DIARY_PAIR_ITEM}も、?(?:どちらも|どっちも|両方も?)?'
+    r'(?:大?好き|苦手|嫌い|大事|大切|必要)(?:だ|です|だった|でした)?')
+_DIARY_SELF_APPRAISAL = re.compile(
+    rf'(?:今|今日|最近|昔|以前)の{_DIARY_SELF}(?:のこと)?(?:[がはも]、?|、)(?:前より|以前より|けっこう|結構)?'
+    + _SHORT_MEMO_DEGREE + r'(?:大?好き|苦手|嫌い|悪くない)(?:かも(?:しれない)?|な[あぁ]?)?')
+_DIARY_SELF_REWARD = re.compile(
+    r'(?:(?:[一-龥々ァ-ヴー]{1,12}を|[一-龥々ぁ-ん]{1,12}まで)?(?:頑張|がんば|やり切|やりき)った|(?:今日|今週|今月)の)'
+    rf'{_DIARY_SELF}に、?(?:(?:ちょっと|少し)(?:だけ)?|ささやかな)?ご(?:褒美|ほうび)')
+_DIARY_OCCASIONAL = re.compile(
+    r'(?P<cause>[^。！？!?「」『』\r\n]{2,40})(?:日|時|とき|こと)'
+    r'(?:(?:も|だって)ある|があっても(?:いい|良い))(?:よね|よ|ね|と思う)?')
+_DIARY_ACTIVITY_FEELING = re.compile(
+    r'(?:(?:最近|今日|昨日|朝|夜|今朝|今夜)(?:は|も)?、?)?(?:朝|夜)?'
+    rf'(?:(?:{_ROLE}|友達|友だち|家族|人)と話す|(?![何誰]|[一-龥々]+[がはも]){_DIARY_PLAN_BASE})'
+    r'の[がはも]' + _SHORT_MEMO_STATE_PREDICATE)
+_DIARY_WISH_CONTRAST = re.compile(
+    r'(?P<wish>[一-龥々][ぁ-ん]{0,6})たかった(?:けど|けれども?)、?'
+    rf'(?:{_PLAN_WHEN})?{_DIARY_SETTING}(?:ゆっくり|のんびり|じっくり)?(?:しよう|{_PLAN_VERB})(?:かな)?')
+_DIARY_OCCASIONAL_REACTION = re.compile(
+    rf'(?:{_SHORT_FEELING_STEM}|怖|辛|つら)くても、?{_DIARY_PLAN_OBJECT}が{_DIARY_PLAN_BASE}'
+    r'(?:こと|日|時|とき)(?:って|も)ある(?:んだな[あぁ]?|よね)')
+
+
+def _retained_personal_expression(line):
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    occasional = _DIARY_OCCASIONAL.fullmatch(line)
+    inner = occasional['cause'] if occasional else line
+    if _DIARY_ACTIVITY_FEELING.fullmatch(inner):
+        return True
+    if not occasional and (_DIARY_SELF_ADDRESS.fullmatch(line) or _DIARY_NAMED_WISH.fullmatch(line)):
+        return True
+    if any(guard.search(line) for guard in (_REFERENCE, _DEPENDENT_START, _DIARY_OTHER_VOICE,
+            _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE)) or _has_unread_explicit_account_scope(line):
+        return False
+    if occasional:
+        return bool(_DIARY_SEQUENCE_PERMISSION.fullmatch(inner) or _DIARY_NEGATIVE.search(inner)
+                    or _SHORT_MEMO_PLAIN_END.search(inner)
+                    or inner in ('何もしない', '何もしたくない', '何もできない'))
+    contrast = _DIARY_WISH_CONTRAST.fullmatch(line)
+    if contrast and _SHORT_MEMO_PLAIN_END.fullmatch(contrast['wish'] + 'たい'):
+        return True
+    return bool(_DIARY_SELF_APPRAISAL.fullmatch(line) or _DIARY_PAIR_EVALUATION.fullmatch(line)
+                or _DIARY_SELF_REWARD.fullmatch(line) or _DIARY_OCCASIONAL_REACTION.fullmatch(line))
+
+
 # With an anonymous speaker, keep only a delimited quote, its explicit
 # passive attribution and the response together. Never infer who said it.
 _QUOTED_REACTION = re.compile(
@@ -1706,6 +1799,8 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
+    if standalone and not adjacent and (_written_self_question(line) or _retained_personal_expression(line)):
+        return line
     if standalone and not adjacent and any(form.fullmatch(line) for form in (
             _DEICTIC_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION, _DIARY_WHY_STATE)):
         return line
@@ -2002,6 +2097,21 @@ def _complete_diary_sequence(units, closed):
         if _unsettled_doubt('。'.join(lines)):
             return tuple(lines)
         if _DIARY_DAY_END.fullmatch(lines[0]) and _DIARY_NEXT_INTENT.fullmatch(lines[1]):
+            return tuple(lines)
+        # A short self-question needs the writer's own state beside it.
+        # Neither the cause nor an answer is supplied by the editor.
+        if (re.fullmatch(r'(?:なんで|どうして|なぜ)だろう', lines[0])
+                and (_DIARY_CONTINUING_FEELING.fullmatch(lines[1]) or _SHORT_MEMO_STATE.fullmatch(lines[1]))):
+            return tuple(lines)
+        if (_DIARY_ACTIVITY_FEELING.fullmatch(lines[0])
+                and re.fullmatch(r'(?:もう)?(?:少し|ちょっと)?(?:早く|遅く)' + _PLAN_VERB + r'(?:かな[あぁ]?)?', lines[1])):
+            return tuple(lines)
+        # 「AとB。両方…」 must name both alternatives. Neither a fragment
+        # nor a detached evaluation can stand in for the whole comparison.
+        if (re.fullmatch(r'(?:両方|どちら|どっち)も?(?:大事|大切|必要|好き)(?:だ|です)?', lines[1])
+                and re.fullmatch(r'(?:し|やり|[一-龥々][いきぎしちびみりえけげせてねべめれ])たいことと、?'
+                                 r'(?:やら|し|[一-龥々][かがさたなばまらわえけげせてねべめれ])'
+                                 r'(?:なきゃ|なくちゃ|なければ)(?:いけない|ならない)こと', lines[0])):
             return tuple(lines)
     for i, (line, known) in enumerate(zip(lines, closed, strict=True)):
         if known:
