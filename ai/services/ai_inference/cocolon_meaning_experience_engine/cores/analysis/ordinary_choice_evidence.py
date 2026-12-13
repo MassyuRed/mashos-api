@@ -520,7 +520,15 @@ def _shared_action_forms(action):
 _CONTEXT_EDGE = '行動と一緒に書いたこと'
 _REPEATED_CONTEXT_EDGE = '同じ行動を取った二つの場面'
 _COMPETING_EDGE = '二つの事情と選んだ理由'
+_REPEATED_REASON_EDGE = '同じ行動を選んだときの事情'
 _CONCESSION = re.compile(r'けれども?|けど|(?<=[ただすい])が(?=[、，,])')
+_NEXT_THOUGHT = re.compile(r'。 *(?:それでも|だけど|でも|しかし|けれども?|けど)[、，, ]*')
+_DIARY_TIME = re.compile(r'^(?:今朝|昨夜|昨日|今日|その日|先週|今週|前回|今回)(?:は|も|[、，,])[、，, ]*')
+_PAST_STATE = re.compile(
+    r'(?:疲れて|迷って|悩んで|焦って|困って|気になって|落ち着いて|心配して|緊張して|楽しみにして|降って|晴れて|曇って)た$')
+_OTHER_CIRCUMSTANCE = re.compile(
+    r'(?:(?:(?:体|お腹|頭|腰|足|膝|肩|目|首|喉|背中)の)?(?:調子|具合)|'
+    r'家計|お金|[一-鿿々]{1,5}費|残業|帰り|朝|返事|返信|連絡|外せない(?:会議|約束|仕事|先約))')
 _STATE_CLAUSE = re.compile(
     r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,42}?(?:(?:かった|たい|がある|がない|しんどい|つらい|眠い)(?:です)?|'
     r'て(?:いた|いました|いる|います)|で(?:いた|いました|いる|います)|が(?:あった|ありました|ありませんでした)|'
@@ -544,20 +552,34 @@ _CONVERSATION_WISH = re.compile(
     r'メンバー|みんな|皆|相手)と話し(?:たい|たかった)')
 
 
-def _context_parts(text):
+def _context_parts(text, *, linked_context=False):
     """Keep concessions in order. Only an explicit final connective names a reason."""
     linked = text.endswith(('ので', 'から'))
-    parts = _CONCESSION.split(text[:-2] if linked else text)
+    body = text[:-2] if linked else text
+    if linked_context and _NEXT_THOUGHT.search(body):
+        parts = _NEXT_THOUGHT.split(body)
+        if any(_CONCESSION.search(part) for part in parts):
+            return None
+    else:
+        parts = _CONCESSION.split(body)
     if len(parts) > 2:
         return None
     clauses = [part.lstrip('、，, ') for part in parts]
     for clause in clauses:
+        if linked_context:
+            # Check the complete predicate, but keep the original time and
+            # colloquial wording in the evidence and on screen.
+            clause = _DIARY_TIME.sub('', clause, count=1)
+            clause = _PAST_STATE.sub(lambda m: m[0][:-1] + 'いた', clause)
         plain = clause.removesuffix('です')
         body = _SELF.sub('', clause, count=1)
         partner_wish = _CONVERSATION_WISH.fullmatch(body.removesuffix('です'))
         check = plain.rsplit('と話', 1)[0] if partner_wish else _REASON_FORMS.sub('', plain)
-        if (not _STATE_CLAUSE.fullmatch(clause) or _OTHER_ACTOR.search(clause)
-                or any(not _IMPERSONAL.fullmatch(s) for s in re.split('[はが]', body)[:-1])
+        if (not (_STATE_CLAUSE.fullmatch(clause) or linked_context and re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー]{1,36}できた', body))
+                or _OTHER_ACTOR.search(clause)
+                or linked_context and re.match(r'[一-鿿々ァ-ヺー]{1,12}も', body)
+                or any(not _IMPERSONAL.fullmatch(s) and not (linked_context and _OTHER_CIRCUMSTANCE.fullmatch(s))
+                       for s in re.split('[はが]', body)[:-1])
                 or re.search(r'とか|に聞い|と書い|が話し|が言っ|ようだった|間違|伝聞|と感じていた', body)
                 or _past_forms(body, '') and not body.endswith(('ていた', 'でいた', 'ていました', 'でいました'))
                 or _UNCERTAIN_CONTEXT.search(clause) or _NONACTUAL_TIME.search(clause)
@@ -626,13 +648,41 @@ def _parallel_action(action):
         return read(task, task['name'] + 'する', did, did_not)
 
 
-def _context_action(action, topic=None):
+_OTHER_DIARY_ACTION = re.compile(
+    rf'(?P<target>{_NAMED_CONTEXT}を)(?P<send>出した|出しました|出さなかった|出しませんでした)|'
+    rf'(?P<destination>{_NAMED_EVENT}(?:に|へ))(?P<go>行った|行きました|行かなかった|行きませんでした)|'
+    r'(?P<rest>休憩|昼寝|仮眠)(?P<did>した|しました|しなかった|しませんでした)')
+
+
+def _other_diary_action(action):
+    actual = _SELF.sub('', action, count=1)
+    m = _OTHER_DIARY_ACTION.fullmatch(actual)
+    if (not m or _OTHER_ACTOR.search(actual) or _NONACTUAL_ACTION.search(actual) or _NONACTUAL_TIME.search(actual)
+            or _UNCERTAIN_CONTEXT.search(actual) or not source_context_allows_finite_hints(action)):
+        return None
+    # Compare the same written object or destination. Going somewhere
+    # cannot attest participation, and 出した cannot attest receipt.
+    if m['send']:
+        target, lemma = m['target'], '出す'
+        forms = ('出した', '出しました') if m['send'] in ('出した', '出しました') else ('出さなかった', '出しませんでした')
+    elif m['go']:
+        target, lemma = m['destination'], '行く'
+        forms = ('行った', '行きました') if m['go'] in ('行った', '行きました') else ('行かなかった', '行きませんでした')
+    else:
+        target, lemma = m['rest'], 'する'
+        forms = ('した', 'しました') if m['did'] in ('した', 'しました') else ('しなかった', 'しませんでした')
+    return target + lemma, not forms[0].endswith('なかった'), tuple(target + form for form in forms)
+
+
+def _context_action(action, topic=None, *, linked_context=True):
     original = _written_context_action(action)
     if original and (topic is None or topic == original[0]):
         return original
     parallel = _parallel_action(action)
     if parallel and (topic is None or topic == parallel[0]):
         return parallel
+    if linked_context and (other := _other_diary_action(action)) and (topic is None or topic == other[0]):
+        return other
 
 
 def _written_context_action(action):
@@ -654,7 +704,7 @@ def _written_context_action(action):
         return modifier + lemma, not forms[0].endswith('なかった'), tuple(modifier + f for f in forms)
 
 
-def _recorded_context(record, fields, thoughts, events, memo_events):
+def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -671,7 +721,35 @@ def _recorded_context(record, fields, thoughts, events, memo_events):
         roots.append(dict(field=field['field'], quote=text))
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
-    if len(roots) == 2:
+    bridge = _NEXT_THOUGHT.search(written) if linked_context else None
+    if bridge:
+        # The action itself still needs RECORDED.
+        number = first['field']
+        first_sentence = written[:bridge.start()]
+        second_sentence = written[bridge.start()+1:].lstrip()
+        # The planner sometimes selects just the second sentence and the
+        # action. Read the omitted concession only from this complete original
+        # field, subject to both clause checks below. A dispute anywhere in
+        # that field has already removed it from thoughts and memo_events.
+        marked = second_sentence.rstrip('、，, ')
+        chosen = (number, marked) in (thoughts if len(roots) == 2 else memo_events)
+        split = chosen and (number, first_sentence) in thoughts
+        if len(roots) == 2:
+            context, action = written.rstrip('、，, '), last['quote'].rstrip('。．.')
+            if (not chosen and (number, context) not in thoughts or (last['field'], action) not in events
+                    or not context.endswith(('ので', 'から')) and written != context):
+                return None
+        else:
+            if not chosen and (number, written) not in events:
+                return None
+            separated = re.fullmatch(r'(.{2,77}(?:ので|から))[、，, ]*(.{2,48})', written)
+            if not separated or separated.end(1) <= bridge.end():
+                return None
+            context, action = separated.groups()
+        if split:
+            roots[:1] = [dict(field=number, quote=first_sentence + '。'),
+                         dict(field=number, quote=first['quote'][bridge.start()+1:].lstrip())]
+    elif len(roots) == 2:
         context, action = written.rstrip('、，, '), last['quote'].rstrip('。．.')
         if ((first['field'], context) not in thoughts or (last['field'], action) not in events
                 or not context.endswith(('ので', 'から')) and written != context):
@@ -695,7 +773,8 @@ def _recorded_context(record, fields, thoughts, events, memo_events):
             if not (whole and linked and (_CONCESSION.search(linked[1]) or _parallel_action(linked[2]))):
                 return None
             context, action = linked.groups()
-    if (not _context_parts(context) or not (read := _context_action(action))
+    if (not _context_parts(context, linked_context=linked_context)
+            or not (read := _context_action(action, linked_context=linked_context))
             or _NONACTUAL_TIME.match(_SELF.sub('', action))):
         return None
     return WrittenChoice(record, tuple(roots), context, action, read[2], 'recorded_context', paired_topic=read[0])
@@ -1107,7 +1186,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                     allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False):
+                     allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
+                     allow_linked_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1158,7 +1238,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             if same:
                 choices.append(same)
         if allow_recorded_context:
-            context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events)
+            context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
+                                        linked_context=allow_linked_context)
             if context:
                 choices.append(context)
         all_sentences = []
