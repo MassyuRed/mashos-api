@@ -1313,6 +1313,16 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "weather", "priority"): "出かける目的を考えると、予定どおり行くか別の日にするかの決め手は何ですか？",
     ("これからのこと", "uncertainty", "boundary"): "見通しが立つまでに、どこまで準備を進めておきたいですか？",
     ("これからのこと", "new_role", "outcome"): "もし引き受けたら、自分や周りのどんな変化を見て、その役割を選んでよかったと思いますか？",
+    ("人間関係", "group_entry", "priority"): "話し始めるタイミングは、周りのどんな様子を見て決めますか？",
+    ("人間関係", "personal_topic", "boundary"): "話すとしたら、自分のことをどこまで打ち明けられそうですか？",
+    ("自分の価値観", "repair", "boundary"): "修理代はいくらまでなら出せそうですか？",
+    ("自分の価値観", "repair", "cue"): "直したあとの使い心地について、事前に何を確かめたいですか？",
+    ("仕事・学び", "feedback", "first_action"): "まず自分の作業のどこを見直しますか？",
+    ("仕事・学び", "audience", "change"): "聞いている人のどんな様子を見て、もう少しゆっくり話そうと思いますか？",
+    ("日々の過ごし方", "shopping", "boundary"): "買うとしたら、もともとの予算にいくらまでなら上乗せできそうですか？",
+    ("日々の過ごし方", "shopping", "change"): "どんな場合に、その場では買わずに考え直すことにしますか？",
+    ("これからのこと", "first_step", "boundary"): "最初はどこまでなら無理なく取り組めそうですか？",
+    ("これからのこと", "support", "cue"): "協力を頼む前に、相手にどんなことを確かめておきたいですか？",
 }
 
 
@@ -1511,6 +1521,10 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("仕事・学び", "shift", "boundary"),
     ("日々の過ごし方", "sleep", "cue"),
     ("これからのこと", "new_role", "outcome"),
+    ("人間関係", "group_entry", "priority"),
+    ("自分の価値観", "repair", "boundary"),
+    ("日々の過ごし方", "shopping", "boundary"),
+    ("これからのこと", "first_step", "boundary"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

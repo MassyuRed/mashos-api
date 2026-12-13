@@ -118,11 +118,13 @@ _EXPERIENCE_WISH = re.compile(
 def explicit_experience_passage(field):
     """A marked past event can answer a hypothetical question by example.
 
+    Return the event to read and the complete passage the plan must cite.
     Only the event may explain a choice. Keep a separate future wish in the
     original answer, and never discard a qualification, retraction or quote.
     """
     from ...natural_reply_cognition import source_context_allows_finite_hints
     from .ordinary_choice_evidence import _CORRECTION, _NONACTUAL_TIME, _UNCERTAIN_CONTEXT, _OTHER_ACTOR
+    from .semantic_admission import _CHOICE_WITH_TRAILING_REASON
 
     if ((field['source_role'], field['field_path']) != ('USER_DEEP_INSIGHT_ANSWER', 'memo')
             or not field.get('fragment_is_complete_field', True)):
@@ -131,21 +133,41 @@ def explicit_experience_passage(field):
     if len(text) > 240 or _CORRECTION.search(text) or _UNCERTAIN_CONTEXT.search(text):
         return None
     parts = re.findall(r'[^。！？!?\r\n]+。?', text)
-    if len(parts) not in (1, 2) or ''.join(parts) != text:
+    if len(parts) not in (1, 2, 3) or ''.join(parts) != text:
         return None
-    if len(parts) == 2:
+    passage = text
+    if len(parts) >= 2:
         wishes = [match for p in parts if (match := _EXPERIENCE_WISH.fullmatch(p))]
-        if len(wishes) != 1:
-            return None
-        wish, = wishes
-        if not source_context_allows_finite_hints(wish.string[:wish.start('ending')]):
-            return None
-        parts.remove(wish.string)
-    statement, = parts
+        if len(parts) == 3:
+            # PLAN can cite two adjacent sentences. Only a fully checked
+            # future wish may follow the paired action and reason.
+            if len(wishes) != 1 or wishes[0].string != parts[-1]:
+                return None
+            passage = ''.join(parts[:2])
+        if wishes:
+            if len(wishes) != 1:
+                return None
+            wish, = wishes
+            if not source_context_allows_finite_hints(wish.string[:wish.start('ending')]):
+                return None
+            parts.remove(wish.string)
+    statement = ''.join(parts)
     intro = _ACTUAL_EVENT_INTRO.match(statement)
     if not intro or not source_context_allows_finite_hints(statement):
         return None
     event = statement[intro.end():]
+    if len(parts) == 2:
+        # A complete first-person choice may be explained in the next
+        # sentence. Let the existing choice reader verify the action and
+        # reason together, without moving them or taking the question as proof.
+        trailing = _CHOICE_WITH_TRAILING_REASON.fullmatch(event)
+        actor = re.match(_EXPERIENCE_SUBJECT + r'[、，, ]*', event)
+        if (not trailing or not actor or _OTHER_ACTOR.search(event)
+                or _OTHER_ACTOR.search(trailing['condition'])
+                or _NONACTUAL_TIME.search(trailing['action'][actor.end():])
+                or _NONACTUAL_TIME.search(trailing['condition'])):
+            return None
+        return event, passage
     # 私は、<reason>ので、<action> and <reason>ので、私は<action>
     # both identify the author. Preserve the full clause for the choice parser.
     match = _EXPERIENCE_ACT.fullmatch(event)
@@ -153,13 +175,14 @@ def explicit_experience_passage(field):
             or _NONACTUAL_TIME.search(event[len(match['opening'] or ''):])
             or _NONACTUAL_TIME.search(match['action'])):
         return None
-    return event
+    return event, passage
 
 
 _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
 _CITED_DECISION = re.compile(
     r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|[をはも]選(?:んだ|びました)|'
+    r'[をはも](?:買(?:った|いました|わなかった|いませんでした)|購入し(?:た|ました|なかった|ませんでした))|'
     r'(?:断っ|引き受け|保留し|辞退し)た|(?:断り|引き受け|保留し|辞退し)ました|'
     r'[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら)なかった|(?:選び|断り)ませんでした)|'
     r'[にをはも]申し込(?:まなかった|みませんでした)|'
