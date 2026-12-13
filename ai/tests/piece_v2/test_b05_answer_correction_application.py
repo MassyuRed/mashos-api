@@ -63,7 +63,7 @@ def answer_correction_case(db, monkeypatch, *, tier='free', rounds=1,
         texts = ['会議がうまくできませんでした']
         state, _, answer_calls = _prepare_natural(db, monkeypatch, tier=tier,
             memo_text='つらかったんです', first_answer=texts[0])
-        assert state['initial_dto']['pending_question']['text'] == 'なにがつらかったんですか？'
+        assert state['initial_dto']['pending_question']['text'] == 'どんなことがつらかったですか？'
         explanation = '「つらかったんです」ではなく「私は不安だった」です。'
     else:
         # Earlier opaque, unselected ADDs qualify history without being promoted

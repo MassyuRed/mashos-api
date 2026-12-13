@@ -41,7 +41,7 @@ def test_issued_focus_stays_with_the_authors_open_role(natural_questions, qdb, m
 
     def respond(request):
         messages.append(json.loads(request.content)['messages'])
-        raw = RECEIVED if len(messages) == 1 else ANSWERED
+        raw = ANSWERED if asks else RECEIVED
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': raw}}]})
 
@@ -49,13 +49,14 @@ def test_issued_focus_stays_with_the_authors_open_role(natural_questions, qdb, m
         model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(respond))
     service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     opened = run(service.start(owner, parent))
-    assert run(service.get(owner, parent)) == opened and len(messages) == 1
+    assert run(service.get(owner, parent)) == opened and len(messages) == int(not asks)
     assert opened['original']['memo'] == memo and opened['original']['memo_action'] == action
-    assert opened['current_observation']['text'] == RECEIVED
     if not asks:
+        assert opened['current_observation']['text'] == RECEIVED
         assert opened['state'] == 'COMPLETED' and opened['issued_count'] == 0 and opened['pending_question'] is None
         return
 
+    assert opened['current_observation'] is None
     question = opened['pending_question']
     assert question['text'] == f'「{FOCUS}」について、思い当たる場面があれば聞かせてもらえますか？'
     command = dict(question_id=question['question_id'], expected_revision=opened['revision'],
@@ -67,7 +68,7 @@ def test_issued_focus_stays_with_the_authors_open_role(natural_questions, qdb, m
         (question['question_id'], ANSWER)]
     assert run(service.get(owner, parent)) == done
     replay = run(service.answer(owner, done['thread_id'], **command))
-    assert replay['timeline'] == done['timeline'] and len(messages) == 2
+    assert replay['timeline'] == done['timeline'] and len(messages) == 1
 
 
 def test_retry_preserves_a_closed_reply_acquired_before_separate_wish_support(natural_questions, qdb, monkeypatch):

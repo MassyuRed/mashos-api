@@ -23,6 +23,7 @@ from .emlis_question import (
     PERSONAL_FEELING_CIRCUMSTANCE, PERSONAL_EXPERIENCE_REASON, PERSONAL_UNSPECIFIED_CONCERN, original_meaning_plan,
     unspecified_concern_focus, validate_question_binding, witnessed_concern_answer_clauses, _APPRAISAL_STANDARD,
 )
+from .emlis_question_wording import legacy_question_prompt, received_question_event, same_question_prompt
 from .emlis_thread_contracts import (
     ANSWER_FIELD, SEMANTIC_SCHEMA, THREAD_SCHEMA, AnswerMeaningUpdateV1,
     AnswerTemporalBindingV1, EmlisAnswerUpdateItemV1, EmlisMeaningCheckpointV1,
@@ -56,6 +57,33 @@ _PERCEIVED_REACTION = re.compile(r"^.+(?:ようで|ように感じて|気がし�
 _SELF_CORRECTIVE_STATE = re.compile(r"^.+(?:のではなく|ではなく)[、,]?(?:私|自分)(?:では|は|も).+(?:していた|していなかった|できなかった)(?:です)?$")
 _OTHER_TIME = re.compile(r"^(?:昨日|一昨日|先週|去年|昨年|別の日|翌日|今日)(?:は|も|の)?")
 _UNCONFIRMED_CIRCUMSTANCE = re.compile(r"[「」『』?？]|かもしれ|だろう|たら|なら|らしい|そうだ|と聞|と言")
+_ABSENCE_REASON = re.compile(
+    r'(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)[、，,]?'
+    r'(?:(?:今度|今回|次回|今週|来週|今月|来月)(?:は|も)?)?'
+    r'(?:来られ|参加でき|出席でき|顔を出せ|一緒に行け)(?:ない|なかった)(?:から|ため)(?:です|でした)')
+
+
+def _received_reason_target(thread, question, index, spans):
+    """The new prompt asks about a reaction. An explicit reason explains that
+    reaction only, never why the event happened. Keep old checkpoints stable.
+    """
+    if (thread.control.capability_snapshot not in {"Q3_PLUS", "Q3_PREMIUM"}
+            or question.decision.target_kind != "PERSONAL_RECEIVED_MEANING"
+            or not received_question_event(question.prompt_private)
+            or legacy_question_prompt(question.prompt_private) == question.prompt_private
+            or thread.control.interpretation_corrections or len(spans) != 1):
+        return None
+    reactions = [ref for ref in question.decision.affected_meaning_refs
+                 if ref in index and index[ref].kind == "reaction"
+                 and index[ref].semantic_frame.actor == "current_user"]
+    if len(reactions) != 1:
+        return None
+    text = _THEN.sub("", spans[0].raw_text)
+    if (not _EXPERIENCE_REASON_ANSWER.fullmatch(text)
+            or _UNCONFIRMED_CIRCUMSTANCE.search(text) or _NOW.match(text)
+            or _OTHER_TIME.match(text)):
+        return None
+    return reactions[0]
 
 
 # A yes/no answer assesses the proposal; it does not create evidence for the
@@ -142,7 +170,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, decision_detail: str | None = None):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, received_absence: bool = False, decision_detail: str | None = None):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -291,7 +319,7 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
                 and previous.groupdict() == revised.groupdict()):
             return None
     if (not bounded or (not circumstance_event and not witnessed_concern_role and kind in {"event", "other_explicit"})
-            or _FOREIGN_HOST.search(bounded)):
+            or (_FOREIGN_HOST.search(bounded) and not (received_absence and _ABSENCE_REASON.fullmatch(bounded)))):
         return None
     time_scope = "present" if about_time in {"ANSWER_TIME","PRIOR_ANSWER_TIME"} else "past"
     codes = tuple(c for c in frame.attribute_codes if not c.startswith(("time_scope:", "operator:change", "operator:positive_change")))
@@ -1079,6 +1107,7 @@ def _active_plan(original, thread, added, inactive, updates, unresolved=(), *, p
     source_cause = {
         PERSONAL_FEELING_CIRCUMSTANCE: 'thread_subject:feeling_circumstance',
         PERSONAL_EXPERIENCE_REASON: 'thread_subject:authored_experience_reason',
+        'PERSONAL_RECEIVED_MEANING': 'thread_subject:authored_experience_reason',
     }.get(question.decision.target_kind)
 
     def answer_relation(item, target, changed):
@@ -1924,6 +1953,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     spans = tuple(resolver.resolve(sid) for sid in resolver.span_ids
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
+    received_reason = _received_reason_target(thread, question, index, spans)
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary, listening_detail,
@@ -1933,13 +1963,13 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
         event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-        completed = event and event[1] == question.prompt_private
+        completed = event and same_question_prompt(event[1], question.prompt_private)
         if (event and thread.control.capability_snapshot == 'Q3_PREMIUM' and len(thread.answers) > 1
-                and thread.control.question_control_context.issued_questions[0].prompt_private == event[1]):
+                and same_question_prompt(thread.control.question_control_context.issued_questions[0].prompt_private, event[1])):
             prior = [a.source.answer_text_private for a in thread.answers[:-1]]
             next_step = decision_step(event, prior, '仕事' in thread.original.categories,
                                       issued_prompt=question.prompt_private)
-            if next_step and next_step[1] == question.prompt_private:
+            if next_step and same_question_prompt(next_step[1], question.prompt_private):
                 plain = answer.source.answer_text_private.strip().rstrip('。．.')
                 completed = True
                 if ((next_step[0] == 'boundary' and decision_boundary(event[0], plain, '仕事' in thread.original.categories))
@@ -2170,7 +2200,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
                 continue
             offset = (then.end() if then else now.end() if now else 0)
-            reason = bool(explicit_experience_reason and not now
+            reason = received_reason is not None or bool(explicit_experience_reason and not now
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or
@@ -2183,11 +2213,12 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private,
                                       about_time=about, source_start=offset, outcome_standard=outcome_standard,
                                       feeling_circumstance=feeling_circumstance, experience_reason=reason,
+                                      received_absence=received_reason is not None,
                                       allow_colloquial_feeling=colloquial_feeling and bool(now) and not correcting_then)
             if nucleus is None:
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_syntax_unsupported"))
                 continue
-            targets = tuple(focus[:1])
+            targets = (received_reason,) if received_reason is not None else tuple(focus[:1])
             if now:
                 binding = "SAME_OCCASION_CURRENT_STATE"
             elif then and correcting_then:

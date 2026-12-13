@@ -7,7 +7,7 @@ all visible propositions. Authenticated saved-record retrieval remains B5.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import re
@@ -136,6 +136,7 @@ class PieceSourceMeaning:
     bound_complete_clause: bool = False
     original_memo_only: bool = False
     long_memo_span: tuple[int, int] | None = None
+    bound_contact_reply: bool = field(default=False, kw_only=True)
 
 
 # A pasted Unicode line/paragraph separator delimits a written paragraph
@@ -1675,7 +1676,18 @@ def _saved_field_bounds(source):
     return record, parts, tuple(spans)
 
 
-def _saved_field_projection(source, *, bound_complete_clause=False,
+def _contact_reply(action):
+    """Two complete, separately attributed turns. Keep each outer clause verbatim."""
+    match = re.fullmatch(
+        r'((?:友達|友人|同僚|先輩|後輩|家族|仲間)から「[^「」『』"“”\r\n。！？!?]+[？?]」と'
+        r'(?:連絡|メール|メッセージ)が(?:来た|来ました)。)'
+        r'(「[^「」『』"“”\r\n。！？!?]+」と(?:返した|返しました|返信した|返信しました|'
+        r'(?:返して|返信して)、(?:手帳|カレンダー|予定表)に予定を(?:入れた|入れました|書き込んだ))。)',
+        action or '')
+    return match.groups() if match else ()
+
+
+def _saved_field_projection(source, *, bound_complete_clause=False, bound_contact_reply=False,
                             original_memo_only=False,
                             select_long_memo=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
     from piece_v2_generation import _is_unpunctuated_open_focus, _sentences
@@ -1696,9 +1708,17 @@ def _saved_field_projection(source, *, bound_complete_clause=False,
         if _is_unpunctuated_open_focus(tail):
             open_focus = tail
     marker = saved_action_link_marker(*parts) if len(spans) == 2 else None
+    if bound_contact_reply and (len(spans) != 2 or marker
+            or not re.fullmatch(r'[^「」『』"“”\r\n。！？!?]+。', record['memo'] or '')):
+        raise unavailable('piece_saved_field_binding')
     for index, (key, start, end) in enumerate(spans):
         # An explicitly linked earlier field must independently prove its
         # own complete account, exactly like the selected final field.
+        if bound_contact_reply and key == 'memo_action':
+            turns = _contact_reply(source.original_text[start:end])
+            if not turns or any(_sentences(turn, saved_paragraphs=True) != [turn] for turn in turns):
+                raise unavailable('piece_saved_field_binding')
+            continue
         _sentences(source.original_text[start:end],
                    allow_unpunctuated_account=index == len(spans) - 1 or marker is not None,
                    bound_complete_clause=bound_complete_clause and key == 'memo',
@@ -1878,6 +1898,7 @@ def validate_piece_saved_fields(meaning: PieceSourceMeaning) -> None:
         expected_saved_input_id=source.saved_input_id,
         expected_source_version=source.source_version,
         bound_complete_clause=meaning.bound_complete_clause,
+        bound_contact_reply=meaning.bound_contact_reply,
         original_memo_only=meaning.original_memo_only,
         select_long_memo=meaning.long_memo_span is not None,
         keep_long_memo_action=meaning.long_memo_span is not None and not meaning.original_memo_only)
@@ -1888,6 +1909,7 @@ def validate_piece_saved_fields(meaning: PieceSourceMeaning) -> None:
 def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                expected_saved_input_id: str,
                                expected_source_version: str, bound_complete_clause: bool = False,
+                               bound_contact_reply: bool = False,
                                original_memo_only: bool = False,
                                supplemental_paragraphs: bool = False,
                                select_long_memo: bool = False, keep_long_memo_action: bool = False) -> PieceSourceMeaning:
@@ -1913,10 +1935,14 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     if original_memo_only and source.saved_original_json is None:
         raise unavailable('piece_memo_selection_invalid')
     saved_source = source.saved_original_json is not None
+    if bound_contact_reply and (not saved_source or select_long_memo or bound_complete_clause
+            or supplemental_paragraphs or original_memo_only):
+        raise unavailable('piece_saved_field_binding')
     if select_long_memo and (not saved_source or bound_complete_clause or supplemental_paragraphs):
         raise unavailable('piece_long_memo_scope')
     if saved_source:
         fields, open_focus = _saved_field_projection(source, bound_complete_clause=bound_complete_clause,
+            bound_contact_reply=bound_contact_reply,
             original_memo_only=original_memo_only, select_long_memo=select_long_memo)
     else:
         fields, open_focus = (('original_text', 0, len(source.original_text)),), None
@@ -1936,10 +1962,13 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     if len(fields) == 2 and not select_long_memo:
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
         marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
-    sentences = _sentences(reading_text, allow_unpunctuated_account=saved_source,
+    sentences = _sentences(text[memo_start:memo_end] if bound_contact_reply else reading_text,
+                           allow_unpunctuated_account=saved_source,
                            bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                            saved_paragraphs=saved_source or supplemental_paragraphs,
                            allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
+    if bound_contact_reply:
+        sentences.extend(_contact_reply(text[action_start:action_end]))
     action_start = None
     if select_long_memo and keep_long_memo_action and len(fields) == 2:
         _, action_start, action_end = fields[1]
@@ -2082,4 +2111,4 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                               references, evaluations, scopes,
                               source if source.saved_original_json is not None else None,
                               selections, selection_evidence, selection_nodes, bound_complete_clause,
-                              original_memo_only, long_memo_span)
+                              original_memo_only, long_memo_span, bound_contact_reply=bound_contact_reply)

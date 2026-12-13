@@ -29,8 +29,7 @@ def test_plus_answer_recovers_only_complete_reply_before_extra_question(
 
     def respond(request):
         requests.append(json.loads(request.content))
-        text = ('古い絵本を直す会に誘われたとき、悲しい気持ちがあったんですね。' if len(requests) == 1
-                else (follow if has_follow else '') + suffix)
+        text = (follow if has_follow else '') + suffix
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}},
         ]})
@@ -40,7 +39,7 @@ def test_plus_answer_recovers_only_complete_reply_before_extra_question(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     opened = run(owner.start(user, parent))
     question = opened['pending_question']
-    assert question is not None
+    assert question is not None and not requests and opened['current_observation'] is None
 
     done = run(answer(owner, user, opened, written))
     assert done['issued_count'] == 1 and done['pending_question'] is None and not done['can_continue']
@@ -54,4 +53,4 @@ def test_plus_answer_recovers_only_complete_reply_before_extra_question(
     else:
         assert done['current_observation'] is None
     assert run(owner.get(user, parent)) == done
-    assert len(requests) == 2
+    assert len(requests) == 1

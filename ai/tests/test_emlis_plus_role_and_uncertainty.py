@@ -4,6 +4,7 @@ import pytest
 from cocolon_meaning_experience_engine.natural_reply import NaturalReply
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import answer, run
 
 
@@ -55,7 +56,8 @@ def test_plus_asks_only_for_a_missing_first_person_interpretation(
         return
     question = started['pending_question']
     reason = focus + '。' in memo
-    assert question['text'] == (f'「{focus}」という場面で、理由として思い当たることはありますか。' if reason
+    trigger = 'そうした' if '選びました' in focus else 'そう感じた'
+    assert question['text'] == (f'「{focus}」と書かれていますが、{trigger}きっかけに心当たりはありますか？' if reason
                                 else f'「{focus}」と聞いて、どんなことをイメージしましたか？')
     authored = '静かな場所で集中したかったからです。' if reason else '皆の前に立つ場面を想像しました。'
     completed = run(answer(owner, user, started, authored))
@@ -176,7 +178,7 @@ def test_first_clarification_preserves_selected_anxiety_without_assigning_a_moti
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
 
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
-    replies = iter((opening, draft))
+    replies = iter((draft,))
 
     async def provider(material):
         return NaturalReply(next(replies), QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
@@ -184,6 +186,7 @@ def test_first_clarification_preserves_selected_anxiety_without_assigning_a_moti
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     assert started['issued_count'] == 1
+    assert started['current_observation'] is None
     assert run(owner.get(user, parent)) == started
     result = run(answer(owner, user, started, clarification))
     assert result['state'] == 'COMPLETED' and run(owner.get(user, parent)) == result
@@ -213,12 +216,13 @@ def test_upcoming_change_is_not_a_success_or_an_inferred_motive(
     started = run(owner.start(user, parent))
     assert run(owner.get(user, parent)) == started
     assert started['issued_count'] == int(tier != 'free')
-    text = started['current_observation']['text']
-    assert fragment in text and all(x not in text for x in ('喜び', '引き受け', '失敗', 'なりた'))
     if tier == 'free':
+        text = started['current_observation']['text']
+        assert fragment in text and all(x not in text for x in ('喜び', '引き受け', '失敗', 'なりた'))
         assert started['pending_question'] is None
         return
     question = started['pending_question']
+    assert started['current_observation'] is None
     assert f'「{focus}」' in question['text']
     skipped = run(owner.action(user, started['thread_id'], action='skip', expected_revision=started['revision'],
                                idempotency_key='skip-change', question_id=question['question_id']))
@@ -310,10 +314,10 @@ def test_history_before_transition_question_keeps_two_occasions_separate(
         return NaturalReply('10日前の成功体験が不安につながったのでしょう。', QWEN_9B_NATURAL_ALIAS,
                             material.source_prefix_ref)
 
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     assert started['issued_count'] == 1 and run(owner.get(user, parent)) == started
-    text = started['current_observation']['text']
+    text = _archived_text(owner, user, parent, started)
     assert old in text and new in text and '成功体験' not in text and '10日前' not in text
 
 
@@ -344,9 +348,9 @@ def test_shared_reception_keeps_the_selected_feeling_and_an_open_choice(
     async def provider(material):
         return NaturalReply(draft, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
 
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     result = run(owner.start(user, parent))
     assert run(owner.get(user, parent)) == result
-    text = result['current_observation']['text']
+    text = _archived_text(owner, user, parent, result)
     assert all(fragment in text for fragment in kept) and not any(fragment in text for fragment in removed), text
     assert result['issued_count'] == int(tier != 'free' and (emotion == '不安' or 'なぜか' in memo))

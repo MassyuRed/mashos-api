@@ -159,9 +159,14 @@ _RECORD_REASON_BODY = re.compile(
     r"(?:そうした|その)理由は(?:何|なん)(?:ですか|でしたか|でしょうか)"
 )
 _CITATION_JOIN = "」と書いていましたが、"
-_RECORD_UNBOUND_QUESTION = re.compile(
-    r"(?:(?:そのとき|その場面では|そういうとき|それについて|その場合は|そのときは))?"
-    r"(?:(?:どんな|どういう|どのような)(?:とき|時|場合|条件|場面|こと|状況)|"
+# Check the whole clause after its citation or scene. A concrete subject such
+# as 家族と食卓を囲む時間には must remain eligible for a question about meaning.
+_UNBOUND_QUESTION = re.compile(
+    r"(?:(?:そのとき|その時|その場面|その場合)(?:は|に|では)?|そういうとき|それについては?|それは)?"
+    r"(?:(?:あなた|ご自身|自分)に(?:とって)?は?)?"
+    r"(?:(?:どんな|どういう|どのような)(?:とき|時|場合|条件|場面|こと|状況|"
+    r"意味(?:として(?:届き|伝わり|受け取り|受け止め)(?:ました|ます)|が(?:ありました|あります)|"
+    r"を持(?:ち|ってい)(?:ました|ます))?)|"
     r"どう(?:でした|思い(?:ました|ます))|何(?:が変わり|を変え|を選び)ます)"
     r"(?:です|でした|でしょう)?か\Z"
 )
@@ -1684,6 +1689,7 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
         body = body.replace("を取りかかる", "に取りかかる")
     if (body is None or len(body) < 7 or not _QUESTION_END.search(body)
             or not _THEME_QUESTION_WORD.search(_THEME_CONCESSIVE_PREFIX.sub("", body))
+            or _UNBOUND_QUESTION.fullmatch(_normal(body))
             or _THEME_UNBOUND_CHANGE.fullmatch(body) or _THEME_ASSISTANT_NAME.search(body)
             or (not decision_in_scene and _THEME_UNBOUND_DECISION.fullmatch(body))
             or _THEME_EMBEDDED_POLAR_QUESTION.search(body) or _THEME_ADVICE_QUESTION.search(body)
@@ -1738,8 +1744,8 @@ def _record_question_rewrite_reason(question, plan):
     body = question.partition(_CITATION_JOIN)[2]
     if _requests_separate_answers(body):
         return "答えることが複数あります。askに沿って、確かめる点を一つに絞ってください。"
-    if plan.focus != "REASON" and _RECORD_UNBOUND_QUESTION.fullmatch(_normal(body)):
-        return "引用の後の問いに尋ねる対象がありません。askにある対象を明示してください。"
+    if _UNBOUND_QUESTION.fullmatch(_normal(body)):
+        return "引用の後の問いに尋ねる対象がありません。askにある行動や気持ちなど、何について答えるかを明示してください。"
     return None
 
 

@@ -57,11 +57,12 @@ def test_open_self_understanding_preserves_written_focus(natural_questions, qdb,
     service = _active_application_owner(monkeypatch, provider, 'paid')
     initial = run(service.start(user, input_id))
     assert initial['issued_count'] == int(focus is not None)
-    assert initial['current_observation']['text'] == opened
     assert run(service.get(user, input_id)) == initial
     if focus is None:
+        assert initial['current_observation']['text'] == opened
         assert initial['pending_question'] is None and len(seen) == 1
         return
+    assert initial['current_observation'] is None and not seen
     question = initial['pending_question']
     assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     completed = run(answer(service, user, initial, received))
@@ -69,7 +70,7 @@ def test_open_self_understanding_preserves_written_focus(natural_questions, qdb,
     assert completed['current_observation']['text'] == finished
     assert any(event['kind'] == 'ANSWER' and event['text'] == received for event in completed['timeline'])
     assert run(service.get(user, input_id)) == completed
-    assert len(seen) == 2
+    assert len(seen) == 1
 
 
 _BOOK_CLUB_FOCUS = 'どんな場面なら読書会で話したくなるのか'
@@ -114,7 +115,7 @@ def test_reading_club_recovery_keeps_the_same_authored_speaker(natural_questions
 
     async def complete(request):
         calls.append(json.loads(request.content))
-        text = _BOOK_CLUB_9B_OPENING if len(calls) == 1 else _BOOK_CLUB_9B_ANSWER
+        text = _BOOK_CLUB_9B_ANSWER
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': text}}]})
 
@@ -122,6 +123,7 @@ def test_reading_club_recovery_keeps_the_same_authored_speaker(natural_questions
         model=QWEN_9B_NATURAL_ALIAS, api_key='fixture-only', transport=httpx.MockTransport(complete))
     service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     initial = run(service.start(user, input_id))
+    assert not calls and initial['current_observation'] is None
     assert initial['pending_question']['text'] == _BOOK_CLUB_QUESTION
     question_id = initial['pending_question']['question_id']
     finished = run(answer(service, user, initial, reported))
@@ -130,7 +132,7 @@ def test_reading_club_recovery_keeps_the_same_authored_speaker(natural_questions
     assert saved_answer['question_id'] == question_id and saved_answer['text'] == reported
     assert run(service.get(user, input_id)) == finished
     assert run(answer(service, user, initial, reported))['current_observation'] == finished['current_observation']
-    assert len(calls) == 2
+    assert len(calls) == 1
     if wish is None:
         assert finished['state'] == 'RESPONSE_FAILED' and finished['current_observation'] is None
         return
@@ -186,7 +188,7 @@ def test_library_replay_keeps_the_past_view_and_the_friend_as_speaker(
     received = '二人で係を分けられるならと、ご友人は話したんですね。' if keep_existing_report else _LIBRARY_RECEIVED_ANSWER
     if report_form == 'grounded-history':
         received = ('前の記録では、初めて来た人を案内できるなら受付を手伝いたいと思っていたんですね。' + received)
-    drafts = iter([_LIBRARY_OPENINGS[tier],
+    drafts = iter([_LIBRARY_OPENINGS[tier] if tier == 'free' else
                    received if keep_existing_report or report_form == 'grounded-history' else _LIBRARY_9B_ANSWER])
     requests = []
 
@@ -202,19 +204,20 @@ def test_library_replay_keeps_the_past_view_and_the_friend_as_speaker(
     expected = (f'{_LIBRARY_PRIOR}と思っていたんですね。'
                 '図書館の受付を手伝いたくなるのがどんな場面か、まだ分からないところまで、'
                 'Emlisに聞かせてくださってありがとうございます。')
-    assert opened['current_observation']['text'] == expected
     assert run(service.get(user, input_id)) == opened
     if tier == 'free':
+        assert opened['current_observation']['text'] == expected and len(requests) == 1
         assert opened['issued_count'] == 0 and opened['pending_question'] is None
         return
 
+    assert not requests and opened['current_observation'] is None
     assert opened['issued_count'] == 1
     question_id = opened['pending_question']['question_id']
     finished = run(answer(service, user, opened, written))
     if report_form in {'related-history', 'grounded-history'}:
-        assert earlier in requests[1]['messages'][-1]['content']
+        assert earlier in requests[0]['messages'][-1]['content']
     assert finished['state'] == 'COMPLETED' and finished['pending_question'] is None
     saved_answer, = [item for item in finished['timeline'] if item['kind'] == 'ANSWER']
     assert saved_answer['question_id'] == question_id and saved_answer['text'] == written
-    assert finished['current_observation']['text'] == received
+    assert finished['current_observation']['text'] == received and len(requests) == 1
     assert run(service.get(user, input_id)) == finished

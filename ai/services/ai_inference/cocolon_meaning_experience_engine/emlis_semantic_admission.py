@@ -722,7 +722,11 @@ def _prepare_payload(thread, material, p, request):
         actual = thread.control.question_control_context.pending_question
         _, canonical = snapshot_question(prior_thread, prior_plan, _json(prior), parent_request_id=actual.parent_request_id)
         if actual != canonical:
-            _fail("REJECT", "semantic_question_noncanonical")
+            # An older issued prompt can have different wording, but every
+            # binding (including the snapshot-derived question ID) must match.
+            from .emlis_question import legacy_question_prompt
+            if canonical is None or actual != replace(canonical, prompt_private=legacy_question_prompt(canonical.prompt_private)):
+                _fail("REJECT", "semantic_question_noncanonical")
         before = {c["claim_id"]: c for c in prior["packet"]["candidate"]["claims"]}
         now = {c["claim_id"]: c for c in packet["candidate"]["claims"]}
         prior_mapping = _nuclei(prior["packet"], prior_material, prior_thread,

@@ -9,7 +9,9 @@ from cocolon_meaning_experience_engine.natural_reply import (
 )
 from test_emlis_free_selected_strength import _ordinary
 from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import _active_application_owner, insert_past
+from test_emlis_natural_reply_application import (_active_application_owner, insert_past,
+    _pre_rollout_application_owner, _archived_text)
+from cocolon_meaning_experience_engine.emlis_question import legacy_question_prompt
 from test_emlis_q2_application import run
 
 
@@ -161,10 +163,10 @@ def test_plus_keeps_confirmed_information_in_the_right_record(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', display_name='高原')
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', display_name='高原')
     owner.kokoro_comparison_source = None
     saved = run(owner.start(user, parent))
-    text = saved['current_observation']['text']
+    text = _archived_text(owner, user, parent, saved)
     assert all(term in text for term in required) and not any(term in text for term in forbidden)
     assert run(owner.get(user, parent)) == saved
 
@@ -257,15 +259,15 @@ def test_saved_reception_preserves_the_writers_reaction_before_any_question(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', display_name='高原')
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', display_name='高原')
     owner.kokoro_comparison_source = None
     result = run(owner.start(user, entry))
-    assert result['current_observation']['text'] == expected
+    assert _archived_text(owner, user, entry, result) == expected
     assert result['issued_count'] == int(tier == 'plus')
     if tier == 'plus':
         prompt = ('「次は任せた」という言葉を、どう受け取りましたか？' if 'コーチ' in action
                   else '「指揮者」と聞いて、どんなことをイメージしましたか？')
-        assert result['pending_question']['text'] == prompt
+        assert legacy_question_prompt(result['pending_question']['text']) == prompt
     assert run(owner.get(user, entry)) == result
 
 

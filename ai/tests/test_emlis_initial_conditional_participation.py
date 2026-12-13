@@ -7,7 +7,7 @@ import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 from test_emlis_natural_question_application import natural_questions, qdb  # noqa: F401
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import run
 
 
@@ -34,7 +34,7 @@ RAW_INITIAL = {
 }
 
 
-def _initial_round_trip(tier, memo, action, history, raw, natural_questions, qdb, monkeypatch):
+def _initial_round_trip(tier, memo, action, history, raw, natural_questions, qdb, monkeypatch, *, archived=False):
     user, current, _, _ = natural_questions(tier=tier, memo=memo)
     details = json.dumps([{"type": "自己理解", "strength": "medium"}])
     result = qdb.query("update public.emotions set memo_action=$2,category=array['生活'],"
@@ -57,7 +57,8 @@ def _initial_round_trip(tier, memo, action, history, raw, natural_questions, qdb
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic', transport=httpx.MockTransport(acquire))
 
     def owner():
-        return _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+        create_owner = _pre_rollout_application_owner if archived else _active_application_owner
+        return create_owner(monkeypatch, provider, 'paid', initial_follow=True)
 
     opened = run(owner().start(user, current))
     assert run(owner().get(user, current)) == opened
@@ -66,6 +67,8 @@ def _initial_round_trip(tier, memo, action, history, raw, natural_questions, qdb
     assert all(json.dumps(value, ensure_ascii=False)[1:-1] in material for value in (memo, action))
     for _, thought, _ in history:
         assert (json.dumps(thought, ensure_ascii=False)[1:-1] in material) is (tier != 'free')
+    if archived:
+        return opened, _archived_text(owner(), user, current, opened)
     return opened
 
 
@@ -76,8 +79,8 @@ def test_recorded_initial_reply_keeps_the_condition_intention_and_timing(
     history = [(previous_days * 86400, HISTORY, '')]
     if pending:
         history.append((1, INSIGHT + DENIAL, ACTION))
-    opened = _initial_round_trip(tier, INSIGHT + (FOCUS + 'はまだ分からない。' if pending else DENIAL),
-        ACTION, history, RAW_INITIAL[tier], natural_questions, qdb, monkeypatch)
+    opened, recorded = _initial_round_trip(tier, INSIGHT + (FOCUS + 'はまだ分からない。' if pending else DENIAL),
+        ACTION, history, RAW_INITIAL[tier], natural_questions, qdb, monkeypatch, archived=True)
     first = ('手話サークルで、発表の順番を先に選べるなら、' if tier == 'free' else
              '以前の記録では、発表の順番を先に知りたいと書いていましたね。今回は、発表の順番を先に選べるなら、')
     expected = (first + 'ご自身のペースで参加したいと気づいたんですね。'
@@ -86,7 +89,7 @@ def test_recorded_initial_reply_keeps_the_condition_intention_and_timing(
     assert opened['state'] == ('AWAITING_ANSWER' if pending else 'COMPLETED')
     assert opened['issued_count'] == int(pending)
     assert (opened['pending_question'] or {}).get('text') == (QUESTION if pending else None)
-    assert ''.join(opened['current_observation']['text'].split()) == expected
+    assert ''.join(recorded.split()) == expected
 
 
 @pytest.mark.parametrize(('memo', 'action', 'reply'), [

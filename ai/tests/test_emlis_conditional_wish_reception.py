@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
-from test_emlis_self_understanding_choice_boundary import ACTION, ANSWER, FOCUS, HISTORY, RECEIVED, SETTLED
+from test_emlis_self_understanding_choice_boundary import ACTION, ANSWER, FOCUS, HISTORY, SETTLED
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner, insert_past
 from test_emlis_q2_application import run
@@ -45,7 +45,7 @@ def test_conditional_wish_and_disclaimed_intention_in_the_saved_reply(case, natu
         candidate = f'{when}主導権を握りたいんですね。' + SIGN_REPLY
     if case == 'grounded-paraphrase':
         candidate = '参加する順番を選べるなら進行役を引き受けたい。役の決め方そのものを変えたいわけではないんですね。'
-        expected = candidate
+        expected = '参加する順番を選べるなら進行役を引き受けたいのですね。役の決め方そのものを変えたいわけではないんですね。'
     if case == 'reopens':
         candidate = '順番を選べる日を挙げてくれたんですね。ほかにも思い当たる場面があれば、その時に考えてみてもよさそうです。'
     user, parent, _, _ = natural_questions(tier='premium', memo=memo)
@@ -62,14 +62,14 @@ def test_conditional_wish_and_disclaimed_intention_in_the_saved_reply(case, natu
     calls = []
     def reply(request):
         calls.append(json.loads(request.content))
-        raw = RECEIVED if len(calls) == 1 else candidate
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
-            {'message': {'role': 'assistant', 'content': raw}, 'finish_reason': 'stop'}]})
+            {'message': {'role': 'assistant', 'content': candidate}, 'finish_reason': 'stop'}]})
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions', model=QWEN_9B_NATURAL_ALIAS,
         api_key='synthetic', transport=httpx.MockTransport(reply))
     def service():
         return _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     opened = run(service().start(user, parent))
+    assert opened['current_observation'] is None and not calls
     question = opened['pending_question']
     assert question['text'] == f'「{focus}」について、思い当たる場面があれば聞かせてもらえますか？'
     cmd = dict(question_id=question['question_id'], expected_revision=opened['revision'], idempotency_key='scoped-wish', answer_text=written)
@@ -79,4 +79,4 @@ def test_conditional_wish_and_disclaimed_intention_in_the_saved_reply(case, natu
     assert done['current_observation']['text'] == expected
     assert run(service().get(user, parent)) == done
     assert run(service().answer(user, opened['thread_id'], **cmd))['timeline'] == done['timeline']
-    assert len(calls) == 2
+    assert len(calls) == 1

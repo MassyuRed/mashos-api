@@ -274,6 +274,7 @@ def _generation_current(snapshot):
 def _retryable_received_scene_answer(snapshot):
     """Recognize an old first-answer binding failure before any reply acquisition."""
     from cocolon_meaning_experience_engine.emlis_question import original_meaning_plan, question_candidate
+    from cocolon_meaning_experience_engine.emlis_question_wording import legacy_question_prompt
 
     t = snapshot['thread']
     data = t['data']
@@ -310,7 +311,11 @@ def _retryable_received_scene_answer(snapshot):
         _, selected = question_candidate(opening, plan, parent_request_id=request.request_id)
         _, first_without_reasons = question_candidate(opening, plan, parent_request_id=request.request_id,
                                                       respect_control=False)
-        return selected == issued and first_without_reasons is not None and first_without_reasons != issued
+        def matches_issued(candidate):
+            # Only the exact earlier rendering of this question is accepted.
+            return candidate is not None and (candidate == issued or
+                replace(candidate, prompt_private=legacy_question_prompt(candidate.prompt_private)) == issued)
+        return matches_issued(selected) and first_without_reasons is not None and not matches_issued(first_without_reasons)
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -788,6 +793,12 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
     archived_readable = bool(archived_initial and _saved_context_dependencies_current(snapshot))
     current = _find(snapshot, t.get("last_observation_event_id")) if body_state in {
         "PRE_QUESTION", "FINAL", "REFINED", "PARTIALLY_REFINED", "UNCHANGED"} else None
+    # Existing sessions may have saved an opening or an intermediate
+    # interpretation. Keep the underlying events for replay and source checks.
+    waiting_for_person = (application and d.get("response_profile") == NATURAL_REPLY_PROFILE
+                          and state in {"AWAITING_ANSWER", "AWAITING_CONTINUE"})
+    if waiting_for_person:
+        current = None
     if current:
         is_natural = current['payload'].get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
         if not ((target_visible or archived_readable) if is_natural else _generation_current(snapshot)):
@@ -802,6 +813,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         common = {"event_id": event["id"], "kind": event["kind"], "recorded_at": event.get("recorded_at"),
                   "round_index": event["round_index"]}
         if event["kind"] == "OBSERVATION":
+            if waiting_for_person:
+                continue
             if (p.get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
                     and not (archived_readable and event is archived_initial)
                     and not _observation_context_current(snapshot, p)
@@ -856,7 +869,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
             "text": _observation_text(snapshot, latest_body["payload"])}
             if body_state == "CORRECTION_UNREFLECTED" and target_visible
             and t.get("last_observation_event_id") else None),
-        **({"interpretive_frames":_public_frames(snapshot)} if d["runtime_profile"] == Q3_PROFILE else {})}
+        **({"interpretive_frames":_public_frames(snapshot)} if d["runtime_profile"] == Q3_PROFILE and not waiting_for_person else {})}
 
 
 class EmlisThreadService:
@@ -1142,6 +1155,10 @@ class EmlisThreadService:
                     natural_questions_enabled=self.paid_question_policy or (
                         self.natural_questions_enabled and receive_questions),
                     allow_current_feeling_question=True)
+                if self.paid_question_policy and snapshot['tier'] in {'plus', 'premium'}:
+                    # Pin the event layout. Never reinterpret a receipt from a
+                    # generation that started under the earlier writer.
+                    t['data']['question_first'] = True
                 if (self.paid_question_policy and self.response_profile == NATURAL_REPLY_PROFILE
                         and snapshot['tier'] in {'plus', 'premium'}
                         and snapshot['original'].get('emotions') == ['自己理解']):
@@ -1489,7 +1506,10 @@ class EmlisThreadService:
                 else:
                     # An initial acknowledgement or stale reply still needs a
                     # final response over the currently admitted sources.
-                    t["data"].update(natural_question_stop=action, natural_response_stage="FINAL")
+                    answered = t["data"].get("question_first") is True and t.get("latest_answer_event_id")
+                    t["data"].update(natural_question_stop=action,
+                                     natural_response_stage="REFINED" if answered else "FINAL")
+                    t["data"].pop("continuation_question", None)
                     t["state"] = "REFINING" if t.get("latest_answer_event_id") else "INITIALIZING"
                     self._begin(t, snapshot)
                     proposed = {**snapshot, "thread": t}
@@ -1777,7 +1797,20 @@ class EmlisThreadService:
         else:
             snapshot, next_question, prepared_meaning = await self._prepare_natural_question(user_id, snapshot)
         t = snapshot["thread"]
-        response_stage = ("FINAL" if correcting or t["data"].get("natural_question_stop") else
+        question_first = t["data"].get("question_first") is True
+        if next_question is not None and question_first:
+            # The safety, evidence and answer checkpoint checks above are
+            # required even when no writer is invoked. Publish the question
+            # atomically, without a provisional observation or model receipt.
+            if t.get("latest_answer_event_id"):
+                pending = copy.deepcopy(snapshot)
+                pending["thread"]["data"]["continuation_question"] = _json(next_question)
+                return await self._finish(user_id, pending, body_state="PRE_QUESTION",
+                                          state="AWAITING_CONTINUE")
+            question = _event("QUESTION", next_question, t, question_id=next_question.question_id)
+            return await self._finish(user_id, snapshot, body_state="PRE_QUESTION",
+                                      state="AWAITING_ANSWER", question=question)
+        response_stage = ("FINAL" if correcting or (t["data"].get("natural_question_stop") and not question_first) else
             "REFINED" if t.get("latest_answer_event_id") else
             "PRE_QUESTION" if next_question else "FINAL")
         if (self.paid_question_policy and response_stage == "FINAL"
@@ -1794,6 +1827,14 @@ class EmlisThreadService:
         started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
         prior = received or started
         thread_request = _request(snapshot)
+        # A later skip keeps the full issued timeline, but the single reply
+        # must have the same source and scope as stopping after the last answer.
+        # Preserve the previous writer's identity for already open legacy turns.
+        reply_rounds = len(thread_request.emlis_thread.answers) if question_first else t['issued_count']
+        if question_first and response_stage == 'REFINED' and 0 < reply_rounds < t['issued_count']:
+            from cocolon_meaning_experience_engine.emlis_answer_update import q3_answer_prefix_control
+            thread_request = replace(thread_request,
+                emlis_thread=q3_answer_prefix_control(thread_request.emlis_thread, reply_rounds))
         scope = _ObservationScope.admitted(snapshot)
         premium_self_understanding = (
             scope.premium
@@ -1848,8 +1889,12 @@ class EmlisThreadService:
         elif (prior is None and self.initial_observation_follow_enabled
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
+        # Old follow-ups could rely on an observation already shown to the
+        # user. A first and only reply must receive the original fields and
+        # the answered question(s) together, even for a very short answer.
+        full_reply = question_first and response_stage == 'REFINED'
         use_issued_answer_reception = (context_version == ISSUED_ANSWER_RECEPTION_VERSION
-            or (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
+            or (not full_reply and prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
                 and t['data'].get('started_tier') in {'plus', 'premium'}
                 and t.get('latest_answer_event_id') and not correcting
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))
@@ -1864,15 +1909,15 @@ class EmlisThreadService:
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         new_paid_answer = (prior is None and context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION
             and self.paid_question_policy and response_stage == 'REFINED'
-            and t['issued_count'] == 1 and scope.paid
+            and reply_rounds == 1 and scope.paid
             and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)
         material, safety = prepare_natural_reply(thread_request, response_stage=response_stage,
             bind_writer_context=context_version is not None,
             self_understanding_context_version=(context_version
                 if context_version in SELF_UNDERSTANDING_CONTEXT_VERSIONS else None),
             include_corrected_circumstance=context_version == CORRECTED_SOURCE_CONTEXT_VERSION,
-            include_received_answer=context_version in {RECEIVED_ANSWER_CONTEXT_VERSION,
-                                                        PAID_RECEIVED_ANSWER_CONTEXT_VERSION},
+            include_received_answer=not full_reply and context_version in {
+                RECEIVED_ANSWER_CONTEXT_VERSION, PAID_RECEIVED_ANSWER_CONTEXT_VERSION},
             include_paid_received_answer=context_version == PAID_RECEIVED_ANSWER_CONTEXT_VERSION,
             include_direct_feeling_correction=(context_version in DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS
                 or (prior is None and context_version == CORRECTED_SOURCE_CONTEXT_VERSION)),
@@ -1907,7 +1952,7 @@ class EmlisThreadService:
                     and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS) else None),
             current_only=current_only,
             bind_answer_follow=(context_version == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION
-                or (prior is None and t.get('latest_answer_event_id') is not None and not correcting
+                or (not full_reply and prior is None and t.get('latest_answer_event_id') is not None and not correcting
                     and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)),
             direct_feeling_correction_context_version=direct_version,
             prepared_meaning=prepared_meaning,
@@ -1985,11 +2030,11 @@ class EmlisThreadService:
         decision_recovery = None
         if (premium_question_recovery and response_stage == 'REFINED' and writer_context == SOURCE_CONTEXT_VERSION
                 and not writer_material.get('history_line') and prepared_meaning is not None
-                and t['issued_count'] in (2, 3) and len(prepared_meaning.thread.answers) == t['issued_count']):
+                and reply_rounds in (2, 3) and len(prepared_meaning.thread.answers) == reply_rounds):
             decision_recovery = premium_decision_text(material, prepared_meaning)
         paid_answer_question_recovery = (prior is None and self.paid_question_policy and not correcting
             and scope.paid and response_stage == 'REFINED'
-            and t['issued_count'] == 1 and t.get('latest_answer_event_id')
+            and reply_rounds == 1 and t.get('latest_answer_event_id')
             # Self-understanding uses its own recovery to keep a reported
             # wish attached to the speaker of the answer.
             and snapshot['original'].get('emotions') != ['自己理解']
@@ -2144,8 +2189,8 @@ class EmlisThreadService:
                         preserved, material, prepared_meaning, thread_request)
                 # A multi-answer reply must keep every bound answer. Only apply
                 # single-answer repairs to the first round, whatever the paid tier.
-                if scope.paid and t['issued_count'] == 1:
-                    preserved = preserve_received_answer_reason(preserved, material, prepared_meaning)
+                if scope.paid and reply_rounds == 1:
+                    preserved = preserve_received_answer_reason(preserved, material, prepared_meaning, combined=full_reply)
                     preserved = preserve_bound_answer_frequency(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_sign_removal(preserved, material, prepared_meaning)
                     preserved = preserve_bound_answer_route_observation(preserved, material, prepared_meaning)
@@ -2154,7 +2199,8 @@ class EmlisThreadService:
                     preserved = preserve_bound_answer_attendance(preserved, material, prepared_meaning)
                     preserved = preserve_bound_invitation_sadness_answer(preserved, material, prepared_meaning)
                 if scope.tier:
-                    preserved = preserve_answered_contrast_follow(preserved, material)
+                    preserved = preserve_answered_contrast_follow(preserved, material,
+                        combined_meaning=prepared_meaning if full_reply and reply_rounds == 1 else None)
                     scoped = _receive_answered_feelings_in_scope(preserved, material, final_answer=next_question is None)
                     if scoped != preserved:
                         preserved = validate_reply(scoped, material)
@@ -2237,7 +2283,7 @@ class EmlisThreadService:
                     else:
                         provider_evidence.setdefault('provider_reply_text', candidate.text)
                         candidate = recovered
-            if response_stage == 'PRE_QUESTION' and not history_line:
+            if not history_line and (response_stage == 'PRE_QUESTION' or (question_first and current_only)):
                 received = receive_distinct_appraisal_reason(candidate, material)
                 if received != candidate:
                     provider_evidence.setdefault('provider_reply_text', candidate.text)
@@ -2356,7 +2402,7 @@ class EmlisThreadService:
                         watashi_map['answer_refs'] = answer_refs
         previously_received = []
         if (response_stage == 'REFINED' and scope.premium
-                and t['issued_count'] >= 2 and not correcting and (comparison or watashi_map)):
+                and reply_rounds >= 2 and not correcting and (comparison or watashi_map)):
             previously_received = _previously_received_sections(snapshot, json.loads(material.material_json),
                 candidate.text, watashi_map, comparison)
         observation = _event("OBSERVATION", {"text": candidate.text,

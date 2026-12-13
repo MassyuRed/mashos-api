@@ -14,6 +14,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
 from emlis_thread_service import _request
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner, insert_past
+from test_emlis_natural_reply_application import _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import answer, run
 
 
@@ -76,22 +77,23 @@ def test_first_question_uses_authored_reason(natural_questions, qdb, monkeypatch
     started = run(owner.start(user, parent))
     assert started['issued_count'] == issued
     assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
-    assert started['current_observation']['text'] == (OPENED if issued else final_text)
     if issued:
-        assert started['pending_question']['text'] == '「紙漉きの体験に誘われた」は、あなたにはどんな意味として届きましたか。'
+        assert not calls and started['current_observation'] is None
+        assert started['pending_question']['text'] == '紙漉きの体験に誘われたとき、どんなことに寂しさを感じましたか？'
     else:
         assert started['pending_question'] is None
-    assert calls[0]['current']['memo'] == memo and calls[0]['current']['memo_action'] == action
+        assert started['current_observation']['text'] == final_text
+        assert calls[0]['current']['memo'] == memo and calls[0]['current']['memo_action'] == action
     original = run(owner.store.read(user, input_id=parent))['original']
     assert original['memo'] == memo and original['memo_action'] == action
     assert run(owner.get(user, parent)) == started
-    assert len(calls) == 1
+    assert len(calls) == 1 - issued
 
 
 def test_question_issued_before_reason_fix_can_still_be_answered(natural_questions, qdb, monkeypatch):
     user, parent, service, _ = natural_questions(tier='plus', memo=REASON)
     assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, SCENE])
-    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, service.natural_reply_source, 'paid')
     with monkeypatch.context() as before_fix:
         before_fix.setattr(emlis_question, '_states_received_reaction_reason', lambda *args, **kwargs: False)
         started = run(owner.start(user, parent))
@@ -122,6 +124,7 @@ def test_question_after_withdrawn_reason_can_be_completed_and_reopened(natural_q
 
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
+    assert started["current_observation"] is None and not calls
     question_id = started['pending_question']['question_id']
     if action == 'answer':
         completed = run(answer(owner, user, started, authored))
@@ -137,10 +140,12 @@ def test_question_after_withdrawn_reason_can_be_completed_and_reopened(natural_q
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['pending_question'] is None
     assert run(owner.get(user, parent)) == completed
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
-def test_normal_9b_answer_receives_the_current_passage_after_a_withdrawal(natural_questions, qdb, monkeypatch):
+@pytest.mark.parametrize('legacy_opening', [False, True], ids=['single-observation', 'legacy-followup'])
+def test_normal_9b_answer_receives_the_current_passage_after_a_withdrawal(
+        natural_questions, qdb, monkeypatch, legacy_opening):
     memo = SCENE + REASON + 'ただ、その理由は私には当てはまりません。'
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     authored = 'その時は重かった。'
@@ -152,18 +157,30 @@ def test_normal_9b_answer_receives_the_current_passage_after_a_withdrawal(natura
         material.append(json.loads(messages[-1]['content']))
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant',
-             'content': OPENED if len(material) == 1 else follow}},
+             'content': OPENED if legacy_opening and len(material) == 1 else follow}},
         ]})
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    create_owner = _pre_rollout_application_owner if legacy_opening else _active_application_owner
+    owner = create_owner(monkeypatch, source, 'paid')
     first = run(owner.start(user, parent))
     completed = run(answer(owner, user, first, authored))
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
-    assert material[1:] == [{'問いが指す場面': '紙漉きの体験に誘われた', '今回の本人の言葉': authored}]
-    assert authored in completed['current_observation']['text']
-    assert follow in completed['current_observation']['text']
+    if legacy_opening:
+        assert material[1:] == [{'問いが指す場面': '紙漉きの体験に誘われた', '今回の本人の言葉': authored}]
+        assert authored in completed['current_observation']['text']
+        assert follow in completed['current_observation']['text']
+    else:
+        assert completed['current_observation']['text'] == follow
+        writer, = material
+        record, = writer['records']
+        assert record['scope'] == 'CURRENT_INPUT'
+        rows = record['unresolved_sources'] if record['active_state'] == 'PENDING' else record['active_fields']
+        bound, = [row for row in rows if row['source_role'] == 'SUPPLEMENTAL_ANSWER']
+        assert (bound.get('text') or bound['fields']['memo']) == authored
+        assert bound['ai_question_context'] == first['pending_question']['text']
+        assert emlis_question.received_question_event(bound['ai_question_context']) == '紙漉きの体験に誘われた'
     assert completed['original']['memo'] == memo
     assert run(owner.get(user, parent)) == completed
 
@@ -201,7 +218,8 @@ def test_received_question_keeps_the_explanation_and_answer_with_their_scenes(
         assert first['state'] == 'COMPLETED' and first['issued_count'] == 0
         return
     question = first['pending_question']
-    assert question['text'] == f'「{target}」は、あなたにはどんな意味として届きましたか。'
+    assert emlis_question.received_question_event(question['text']) == target
+    assert 'どんな意味として' not in question['text']
     completed = run(answer(owner, user, first, written))
     assert completed['state'] == 'COMPLETED' and not completed['can_continue']
     assert completed['issued_count'] == 1 and completed['pending_question'] is None
@@ -215,7 +233,7 @@ def test_received_question_keeps_the_explanation_and_answer_with_their_scenes(
 def test_retry_uses_the_stored_answer_after_legacy_scene_binding_failure(natural_questions, qdb, monkeypatch, tier):
     memo = _EMBROIDERY_SCENE + _EMBROIDERY_REASON + _READING_SCENE
     user, parent, service, calls = natural_questions(tier=tier, memo=memo)
-    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, service.natural_reply_source, 'paid')
     first = run(owner.start(user, parent))
     question_id = first['pending_question']['question_id']
     assert '紙芝居' in first['pending_question']['text']
@@ -285,7 +303,8 @@ def test_plus_answer_keeps_the_authored_reason_on_the_issued_occasion(natural_qu
     owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
     question = started['pending_question']
-    assert question['text'] == '「温室の水やりを頼まれた」は、あなたにはどんな意味として届きましたか。'
+    assert not calls and started['current_observation'] is None
+    assert question['text'] == '温室の水やりを頼まれたとき、どんなことに少し怖さを感じましたか？'
     final = run(answer(owner, user, started, authored))
     assert final['state'] == 'COMPLETED' and final['issued_count'] == 1 and final['pending_question'] is None
     entry, = [event for event in final['timeline'] if event['kind'] == 'ANSWER']
@@ -295,7 +314,7 @@ def test_plus_answer_keeps_the_authored_reason_on_the_issued_occasion(natural_qu
         '「温室を一人で開けたことがなかったから」と、そこまで聞かせてくださってありがとうございます。')
     assert final['original']['memo'] == memo and final['original']['memo_action'] == action
     assert run(owner.get(user, parent)) == final
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('written_reason,action,raw,changed', [
@@ -328,14 +347,14 @@ def test_plus_initial_preserves_action_without_unwritten_motive(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     saved = run(owner.start(user, parent))
     if changed:
         cause = '温室を一人で開けたことがなかったから、' if written_reason else ''
-        assert saved['current_observation']['text'] == (
+        assert _archived_text(owner, user, parent, saved) == (
             f'{cause}温室の水やりを頼まれたときは、少し怖かったんですね。鉢の数を先に数えましたね。')
     else:
-        assert saved['current_observation']['text'] == raw
+        assert _archived_text(owner, user, parent, saved) == raw
     assert saved['issued_count'] == (0 if written_reason else 1)
     assert (saved['original']['memo'], saved['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
@@ -419,7 +438,8 @@ def test_temporally_bound_received_appraisal_followup(natural_questions, qdb, mo
     if issued:
         question = started['pending_question']
         event = memo.partition('伝えられた')[0] + '伝えられた'
-        assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        assert emlis_question.received_question_event(question['text']) == event
+        assert 'どんな意味として' not in question['text']
         written = '今の班で最後まで発表したかったので、寂しかったです。'
         done = run(answer(owner, user, started, written))
         assert (done['state'], done['issued_count'], done['pending_question']) == ('COMPLETED', 1, None)
@@ -427,7 +447,7 @@ def test_temporally_bound_received_appraisal_followup(natural_questions, qdb, mo
         assert run(owner.get(user, parent)) == done
     else:
         assert started['pending_question'] is None
-    assert len(calls) == 1 + issued
+    assert len(calls) == 1
 
 
 DIRECT_MEMO = '担当の交代を伝えられた直後、少し寂しかった。'
@@ -459,9 +479,9 @@ def test_plus_initial_preserves_received_time_and_an_independent_action(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
-    assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert (started['issued_count'], _archived_text(owner, user, parent, started)) == (issued, expected)
     assert started['original']['memo'] == memo and started['original']['memo_action'] == action
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
@@ -502,7 +522,8 @@ def test_plus_question_follows_an_authored_received_scene(natural_questions, qdb
     started = run(owner.start(user, parent))
     assert started['issued_count'] == int(event is not None)
     if event:
-        assert started['pending_question']['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        assert emlis_question.received_question_event(started['pending_question']['text']) == event
+        assert 'どんな意味として' not in started['pending_question']['text']
         received = 'その時は、準備の時間が短いと感じました。'
         completed = run(answer(owner, user, started, received))
         assert (completed['state'], completed['issued_count'], completed['pending_question']) == ('COMPLETED', 1, None)
@@ -576,14 +597,15 @@ def test_plus_uses_the_authored_time_and_reaction_to_choose_a_question(
         assert started['state'] == 'COMPLETED' and started['pending_question'] is None and len(calls) == 1
         return
     question = started['pending_question']
-    assert question['text'] == f'「{event}」は、あなたにはどんな意味として届きましたか。'
+    assert emlis_question.received_question_event(question['text']) == event
+    assert 'どんな意味として' not in question['text']
     answered = 'その時は、準備の時間が足りるか分からなかったです。'
     completed = run(answer(owner, user, started, answered))
     assert (completed['state'], completed['issued_count'], completed['pending_question']) == ('COMPLETED', 1, None)
     entry, = [event for event in completed['timeline'] if event['kind'] == 'ANSWER']
     assert (entry['question_id'], entry['text']) == (question['question_id'], answered)
     assert run(owner.get(user, parent)) == completed
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 BASKET_APPRAISAL = '竹の籠の編み目を講師に褒められたのに、嬉しくなかった。'
@@ -684,7 +706,7 @@ def test_plus_asks_about_an_explicitly_open_experience_reason(
 
     async def provider(material):
         calls.append(json.loads(material.writer_material_json or material.material_json))
-        text = ('周りが静かになったからなんですね。' if len(calls) > 1
+        text = ('周りが静かになったからなんですね。' if json.loads(material.material_json)['current_answers']
                 else '聞かせてくださったことを受け取りました。')
         return NaturalReply(text, 'synthetic-single-provider', material.source_prefix_ref)
 
@@ -697,7 +719,9 @@ def test_plus_asks_about_an_explicitly_open_experience_reason(
         assert started['state'] == 'COMPLETED' and len(calls) == 1
         return
     question = started['pending_question']
-    assert question['text'] == f'「{witness}」という場面で、理由として思い当たることはありますか。'
+    trigger = 'そう感じた' if memo == OPEN_READING else 'そうした'
+    assert question['text'] == f'「{witness}」と書かれていますが、{trigger}きっかけに心当たりはありますか？'
+    assert not calls and started['current_observation'] is None
     if memo == OPEN_READING:
         explained = '周りが静かになったからです。'
         completed = run(answer(owner, user, started, explained))
@@ -721,7 +745,7 @@ def test_plus_asks_about_an_explicitly_open_experience_reason(
     ('plus', '地域の集まりで司会を頼まれて胸が高鳴った。', '',
      '「司会」と聞いて、どんなことをイメージしましたか？'),
     ('plus', '集会で司会を頼まれたとき少し不安だった。', '',
-     '「集会で司会を頼まれた」は、あなたにはどんな意味として届きましたか。'),
+     '集会で司会を頼まれたとき、どんなことに少し不安を感じましたか？'),
     ('plus', '集会で司会を頼まれたとき少し不安だった。', '不安だったのは、原稿がなかったからです。', None),
     ('plus', '家で姉が司会を頼まれて胸が高鳴った。', '', None),
     ('plus', '会議で司会を頼まれて胸が高鳴った。', '自分にとって大事な機会だと思った。', None),

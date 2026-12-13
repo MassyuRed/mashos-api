@@ -59,6 +59,7 @@ def test_bound_self_understanding_answer_checkpoint_and_saved_reread(natural_que
     provider.model = QWEN_9B_NATURAL_ALIAS
     service = _active_application_owner(monkeypatch, provider, 'paid')
     opened = run(service.start(user, parent))
+    assert opened['current_observation'] is None and not generated
     question = opened['pending_question']
     assert question['text'] == f'「{FOCUS}」について、思い当たる場面があれば聞かせてもらえますか？'
     with monkeypatch.context() as prior:
@@ -88,4 +89,4 @@ def test_bound_self_understanding_answer_checkpoint_and_saved_reread(natural_que
             assert 'thread_subject:disclaimed_wish' in claims[1].semantic_frame.attribute_codes
     assert run(service.get(user, parent)) == completed
     assert run(answer(service, user, opened, written))['timeline'] == completed['timeline']
-    assert generated == [False, True]
+    assert generated == [True]

@@ -19,7 +19,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
 from test_analysis_v24_direct_capacity_recovery import bind_reply
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import run
 
 
@@ -380,6 +380,7 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。', action, '平穏')
     opened = run(service.start(owner, current))
     assert opened['state'] == 'AWAITING_ANSWER', opened
+    assert opened['current_observation'] is None and not calls
     question = opened['pending_question']
     finished = run(service.answer(owner, opened['thread_id'], question_id=question['question_id'],
         expected_revision=opened['revision'], idempotency_key='map-answer', answer_text=answer_text))
@@ -392,7 +393,7 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     [saved_answer] = (event for event in finished['timeline'] if event['kind'] == 'ANSWER')
     assert saved_answer['question_id'] == question['question_id']
     assert saved_answer['text'] == answer_text
-    assert len(calls) == 2
+    assert len(calls) == 1
     [writer_answer] = calls[-1]['current_answers']
     assert writer_answer['question_id'] == question['question_id'] and writer_answer['text'] == answer_text
     assert ANSWER_MAP_LINE not in json.dumps(calls, ensure_ascii=False)
@@ -414,7 +415,7 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     if variant in {'matches-new-reason', 'matches-original'}:
         replayed = run(service.answer(owner, opened['thread_id'], question_id=question['question_id'],
             expected_revision=opened['revision'], idempotency_key='map-answer', answer_text=answer_text))
-        assert replayed['current_observation'] == observation and len(calls) == 2
+        assert replayed['current_observation'] == observation and len(calls) == 1
         return
     if variant == 'edited':
         assert 'code' not in db.query("update public.emotions set memo_action='手を洗った。' where id=$1", [earlier])
@@ -431,7 +432,7 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     reopened = run(service.get(owner, current))
     assert reopened['revision'] == finished['revision']
     assert ANSWER_MAP_LINE not in json.dumps(reopened, ensure_ascii=False)
-    assert len(calls) == 2
+    assert len(calls) == 1
     if variant in {'private', 'replaced'}:
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
 
@@ -452,14 +453,14 @@ def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(
         action = f'{POSITIVE}ので、{action}'
     insert(current, '0 seconds', memo, action, '平穏')
     opened = run(service.start(owner, current))
+    assert opened['current_observation'] is None and not calls
     question_one = opened['pending_question']['question_id']
     thread = opened['thread_id']
     first_text = 'その時は重かった。'
     first = run(service.answer(owner, thread, question_id=question_one, expected_revision=opened['revision'],
         idempotency_key='map-first', answer_text=first_text))
     assert first['state'] == 'AWAITING_CONTINUE', first
-    assert ANSWER_MAP_LINE not in first['current_observation']['text']
-    assert (MAP_LINE in first['current_observation']['text']) is not reason_from_answer
+    assert first['current_observation'] is None and not calls
     continued = run(service.action(owner, thread, action='continue', expected_revision=first['revision'],
         idempotency_key='map-continue'))
     question_two = continued['pending_question']['question_id']
@@ -488,7 +489,7 @@ def test_premium_map_reception_keeps_the_two_saved_question_and_answer_pairs(
         assert MAP_LINE not in reopened['current_observation']['text']
         assert [(item['question_id'], item['text']) for item in reopened['timeline']
                 if item['kind'] == 'ANSWER'] == saved_pairs
-    assert len(calls) == 3
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('ending', ['answer', 'skip'])
@@ -498,13 +499,14 @@ def test_premium_keeps_the_saved_graph_when_map_evidence_is_revoked(mapped_threa
     insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。',
         f'{POSITIVE}ので、私は{TARGET}を買いました。', '平穏')
     opened = run(service.start(owner, current))
+    assert opened['current_observation'] is None and not calls
     thread = opened['thread_id']
     first_question = opened['pending_question']['question_id']
     first_text = 'その時は重かった。'
     first = run(service.answer(owner, thread, question_id=first_question, expected_revision=opened['revision'],
         idempotency_key='revoked-map-first', answer_text=first_text))
     assert first['state'] == 'AWAITING_CONTINUE'
-    assert MAP_LINE in first['current_observation']['text'] and '不安' in first['current_observation']['text']
+    assert first['current_observation'] is None and not calls
     continued = run(service.action(owner, thread, action='continue', expected_revision=first['revision'],
         idempotency_key='revoked-map-continue'))
     second_question = continued['pending_question']['question_id']
@@ -530,7 +532,7 @@ def test_premium_keeps_the_saved_graph_when_map_evidence_is_revoked(mapped_threa
     assert 'watashi_map_reception' not in payload
     assert payload['kokoro_comparison']['source_id'] == later
     assert run(service.get(owner, current)) == finished
-    assert len(calls) == 3
+    assert len(calls) == 1
 
 
 def test_premium_first_unanswered_skip_uses_the_original_reply_path(mapped_thread):
@@ -540,13 +542,24 @@ def test_premium_first_unanswered_skip_uses_the_original_reply_path(mapped_threa
         f'{POSITIVE}ので、私は{TARGET}を買いました。', '平穏')
     opened = run(service.start(owner, current))
     assert opened['state'] == 'AWAITING_ANSWER'
+    assert opened['current_observation'] is None and not calls
     skipped = run(service.action(owner, opened['thread_id'], action='skip',
         question_id=opened['pending_question']['question_id'], expected_revision=opened['revision'],
         idempotency_key='first-skip'))
     assert skipped['state'] == 'COMPLETED' and not skipped['answer_saved']
     assert skipped['current_observation']['text'] == BODY
     assert run(service.get(owner, current)) == skipped
-    assert len(calls) == 2
+    assert len(calls) == 1
+
+
+def _saved_map_reply(service, owner, current, result):
+    # Original writer receipts contain interim map and graph sections.
+    # Check those private sections under the same entitlement and evidence checks.
+    if result['state'] == 'COMPLETED':
+        return result['current_observation']
+    saved = run(service.store.read(owner, input_id=current))
+    return dict(event_id=saved['thread']['last_observation_event_id'],
+                text=_archived_text(service, owner, current, result))
 
 
 def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choice_sql_source, monkeypatch):
@@ -574,10 +587,10 @@ def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choic
         return await provider(material)
 
     replay.model = provider.model
-    service = _active_application_owner(monkeypatch, replay, 'paid', initial_follow=True)
+    service = _pre_rollout_application_owner(monkeypatch, replay, 'paid', initial_follow=True)
     result = run(service.start(owner, current))
     assert result['state'] == 'AWAITING_ANSWER'
-    responses = [result['current_observation']]
+    responses = [_saved_map_reply(service, owner, current, result)]
     thread = result['thread_id']
     expected_answers = []
     assert run(service.get(owner, current)) == result
@@ -587,7 +600,7 @@ def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choic
         expected_answers.append((question['question_id'], written))
         result = run(service.answer(owner, thread, question_id=question['question_id'],
             expected_revision=result['revision'], idempotency_key=f'four-source-answer-{index}', answer_text=written))
-        responses.append(result['current_observation'])
+        responses.append(_saved_map_reply(service, owner, current, result))
         assert run(service.get(owner, current)) == result
         if index == 1:
             assert result['state'] == 'AWAITING_CONTINUE'
@@ -659,11 +672,13 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
         return NaturalReply('話してくださってありがとうございます。', QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
 
     provider.model = QWEN_9B_NATURAL_ALIAS
-    service = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    factory = _pre_rollout_application_owner if recorded else _active_application_owner
+    service = factory(monkeypatch, provider, 'paid', initial_follow=True)
     result = run(service.start(owner, current))
     rounds = [('褒められた', 'その時は重かった。'), ('展示に誘われた', '今は怖いです。'),
               ('片づけを頼まれた', 'その時は苦しかった。')]
     pairs = []
+    previous_replies = []
     for index, (scene, answer) in enumerate(rounds):
         question = result['pending_question']
         assert question and scene in question['text']
@@ -673,18 +688,24 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
         assert run(service.get(owner, current)) == result
         assert [(row['question_id'], row['text']) for row in result['timeline'] if row['kind'] == 'ANSWER'] == pairs
         stored = run(service.store.read(owner, input_id=current))
-        last = next(row['payload'] for row in stored['events'] if row['id'] == result['current_observation']['event_id'])
+        if not recorded and index + 1 < len(rounds):
+            assert not calls and result['current_observation'] is None and result['can_continue']
+            result = run(service.action(owner, result['thread_id'], action='continue',
+                expected_revision=result['revision'], idempotency_key=f'bookbinding-continue-{index}'))
+            continue
+        reply = _saved_map_reply(service, owner, current, result)
+        previous_replies.append(reply['text'])
+        last = next(row['payload'] for row in stored['events'] if row['id'] == reply['event_id'])
         assert last['kokoro_comparison']['source_id'] == later
         assert last['watashi_map_reception']['binding']['report_id'] == report
         background_visible = not recorded or index == 0
-        assert (last['watashi_map_reception']['text'] in result['current_observation']['text']) == background_visible
-        assert (last['kokoro_comparison']['text'] in result['current_observation']['text']) == background_visible
+        assert (last['watashi_map_reception']['text'] in reply['text']) == background_visible
+        assert (last['kokoro_comparison']['text'] in reply['text']) == background_visible
         if not background_visible:
-            assert condition not in result['current_observation']['text']
-            assert result['current_observation']['text'] == last['text']
+            assert condition not in reply['text']
+            assert reply['text'] == last['text']
             assert last['previously_received_sections'] == ['graph', 'map']
-            prior_bodies = [row['text'] for row in result['timeline'] if row['kind'] == 'OBSERVATION']
-            assert sum(last['kokoro_comparison']['text'] in body for body in prior_bodies) == 1
+            assert sum(last['kokoro_comparison']['text'] in body for body in previous_replies) == 1
         assert any(row['input_id'] == earlier and row['original']['memo'] == history + detail
                    for row in calls[-1]['past_user_records'])
         if recorded and index == 1:
@@ -716,7 +737,7 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
                         '褒められたときは、嬉しくなくて、重く感じたんですね。'
                         '展示に誘われたときは悲しかったことと、今は怖いことも聞かせてくださいました。'
                         '片づけを頼まれたときは、寂しくて、苦しかったんですね。')
-            body = result['current_observation']['text']
+            body = reply['text']
             assert body.startswith(expected[index])
             assert not any(p in body for p in ('嬉しさ', '内面を象徴', 'その重さ', 'その道具', '深く結び', '重さの先'))
             again = run(service.answer(owner, result['thread_id'], question_id=question['question_id'],
@@ -728,7 +749,7 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
             result = run(service.action(owner, result['thread_id'], action='continue',
                 expected_revision=result['revision'], idempotency_key=f'bookbinding-continue-{index}'))
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 3
-    assert result['pending_question'] is None and not result['can_continue'] and len(calls) == 4
+    assert result['pending_question'] is None and not result['can_continue'] and len(calls) == (4 if recorded else 1)
     if recorded:
         received = [row['payload'] for row in stored['events'] if row['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
         assert [row['provider_reply_text'] for row in received[-2:]] == [text.strip() for text in BOOKBINDING_9B[-2:]]
@@ -784,7 +805,7 @@ def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_ch
         calls.append(material)
         return await writer(material)
     capture.model = writer.model
-    service = _active_application_owner(monkeypatch, capture, 'paid', initial_follow=True)
+    service = _pre_rollout_application_owner(monkeypatch, capture, 'paid', initial_follow=True)
     opened = run(service.start(owner, current))
     question = opened['pending_question']
     assert question['text'] == '「褒められた」は、あなたにはどんな意味として届きましたか。'
@@ -792,7 +813,8 @@ def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_ch
                 idempotency_key='bookbinding-weight-answer', answer_text='その時は重かった。')
     result = run(service.answer(owner, opened['thread_id'], **args))
     assert result['state'] == ('COMPLETED' if tier == 'plus' else 'AWAITING_CONTINUE')
-    body = result['current_observation']['text']
+    reply = _saved_map_reply(service, owner, current, result)
+    body = reply['text']
     assert body.startswith('褒められたときは、嬉しくなくて、重く感じたんですね。')
     assert 'その道具の重さ' not in body and '自分自身の感覚' not in body
     assert (condition in body) == (tier == 'premium')
@@ -801,7 +823,7 @@ def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_ch
     assert replay['current_observation'] == result['current_observation'] and replay['timeline'] == result['timeline']
     assert len(calls) == 2
     stored = run(service.store.read(owner, input_id=current))
-    last = next(row['payload'] for row in stored['events'] if row['id'] == result['current_observation']['event_id'])
+    last = next(row['payload'] for row in stored['events'] if row['id'] == reply['event_id'])
     assert last['kokoro_comparison']['source_id'] == chart_id
     assert (last.get('watashi_map_reception') or {}).get('binding', {}).get('report_id') == (report if tier == 'premium' else None)
     material = json.loads(calls[1].material_json)

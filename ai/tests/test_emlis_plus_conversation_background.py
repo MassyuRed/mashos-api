@@ -4,8 +4,10 @@ import json
 import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+from cocolon_meaning_experience_engine.emlis_question import legacy_question_prompt
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import answer, run
 
 
@@ -198,8 +200,11 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
         assert start['issued_count'] == 0 and start['pending_question'] is None
         return
     assert start['issued_count'] == 1
+    assert start['current_observation'] is None and not calls
     question = start['pending_question']
-    assert question['text'] == expected
+    assert legacy_question_prompt(question['text']) == expected
+    assert 'どんなことが心に残りましたか' not in question['text']
+    assert 'という気持ちについて、何か思い当たること' not in question['text']
     if operation == 'answer':
         authored = '自分で決める時間がほしかったからです。'
         final = run(answer(owner, user, start, authored))
@@ -212,7 +217,7 @@ def test_open_interpretation_uses_the_actual_occasion(natural_questions, qdb, mo
         assert not any(item['kind'] == 'ANSWER' for item in final['timeline'])
         assert not calls[-1].get('current_answers')
     assert (final['issued_count'], final['state'], final['pending_question']) == (1, 'COMPLETED', None)
-    assert run(owner.get(user, entry)) == final and len(calls) == 2
+    assert run(owner.get(user, entry)) == final and len(calls) == 1
 
 
 @pytest.mark.parametrize('memo,action', [
@@ -402,7 +407,7 @@ def test_an_already_issued_choice_still_accepts_an_answer(
     async def provider(request):
         return NaturalReply('お話しくださったことを受け止めました。', 'synthetic-single-provider', request.source_prefix_ref)
 
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     with monkeypatch.context() as old:
         old.setattr(emlis_question, '_pending_decision', lambda text, **_: getattr(emlis_question, pattern).fullmatch(text))
         start = run(owner.start(user, entry))
@@ -479,9 +484,9 @@ def test_decision_preserves_person_reason_and_selection(
         return NaturalReply(draft, provider.model, request.source_prefix_ref)
 
     provider.model = QWEN_9B_NATURAL_ALIAS
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     result = run(owner.start(user, entry))
-    assert result['current_observation']['text'] == expected
+    assert _archived_text(owner, user, entry, result) == expected
     assert result['issued_count'] == issued
     assert run(owner.get(user, entry)) == result
 
@@ -574,6 +579,7 @@ def test_decision_followup_preserves_the_answer_or_leaves_the_reason_open(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     start = run(owner.start(user, entry))
     assert start['issued_count'] == 1 and run(owner.get(user, entry)) == start
+    assert start['current_observation'] is None and not calls
     if skip:
         final = run(owner.action(user, start['thread_id'], action='skip', expected_revision=start['revision'],
                                  idempotency_key='skip-regret', question_id=start['pending_question']['question_id']))
@@ -582,7 +588,7 @@ def test_decision_followup_preserves_the_answer_or_leaves_the_reason_open(
     assert [row['text'] for row in calls[-1]['current_answers']] == ([] if skip else [authored])
     assert final['current_observation']['text'] == (skipped if skip else refined)
     assert final['state'] == 'COMPLETED' and final['issued_count'] == 1 and final['pending_question'] is None
-    assert run(owner.get(user, entry)) == final and len(calls) == 2
+    assert run(owner.get(user, entry)) == final and len(calls) == 1
 
 
 @pytest.mark.parametrize('plan,memo,action,draft,expected', [
@@ -727,7 +733,7 @@ def test_only_a_complete_plus_opening_survives_a_model_question_and_closing(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(complete))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid')
     start = run(owner.start(user, entry))
     snapshot = run(owner.store.read(user, input_id=entry))
     receipts = [event['payload']['reply']['text'] for event in snapshot['events']
@@ -741,7 +747,7 @@ def test_only_a_complete_plus_opening_survives_a_model_question_and_closing(
     # The existing chronology check must still repair an unsupported time link.
     opening = ('手帳を開いたというお話も、少し悲しいお気持ちも、Emlisに伝わりました。'
                if '手帳' in generated else '寂しかったのですね。')
-    assert receipts == [opening] and start['current_observation']['text'] == opening
+    assert receipts == [opening] and _archived_text(owner, user, entry, start) == opening
     assert run(owner.get(user, entry)) == start and len(calls) == 1
 
 
@@ -774,17 +780,24 @@ def test_grounded_decision_keeps_the_owner_and_asks_only_for_a_missing_reason(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     start = run(owner.start(user, entry))
     assert run(owner.get(user, entry)) == start
-    text = start['current_observation']['text']
-    assert '責任感' not in text and '断れず' not in text and 'とても不安' in text
     if not event or tier == 'free':
+        text = start['current_observation']['text']
+        assert '責任感' not in text and '断れず' not in text and 'とても不安' in text
         assert start['issued_count'] == 0 and start['state'] == 'COMPLETED'
         if not event:
             assert memo.split('、')[0][:5] in text
         return
     assert start['issued_count'] == 1 and start['pending_question']['text'] == f'{event}とき、何が決め手になりましたか？'
+    assert start['current_observation'] is None
     if authored:
         final = run(answer(owner, user, start, authored))
         assert final['meaning_updated']
+        if final['state'] == 'AWAITING_CONTINUE':
+            assert tier == 'premium' and final['current_observation'] is None
+            assert run(owner.get(user, entry)) == final
+            final = run(owner.action(user, final['thread_id'], action='stop', expected_revision=final['revision'],
+                                     idempotency_key='stop-choice'))
+        assert final['state'] == 'COMPLETED'
         received = final['current_observation']['text']
         assert event in received and f'{reason}から' in received
         assert [item['text'] for item in final['timeline'] if item['kind'] == 'ANSWER'] == [authored]

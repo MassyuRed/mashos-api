@@ -47,6 +47,56 @@ def _active_application_owner(monkeypatch, provider, context_mode, *, initial_fo
     return owner
 
 
+def _pre_rollout_application_owner(monkeypatch, provider, context_mode, **kwargs):
+    """Replay pre-rollout captures with the original persisted thread format.
+
+    These captures include an opening reply and its writer receipt. Keep all
+    production policy, source checks and storage, changing only the format
+    persisted at thread creation. New threads must use _active_application_owner.
+    """
+    owner = _active_application_owner(monkeypatch, provider, context_mode, **kwargs)
+    begin = owner._begin
+
+    def start_old_thread(thread, snapshot, *args, **kwargs):
+        if thread['state'] == 'INITIALIZING' and not thread.get('revision'):
+            thread['data'].pop('question_first', None)
+        return begin(thread, snapshot, *args, **kwargs)
+
+    monkeypatch.setattr(owner, '_begin', start_old_thread)
+    _use_archived_question_wording(monkeypatch, owner)
+    return owner
+
+
+def _use_archived_question_wording(monkeypatch, owner):
+    """Preserve the exact original prompts used by archived writer receipts."""
+    from cocolon_meaning_experience_engine.emlis_question import legacy_question_prompt
+    prepare = owner._prepare_natural_question
+
+    async def previous_prompt(*args, **kwargs):
+        state, question, meaning = await prepare(*args, **kwargs)
+        if question is not None:
+            question = replace(question, prompt_private=legacy_question_prompt(question.prompt_private))
+        return state, question, meaning
+
+    monkeypatch.setattr(owner, '_prepare_natural_question', previous_prompt)
+
+
+def _archived_text(owner, user, input_id, dto):
+    # The old writer output must still be verifiable in storage, but must not
+    # appear in either the current body or the timeline while awaiting input.
+    if dto['state'] not in {'AWAITING_ANSWER', 'AWAITING_CONTINUE'}:
+        return dto['current_observation']['text']
+    assert dto['current_observation'] is None
+    assert not any(row['kind'] == 'OBSERVATION' for row in dto['timeline'])
+    from emlis_thread_service import _observation_text
+    saved = run(owner.store.read(user, input_id=input_id))
+    saved = run(owner._hydrate(user, saved))
+    assert 'question_first' not in saved['thread']['data']
+    event, = [row for row in saved['events'] if row['id'] == saved['thread']['last_observation_event_id']]
+    assert event['kind'] == 'OBSERVATION'
+    return _observation_text(saved, event['payload'], include_recipient_context=True)
+
+
 def test_finite_source_is_compared_without_changing_normal_prompt_and_review_stays_private(natural_case, qdb, monkeypatch):
     user, parent, service, calls = natural_case
     qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1",
@@ -3645,7 +3695,7 @@ def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
     def infer(request):
         messages = json.loads(request.content)['messages']
         provider_calls.append(messages)
-        content = closing if len(provider_calls) == 2 and uses_closing_turn else acknowledgement
+        content = closing if uses_closing_turn else acknowledgement
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]})
 
@@ -3654,17 +3704,16 @@ def test_plus_first_unanswered_skip_closes_only_bare_past_distress(
     service = _active_application_owner(monkeypatch, provider, 'paid')
     pending = run(service.start(user, parent))
     assert pending['state'] == 'AWAITING_ANSWER'
-    assert pending['current_observation']['text'] == acknowledgement
+    assert pending['current_observation'] is None and not provider_calls
     dto = run(service.action(user, pending['thread_id'], action=action,
         question_id=pending['pending_question']['question_id'], expected_revision=pending['revision'],
         idempotency_key='first-skip'))
-    assert len(provider_calls) == 2
-    assert provider_calls[0][-1]['content'] != memo
-    assert (provider_calls[1][-1]['content'] == memo) is uses_closing_turn
+    assert len(provider_calls) == 1
+    assert (provider_calls[0][-1]['content'] == memo) is uses_closing_turn
     assert dto['state'] == 'COMPLETED' and dto['pending_question'] is None
     assert dto['current_observation']['text'] == (closing if uses_closing_turn else BODY)
     if uses_closing_turn:
-        assert provider_calls[1][0]['content'].startswith(_FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE)
+        assert provider_calls[0][0]['content'].startswith(_FIRST_SKIPPED_DISTRESS_REPLY_MESSAGE)
     assert run(service.get(user, parent)) == dto
     stored = run(service.store.read(user, input_id=parent))
     assert stored['original']['memo'] == memo
@@ -3703,17 +3752,17 @@ def test_plus_feeling_reception_after_first_skip(natural_case, qdb, monkeypatch,
 
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
-    service = _active_application_owner(monkeypatch, provider, 'paid')
+    service = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     opened = run(service.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1
-    assert opened['current_observation']['text'] == opening
+    assert _archived_text(service, user, parent, opened) == opening
     skip = dict(action='skip', question_id=opened['pending_question']['question_id'],
                 expected_revision=opened['revision'], idempotency_key='skip-feeling-reception')
     skipped = run(service.action(user, opened['thread_id'], **skip))
     assert skipped['state'] == 'COMPLETED' and skipped['issued_count'] == 1
     assert skipped['pending_question'] is None and not skipped['answer_saved']
     assert skipped['current_observation']['text'] == expected
-    assert skipped['current_observation']['event_id'] != opened['current_observation']['event_id']
+    assert [event['is_current'] for event in skipped['timeline'] if event['kind'] == 'OBSERVATION'] == [False, True]
     assert run(service.get(user, parent)) == skipped
     replay = run(service.action(user, opened['thread_id'], **skip))
     assert replay['current_observation'] == skipped['current_observation']
@@ -3740,8 +3789,10 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
     service = _active_application_owner(monkeypatch, prior_owner.natural_reply_source, 'true')
     initial = run((prior_owner if tier == 'free' else service).start(user, parent))
     assert initial['state'] == 'AWAITING_ANSWER', initial
-    first = json.loads(calls[0].material_json)
-    assert [record['input_id'] for record in first['past_user_records']] == ([] if tier == 'free' else [past])
+    if tier == 'free':
+        assert json.loads(calls[0].material_json)['past_user_records'] == []
+    else:
+        assert initial['current_observation'] is None and not calls
 
     def reject_frame_lookup(*_args):
         raise AssertionError('first unanswered skip must omit even current-entry frame feedback')
@@ -3752,10 +3803,10 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
         question_id=initial['pending_question']['question_id'], expected_revision=initial['revision'],
         idempotency_key='skip-with-owned-history'))
     assert final['state'] == 'COMPLETED' and final['body_state'] == 'FINAL', final
-    final_material = json.loads(calls[1].material_json)
+    final_material = json.loads(calls[-1].material_json)
     assert final_material['current']['memo'] == memo
     assert final_material['past_user_records'] == final_material['user_frame_feedback'] == []
-    assert past_memo not in (calls[1].writer_material_json or '')
+    assert past_memo not in (calls[-1].writer_material_json or '')
     assert run(service.get(user, parent)) == final
     if tier != 'free':
         qdb.query('delete from public.emotions where id=$1', [past])
@@ -3765,7 +3816,7 @@ def test_first_unanswered_skip_only_passes_current_input(natural_case, qdb, monk
             final['current_observation']['event_id']]
         qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
         assert run(service.get(user, parent))['current_observation'] == final['current_observation']
-    assert len(calls) == 2
+    assert len(calls) == 1 + (tier == 'free')
 
 
 @pytest.mark.parametrize(('tier', 'raw', 'expected'), [
@@ -3798,7 +3849,7 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid')
     rolled_back = False
 
     async def rpc(name, payload, **kwargs):
@@ -3830,7 +3881,7 @@ def test_only_prepared_plus_concern_can_recover_generated_opening_question(
         expected_revision=pending['revision'], idempotency_key='save-prepared-concern-opening',
         operation_id=pending['operation_id']))
     assert result['state'] == 'AWAITING_ANSWER' and result['issued_count'] == 1
-    assert result['current_observation']['text'] == expected
+    assert _archived_text(owner, user, parent, result) == expected
     assert result['pending_question']['text'] == '「これから」について、どんなことが不安ですか？'
     assert run(owner.get(user, parent)) == result
     assert len(sent) == 1
@@ -3881,14 +3932,14 @@ def test_plus_current_concern_saves_authored_qualifiers_without_inventing_a_reas
 
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     opened = run(owner.start(user, parent))
     assert opened['state'] == ('AWAITING_ANSWER' if question else 'COMPLETED'), opened
     assert opened['issued_count'] == (1 if question else 0)
     if question:
         assert opened['pending_question']['text'] == question
     text = expected or raw
-    assert opened['current_observation']['text'] == text
+    assert _archived_text(owner, user, parent, opened) == text
     assert run(owner.get(user, parent)) == opened
     stored = run(owner.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in stored['events']
@@ -3933,11 +3984,11 @@ def test_standalone_joy_reply_keeps_the_recorded_scope(natural_case, qdb, monkey
 
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(respond))
-    owner = _active_application_owner(monkeypatch, provider, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     opened = run(owner.start(user, parent))
     assert opened['state'] == ('AWAITING_ANSWER' if tier == 'plus' else 'COMPLETED')
     assert opened['issued_count'] == (1 if tier == 'plus' else 0)
-    assert opened['current_observation']['text'] == expected
+    assert _archived_text(owner, user, parent, opened) == expected
     assert run(owner.get(user, parent)) == opened and len(calls) == 1
 
 
@@ -4007,10 +4058,10 @@ def test_plus_feeling_question_receives_authored_strength_without_diminishing_pe
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    service = _active_application_owner(monkeypatch, source, 'paid')
+    service = _pre_rollout_application_owner(monkeypatch, source, 'paid')
     opened = run(service.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER' and opened['issued_count'] == 1, opened
-    assert opened['current_observation']['text'] == expected
+    assert _archived_text(service, user, parent, opened) == expected
     assert run(service.get(user, parent)) == opened
     saved = run(service.store.read(user, input_id=parent))
     receipt, = [event['payload'] for event in saved['events']
@@ -4055,7 +4106,7 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
     def infer(request):
         messages = json.loads(request.content)['messages']
         calls.append(messages)
-        content = answered_body if route == 'answer' and len(calls) == 2 else body
+        content = answered_body if route == 'answer' else body
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': content}}]})
 
@@ -4065,7 +4116,10 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
     initial = run(service.start(user, parent))
     assert initial['state'] == ('AWAITING_ANSWER' if expected else 'COMPLETED'), initial
     assert run(service.get(user, parent)) == initial
-    assert initial['current_observation']['text'] == body
+    if expected:
+        assert initial['current_observation'] is None and not calls
+    else:
+        assert initial['current_observation']['text'] == body
     final = initial
     if expected:
         question = initial['pending_question']
@@ -4079,7 +4133,7 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         assert final['state'] == 'COMPLETED', final
         assert final['current_observation']['text'] == (answered_body if route == 'answer' else body)
         assert run(service.get(user, parent)) == final
-    assert len(calls) == (2 if expected else 1)
+    assert len(calls) == 1
     saved = run(service.store.read(user, input_id=parent))
     receipts = [e['payload'] for e in saved['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert len(receipts) == len(calls)
@@ -4088,14 +4142,14 @@ def test_unspecified_concern_asks_and_rereads_without_borrowing_past_details(
         assert writer['source_context_version'] == UNSPECIFIED_CONCERN_CONTEXT_VERSION
         assert [record['scope'] for record in writer['records']] == ['CURRENT_INPUT']
         assert '会費' not in messages[-1]['content']
-        reception_voice = tier in {'plus', 'premium'} and (index == 0 or route == 'answer')
+        reception_voice = tier in {'plus', 'premium'} and (not expected or route == 'answer')
         assert receipt['recipient_voice_version'] == (
             CURRENT_RECEPTION_VOICE_VERSION if reception_voice else RECIPIENT_VOICE_VERSION)
         assert ('選択欄の強度やカテゴリの名前を読み上げたり' in messages[0]['content']) is reception_voice
         assert ('回答を受けたときは、そこで分かったことを一度受け止め' in messages[0]['content']) is reception_voice
-    assert ('PRE_QUESTION' in calls[0][-1]['content']) is bool(expected)
+    assert 'PRE_QUESTION' not in calls[0][-1]['content']
     if route == 'answer':
-        assert answer_text in calls[1][-1]['content'] and expected in calls[1][-1]['content']
+        assert answer_text in calls[0][-1]['content'] and expected in calls[0][-1]['content']
     stored = run(service.store.read(user, input_id=parent))
     assert sum(event['kind'] == 'QUESTION' for event in stored['events']) == bool(expected)
     assert sum(event['kind'] == 'ANSWER' for event in stored['events']) == (route == 'answer')
@@ -4143,7 +4197,10 @@ def test_plus_home_checks_both_fields_before_asking_what_was_resolved(
     assert result['issued_count'] == issued
     assert bool(result['pending_question']) == bool(issued)
     assert run(service.get(user, parent)) == result
-    assert len(calls) == 1 and calls[0]['memo'] == memo and calls[0]['memo_action'] == action
+    if issued:
+        assert result['current_observation'] is None and not calls
+    else:
+        assert len(calls) == 1 and calls[0]['memo'] == memo and calls[0]['memo_action'] == action
 
 
 def test_plus_can_answer_previously_issued_problem_detail_question(natural_case, qdb, monkeypatch):
@@ -4163,7 +4220,7 @@ def test_plus_can_answer_previously_issued_problem_detail_question(natural_case,
                 '担当の方が決まって、ほっとされたのですね。')
         return NaturalReply(text, 'synthetic', material.source_prefix_ref)
 
-    service = _active_application_owner(monkeypatch, provider, 'paid')
+    service = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     with monkeypatch.context() as previous_version:
         previous_version.setattr(emlis_question, '_RESOLVED_PROBLEM_DETAIL', re.compile(r'(?!)'))
         opened = run(service.start(user, parent))
@@ -4199,8 +4256,7 @@ def test_plus_home_problem_question_preserves_the_authored_state_and_accepts_old
 
     async def provider(material):
         calls.append(json.loads(material.material_json))
-        text = ('ほっとされたことがEmlisにも伝わりました。' if len(calls) == 1 else
-                '担当の方が決まったと教えてくださったのですね。')
+        text = '担当の方が決まったと教えてくださったのですね。'
         return NaturalReply(text, 'synthetic', material.source_prefix_ref)
 
     service = _active_application_owner(monkeypatch, provider, 'paid')
@@ -4211,6 +4267,7 @@ def test_plus_home_problem_question_preserves_the_authored_state_and_accepts_old
                              lambda original: focus(original, legacy_problem_prompt=True))
         opened = run(service.start(user, parent))
     question = opened['pending_question']
+    assert opened['current_observation'] is None and not calls
     assert question['text'] == '「仕事」のことで、どんな' + wording
     assert run(service.get(user, parent)) == opened
     result = run(answer(service, user, opened, '水曜の引き継ぎの担当が決まりました。'))
@@ -4220,7 +4277,7 @@ def test_plus_home_problem_question_preserves_the_authored_state_and_accepts_old
     saved = run(service.store.read(user, input_id=parent))
     answered, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
     assert answered['question_id'] == question['question_id']
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('ability,follow,action,accepted', [
@@ -4444,9 +4501,9 @@ def test_plus_does_not_supply_a_relationship_between_separate_fields(
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
-    assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert (started['issued_count'], _archived_text(owner, user, parent, started)) == (issued, expected)
     assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
@@ -4666,9 +4723,9 @@ def test_plus_keeps_the_authored_feeling_scope_for_separate_actions_and_past_rec
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
-    assert (started['issued_count'], started['current_observation']['text']) == (issued, expected)
+    assert (started['issued_count'], _archived_text(owner, user, parent, started)) == (issued, expected)
     assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
@@ -4720,9 +4777,9 @@ def test_plus_initial_reception_keeps_each_environment_report_and_action_with_it
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(provider))
-    owner = _active_application_owner(monkeypatch, source, 'paid', initial_follow=True)
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid', initial_follow=True)
     started = run(owner.start(user, parent))
-    assert (started['issued_count'], started['current_observation']['text']) == (issued, saved)
+    assert (started['issued_count'], _archived_text(owner, user, parent, started)) == (issued, saved)
     assert (started['original']['memo'], started['original']['memo_action']) == (memo, action)
     assert run(owner.get(user, parent)) == started
     assert len(calls) == 1
@@ -5157,7 +5214,7 @@ def test_role_nomination_does_not_imply_acceptance_or_a_reason_for_anxiety(
     def provider(request):
         calls.append(json.loads(request.content))
         draft = '案内役を引き受け、責任の重さに緊張したのですね。'
-        if route == 'answer' and len(calls) == 2:
+        if route == 'answer':
             draft = '一人ずつ席までお導きいただくその役割を、Emlisは喜んで受け止めました。'
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': draft}}]})
@@ -5167,8 +5224,8 @@ def test_role_nomination_does_not_imply_acceptance_or_a_reason_for_anxiety(
     owner = _active_application_owner(monkeypatch, source, 'paid')
     saved = run(owner.start(user, parent))
     assert run(owner.get(user, parent)) == saved
-    bodies = [saved['current_observation']['text']]
     if route in ('answer', 'skip'):
+        assert saved['current_observation'] is None and not calls
         question = saved['pending_question']
         assert question['text'] == '「案内役」と聞いて、どんなことをイメージしましたか？'
         args = dict(question_id=question['question_id'], expected_revision=saved['revision'],
@@ -5177,14 +5234,13 @@ def test_role_nomination_does_not_imply_acceptance_or_a_reason_for_anxiety(
             saved = run(owner.answer(user, saved['thread_id'], answer_text=image, **args))
         else:
             saved = run(owner.action(user, saved['thread_id'], action='skip', **args))
-        bodies.append(saved['current_observation']['text'])
         assert run(owner.get(user, parent)) == saved
-    assert saved['state'] == 'COMPLETED' and len(calls) == len(bodies)
-    assert ('席まで連れていく役だと思' in bodies[0]) == (route == 'action')
+    assert saved['state'] == 'COMPLETED' and len(calls) == 1
+    bodies = [saved['current_observation']['text']]
     assert ('席まで連れていく役だと思' in bodies[-1]) == (route in ('answer', 'action'))
     if route == 'answer':
         assert bodies[-1].startswith(
-            '展示会で初めて案内役を頼まれたとき、初めて来た人を一人ずつ席まで連れていく役だと思ったのですね。\n\n')
+            '「案内役」と聞いて、初めて来た人を一人ずつ席まで連れていく役だと思ったのですね。')
         assert [item['text'] for item in saved['timeline'] if item['kind'] == 'ANSWER'] == [image]
         snapshot = run(owner.store.read(user, input_id=parent))
         receipt = next(row['payload'] for row in reversed(snapshot['events'])

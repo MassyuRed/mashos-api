@@ -116,6 +116,7 @@ class PieceSavedRefinedHandoff:
     feeling_circumstance: BoundFeelingCircumstance | None = None
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
     answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
+    received_reason_question_id: str | None = None
 
     def lineage_payload(self) -> dict:
         return json.loads(self._lineage_json)
@@ -778,6 +779,26 @@ def _natural_analysis_material_matches(saved, snapshot, body, request):
         return False
 
 
+def _question_first_opening(question, controls):
+    """Bind a body-free first question to its real start and completed attempt."""
+    rejected = 'PIECE_SOURCE_NOT_ELIGIBLE'
+    for key in ('operation_id', 'attempt_id'):
+        _uuid(question[key], rejected)
+    starts = [e for e in controls if e['payload'].get('stage') == 'INITIAL']
+    finishes = [e for e in controls if e['payload'].get('status') == 'AWAITING_ANSWER']
+    if len(starts) != 1 or len(finishes) != 1:
+        raise _error(rejected)
+    start, finish = starts[0], finishes[0]
+    if not (start['payload'].get('status') == 'RUNNING' and start['round_index'] == 0
+            and start['seq'] < question['seq'] < finish['seq']
+            and start['operation_id'] == question['operation_id'] == finish['operation_id']
+            and start['attempt_id'] == question['attempt_id'] == finish['attempt_id']
+            and question['round_index'] == finish['round_index'] == 1
+            and finish['payload'].get('failure_code') is None):
+        raise _error(rejected)
+    return finish
+
+
 def _natural_unanswered_question(saved, snapshot, observation):
     """A bound question is control only. The latest genuine reply anchors the original."""
     from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread
@@ -805,7 +826,10 @@ def _natural_unanswered_question(saved, snapshot, observation):
     require(all(e['kind'] in {'OBSERVATION', 'OPERATION', 'QUESTION'} for e in events))
     qs = [e for e in events if e['kind'] == 'QUESTION']
     bodies = [e for e in events if e['kind'] == 'OBSERVATION']
-    require(len(qs) == 1 and len(bodies) == (2 if ended else 1) and bodies[-1] == observation)
+    question_first = d.get('question_first') is True
+    require(not question_first or (ended and d.get('started_tier') in {'plus', 'premium'}))
+    expected_bodies = 1 + int(ended and not question_first)
+    require(len(qs) == 1 and len(bodies) == expected_bodies and bodies[-1] == observation)
     q = qs[0]
     qp = q['payload']
     require(q['round_index'] == 1 and isinstance(q['question_id'], str) and bool(q['question_id'].strip())
@@ -835,12 +859,19 @@ def _natural_unanswered_question(saved, snapshot, observation):
         return len(failures) == len(retries) == 1 and failures[0]['seq'] < retries[0]['seq']
 
     requests = stage_rows('NATURAL_FINAL_REQUESTED')
-    require(len(requests) == int(ended) and attempt(q) == attempt(bodies[0]))
+    require(len(requests) == int(ended))
+    if question_first:
+        finish = _question_first_opening(q, [e for e in events if e['kind'] == 'OPERATION'])
+        stamps = [parse_iso_utc(saved.recorded_at), *(parse_iso_utc(e['recorded_at']) for e in events),
+                  parse_iso_utc(snapshot['now'])]
+        require(None not in stamps and stamps == sorted(stamps))
+    else:
+        require(attempt(q) == attempt(bodies[0]))
+        finish = None
     for stage in ('NATURAL_REPLY_CALL_STARTED', 'NATURAL_REPLY_RECEIVED'):
         require(len(stage_rows(stage)) == len(bodies))
-    finish = None
     current_context = _context_ref(snapshot)
-    for index, body in enumerate(bodies):
+    for index, body in enumerate(bodies, start=int(question_first)):
         op = body['payload']
         artifact = op['artifact']
         purpose = 'FINAL' if index else 'PRE_QUESTION'
@@ -881,12 +912,14 @@ def _natural_unanswered_question(saved, snapshot, observation):
         if index:
             final_request = requests[0]
             require(finish['seq'] < final_request['seq'] < started['seq'] and same_operation(final_request, started)
-                    and bodies[0]['operation_id'] != body['operation_id'] and final_request['round_index'] == 1
+                    and q['operation_id'] != body['operation_id'] and final_request['round_index'] == 1
                     and final_request['payload'].get('status') == 'RUNNING'
                     and final_request['payload'].get('question_ending') == d['natural_question_stop'])
         else:
             require(body['seq'] < q['seq'] < finishes[0]['seq'])
         finish = finishes[0]
+    if question_first:
+        require(finish['seq'] == events[-1]['seq'] and finish['round_index'] == 1)
     op = observation['payload']
     require(attempt(observation) == (d.get('operation_id'), d.get('attempt_id'))
             and op.get('source_prefix_ref') == admitted.source_prefix_ref
@@ -1451,7 +1484,7 @@ def _natural_refined_observation_handoff(saved: PieceSavedOriginal, snapshot: di
     Reply text proves completion only. The original and frozen ANSWER remain
     the only Piece meaning sources; no synthetic checkpoint is put on an OBS.
     """
-    if snapshot['thread']['issued_count'] in (2, 3):
+    if snapshot['thread']['issued_count'] in (2, 3) or snapshot['thread']['data'].get('question_first') is True:
         return _natural_later_add_handoff(saved, snapshot, answer_id)
     from dataclasses import replace
     from emlis_thread_service import (
@@ -1786,6 +1819,31 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     return PieceAnsweredSelfUnderstanding(question.question_id, written)
 
 
+def _saved_received_reason_question(prepared, frozen):
+    """Require the actual answer update about the author's one explicit reaction."""
+    from cocolon_meaning_experience_engine.emlis_answer_update import _received_reason_target
+    thread = prepared.thread
+    control = thread.control.question_control_context
+    q = control.pending_question
+    update = prepared.checkpoint.answer_update
+    if (q is None or control.issued_questions != (q,) or len(thread.answers) != 1
+            or q.question_id != frozen.source.question_id or update is None
+            or update.question_ref != q.question_id or len(update.updates) != 1
+            or update.answer_source_ref != frozen.envelope.envelope_id):
+        return None
+    resolver = thread.resolver()
+    spans = tuple(resolver.resolve(ref) for ref in resolver.span_ids
+                  if resolver.qualified_ref(ref).source_envelope_id == frozen.envelope.envelope_id)
+    target = _received_reason_target(thread, q, {n.nucleus_id: n for n in prepared.original_plan.nuclei}, spans)
+    item, = update.updates
+    if (target and item.operation == 'ADD' and item.binding_kind == 'QUESTION_FOCUS'
+            and item.target_meaning_refs == (target,) and len(item.changed_claim_refs) == 1
+            and item.temporal_binding.about_time == 'ORIGINAL_OCCASION'
+            and item.temporal_binding.anchor_source_ref == thread.original.envelope.envelope_id):
+        return q.question_id
+    return None
+
+
 def _saved_personal_feeling_question(prepared, decision, frozen):
     """Bind an omitted speaker only through the confirmed personal question."""
     from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _THEN
@@ -2063,8 +2121,10 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
 
     t, events = snapshot['thread'], snapshot['events']
     d, n = t['data'], t['issued_count']
+    question_first = d.get('question_first') is True
     tid = _uuid(t['id'], 'PIECE_SOURCE_NOT_ELIGIBLE')
-    require(type(n) is int and n in ((1,2,3) if correction_prefix else (2,3)) and type(t['revision']) is int and t['revision'] > 0)
+    require(type(n) is int and n in ((1,2,3) if correction_prefix or question_first else (2,3))
+            and type(t['revision']) is int and t['revision'] > 0)
     require(t['state']=='COMPLETED' and d.get('body_state')==('FINAL' if correction_prefix else 'REFINED')
         and d.get('runtime_profile')==Q3_PROFILE and d.get('response_profile')==NATURAL_REPLY_PROFILE
         and d.get('natural_question_policy')==NATURAL_QUESTION_POLICY
@@ -2094,10 +2154,10 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
         prefix_end_seq=correction_events[0]['seq']
         bodies=[e for e in bodies if e['seq']<prefix_end_seq]
         require(all(e['seq']<prefix_end_seq for e in (*qs,*answers,*cps,*by_kind['TERMINAL'])))
-    require(len(qs)==len(answers)==len(cps)==n and len(bodies)==n+1)
+    require(len(qs)==len(answers)==len(cps)==n and len(bodies)==(1 if question_first else n+1))
     require([e['round_index'] for e in qs]==[e['round_index'] for e in answers]
         ==[e['round_index'] for e in cps]==list(range(1,n+1))
-        and [e['round_index'] for e in bodies]==list(range(n+1)))
+        and [e['round_index'] for e in bodies]==([n] if question_first else list(range(n+1))))
     require(answers[-1]['id']==answer_id and (correction_prefix or
         cps[-1]['id']==t['current_meaning_event_id'] and bodies[-1]['id']==t['last_observation_event_id']))
     request = _request(snapshot)
@@ -2109,10 +2169,11 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
         t['source_prefix_ref']==t['evaluated_prefix_ref']==admitted.source_prefix_ref))
     controls = [e for e in by_kind['OPERATION'] if not correction_prefix or e['seq']<prefix_end_seq]
     require(sum(e['payload'].get('stage') in {'NATURAL_REPLY_CALL_STARTED','NATURAL_REPLY_RECEIVED'}
-        for e in controls)==2*(n+1))
+        for e in controls)==2*len(bodies))
     context_ref = _context_ref(snapshot)
 
-    def receipt(body, prefix, stage, source_request):
+    def receipt(body, prefix, stage, source_request, *, author=None):
+        author = body if author is None else author
         payload = body['payload']; artifact = payload.get('artifact')
         require(payload.get('source_prefix_ref')==prefix and payload.get('context_ref')==context_ref
             and payload.get('context_guards')==d.get('context_guards', [])
@@ -2130,28 +2191,42 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
             matches=[e for e in controls if e['payload'].get('stage')==name
                 and e['payload'].get('source_prefix_ref')==prefix]
             require(len(matches)==1); e=matches[0]
-            require(all(e[k]==body[k] for k in ('operation_id','attempt_id','round_index'))
+            require(all(e[k]==author[k] for k in ('operation_id','attempt_id','round_index'))
                 and e['payload'].get('context_ref')==context_ref and e['payload'].get('response_stage')==stage)
             pair.append(e)
         started, received=pair
         require(started['seq']<received['seq']<body['seq']
             and received['payload'].get('reply')==dict(text=payload['text'],model=artifact['model'],
                 source_prefix_ref=prefix,schema_version=ARTIFACT_SCHEMA))
+        if question_first:
+            require(body['operation_id'] == author['operation_id']
+                and all(started['payload'].get(key) == received['payload'].get(key) == artifact.get(key)
+                    for key in ('meaning_profile', 'writer_messages_sha256'))
+                and (received['attempt_id'] == body['attempt_id']
+                     or _natural_refined_save_retried(events, received, body)))
         return started
 
-    original_request=replace(request,emlis_thread=replace(request.emlis_thread,answers=(),current_round=0))
-    original_prefix=admit_emlis_thread(original_request).source_prefix_ref
-    receipt(bodies[0],original_prefix,'PRE_QUESTION',original_request)
-    initial_finishes=[e for e in controls if all(e[k]==bodies[0][k] for k in ('operation_id','attempt_id'))
-        and e['payload'].get('status')=='AWAITING_ANSWER' and e['payload'].get('failure_code') is None]
-    require(len(initial_finishes)==1)
-    previous_finish=initial_finishes[0]
-    require(bodies[0]['seq']<qs[0]['seq']<previous_finish['seq']<answers[0]['seq']
-        and all(qs[0][k]==bodies[0][k] for k in ('operation_id','attempt_id')))
+    endings = []
+    if question_first:
+        previous_finish = _question_first_opening(qs[0], controls)
+        require(previous_finish['seq'] < answers[0]['seq'] and d.get('started_tier') in {'plus', 'premium'})
+        endings = [e for e in controls if e['payload'].get('stage') == 'NATURAL_FINAL_REQUESTED']
+        require(not by_kind['TERMINAL'] and len(endings) <= 1
+            and (correction_prefix or d.get('natural_question_stop') == ('stop' if endings else None)))
+    else:
+        original_request=replace(request,emlis_thread=replace(request.emlis_thread,answers=(),current_round=0))
+        original_prefix=admit_emlis_thread(original_request).source_prefix_ref
+        receipt(bodies[0],original_prefix,'PRE_QUESTION',original_request)
+        initial_finishes=[e for e in controls if all(e[k]==bodies[0][k] for k in ('operation_id','attempt_id'))
+            and e['payload'].get('status')=='AWAITING_ANSWER' and e['payload'].get('failure_code') is None]
+        require(len(initial_finishes)==1)
+        previous_finish=initial_finishes[0]
+        require(bodies[0]['seq']<qs[0]['seq']<previous_finish['seq']<answers[0]['seq']
+            and all(qs[0][k]==bodies[0][k] for k in ('operation_id','attempt_id')))
     continued=[e for e in controls if e['payload'].get('status')=='CONTINUED']
     require(len(continued)==n-1)
     prepared_rounds = []
-    for i,(q,a,cp,body,frozen) in enumerate(zip(qs,answers,cps,bodies[1:],admitted.answers),1):
+    for i,(q,a,cp,frozen) in enumerate(zip(qs,answers,cps,admitted.answers,strict=True),1):
         qp=q['payload']; payload=cp['payload']
         require(frozen.source.answer_id==a['id'] and frozen.source.question_id==a['question_id']==q['question_id']
             and qp.get('schema_version')=='cocolon.cmee.emlis_clarification.v1'
@@ -2181,19 +2256,40 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
             and update.get('answer_source_ref')==frozen.envelope.envelope_id
             and update.get('question_ref')==q['question_id'] and update.get('unresolved_parts')==[]
             and type(update.get('updates')) is list and bool(update['updates']))
-        require(all(a[k]==cp[k]==body[k] for k in ('operation_id','attempt_id'))
-            and q['seq']<a['seq']<cp['seq']<body['seq'])
-        started=receipt(body,prefix,'REFINED',prefix_request); require(cp['seq']<started['seq'])
+        require(all(a[k]==cp[k] for k in ('operation_id','attempt_id')) and q['seq']<a['seq']<cp['seq'])
+        require(parse_iso_utc(answer_opened['recorded_at'])<=parse_iso_utc(frozen.source.recorded_at)
+            <=parse_iso_utc(a['recorded_at']))
+        if question_first and (i < n or endings):
+            # Each intermediate answer still has its own successful checkpoint.
+            # Stopping here starts a separate writer operation over that checkpoint.
+            finishes = [e for e in controls if all(e[k]==a[k] for k in ('operation_id','attempt_id'))
+                and e['payload'].get('status') == 'AWAITING_CONTINUE']
+            require(len(finishes) == 1 and finishes[0]['payload'].get('failure_code') is None
+                and finishes[0]['round_index'] == i and cp['seq'] < finishes[0]['seq'])
+            previous_finish = finishes[0]
+            if i < n:
+                continue
+            author = endings[0]
+            require(d.get('started_tier') == 'premium' and author['payload'].get('status') == 'RUNNING'
+                and author['payload'].get('question_ending') == 'stop'
+                and author['round_index'] == n and previous_finish['seq'] + 1 == author['seq']
+                and author['operation_id'] != cp['operation_id'])
+        else:
+            author = cp
+        body = bodies[-1] if question_first else bodies[i]
+        started=receipt(body,prefix,'REFINED',prefix_request,author=author)
+        require(author['seq']<started['seq'])
+        if not question_first:
+            require(all(cp[k] == body[k] for k in ('operation_id','attempt_id')))
         finishes=[e for e in controls if all(e[k]==body[k] for k in ('operation_id','attempt_id'))
             and e['payload'].get('status') in {'COMPLETED','AWAITING_CONTINUE'}
             and e['payload'].get('failure_code') is None]
         require(len(finishes)==1); previous_finish=finishes[0]
-        require(body['seq']<previous_finish['seq'] and previous_finish['round_index']==i
-            and parse_iso_utc(answer_opened['recorded_at'])<=parse_iso_utc(frozen.source.recorded_at)
-            <=parse_iso_utc(a['recorded_at']))
+        require(body['seq']<previous_finish['seq'] and previous_finish['round_index']==i)
     require(correction_prefix or all(bodies[-1][k]==d.get(k) for k in ('operation_id','attempt_id')))
     terminals=by_kind['TERMINAL']
-    if (bool(terminals) if correction_prefix else d.get('natural_question_stop')=='stop'):
+    legacy_stop = bool(terminals) if correction_prefix else d.get('natural_question_stop') == 'stop'
+    if not question_first and legacy_stop:
         require(len(terminals)==1); terminal=terminals[0]
         require(previous_finish['payload']['status']=='AWAITING_CONTINUE'
             and terminal['payload'].get('reason')=='stop' and terminal['round_index']==n
@@ -2201,7 +2297,7 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
             and previous_finish['seq']<terminal['seq']
             and (terminal['seq']<prefix_end_seq if correction_prefix else terminal['seq']==events[-1]['seq']))
     else:
-        require((correction_prefix or d.get('natural_question_stop') is None) and not terminals
+        require((question_first or correction_prefix or d.get('natural_question_stop') is None) and not terminals
             and previous_finish['payload']['status']=='COMPLETED'
             and (previous_finish['seq']<prefix_end_seq if correction_prefix else previous_finish['seq']==events[-1]['seq']))
     stamps=[parse_iso_utc(saved.recorded_at),*[parse_iso_utc(e['recorded_at']) for e in events],parse_iso_utc(snapshot['now'])]
@@ -2247,12 +2343,18 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
         # Prior rounds were independent ADDs. Only the latest exact update
         # may remove an original clause; previous answers remain unselected.
         operation, original_ranges, answer_range = _natural_active_answer_ranges(saved, prepared)
+    feeling_question_id = _saved_personal_feeling_question(prepared, qs[-1]['payload']['decision'], frozen) if not prior_update else None
     return PieceSavedRefinedHandoff(saved,frozen.source,tid,t['revision'],canonical_json_bytes(lineage),
         operation, original_ranges, answer_range,
         canonical_json_bytes(_json(prepared.checkpoint)) if operation != 'ADD' and not prior_update else None,
         prior_revisions, effective_checkpoints,
-        feeling_question_id=_saved_personal_feeling_question(prepared, qs[-1]['payload']['decision'], frozen)
-            if not prior_update else None)
+        feeling_question_id=feeling_question_id,
+        feeling_circumstance=bound_feeling_circumstance(prepared) if n == 1 else None,
+        relative_feeling_anchor=_saved_relative_feeling_anchor(saved, prepared, feeling_question_id) if n == 1 else None,
+        received_reason_question_id=_saved_received_reason_question(prepared, frozen)
+            if question_first and n == 1 and operation == 'ADD' and not correction_prefix else None,
+        answered_self_understanding=_saved_piece_self_understanding(saved, prepared, frozen)
+            if n == 1 and operation == 'ADD' else None)
 
 
 def _natural_effective_round_ranges(saved, prepared_rounds):
@@ -2600,6 +2702,7 @@ def project_saved_refined_source(handoff: PieceSavedRefinedHandoff, *, opted_in:
         feeling_question_id=handoff.feeling_question_id,
         feeling_circumstance=handoff.feeling_circumstance,
         relative_feeling_anchor=handoff.relative_feeling_anchor,
+        received_reason_question_id=handoff.received_reason_question_id,
         answered_self_understanding=handoff.answered_self_understanding,
         question_need_decision_identity=observation['question_need_decision_identity'],
         refined_result_identity=observation['emlis_observation_result_identity'],

@@ -16,6 +16,7 @@ import httpx
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision, merge_emlis_safety_triage_decisions
 from emlis_ai_user_address_service import repair_emlis_reply_address
 from .emlis_thread_source import admit_emlis_thread
+from .emlis_question_wording import received_question_event, same_question_prompt
 from .emlis_self_understanding import (
     _SELF_UNDERSTANDING_CLAUSE, _SELF_UNDERSTANDING_CONDITIONAL_WISH,
     _SELF_UNDERSTANDING_WISH_ACTION, _SELF_UNDERSTANDING_WISH_CONDITION,
@@ -1504,7 +1505,7 @@ def _separate_answered_feeling_occurrences(material, prepared, response_stage):
             if (record['original'].get('memo') or '').strip() == memo
             and not (record['original'].get('memo_action') or '').strip()
             and not record.get('interpretation_corrections')
-            and any(previous['ai_question_context'] == answer['ai_question_context']
+            and any(same_question_prompt(previous['ai_question_context'], answer['ai_question_context'])
                     and previous['text'] != answer['text'] for previous in record['answers'])}
 
 
@@ -4256,18 +4257,14 @@ def _qualified_decision(memo, action, received):
         return f'{scene}て、{wish[1]}と思っているのですね。{received}も、Emlisに伝わりました。'
 
 
-def _decision_reception(original, memo, action, *, before_question=False, compare_outing=False):
-    """A requested task, the reply and the selected emotion have distinct owners."""
-    from .emlis_question import (_REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION,
-                                 _REQUESTED_TASK, _CHOICE_PAST, completed_reply)
-
+def _decision_feeling(original):
     emotions = original.get('emotions') or []
     if not emotions:
         return None
     moods = {'不安': '不安な', '平穏': '穏やかな', '喜び': 'うれしい', '悲しみ': '悲しい', '怒り': '腹立たしい'}
     if len(emotions) == 1 and emotions[0] in moods:
         feeling = emotions[0]
-        received = _selected_emotion_degree(original, feeling) + moods[feeling] + '気持ち'
+        return _selected_emotion_degree(original, feeling) + moods[feeling] + '気持ち'
     else:
         strengths = {item.get('type'): item.get('strength') for item in original.get('emotion_details') or []
                      if isinstance(item, dict)}
@@ -4275,7 +4272,19 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if (len(emotions) != 2 or len(strengths) != 2
                 or not all(k in moods and strengths.get(k) in degree for k in emotions)):
             return None
-        received = 'も、'.join(degree[strengths[k]] + moods[k] + '気持ち' for k in emotions)
+        return 'も、'.join(degree[strengths[k]] + moods[k] + '気持ち' for k in emotions)
+
+
+def _decision_reception(original, memo, action, *, before_question=False, compare_outing=False):
+    """A requested task, the reply and the selected emotion have distinct owners."""
+    from .emlis_question import (_REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION,
+                                 _REQUESTED_TASK, _CHOICE_PAST, completed_reply)
+
+    received = _decision_feeling(original)
+    if not received:
+        return None
+    emotions = original['emotions']
+    feeling = emotions[0]
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
@@ -7442,16 +7451,39 @@ def _answered_contrast_observation(scene):
     return f"{event.string[:event.end('feeling')]}くて、{answered}んですね。"
 
 
-def preserve_answered_contrast_follow(reply, request):
+def preserve_answered_contrast_follow(reply, request, *, combined_meaning=None):
     writer = json.loads(request.writer_material_json or '{}')
-    if reply.model != QWEN_9B_NATURAL_ALIAS or writer.get('source_context_version') != BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
         return reply
-    scene = writer['focused_answer_scene']
-    quoted = _bound_answer_observation(scene)
+    if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
+        scene = writer['focused_answer_scene']
+        quoted = _bound_answer_observation(scene)
+        if not reply.text.startswith(quoted):
+            return reply
+        follow = reply.text[len(quoted):]
+    elif combined_meaning is not None and request.analysis_material_json:
+        # A short acknowledgement may omit the occasion even though the
+        # writer saw the complete record. Bind it using the same evidence
+        # as a prior follow-up, without asking the writer for a fragment.
+        material = json.loads(request.material_json)
+        if (material.get('past_user_records') or material.get('user_frame_feedback')
+                or len(reply.text) > 64 or not re.fullmatch(r'[^。！？\r\n]+。', reply.text)):
+            return reply
+        reception = _issued_answer_reception(combined_meaning.thread, material['current'], material,
+            json.loads(request.analysis_material_json), combined_meaning)
+        if not reception or '問われた出来事' not in reception:
+            return reply
+        scene = dict(asked_event=reception['問われた出来事'], current_answer=reception['本人の補足'])
+        feeling = _ANSWER_OCCASION_FEELING.fullmatch(scene['current_answer'].strip())
+        if (not feeling or feeling['feeling'].removesuffix('かった') + 'さ' not in reply.text
+                or not _can_quote_answer_scene(scene)):
+            return reply
+        follow = reply.text
+    else:
+        return reply
     observation = _answered_contrast_observation(scene)
-    if observation is None or not reply.text.startswith(quoted):
+    if observation is None:
         return reply
-    follow = reply.text[len(quoted):]
     repeated = re.fullmatch(
         r'その(?P<feeling>重|怖|こわ|苦し|悲し|寂し|つら|辛)さを[、，]?[ \t]*'
         r'Emlis[ \t]*は今[、，]?[ \t]*あなたの胸に寄り添って受け止めました。', follow)
@@ -7545,7 +7577,7 @@ def preserve_distinct_received_answer_occasions(reply, request, prepared):
             return reply
         event = events.get(by_ref.get(refs[0]))
         feeling = _ANSWER_OCCASION_FEELING.fullmatch(answer.source.answer_text_private.strip())
-        if (event is None or question.prompt_private != f'「{event}」は、あなたにはどんな意味として届きましたか。'
+        if (event is None or received_question_event(question.prompt_private) != event
                 or not feeling or not _FEELING.fullmatch(feeling['feeling'])):
             return reply
         answered.append((event, feeling['feeling']))
@@ -7832,6 +7864,7 @@ _REPORTED_TOOL_WEIGHT = re.compile(
     r'|(?:重量|物理的な重さ)|[0-9０-９]+(?:[.．][0-9０-９]+)?[ 　]*(?:キログラム|キロ|[kｋ][gｇ])')
 _INFERRED_WEIGHT_MEANING = re.compile(
     r'(?:重さ|重み|重量)(?:の先に|の奥に|の裏に)[^。！？\n]{0,24}(?:怖|恐|不安|悲し|寂し|苦し)'
+    r'|(?:重さ|重み|重量)(?:こそ)?が[^。！？\n]{0,28}特別な証'
     r'|(?:重さ|重み|重量)[^。！？\n]{0,58}(?:内面|価値観|大切にしている何か)[^。！？\n]{0,24}(?:象徴|表し|結びつ|結び付|表れ)')
 _ANSWER_FEELING_TIME = re.compile(
     r'(?P<time>(?:その|あの)(?:時|とき)|当時|今|現在)(?:は|も)[、，, 　]*'
@@ -7842,11 +7875,12 @@ _ANSWER_FEELING_TIME = re.compile(
 def _answered_reception_scene(answer, claims, memo):
     from .emlis_question import _FACTUAL_RECEIVED, _RECEIVED_REACTION
 
-    question = re.fullmatch(r'「([^「」。！？\n]{2,80})」は、あなたにはどんな意味として届きましたか。', answer.get('ai_question_context', ''))
+    event = received_question_event(answer.get('ai_question_context', ''))
     feeling = _ANSWER_FEELING_TIME.fullmatch(answer['text'].strip())
-    if not question or not feeling or not _FACTUAL_RECEIVED.search(question[1]):
+    if (not event or not re.fullmatch(r'[^「」。！？\n]{2,80}', event)
+            or not feeling or not _FACTUAL_RECEIVED.search(event)):
         return None
-    event, expressed = question[1], feeling['feeling']
+    expressed = feeling['feeling']
     scope = 'present' if feeling['time'] in ('今', '現在') else 'past'
     if not any(c['time_scope'] == scope and c['claim_anchor'].removesuffix('です') == expressed and any(
             f['source_role'] == 'SUPPLEMENTAL_ANSWER' and f.get('answer_id') == answer['answer_id']
@@ -8043,7 +8077,7 @@ def preserve_received_choice_with_history(reply, request, prepared, thread_reque
             match = next((event for (event_id, reaction_id, event, _, _), evidence in witnessed
                           if question.decision.affected_meaning_refs == (event_id, reaction_id)
                           and question.decision.supporting_evidence_refs == (evidence,)
-                          and question.prompt_private == f'「{event}」は、あなたにはどんな意味として届きましたか。'), None)
+                          and received_question_event(question.prompt_private) == event), None)
             if match is None or match in scoped:
                 return reply
             scoped[match] = feeling['feeling']
@@ -8170,7 +8204,7 @@ def preserve_received_answers_with_separate_action(reply, request, prepared, thr
                 or question.decision.affected_meaning_refs != (event_id, reaction_id)
                 or question.decision.supporting_evidence_refs != (evidence_ref,)
                 or answer.source.question_id != question.question_id
-                or question.prompt_private != f'「{event}」は、あなたにはどんな意味として届きましたか。'):
+                or received_question_event(question.prompt_private) != event):
             return reply
 
     checkpoint = first_meaning.checkpoint
@@ -8587,8 +8621,7 @@ _BOUND_OCCASION_ANSWER_REASON = re.compile(
     r'その(?:時|とき)は[、，]?[ \t]*'
     r'(?P<feeling>[一-鿿々ぁ-ゖ]{1,16}かった)(?:です)?。[ \t]*'
     r'(?P<reason>[^。！？\r\n]{1,80})からです。?')
-_RECEIVED_QUESTION_SCENE = re.compile(
-    r'「(?P<scene>[^。！？「」『』\r\n]{1,48})」は、あなたにはどんな意味として届きましたか。')
+_RECEIVED_QUESTION_SCENE = re.compile(r'[^。！？「」『』\r\n]{1,48}')
 _UNWRITTEN_RECEIVED_ANSWER = re.compile(r'プレッシャー|未練|喜びを遮る壁')
 
 
@@ -8605,7 +8638,7 @@ def _decision_after_question(original, memo, prompt, draft, answer):
     request = _REQUEST_BOUNDARY.fullmatch(memo)
     if not decision and not (request and request['decline']):
         return None
-    if prompt != _choice_question(request, decision, tuple(original.get('category') or ())):
+    if not same_question_prompt(prompt, _choice_question(request, decision, tuple(original.get('category') or ()))):
         return None
     if answer is None:
         return _receive_open_setting(original, draft, before_question=False)
@@ -8718,7 +8751,7 @@ def _receive_action_reaction(original, draft, *, before_question=False, prompt=N
                    for m in pattern.finditer(draft))):
         return None
     scene = _open_action_reaction(memo, action)
-    if prompt and (not scene or prompt != scene[2]):
+    if prompt and (not scene or not same_question_prompt(prompt, scene[2])):
         return None
     actor = ''
     if not scene and not prompt and not before_question:
@@ -8799,14 +8832,16 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     if event and event['quote']:
         if (event['ending'] != 'て' or not source_context_allows_finite_hints(event['lead'])
                 or re.search(r'[はがも]', event['lead']) or _WRITER_RELATIVE_REASON.search(event['lead'])
-                or prompt not in (None, f'「{event["quote"]}」という言葉を、どう受け取りましたか？')):
+                or (prompt is not None and not same_question_prompt(
+                    prompt, f'「{event["quote"]}」という言葉を、どう受け取りましたか？'))):
             return None
         reaction = _CONVERSATION_REACTION.fullmatch(memo[event.end():])
     elif contrast and not event and source_context_allows_finite_hints(contrast['event']):
         reaction = _CONVERSATION_REACTION.fullmatch(contrast['response'])
         if (not reaction or not reaction['unexplained'] or _OTHER_ACTOR.search(contrast['event'])
                 or _WRITER_RELATIVE_REASON.search(contrast['event'])
-                or prompt not in (None, f'「{reaction[0]}」という気持ちについて、何か思い当たることはありますか？')):
+                or (prompt is not None and not same_question_prompt(
+                    prompt, f'「{reaction[0]}」という気持ちについて、何か思い当たることはありますか？'))):
             return None
     else:
         return None
@@ -8901,7 +8936,7 @@ def premium_decision_text(request, prepared):
             priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
             text = opening + f'「{wish}」というお気持ちと、{priority}ことも、Emlisに伝わりました。'
         return text
-    if not event or not questions or questions[0].prompt_private != event[1]:
+    if not event or not questions or not same_question_prompt(questions[0].prompt_private, event[1]):
         return None
     answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
     steps = []
@@ -8911,13 +8946,13 @@ def premium_decision_text(request, prepared):
         if n:
             step = decision_step(event, answers[:n], '仕事' in thread.original.categories,
                                  issued_prompt=questions[n].prompt_private)
-            if not step or step[1] != questions[n].prompt_private:
+            if not step or not same_question_prompt(step[1], questions[n].prompt_private):
                 return None
             steps.append(step[0])
     if isinstance(event[2], dict) and event[2].get('consultation'):
         if len(questions) == len(answers) + 1:
             pending = decision_step(event, answers, '仕事' in thread.original.categories)
-            if not pending or pending[1] != questions[-1].prompt_private:
+            if not pending or not same_question_prompt(pending[1], questions[-1].prompt_private):
                 return None
         observed = _listening_text(event, answers)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
@@ -9021,7 +9056,7 @@ def _receive_daily_reason(event, reason):
     return f'{reason}から、{event}のですね。'
 
 
-def _choice_after_question(original, question, draft, answer=None):
+def _choice_after_question(original, question, draft, answer=None, *, combined=False):
     """Separate an open decision, regret about it and regret about the timing of a reply."""
     from .emlis_question import (
         PERSONAL_EXPERIENCE_REASON, PERSONAL_UNSPECIFIED_CONCERN, _ACCEPTED_CHOICE, _SCHEDULE_REFLECTION, _UNDO_CHOICE,
@@ -9034,7 +9069,7 @@ def _choice_after_question(original, question, draft, answer=None):
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
         decision = completed_reply(memo, action)
-        if decision and decision[1] == question.prompt_private:
+        if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
                 return _decision_reception(original, memo, action)
             if isinstance(decision[2], dict) and decision[2].get('consultation'):
@@ -9048,7 +9083,9 @@ def _choice_after_question(original, question, draft, answer=None):
                 outing = _INVITATION_DECISION.fullmatch(decision[0])
                 if outing:
                     focus = outing_choice(outing)
-                    return f'{focus}のは、{reason}からなのですね。'
+                    text = f'{focus}のは、{reason}からなのですね。'
+                    feeling = _decision_feeling(original) if combined else None
+                    return text + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
                 if reason.endswith('だ'):
                     return f'{reason}から、{decision[0]}のですね。'
                 return f'{decision[0]}のは、{reason}からなのですね。'
@@ -9115,7 +9152,7 @@ def _choice_after_question(original, question, draft, answer=None):
     source = memo + action + (answer or '')
     inferred_priority = answer and any(m[0] not in source for m in re.finditer(
         r'優先順位|優先した|最優先|決断した|決めた|選んだ', draft))
-    if not action and (inferred_priority or any(
+    if not action and (answer is None or inferred_priority or any(
             m[0] not in source for m in _EXTRA_DECISION_INTERPRETATION.finditer(draft))):
         received = _decision_after_question(original, memo, question.prompt_private, draft, answer)
         if received:
@@ -9158,7 +9195,7 @@ def _choice_after_question(original, question, draft, answer=None):
     return None
 
 
-def preserve_received_answer_reason(reply, request, prepared=None):
+def preserve_received_answer_reason(reply, request, prepared=None, *, combined=False):
     """Keep an explicitly answered reason with what was felt in the issued scene."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_answer_update import _FEELING
@@ -9176,7 +9213,7 @@ def preserve_received_answer_reason(reply, request, prepared=None):
                 and not control.interpretation_corrections and not control.frame_feedback_sources
                 and thread.answers[0].source.question_id == question.question_id):
             response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
-                                              thread.answers[0].source.answer_text_private.strip())
+                                              thread.answers[0].source.answer_text_private.strip(), combined=combined)
             if response:
                 try:
                     if earlier:
@@ -9190,14 +9227,14 @@ def preserve_received_answer_reason(reply, request, prepared=None):
                 and not control.interpretation_corrections and not control.frame_feedback_sources):
             answer, = thread.answers
             written = answer.source.answer_text_private.strip()
-            scene = _RECEIVED_QUESTION_SCENE.fullmatch(question.prompt_private)
+            scene = received_question_event(question.prompt_private)
             reaction = _BOUND_OCCASION_ANSWER_REASON.fullmatch(written)
             # The previously validated question names the referent of 「その時」.
             # Preserve the author's exact wording of the feeling and reason.
-            if (answer.source.question_id == question.question_id and scene is not None
+            if (answer.source.question_id == question.question_id and scene and _RECEIVED_QUESTION_SCENE.fullmatch(scene)
                     and reaction is not None and _FEELING.fullmatch(reaction['feeling'])
                     and _top_level_text(written) == written):
-                response = (f'{scene["scene"]}ときは、{reaction["feeling"]}んですね。'
+                response = (f'{scene}ときは、{reaction["feeling"]}んですね。'
                             f'「{reaction["reason"]}から」と、そこまで聞かせてくださってありがとうございます。')
                 try:
                     return validate_reply(replace(reply, text=response), request)
@@ -9217,7 +9254,7 @@ def preserve_received_answer_reason(reply, request, prepared=None):
     text = answer['text'].strip()
     reaction = _RECEIVED_ANSWER_REASON.fullmatch(text)
     if (not reaction or not _FEELING.fullmatch(reaction['feeling']) or _top_level_text(text) != text
-            or answer['ai_question_context'] != f'「{reaction["occasion"]}」は、あなたにはどんな意味として届きましたか。'
+            or received_question_event(answer['ai_question_context']) != reaction["occasion"]
             or any(word in text or word in (current.get('memo') or '') for word in additions)):
         return reply
     response = (f'{reaction["occasion"]}ときは{reaction["feeling"]}んですね。'
@@ -9261,7 +9298,7 @@ def preserve_bound_invitation_sadness_answer(reply, request, prepared):
     actor = reason['actor']
     occasion = scene['occasion']
     invited = f'{occasion}に誘われた'
-    if question.prompt_private != f'「{invited}」は、あなたにはどんな意味として届きましたか。':
+    if received_question_event(question.prompt_private) != invited:
         return reply
     resolver = thread.resolver()
     refs = tuple(resolver.qualified_ref(span.span_id).evidence.evidence_id

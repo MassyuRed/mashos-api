@@ -20,7 +20,7 @@ from piece_v2_contract import PieceContractError
 from piece_v2_source_adapter import PieceSavedSourceAdapter
 from test_emlis_q2_application import answer as answer_question
 from test_emlis_natural_reply_application import (
-    _active_application_owner, _natural_failure_diagnostics, _observe_initial_natural_failures,
+    _archived_text, _pre_rollout_application_owner, _natural_failure_diagnostics, _observe_initial_natural_failures,
 )
 from test_cmee_piece_request_saved_pipeline import saved_piece_db
 from test_b05_piece_model_saved_pipeline import _provider
@@ -114,7 +114,7 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
         return NaturalReply('記録を受け取る合成の返事です。', 'synthetic-natural-provider', material.source_prefix_ref)
     if paid_reply_bodies is not None:
         provider.model = QWEN_9B_NATURAL_ALIAS
-        service = _active_application_owner(monkeypatch, provider, 'paid')
+        service = _pre_rollout_application_owner(monkeypatch, provider, 'paid')
     else:
         service = EmlisThreadService(runtime_profile=Q3_PROFILE,natural_reply_source=provider)
     phases = _observe_initial_natural_failures(service, monkeypatch, calls)
@@ -165,6 +165,11 @@ def _prepare_natural(db, monkeypatch, *, tier='premium', stopped=False, case_id=
     if stopped:
         assert completed['state']=='AWAITING_CONTINUE'
         before_stop = completed['current_observation']
+        if paid_reply_bodies is not None:
+            # Old data still has an intermediate response. It remains private
+            # until the person finishes, then exactly that reply is reused.
+            latest = run(service.store.read(owner, input_id=parent))['thread']['last_observation_event_id']
+            before_stop = dict(event_id=latest, text=_archived_text(service, owner, parent, completed))
         completed = run(service.action(owner,completed['thread_id'],action='stop',
             expected_revision=completed['revision'],idempotency_key='natural-stop'))
         assert completed['current_observation']==before_stop
@@ -401,7 +406,7 @@ def test_confirmed_feeling_circumstance_reaches_model_and_same_saved_piece(natur
     memo, answer = 'つらかったんです', '会議がうまくできませんでした'
     state, handoff, calls = _prepare_natural(natural_refined_db, monkeypatch,
         tier='free', case_id='confirmed-feeling-circumstance', memo_text=memo, first_answer=answer)
-    assert state['initial_dto']['pending_question']['text'] == 'なにがつらかったんですか？'
+    assert state['initial_dto']['pending_question']['text'] == 'どんなことがつらかったですか？'
     assert handoff.feeling_circumstance.question_id == handoff.supplemental.question_id
     source = project_saved_refined_source(handoff, opted_in=True)
     request = PieceGenerationRequest('circumstance', source, state['owner'],

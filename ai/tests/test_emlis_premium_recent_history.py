@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
-from test_emlis_natural_question_application import FINAL, THREE, natural_questions
+from test_emlis_natural_question_application import THREE, _question_only, natural_questions
 from test_emlis_natural_reply_application import _active_application_owner, insert_past
 from test_emlis_q2_application import answer, run
 from test_emlis_q3_application import qdb
@@ -62,16 +62,17 @@ def test_premium_stop_after_an_answer_reloads_only_strictly_earlier_records(natu
     assert 'code' not in qdb.query('update public.emotions set id=$2 where id=$1', [other_id, ordered_id])
 
     initial = run(service.start(user, draft))
+    _question_only(initial)
     answered = run(answer(service, user, initial, 'その時は重かった。'))
-    assert answered['state'] == 'AWAITING_CONTINUE' and len(writes) == 2
-    assert other in json.dumps(writes[-1]['past_user_records'], ensure_ascii=False)
+    assert answered['state'] == 'AWAITING_CONTINUE' and answered['current_observation'] is None
+    assert not writes
     assert 'code' not in qdb.query('update public.emotions set created_at=(select created_at '
         'from public.emotions where id=$1) where id=$2', [draft, ordered_id])
 
     finished = run(service.action(user, answered['thread_id'], action='stop',
         expected_revision=answered['revision'], idempotency_key='stop-after-prior-timestamp-change'))
     assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 1
-    assert finished['current_observation']['text'] == FINAL
-    assert len(writes) == 3 and writes[-1]['past_user_records'] == []
+    assert finished['current_observation']['text'] == 'その時は重かったのですね。'
+    assert len(writes) == 1 and writes[-1]['past_user_records'] == []
     assert writes[-1]['current_answers'][0]['text'] == 'その時は重かった。'
     assert run(service.get(user, draft))['current_observation'] == finished['current_observation']

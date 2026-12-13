@@ -15,7 +15,7 @@ import emlis_thread_store
 from cocolon_meaning_experience_engine import natural_reply
 from cocolon_meaning_experience_engine.natural_reply import NaturalReply
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
-from test_emlis_natural_reply_application import _active_application_owner, _piece_adapter, natural_case
+from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner, _piece_adapter, natural_case
 from test_emlis_q2_application import answer, run
 from test_emlis_q3_application import qdb
 
@@ -214,12 +214,16 @@ def test_optional_frame_derivation_failure_preserves_valid_saved_natural_reply(n
 def test_paid_current_answer_and_history_survive_receipt_retry(natural_case, qdb, monkeypatch, tier, paid_context):
     user, parent, service, calls, past, _ = _case(natural_case, qdb, tier=tier)
     qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, '会議で発表した。'])
-    owner = _active_application_owner(monkeypatch, service.natural_reply_source, 'paid')
+    # These are old two-stage receipts with frame feedback saved before the answer.
+    owner = _pre_rollout_application_owner(monkeypatch, service.natural_reply_source, 'paid')
     initial = run(owner.start(user, parent))
     service = _active_application_owner(monkeypatch, owner.natural_reply_source, 'false')
     assert run(service.get(user, parent))['pending_question'] == initial['pending_question']
     if tier == 'premium':
-        frame, = initial['interpretive_frames']
+        from emlis_thread_service import _public_frames
+        assert 'interpretive_frames' not in initial and initial['current_observation'] is None
+        saved = run(owner.store.read(user, input_id=parent))
+        frame, = _public_frames(run(owner._hydrate(user, saved)))
         initial = run(service.frame_feedback(user, initial['thread_id'], frame_ref=frame['frame_ref'],
             status='REVISED', correction_text=REVISION, expected_revision=initial['revision'],
             idempotency_key='revise-past-frame'))

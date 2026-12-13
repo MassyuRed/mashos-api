@@ -6,7 +6,7 @@ import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
 from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import answer, run
 
 
@@ -88,14 +88,14 @@ def test_initial_reception_preserves_written_sadness(natural_questions, qdb, mon
 
     source = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
-    owner = _active_application_owner(monkeypatch, source, 'paid')
+    owner = _pre_rollout_application_owner(monkeypatch, source, 'paid')
     started = run(owner.start(user, parent))
     assert started['state'] == ('AWAITING_ANSWER' if issued else 'COMPLETED')
     assert started['issued_count'] == issued
     if issued:
         occasion = action.partition('のに')[0]
         assert started['pending_question']['text'] == f'「{occasion}」は、あなたにはどんな意味として届きましたか。'
-    assert started['current_observation']['text'] == expected
+    assert _archived_text(owner, user, parent, started) == expected
     snapshot = run(owner.store.read(user, input_id=parent))
     assert snapshot['original']['memo'] == memo and snapshot['original']['memo_action'] == action
     receipt = next(event['payload'] for event in snapshot['events']
@@ -128,7 +128,7 @@ def test_plus_answer_keeps_the_invitation_and_the_writers_memory(natural_questio
 
     def transport(request):
         calls.append(request)
-        body = _NEW_SEPARATE if len(calls) == 1 else raw
+        body = raw
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body}},
         ]})
@@ -138,7 +138,8 @@ def test_plus_answer_keeps_the_invitation_and_the_writers_memory(natural_questio
     owner = _active_application_owner(monkeypatch, source, 'paid')
     started = run(owner.start(user, parent))
     question = started['pending_question']
-    assert question['text'] == '「切手の展示を片づける会に誘われた」は、あなたにはどんな意味として届きましたか。'
+    assert not calls and started['current_observation'] is None
+    assert question['text'] == '切手の展示を片づける会に誘われたとき、どんなことに悲しさを感じましたか？'
     closed = run(answer(owner, user, started, _ANSWER))
     assert closed['state'] == 'COMPLETED' and closed['pending_question'] is None
     assert closed['issued_count'] == 1 and closed['current_observation']['text'] == expected
@@ -148,4 +149,4 @@ def test_plus_answer_keeps_the_invitation_and_the_writers_memory(natural_questio
     receipt = [event['payload'] for event in stored['events']
                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
     assert receipt.get('provider_reply_text') == (raw if raw != expected else None)
-    assert run(owner.get(user, parent)) == closed and len(calls) == 2
+    assert run(owner.get(user, parent)) == closed and len(calls) == 1

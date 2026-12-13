@@ -71,6 +71,7 @@ class PieceRefinedSourceSnapshot:
     feeling_circumstance: BoundFeelingCircumstance | None = None
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
     answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
+    received_reason_question_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -184,6 +185,8 @@ def _source_payload(source):
     # Existing ADD source identities and private saved bytes remain exact.
     if source.feeling_question_id is None:
         del result['feeling_question_id']
+    if source.received_reason_question_id is None:
+        del result['received_reason_question_id']
     if source.feeling_circumstance is None:
         del result['feeling_circumstance']
     else:
@@ -1086,6 +1089,15 @@ def build_refined_meaning(request):
     record = json.loads(original.saved_original_json)
     complete_choice = (source.supplemental_update_operation == 'ADD' and not source.prior_revisions
         and _complete_role_or_decision_answer(record, answer.answer_text_private, answer.round_index))
+    received_reason = source.received_reason_question_id is not None
+    if received_reason:
+        from .emlis_answer_update import _EXPERIENCE_REASON_ANSWER, _THEN
+        from .piece_source import _contact_reply
+        _require(source.received_reason_question_id == answer.question_id and answer.round_index == 1
+            and source.supplemental_update_operation == 'ADD' and not source.effective_round_sources
+            and circumstance is None and self_understanding is None
+            and _EXPERIENCE_REASON_ANSWER.fullmatch(_THEN.sub('', answer.answer_text_private.removesuffix('。'))),
+            'piece_refined_question_binding')
     if circumstance is not None:
         _validate_feeling_circumstance_source(source)
     if source.effective_round_sources:
@@ -1139,10 +1151,11 @@ def build_refined_meaning(request):
             expected_owner_id=request.expected_owner_id,
             expected_saved_input_id=request.expected_saved_input_id,
             expected_source_version=request.expected_source_version,
+            bound_contact_reply=received_reason and bool(_contact_reply(record.get('memo_action'))),
             bound_complete_clause=circumstance is not None or witnessed_concern or setting_detail)
         supplemental = _supplemental_meaning(answer, original.owner_id,
             feeling_question_id=source.feeling_question_id,
-            bound_complete_clause=circumstance is not None or setting_detail or complete_choice or (
+            bound_complete_clause=circumstance is not None or setting_detail or complete_choice or received_reason or (
                 self_understanding is not None and not answered_wish_clauses(source)),
             witnessed_concern=witnessed_concern)
     else:
@@ -1156,7 +1169,7 @@ def build_refined_meaning(request):
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
     if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern and not setting_detail:
-        _require((complete_choice and tuple(n.value for n in supplemental.graph.nodes) == (answer.answer_text_private,))
+        _require(((complete_choice or received_reason) and tuple(n.value for n in supplemental.graph.nodes) == (answer.answer_text_private,))
                  or all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None

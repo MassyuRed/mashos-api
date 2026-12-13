@@ -16,6 +16,10 @@ from emlis_ai_grounded_observation_plan import (
 )
 from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 
+from .emlis_question_wording import (
+    BACKGROUND, conversation_prompt, feeling_prompt, legacy_question_prompt, quoted_prompt, received_prompt,
+    received_question_event, same_question_prompt,
+)
 from .emlis_thread_contracts import EmlisClarificationV1, EmlisQuestionDecisionV1
 from .setting_concern import (
     _ASSIGNED_ROLE_NAME, _FIRST_TIME_ROLE, _ROLE_OCCASION, _PLUS_UNSPECIFIED_ENVIRONMENT, _setting_question,
@@ -439,8 +443,11 @@ def _appraisal_standard_candidate(thread, plan, *, parent_request_id, respect_co
     question = EmlisClarificationV1(
         identity("emlis-question", thread.control.thread_id, target), parent_request_id,
         thread.control.thread_id, thread.original.envelope.envelope_id, decision,
-        f"「{appraisal}」は、やりたかったことには手が届かなかった、ということでしょうか。"
-        "違っていたら、その意味を教えてください。")
+        (f"「{appraisal}」と感じたとき、何かできたらよかったと思うことはありましたか？"
+         if thread.control.capability_snapshot in _PAID_Q3 or (
+             not respect_control and thread.control.capability_snapshot == "Q3_FREE") else
+         f"「{appraisal}」は、やりたかったことには手が届かなかった、ということでしょうか。"
+         "違っていたら、その意味を教えてください。"))
     return decision, question
 
 
@@ -480,10 +487,9 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
     decision = EmlisQuestionDecisionV1("ASK", target, PERSONAL_FEELING_CIRCUMSTANCE, (evidence,),
         "personal_feeling_circumstance", affected, affected,
         control.asked_target_refs if respect_control else (), "source_bound_feeling_circumstance_missing")
-    feeling = match["adjective"] or match["nominal"] + ("だった" if match["past"] else "な")
     question = EmlisClarificationV1(identity("emlis-question", thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
-        f"なにが{feeling}んですか？")
+        feeling_prompt(match))
     return decision, question
 
 
@@ -834,7 +840,7 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
         control.asked_target_refs if respect_control else (), 'source_bound_experience_reason_explicitly_open')
     return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
-        f'「{scene.raw_text}」という場面で、理由として思い当たることはありますか。')
+        f'「{scene.raw_text}」と書かれていますが、{"そう感じた" if feeling else "そうした"}きっかけに心当たりはありますか？')
 
 
 # The speaker can report an event and its effect in one sentence, or write
@@ -863,7 +869,7 @@ _CONVERSATION_REACTION = re.compile(
     r'(?:引っかか|気にな)(?:った|りました|っている|っています))')
 _CONVERSATION_EVENT = re.compile(
     r'(?P<lead>[^。．.!！?？「」『』\r\n]{0,44}?)'
-    r'(?:「(?P<quote>[^「」『』。！？?\r\n]{1,42})」(?:と|って)(?:言われ|伝えられ|声をかけられ)|'
+    r'(?:「(?P<quote>[^「」『』。！？?\r\n]{1,42})」(?:と|って)(?P<verb>言われ|伝えられ|声をかけられ)|'
     r'(?:誘われ|頼まれ|任され|断られ|褒められ|ほめられ|注意され|指摘され|相談され|'
     r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され))'
     r'(?P<ending>て|た|ました)(?P<link>ときに?|時に?|瞬間|直後|のに|けれども?|けど|が)?[、，,]?')
@@ -1086,11 +1092,11 @@ def _daily_next(choice, reason):
             return 'boundary', f"{choice['activity']}に行くとしたら、どんなときですか？"
         if choice['verb'].startswith(('過ご', '休', '寝')):
             return 'boundary', '過ごし方を変えるとしたら、どんなときですか？'
-        return 'boundary', '別の選択をするとしたら、どんなときですか？'
+        return 'boundary', f'「{choice["choice"]}」という選択を変えるとしたら、どんなときですか？'
     if re.fullmatch(r'(?:(?:少し|もっと|また)?(?:体|身体)を動かし|運動し|気分転換し|歩き|走り)たかった', reason):
         if re.search(r'走る|走ろう|歩く|歩こう|散歩|運動|ジョギング|ランニング', choice['choice']):
             return 'boundary', '運動の仕方を変えるとしたら、どんなときですか？'
-        return 'boundary', '別の選択をするとしたら、どんなときですか？'
+        return 'boundary', f'「{choice["choice"]}」という選択を変えるとしたら、どんなときですか？'
     return None
 
 
@@ -1182,7 +1188,7 @@ def completed_reply(memo, action):
         return None
     if not action and (daily := daily_decision(source)):
         event = daily['choice'] + daily['ending'] + 'た'
-        return event, 'そう決めたのは、どんな理由からですか？', dict(task=None, weighed=None, daily=True)
+        return event, f'「{daily["choice"]}」と決めたのは、どんな理由からですか？', dict(task=None, weighed=None, daily=True)
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = held['act'].replace('しました', 'した').replace('伝えました', '伝えた')
@@ -1216,7 +1222,7 @@ def _decision_next(event, answers, work):
         if daily := daily_decision(event):
             return _daily_next(daily, reason)
         if work and _REQUEST_RULE.fullmatch(reason):
-            return 'setting', '仕事の依頼だったことも、そう考えた理由の一つですか？'
+            return 'setting', f'「{reason}」とのことですが、仕事の依頼だったことも関係していましたか？'
         if work and _SUPPORT_REASON.fullmatch(reason) and '誘いを' not in event:
             return 'boundary', '職場で別の人から同じことを頼まれたら、どんなふうに返事を決めますか？'
         if (work and '誘いを' not in event and (interest := _INTEREST_REASON.fullmatch(reason))
@@ -1237,14 +1243,14 @@ def _decision_next(event, answers, work):
             return None
         if prior[0] == 'boundary' and (limit := decision_boundary(event, last, work)):
             if daily_decision(event):
-                return 'criterion', 'その選び方で、特に大切にしていることは何ですか？'
+                return 'criterion', f'「{last}」という選び方で、特に大切にしていることは何ですか？'
             if limit['act'].startswith(('行', '参加', '出席')) and not (outing or event.endswith('誘いを断った')):
                 return None
             if limit['schedule']:
                 return 'criterion', '予定を確かめるとき、何を大切にしていますか？'
             if (work and (_INTEREST_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
                           or _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or ''))):
-                return 'criterion', 'そう判断するとき、何を大切にしていますか？'
+                return 'criterion', f'「{last}」と判断するうえで、何を大切にしていますか？'
             if outing:
                 if limit['act'].startswith('引き受け'):
                     return None
@@ -1327,7 +1333,7 @@ def decision_step(event, answers, work, *, issued_prompt=None):
         return None
     step = _decision_next(event[0], answers, work)
     if (not work or len(answers) != 2 or not step or step[0] != 'criterion'
-            or step[1] == issued_prompt or isinstance(event[2], dict)):
+            or same_question_prompt(step[1], issued_prompt) or isinstance(event[2], dict)):
         return step
     requester = event[2]['person']
     support = _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
@@ -1351,12 +1357,12 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
     issued = control.issued_questions
     answers = [a.source.answer_text_private for a in thread.answers[:count]]
     if event:
-        if issued[0].prompt_private != event[1] or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
+        if not same_question_prompt(issued[0].prompt_private, event[1]) or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
             return None
         work = '仕事' in thread.original.categories
         if count == 2:
             previous = decision_step(event, answers[:1], work, issued_prompt=issued[1].prompt_private)
-            if not previous or previous[1] != issued[1].prompt_private:
+            if not previous or not same_question_prompt(previous[1], issued[1].prompt_private):
                 return None
         next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
     else:
@@ -1507,7 +1513,7 @@ def _open_action_reaction(memo, action):
             plain = act.removesuffix(forms[1]) + forms[0]
         occasion = _SELF.sub('', plain) + link['when']
     prefix = occasion + 'の' if occasion else ''
-    prompt = f'{prefix}「{statement}」という気持ちについて、何か思い当たることはありますか？'
+    prompt = f'{prefix}「{statement}」{BACKGROUND}'
     return occasion, statement, prompt
 
 
@@ -1661,7 +1667,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 or _OTHER_ACTOR.search(event) or _WRITTEN_EXPERIENCE_CAUSE.search(event)
                 or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(event) or _NONFACT.search(event)):
             return None
-        prompt = f'「{reflection[0]}」という気持ちについて、何か思い当たることはありますか？'
+        prompt = f'「{reflection[0]}」{BACKGROUND}'
         kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
         purpose = 'unexplained_reaction'
     else:
@@ -1685,11 +1691,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if received['quote']:
             quoted = True
             linked_contrast = len(spans) == 1 and received['link'] in ('のに', 'けど', 'けれど', 'けれども', 'が')
-            prompt = f'「{received["quote"]}」という言葉を、どう受け取りましたか？'
+            prompt = quoted_prompt(received['quote'], received['verb'], rest, received['link'])
         else:
             event = first[:received.start('ending')] + 'た'
             occasion = f'「{event}」という場面で' if _SELF.match(event) else f'{event}とき'
-            prompt = f'{occasion}、どんなことが心に残りましたか？'
+            prompt = conversation_prompt(occasion, reaction[0])
         kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
         purpose = 'conversation_reaction'
     # A self-reported reaction can be optional for the initial response
@@ -1753,7 +1759,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if q3 and thread.answers and (respect_control or replay_experience_reason or replay_received_target):
         follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control,
                                     replay_prompt=replay_experience_reason)
-        if follow and (respect_control or follow[1].prompt_private == replay_experience_reason
+        if follow and (respect_control or same_question_prompt(follow[1].prompt_private, replay_experience_reason)
                        or follow[0].target_ref == replay_received_target):
             return follow
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
@@ -1790,7 +1796,10 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}
                       and set(row.source_fields) & {"memo", "memo_action"})
-    paid_received = thread.control.capability_snapshot in _PAID_Q3 and (respect_control or replay_received_target)
+    # History is projected under Q3_FREE even when the saved question was
+    # issued on a paid tier. Rebuild that exact target for validation only.
+    paid_received = ((respect_control and thread.control.capability_snapshot in _PAID_Q3)
+                     or (not respect_control and q3 and replay_received_target is not None))
     if not reactions and not paid_received and not replay_experience_reason:
         return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
     received_event = _PLUS_RECEIVED_EVENT if paid_received else _RECEIVED_EVENT
@@ -1963,10 +1972,11 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         question = EmlisClarificationV1(
             identity("emlis-question", thread.control.thread_id, target), parent_request_id,
             thread.control.thread_id, original.envelope.envelope_id, decision,
-            f"「{event}」は、あなたにはどんな意味として届きましたか。",
+            (received_prompt(event, reaction_pattern.fullmatch(reaction_region.removeprefix(event)))
+             if paid_received else f"「{event}」は、あなたにはどんな意味として届きましたか。"),
         )
         return decision, question
-    if thread.control.capability_snapshot in _PAID_Q3:
+    if thread.control.capability_snapshot in _PAID_Q3 or paid_received:
         missing = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
             respect_control=respect_control, replay_received_target=replay_received_target,
             replay_experience_reason=replay_experience_reason)
@@ -2004,6 +2014,10 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))
         if question == canonical:
+            return
+        # A historical item must still match every original proof and ID.
+        # Only the previous wording for this exact target can be substituted.
+        if question == replace(canonical, prompt_private=legacy_question_prompt(canonical.prompt_private)):
             return
         if canonical.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
             # Only the historical display wording may differ. Its target,

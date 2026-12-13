@@ -8,7 +8,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReplyInput, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
 )
 from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import _active_application_owner
+from test_emlis_natural_reply_application import _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import run
 
 
@@ -36,11 +36,11 @@ def test_recorded_initials_keep_each_past_feeling_and_its_reason_on_reopen(natur
         user, parent, _, _ = natural_questions(tier=tier, memo=MEMO)
         assert 'code' not in qdb.query("update public.emotions set emotions=array['悲しみ'],category=array['生活'],emotion_details=$2 where id=$1",
             [parent, json.dumps([dict(type='悲しみ', strength='medium')])])
-        service = _active_application_owner(monkeypatch, model_for(raw), 'paid', initial_follow=True)
+        service = _pre_rollout_application_owner(monkeypatch, model_for(raw), 'paid', initial_follow=True)
         service.watashi_map_source = service.kokoro_comparison_source = service.recipient_display_name_source = None
         reply = run(service.start(user, parent))
-        assert reply['current_observation'], (tier, reply['state'], reply.get('failure_code'))
-        text = reply['current_observation']['text']
+        text = _archived_text(service, user, parent, reply)
+        assert text, (tier, reply['state'], reply.get('failure_code'))
         assert '刺繍の見学に誘われたときに寂しかったのは、お姉さんが来られないから' in text
         assert '紙芝居の読み手を頼まれたときの悲しさ' in text
         assert not any(added in text for added in ('嬉しい', '果たせない', '残って', '心を重く'))
