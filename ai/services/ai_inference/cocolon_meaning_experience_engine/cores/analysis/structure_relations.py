@@ -68,11 +68,11 @@ _OPTION_RELATIVE_CLAUSE = re.compile(
 _CITED_REFLECTION = re.compile(r'「(?P<citation>[^「」\r\n]{6,70})」と書いていましたが、(?P<body>[^「」]+)')
 _EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
     r'(?:^|[、，。])\s*(?:仮に|もし(?!よければ|よろしければ|よかったら|差し支えなければ|可能なら)'
-    r'(?=[^。！？?]{1,80}(?:たら|なら|とすれば|場合))'
+    r'(?=[^。！？?]{1,80}(?:[ただ]ら|なら|とすれば|場合))'
     r'|次(?:回)?も同じ(?:場面|状況|立場|条件)(?:だったら|なら|だとしたら))'
     r'|(?:架空|仮想|仮定)の(?:場面|状況)'
     # 行こうとしたら can describe an actual attempt. 選ぶとしたら proposes an alternative.
-    r'|(?:(?<![よおこごそとのぼもろ])う|[くぐすつぬぶむるただ])と(?:したら|すれば)[、，]'
+    r'|(?:(?<![よおこごそとのぼもろ])う|[くぐすつぬぶむるただ]|ない)と(?:したら|すれば)[、，,]'
     r'|を想像したとき[、，]')
 
 
@@ -100,6 +100,11 @@ _PAST_OCCASION = r"(?:初回|前回|先週|先月|去年|昨年|昨日|先日)"
 _ACTUAL_EVENT_INTRO = re.compile(
     rf"^(?:(?:実際に(?:は|{_PAST_OCCASION}は)?|実際は|実際の経験では|私の実体験では)[、，,]?"
     rf"|{_PAST_OCCASION}は?[、，,]実際に[、，,]?)")
+_EXPERIENCE_SUBJECT = r"(?:私|わたし|僕|ぼく|自分|俺)は"
+_EXPERIENCE_CAUSE = r"[^。、，,]{2,90}(?:ので|から|ため)[、，,]"
+_EXPERIENCE_ACT = re.compile(
+    rf"(?:(?P<opening>{_EXPERIENCE_SUBJECT}[、，,]))?{_EXPERIENCE_CAUSE}"
+    rf"(?(opening)|{_EXPERIENCE_SUBJECT}[、，,]?)(?P<action>[^。、，,]{{2,80}}。?)")
 _EXPERIENCE_WISH = re.compile(
     r'(?:次は|次回は|今後は|これからは)[、，,]?[^。！？!?「」『』\r\n]{1,80}'
     r'(?:[てで]み|し|[一-鿿々][いきぎしちにびみりえけげせてでねべめれ])'
@@ -137,8 +142,12 @@ def explicit_experience_passage(field):
     if not intro or not source_context_allows_finite_hints(statement):
         return None
     event = statement[intro.end():]
-    if _OTHER_ACTOR.search(event) or _NONACTUAL_TIME.search(event) or not re.fullmatch(
-            r'[^。、，,]{2,90}(?:ので|から|ため)[、，,](?:私|わたし|僕|ぼく)は[^。、，,]{2,80}。?', event):
+    # 私は、<reason>ので、<action> and <reason>ので、私は<action>
+    # both identify the author. Preserve the full clause for the choice parser.
+    match = _EXPERIENCE_ACT.fullmatch(event)
+    if (not match or _OTHER_ACTOR.search(event)
+            or _NONACTUAL_TIME.search(event[len(match['opening'] or ''):])
+            or _NONACTUAL_TIME.search(match['action'])):
         return None
     return event
 
@@ -146,8 +155,11 @@ def explicit_experience_passage(field):
 _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
 _CITED_DECISION = re.compile(
-    r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|を選(?:んだ|びました)|'
+    r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|[をはも]選(?:んだ|びました)|'
     r'(?:断っ|引き受け|保留し|辞退し)た|(?:断り|引き受け|保留し|辞退し)ました|'
+    r'[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら)なかった|(?:選び|断り)ませんでした)|'
+    r'[にをはも]申し込(?:まなかった|みませんでした)|'
+    r'(?:参加|応募|出席|申請|予約|受講|登壇)し(?:なかった|ませんでした)|'
     r'(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)[をはも]見送(?:った|りました))\Z')
 _CITED_REASON = re.compile(
     r'(?:(?:そう決めた|そうした)のは、?)?(?:(?:どんな|どういう|どのような)理由から|なぜ|どうして)(?:です|でしょう)か'

@@ -3344,3 +3344,52 @@ def test_recorded_options_do_not_take_a_colleagues_choice_or_supply_a_missing_al
     assert run(material(source(foreign + '。')), ask(quote=last))[0].plan_rejection_reason == 'foreign_actor'
     single, _ = run(material(source('発表について相談した。' + last + '。')), ask(quote=last))
     assert single.candidate.text == f'「{last}」と書いていましたが、どんな理由で迷っていますか？'
+
+
+@pytest.mark.parametrize("quote,predicate", [
+    ("忘年会の幹事を引き受けなかった", "引き受けなかった"),
+    ("読み聞かせの当番を引き受けませんでした", "引き受けなかった"),
+    ("今回は高い方の道具は選ばなかった", "選ばなかった"),
+    ("早い方の列車を選びませんでした", "選ばなかった"),
+    ("取材の申し込みを断らなかった", "断らなかった"),
+    ("手伝いを断りませんでした", "断らなかった"),
+    ("公開講座に申し込みませんでした", "申し込まなかった"),
+    ("市民講座には申し込まなかった", "申し込まなかった"),
+    ("夏祭りに参加しなかった", "参加しなかった"),
+    ("朗読会に応募しませんでした", "応募しなかった"),
+    ("朗読会に参加できなかった", "参加できなかった"),
+])
+def test_reflection_keeps_non_action_separate_from_inability(quote, predicate):
+    rows = material(source(None, action=quote + "。"))
+    plan = ask(quote=quote, source="r1.action")
+    result, calls = run(rows, plan, "そうしたのはなぜですか？")
+    body = f"そのとき、どんな事情で{predicate}のですか？"
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert calls[-1][1]["citation"] == quote and calls[-1][1]["body"] == body
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    assert not run(rows, plan, reading={"verdict": "reject"})[0].candidate
+
+
+def test_record_non_action_keeps_the_ending_without_borrowing_an_actor_or_repeating_a_cause():
+    choice = "地域の夏祭りに参加しなかった"
+    plan = ask(quote=choice)
+    result, calls = run(material(source(choice + "。")), ask(quote="地域の夏祭りに参加"))
+    assert calls[-1][1]["citation"] == choice
+    assert result.candidate.text.endswith("そのとき、どんな事情で参加しなかったのですか？")
+    full = "今回は、読み聞かせの当番を引き受けなかった"
+    result, calls = run(material(source(full + "。")), ask(quote="当番を引き受けなかった"))
+    assert calls[-1][1]["citation"] == full
+    assert result.candidate.text.endswith("そのとき、どんな事情で引き受けなかったのですか？")
+    explained = choice + "。その理由は用事があったからです。"
+    for text, sibling, reason in (
+        ("休みが取れなくて、" + choice + "。", None, "known_reason"),
+        ("休みが取れなくて" + choice + "。", None, "known_reason"),
+        (choice + "。", explained, "known_reason"),
+        ("先輩が" + choice + "。", None, "foreign_actor"),
+        ("昨日は先輩が" + choice + "。", None, "foreign_actor"),
+        ("祖父は、" + choice + "。", None, "foreign_actor"),
+        (choice + "とは言っていない。", None, "quote_unbound"),
+        (choice + "と妹が言った。", None, "quote_unbound"),
+    ):
+        rejected, calls = run(material(source(text, action=sibling)), plan)
+        assert rejected.plan_rejection_reason == reason and len(calls) == 1

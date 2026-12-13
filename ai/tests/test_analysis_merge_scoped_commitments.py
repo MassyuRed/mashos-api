@@ -2630,6 +2630,15 @@ def test_scoped_recovery_does_not_force_replace_an_existing_same_source_map(monk
         content_json=dict(watashiMap=projection, map_context=result.coverage))
     read = AsyncMock(return_value=dict(items=[old], subscription_tier='premium'))
     commit = AsyncMock(side_effect=[initial, prior_id])
+
+    async def prior_proof(path, *, params, timeout):
+        from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+        assert path == '/rest/v1/analysis_observed_artifacts'
+        assert params['id'] == 'eq.' + prior_id and params['user_id'] == 'eq.' + OWNER
+        proof = result.artifact.private_evidence()['graph']['meaning_review'].get(REVIEW_KEY)
+        return httpx.Response(200, json=[{'proof': proof}])
+
+    monkeypatch.setattr('supabase_client.sb_get', prior_proof)
     monkeypatch.setattr(service, 'read_maps', read)
     monkeypatch.setattr(service, '_rpc', commit)
     monkeypatch.setattr(service, 'observed_mode', lambda: 'development')

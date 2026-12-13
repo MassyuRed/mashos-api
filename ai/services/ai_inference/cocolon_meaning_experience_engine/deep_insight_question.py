@@ -739,9 +739,19 @@ _CHOICE_END = re.compile(
     r"(?:[をはも](?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
     r"(?:辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
     r"[をはも](?P<defer>見送(?:った|りました)))\Z")
+# Not doing something is distinct from being unable to do it or deciding
+# against it. In particular, 断らなかった does not establish 引き受けた.
+_NOT_DONE_END = re.compile(
+    r"(?:[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら)なかった|(?:選び|断り)ませんでした)"
+    r"|[にをはも]申し込(?:まなかった|みませんでした)"
+    r"|(?:参加|応募|出席|申請|予約|受講|登壇)し(?:なかった|ませんでした))\Z")
+_PLAIN_NEGATIVE_STEMS = {"選び": "選ば", "断り": "断ら", "申し込み": "申し込ま"}
 _CHOICE_GROUND = re.compile(
     r"(?:ので|たから|ないから|だから|たくて|なくて|るために|たため|ないため)[、，,]\s*")
-_CHOICE_ACTOR = re.compile(r"(?:[一-鿿々ぁ-んァ-ヺー]{1,12}(?:さん|くん|ちゃん)|家族|両親|同級生)(?:は|が|も)")
+_CHOICE_ACTOR = re.compile(
+    r"(?:[一-鿿々ぁ-んァ-ヺー]{1,12}(?:さん|くん|ちゃん)|家族|両親|同級生|"
+    r"知人|知り合い|祖父|祖母|親戚|子ども|子供|店長)(?:は|が|も)")
+_CHOICE_TIME = re.compile(r"^(?:今日|昨日|昨夜|先日|当時|その日|今回|前回|先週|先月)(?:は|も)?")
 
 
 def _recorded_choice_question(anchor):
@@ -751,8 +761,14 @@ def _recorded_choice_question(anchor):
     before = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1]
     if before.strip() or anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
+    if not source_context_allows_finite_hints(anchor.quote):
+        return None
+    if omitted := _NOT_DONE_END.search(anchor.quote):
+        stem = omitted.group().lstrip("にをはも").removesuffix("なかった").removesuffix("ませんでした")
+        plain = _PLAIN_NEGATIVE_STEMS.get(stem, stem)
+        return f"そのとき、どんな事情で{plain}なかったのですか？"
     choice = _CHOICE_END.search(anchor.quote)
-    if not choice or not source_context_allows_finite_hints(anchor.quote):
+    if not choice:
         return None
     if choice["defer"]:
         return "どんな事情で見送りましたか？"
@@ -774,7 +790,10 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
-    if ((_CHOICE_END.search(anchor.quote) or _options_question(anchor.quote)) and not suffix.strip()
+    if _NOT_DONE_END.search(anchor.quote) and re.search(r"(?:ので|だから|たくなくて|なくて|たため)", prefix + anchor.quote):
+        return True
+    if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote))
+            and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
         return True
     if _practice_or_difficulty(anchor.quote):
@@ -842,14 +861,16 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    choice = _CHOICE_END.search(anchor.quote) or _options_question(anchor.quote)
+    choice = _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
     if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
         # citation. A recipient (先輩には) is not a subject (先輩は).
-        if any(_OTHER_PERSON_STATEMENT.match(part.strip()) or _FOREIGN_ACTOR.match(part.strip())
-               or (choice and _CHOICE_ACTOR.match(part.strip())) for part in clauses):
-            return True
+        for part in clauses:
+            subject = _CHOICE_TIME.sub("", part.strip()) if choice else part.strip()
+            if (_OTHER_PERSON_STATEMENT.match(subject) or _FOREIGN_ACTOR.match(subject)
+                    or (choice and _CHOICE_ACTOR.match(subject))):
+                return True
     clauses = re.split(r"[、,，]", preceding)
     # A comma immediately after the subject (同僚は、…) does not
     # change its speaker. A complete preceding clause may have another.
@@ -898,12 +919,23 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         # possibility never becomes a completed action on display.
         if focus == "REASON" and selected.field in {"thought", "action"} and not condition:
             tail = re.split(r"[。！？!?\n\r]", selected.text[anchor.end:], maxsplit=1)[0]
+            # The scene or person can be just before a clipped non-action.
+            # Restore only a complete sentence whose predicate the quote touches.
+            prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1].lstrip()
+            if (prefix or tail) and (omitted := _NOT_DONE_END.search(prefix + quote + tail)):
+                if omitted.start() < len(prefix + quote):
+                    anchor = _bind_anchor(selected, prefix + quote + tail)
+                    if anchor is None or _recorded_choice_question(anchor) is None:
+                        return "quote_unbound"
+                    quote, tail = anchor.quote, ""
             endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END, _PRACTICE_END, _DIFFICULTY_END)
             if tail and any((match := end.search(quote + tail)) and match.start() <= len(quote) for end in endings):
                 anchor = _bind_anchor(selected, quote + tail)
                 if anchor is None or _state_reason_question(anchor) is None:
                     return "quote_unbound"
                 quote = anchor.quote
+            if _NOT_DONE_END.search(quote) and selected.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
+                return "quote_unbound"
             # A plan may point only at the last option. Restore both
             # literal alternatives and their unresolved tense, never infer one.
             if _CURRENT_HESITATION.search(quote) or _PAST_HESITATION.search(quote):
@@ -1880,6 +1912,11 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
+    if any(row.field in {"thought", "action"} and _NOT_DONE_END.search(row.text.rstrip("。！!"))
+           for row in sources.values()):
+        plan_guidance += ("\n本人がしなかったことを、できなかったことや反対の行動に置き換えません。"
+                          "本人の事情がまだ分からない場合だけ、場面と否定の文末を含む原文を引用し、"
+                          "focusはREASON、askは「引用した内容の理由」です。")
     if any(row.field in {"thought", "action"} and re.search(_HESITATION + r"(?:っ|い)", row.text)
            for row in sources.values()):
         plan_guidance += ("\nこれは記録をふりかえる入口です。sourceとquoteを空欄にしません。"

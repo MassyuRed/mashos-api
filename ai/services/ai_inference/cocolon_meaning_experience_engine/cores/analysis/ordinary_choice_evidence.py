@@ -525,6 +525,7 @@ _COMMON_REASON_EDGE = '同じ理由から選んだ二つの行動'
 _EVENT_SELECTION_EDGE = '同じ活動についての二つの選択'
 _SWAPPED_REASON_EDGE = '同じ二つの事情と選んだ理由の違い'
 _SCENE_REASON_EDGE = '場面ごとに選んだ理由'
+_SCENE_THOUGHT_EDGE = 'それぞれの場面で考えたことと行動'
 _AVAILABLE_TIME = re.compile(
     r'(?:(?:仕事|会社|学校|午前|午後|平日|週末|検査|受診|通院)の)?'
     r'(?:休み|休暇|有給休暇|有休|有給|代休|休日|昼休み|連休|予約|空き|空き時間|時間帯|休憩時間)')
@@ -636,11 +637,13 @@ def _saved_context_parts(text):
 
 _COMPANION = (r'(?:新人|先輩|後輩|同僚|上司|部下|家族|子ども|子供|友人|友達|仲間|両親|親|父|母|兄|姉|弟|妹|'
               r'みんな|皆|メンバー|チーム)')
-_SCENE_REASON = re.compile(
-    rf'(?P<setting>(?:(?:一人|ひとり|二人|ふたり|{_COMPANION}と(?:一緒|二人|ふたり))の|'
+_SETTING = (
+    rf'(?:(?:一人|ひとり|二人|ふたり|{_COMPANION}と(?:一緒|二人|ふたり))の|'
     rf'{_COMPANION}(?:と(?:一緒に)?|が)(?:いた|いる)|(?:時間|余裕|予定|先約|用事)が(?:ある|ない|あった|なかった))'
     r'(?:とき|時|日)|平日|休日|週末|休みの日|朝|昼|夜|午前(?:中)?|午後|夕方|早朝|昼休み|出勤前|仕事の後|仕事のあと|帰宅後|'
-    r'(?:自宅|家|職場|会社|学校|チーム|部活|会議|家庭|実家|外出先|仕事|趣味)で)'
+    r'(?:自宅|家|職場|会社|学校|チーム|部活|会議|家庭|実家|外出先|仕事|趣味)で')
+_SCENE_REASON = re.compile(
+    rf'(?P<setting>{_SETTING})'
     r'は[、，, ]*(?P<reason>[^。！？、，,\n]{2,52})(?P<join>から|ので)')
 _SELF_REFERENCE = r'(?:自分|私|わたし|僕|ぼく|俺|おれ)'
 _PERSONAL_WEIGHING = re.compile(
@@ -649,16 +652,52 @@ _PERSONAL_WEIGHING = re.compile(
     rf'(?:の|こと)が{_SELF_REFERENCE}の(?:役目|役割|仕事|責任|務め)だ)と(?:思った|考えた|思いました|考えました)')
 
 
-def _scene_reason(text):
+# A request, the writer's interpretation and the actual reply are three
+# different facts. A prediction is allowed only as the writer's thought.
+_WITH_WHOM = rf'(?:一人で|ひとりで|{_COMPANION}と(?:一緒に|二人で|ふたりで)?)'
+_REQUEST = (rf'(?:(?:{_COMPANION}|店長|部長|先生|顧客|お客さん)(?:に|から)|{_WITH_WHOM})'
+            r'(?:頼まれた|誘われた|依頼された|相談された|声をかけられた)')
+_DECISION_SETTING = re.compile(
+    rf'(?P<setting>{_SETTING}|(?:{_REQUEST}|{_WITH_WHOM}(?:いた|いる|出かけた|行った|働いた|作業した)|'
+    r'(?P<state>[一-鿿々ぁ-ゖァ-ヺー]{2,36}た))(?:とき|時|日))は[、，, ]*'
+    r'(?P<reason>[^。！？\n]{2,60}?)(?P<join>から|ので|)')
+_NAMED_DEFERRAL = re.compile(
+    rf'(?P<target>{_NAMED_CONTEXT}|(?:[一-鿿々ァ-ヺー]{{1,12}}の)?(?:片付け|手伝い|見守り|付き添い|引き継ぎ))'
+    r'(?:については?|に対する|への|の)(?:返事|回答|返答)を(?:いったん|一旦|一度)?保留(?P<ending>した|しました)')
+
+
+def _scene_action(action):
+    actual = _SELF.sub('', action, count=1)
+    if held := _NAMED_DEFERRAL.fullmatch(actual):
+        if (_OTHER_ACTOR.search(action) or _NONACTUAL_TIME.search(actual)
+                or _NONACTUAL_ACTION.search(actual) or not source_context_allows_finite_hints(action)):
+            return None
+        # The key is shared only to compare explicitly named tasks. A
+        # deferral is neither an acceptance nor a refusal.
+        base = actual[:held.start('ending')]
+        return held['target'] + 'を引き受ける', None, (base + 'した', base + 'しました')
+    return _context_action(action)
+
+
+def _scene_reason(text, *, deliberation=False):
     """A written setting and a stated reason are different parts of a choice."""
     m = _SCENE_REASON.fullmatch(text)
+    if deliberation and not m:
+        m = _DECISION_SETTING.fullmatch(text)
+        if m and m['state']:
+            # A completed, impersonal state can establish a setting, e.g.
+            # 時間に余裕があった日. Do not import a second motive or actor.
+            state = _saved_context_parts(m['state'])
+            if not state or state[0] or state[2]:
+                return None
     if not m:
         return None
     # Validate only the actor's thought. Presence is not a statement
     # about how the other person felt, or why the writer acted.
     reason = m['reason']
     parsed = _saved_context_parts(reason + m['join'])
-    if parsed and not parsed[0] and parsed[2]:
+    if ((parsed and not parsed[0] and parsed[2] == bool(m['join']))
+            or (deliberation and (_FORECAST.fullmatch(reason) or _CONSIDERED_OPTION.fullmatch(reason)))):
         return m['setting'] + 'は', reason, m['join']
     # A judgment can explain a separate, completed action. Its embedded
     # verb and someone else's presumed reaction cannot establish an event.
@@ -876,7 +915,7 @@ def _written_context_action(action):
 
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
-                      situated_context=False, scene_reason=False):
+                      situated_context=False, scene_reason=False, deliberation=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -946,17 +985,19 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
             if situated_context and whole and not linked:
                 linked = re.fullmatch(r'(.{2,76}(?:なくて|たくて))[、，,] *(.{2,48})', written)
             if not (whole and linked and (_CONCESSION.search(linked[1]) or _parallel_action(linked[2])
-                                          or scene_reason and _scene_reason(linked[1]))):
+                                          or scene_reason and _scene_reason(linked[1], deliberation=deliberation))):
                 return None
             context, action = linked.groups()
-    setting = scene_reason and _scene_reason(context)
-    if (not setting and not _context_parts(context, linked_context=linked_context, related_context=related_context,
-                                            situated_context=situated_context, scene_reason=scene_reason)
-            or not (read := _context_action(action, linked_context=linked_context, related_context=related_context,
-                                            situated_context=situated_context, scene_reason=scene_reason))
-            or _NONACTUAL_TIME.match(_SELF.sub('', action))):
+    setting = scene_reason and _scene_reason(context, deliberation=deliberation)
+    if not setting and not _context_parts(context, linked_context=linked_context, related_context=related_context,
+                                           situated_context=situated_context, scene_reason=scene_reason):
         return None
-    kind = 'scene_reason' if setting else 'recorded_context'
+    read = (_scene_action(action) if setting and deliberation else
+            _context_action(action, linked_context=linked_context, related_context=related_context,
+                            situated_context=situated_context, scene_reason=scene_reason))
+    if not read or _NONACTUAL_TIME.match(_SELF.sub('', action)):
+        return None
+    kind = ('scene_reason' if setting[2] else 'scene_thought') if setting else 'recorded_context'
     return WrittenChoice(record, tuple(roots), context, action, read[2], kind, paired_topic=read[0])
 
 
@@ -1242,10 +1283,11 @@ _FORECAST_REPLY = re.compile(
 
 # A reply considered at the time is itself a thought. It must not replace
 # the past action after the connective, even when both refer to the same task.
-_CONSIDERED_REPLY = re.compile(
+_CONSIDERED_OPTION = re.compile(
     r'(?:(?:最初は|一度は|はじめは)[、，, ]*)?(?:私(?:は|が))?'
     r'(?P<option>引き受けよう|断ろう|返事を保留しよう|予定を確認しよう|予定を確認したいと(?:言おう|伝えよう))'
-    r'かと(?:思った|考えた|思いました|考えました)。(?:でも|けれども?|しかし|ただ)[、，, ]*')
+    r'かと(?:思った|考えた|思いました|考えました)')
+_CONSIDERED_REPLY = re.compile(_CONSIDERED_OPTION.pattern + r'。(?:でも|けれども?|しかし|ただ)[、，, ]*')
 _REPLY_BRIDGE = re.compile(r'^(?:だから|そのため|その理由で|そこで)[、，, ]*')
 
 
@@ -1368,7 +1410,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
-                     allow_scene_reason=False):
+                     allow_scene_reason=False, allow_deliberation=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1421,7 +1463,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
         if allow_recorded_context:
             context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
                                         linked_context=allow_linked_context, related_context=allow_related_context,
-                                        situated_context=allow_situated_context, scene_reason=allow_scene_reason)
+                                        situated_context=allow_situated_context, scene_reason=allow_scene_reason,
+                                        deliberation=allow_deliberation)
             if context:
                 choices.append(context)
         all_sentences = []

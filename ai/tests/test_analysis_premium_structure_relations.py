@@ -342,6 +342,9 @@ def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claime
     ('「印刷機の購入を見送った」と書いていましたが、どんな事情で見送りましたか？', '印刷機のレンタルにしました', True),
     ('「家族を駅で見送った」と書いていましたが、どうしましたか？', '活字の夕方便にしました', False),
     ('「輪転機の翌朝便を選んだ」と書いていましたが、そうした理由は何ですか？', '活字の夕方便にしました', True),
+    ('「輪転機の翌朝便を選びませんでした」と書いていましたが、そのとき、どんな事情で選ばなかったのですか？', '活字の夕方便にしました', True),
+    ('「輪転機の翌朝便を選ばなかった」と書いていましたが、そのとき、どんな事情で選ばなかったのですか？', '活字の夕方便にしたいです', False),
+    ('「輪転機の翌朝便を選べなかった」と書いていましたが、そのとき、どんな事情で選べなかったのですか？', '活字の夕方便にしました', False),
     ('「輪転機の翌朝便を選んだ」と書いていましたが、その理由は何ですか？', '活字の夕方便にしたいです', False),
     ('「輪転機の翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしたいです', False),
     ('「輪転機の翌朝便に決めた」と書いていましたが、もし別の日なら何を選びましたか？', '輪転機の翌朝便にしました', False),
@@ -422,6 +425,10 @@ def test_both_lanes_use_the_actual_answer_and_never_borrow_an_action_from_the_qu
     ('theme', '何年か先に昔の仲間と集まることを想像したとき、集まる場所は、何を大切にして選びたいですか？', False),
     ('records', '「今は古本市より、勉強を優先している」と書いていましたが、今、古本市を選ぶとしたら、どんなときですか？', False),
     ('records', '「返却を先に済ませた」と書いていましたが、同じような場面で、自分の仕事を先にするのはどんなときですか？', False),
+    ('theme', 'その日の予定が急に変わったとき、全部はできないとしたら、その日のうちに済ませることをどう選びますか？', False),
+    ('theme', '続けたいことについて誰かの力を借りるか考えるとき、もし頼んだら、続けていることにどんな変化があると、頼んでよかったと思いますか？', False),
+    ('records', '「店番を断った」と書いていましたが、もし別の日を選んだら、どうしますか？', False),
+    ('records', '「古本市の店番を引き受けなかった」と書いていましたが、そのとき、どんな事情で引き受けなかったのですか？', True),
 ])
 def test_new_answer_comparison_distinguishes_recorded_choices_from_imagined_alternatives(lane, question, actual):
     previous = '交通費が出たので、私は古本市の店番を引き受けた。'
@@ -657,6 +664,11 @@ def saved_map_source(sql_source):
 
 @pytest.mark.parametrize('answer,actual', [
     ('先月、実際に会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('先月、実際に私は、会場が遠かったので、朗読会の司会を断った。', True),
+    ('実際には、会場が遠かったので、僕は、朗読会の司会を断った。', True),
+    ('実際には、会場が遠かったので、自分は朗読会の司会を断った。', True),
+    ('実際に私は、会場が遠かったので、後輩が朗読会の司会を断った。', False),
+    ('実際に私は、来月は会場が遠いので、朗読会の司会を断った。', False),
     ('実際には会場が遠かったので、私は朗読会の司会を断った。次は参加したいです。', True),
     ('会場が遠かったので、私は朗読会の司会を断った。', False),
     ('実際には、会場が遠かったので、妹は朗読会の司会を断った。', False),
@@ -679,17 +691,22 @@ def test_imagined_question_only_allows_an_explicit_self_report_of_a_past_choice(
     assert graph['nodes'][1]['explanation'] == answer
 
 
-@pytest.mark.parametrize('lane,question', [
-    ('theme', '町の行事に協力するとしたら、何を基準に役割を選びますか？'),
-    ('records', '「朝市の受付を引き受けた」と書いていましたが、次も同じ状況だったらどうしますか？'),
+@pytest.mark.parametrize('lane,question,actual', [
+    ('theme', '町の行事に協力するとしたら、何を基準に役割を選びますか？',
+     '実際には、日程に余裕がなかったので、私は朝市の受付を断った。'),
+    ('records', '「朝市の受付を引き受けた」と書いていましたが、次も同じ状況だったらどうしますか？',
+     '実際には、日程に余裕がなかったので、私は朝市の受付を断った。'),
+    ('theme', '予定を全部はこなせないとしたら、どの予定を優先しますか？',
+     '先月、実際に私は、日程に余裕がなかったので、朝市の受付を断った。'),
+    ('records', '「朝市の受付を引き受けた」と書いていましたが、もし別の日を選んだら、どうしますか？',
+     '実際に私は、日程に余裕がなかったので、朝市の受付を断った。'),
 ])
 def test_actual_experience_inside_a_hypothetical_answer_keeps_the_wish_and_original_evidence(
-        saved_map_source, monkeypatch, lane, question):
+        saved_map_source, monkeypatch, lane, question, actual):
     db, rpc, _, originals, _ = saved_map_source
     sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
     tier, theme = ('plus', '人間関係') if lane == 'theme' else ('premium', None)
     first = '日程に余裕があったので、私は朝市の受付を引き受けた。'
-    actual = '実際には、日程に余裕がなかったので、私は朝市の受付を断った。'
     wish = '次は引き受けたいです。'
     answer = actual + wish if lane == 'theme' else wish + actual
     assert 'code' not in db.query('delete from public.emotions where user_id=$1 and id not in ($2,$3)',
