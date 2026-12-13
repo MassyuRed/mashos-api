@@ -86,7 +86,8 @@ def test_asking_and_skipping_a_dated_request_keep_its_actual_reply(natural_quest
     assert not dto['answer_saved'] and dto == run(owner.get(user, parent))
 
 
-@pytest.mark.parametrize('tier,finish', [('plus', 'answer'), ('premium', 'answer'), ('premium', 'skip')])
+@pytest.mark.parametrize('tier,finish', [
+    ('plus', 'answer'), ('premium', 'answer'), ('premium', 'overlap'), ('premium', 'skip')])
 def test_only_an_explicit_role_and_schedule_comparison_opens_the_hypothetical(
         natural_questions, qdb, monkeypatch, tier, finish):
     user, parent, _, _ = natural_questions(tier=tier, memo='先輩に展示会の受付を頼まれた。')
@@ -97,7 +98,8 @@ def test_only_an_explicit_role_and_schedule_comparison_opens_the_hypothetical(
     rounds = [
         ('展示会の受付をその場で引き受けたとき、何が決め手になりましたか？', '先輩の力になりたいと思ったからです。'),
         ('職場で別の人から展示会の受付を頼まれたら、何を基準に返事を決めますか？', '同僚だったら、予定を見てから返事します。'),
-        ('もし先輩から展示会の受付を頼まれて、先約と重なっていたら、どう返事をしますか？', '先約があれば断ると思います。'),
+        ('もし先輩から展示会の受付を頼まれて、先約と重なっていたら、どう返事をしますか？',
+         '先約と重なったら断ると思います。' if finish == 'overlap' else '先約があれば断ると思います。'),
     ]
     for n, (prompt, words) in enumerate(rounds[:limit], 1):
         _question_only(dto)
@@ -117,7 +119,7 @@ def test_only_an_explicit_role_and_schedule_comparison_opens_the_hypothetical(
     assert 'その場で引き受けた' in text and '先輩の力になりたいと思った' in text
     assert ('予定を見てから返事する' in text) == (tier == 'premium')
     assert ('もし先輩からの同じ依頼が先約と重なったら、断ると思っている' in text) == (
-        tier == 'premium' and finish == 'answer')
+        tier == 'premium' and finish in ('answer', 'overlap'))
     assert '責任感' not in text and '？' not in text and '断った' not in text
     assert [r['text'] for r in dto['timeline'] if r['kind'] == 'OBSERVATION'] == [text]
     assert dto == run(owner.get(user, parent))

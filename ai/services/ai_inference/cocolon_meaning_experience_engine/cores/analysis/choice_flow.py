@@ -8,7 +8,7 @@ import re
 
 from .ordinary_choice_evidence import (
     _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _saved_context_parts,
-    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE, _SWAPPED_REASON_EDGE, _SCENE_REASON_EDGE, _context_separator,
+    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE, _SWAPPED_REASON_EDGE, _SCENE_REASON_EDGE, _SCENE_THOUGHT_EDGE, _context_separator,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -358,15 +358,18 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if any(n.get('node_kind') != 'CHOICE_OUTPUT' or n.get('perspective') != 'SELF'
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
-        if links[0]['relation_kind'] == 'CONTEXT_CONTRAST' and links[0]['label'] == _SCENE_REASON_EDGE:
+        if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
+                and links[0]['label'] in (_SCENE_REASON_EDGE, _SCENE_THOUGHT_EDGE)):
             from .ordinary_structure_evidence import _scene_reason_comparison
             # Recheck the two full explanations against the saved axis
             # before decorating either branch of this plan's projection.
-            rows = [n['explanation'].removesuffix('。').rpartition('、') for n in pair]
+            linked = links[0]['label'] == _SCENE_REASON_EDGE
+            separator = '、' if linked else '。'
+            rows = [n['explanation'].removesuffix('。').rpartition(separator) for n in pair]
             actions = [r[2] for r in rows]
             thoughts = [r[0] for r in rows]
             branches = _scene_reason_comparison(actions, thoughts)
-            if (not branches or branches['labels'] != [n['title'] for n in pair]
+            if (not branches or branches['linked'] != linked or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
                 continue
             links[0]['explanation'] = branches['caption']
@@ -374,7 +377,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 section['description'] = branches['detail']
                 for node, thought, action in zip(pair, thoughts, actions, strict=True):
                     node['title'] = action
-                    node['context'] = ['選んだ理由', thought]
+                    node['context'] = ['選んだ理由' if linked else '一緒に書いたこと', thought]
             continue
         if recorded := _recorded_context_pair(axis, links[0], pair):
             label, thoughts, detail, caption = recorded

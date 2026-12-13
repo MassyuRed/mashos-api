@@ -443,6 +443,11 @@ def respectful_observation(text, request, *, initial):
     polite = polite_text(text)
     if initial and not any(source.get(field) for field in (
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        from .natural_reply import receive_named_concern
+
+        paired = receive_named_concern(current, text, records=source.get('past_user_records') or ())
+        if paired:
+            return paired
         joy = _receive_joy_event(current, source.get('past_user_records') or (), text)
         if joy:
             return joy

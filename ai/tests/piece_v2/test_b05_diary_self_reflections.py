@@ -64,3 +64,37 @@ def test_retained_self_reflection(saved_piece_db, monkeypatch, tier, memo):
 def test_retained_self_reflection_rejects_inference_and_omission(saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo", [
+    ("free", "あのとき笑ってごまかさなければよかった。"),
+    ("premium", "あの時、言わなければよかったな。"),
+    ("plus", "週末、久しぶりに実家に帰ろうかな。"),
+    ("premium", "来週末、図書館に行こうかな。"),
+    ("free", "眠れない夜は、いつも同じ曲を聴く。"),
+    ("plus", "雨の日には、よく好きな本を読む。"),
+    ("plus", "来年の今頃、どこで何をしてるんだろう。"),
+    ("free", "来月の今ごろはどこで何をやっているのかな。"),
+    ("plus", "行けばよかったかな。今さらだけど。"),
+    ("premium", "たった一言の「ありがとう」が、こんなにうれしいなんて。"),
+    ("free", "周りに合わせて笑うの、そろそろやめたいな。"),
+])
+def test_diary_keeps_timing_doubt_or_a_habit(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,draft", [
+    ("あのとき笑ってごまかさなければよかった。", "あのとき笑ってごまかしてよかった。"),
+    ("週末、久しぶりに実家に帰ろうかな。", "週末、久しぶりに実家に帰った。"),
+    ("眠れない夜は、いつも同じ曲を聴く。", "眠れない夜は、いつも同じ曲を聴いた。"),
+    ("来年の今頃、どこで何をしてるんだろう。", "来年の今頃、結婚しているだろう。"),
+    ("行けばよかったかな。今さらだけど。", "行けばよかったかな。"),
+    ("たった一言の「ありがとう」が、こんなにうれしいなんて。", "友達に感謝されてうれしい。"),
+    ("周りに合わせて笑うの、そろそろやめたいな。", "周りに合わせて笑うのをやめた。"),
+    ("あのときそれをしなければよかった。", None),
+    ("あのとき妹が言わなければよかった。", None),
+])
+def test_diary_requires_the_same_whole_thought(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", [draft] if draft else None,
+                               False, receive_questions=False)

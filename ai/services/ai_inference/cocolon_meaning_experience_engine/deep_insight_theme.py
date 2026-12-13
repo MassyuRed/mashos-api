@@ -1293,6 +1293,16 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "food", "priority"): "初めての料理を注文するかどうか、何が決め手になりますか？",
     ("これからのこと", "several_goals", "priority"): "最初に取りかかるものを選ぶ決め手は何ですか？",
     ("これからのこと", "trial", "priority"): "自分に合うかを見極めるために、どんな点を一番重視しますか？",
+    ("人間関係", "advice", "cue"): "相手があなたに望んでいることを知るために、何を聞いてみたいですか？",
+    ("人間関係", "disagreement", "first_action"): "相手に返事をする前に、まず何をしますか？",
+    ("自分の価値観", "credit_error", "first_action"): "その手違いに対して、まず何をしますか？",
+    ("自分の価値観", "ownership", "outcome"): "相手がどんな反応をしても、自分の返事に納得できるのはどんなときですか？",
+    ("仕事・学び", "stuck", "boundary"): "一人で調べる範囲は、何を目安に決めますか？",
+    ("仕事・学び", "scope", "boundary"): "新たに必要になった対応のうち、今の作業にどこまで含められそうですか？",
+    ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
+    ("日々の過ごし方", "between_tasks", "outcome"): "次の用事に移る際、どんな変化があれば、空き時間をうまく使えたと感じますか？",
+    ("これからのこと", "time_budget", "cue"): "使える時間を見積もる前に、これから半年間の予定で何を確かめますか？",
+    ("これからのこと", "change_place", "priority"): "候補がいくつかあるとしたら、場所を選ぶうえで何を重視しますか？",
 }
 
 
@@ -1481,6 +1491,11 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("仕事・学び", "shift", "priority"),
     ("日々の過ごし方", "food", "priority"),
     ("これからのこと", "trial", "priority"),
+    ("自分の価値観", "credit_error", "first_action"),
+    ("仕事・学び", "scope", "boundary"),
+    ("日々の過ごし方", "week", "boundary"),
+    ("日々の過ごし方", "between_tasks", "outcome"),
+    ("これからのこと", "change_place", "priority"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

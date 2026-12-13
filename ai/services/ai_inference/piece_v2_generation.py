@@ -1373,7 +1373,7 @@ def _personal_reflection_source(source):
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
         or (len(fields) == 1 and (bool(_DEICTIC_WISH.fullmatch(words)) or _unsettled_doubt(words)
-                                  or _written_self_question(words)
+                                  or _written_self_question(words) or _negative_regret(words)
                                   or _retained_reappraisal(words)
                                   or _dated_diary_reflection(words)
                                   or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
@@ -1627,7 +1627,7 @@ _DIARY_ATTEMPT = re.compile(
 _DIARY_QUALIFIED_ATTEMPT = re.compile(
     rf'(?:できれば|出来れば)、?(?:{_PLAN_WHEN})?(?:自分で|一人で|ひとりで)?'
     rf'{_DIARY_PACE}{_DIARY_ATTEMPT.pattern}')
-_DIARY_PLAN_TIME = rf'(?:{_PLAN_WHEN}|(?:休日|週末|休みの日)(?:は|も)|(?:明日|次|(?:今|来)?週末|来週|来月|来年)から、?)'
+_DIARY_PLAN_TIME = rf'(?:{_PLAN_WHEN}|(?:休日|(?:今|来)?週末|休みの日)(?:[はも]、?|、)|(?:明日|次|(?:今|来)?週末|来週|来月|来年)から、?)'
 _DIARY_PLAN_PACE = (rf'(?:毎日|毎朝|毎週)?(?:(?:もう)?(?:少し|ちょっと))?'
                     rf'(?:早めに|早く|遅めに|遅く|朝から|少しずつ|久しぶりに|{_DIARY_PACE})')
 # One named object or destination may flank the pace adverb. It remains
@@ -1692,6 +1692,9 @@ _DIARY_WHEN = (r'(?:(?:この時間、)?(?:昨日|先週|先月|去年|昨年|�
                r'|(?:あの|その)(?:時|とき|日|頃|ころ)|今|今日|最近)')
 _DIARY_TOPIC = rf'(?:{_DIARY_WHEN}(?:[にはも]、?|、|の(?={_DIARY_SELF}は)))?(?:{_DIARY_SELF}は、?)?'
 _DIARY_WONDER_END = r'(?:(?:ん|の)だろうか?|の?かな[あぁ]?)'
+_DIARY_FUTURE_SELF = re.compile(
+    rf'(?:来週|来月|来年|再来年|[一二三四五六七八九十0-9０-９]{{1,2}}年後)の今(?:頃|ごろ)(?:[はも]、?|、)'
+    rf'(?:{_DIARY_SELF}は、?)?(?:どこで、?)?何を(?:して|やって)い?る{_DIARY_WONDER_END}')
 _DIARY_WONDER = re.compile(
     _DIARY_TOPIC + r'(?:何を(?:してい?た|考えてい?た|思ってい?た)|何[がを](?:(?:大事|大切)に)?'
     r'(?:し|やり|言い|伝え|話し|選び|守り)(?:たい|たかった)|どうしてい?た|どこにいた)' + _DIARY_WONDER_END)
@@ -1703,7 +1706,7 @@ _DIARY_WHY = re.compile(
 
 
 def _written_self_question(line):
-    if _DIARY_WONDER.fullmatch(line):
+    if _DIARY_WONDER.fullmatch(line) or _DIARY_FUTURE_SELF.fullmatch(line):
         return True
     why = _DIARY_WHY.fullmatch(line)
     if not why or _DIARY_OTHER_VOICE.search(line):
@@ -1752,11 +1755,38 @@ _DIARY_OCCASIONAL_REACTION = re.compile(
     r'(?:こと|日|時|とき)(?:って|も)ある(?:んだな[あぁ]?|よね)')
 
 
+# A negative counterfactual is a complete reflection, not a report
+# of either action. Only accept it as a whole, with no adjacent field.
+_DIARY_REGRET_NEGATIVE = re.compile(
+    rf'(?:(?:あの|その)(?:時|とき|日|頃|ころ)に?、?)?(?:{_DIARY_LINKED_VERB})?'
+    r'(?:[一-龥々]{1,6}(?:[かがさたなばまらわえけげせてねべめれし]|られ)|[見寝来着居出煮得]|し|ごまかさ)'
+    r'なければ(?:よ|良)かった(?:か?な[あぁ]?|です)?')
+
+
+def _negative_regret(line):
+    return not _DIARY_OTHER_VOICE.search(line) and _DIARY_REGRET_NEGATIVE.fullmatch(line) is not None
+
+
+_DIARY_ROUTINE = re.compile(
+    r'(?:眠れない|寝つけない|疲れた|忙しい|寂しい|落ち込んだ|雨の|晴れた)'
+    r'(?:朝|昼|夜|日|時|とき)(?:に|は|には|も)、?(?:いつも|よく|たいてい|決まって)'
+    rf'(?:同じ|好きな|お気に入りの)?{_DIARY_PLAN_ARGUMENT}{_DIARY_PLAN_BASE}')
+_DIARY_STOP_HABIT = re.compile(
+    rf'(?:(?:人|周り|他の人|みんな|相手)に合わせて|無理(?:に|して)|つい|いつも)'
+    rf'(?:{_DIARY_PLAN_ARGUMENT})?{_DIARY_PLAN_BASE}の(?:[をは]、?|、)'
+    r'(?:もう|そろそろ|少しずつ)?(?:や|止)めたい(?:な[あぁ]?|です)?')
+_DIARY_WORD_REACTION = re.compile(
+    rf'(?:たった|ほんの)?(?:一言|ひとこと)の「{_SHORT_MEMO_THANKS.pattern}」[がは]、?'
+    rf'(?:こんなに|あんなに){_SHORT_FEELING_STEM}(?:い|かった)なんて')
+
+
 def _retained_personal_expression(line):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     occasional = _DIARY_OCCASIONAL.fullmatch(line)
     inner = occasional['cause'] if occasional else line
+    if not occasional and (_negative_regret(line) or _DIARY_WORD_REACTION.fullmatch(line)):
+        return True
     if _DIARY_ACTIVITY_FEELING.fullmatch(inner):
         return True
     if not occasional and (_DIARY_SELF_ADDRESS.fullmatch(line) or _DIARY_NAMED_WISH.fullmatch(line)):
@@ -1771,7 +1801,8 @@ def _retained_personal_expression(line):
     contrast = _DIARY_WISH_CONTRAST.fullmatch(line)
     if contrast and _SHORT_MEMO_PLAIN_END.fullmatch(contrast['wish'] + 'たい'):
         return True
-    return bool(_DIARY_SELF_APPRAISAL.fullmatch(line) or _DIARY_PAIR_EVALUATION.fullmatch(line)
+    return bool(_DIARY_ROUTINE.fullmatch(line) or _DIARY_STOP_HABIT.fullmatch(line)
+                or _DIARY_SELF_APPRAISAL.fullmatch(line) or _DIARY_PAIR_EVALUATION.fullmatch(line)
                 or _DIARY_SELF_REWARD.fullmatch(line) or _DIARY_OCCASIONAL_REACTION.fullmatch(line))
 
 
@@ -2095,6 +2126,11 @@ def _complete_diary_sequence(units, closed):
         return tuple(lines)
     if len(lines) == 2:
         if _unsettled_doubt('。'.join(lines)):
+            return tuple(lines)
+        # A concessive afterthought carries the time of the reflection.
+        # It cannot stand on its own or be dropped from the candidate.
+        if (_DIARY_SPOKEN_REGRET.fullmatch(lines[0])
+                and re.fullmatch(r'今(?:さら|更)(?:だけど|ですけど|だけれども?)', lines[1])):
             return tuple(lines)
         if _DIARY_DAY_END.fullmatch(lines[0]) and _DIARY_NEXT_INTENT.fullmatch(lines[1]):
             return tuple(lines)

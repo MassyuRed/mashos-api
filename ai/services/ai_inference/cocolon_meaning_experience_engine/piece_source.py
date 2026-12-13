@@ -937,6 +937,21 @@ _ROLE_NON_IDENTITY = re.compile(
 _HIRAGANA_SELF_PREFIX = re.compile(
     r'(?:^|[\s、，,。！？!?])(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)$')
 
+# さん can also mark a type of shop. Never remove 屋さん from an
+# arbitrary name: require the entire token, a locative reading and an
+# otherwise anonymous account. A person, quote, brand, named owner or
+# unrecognised surrounding text retains the normal role requirements.
+_GENERIC_SHOP_VISIT = re.compile(
+    r'(?:(?:帰り道|仕事帰り|学校帰り|散歩中|今朝|昨日|今日)(?:に|で|は|も)?[、，,]?)?'
+    r'(?:ふと|久しぶりに)?(?:近所の|駅前の|いつもの)?'
+    r'(?P<shop>(?:パン|ケーキ|ドーナツ|ピザ|カレー|ラーメン)屋さん)'
+    r'(?:から(?:焼きたての(?:パン|ピザ)の|いい|良い|甘い|おいしそうな|美味しそうな)?'
+    r'(?:匂い|におい|香り)が(?:した|しました|してきた|してきました)'
+    r'|の前を通(?:った|りました)|に(?:立ち)?寄(?:った|りました)'
+    r'|で(?:パン|ケーキ|ドーナツ|ピザ|カレー|ラーメン)を(?:買った|買いました|食べた|食べました))'
+    r'(?:[。！!](?:お(?:腹|なか)が?(?:すいた|空いた|すきました|空きました)|'
+    r'(?:おいし|美味し)(?:そうだ|そうだった|かった)(?:です)?))?[。！!]?')
+
 
 def _piece_name_mentions(text: str, bound_names: tuple[str, ...]) -> tuple[re.Match[str], ...]:
     """Read exact role-proven hiragana references at written boundaries.
@@ -948,6 +963,10 @@ def _piece_name_mentions(text: str, bound_names: tuple[str, ...]) -> tuple[re.Ma
     roles, normalization or public-safety admission are supplied here.
     """
     legacy = tuple(_HONORIFIC_NAME.finditer(text))
+    if not bound_names and len(legacy) == 1:
+        visit = _GENERIC_SHOP_VISIT.fullmatch(text)
+        if visit and visit.span('shop') == legacy[0].span():
+            return ()
     hira = {name for name in bound_names if _HIRAGANA_NAME.fullmatch(name)}
     if not hira:
         return legacy

@@ -62,3 +62,102 @@ def test_two_craft_selections_do_not_establish_a_day_or_a_change_in_outlook():
                     dict(previous, memo='姉は赤い土を選びました。')]:
         assert _receive_separate_selections(current, [dict(original=invalid)], draft) is None
     assert _receive_separate_selections(current, [dict(original=previous)], '今回は白い土を選んだんですね。') is None
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action,earlier,draft,expected', [
+    ('合唱の練習で一人で歌えたのがうれしい。でも、本番はまだ少し不安。', '帰りに楽譜をコピーした。',
+     '明日の合唱の練習で、一人で歌うところを間違えないか心配。',
+     '合唱の練習で一人で歌えたのが少しうれしかったのですね。本番への不安を解消するために楽譜をコピーしたのですね。',
+     '合唱の練習で一人で歌えたのがとてもうれしいと聞いて、Emlisも一緒に喜んでいます。本番はまだ少し不安なのですね。'),
+    ('次の審査は不安だけど、展示会に作品を出せたのが嬉しい。', '帰りに花を買った。',
+     '展示会に作品を出せるか心配。', '作品を出せたことは少し嬉しくて、次の審査がとても不安なのですね。',
+     '展示会に作品を出せたのがとても嬉しいと聞いて、Emlisも一緒に喜んでいます。次の審査は少し不安なのですね。'),
+    ('試合に出られるのが楽しみ。怪我のことが心配。', '靴を磨いた。', '試合に出られるか心配。',
+     '試合に出られるのが少し楽しみなのですね。怪我のことがとても心配なのですね。',
+     '試合に出られるのがとても楽しみなのですね。怪我のことが少し心配というお気持ちも、Emlisに伝わりました。'),
+], ids=['rehearsal', 'exhibition', 'match'])
+def test_two_current_topics_and_only_the_comparable_past_feeling(
+        natural_questions, qdb, monkeypatch, tier, memo, action, earlier, draft, expected):
+    from test_emlis_natural_reply_application import insert_past
+
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    prior = insert_past(qdb, user, earlier)
+    now = {'不安': 'weak', '喜び': 'strong'}
+    past = {'不安': 'strong'}
+    for entry, deed, levels in ((parent, action, now), (prior, '', past)):
+        assert 'code' not in qdb.query(
+            'update public.emotions set memo_action=$2, category=$3, emotions=$4, emotion_details=$5 where id=$1',
+            [entry, deed, ['趣味'], list(levels),
+             json.dumps([dict(type=key, strength=value) for key, value in levels.items()])])
+    calls = []
+    owner = _replay(monkeypatch, draft, calls)
+    available = True
+
+    async def chart(user_id, before, *, current_record, source_id=None, **kwargs):
+        assert tier != 'free' and user_id == user and current_record['id'] == parent and source_id in (None, prior)
+        if available:
+            return dict(version='emlis.kokoro.comparison.v1', revision='b' * 64, source_id=prior,
+                        same_day=False, previous=past, current=now)
+
+    owner.kokoro_comparison_source = chart
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and run(owner.get(user, parent)) == result
+    assert (earlier in json.dumps(calls[0], ensure_ascii=False)) == (tier != 'free')
+    prefix = '前日の記録では不安が強かったのですね。' if tier != 'free' else ''
+    if tier != 'free' and memo.startswith('合唱'):
+        prefix = '前日の記録では、合唱の練習で一人で歌うところを間違えないか、とても心配だったのですね。今回は、'
+    assert result['current_observation']['text'] == prefix + expected
+    available = False
+    # The actual earlier memo and the graph period have separate bindings.
+    plain = prefix.replace('前日の記録', '前の記録') if '間違えないか' in prefix else ''
+    assert run(owner.get(user, parent))['current_observation']['text'] == plain + expected
+    assert len(calls) == 1
+
+
+def test_named_subjects_need_the_writers_own_unqualified_feelings_and_a_conflict():
+    from cocolon_meaning_experience_engine.natural_reply import receive_named_concern
+
+    current = dict(memo='初めての一人旅が楽しみ。でも乗り換えが心配。', memo_action='時刻表を開いた。',
+                   emotions=['不安', '喜び'], emotion_details=[dict(type='喜び', strength='weak'),
+                                                       dict(type='不安', strength='strong')])
+    bad = '時刻表を開いたことで心配はなくなったのですね。'
+    received = receive_named_concern(current, bad)
+    assert '一人旅が少し楽しみ' in received and '乗り換えがとても心配' in received
+    assert receive_named_concern(current, received) is None
+    for valid in ('乗り換えがとても心配なのですね。どうか迷わずに着けますように。',
+                  '前日の記録では少し心配だったのですね。今回は乗り換えがとても心配なのですね。'):
+        assert receive_named_concern(current, valid) is None
+    for changed in [
+        dict(memo='初めての一人旅が楽しみ。でも妹は心配。'),
+        dict(memo='友人は初めての一人旅が楽しみ。でも乗り換えが心配。'),
+        dict(memo='「初めての一人旅が楽しみ。でも乗り換えが心配」と聞いた。'),
+        dict(memo_action='心配だったので時刻表を開いた。'),
+        dict(memo_action='明日時刻表を開くつもり。'),
+        dict(emotions=['不安', '悲しみ']),
+    ]:
+        assert receive_named_concern(dict(current, **changed), bad) is None
+    compare = dict(previous={'不安': 'weak'}, current={'不安': 'strong', '喜び': 'weak'}, same_day=True)
+    assert receive_named_concern(current, received, comparison=compare).startswith('同じ日の前の記録では少し不安だった')
+    assert receive_named_concern(current, received, comparison=dict(compare, previous_day_id='other')) is None
+    assert receive_named_concern(current, received, comparison=dict(compare, previous={'悲しみ': 'weak'})) is None
+
+
+def test_prior_activity_does_not_resurface_after_a_correction_or_answer():
+    from cocolon_meaning_experience_engine.natural_reply import receive_named_concern
+
+    current = dict(memo='合唱の練習で一人で歌えたのがうれしい。本番が心配。', category='趣味',
+                   created_at='2026-12-11T10:00:00Z', emotions=['喜び', '不安'],
+                   emotion_details=[dict(type='喜び', strength='strong'), dict(type='不安', strength='weak')])
+    prior = dict(category='趣味', created_at='2026-12-10T10:00:00Z', emotions=['不安'],
+                 memo='明日の合唱の練習で一人で歌えるか心配。', memo_action='家で何度も歌った。')
+    bad = '本番がとても心配なのですね。'
+    received = receive_named_concern(current, bad)
+    assert receive_named_concern(current, bad, records=[dict(original=prior)]).startswith('前の記録では')
+    for record in [
+        dict(original=prior, answers=[dict(text='伴奏のほうです。')]),
+        dict(original=prior, interpretation_corrections=[dict(user_explanation='友人についてです。')]),
+        dict(original=dict(prior, memo='明日の合唱の練習で一緒に歌えるか心配。')),
+        dict(original=dict(prior, created_at=current['created_at'])),
+    ]:
+        assert receive_named_concern(current, bad, records=[record]) == received

@@ -1055,7 +1055,7 @@ class EmlisThreadService:
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
                                       previous_day_id=None, viewing_history=False, selection_reply_memo=None,
-                                      matching_only=False, current_reply=None):
+                                      matching_only=False, current_reply=None, reply_history=()):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -1113,12 +1113,18 @@ class EmlisThreadService:
                 evidence['previous_day_id'] = previous_day_id
             if selection_reply_memo:
                 evidence['selection_reply'] = _kokoro_selection_reply(comparison, text, selection_reply_memo)
-            elif current_reply and version == _KOKORO_STRENGTH_COMPARISON_VERSION:
+            elif current_reply and not reply_history and version == _KOKORO_STRENGTH_COMPARISON_VERSION:
                 from cocolon_meaning_experience_engine.observation_voice import separate_concern
                 evidence['selection_reply'] = separate_concern(original, current_reply, comparison=comparison)
-            elif current_reply and version == _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION:
+            elif current_reply and not reply_history and version == _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION:
                 from cocolon_meaning_experience_engine.natural_reply import compared_distinct_reception
                 evidence['selection_reply'] = compared_distinct_reception(original, current_reply, comparison)
+            if (current_reply and not evidence.get('selection_reply') and version in (
+                    _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION)):
+                from cocolon_meaning_experience_engine.natural_reply import receive_named_concern
+
+                evidence['selection_reply'] = receive_named_concern(
+                    original, current_reply, comparison=comparison, records=reply_history)
             return evidence
         return None
 
@@ -2368,15 +2374,15 @@ class EmlisThreadService:
             deadline = parse_iso_utc(t['processing_deadline_at'])
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:
+                history = (json.loads(material.material_json).get('past_user_records') or ()) if has_reply_history else ()
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo,
-                    current_reply=candidate.text if not has_reply_history else None)
+                    current_reply=candidate.text, reply_history=history)
                 if comparison and has_reply_history and snapshot['original'].get('emotions') == ['喜び']:
                     from cocolon_meaning_experience_engine.observation_voice import different_joy_events
 
                     # Only the exact earlier record used for this comparison
                     # can establish that the writer named a different event.
-                    history = json.loads(material.material_json).get('past_user_records') or ()
                     if different_joy_events(snapshot['original'], history, comparison):
                         comparison = None
                 if comparison:

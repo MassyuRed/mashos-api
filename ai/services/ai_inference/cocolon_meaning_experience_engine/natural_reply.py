@@ -4278,7 +4278,7 @@ def _decision_feeling(original):
 def _decision_reception(original, memo, action, *, before_question=False, compare_outing=False):
     """A requested task, the reply and the selected emotion have distinct owners."""
     from .emlis_question import (_REPLY_TASK, _DECISION_SELF, _HELD_ACTION, _EXPECTED_EFFECT, _INVITATION,
-                                 _REQUESTED_TASK, _CHOICE_PAST, completed_reply)
+                                 _REQUESTED_TASK, _CHOICE_PAST, completed_reply, pending_invitation)
 
     received = _decision_feeling(original)
     if not received:
@@ -4325,6 +4325,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if before_question and len(emotions) == 1:
             return f'{scene}と聞いて、{received}も一緒に伝わってきました。'
         return f'{scene}のですね。{received}も、Emlisに伝わりました。'
+    if pending := pending_invitation(memo, action):
+        return f'{pending[0]}のですね。{received}も、Emlisに伝わりました。'
     qualified = _qualified_decision(memo, action, received)
     if qualified:
         return qualified
@@ -6297,8 +6299,20 @@ _DISTINCT_FEELING_TARGETS = re.compile(_DISTINCT_WELCOME + _DISTINCT_LINK + _DIS
 _DISTINCT_OTHER_FIRST = re.compile(
     _DISTINCT_OTHER + r'(?(concern)だ?)' + _DISTINCT_LINK + _DISTINCT_WELCOME + r'(?:です)?。?')
 
+# A named concern ("本番はまだ少し不安") is not an indirect question
+# ("間に合うか不安"). Keep the author's particle, time and degree. These
+# forms are for reception only; don't change a saved writer's projection.
+_NAMED_CONCERN = (
+    r'(?P<other>[^はがも。．.!！?？、，,「」『』\s]{1,40})(?P<topic>は|が)[、，,]?'
+    r'(?P<still>まだ|今も)?(?P<degree>ちょっと|少し|とても|かなり|すごく)?(?P<concern>不安|心配)')
+_NAMED_JOY = (
+    r'(?P<welcome>[^はがも。．.!！?？、，,「」『』\s]{2,42}?(?:が|のは|任されて|頼まれて))[、，,]?'
+    r'(?P<joy_degree>ちょっと|少し|とても|かなり|すごく)?(?P<joy>うれしい|嬉しい|楽しみ)')
+_JOY_THEN_CONCERN = re.compile(_NAMED_JOY + _DISTINCT_LINK + _NAMED_CONCERN + r'(?:です|だ)?。?')
+_CONCERN_THEN_JOY = re.compile(_NAMED_CONCERN + r'だ?' + _DISTINCT_LINK + _NAMED_JOY + r'(?:です)?。?')
 
-def _distinct_feeling_targets(original):
+
+def _distinct_feeling_targets(original, *, named_concern=False):
     """Require a separate first-person subject of feeling for each selection."""
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -6307,7 +6321,12 @@ def _distinct_feeling_targets(original):
     if len(emotions) != 2 or '喜び' not in emotions:
         return None
     memo = (original.get('memo') or '').strip()
-    pair = _DISTINCT_FEELING_TARGETS.fullmatch(memo) or _DISTINCT_OTHER_FIRST.fullmatch(memo)
+    if named_concern:
+        pair = _JOY_THEN_CONCERN.fullmatch(memo) or _CONCERN_THEN_JOY.fullmatch(memo)
+        if not pair or re.search(rf'{OTHER_JOY_SPEAKER}|部下|君|ちゃん|くん|先週|昨日|昔|前回', memo):
+            return None
+    else:
+        pair = _DISTINCT_FEELING_TARGETS.fullmatch(memo) or _DISTINCT_OTHER_FIRST.fullmatch(memo)
     if not pair:
         return None
     other = '不安' if pair['concern'] else '悲しみ'
@@ -6426,7 +6445,7 @@ _DISTINCT_FEELING_MENTION = re.compile(
     r'(?:(?P<joy>うれし|嬉し|喜び|楽しみ)|(?P<concern>不安|心配)|さびし|寂し|悲し)')
 
 
-def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, previous=None):
+def _needs_distinct_reception(visible, current, distinct, previous=None):
     """A degree belongs to its own feeling, never to the nearby action."""
     pair, strengths, other = distinct
     # A good response may focus on a single point. Intervene on an
@@ -6455,7 +6474,7 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
                 if target.get(feeling) != ('strong' if matched['strong'] else 'weak'):
                     break
             else:
-                return reply
+                return False
     elif not added:
         second_target = pair['other'] + (pair['topic'] or 'か')
         mentioned = set()
@@ -6478,7 +6497,100 @@ def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, prev
             if (not action or qualified or mentioned != set(strengths)
                     or set(strengths.values()) != {'strong', 'weak'}
                     or action['object'] not in visible):
-                return reply
+                return False
+    return True
+
+
+def _earlier_activity_concern(current, pair, records):
+    """An earlier concern about doing X is independent of today's concern about Y."""
+    from publish_governance import parse_iso_utc
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if (len(records) != 1 or records[0].get('answers') or records[0].get('interpretation_corrections')
+            or pair['joy'] == '楽しみ'):
+        return None
+    prior = records[0]['original']
+    before, now = parse_iso_utc(prior.get('created_at')), parse_iso_utc(current.get('created_at'))
+    if (not before or not now or before >= now or prior.get('emotions') != ['不安']
+            or not current.get('category') or prior.get('category') != current['category']):
+        return None
+    # Compare the whole occasion and activity, not a shared noun or an
+    # inferred link between practice and success. Strip only a relative day.
+    event = pair['welcome'].removesuffix('のが').removesuffix('のは')
+    for plain, potential in _ACTIVITY_POTENTIAL.items():
+        done = potential.removesuffix('る') + 'た'
+        if not event.endswith(done):
+            continue
+        lead = event.removesuffix(done)
+        if not lead:
+            return None
+        earlier = re.fullmatch(
+            r'(?:明日の|次の|来週の)?' + re.escape(lead) + rf'(?P<detail>{plain}ところを間違えない|{potential})か'
+            r'[、，,]?(?P<degree>少し|ちょっと|とても|かなり|すごく)?(?P<feeling>心配|不安)(?:です)?。?',
+            re.sub(r'で[、，,]', 'で', (prior.get('memo') or '').strip()))
+        action = prior.get('memo_action') or ''
+        if (not earlier or not source_context_allows_finite_hints(action)
+                or re.search(r'心配|不安|実は|けれど|けど|[はが]', action)):
+            return None
+        degree = earlier['degree'] or _selected_emotion_degree(prior, '不安')
+        return f'{lead}{earlier["detail"]}か、{degree}{earlier["feeling"]}だったのですね。'
+
+
+def receive_named_concern(current, text, *, comparison=None, records=()):
+    """Keep the two topics distinct even if a prior record was supplied."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    distinct = _distinct_feeling_targets(current, named_concern=True)
+    if not distinct:
+        return None
+    pair, strengths, _ = distinct
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    joy = pair['welcome'] + (pair['joy_degree'] or degree[strengths['喜び']]) + pair['joy']
+    concern = pair['other'] + pair['topic'] + (pair['still'] or '')
+    concern += (pair['degree'] or degree[strengths['不安']]) + pair['concern']
+    if pair['joy'] != '楽しみ' and strengths['喜び'] == 'strong' and strengths['不安'] == 'weak':
+        received = f'{joy}と聞いて、Emlisも一緒に喜んでいます。{concern}なのですね。'
+    elif pair['joy'] == '楽しみ' and strengths['喜び'] == 'strong' and strengths['不安'] == 'weak':
+        received = f'{joy}なのですね。{concern}というお気持ちも、Emlisに伝わりました。'
+    else:
+        opening = joy + ('な' if pair['joy'] == '楽しみ' else '')
+        received = (f'{opening}一方で、{concern}なのですね。'
+                    f'その{pair["concern"]}が少しでも和らぐよう、Emlisも願っています。')
+    earlier = _earlier_activity_concern(current, pair, records)
+    if earlier:
+        received = f'前の記録では、{earlier}今回は、{received}'
+    if comparison is not None:
+        # A graph-only source may supply a degree and a day, never the
+        # subject of the earlier feeling. Only combine a current-only repair.
+        previous = comparison['previous']
+        written_strength = 'weak' if pair['degree'] in ('少し', 'ちょっと') else 'strong'
+        if (text != received or comparison.get('previous_day_id') or comparison['current'] != strengths
+                or previous.keys() != {'不安'} or previous['不安'] not in degree
+                or previous['不安'] == strengths['不安'] or (pair['degree'] and written_strength != strengths['不安'])):
+            return None
+        when = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+        if earlier:
+            if records[0]['input_id'] != comparison['source_id']:
+                return None
+            return when + received.removeprefix('前の記録')
+        preceding = {'strong': '不安が強かった', 'medium': '不安があった', 'weak': '少し不安だった'}
+        return f'{when}では{preceding[previous["不安"]]}のですね。' + received
+    visible = _top_level_text(text)
+    if not visible or text == received:
+        return None
+    # A previous sentence can mention a different degree. Inspect the
+    # current statement, preserving good history when there is no conflict.
+    present = ''.join(part for part in re.split(r'(?<=[。！？\n])', visible)
+                      if not re.search(r'昨日|前日|先週|以前|前回|前の記録|先の記録', part))
+    if (_needs_distinct_reception(present, current, distinct)
+            or re.search(r'(?:不安|心配)[はがも](?:消え|なくな)|克服|自信がつい|成功体験|努力が実を結', present)):
+        return received
+
+
+def _receive_distinct_feeling_targets(reply, visible, current, distinct, *, previous=None):
+    if not _needs_distinct_reception(visible, current, distinct, previous):
+        return reply
+    pair, strengths, other = distinct
     looking_forward = pair['joy'] == '楽しみ'
     concern = pair['concern']
     degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
@@ -9192,9 +9304,23 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
     if question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
         return _setting_after_question(original, question.prompt_private, draft, answer)
     if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
-        from .emlis_question import authored_decision_reason, completed_reply, _INVITATION_DECISION, outing_choice
+        from .emlis_question import (
+            authored_decision_reason, completed_reply, pending_invitation, _INVITATION_DECISION, outing_choice,
+        )
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
+        pending = pending_invitation(memo, action)
+        if pending and pending[1] == question.prompt_private:
+            if answer is None:
+                return _decision_reception(original, memo, action)
+            # The writer is still weighing an invitation. An answer supplies
+            # a concern, not a decision or evidence that they attended.
+            concern = re.fullmatch(r'([^「」『』。！？!?、，,\r\n]{1,60})が気にな(?:る|ります|ってい?ます|っている)[。．.]?', answer)
+            if concern:
+                return f'{pending[0]}のですね。{concern[1]}が気になっていることも、Emlisに伝わりました。'
+            if len(answer) <= 92 and not re.search(r'[「」『』\r\n]', answer):
+                return f'「{answer.rstrip("。．.")}」と、今のお考えを聞かせてくださったのですね。'
+            return None
         decision = completed_reply(memo, action)
         if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
