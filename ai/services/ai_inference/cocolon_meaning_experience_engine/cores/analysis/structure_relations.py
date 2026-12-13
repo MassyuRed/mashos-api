@@ -80,6 +80,12 @@ def choice_evidence_fields(material):
 
 _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
+_CITED_REFLECTION = re.compile(r'「(?P<citation>[^「」\r\n]{6,70})」と書いていましたが、(?P<body>[^「」]+)')
+_CITED_DECISION = re.compile(
+    r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|を選(?:んだ|びました)|'
+    r'(?:断っ|引き受け|保留し)た|(?:断り|引き受け|保留し)ました)\Z')
+_CITED_REASON = re.compile(
+    r'(?:(?:そう決めた|そうした)のは、?)?(?:(?:どんな|どういう|どのような)理由から|なぜ|どうして)ですか')
 
 
 def retrospective_answer_fields(material):
@@ -90,7 +96,16 @@ def retrospective_answer_fields(material):
         question = (record.get('deep_insight_question') or '').strip().rstrip('？?')
         # The question controls past vs hypothetical framing. Only the answer
         # can supply the actual choice, its factors, or its outcome.
-        if _PAST_RETROSPECTIVE_QUESTION.search(question) and source_context_allows_finite_hints(question):
+        # The records writer displays a citation before the question. Its
+        # delimiters are UI punctuation, not a quotation inside the answer.
+        # Keep both the cited text and the body subject to the same exclusions.
+        if cited := _CITED_REFLECTION.fullmatch(question):
+            citation, body = cited.groups()
+            if (source_context_allows_finite_hints(citation, body)
+                    and _CITED_DECISION.search(citation)
+                    and (_PAST_RETROSPECTIVE_QUESTION.search(body) or _CITED_REASON.fullmatch(body))):
+                records.add(record['record'])
+        elif _PAST_RETROSPECTIVE_QUESTION.search(question) and source_context_allows_finite_hints(question):
             records.add(record['record'])
     return {entry['field'] for entry in material['fields']
             if entry['record'] in records and entry['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'

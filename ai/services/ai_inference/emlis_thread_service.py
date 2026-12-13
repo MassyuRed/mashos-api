@@ -1055,7 +1055,7 @@ class EmlisThreadService:
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
                                       previous_day_id=None, viewing_history=False, selection_reply_memo=None,
-                                      matching_only=False):
+                                      matching_only=False, current_reply=None):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -1113,6 +1113,9 @@ class EmlisThreadService:
                 evidence['previous_day_id'] = previous_day_id
             if selection_reply_memo:
                 evidence['selection_reply'] = _kokoro_selection_reply(comparison, text, selection_reply_memo)
+            elif current_reply and version == _KOKORO_STRENGTH_COMPARISON_VERSION:
+                from cocolon_meaning_experience_engine.observation_voice import separate_concern
+                evidence['selection_reply'] = separate_concern(original, current_reply, comparison=comparison)
             return evidence
         return None
 
@@ -2109,7 +2112,7 @@ class EmlisThreadService:
 
             text = respectful_observation(reply.text, material, initial=(
                 response_stage in ('PRE_QUESTION', 'FINAL') and not t.get('latest_answer_event_id')
-                and not correcting and not current_only))
+                and not correcting and (not current_only or question_first)))
             if text == reply.text:
                 return reply
             return validate_reply(replace(reply, text=text), material)
@@ -2269,10 +2272,12 @@ class EmlisThreadService:
                 if preserved != candidate:
                     provider_evidence.setdefault('provider_reply_text', candidate.text)
                     candidate = preserved
+            # A first skip is also an initial reading of the current record.
+            # Separate its scenes without importing a comparison from history.
             if (not history_line and scope.tier
-                    and (response_stage == 'PRE_QUESTION' or initial_final)):
+                    and (response_stage == 'PRE_QUESTION' or initial_final or (question_first and current_only))):
                 recovered = receive_initial_separate_appraisals(candidate, material, thread_request)
-                if scope.paid:
+                if scope.paid and not current_only:
                     recovered = receive_plus_practice_steps(recovered, material, separate_appraisals=recovered != candidate)
                     recovered = preserve_plus_initial_separate_action(recovered, material)
                 if recovered != candidate:
@@ -2361,7 +2366,8 @@ class EmlisThreadService:
             now = max(_now(snapshot), datetime.now(timezone.utc))
             if (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3:
                 comparison = await self._read_kokoro_comparison(
-                    user_id, snapshot, selection_reply_memo=selection_reply_memo)
+                    user_id, snapshot, selection_reply_memo=selection_reply_memo,
+                    current_reply=candidate.text if not has_reply_history else None)
                 if comparison:
                     kokoro_reply = comparison.pop('selection_reply', None)
                     if response_stage == 'PRE_QUESTION' and not kokoro_reply:

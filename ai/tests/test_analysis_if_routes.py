@@ -1056,3 +1056,181 @@ def test_if_reply_order_does_not_override_an_explicit_request_to_avoid_contact(i
     prepared = if_route.prepare_if_model_request(req)
     assert if_route._IF_SEPARATE_ANSWERS not in prepared.messages()[0]['content']
     assert json.loads(prepared.messages()[1]['content'])['fields'][-1]['text'] == '後輩に直接話しかけない。'
+
+
+@pytest.mark.parametrize('mixed', [False, True])
+@pytest.mark.parametrize('lead', ['', 'いつも、', 'そのたびに', '毎回、', 'その都度'])
+def test_three_ifs_distinguish_repeated_choices_even_without_explicit_frequency(mixed, lead):
+    own = '返事をする前に先約を確かめます。'
+    req = replace(request(count=3), branch_intent=source('wish', '研修の準備をどこまで引き受けるか自分で決めたい。'),
+                  constraints=(source('condition', '家族との約束は変えない。'),),
+                  scenario_choices=(source('mine', own),) if mixed else ())
+    prepared = if_route.prepare_if_model_request(req)
+    assert '二文目だけを読み比べて' in prepared.messages()[0]['content']
+    value = packet(prepared)
+    first, second, third = value['scenarios']
+    criterion = '引き受ける仕事は自分の予定を確かめてから決めます。'
+    first['nodes'][1]['text'] = '対応できる時間を上司に伝えます。' + criterion
+    second['nodes'][1]['text'] = '仕事の分担を上司に相談します。' + lead + criterion
+    if mixed:
+        third['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert result.reason_codes == ('analysis_if_choices_required',)
+
+
+def test_same_action_with_different_reasons_for_future_choices_survives_reread():
+    prepared = if_route.prepare_if_model_request(_paired_if_request(_DECISIONS))
+    value = packet(prepared)
+    paths = [
+        ('先約を起点に考える自分', '家族との予定を先に確かめて、残った時間で何をするかを決めます。'),
+        ('できる範囲を伝える自分', '部下として、引き受けられる量を伝えることも仕事の一つと考えます。'),
+        ('関わりたい仕事を選ぶ自分', '予定が空いていても、自分でやってみたい仕事かどうかを考えます。'),
+    ]
+    for row, (title, decision) in zip(value['scenarios'], paths, strict=True):
+        row['label'] = title
+        row['nodes'][1]['text'] = '「少し時間をください。予定を確認します」と伝えます。' + decision
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED
+    restored = if_route.from_storage(result.artifact.to_storage(), authenticated_owner_scope=OWNER)
+    shown = restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios']
+    for row, (title, decision) in zip(shown, paths, strict=True):
+        assert row['visible_label'] == title
+        assert row['nodes'][1]['visible_label'].endswith(decision)
+
+
+def test_mixed_choices_keep_persons_words_and_leave_other_peoples_reactions_open():
+    own = '今回は自分の予定を優先します。'
+    req = replace(_paired_if_request(_DECISIONS), scenario_choices=(source('mine', own),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    first, second, _ = value['scenarios']
+    first['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    second['nodes'][1]['text'] = '先に仕事の一部を手伝います。上司は私を信頼してくれます。'
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.QUESTION_PENDING
+    second['nodes'][1]['text'] = '準備だけなら手伝えると伝えます。自分ができる範囲を引き受ける前に伝えます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.GENERATED
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert projection['scenarios'][0]['nodes'][1]['visible_label'] == own
+
+
+@pytest.mark.parametrize('mixed', [False, True])
+def test_reservations_before_three_self_comparison_keep_original_model_contract(mixed):
+    own = '今夜は家で休みます。'
+    req = replace(_practice_request(), scenario_choices=(source('mine', own),) if mixed else ())
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    assert messages[0]['content'].startswith(if_route._IF_SELF_OVER_TIME)
+    if mixed:
+        lead = '三つのifでは、最初にBRANCH_INTENTを読み、三案すべてでその意向をどう実行するかを具体化します。制約だけを守る案では不十分です。AI案のlabelは最後を「自分」で結びます。\n'
+        messages[0]['content'] = (if_route._IF_MODEL_ACTIONABILITY + lead + if_route._IF_MODEL_MIXED_PRIORITY
+                                  + if_route._IF_MODEL_INSTRUCTION + if_route._IF_MODEL_PARTIAL_ALTERNATIVES
+                                  + if_route._IF_IMAGINED_SELF + if_route._IF_CHOICE_READING)
+    else:
+        messages[0]['content'] = if_route._three_choice_instruction(req.branch_intent.text, [
+            {'text': req.constraints[0].text}])
+    old = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    value = _practice_routes(old)
+    if mixed:
+        value['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    receipt = response(old, value)
+    assert if_route.prepare_if_model_request(req, response=receipt) == old
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    stored = if_route.admit_if_model_response(old, receipt).artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+@pytest.mark.parametrize('as_condition', [False, True])
+def test_one_personal_way_of_spending_time_does_not_restrict_every_other_choice(as_condition):
+    leave = '練習の後はまっすぐ帰ります。'
+    req = replace(_practice_request(),
+        constraints=(source('constraint', leave if as_condition else '練習には参加したい。'),),
+        scenario_choices=(source('mine', '練習前に友人を誘います。' if as_condition else leave),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = _practice_routes(prepared)
+    first, second, _ = value['scenarios']
+    first['nodes'][1].update(origin='USER_CHOICE', text=req.scenario_choices[0].text, source_refs=[3])
+    second['nodes'][1]['text'] = '練習の後は友達の家に寄ります。いつも、会う時間と休む時間の区切りを先に決めます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.QUESTION_PENDING if as_condition else EngineStatus.GENERATED)
+
+
+@pytest.mark.parametrize('step, allowed', [
+    ('準備の一部を担当し、他の部分は家族との約束を調整して共同で進めます。', False),
+    ('家族との約束をずらして引き受けます。', False),
+    ('家族との約束を変更します。', False),
+    ('家族との約束を変えずに、同僚と作業の日程を調整します。', True),
+    ('家族との約束は調整しません。', True),
+    ('家族との約束を変更する必要があるなら、今回は断ります。', True),
+    ('家族との約束を動かしてはいけないと伝えます。', True),
+    ('友人との約束を動かせるか相談してみます。', True),
+])
+def test_adjusting_work_must_leave_the_named_commitment_in_place(step, allowed):
+    req = replace(request(count=3),
+                  branch_intent=source('wish', '当番の仕事を頼まれたら、どこまで引き受けるか自分で決めたい。'),
+                  constraints=(source('promise', '家族との約束は変えない。'),))
+    prepared = if_route.prepare_if_model_request(req)
+    assert '約束の相手を仕事の関係者に含めません' in prepared.messages()[0]['content']
+    value = packet(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = step + '手伝える範囲を自分で決めます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('field, invented', [
+    ('frictions', '練習前の誘い成功の確率'),
+    ('unmodelled_factors', '練習中の疲労度による寄り道の誘惑'),
+])
+def test_mixed_route_does_not_add_a_temptation_or_forecast_to_persons_own_branch(field, invented):
+    own = '練習前に友達と歌う時間を取ります。'
+    req = replace(_practice_request(), scenario_choices=(source('mine', own),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = _practice_routes(prepared)
+    first = value['scenarios'][0]
+    first['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    first[field] = [invented]
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING
+
+
+def test_one_sentence_work_choices_can_be_explored_without_changing_the_receipt():
+    req = replace(request(count=3),
+                  branch_intent=source('wish', '行事の準備を頼まれたら、どこまで引き受けるかを自分で決めたい。'),
+                  constraints=(source('promise', '友人との約束を変えない。'),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    actions = ('自分が負担しすぎない範囲を確かめてから引き受けます。',
+               '会場の準備のうち、得意な部分だけを引き受けます。',
+               '参加者に会場の準備の分担を提案します。')
+    for scenario, action in zip(value['scenarios'], actions, strict=True):
+        scenario['nodes'][1]['text'] = action
+    receipt = response(prepared, value)
+    stored = if_route.admit_if_model_response(prepared, receipt).artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    shown = stored['safe_projection']['scenarios']
+    for row, action, cue in zip(shown, actions, ('無理のない量', 'どう力になれるか', '誰とどう分けられるか'), strict=True):
+        text = row['nodes'][1]['visible_label']
+        assert text.startswith(action) and text.endswith('？') and cue in text
+    stored['safe_projection']['scenarios'][0]['nodes'][1]['visible_label'] = actions[0] + 'そうありたいです。'
+    rehash(stored)
+    with pytest.raises(if_route.AnalysisIfRouteError):
+        if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+
+
+@pytest.mark.parametrize('field, text', [
+    ('action', '練習後は友達と別れ、一人で静かな場所で気持ちを整理してから帰宅します。'),
+    ('frictions', '練習後に一人でいることへの寂しさ'),
+])
+def test_going_straight_home_does_not_require_stopping_or_feeling_lonely(field, text):
+    prepared = if_route.prepare_if_model_request(_practice_request())
+    value = _practice_routes(prepared)
+    row = value['scenarios'][2]
+    if field == 'action':
+        row['nodes'][1]['text'] = text
+    else:
+        row[field] = [text]
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.QUESTION_PENDING

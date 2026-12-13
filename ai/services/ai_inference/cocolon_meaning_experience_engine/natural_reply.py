@@ -4295,9 +4295,11 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if isinstance(detail, dict) and detail.get('daily'):
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
-        if detail['task'] and re.fullmatch(_CHOICE_PAST, detail['act']):
-            who = detail['person'] + 'から' if detail['person'] else ''
+        if detail['task']:
+            when = detail['request_date'] + '、' if detail['request_date'] else ''
+            who = when + (detail['person'] + 'から' if detail['person'] else '')
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
+        if detail['task'] and re.fullmatch(_CHOICE_PAST, detail['act']):
             if detail['occasion']:
                 scene = f"{who}{detail['occasion']}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
             else:
@@ -4315,8 +4317,6 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
             outing = _INVITATION_DECISION.fullmatch(event)
             scene = outing_choice(outing) if outing else event
         elif detail['task']:
-            who = detail['person'] + 'から' if detail['person'] else ''
-            how = detail['weighed'] + '末に' if detail['weighed'] else ''
             scene = f"{who}{detail['occasion'] or ''}{detail['task']}を頼まれて、{how}{event.removeprefix(detail['task'] + 'を')}"
         else:
             scene = (detail['weighed'] + '末に、' if detail['weighed'] else '') + event
@@ -9010,13 +9010,14 @@ def premium_decision_text(request, prepared):
                         verb = verb.removesuffix(suffix) + plain
                         break
             different = limit['condition'] + ('、' if limit['schedule'] else '') + verb
-            text += f'{different}のですね。'
             if steps[-1] == 'prior_commitment' and (match := _PRIOR_COMMITMENT.fullmatch(answers[2])):
                 choice = {'断ります': '断る', '引き受けます': '引き受ける'}.get(match['choice'], match['choice'])
                 choice = choice.removesuffix('します') + 'する' if choice.endswith('します') else choice
                 requester = event[2]['person']
+                text += f'{different}と伺いました。'
                 text += f'もし{requester}からの同じ依頼が先約と重なったら、{choice}'
                 text += 'と思っているのですね。' if match['tentative'] else 'というお考えも伝わってきました。'
+                text += _decision_follow(fields, reason, different_choices=True)
             elif steps[-1] in ('criterion', 'prior_commitment'):
                 value = _DECISION_VALUE.fullmatch(answers[2])
                 if not value:
@@ -9038,6 +9039,8 @@ def premium_decision_text(request, prepared):
                             f'{different}というお話から、{priority}お気持ちも伝わってきました。')
                 else:
                     text += f'そこには、{priority}お気持ちがあるのですね。'
+            else:
+                text += f'{different}のですね。'
     return earlier + text
 
 
@@ -9054,6 +9057,23 @@ def preserve_premium_decision(reply, request, prepared):
 def _receive_daily_reason(event, reason):
     # Keep the topic in e.g. 週末の旅行は見送る, without doubling は.
     return f'{reason}から、{event}のですね。'
+
+
+def _decision_follow(original, reason, *, different_choices=False):
+    """A reason for a choice need not be the cause of the selected emotion."""
+    if re.search(r'不安|心配|うれし|嬉し|悲し|寂し|怖[いかく]|腹が立|落ち着|安心', reason):
+        return ''
+    if original.get('emotions') == ['喜び']:
+        degree = _selected_emotion_degree(original, '喜び')
+        feeling = {'とても': '大きな喜び', '少し': '少しの喜び', '': '喜び'}[degree]
+        return f'そう決めた理由と{feeling}を一緒に聞かせてもらえて、Emlisもうれしいです。'
+    if original.get('emotions') == ['不安']:
+        degree = _selected_emotion_degree(original, '不安')
+        feeling = {'とても': '強い不安', '少し': '少しの不安', '': '不安'}[degree]
+        if different_choices:
+            return f'今回の{feeling}も、Emlisは心に留めています。'
+        return f'そう決めた理由も、今回の{feeling}も、Emlisに伝わりました。'
+    return ''
 
 
 def _choice_after_question(original, question, draft, answer=None, *, combined=False):
@@ -9078,8 +9098,9 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                     return text
             reason = authored_decision_reason(answer)
             if reason:
+                follow = _decision_follow(original, reason) if combined else ''
                 if isinstance(decision[2], dict) and decision[2].get('daily'):
-                    return _receive_daily_reason(decision[0], reason)
+                    return _receive_daily_reason(decision[0], reason) + follow
                 outing = _INVITATION_DECISION.fullmatch(decision[0])
                 if outing:
                     focus = outing_choice(outing)
@@ -9087,8 +9108,8 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                     feeling = _decision_feeling(original) if combined else None
                     return text + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
                 if reason.endswith('だ'):
-                    return f'{reason}から、{decision[0]}のですね。'
-                return f'{decision[0]}のは、{reason}からなのですね。'
+                    return f'{reason}から、{decision[0]}のですね。' + follow
+                return f'{decision[0]}のは、{reason}からなのですね。' + follow
             reflection = re.fullmatch(
                 r'今(?:思えば|振り返ると|考えると)[、，,]?([^「」『』。！？!?、，,\r\n]{2,58}(?:ほしかった|欲しかった|たかった))(?:です)?[。．.]?',
                 answer)

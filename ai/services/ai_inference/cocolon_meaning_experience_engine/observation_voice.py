@@ -107,6 +107,10 @@ _APPRAISAL = re.compile(
     r'(?:なあ?|なぁ|んです|のです)?[。！]?')
 _DECIDED = re.compile(
     r'ことにし(?:た|ました)|決(?:め|まっ|定|心|断)|申し込(?:んだ|みました)|(?:応募|出品|参加|申請)し(?:た|ました)|やめ(?:た|ました)')
+_OPEN_WISH = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?P<aim>[^はがも。！？、，,「」『』\s]{1,48}たい)(?:んです)?(?:けど|けれども?)[、，,]?'
+    r'(?P<still>まだ|今も)?(?P<state>迷って|ためらって|悩んで)(?:い?る|います)[。．.]?')
 
 
 def unresolved_wish(source):
@@ -117,10 +121,29 @@ def unresolved_wish(source):
     current = source.get('current', {})
     words = _top_level_text(current.get('memo') or '') or ''
     action = _top_level_text(current.get('memo_action') or '') or ''
+    if _open_wish(current):
+        return True
     wish = re.search(r'たい(?:という)?(?:気持ち|思い)(?:は|も|が)ある(?:けど|けれど|が)', words)
     return bool(wish and not _DECIDED.search(words + '\n' + action)
                 and not re.search(r'(?:と言|と話|と聞|らしい|ようだ|そうだ|とのこと)', words[wish.end():])
                 and re.search(r'勇気が(?:い|要)[るり]|迷って|ためら|躊躇|気が引け|不安|自信がな', words[wish.end():]))
+
+
+def _open_wish(current):
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    wish = _OPEN_WISH.fullmatch((current.get('memo') or '').strip())
+    if not wish:
+        return None
+    action = (current.get('memo_action') or '').strip().removesuffix('。')
+    if action and (not _bounded_structural_action_endpoint(action)
+                   or not re.search(r'を(?:読んだ|(?:見|調べ|印刷し|検索し|確認し|保存し|メモし)た)$', action)
+                   or _DECIDED.search(action) or re.search(r'ことに|決意|ので|ため|から|ように|たい|たく', action)):
+        return None
+    # The terminal たい is the explicit wish, not a factual action.
+    if source_context_allows_finite_hints(wish['aim'].removesuffix('たい'), action):
+        return wish
 
 
 def _appraisal(source):
@@ -169,13 +192,130 @@ def _source_reception(source):
     return '今のお気持ちを聞かせてくださって、ありがとうございます。'
 
 
+_PERSONAL_CONCERN = re.compile(
+    r'(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?'
+    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48}(?:が|か))[、，,]?'
+    r'(?P<degree>少し|ちょっと|とても|すごく|かなり)?(?P<feeling>心配|不安)(?:です|だ)?')
+_OTHER_EXPECTATION = re.compile(
+    r'(?P<person>妹|弟|姉|兄|母|父|娘|息子|友達|友人|友だち|同僚|先輩|後輩|先生|上司|家族|子ども)は[、，,]?'
+    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48})が楽しみ'
+    r'(?:だ|です)?(?P<reported>と(?:言って|話して)(?:いた|いました))?')
+_RELATIVE_ADDRESS = {'妹': '妹さん', '弟': '弟さん', '姉': 'お姉さん', '兄': 'お兄さん',
+                     '父': 'お父さん', '母': 'お母さん', '息子': '息子さん', '娘': '娘さん',
+                     '子ども': 'お子さん', '友達': 'お友達', '友だち': 'お友だち', '友人': 'ご友人',
+                     '同僚': '同僚の方', '先輩': '先輩の方', '後輩': '後輩の方', '上司': '上司の方',
+                     '家族': 'ご家族'}
+_DIRECT_CONCERN = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?P<when>今は|今も|今日は|今日も|今朝は|昨日は)?[、，,]?'
+    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48}(?:できる|間に合う|届く|終わる|間に合った|話せる)か)?[、，,]?'
+    r'(?P<degree>少し|ちょっと|とても|すごく|かなり)?(?P<feeling>心配|不安)'
+    r'(?P<past>だった|でした|です|だ)?[。．.]?')
+
+
+def _wrong_degree(magnitude, visible):
+    if magnitude in ('とても', 'すごく', 'かなり'):
+        return re.search(r'(?:少し|小さな|ちょっと|わずか)(?:の|な)?(?:不安|心配)', visible)
+    if magnitude in ('少し', 'ちょっと'):
+        return re.search(r'(?:強い|大きな|とても|すごく|かなり)(?:不安|心配)', visible)
+    return False
+
+
+def separate_concern(current, text, *, comparison=None):
+    """Two named speakers, a single concern and optionally a separate deed.
+
+    A timetable being checked, for example, does not establish why it was
+    checked. A preceding graph entry speaks only to the strength, not the
+    topic or the continuity of that concern.
+    """
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    if current.get('emotions') != ['不安']:
+        return None
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or not isinstance(details[0], dict) or details[0].get('type') != '不安':
+        return None
+    strength = details[0].get('strength')
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}.get(strength)
+    if degree is None:
+        return None
+    visible = _top_level_text(text) or ''
+    if not visible.strip() or re.search(r'とは限ら|わけでは|とは言え|と決めつけ|かどうかは', visible):
+        return None
+    memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if not action and comparison is None and (direct := _DIRECT_CONCERN.fullmatch(memo)):
+        topic = direct['topic'] or ''
+        magnitude = direct['degree'] or degree
+        if (not source_context_allows_finite_hints(topic)
+                or not (_wrong_degree(magnitude, visible)
+                        or re.search(r'自信がないから|からなのですね|責任感|心配り', visible))):
+            return None
+        prefix = (direct['when'] or '') + (topic + '、' if topic else '')
+        past = direct['past'] in ('だった', 'でした')
+        ending = 'だったのですね。' if past else 'なのですね。'
+        return (prefix + magnitude + direct['feeling'] + ending
+                + 'そのお気持ちを、Emlisは大切に受け止めています。')
+    if '楽しみ' not in memo + action:
+        return None
+    parts = re.split(r'[。\n]\s*', memo)
+    if len(parts) == 1 and action:
+        parts.append(action)
+        action = ''
+    if len(parts) != 2 or (action and (not _bounded_structural_action_endpoint(action)
+            or re.search(r'ので|ため|から|ように|たい|たく|不安|心配|楽しみ|は|も|が', action))):
+        return None
+    author, other = _PERSONAL_CONCERN.fullmatch(parts[0]), _OTHER_EXPECTATION.fullmatch(parts[1])
+    if not author or not other:
+        author, other = _PERSONAL_CONCERN.fullmatch(parts[1]), _OTHER_EXPECTATION.fullmatch(parts[0])
+    if not author or not other or not source_context_allows_finite_hints(author['topic'], other['topic'], action):
+        return None
+    if re.search(r'自分|私|わたし|僕|俺|うちの|不安|心配|楽しみ|ため|ので', author['topic'] + other['topic']):
+        return None
+    person = _RELATIVE_ADDRESS.get(other['person'], other['person'])
+    report = 'だと話していて' if other['reported'] else 'で'
+    concern = author['topic'] + ('、' if author['topic'].endswith('か') else '')
+    opening = (f'{person}は{other["topic"]}が楽しみ{report}、'
+               f'ご自身は{concern}{author["degree"] or degree}{author["feeling"]}なのですね。')
+    follow = f'その{author["feeling"]}が少しでも和らぐよう、Emlisも願っています。'
+    if comparison is not None:
+        # Only replace the matching original-only reply, never an answer
+        # or another observation that carries independent information.
+        if (text != opening + follow or author['degree'] or comparison.get('previous_day_id')
+                or comparison['current'] != {'不安': strength} or set(comparison['previous']) != {'不安'}):
+            return None
+        prior = comparison['previous']['不安']
+        levels = ('weak', 'medium', 'strong')
+        if prior not in levels or prior == strength:
+            return None
+        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+        if levels.index(strength) > levels.index(prior):
+            return opening + f'{period}よりも、今回は強い不安が伝わってきます。' + follow
+        return opening + f'{period}と比べると、今回は不安が弱めでしたね。' + follow
+    mismatch = _wrong_degree(author['degree'] or degree, visible)
+    motive = re.search(r'しようと|心配り|距離感|思いやり|慎重|ために|を[想思]って|かけたくない|整理し|抱えながら|感じながら', visible)
+    misplaced = ('楽しみ' in visible and not any(name in visible for name in (person, other['person']))) or re.search(
+        rf'(?:あなた|ご自身)[はが][^。！？、]{{0,50}}楽しみ|(?:{person}|{other["person"]})[はが][^。！？、]{{0,50}}(?:不安|心配)', visible)
+    if mismatch or misplaced or motive or not re.search(r'心配|不安', visible):
+        return opening + follow
+    return None
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
     current = source.get('current', {})
     polite = polite_text(text)
+    if initial and not any(source.get(field) for field in (
+            'current_answers', 'past_user_records', 'interpretation_corrections', 'user_frame_feedback')):
+        received = separate_concern(current, text)
+        if received:
+            return received
     if initial and unresolved_wish(source):
         unsupported = _unwritten_conclusion(text, current)
+        if unsupported and not source.get('past_user_records') and (wish := _open_wish(current)):
+            return (f'{wish["aim"]}一方で、{wish["still"] or ""}{wish["state"]}いるのですね。'
+                    'どちらのお気持ちも、Emlisは大切に受け止めています。')
         if unsupported or not polite or 'より' not in text:
             comparison = _appraisal(source)
             if comparison:

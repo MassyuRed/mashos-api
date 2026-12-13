@@ -591,7 +591,8 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
                     and re.search(r'[一-龥々][ぁ-ん]{0,6}たい(?:です)?\Z', word)
                     and not _REFERENCE.search(word) and not _has_unread_explicit_account_scope(word)
                     and not _OMITTED_LEXICAL_SCOPE.search(word))
-    if (not text or (not (short_label or literal_wish) and re.search(r'[。！？!?]', text))
+    emphasized = ('!' in text or '！' in text) and _emphatic_diary_line(text)
+    if (not text or (not (short_label or literal_wish or emphasized) and re.search(r'[。！？!?]', text))
             or not any(character.isalpha() for character in text)
             or any(character in text for character in '\r\n「」『』"“”')
             or _DEICTIC.search(text) or _DEPENDENT_START.search(text)
@@ -1208,6 +1209,16 @@ def _complete_personal_reflection(words):
         _DIARY_FUTURE_DELIBERATION, _DIARY_PRESENT_DOUBT, _DIARY_RECALL, _DIARY_PAST_ALTERNATIVE))
 
 
+# In a present-tense wish the writer can name the current place or
+# moment without telling us where or when it is. This is deliberately
+# limited to one entire thought, with no other field to resolve it from.
+_WISH_DURATION = r'(?:(?:もう)?(?:少し|ちょっと)(?:だけ)?|ずっと)'
+_PRESENT_WISH = re.compile(
+    rf'(?:(?:(?:{_WISH_DURATION}[、，,]?)?ここに|ここに{_WISH_DURATION})(?:い|居)たい(?:です|な[あぁ]?)?'
+    r'|この(?:時間|ひととき|瞬間)が(?:ずっと|もっと|もう少し)?'
+    r'(?:続けば|続いたら|続くと)(?:いい|良い)(?:のに|な[あぁ]?))')
+
+
 def _personal_reflection_source(source):
     # A line break in the memo cannot turn the rest into a separate action.
     from cocolon_meaning_experience_engine.piece_source import _saved_field_bounds
@@ -1217,7 +1228,9 @@ def _personal_reflection_source(source):
         _, parts, fields = _saved_field_bounds(source)
     except PieceContractError:
         return False
-    return fields[0][0] == 'memo' and _complete_personal_reflection(parts[0].strip().removesuffix('。'))
+    words = parts[0].strip().removesuffix('。')
+    return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
+        or (len(fields) == 1 and bool(_PRESENT_WISH.fullmatch(words))))
 
 
 def _dated_negative_impression(text):
@@ -1312,11 +1325,73 @@ _DIARY_INTENT = re.compile(
     rf'{_PLAN_WHEN}{_PLAN_HOW}?[一-龥々][ぁ-ん]{{0,4}}[えいけげせてねべめれ]よう(?:かな)?')
 
 
+def _emphatic_diary_line(text):
+    """An exclamation run can end an already complete feeling or event."""
+    from piece_v2_expression import _REFERENCE
+
+    # A lone ! remains on the regular authoring path. Never collapse the
+    # writer's punctuation, finish a fragment or infer a following plan.
+    match = re.fullmatch(r'([^。！？!?]+)[！!]{2,3}([^。！？!?]+。)?', text)
+    if (not match or _REFERENCE.search(text) or _DIARY_OTHER_VOICE.search(text)
+            or re.search(r'何|誰|なに|だれ|なんで', text)):
+        return False
+    event, following = match.groups()
+    return bool((not following or _complete_single_thought(following))
+                and (_SHORT_MEMO_STATE.fullmatch(event) or _DIARY_PAST.search(event))
+                and _short_memo_written_argument(event + '。', thought=True, memo_only=True))
+
+
+_DIARY_CONTRACTED_RESULT = re.compile(
+    r'[一-龥々][ぁ-ん]{0,6}(?<![はがもをにへとで])(?:ちゃ|[いん]じゃ)'
+    r'(?:う|った|います|いました)(?:な[ぁあ]?)?\Z')
+_DIARY_VALUE = re.compile(
+    r'[一-龥々ァ-ヴー]{1,24}[もがは]' + _SHORT_MEMO_DEGREE +
+    r'(?:大切|大事|必要|好き|苦手|嫌い|大変|幸せ)(?:だ|だった|じゃない|ではない)\Z')
+_DIARY_ECHO_STATE = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + _SHORT_MEMO_DEGREE +
+    r'(?P<sound>[ぁ-ん]{2,3}|[ァ-ヴ]{2,3})(?P=sound)(?:だ|です|だった|でした)?' + _DIARY_STATE_END)
+_DIARY_SENSATION_TIME = re.compile(
+    rf'(?:{_SHORT_MEMO_INTERVAL})?(?:今朝|朝|昼|夕方|夜|昨日|今日|先週)から(?:ずっと)?[、，,]?')
+_DIARY_PAST_WISH_END = re.compile(r'たかった(?:な[あぁ]?)?\Z')
+_DIARY_ALTERNATIVE_END = re.compile(r'(?:ほう|方)が(?:いい|良い)(?:の)?かな[あぁ]?\Z')
+_DIARY_REFLECTION_END = re.compile(_PLAN_THOUGHT + r'\Z')
+
+
+def _retained_spoken_predicate(line):
+    """Read the predicate inside the writer's qualification, never emit it alone."""
+    if _DIARY_ECHO_STATE.fullmatch(line):
+        return True
+    since = _DIARY_SENSATION_TIME.match(line)
+    if since and _SHORT_MEMO_SENSATION.fullmatch(line[since.end():]):
+        return True
+    alternative = _DIARY_ALTERNATIVE_END.search(line)
+    if alternative:
+        return bool(_DIARY_PAST.search(line[:alternative.start()]))
+    # A trailing と思う scopes a description, not a second event. Read
+    # one level only, and retain all tense, negation and topic wording.
+    thought = _DIARY_REFLECTION_END.search(line)
+    inner = line[:thought.start()] if thought else line
+    if thought and (_DIARY_ASPECT.search(inner) or _DIARY_NEGATIVE.search(inner)
+                    or _SHORT_MEMO_STATE.fullmatch(inner) or _DIARY_VALUE.search(inner)):
+        return True
+    wish = _DIARY_PAST_WISH_END.search(inner)
+    if wish and _SHORT_MEMO_PLAIN_END.search(inner[:wish.start()] + 'たい'):
+        return True
+    # A recurring experience may be followed by the writer's own
+    # reaction. The と is part of the account, not a supplied cause.
+    context, link, reaction = inner.rpartition('と')
+    if link and _DIARY_ASPECT.search(context) and re.fullmatch(
+            r'、?' + _SHORT_MEMO_DEGREE + r'[一-龥々][一-龥々ぁ-ん]{0,6}[うくぐすつぬぶむる]', reaction):
+        return True
+    return bool(_DIARY_CONTRACTED_RESULT.search(inner))
+
+
 def _retained_diary_clause(line):
     # The prefix and suffix must each be complete. Keep the connective,
     # tense, change of feeling, and hedging exactly as written.
     if (_DIARY_PREFERENCE.search(line) or _DIARY_EXCESS.search(line)
-            or _DIARY_INTENT.fullmatch(line) or _DIARY_REALIZATION.fullmatch(line)):
+            or _DIARY_INTENT.fullmatch(line) or _DIARY_REALIZATION.fullmatch(line)
+            or _retained_spoken_predicate(line)):
         return True
     parts = re.split(r'(?:けれども?|けど)[、，,]?[ \t　]*', line, maxsplit=1)
     if len(parts) != 2 or not _SHORT_MEMO_STATE.fullmatch(parts[1]):
@@ -1326,12 +1401,54 @@ def _retained_diary_clause(line):
                 or (before.endswith('なかった') and _DIARY_NEGATIVE.search(before[:-4] + 'ない')))
 
 
+_SELF_EVALUATION = re.compile(
+    r'(?:[うくぐすつぬぶむる]の(?:って|は|も|が)|[一-龥々ぁ-ん]こと(?:って|は|も|が))'
+    r'[、，,]?' + _SHORT_MEMO_DEGREE +
+    r'(?:[一-龥々]{1,5}[ぁ-ん]{0,5}(?:い|かった|くない|くなかった)|好き|苦手|楽しみ|大変)'
+    r'(?:です)?(?:ね|な[あぁ]?)?\Z')
+_STATED_PREFERENCE = re.compile(
+    r'(?:(?:やっぱり|やはり|やっぱ)[、，,]?)?' + _SHORT_MEMO_THOUGHT_TOPIC +
+    r'[一-龥々ァ-ヴー]{1,16}が(?:大?好き|嫌い|得意|苦手)(?:だ|です|だった|でした)?')
+_PREFERENCE_NOW = re.compile(
+    r'(?:好き|苦手|嫌い|楽しみ|不安|心配)だった(?:のに|けど|けれども?|[一-龥々ぁ-んァ-ヴー]{1,22}[はがも])'
+    r'[、，,]?(?:今|いま|最近|今度)[はも](?:けっこう|結構|かなり|少し|ちょっと)?'
+    r'(?:好き|苦手|嫌い|楽しみ|不安|心配)(?:だ|です)?\Z')
+_WISH_PAIR = re.compile(
+    r'(?P<first>[^、，,]{1,40}た(?:い|くない))気持ちもある(?:し|けど|けれども?)?[、，,]?'
+    r'(?P<second>[^、，,]{1,40}た(?:い|くない))気持ちもある')
+_TENTATIVE_EXPERIENCE = re.compile(
+    r'(?:[一-龥々][ぁ-ん]{0,7}|やっ|し|み)(?<![はがもをにへとで])[てで]'
+    r'(?:みよう(?:か|かな[あぁ]?)|も(?:いい|良い)(?:の)?かも(?:しれない)?|い?るのかな[あぁ]?)\Z')
+_SPOKEN_ACCEPTANCE = re.compile(r'(?:ま[あぁ]|もう|ま)[、，,]?(?:いいか|いっか|良いか)(?:な[あぁ]?)?')
+_WEATHER_NOTE = re.compile(r'(?:朝|昼|夕方|夜|昨日|今朝|昨夜)から(?:ずっと)?(?:雨|雪|曇り|晴れ|小雨|大雨)')
+_DAY_INTENTION = re.compile(_PLAN_WHEN + r'(?:のんびり|ゆっくり|じっくり|ごろごろ|ゴロゴロ)しよう(?:かな)?')
+# With an anonymous speaker, keep only a delimited quote, its explicit
+# passive attribution and the response together. Never infer who said it.
+_QUOTED_REACTION = re.compile(
+    rf'「(?:{_REASSURANCE}|気にしないで(?:ね|ください)?)」(?:と|って)言われ'
+    r'(?:た(?:けど|けれども?|のに)|ましたが)[、，,]?' + _SHORT_MEMO_DEGREE +
+    r'(?:引っかか(?:る|ってい?る|ります)|気にな(?:る|ってい?る|ります)|不安が残ってい?る)')
+
+
+def _complete_diary_evaluation(line):
+    # Recognise the whole evaluation before looking for a bare past or
+    # wish. Removing the ending or choosing just one side changes it.
+    if (_SELF_EVALUATION.search(line) or _PREFERENCE_NOW.search(line)
+            or _TENTATIVE_EXPERIENCE.search(line) or _STATED_PREFERENCE.fullmatch(line)):
+        return True
+    pair = _WISH_PAIR.fullmatch(line)
+    return bool(pair and all(_SHORT_MEMO_PLAIN_END.search(w) for w in pair.groups()))
+
+
 def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     """Recognize complete, fully retained prose with no inferred action."""
     from cocolon_meaning_experience_engine.piece_source import _FINITE_RESERVATION_QUESTION
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
+    if standalone and not adjacent and any(form.fullmatch(line) for form in (
+            _PRESENT_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION)):
+        return line
     reflection = standalone and _complete_personal_reflection(line)
     received = standalone and _DIARY_RECEIVED_REASSURANCE.fullmatch(line)
     intention = (standalone and not re.search(r'[何誰]', line) and not _DIARY_OTHER_VOICE.search(line)
@@ -1427,6 +1544,14 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     if (_OMITTED_LEXICAL_SCOPE.search(line) or _has_unread_explicit_account_scope(line)
             or _SHORT_MEMO_BARE_END.search(line)):
         return None
+    if not _DIARY_OUTCOME.search(adjacent):
+        if standalone and _complete_diary_evaluation(line):
+            return line
+        if not standalone and not _DIARY_OTHER_VOICE.search(previous_line) and (
+                _WEATHER_NOTE.fullmatch(line) or _DAY_INTENTION.fullmatch(line)):
+            return line
+    if retain_only and line.endswith('ー') and _SHORT_MEMO_STATE.fullmatch(line[:-1]):
+        return line
     if retain_only and (_retained_diary_clause(line) or _DIARY_PLAIN_REFLECTION.fullmatch(line)
                         or _DIARY_OPEN_PREFERENCE.fullmatch(line)
                         or (previous_line and _DIARY_INTEREST.fullmatch(line))):

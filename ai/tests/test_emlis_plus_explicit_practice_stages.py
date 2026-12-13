@@ -71,15 +71,22 @@ def test_initial_follow_compares_only_two_explicit_attempts_at_the_same_practice
         return await qdb.rpc(name, payload, **kwargs)
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
     pending = run(owner.start(user, parent))
+    if case == 'mixed':
+        # This record also has an open question about a different scene.
+        # No observation is written until the writer answers or skips it.
+        assert pending['state'] == 'AWAITING_ANSWER' and pending['current_observation'] is None
+        assert not calls and not blocked
+        pending = run(owner.action(user, pending['thread_id'], action='skip', expected_revision=pending['revision'],
+                                   question_id=pending['pending_question']['question_id'], idempotency_key='skip-practice'))
     assert blocked and pending['can_retry']
     expected = f'前の記録では{before}ところまで、' + draft if case in {'book', 'pottery'} else draft
     if case == 'mixed':
-        expected = f'前の記録では{before}ところまで、今回は{now}ところまで試したんですね。\n\n' + BOOK_REPLY
+        expected = f'今回は{now}ところまで試したんですね。\n\n' + BOOK_REPLY
     saved = run(owner.action(user, pending['thread_id'], action='retry_response', expected_revision=pending['revision'],
         idempotency_key='save-practice-comparison', operation_id=pending['operation_id']))
     assert saved['current_observation']['text'] == expected
     assert run(owner.get(user, parent))['current_observation'] == saved['current_observation']
-    assert (previous in calls[0][-1]['content']) is (case != 'free')
+    assert (previous in calls[0][-1]['content']) is (case not in {'free', 'mixed'})
     if case == 'book':
         qdb.query('delete from public.emotions where id=$1', [earlier])
         reread = run(owner.get(user, parent))

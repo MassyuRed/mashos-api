@@ -335,6 +335,13 @@ def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claime
     ('来週はどの便を選ぶのですか？', '輪転機の翌朝便にしました', False),
     ('あの案はどなたのですか？', '輪転機の翌朝便にしました', False),
     ('架空の場面ならどの便を選んだのでしょうか？', '輪転機の翌朝便にしました', False),
+    ('「輪転機の翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしました', True),
+    ('「輪転機の翌朝便を選んだ」と書いていましたが、どんな理由からですか？', '輪転機の翌朝便にしました', True),
+    ('「輪転機の翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしたいです', False),
+    ('「輪転機の翌朝便に決めた」と書いていましたが、もし別の日なら何を選びましたか？', '輪転機の翌朝便にしました', False),
+    ('「架空の場面では翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしました', False),
+    ('「輪転機の翌朝便を選びたい」と書いていましたが、どんな理由からですか？', '輪転機の翌朝便にしました', False),
+    ('「輪転機の翌朝便に決めた」という例で、何が決め手になりましたか？', '輪転機の翌朝便にしました', False),
 ])
 def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(authored, question, option, admitted):
     action = '私は提出期限を手伝いの時間より優先し、' + option + '。'
@@ -891,7 +898,9 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     '別の日はどの便を選びましたか？',
     '別の日はどの便を選んだのですか？',
     '別の日はどの便を選んだのでしょうか？',
-], ids=['polite-past', 'explanatory-past', 'reflective-past'])
+    '「活字の夕方便に決めました」と書いていましたが、そのとき、何が決め手になりましたか？',
+    '「活字の夕方便にすることにした」と書いていましたが、そう決めたのは、どんな理由からですか？',
+], ids=['polite-past', 'explanatory-past', 'reflective-past', 'cited-choice', 'cited-reason'])
 def test_repeated_reflection_answers_keep_each_supported_priority_choice(
         saved_map_source, monkeypatch, followup, later_question):
     db, rpc, _, originals, _ = saved_map_source

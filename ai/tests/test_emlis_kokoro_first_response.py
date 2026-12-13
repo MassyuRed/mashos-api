@@ -350,6 +350,15 @@ def test_first_selection_only_reply_uses_eligible_comparison_for_its_voice(
     }
     assert created['state'] == ('AWAITING_ANSWER' if has_question else 'COMPLETED')
     assert created['issued_count'] == int(has_question)
+    if has_question:
+        assert not calls and created['current_observation'] is None
+        assert run(service.get(user, parent)) == created
+        assert not any(item['kind'] == 'OBSERVATION' for item in run(service.store.read(user, input_id=parent))['events'])
+        created = run(service.action(user, created['thread_id'], action='skip',
+            expected_revision=created['revision'], idempotency_key='skip-selection',
+            question_id=created['pending_question']['question_id']))
+        assert created['state'] == 'COMPLETED'
+        expected = None  # The first skip receives only the current recording.
     observation = created['current_observation']
     stored = run(service.store.read(user, input_id=parent))
     event = next(item['payload'] for item in stored['events'] if item['kind'] == 'OBSERVATION')
@@ -502,37 +511,36 @@ def test_two_days_of_recorded_joy_keep_the_current_reception_and_question(
     saved = run(service.start(user, parent))
     assert saved['state'] == ('COMPLETED' if written_reason else 'AWAITING_ANSWER')
     assert saved['issued_count'] == int(not written_reason)
-    expected = current_only
-    if comparison_text:
-        follow = ('発表会の会場を予約できたことがうれしいんですね。Emlisも一緒に喜んでいます。'
-                  if written_reason else '今回の「今日はうれしいです」という気持ちも聞かせてもらえて、Emlisはうれしいです。')
-        expected = f'{comparison_text}\n{follow}'
-    assert saved['current_observation']['text'] == expected
     assert run(service.get(user, parent)) == saved
-    for witness in related:
-        witness['is_secret'] = True
-        reopened = run(service.get(user, parent))
-        assert reopened['current_observation'] == {**saved['current_observation'], 'text': current_only}
-        assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
-        witness['is_secret'] = False
-    assert len(calls) == 1
     if written_reason:
+        follow = '発表会の会場を予約できたことがうれしいんですね。Emlisも一緒に喜んでいます。'
+        expected = f'{comparison_text}\n{follow}' if comparison_text else current_only
+        assert saved['current_observation']['text'] == expected
+        for witness in related:
+            witness['is_secret'] = True
+            reopened = run(service.get(user, parent))
+            assert reopened['current_observation'] == {**saved['current_observation'], 'text': current_only}
+            assert reopened['pending_question'] == saved['pending_question'] and reopened['revision'] == saved['revision']
+            witness['is_secret'] = False
+        assert len(calls) == 1
         return
+    assert saved['current_observation'] is None and not calls
     finished = run(service.answer(user, saved['thread_id'], question_id=saved['pending_question']['question_id'],
                                   expected_revision=saved['revision'], idempotency_key='reply-with-comparison',
                                   answer_text=answer_text))
-    expected_answer = (f'{answer_reply}\n\n{comparison_text}' if comparison_text and period != 'edited-during-answer'
-                       else answer_reply)
+    if period == 'edited-during-answer':
+        # The first chart read now happens after answering. Only the earlier
+        # same-day entry is still available.
+        comparison_text = '同じ日の前の記録にも喜びを残していましたね。'
+    expected_answer = f'{answer_reply}\n\n{comparison_text}' if comparison_text else answer_reply
     assert finished['state'] == 'COMPLETED' and finished['issued_count'] == 1
     assert finished['current_observation']['text'] == expected_answer
     assert run(service.get(user, parent)) == finished
-    if period == 'edited-during-answer':
-        return
-    for witness in related:
+    for witness in (row for row in related if not row['is_secret']):
         witness['is_secret'] = True
         assert run(service.get(user, parent))['current_observation']['text'] == answer_reply
         witness['is_secret'] = False
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('action', ['answer', 'skip'])
@@ -556,7 +564,7 @@ def test_plus_uses_a_repeated_emotion_after_an_answer_when_the_opening_had_no_co
     service.kokoro_comparison_source = kokoro.build_emlis_kokoro_comparison
     opened = run(service.start(user, parent))
     assert opened['state'] == 'AWAITING_ANSWER'
-    assert '前の記録' not in opened['current_observation']['text']
+    assert opened['current_observation'] is None and not calls
     if action == 'skip':
         skipped = run(service.action(user, opened['thread_id'], action='skip',
             expected_revision=opened['revision'], idempotency_key='skip-with-older-selection',
@@ -575,7 +583,7 @@ def test_plus_uses_a_repeated_emotion_after_an_answer_when_the_opening_had_no_co
     reopened = run(service.get(user, parent))
     assert reopened['revision'] == final['revision']
     assert reopened['current_observation'] == {**final['current_observation'], 'text': body}
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('opening_question', [False, True])
@@ -619,8 +627,15 @@ def test_anxiety_reception_keeps_a_same_day_calm_selection_separate_from_the_wri
     saved = run(service.start(user, parent))
     assert saved['state'] == ('AWAITING_ANSWER' if opening_question else 'COMPLETED')
     assert saved['issued_count'] == int(opening_question)
+    if opening_question:
+        assert saved['current_observation'] is None and not calls
+        assert run(service.get(user, parent)) == saved
+        saved = run(service.action(user, saved['thread_id'], action='skip',
+            expected_revision=saved['revision'], idempotency_key='skip-calm',
+            question_id=saved['pending_question']['question_id']))
+        assert saved['state'] == 'COMPLETED'
     expected = base
-    if calm in rows:
+    if not opening_question and calm in rows:
         expected = ('同じ日の前の記録では平穏、今回は不安を選んでいましたね。\n'
                     '穏やかさも、今回「少し不安だった」と書いてくれた気持ちも、Emlisは大事に受け止めています。')
     assert saved['current_observation']['text'] == expected

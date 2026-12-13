@@ -29,6 +29,9 @@ from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_re
     ('もう寝たいな', '', 'もう寝たいな'),
     ('明日ゆっくり休もう', '', '明日ゆっくり休もう'),
     ('早く寝ようと思う', '', '早く寝ようと思う'),
+    ('やっと終わった！！', '', 'やっと終わった！！'),
+    ('楽しかった！！', '', '楽しかった！！'),
+    ('楽しかった！！次も行きたい。', '', '楽しかった！！次も行きたい。'),
     ('今夜は寝たいな', '', '今夜は寝たいな'),
     ('少し休もうかな', '', '少し休もうかな'),
     ('明日は休もうと思ってる', '', '明日は休もうと思ってる'),
@@ -72,6 +75,13 @@ def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
     ('それを読む', ''),
     ('それを読みたい。', ''),
     ('明日どこに行きますか', ''),
+    ('何が嬉しかった！！', ''),
+    ('それを見た！！', ''),
+    ('やり終えた！！次は。', ''),
+    ('今日は楽しかった！？', ''),
+    ('友人の田中さんが嬉しかった！！', ''),
+    ('明日も頑張ろう！！', ''),
+    ('うれしかった！！', '手紙を読んだ。'),
     ('友人の田中さんに連絡した', ''),
     ('test@example.test', ''),
     ('password=example-value', ''),
@@ -2445,4 +2455,41 @@ def test_reflective_diary_keeps_memory_intention_and_open_questions(
 def test_reflective_diary_rejects_a_new_speaker_answer_or_event(
         saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', [
+    'ひとりでいる時間も大事だと思う。',
+    '夜になると色々考えちゃう。',
+    'もっと上手く伝えたかったなあ。',
+    '忙しい日が続いてる。少し休んだほうがいいのかな。',
+    '雨の音を聞いていると落ち着く。',
+    'ちょっとずつだけど、前に進んでると思う。',
+    '久しぶりに朝から体が軽い。',
+    '仕事が終わった。もうくたくた…',
+])
+def test_written_diary_predicate_keeps_the_whole_qualification(
+        saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('ひとりでいる時間も大事だと思う。', '', ['ひとりでいる時間だけが大事だ。']),
+    ('夜になると色々考えちゃう。', '', ['夜になると色々考えちゃった。']),
+    ('もっと上手く伝えたかったなあ。', '', ['もっと上手く伝えたいなあ。']),
+    ('忙しい日が続いてる。少し休んだほうがいいのかな。', '', ['忙しい日が続いてる。少し休む。']),
+    ('雨の音を聞いていると落ち着く。', '', ['音を聞いていると落ち着く。']),
+    ('ちょっとずつだけど、前に進んでると思う。', '', ['前に進んでる。']),
+    ('久しぶりに朝から体が軽い。', '', ['朝から体が軽い。']),
+    ('仕事が終わった。もうくたくた…', '', ['仕事が終わった。']),
+    ('姉が夜になると色々考えちゃう。', '', None),
+    ('疲れたらそれを食べちゃう。', '', None),
+    ('もっと上手く伝えたかったなあ。', '手紙で伝えた。', None),
+    ('少し休んだほうがいいのかな？', '', None),
+])
+def test_written_diary_predicate_cannot_change_or_complete_the_writers_words(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, action, draft, False,
                                receive_questions=False)

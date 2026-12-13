@@ -3216,3 +3216,52 @@ def test_theme_uses_the_exact_choice_question_when_the_writer_includes_the_targe
     assert calls[-1][1]["body"] == "どちらを選ぶか、何が決め手になりますか？"
     assert result.candidate.text == "確実な選択と自分が試したい選択の間で迷ったとき、どちらを選ぶか、何が決め手になりますか？"
     assert result.candidate.question_key == _theme_position_key("自分の価値観", "risk", "priority")
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("発表の帰りに寂しくなった", "どんなことに寂しさを感じましたか？"),
+    ("久しぶりの再会なのに、少し寂しかった", "どんなことに寂しさを感じましたか？"),
+    ("帰り道はなんだかうれしかったです", "どんなことにうれしさを感じましたか？"),
+    ("今は少し悔しいです", "どんなことに悔しさを感じますか？"),
+    ("みんなといる間はほっとした", "どんなことにほっとしましたか？"),
+    ("発表の後は嬉しくなかった", "嬉しくなかったのは、どんな理由からですか？"),
+])
+def test_records_ask_about_an_explicit_feeling_instead_of_an_action(quote, expected):
+    draft = "どういう理由で、そうしたのですか？"
+    rows = material(source(quote + "。"))
+    result, calls = run(rows, ask(quote=quote), draft)
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{expected}"
+    assert calls[-1][1]["question"] == result.candidate.text
+    assert result.candidate.receipt["source_id"] == RECORD_ID
+    assert not run(rows, ask(quote=quote), draft, reading={"verdict": "reject"})[0].candidate
+
+
+def test_record_feeling_question_keeps_the_original_speaker_and_known_reason():
+    text = "帰り道に少し寂しかった"
+    draft = "そうしたのはなぜですか？"
+    for note, action, reason in (
+        ("先輩は、" + text + "。", None, "foreign_actor"),
+        (text + "。理由は友達と別れたからです。", None, "known_reason"),
+        (text + "。", text + "。理由は友達と別れたからです。", "known_reason"),
+    ):
+        result, calls = run(material(source(note, action=action)), ask(quote=text), draft)
+        assert result.plan_rejection_reason == reason and len(calls) == 1
+
+    # A partial citation must not turn a denial or a report into a feeling.
+    for ending in ("とは言っていない。", "と友達が言った。"):
+        result, calls = run(material(source(text + ending)), ask(quote=text), draft, reading={"verdict": "reject"})
+        assert calls[-1][1]["question"].endswith(draft) and result.candidate is None
+
+
+@pytest.mark.parametrize("event,feeling", [
+    ("友人と参加できて、", "とても楽しかった"),
+    ("昔の話を聞いて、", "少し寂しくなった"),
+    ("話を聞いて、", "少しこわかった"),
+    ("間に合って、", "とてもホッとした"),
+    ("会いたかった人に会えて", "本当に嬉しかった"),
+])
+def test_records_do_not_ask_for_a_trigger_already_linked_to_the_feeling(event, feeling):
+    rows = material(source(event + feeling + "。"))
+    for quote in (event + feeling, feeling):
+        result, calls = run(rows, ask(quote=quote), "そうしたのはなぜですか？")
+        assert result.plan_rejection_reason == "known_reason" and len(calls) == 1

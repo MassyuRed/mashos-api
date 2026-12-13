@@ -42,7 +42,8 @@ def saved_map():
 
 
 @pytest.mark.asyncio
-async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(saved_map, monkeypatch):
+@pytest.mark.parametrize('count', [1, 3])
+async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(saved_map, monkeypatch, count):
     rpc = MemoryRpc(saved_map)
     rpc.receive_ack_failure = True
     lookup = AsyncMock(return_value=dict(id=RELEVANT_ID, lane='records', answer_text=RELEVANT_ANSWER,
@@ -58,7 +59,10 @@ async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(sa
 
     async def propose(prepared):
         from ai.tools.serve_emlis_natural_reply import semantic_output_schema, _if_output_schema
-        assert semantic_output_schema(prepared.messages())['properties']['scenarios']['maxItems'] == 1
+        assert semantic_output_schema(prepared.messages())['properties']['scenarios']['maxItems'] == count
+        instruction = prepared.messages()[0]['content']
+        assert '過去の本人回答' in instruction
+        assert ('二文目だけを読み比べて' in instruction) == (count == 3)
         material = json.loads(prepared.messages()[1]['content'])
         for rows in ([], [dict(anchors=['n999'], text='別の場面')], [dict(anchors=['n1'], text=' ')],
                      [dict(anchors=['n1', 'n1'], text='重複')], material['reflection_answers'] * 4):
@@ -75,7 +79,7 @@ async def test_saved_reflection_can_shape_if_condition_and_is_frozen_on_retry(sa
         return response(prepared, proposal)
 
     model = AsyncMock(side_effect=propose)
-    body = request_body(saved_map, count=1)
+    body = request_body(saved_map, count=count)
     with pytest.raises(HTTPException, match='synthetic_ack_lost'):
         await service.create_scenario_set(OWNER, body, model_source=model)
     created = await service.create_scenario_set(OWNER, body, model_source=model)

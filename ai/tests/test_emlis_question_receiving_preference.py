@@ -105,9 +105,19 @@ def test_public_submit_issues_questions_from_the_plan_and_current_input(
     assert response.status_code == 200, response.text
     assert dto['question_limit'] == limit and dto['state'] == ('AWAITING_ANSWER' if issues else 'COMPLETED')
     assert bool(dto['pending_question']) is issues
-    assert dto['current_observation']['text'] == BODY
     stored = run(owner.store.read(user, input_id=response.json()['id']))
     assert bool([event for event in stored['events'] if event['kind'] == 'QUESTION']) is issues
+    if issues:
+        # The production owner postpones the only observation until the
+        # answer or skip. The legacy preference must not bypass this.
+        assert not calls and dto['current_observation'] is None
+        assert not any(e['kind'] == 'OBSERVATION' for e in stored['events'])
+        dto = run(owner.action(user, dto['thread_id'], action='skip', expected_revision=dto['revision'],
+                               question_id=dto['pending_question']['question_id'], idempotency_key='skip-public'))
+    assert dto['state'] == 'COMPLETED'
+    assert dto['current_observation']['text'] == BODY
+    assert [e['text'] for e in dto['timeline'] if e['kind'] == 'OBSERVATION'] == [BODY]
+    assert run(owner.get(user, response.json()['id'])) == dto
     assert len(calls) == 1
 
 

@@ -35,13 +35,16 @@ EXPECTATION = '演奏会に誘われたときも司会を頼まれたときも�
     ('free', MUSIC + 'ひとりぼっちになったようだった。', '', '', LONELINESS, None),
     ('free', MUSIC, 'その理由は、期待していたからです。', '', EXPECTATION, None),
     ('free', '明日は会場に行けないので家で練習をしました。' + MUSIC, '', '', EXPECTATION, None),
-    ('plus', MUSIC, '', '演奏会に誘われたときは、期待を裏切られたと思った。', EXPECTATION, None),
+    ('plus', MUSIC, '', '演奏会に誘われたときは、期待を裏切られたと思った。', EXPECTATION, MUSIC_REPLY),
     ('free', MUSIC.replace('司会を', '妹が司会を'), '', '', LONELINESS, None),
     ('free', '「' + MUSIC + '」と友人が話した。', '', '', LONELINESS, None),
-    ('free', MUSIC, '', '', '期待を裏切られたとは限らない。演奏会に誘われたときは寂しかったんですね。', None),
+    ('free', MUSIC, '', '', '期待を裏切られたとは限らない。演奏会に誘われたときは寂しかったんですね。',
+     '「演奏会に誘われたけれど、少し寂しかった。司会を頼まれたのに、悲しかった」と書いてくださったのですね。Emlisはその言葉を大切に受け止めています。'),
+    ('free', MUSIC, '', '', '期待を裏切られたとは言えません。演奏会に誘われたときは寂しかったんですね。', None),
     ('free', MUSIC, '', '', MUSIC_REPLY, None),
 ], ids=['free-9b', 'plus-9b-history', 'premium-9b', 'concert-isolation', 'concert-expectation',
-        'authored-loneliness', 'authored-reason', 'reason-in-practice', 'authored-history', 'other-person', 'quoted', 'qualified', 'grounded'])
+        'authored-loneliness', 'authored-reason', 'reason-in-practice', 'authored-history', 'other-person', 'quoted',
+        'qualified-plain', 'qualified', 'grounded'])
 def test_initial_receptions_keep_their_own_scene_after_save_and_retry(
         natural_questions, qdb, monkeypatch, tier, memo, action, prior, draft, expected):
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
@@ -71,6 +74,12 @@ def test_initial_receptions_keep_their_own_scene_after_save_and_retry(
 
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', rpc)
     pending = run(owner.start(user, parent))
+    if tier != 'free':
+        assert pending['state'] == 'AWAITING_ANSWER' and pending['current_observation'] is None
+        assert not calls and not blocked
+        pending = run(owner.action(user, pending['thread_id'], action='skip', expected_revision=pending['revision'],
+                                   question_id=pending['pending_question']['question_id'], idempotency_key='skip-scenes'))
+        assert [row['scope'] for row in json.loads(calls[0][-1]['content'])['records']] == ['CURRENT_INPUT']
     assert blocked and pending['can_retry']
     saved = run(owner.action(user, pending['thread_id'], action='retry_response',
         expected_revision=pending['revision'], idempotency_key='retry-separate-appraisals',

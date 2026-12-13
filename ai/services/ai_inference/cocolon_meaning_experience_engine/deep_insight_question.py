@@ -173,11 +173,19 @@ _UNBOUND_QUESTION = re.compile(
 _CONDITION_QUESTION = re.compile(r"どんな(?:とき|時|場合|条件|場面)|どういう(?:とき|場合|条件)")
 _STATED_REASON = re.compile(r"(?:した|いた|った|だった|くて|なので|なくて)(?:ので|から)|だったため|するため|のため")
 _RECORD_SENTENCE = re.compile(r"[^。！？!?\n\r]+")
+_FEELING_STEM = r"寂し|さびし|悲し|かなし|嬉し|うれし|悔し|くやし|怖|こわ|心細|つら|楽し"
+_FEELING_ENDING = r"い|かった|くない|くなかった|くなった"
+_FEELING_RELIEF = r"ほっと|ホッと|安心"
+_FEELING_END = re.compile(
+    rf"(?P<stem>{_FEELING_STEM})(?P<ending>{_FEELING_ENDING})(?:です)?\Z"
+    rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z")
+# A trigger can be joined directly to the feeling (会えて嬉しかった).
+# A topic (〜について) or a change of sentence does not give its reason.
 _FEELING_IN_SAME_EVENT = re.compile(
-    r"(?:て|[んい]で)(?<!そして)(?<!そうして)(?<!について)(?<!に関して)[、,，]\s*(?P<feeling>"
+    r"(?:(?:て|[んい]で)(?<!そして)(?<!そうして)(?<!について)(?<!に関して)(?<!どうして)[、,，]\s*"
+    r"|(?:[いえきけげせぜてでねへべぺめれっ]て|[んい]で)(?<!について))(?P<feeling>"
     r"(?:(?:少し|ちょっと|とても|かなり|すごく|本当に|なんだか|やや)\s*)?"
-    r"(?:寂し[いか]|さびし[いか]|悲し[いか]|嬉し[いか]|うれし[いか]|悔し[いか]|怖[いか]|"
-    r"心細[いか]|つら[いか]|辛[いか]|不安(?:だ|に|を)|ほっと(?:し|して)|安心(?:し|して))[^、,，]*)"
+    rf"(?:(?:{_FEELING_STEM}|辛)(?:{_FEELING_ENDING})|不安(?:だ|に|を)|(?:{_FEELING_RELIEF})し)[^、,，]*)"
 )
 _PENDING_ACTION = re.compile(
     r"まだ[^、,]*(?:途中|未着手|終わっていな|済んでいな)|やりかけ|"
@@ -741,7 +749,7 @@ def _stated_reason(anchor):
         # can still have an explicit 理由は immediately following it. Never
         # bind across a partial citation or a different speaker.
         whole_state = (not prefix.strip() and not _foreign_reason_anchor(anchor)
-                       and _state_reason_question(anchor) is not None)
+                       and (_state_reason_question(anchor) is not None or _feeling_reason_question(anchor) is not None))
         if following and (whole_state or (subject and len(prefix) <= subject.end())):
             later_sentences = tuple(
                 clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
@@ -764,7 +772,7 @@ def _reason_in_matching_record_field(anchor, sources):
     if sentence is None or sentence.end() != anchor.end:
         return False
     subject = _AUTHORED_REASON_SUBJECT.match(sentence.group())
-    if not (anchor.start == 0 and _practice_or_difficulty(anchor.quote)) and (
+    if not (anchor.start == 0 and (_practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor))) and (
             subject is None or anchor.start > subject.end()):
         return False
     # Match the complete first-person statement in the other field of this record.
@@ -788,7 +796,7 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    if _practice_or_difficulty(anchor.quote):
+    if _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
         # citation. A recipient (先輩には) is not a subject (先輩は).
@@ -981,6 +989,21 @@ _REGRET_QUESTION = "後悔したのは、どんな理由からですか？"
 _REPLY_QUESTION = "そのとき、どんなことを考えて返事をしましたか？"
 
 
+def _feeling_reason_question(anchor):
+    """A feeling is not a deliberate action, even if the writer used そうした."""
+    if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
+        return None
+    match = _FEELING_END.search(anchor.quote)
+    if not match:
+        return None
+    if match["relief"]:
+        return f"どんなことに{match['relief']}しましたか？"
+    if match["ending"] in ("くない", "くなかった"):
+        return f"{match['stem']}{match['ending']}のは、どんな理由からですか？"
+    ending = "感じますか？" if match["ending"] == "い" else "感じましたか？"
+    return f"どんなことに{match['stem']}さを{ending}"
+
+
 def _state_reason_question(anchor):
     """Ask about the recorded state, without turning it into a completed act."""
     # A clipped predicate may be negated or attributed to someone else in
@@ -1108,6 +1131,8 @@ def _accept_surface(raw, *, plan, theme):
         # writer's grounds, never present the predicted effect as a fact.
         if state_question:
             body = state_question
+        elif "そうした" in _normal(body) and (feeling := _feeling_reason_question(plan.anchor)):
+            body = feeling
         elif plan.quote.endswith(("と思った", "と考えた", "と思いました", "と考えました")):
             body = "そう考えたきっかけは何でしたか？"
         elif body != original_body and plan.quote.endswith(
@@ -1919,6 +1944,11 @@ async def generate_question(prepared, sources, *, material, generate):
                             "決め手はその判断の理由であり、実際に行動したかは別です。"
                             "実行を前提にした問い、本人の判断と確認できない問い、"
                             "既に理由が分かっている問いはrejectにします。")
+    elif (plan.is_record_reason and not plan.condition and (feeling := _feeling_reason_question(plan.anchor))
+          and question.endswith(feeling)):
+        source_guidance += ("\n引用した気持ちを本人がそう感じた理由を尋ねる問いはREASONです。"
+                            "本人が意図して行った動作に置き換えたり、否定を反転したりせず、"
+                            "本人が既に理由を説明した場合はrejectにします。")
     elif plan.is_record_reason and not plan.condition and _state_reason_question(plan.anchor):
         source_guidance += ("\n本人が書いた希望、迷い、予定、心配について尋ねています。"
                             "その気持ちや考えに至った理由、迷いや心配のもとが確認点です。"
