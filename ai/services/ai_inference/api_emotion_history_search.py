@@ -16,7 +16,7 @@ Phase 2: 履歴検索を完全にAPI化（クライアントの全件取得 + �
   - 検索対象:
       - memo / memo_action
       - emotions(text[])（配列 contains）
-      - emotion_details(jsonb[]) の type / strength
+      - emotion_details(jsonb) の type / strength、category(text[])
   - is_secret は既定で含める（all）。public-only / secret-only も指定可能。
   - 返却は必ずページング（offset/limit）。count は重いので既定では返さない。
 
@@ -28,6 +28,7 @@ Phase 2: 履歴検索を完全にAPI化（クライアントの全件取得 + �
 
 from __future__ import annotations
 
+from calendar import monthrange
 import json
 import logging
 import os
@@ -84,46 +85,38 @@ def _to_utc_iso(dt: datetime) -> str:
     return dt_utc.isoformat().replace("+00:00", "Z")
 
 
+def _jst_start_utc(year: int, month: int, day: int) -> datetime:
+    # The very first nine hours of 0001-01-01 JST precede datetime.min UTC.
+    if (year, month, day) == (1, 1, 1):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return datetime(year, month, day, tzinfo=JST).astimezone(timezone.utc)
+
+
 def _jst_day_range_utc(year: int, month: int, day: int) -> Tuple[datetime, datetime]:
     """Return [start,end] UTC datetime range for a JST calendar day."""
-    start_jst = datetime(year, month, day, 0, 0, 0, 0, tzinfo=JST)
-    end_jst = datetime(year, month, day, 23, 59, 59, 999000, tzinfo=JST)
-    return start_jst.astimezone(timezone.utc), end_jst.astimezone(timezone.utc)
+    end = datetime(year, month, day, 23, 59, 59, 999000, tzinfo=JST)
+    return _jst_start_utc(year, month, day), end.astimezone(timezone.utc)
 
 
 def _jst_month_range_utc(year: int, month: int) -> Tuple[datetime, datetime]:
-    """Return [start,end] UTC datetime range for a JST calendar month."""
-    start_jst = datetime(year, month, 1, 0, 0, 0, 0, tzinfo=JST)
-    # next month 1st - 1ms
-    if month == 12:
-        next_jst = datetime(year + 1, 1, 1, 0, 0, 0, 0, tzinfo=JST)
-    else:
-        next_jst = datetime(year, month + 1, 1, 0, 0, 0, 0, tzinfo=JST)
-    end_jst = next_jst - timedelta(milliseconds=1)
-    return start_jst.astimezone(timezone.utc), end_jst.astimezone(timezone.utc)
+    """Use the last day directly so December 9999 needs no year 10000."""
+    _, end = _jst_day_range_utc(year, month, monthrange(year, month)[1])
+    return _jst_start_utc(year, month, 1), end
 
 
 def _parse_date_token(token: str) -> Optional[Tuple[str, int, int, int]]:
-    """Return ('day'|'month', y, m, d) where d=1 for month."""
-    t = token.strip()
-    if not t:
+    """Distinguish invalid calendar dates from ordinary search terms."""
+    match = _RE_DAY.fullmatch(token) or _RE_MONTH.fullmatch(token)
+    if not match:
         return None
-
-    m = _RE_DAY.match(t)
-    if m:
-        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 1 <= mo <= 12 and 1 <= d <= 31:
-            return ("day", y, mo, d)
-        return None
-
-    m2 = _RE_MONTH.match(t)
-    if m2:
-        y, mo = int(m2.group(1)), int(m2.group(2))
-        if 1 <= mo <= 12:
-            return ("month", y, mo, 1)
-        return None
-
-    return None
+    year, month = int(match[1]), int(match[2])
+    is_day = match.re is _RE_DAY
+    day = int(match[3]) if is_day else 1
+    try:
+        datetime(year, month, day)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid history search date") from exc
+    return ("day" if is_day else "month", year, month, day)
 
 
 def _normalize_strength_token(token: str) -> Optional[str]:
@@ -146,26 +139,27 @@ def _normalize_strength_token(token: str) -> Optional[str]:
     return None
 
 
-def _sanitize_keyword_token(token: str) -> str:
-    """Sanitize a keyword token to avoid breaking PostgREST logic-tree syntax.
+def _logic_literal(value: str) -> str:
+    """Quote one PostgREST logic-tree value, separately from its SQL type."""
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
-    Notes:
-      - PostgREST logical tree uses ',', '(', ')' as separators.
-      - We strip those chars from keyword tokens to keep the query valid.
-      - This is a pragmatic guard; typical user input is JP words without these.
-    """
-    t = token.strip()
-    if not t:
-        return ""
-    # Remove chars that can break logical-tree parsing.
-    t = re.sub(r"[(),]", " ", t)
-    # wildcard '*' is meaningful in PostgREST like/ilike patterns
-    t = t.replace("*", " ")
-    # quotes can also confuse
-    t = t.replace('"', " ").replace("'", " ")
-    # collapse spaces
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+
+def _keyword_clause(token: str) -> str:
+    # Ordinary words keep the existing ILIKE path. For punctuation and
+    # wildcards, PostgreSQL's (?q) makes the entire remainder a literal.
+    # In particular PostgREST would translate an ILIKE '*' to '%'.
+    js_type = json.dumps([{"type": token}], ensure_ascii=False, separators=(",", ":"))
+    if re.fullmatch(r"[^\W_]+", token) and token.lower() != "null":
+        text = f"ilike.*{token}*"
+        array = "{" + token + "}"
+    else:
+        text = "imatch." + _logic_literal("(?q)" + token)
+        # text[] needs its own element quoting before the enclosing PostgREST
+        # quoting. Otherwise commas, braces or the word NULL change its meaning.
+        array = _logic_literal("{" + _logic_literal(token) + "}")
+        js_type = _logic_literal(js_type)
+    return (f"or(memo.{text},memo_action.{text},emotions.cs.{array},"
+            f"emotion_details.cs.{js_type},category.cs.{array})")
 
 
 def _tokenize_query(raw: Optional[str]) -> List[str]:
@@ -300,9 +294,9 @@ def _parse_search_query(raw_query: Optional[str]) -> _ParsedSearch:
             continue
 
         # 3) keyword
-        safe = _sanitize_keyword_token(tok)
-        if safe:
-            keyword_tokens.append(safe)
+        if "\x00" in tok:
+            raise HTTPException(status_code=422, detail="Invalid history search keyword")
+        keyword_tokens.append(tok)
 
     return _ParsedSearch(
         keyword_tokens=keyword_tokens,
@@ -325,19 +319,7 @@ def _build_postgrest_and_expr(parsed: _ParsedSearch) -> Optional[str]:
         js = json.dumps([{"strength": st}], ensure_ascii=False, separators=(",", ":"))
         clauses.append(f"emotion_details.cs.{js}")
 
-    # keyword tokens: OR across memo/memo_action/emotions/emotion_details.type
-    for tok in parsed.keyword_tokens:
-        # PostgREST like/ilike uses '*' as wildcard
-        pattern = f"*{tok}*"
-        js_type = json.dumps([{"type": tok}], ensure_ascii=False, separators=(",", ":"))
-        or_clauses = [
-            f"memo.ilike.{pattern}",
-            f"memo_action.ilike.{pattern}",
-            f"emotions.cs.{{{tok}}}",
-            f"emotion_details.cs.{js_type}",
-            f"category.cs.{{{tok}}}",
-        ]
-        clauses.append(f"or({','.join(or_clauses)})")
+    clauses.extend(_keyword_clause(tok) for tok in parsed.keyword_tokens)
 
     if not clauses:
         return None
