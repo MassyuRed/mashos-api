@@ -54,7 +54,7 @@ def _snapshot(action):
 
 
 def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_structures=False,
-              separate_outcome=False, cite_outcome=True, proposed_axes=None):
+              separate_outcome=False, cite_outcome=True, proposed_axes=None, cited_passages=None):
     snapshot = _snapshot(action) if snapshot is None else snapshot
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
@@ -68,8 +68,8 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
         original = member['original']
         quote = original['memo'] or original['memo_action']
         node_id = f'n{i}'
-        row = [(by_text[quote], quote)]
-        title = quote
+        title = (cited_passages or {}).get(quote, quote)
+        row = [(by_text[quote], title)]
         if quote == action and separate_outcome:
             sentences = [sentence + '。' for sentence in quote.removesuffix('。').split('。')]
             title = sentences[0]
@@ -340,6 +340,8 @@ def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claime
     ('「輪転機の翌朝便を選んだ」と書いていましたが、その理由は何ですか？', '輪転機の翌朝便にしました', True),
     ('「輪転機の翌朝便への変更を辞退した」と書いていましたが、どんな事情で辞退しましたか？', '活字の夕方便にしました', True),
     ('「印刷機の購入を見送った」と書いていましたが、どんな事情で見送りましたか？', '印刷機のレンタルにしました', True),
+    ('「印刷機を買わなかった」と書いていましたが、そのとき、どんな事情で買わなかったのですか？', '印刷機のレンタルにしました', True),
+    ('「印刷機を買えなかった」と書いていましたが、そのとき、どんな事情で買えなかったのですか？', '印刷機のレンタルにしました', False),
     ('「家族を駅で見送った」と書いていましたが、どうしましたか？', '活字の夕方便にしました', False),
     ('「輪転機の翌朝便を選んだ」と書いていましたが、そうした理由は何ですか？', '活字の夕方便にしました', True),
     ('「輪転機の翌朝便を選びませんでした」と書いていましたが、そのとき、どんな事情で選ばなかったのですか？', '活字の夕方便にしました', True),
@@ -680,6 +682,14 @@ def saved_map_source(sql_source):
     ('実際の話ですが、会場が遠かったので、妹は朗読会の司会を断った。', False),
     ('実体験ですが、会場が遠かったので、私は朗読会の司会を断りたくなった。', False),
     ('実際にあったことですが、会場が遠かったので、私は朗読会の司会を断ればよかった。', False),
+    ('実体験ですが、私は朗読会の司会を断りました。会場が遠かったからです。', True),
+    ('実際には、私は朗読会の司会を断った。その理由は、会場が遠かったためです。', True),
+    ('私の実体験では、わたしは朗読会の司会を断った。理由は会場が遠かったからです。', True),
+    ('実際には、妹は朗読会の司会を断った。会場が遠かったからです。', False),
+    ('実際には、私は朗読会の司会を断りたかった。会場が遠かったからです。', False),
+    ('実際には、私は朗読会の司会を断った。たぶん会場が遠かったからです。', False),
+    ('実際には、私は朗読会の司会を断った。前の話を訂正します。', False),
+    ('私は朗読会の司会を断った。会場が遠かったからです。', False),
     ('会場が遠かったので、私は朗読会の司会を断った。', False),
     ('実際には、会場が遠かったので、妹は朗読会の司会を断った。', False),
     ('実際には、会場が遠かったので、私は朗読会の司会を断りたいです。', False),
@@ -761,7 +771,59 @@ def test_actual_experience_inside_a_hypothetical_answer_keeps_the_wish_and_origi
     asyncio.run(save_and_read())
 
 
-def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_map_source, monkeypatch):
+@pytest.mark.parametrize('ending,cited,expected', [
+    ('次は引き受けたいです。', 2, True),
+    ('次回は引き受けたくないです。', 2, True),
+    ('次は引き受けたいです。', 1, False),
+    ('次は引き受けたいです。', 3, False),
+    ('実は想像の話です。', 2, False),
+    ('前の話を訂正します。', 2, False),
+    ('次は前の説明を撤回したいです。', 2, False),
+    ('今度は引き受けました。', 2, False),
+])
+def test_experience_before_a_wish_requires_both_complete_sentences_and_an_unqualified_answer(
+        ending, cited, expected):
+    snapshot = source_snapshot(3, tier='plus')
+    snapshot['members'][0]['original'].update(memo='会場が近かったので、私は朗読会の司会を引き受けた。', memo_action='')
+    snapshot['members'][2]['original'].update(memo='窓を開けた。', memo_action='')
+    action, reason = '実際には、私は朗読会の司会を断った。', '会場が遠かったからです。'
+    answer = action + reason + ending
+    passage = {1: action, 2: action + reason, 3: reason + ending}[cited]
+    _as_answer(snapshot['members'][1], answer, '司会を頼まれたとしたら、何を基準に決めますか？')
+    artifact, _, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True,
+                               cited_passages={answer: passage})
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert bool(graph['overview']['primary_structures']) is expected
+    assert bool(graph['edges']) is expected
+    if expected:
+        assert ending not in str(graph)
+        assert '会場が遠かったので、朗読会の司会を断りました。' in graph['overview']['primary_structures'][0]['description']
+
+
+@pytest.mark.parametrize('theme,scene,prior,theme_body,quote,record_body,first,second,factor,label', [
+    ('仕事・学び', 'shift', '引き受けるとしたら、何時間くらいまでなら無理がないですか？',
+     '何時間くらいまで無理なく働けそうですか？', '夜間の当番を断ってよかった', 'どんな点で、よかったと感じましたか？',
+     '実体験ですが、勤務が三時間以内だったので、私は夜間の当番を引き受けた。次は日中の当番を引き受けたいです。',
+     '実際にあったことですが、勤務が三時間以内ではなかったので、私は夜間の当番を断った。',
+     '勤務が三時間以内だったかどうか',
+     '勤務が三時間以内だった → 私は夜間の当番を引き受けた／勤務が三時間以内ではなかった → 私は夜間の当番を断った'),
+    ('日々の過ごし方', 'shopping', '買うとしたら、予算をいくらまで超えてもいいと思いますか？',
+     'もともとの予算にいくらまでなら上乗せできそうですか？', '木の本棚を買わなかった',
+     'そのとき、どんな事情で買わなかったのですか？',
+     '実際には、私は木の本棚を買った。予算に余裕があったからです。',
+     '実体験ですが、私は木の本棚を買わなかった。その理由は、予算に余裕がなかったからです。',
+     '予算に余裕があったかどうか',
+     '予算に余裕があった → 私は木の本棚を買った／予算に余裕がなかった → 私は木の本棚を買わなかった'),
+    ('日々の過ごし方', 'shopping', '買うとしたら、予算をいくらまで超えてもいいと思いますか？',
+     'もともとの予算にいくらまでなら上乗せできそうですか？', '木の本棚を買わなかった',
+     'そのとき、どんな事情で買わなかったのですか？',
+     '実際には、私は木の本棚を買った。予算に余裕があったからです。次は小さな棚を買いたいです。',
+     '実体験ですが、私は木の本棚を買わなかった。その理由は、予算に余裕がなかったからです。次は木の本棚を買いたいです。',
+     '予算に余裕があったかどうか',
+     '予算に余裕があった → 私は木の本棚を買った／予算に余裕がなかった → 私は木の本棚を買わなかった'),
+], ids=['shift', 'shopping', 'shopping_with_wish'])
+def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
+        saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
 
     db, rpc, _, originals, _ = saved_map_source
@@ -770,7 +832,6 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_m
                       '20261125205000_analysis_premium_structure_relations.sql'):
         sql_script(db, migration)
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
-    quote = '夜間の当番を断ってよかった'
     assert 'code' not in db.query('delete from public.emotions where user_id=$1 and id not in ($2,$3)',
                                   [OWNER, originals[0]['id'], originals[1]['id']])
     for row, memo in zip(originals[:2], ('窓を開けた。', quote + '。')):
@@ -781,21 +842,17 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_m
         return asyncio.run(rpc(name, dict(p_user_id=OWNER, **payload)))
 
     day = call('deep_insight_state')['day']
-    theme = '仕事・学び'
-    first = '実体験ですが、勤務が三時間以内だったので、私は夜間の当番を引き受けた。次は日中の当番を引き受けたいです。'
-    second = '実際にあったことですが、勤務が三時間以内ではなかったので、私は夜間の当番を断った。'
     answers = {}
     for lane, answer in [('theme', first), ('records', second)]:
         if lane == 'theme':
             context = call('deep_insight_theme_candidate_context', p_theme=theme)
-            result, _ = theme_run(theme, '引き受けるとしたら、何時間くらいまでなら無理がないですか？',
-                                  questions=context['material']['questions'],
-                                  choose_theme=select_theme_angle('shift', 'boundary'))
-            assert '何時間くらいまで無理なく働けそうですか？' in result.candidate.text
+            result, _ = theme_run(theme, prior, questions=context['material']['questions'],
+                                  choose_theme=select_theme_angle(scene, 'boundary'))
+            assert theme_body in result.candidate.text
         else:
             context = call('deep_insight_candidate_context')
             result, _ = run(context['material'], ask(quote=quote), 'そうしたのはなぜですか？')
-            assert 'どんな点で、よかったと感じましたか？' in result.candidate.text
+            assert record_body in result.candidate.text
         candidate = result.candidate
         issued = call('deep_insight_issue_grounded', p_day=day, p_lane=lane,
                       p_theme=theme if lane == 'theme' else None, p_question_text=candidate.text,
@@ -808,18 +865,21 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_m
         answers[qid] = candidate.text, answer
 
     snapshot = call('analysis_cumulative_source_snapshot')
-    artifact, coverage, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    passages = {answer: answer.partition('次は')[0] for _, answer in answers.values() if answer.count('。') == 3}
+    artifact, coverage, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True,
+                                      cited_passages=passages)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     axis, = graph['overview']['primary_structures']
     edge, = graph['edges']
-    assert '勤務が三時間以内だったかどうか' in axis['description']
-    assert edge['label'] == '勤務が三時間以内だった → 私は夜間の当番を引き受けた／勤務が三時間以内ではなかった → 私は夜間の当番を断った'
+    assert factor in axis['description']
+    assert edge['label'] == label
     assert '次は' not in axis['description']
     private = artifact.private_evidence()
     for qid, (question, answer) in answers.items():
         node, = [row for row in private['graph']['nodes'] if row['record_refs'] == [qid]]
-        assert node['explanation'] == answer and question not in str(graph)
-        assert node['evidence_refs'][0]['literal_sha256'] == hashlib.sha256(answer.encode()).hexdigest()
+        evidence = passages.get(answer, answer)
+        assert node['explanation'] == evidence and question not in str(graph)
+        assert node['evidence_refs'][0]['literal_sha256'] == hashlib.sha256(evidence.encode()).hexdigest()
     private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
     text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
     rid = call('analysis_cumulative_commit', p_guard=snapshot['guard'], p_artifact_id=artifact.artifact_id,
@@ -827,6 +887,13 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_m
                p_start=snapshot['period_start'], p_end=snapshot['period_end'])
     current, = asyncio.run(service.read_maps(OWNER, limit=1))['items']
     assert current['id'] == rid and current['content_json']['watashiMap'] == graph and current['content_text'] == text
+    reread = call('analysis_cumulative_source_snapshot')
+    for member in reread['members']:
+        original = member['original']
+        if original['id'] in answers:
+            assert original['memo'] == answers[original['id']][1]
+    if passages:
+        assert '次は' not in str(graph) and '次は' not in text
 
 
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):

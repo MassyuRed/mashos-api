@@ -4288,8 +4288,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
-        if isinstance(detail, dict) and detail.get('hesitation'):
-            return _unsaid_reception(reply, original)
+        if isinstance(detail, dict) and (detail.get('hesitation') or detail.get('reschedule')):
+            return _personal_reply_reception(reply, original)
         if isinstance(detail, dict) and detail.get('consultation'):
             if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
                 state = {'不安': '不安だった', '喜び': 'うれしかった', '悲しみ': '悲しかった'}[feeling]
@@ -4625,13 +4625,13 @@ def _assigned_role_scene(memo, role, lead):
     return f'{lead}{timing}、{reaction}'
 
 
-def _paired_strengths(metadata, other):
+def _paired_strengths(metadata, other, *, first='喜び'):
     """Bind both degrees by name, independently of the selection order."""
     details = metadata.get('emotion_details') or ()
     if len(details) != 2:
         return None
     strengths = {item.get('type'): item.get('strength') for item in details}
-    if (set(strengths) != {'喜び', other}
+    if (set(strengths) != {first, other}
             or not all(value in ('strong', 'medium', 'weak') for value in strengths.values())):
         return None
     return strengths
@@ -9094,28 +9094,34 @@ def _listening_text(event, answers):
     return words + f"「{value['value']}」という思いがあって、{act}のですね。"
 
 
-def _unsaid_reception(event, fields, answers=()):
-    """Receive the wish and the actual silence without assuming why or what the other person felt."""
-    from .emlis_question import hesitation_detail
+def _personal_reply_reception(event, fields, answers=()):
+    """Only the answered prefix explains the author's words, wishes or proposal."""
+    from .emlis_question import hesitation_detail, reschedule_detail
 
-    detail = event[2]
-    name = detail['recipient']
+    name = event[2]['recipient']
+    proposed = event[2].get('reschedule')
+    read = reschedule_detail if proposed else hesitation_detail
+    targets = (('提案した理由', 'そのときのお気持ち', 'どんな時間にしたかったか') if proposed else
+               ('そのとき何を考えていたか', 'そう思ったきっかけ', f'{name}にどう過ごしてほしかったか'))
     thoughts = []
     unknown = ''
     for number, answer in enumerate(answers, 1):
         words = answer.strip().rstrip('。．.')
         if number == len(answers) and re.fullmatch(
                 r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-            target = ('そのとき何を考えていたか', 'そう思ったきっかけ',
-                      f'{name}にどう過ごしてほしかったか')[number - 1]
-            unknown = f'{target}は、今は分からないのですね。'
+            unknown = f'{targets[number - 1]}は、今は分からないのですね。'
             break
-        part = hesitation_detail(event, words, number)
+        part = read(event, words, number)
         if not part:
             return None
         thoughts.append(part)
-    text = f'{event[0]}のですね。'
-    if thoughts:
+    if proposed and thoughts:
+        text = _proposed_time_text(event, thoughts, _decision_feeling(fields))
+        if len(thoughts) == 3:
+            return text
+    else:
+        text = f'{event[0]}のですね。'
+    if not proposed and thoughts:
         concern = thoughts[0]['care'] + 'たくなかった'
         if len(thoughts) == 1:
             if thoughts[0]['particle']:
@@ -9136,6 +9142,43 @@ def _unsaid_reception(event, fields, answers=()):
             return text + f'ご自身の{"強い" if degree else ""}不安が和らぐよう、Emlisも願っています。'
     feeling = _decision_feeling(fields)
     return text + (f'{feeling}も、Emlisは受け止めています。' if feeling else '')
+
+
+def _proposed_time_text(event, thoughts, feeling):
+    """A prior arrangement and a wish to meet don't establish a new date."""
+    from .emlis_question import _RECIPIENT
+
+    plan = thoughts[0]
+    reason = plan['text']
+    if plan['who'] in _RECIPIENT:
+        reason = reason.replace(plan['who'], _RECIPIENT[plan['who']], 1)
+    if reason.endswith('あった') and event[0].startswith(event[2]['recipient'] + 'から'):
+        text = (f'{reason.removesuffix("あった")}あって、{event[2]["recipient"]}からの'
+                f'{event[2]["outing"]}のお誘いに、{event[2]["response"]}のですね。')
+    else:
+        text = f'{event[0]}のは、{reason}からなのですね。'
+    if len(thoughts) == 1:
+        return text
+    wish = thoughts[1]
+    words = wish['text']
+    if wish['who'] == event[2]['reschedule']:
+        words = words.replace(wish['who'], event[2]['recipient'], 1)
+    if len(thoughts) == 3:
+        # Join two ways of saying how they wanted to spend that time
+        # without repeating the same verb or changing it into an outcome.
+        quality = thoughts[2]['text']
+        if quality.endswith(wish['wish']) and words.endswith(wish['wish']):
+            lead = words.removesuffix(wish['wish'])
+            if wish['how'] and wish['how'] in quality:
+                lead = lead.removeprefix(wish['how']).removesuffix(wish['how'])
+            words = lead + ('、' if lead.endswith('と') and len(quality) > 13 else '') + quality
+        else:
+            text += f'{words}のですね。'
+            words = quality
+        concerns = f'{feeling}も、' if feeling else ''
+        return (f'{text}{concerns}{words}という願いも、Emlisに伝わりました。'
+                'そんな時間を過ごせるといいですね。')
+    return text + f'{words}というお気持ちも伝わってきました。'
 
 
 def premium_decision_text(request, prepared):
@@ -9160,8 +9203,9 @@ def premium_decision_text(request, prepared):
     if control.admitted_history and not earlier:
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-    if single_answer and not (event and isinstance(event[2], dict)
-                              and (event[2].get('consultation') or event[2].get('hesitation'))):
+    personal = event and isinstance(event[2], dict) and (event[2].get('hesitation') or event[2].get('reschedule'))
+    listening = event and isinstance(event[2], dict) and event[2].get('consultation')
+    if single_answer and not (personal or listening):
         return None
     if not event and not control.admitted_history:
         from .emlis_question import role_exchange, _ASSIGNED_ROLE_RESPONSE, _ROLE_WISH
@@ -9194,13 +9238,13 @@ def premium_decision_text(request, prepared):
             if not step or not same_question_prompt(step[1], questions[n].prompt_private):
                 return None
             steps.append(step[0])
-    if isinstance(event[2], dict) and (event[2].get('consultation') or event[2].get('hesitation')):
+    if personal or listening:
         if len(questions) == len(answers) + 1:
             pending = decision_step(event, answers, '仕事' in thread.original.categories)
             if not pending or not same_question_prompt(pending[1], questions[-1].prompt_private):
                 return None
-        if event[2].get('hesitation'):
-            return _unsaid_reception(event, fields, answers)
+        if personal:
+            return _personal_reply_reception(event, fields, answers)
         observed = _listening_text(event, answers)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
     first, second = answers[:2]
@@ -9374,8 +9418,8 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
                 return _decision_reception(original, memo, action)
-            if isinstance(decision[2], dict) and decision[2].get('hesitation'):
-                text = _unsaid_reception(decision, original, (answer,))
+            if isinstance(decision[2], dict) and (decision[2].get('hesitation') or decision[2].get('reschedule')):
+                text = _personal_reply_reception(decision, original, (answer,))
                 if text:
                     return text
                 # A reported opinion, a correction or a retrospective wish
@@ -9389,6 +9433,20 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                     return text
             reason = authored_decision_reason(answer)
             if reason:
+                from .emlis_question import _RECIPIENT, _REST_BEFORE_PLANS
+
+                declined = re.fullmatch(r'([^。、「」]{1,12})からの(.{1,42})の誘いを断った', decision[0])
+                if declined and _REST_BEFORE_PLANS.fullmatch(reason):
+                    # The early start explains wanting rest. Declining the
+                    # invitation doesn't establish that the writer did rest.
+                    who = _RECIPIENT.get(declined[1], declined[1])
+                    rest = re.sub(r'早かった(?:ので|から)[、，,]?', '早く、', reason)
+                    text = f'{who}からの{declined[2]}のお誘いを断ったのは、{rest}からなのですね。'
+                    feeling = _decision_feeling(original) if combined else None
+                    if feeling:
+                        text += f'{feeling}も伝わってきました。'
+                        text += 'ゆっくり休めていたらいいなと、Emlisは思っています。'
+                    return text
                 follow = _decision_follow(original, reason) if combined else ''
                 if isinstance(decision[2], dict) and decision[2].get('daily'):
                     return _receive_daily_reason(decision[0], reason) + follow

@@ -202,6 +202,10 @@ _AUTHORED_REASON_SUBJECT = re.compile(r"\s*(?:私|わたし|僕|ぼく)[はが][
 _NEXT_STATED_REASON = re.compile(
     r"\s*。\s*(?:(?:その)?理由は|なぜなら)[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)"
     r"[ \t　]*(?:。|(?=[\r\n]|\Z))")
+# A following explanation may omit 理由は. Require a predicate so that
+# 「開店は十時からです」 does not become the reason for the choice.
+_DIRECT_REASON = re.compile(
+    r"\s*。\s*(?P<cause>[^。！？!?、，,\r\n]{2,100}[たいだる])(?:から|ため)(?:です|でした)[ \t　]*。?\s*\Z")
 _LATER_REASON_QUALIFICATION = re.compile(
     r"^(?:実は|実際(?:には|は)|本当(?:は|の理由は)|(?:と|って)(?:書|考|伝|知|教))"
     r"|(?:理由|説明)(?:は|が|を).{0,24}(?:違|改め|変え|直し)"
@@ -737,15 +741,18 @@ def _bind_anchor(source, quote):
 # may refer to seeing a person off, so require a named proposal or activity.
 _CHOICE_END = re.compile(
     r"(?:[をはも](?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
-    r"(?:辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
+    r"買(?:った|いました)|(?:購入|辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
     r"[をはも](?P<defer>見送(?:った|りました)))\Z")
+_FIGURATIVE_BUY = re.compile(
+    r"(?:反感|怒り|恨み|不評|ひんしゅく|顰蹙|けんか|ケンカ|喧嘩|不興|歓心|失笑|不信|好感|信頼|苦労)[をはも]買")
+_PURCHASE_STATE = re.compile(r"[をはも](?P<verb>買って|購入して)い(?:ない|ません)\Z")
 # Not doing something is distinct from being unable to do it or deciding
 # against it. In particular, 断らなかった does not establish 引き受けた.
 _NOT_DONE_END = re.compile(
-    r"(?:[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら)なかった|(?:選び|断り)ませんでした)"
+    r"(?:[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら|買わ)なかった|(?:選び|断り|買い)ませんでした)"
     r"|[にをはも]申し込(?:まなかった|みませんでした)"
-    r"|(?:参加|応募|出席|申請|予約|受講|登壇)し(?:なかった|ませんでした))\Z")
-_PLAIN_NEGATIVE_STEMS = {"選び": "選ば", "断り": "断ら", "申し込み": "申し込ま"}
+    r"|(?:参加|応募|出席|申請|予約|受講|登壇|購入)し(?:なかった|ませんでした))\Z")
+_PLAIN_NEGATIVE_STEMS = {"選び": "選ば", "断り": "断ら", "申し込み": "申し込ま", "買い": "買わ"}
 _CHOICE_GROUND = re.compile(
     r"(?:ので|たから|ないから|だから|たくて|なくて|るために|たため|ないため)[、，,]\s*")
 _CHOICE_ACTOR = re.compile(
@@ -763,6 +770,11 @@ def _recorded_choice_question(anchor):
         return None
     if not source_context_allows_finite_hints(anchor.quote):
         return None
+    if _FIGURATIVE_BUY.search(anchor.quote) and (
+            _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)):
+        return "そのとき、どんなことがありましたか？"
+    if state := _PURCHASE_STATE.search(anchor.quote):
+        return f"{state['verb']}いないのは、どんな理由からですか？"
     if omitted := _NOT_DONE_END.search(anchor.quote):
         stem = omitted.group().lstrip("にをはも").removesuffix("なかった").removesuffix("ませんでした")
         plain = _PLAIN_NEGATIVE_STEMS.get(stem, stem)
@@ -779,6 +791,8 @@ def _recorded_choice_question(anchor):
         return "断る決め手になったのは何でしたか？"
     if act.startswith("選"):
         return "そのとき、何を重視して選びましたか？"
+    if act.startswith(("買", "購入")):
+        return "買う決め手になったのは何でしたか？"
     if act.startswith("辞退"):
         return "どんな事情で辞退しましたか？"
     return "そのとき、どんな事情で保留しましたか？"
@@ -797,7 +811,8 @@ def _stated_reason(anchor):
         if re.search(r"ので|だったから|だから|[しらな]くて|疲れて|用事があって",
                      prefix + anchor.quote[:reflection.start()]):
             return True
-    if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
+    if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
+         or _options_question(anchor.quote)
          or _REFLECTION_END.search(anchor.quote))
             and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
@@ -820,6 +835,11 @@ def _stated_reason(anchor):
         # bind across a partial citation or a different speaker.
         whole_state = (not prefix.strip() and not _foreign_reason_anchor(anchor)
                        and (_state_reason_question(anchor) is not None or _feeling_reason_question(anchor) is not None))
+        if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)):
+            cause = reason["cause"]
+            if not (_FOREIGN_ACTOR.match(cause) or _OTHER_PERSON_STATEMENT.match(cause)
+                    or _CHOICE_ACTOR.match(cause) or re.search(r"たぶん|多分|おそらく|恐らく|かもしれ", cause)):
+                following = reason
         if following and (whole_state or (subject and len(prefix) <= subject.end())):
             later_sentences = tuple(
                 clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
@@ -867,7 +887,9 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _options_question(anchor.quote)
+    choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
+              or _options_question(anchor.quote)
+              or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote))
     if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
@@ -946,6 +968,14 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     break
             if _REFLECTION_END.search(quote) and _state_reason_question(anchor) is None:
                 return "quote_unbound"
+            # 「本棚を買ったのは妹だった」 does not describe my purchase.
+            if (_PURCHASE_STATE.search(quote) or
+                    ((choice := _CHOICE_END.search(quote)) and (choice["act"] or "").startswith(("買", "購入")))):
+                if prefix:
+                    anchor = _bind_anchor(selected, prefix + quote)
+                if anchor is None or _recorded_choice_question(anchor) is None:
+                    return "quote_unbound"
+                quote, prefix = anchor.quote, ""
             if (prefix or tail) and (omitted := _NOT_DONE_END.search(prefix + quote + tail)):
                 if omitted.start() < len(prefix + quote):
                     anchor = _bind_anchor(selected, prefix + quote + tail)
@@ -1060,7 +1090,7 @@ _PRACTICE_END = re.compile(r"(?:こと|よう)にして(?:いる|います|い�
 _DIFFICULTY_END = re.compile(
     r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
     r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
-    r"相談ができ|話せ|始められ|選べ|決められ|読め|声をかけられ|声を掛けられ)"
+    r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
 _CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|では|なら|たら|れば|ても|でも|けれども?|けど|のに)[、，,]\s*\Z")
@@ -1081,7 +1111,7 @@ _DIFFICULTY_CONTRAST = re.compile(
 
 def _difficulty_reason(quote):
     match = _DIFFICULTY_END.search(quote)
-    if match:
+    if match and not _FIGURATIVE_BUY.search(quote):
         # A contrast calls for the particular occasion or person that
         # the author named. Keep the wording and the particle (には/では).
         # Do not choose a recipient from a different clause or assign

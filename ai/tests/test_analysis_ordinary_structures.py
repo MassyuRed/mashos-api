@@ -1072,6 +1072,18 @@ SITUATED_CONTEXT = (
     ('引き継ぎが心配だったけど、後輩に任せたかったから', '当番を断った。'),
     ('後輩に任せたかったけど、引き継ぎが心配だったから', '当番を引き受けた。'),
 )
+DINNER_INVITATIONS = (
+    ('友人に夕食に誘われた。翌朝が早かったので', '断った。'),
+    ('友人に夕食に誘われた。久しぶりに会いたかったので', '誘いに応じた。'),
+)
+MEAL_REPLIES = (
+    ('同僚から食事会に誘われた。翌日は早番だったから', '誘いを断った。'),
+    ('同僚から食事会に誘われた。ゆっくり話したかったから', '参加すると返事をした。'),
+)
+MOVIE_THOUGHTS = (
+    ('友達に映画に誘われた。家で休みたかった。', '誘いを断った。'),
+    ('友達に映画に誘われた。前から見たかった。', '誘いに応じた。'),
+)
 REQUEST_THOUGHT = (
     ('同僚に当番を頼まれた。予定が空いていた。', '当番を引き受けた。'),
     ('同僚に当番を頼まれた。家族との予定があった。', '当番を断った。'),
@@ -1110,6 +1122,9 @@ LINKED_REPLIES = (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
     ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
     ('situated_context', SITUATED_CONTEXT, '同じ記録で迷った二つの事情は、'),
+    ('invitation_context', DINNER_INVITATIONS, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
+    ('invitation_context', MEAL_REPLIES, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
+    ('invitation_context', MOVIE_THOUGHTS, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
     ('request_context', REQUEST_THOUGHT, '依頼と返事は同じ記録の中で結びつけます。'),
     ('request_context', REQUEST_CONTEXT, '依頼と返事は同じ記録の中で結びつけます。'),
     ('deliberation', NAMED_REPLIES, 'どんな状況で何を考え、'),
@@ -1234,6 +1249,13 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert failure.value.status_code == 422 and failure.value.detail == 'analysis_saved_source_unavailable'
             return
         saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
+        if not read_temporal_connection and records == DINNER_INVITATIONS:
+            # Previously the isolated refusal survived, but the other
+            # reply and the invitation tying them together were lost.
+            assert saved['report_id'] and not saved['meta']['edges']
+            assert '断った理由' in saved['content_text']
+            assert '夕食' not in saved['content_text'] and '応じ' not in saved['content_text']
+            return
         if not read_temporal_connection and records == REQUEST_CONTEXT:
             # The older reading detected two isolated reasons but could
             # not retain the shared request or connect the decisions.
@@ -1326,6 +1348,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 expected = action.rstrip('。')
             elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
+            elif reading == 'invitation_context':
+                expected = thought.split('。')[1]
+                assert '参加しました' not in axis['description']
+                if records == MOVIE_THOUGHTS:
+                    assert '理由' not in axis['description']
             elif records == REQUEST_THOUGHT:
                 assert '同僚に当番を頼まれた' in axis['description']
                 assert '理由' not in axis['description']
@@ -2964,3 +2991,152 @@ def test_request_context_preserves_the_task_and_the_writers_feeling_or_availabil
 def test_request_context_does_not_supply_another_persons_thought_or_an_uncertain_reason(statement):
     other = (f'職場の同僚からシフトの交代を頼まれた。{statement}から', '断った。')
     assert not _recorded_pairs((REQUEST_CONTEXT[0], other), 'request_context')
+
+
+@pytest.mark.parametrize('combined', [False, True])
+@pytest.mark.parametrize('notes', [
+    DINNER_INVITATIONS, DINNER_INVITATIONS[::-1], MEAL_REPLIES,
+    (('友人からコンサートの誘いがあった。翌朝が早かったので', '断った。'),
+     ('友人からコンサートの誘いがあった。予定が空いていたので', '行った。')),
+    (('友達から読書会に誘われた。予定が空いていたので', '行くと返事をした。'),
+     ('友達から読書会に誘われた。仕事が残っていたので', '行かなかった。')),
+    (('友人に夕飯に誘われた。次の朝が早かったから', '誘いを断りました。'),
+     ('友人に夕飯に誘われた。久しぶりに話したかったので', 'その場で誘いに応じました。')),
+    (('大学の友達に映画に誘われた。前から見たかったので', '映画を見に行った。'),
+     ('大学の友達に映画に誘われた。疲れていたので', '断った。')),
+    (('高校の友達に同窓会に誘われた。久しぶりに会いたかったので', '出席すると伝えた。'),
+     ('高校の友達に同窓会に誘われた。遠かったので', '欠席すると伝えた。')),
+    (('友達からテニスに誘われた。体を動かしたかったので', '参加すると返事した。'),
+     ('友達からテニスに誘われた。疲れが残っていたので', '断った。')),
+    (('姉に週末の買い物に誘われた。約束があったので', '断った。'),
+     ('姉に週末の買い物に誘われた。必要な物があったので', '一緒に行った。')),
+    (('友人から海に誘われた。日焼けしたくなかったので', '断った。'),
+     ('友人から海に誘われた。泳ぎたかったので', '誘いに応じた。')),
+])
+def test_invitation_context_keeps_every_reply_with_its_own_reason(notes, combined):
+    assert not _recorded_pairs(notes, 'request_context')
+    saved = _choices_for_view('invitation_context', tuple(t + '、' + a for t, a in notes) if combined else notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['nodes']) == 2 and len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert all(not n['context'] for n in plus['nodes'])
+    assert plus['edges'][0]['label'] == '誘われたときの選択'
+    for (thought, action), node in zip(notes, premium['nodes'], strict=True):
+        reason = thought.split('。')[1][:-2]
+        assert reason in text
+        assert node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'
+        assert node['context'] == ['選んだ理由', reason]
+        assert node['title'] == action[:-1] and node['explanation'] == thought + '、' + action
+    if '夕飯' in text:
+        assert '今回は' not in text + detail
+        assert 'その場で誘いに応じました。' in text and 'その場で誘いに応じました。' in detail
+    if '夕食' in text:
+        assert '断ったのは、翌朝が早かったからです。' in detail
+        assert '久しぶりに会いたいという気持ちから、誘いに応じました。' in detail
+        assert '一緒に食事' not in text + detail and '会いました' not in text + detail
+    if '食事会' in text:
+        assert '参加すると返事をしました。' in detail and '参加しました' not in text + detail
+    if '同窓会' in text:
+        assert '出席しました' not in text + detail and '欠席しました' not in text + detail
+    if '読書会' in text:
+        assert '行くと返事をしたのは' in detail and '行きませんでした。' in text
+        assert '行きました' not in text + detail
+    assert map_projection_for_plan(saved, 'plus') == (plus, text)
+    saved['nodes'][0]['unknowns'] = ['未確認です。']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('second', [
+    ('友人に夕食に誘われた。先約があったので', '友人が断った。'),
+    ('友人に夕食に誘われた。先約があったので', '参加すると友人が返事した。'),
+    ('友人に夕食に誘われた。先約があったので', '断りたかった。'),
+    ('友人に夕食に誘われた。先約があったので', '断ったはず。'),
+    ('友人に夕食に誘われた。先約があったので', '断ろうと思った。'),
+    ('友人に夕食に誘われた。先約があったので', '断らなかった。'),
+    ('友人に夕食に誘われた。先約があったので', '行く予定だ。'),
+    ('友人に夕食に誘われた。先約があったので', '映画の誘いに応じた。'),
+    ('友人に夕食に誘われた。先約があったので', '飲み会に行った。'),
+    ('友人に夕食に誘われた。先約があったので', 'その依頼を引き受けた。'),
+    ('友人に映画に誘われた。休みたかったので', '断った。'),
+    ('友人に夕食を頼まれた。先約があったので', '断った。'),
+    ('友人に誘われた。先約があったので', '断った。'),
+    ('友人に夕食の誘いがあった。先約があったので', '断った。'),
+    ('友人が夕食に誘われた。先約があったので', '断った。'),
+    ('友人から夕食に誘われたら、先約があったので', '断った。'),
+    ('もし友人から夕食に誘われた。先約があったので', '断った。'),
+    ('友人に夕食に誘われた。母が忙しかったので', '断った。'),
+    ('友人に夕食に誘われた。仕事だったらしいので', '断った。'),
+    ('友人に夕食に誘われた。映画にも誘われた。先約があったので', '断った。'),
+    ('友人に夕食に誘われた。翌朝が早かったので', '誘いを断りました。'),
+])
+def test_invitation_context_requires_an_actual_personal_reply_to_the_named_activity(second):
+    assert not _recorded_pairs((DINNER_INVITATIONS[0], second), 'invitation_context')
+
+
+@pytest.mark.parametrize('notes', [
+    MOVIE_THOUGHTS,
+    (('先輩に読書会に誘われた。予定が空いていた。', '参加すると伝えた。'),
+     ('先輩に読書会に誘われた。予定を確認しようかと思った。', '返事を保留した。')),
+    (('姉にランチに誘われた。家族との予定があった。', '断った。'),
+     ('姉にランチに誘われた。予定が空いていたので', '行くと答えた。')),
+])
+def test_invitation_context_does_not_convert_a_nearby_thought_into_a_reason(notes):
+    saved = _choices_for_view('invitation_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == len(premium['edges']) == 1
+    assert '参加しました' not in detail + text and '予定を確認しました' not in detail + text
+    assert premium['nodes'][0]['context'][0] == '一緒に書いたこと'
+    for (thought, action), node in zip(notes, premium['nodes'], strict=True):
+        assert node['title'] == action[:-1] and thought in node['explanation']
+        assert node['context'][1] in thought
+        assert node['context'][0] == ('選んだ理由' if thought.endswith('ので') else '一緒に書いたこと')
+
+
+def test_invitation_context_distinguishes_a_conflicting_wish_from_the_reason_for_declining():
+    notes = (('友人からランチに誘われた。行きたかったけど先約があったから', '断った。'),
+             ('友人からランチに誘われた。時間があったから', '誘いに応じた。'))
+    saved = _choices_for_view('invitation_context', notes)
+    _, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert '行きたかった' in text and '行きたかった' in detail
+    assert premium['nodes'][0]['context'] == ['選んだ理由', '先約があった']
+    assert '行きたかったけど先約があったから' in premium['nodes'][0]['explanation']
+    assert '行きました' not in text + detail
+
+
+@pytest.mark.parametrize('variant', [
+    'selected', 'thought_only', 'invitation_wish', 'future_reply', 'unknown', 'partial', 'other_person',
+])
+def test_invitation_context_preserves_separately_cited_event_reason_and_action(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (memo, action) in zip(snapshot['members'], DINNER_INVITATIONS, strict=True):
+        row['original'].update(memo=memo, memo_action=action, category=['人間関係'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for i, (memo, act) in enumerate(zip(material['fields'][::2], material['fields'][1::2], strict=True)):
+        event, reason = core._semantic_qualification_spans(memo['text'])
+        units = [dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=f['field'], quote=q)])
+                 for f, q in ((memo, event), (memo, reason), (act, act['text']))]
+        node = dict(node_id=f'n{i + 1}', perspective='SELF', units=units)
+        if i:
+            units[1]['source_mode'] = 'PERSON_WISH'
+            if variant == 'thought_only':
+                del units[0]
+            if variant == 'invitation_wish':
+                units[0]['source_mode'] = 'PERSON_WISH'
+            if variant == 'future_reply':
+                units[2]['source_mode'] = 'DECIDED_PLAN'
+            if variant == 'unknown':
+                units[2]['unknowns'] = ['未確認']
+            if variant == 'partial':
+                units[0]['evidence'][0]['quote'] = '夕食に誘われた'
+            if variant == 'other_person':
+                node['perspective'] = 'OBSERVED_INTERACTION'
+        nodes.append(node)
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('invitation_context'))
+    assert any(e['connection'] == ('CONTEXT_CONTRAST', '誘われたときの選択') for e in entries) == (variant == 'selected')

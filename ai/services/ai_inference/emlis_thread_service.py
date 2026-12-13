@@ -1126,9 +1126,13 @@ class EmlisThreadService:
                 evidence['selection_reply'] = receive_named_concern(
                     original, current_reply, comparison=comparison, records=reply_history)
             if current_reply and reply_history and not evidence.get('selection_reply'):
-                from cocolon_meaning_experience_engine.observation_voice import receive_visit
+                from cocolon_meaning_experience_engine.observation_voice import receive_timed_relief, receive_visit
 
-                evidence['selection_reply'] = receive_visit(original, current_reply, reply_history, comparison=comparison)
+                for receive in (receive_visit, receive_timed_relief):
+                    received = receive(original, current_reply, reply_history, comparison=comparison)
+                    if received:
+                        evidence['selection_reply'] = received
+                        break
             return evidence
         return None
 

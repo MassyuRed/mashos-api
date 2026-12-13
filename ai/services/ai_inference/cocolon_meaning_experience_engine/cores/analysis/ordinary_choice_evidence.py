@@ -942,6 +942,7 @@ class _RequestReply:
     link: str
     forms: tuple[str, str]
     modifier: str
+    prior: str = ''
 
 
 # A book, a route or a task can be the object of a feeling. Do not
@@ -957,8 +958,72 @@ _REQUEST_CIRCUMSTANCE = re.compile(
     r'が(?:あった|なかった|足りなかった|ありました|ありませんでした))')
 
 
-def _request_reply(context, action):
-    request = _REQUEST_EVENT.match(context)
+# 「友人に誘われた」 does not name an activity. Keep the inviter and
+# activity in separate slots, and do not borrow either from another entry.
+_INVITATION_EDGE = '誘われたときの選択'
+_INVITER = (
+    r'(?:(?:職場|会社|学校|大学|高校|中学|近所|部活|チーム|昔|地元|学生時代)の)?'
+    rf'(?:{_COMPANION}|同級生|友だち|親友|先生|上の子|下の子|夫|妻|パートナー|恋人|いとこ|知人)')
+_INVITED_ACTIVITY = (
+    r'(?:(?:朝|昼|夜|休日|週末|明日|今度|仕事帰り|仕事の後|会社帰り|近所|日帰り)の)?'
+    rf'(?:{_NAMED_EVENT}|{_TASK_NOUN}|夕食|夕飯|食事|朝食|昼食|ご飯|ごはん|晩ご飯|晩ごはん|ランチ|ディナー|'
+    r'お茶|カフェ|飲み|お酒|映画|映画館|ライブ|コンサート|観劇|美術館|展覧会|旅行|温泉|ドライブ|'
+    r'散歩|散策|登山|山登り|ハイキング|釣り|キャンプ|海|海水浴|プール|公園|買い物|運動|テニス|カラオケ|バーベキュー|'
+    r'食事会|歓迎会|送別会|忘年会|新年会|同窓会|誕生日会|花見|お花見|パーティー|結婚式|二次会|遊び)')
+_INVITATION_EVENT = re.compile(
+    rf'(?:(?P<inviter>{_INVITER})(?P<particle>から|に))?(?P<target>{_INVITED_ACTIVITY})'
+    r'(?:(?:に|へ)誘われ(?:た|ました)|(?P<offer>のお?誘いが(?:あった|ありました)))')
+_INVITATION_SCHEDULE = re.compile(
+    r'(?:(?:翌朝|翌日|次の日|次の朝|翌日の朝|明日|明日の朝|朝)(?:は|が|も)[、，, ]*'
+    r'(?:(?:仕事|出勤|始業|出発|授業|集合|起床)が)?(?:早かった|早い|早番だった|仕事だった|出勤だった|'
+    r'授業だった|試験だった|出張だった|仕事があった|用事があった|予定があった|休みだった)|'
+    r'(?:仕事|予定|用事|先約|日程|約束)が(?:重なった|入った|合った)|'
+    r'(?:帰りが遅くなる|遅くなる|終電を逃す)のが(?:不安|心配)だった|'
+    r'必要な(?:物|もの|食材|日用品)が(?:あった|足りなかった)|'
+    r'(?:久しぶりに|ゆっくり)?会って話したかった)')
+# Keep assent, an answer about going, and actually attending distinct.
+# Inflect only the final verb of a complete personal statement.
+_INVITATION_REPLY = re.compile(
+    r'(?:(?:その)?お?誘いを)?(?:断った|断りました|お断りした|お断りしました|見送った|見送りました)|'
+    r'(?:(?:その)?お?誘いに)?応じ(?:た|ました)|'
+    r'(?:行く|参加する|出席する|行かない|参加しない|欠席する)と'
+    r'(?:返事を?し|返信し|答え|伝え)(?:た|ました)|'
+    r'(?:一緒に)?(?:行った|行きました|行かなかった|行きませんでした)|参加した|参加しました|'
+    r'参加しなかった|参加しませんでした|欠席した|欠席しました|出席した|出席しました')
+_INVITATION_ENDINGS = (
+    ('断った', '断りました'), ('見送った', '見送りました'), ('行った', '行きました'),
+    ('行かなかった', '行きませんでした'), ('しなかった', 'しませんでした'), ('た', 'ました'))
+
+
+def _invitation_forms(text, target):
+    reply = text.removeprefix(target + 'の')
+    if reply != text and not reply.startswith(('誘い', 'お誘い')):
+        return None
+    # Repeating the destination or activity is allowed only for that
+    # invitation. 「行くと返事した」 never authorizes 「行った」.
+    if not (_INVITATION_REPLY.fullmatch(reply)
+            or re.fullmatch(rf'{re.escape(target)}(?:(?:に|へ|を(?:見|観|聞き)に)'
+                            r'(?:行った|行きました|行かなかった|行きませんでした)|'
+                            r'に(?:参加|出席)(?:した|しました|しなかった|しませんでした)|'
+                            r'を欠席(?:した|しました))', text)):
+        return None
+    for forms in _INVITATION_ENDINGS:
+        # Every polite past form also ends in た. Match ました first.
+        for ending in reversed(forms):
+            if text.endswith(ending):
+                return tuple(text[:-len(ending)] + form for form in forms)
+
+
+def _invitation_choice(forms):
+    # A repeated object or politeness alone does not change the decision.
+    # Retain reported speech, including its polarity, apart from attendance.
+    verb = re.sub(r'^(?:.+の|その)?お?誘い(?:を|に)', '', forms[0])
+    verb = re.sub(r'と(?:返事を?し|返信し|伝え)た$', 'と答えた', verb)
+    return '断った' if verb == 'お断りした' else verb
+
+
+def _request_reply(context, action, *, invitation=False):
+    request = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(context)
     if not request or not source_context_allows_finite_hints(request[0]):
         return None
     target = request['target']
@@ -967,6 +1032,7 @@ def _request_reply(context, action):
         return None
     thought = re.sub(r'^(?:。|(?:とき|時|日)は)[、，, ]*', '', tail)
     link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
+    prior = ''
     if thought:
         # A thought alongside the reply is not automatically its motive.
         # A prediction never establishes the other person's response.
@@ -975,8 +1041,13 @@ def _request_reply(context, action):
         # the original phrase, including 少し, in the explanation.
         check = re.sub(r'^(?:少し|ちょっと)(?=(?:時間|余裕)が)', '', thought)
         parts = _saved_context_parts(check)
-        if not ((parts and not parts[0] and parts[2] == bool(link))
+        if invitation and link and parts and parts[0] and parts[2] and _CONCESSION.search(reason):
+            # The first desire and the expressly stated final reason can
+            # point in opposite directions. Keep only the latter causal.
+            prior, reason = parts[:2]
+        elif not ((parts and not parts[0] and parts[2] == bool(link))
                 or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
+                or invitation and _INVITATION_SCHEDULE.fullmatch(reason)
                 or _FORECAST.fullmatch(reason) or _CONSIDERED_OPTION.fullmatch(reason)):
             return None
         thought = reason
@@ -985,6 +1056,20 @@ def _request_reply(context, action):
     # person, a second task, an intention or an imagined reply fails here.
     modifier = re.match(r'(?:その場で|すぐに|今回は)?', text)[0]
     text = text[len(modifier):]
+    if invitation:
+        # 友人に誘いがあった makes the friend the recipient. Only
+        # 友人から...の誘いがあった names them as the inviter.
+        if request['offer'] and request['particle'] == 'に':
+            return None
+        forms = _invitation_forms(text, target)
+        if not forms and _HELD_RESPONSE.fullmatch(text):
+            stem = re.sub(r'し(?:た|ました)$', '', text)
+            forms = (stem + 'した', stem + 'しました')
+        if forms:
+            inviter = request['inviter']
+            event = (inviter + 'から' if inviter else '') + target + 'に誘われた'
+            return _RequestReply(event, target, thought, link, forms, modifier, prior)
+        return None
     reply = re.sub(rf'^(?:{re.escape(target)}を|その依頼を|それを)', '', text)
     # 予定を確認したいと伝えた records a completed speech act, not
     # that the writer checked the schedule. Match the whole phrase.
@@ -1000,7 +1085,7 @@ def _request_reply(context, action):
     return _RequestReply(request[0], target, thought, link, forms, modifier)
 
 
-def _request_choice(record, roots, thoughts, events, memo_events):
+def _request_choice(record, roots, thoughts, events, memo_events, *, invitation=False):
     from .semantic_admission import _semantic_qualification_spans
 
     first, last = roots[0], roots[-1]
@@ -1008,6 +1093,9 @@ def _request_choice(record, roots, thoughts, events, memo_events):
     memo = first['quote']
     spans = _semantic_qualification_spans(memo)
     if not spans or ''.join(spans) != memo or len(spans) > 3:
+        return None
+    if invitation and not any((number, quote.strip(_STOPS)) in memo_events for quote in (memo, spans[0])):
+        # A wish can describe wanting to see someone, never the invitation itself.
         return None
     if len(roots) == 2:
         context, action = memo.strip(_STOPS), last['quote'].rstrip('。．.')
@@ -1017,8 +1105,11 @@ def _request_choice(record, roots, thoughts, events, memo_events):
     else:
         # Either a separately written reply or an explicit causal
         # connective must delimit the final recorded action.
-        start = _REQUEST_EVENT.match(memo).end()
-        split = re.fullmatch(r'(.+?(?:ので|から))[、，, ]*([^。]{2,48})', memo[start:].rstrip('。．.'))
+        start = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(memo).end()
+        # 前から見たかったので contains a temporal から. Only the
+        # final connective can introduce one of the invitation replies.
+        prefix = r'.+' if invitation else r'.+?'
+        split = re.fullmatch('(' + prefix + r'(?:ので|から))[、，, ]*([^。]{2,48})', memo[start:].rstrip('。．.'))
         if split:
             context, action = memo[:start] + split[1], split[2]
         elif len(spans) >= 2:
@@ -1032,15 +1123,17 @@ def _request_choice(record, roots, thoughts, events, memo_events):
             and ((number, spans[-1].strip(_STOPS)) not in selected
                  or not all((number, s.strip(_STOPS)) in thoughts for s in spans[:-1]))):
         return None
-    reply = _request_reply(context, action)
+    reply = _request_reply(context, action, invitation=invitation)
     if not reply:
         return None
-    return WrittenChoice(record, tuple(roots), context, action, reply.forms,
-                         'request_context', paired_topic=reply.target)
+    forms = (_invitation_choice(reply.forms),) if invitation else reply.forms
+    return WrittenChoice(record, tuple(roots), context, action, forms,
+                         'invitation_context' if invitation else 'request_context', paired_topic=reply.target)
 
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
-                      situated_context=False, scene_reason=False, deliberation=False, request_context=False):
+                      situated_context=False, scene_reason=False, deliberation=False, request_context=False,
+                      invitation_context=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1055,6 +1148,9 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
                 or field['text'].strip() != text or not 1 <= len(text) <= 120):
             return None
         roots.append(dict(field=field['field'], quote=text))
+    if invitation_context and _INVITATION_EVENT.match(roots[0]['quote']):
+        if choice := _request_choice(record, roots, thoughts, events, memo_events, invitation=True):
+            return choice
     if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
         return _request_choice(record, roots, thoughts, events, memo_events)
     first, last = roots[0], roots[-1]
@@ -1537,7 +1633,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
-                     allow_scene_reason=False, allow_deliberation=False, allow_request_context=False):
+                     allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
+                     allow_invitation_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1591,7 +1688,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
                                         linked_context=allow_linked_context, related_context=allow_related_context,
                                         situated_context=allow_situated_context, scene_reason=allow_scene_reason,
-                                        deliberation=allow_deliberation, request_context=allow_request_context)
+                                        deliberation=allow_deliberation, request_context=allow_request_context,
+                                        invitation_context=allow_invitation_context)
             if context:
                 choices.append(context)
         all_sentences = []

@@ -2104,3 +2104,213 @@ def test_do_not_infer_three_ways_of_sharing_from_a_single_inconsistent_detail(va
     else:
         assert out.status is EngineStatus.GENERATED
         assert '人に見せずに創作する自分' not in out.artifact.to_storage()['content_text']
+
+
+def _same_reply_cases():
+    return _everyday_options('次に係を頼まれたら、返事を保留したい。何を基準に答えるか考えたい。',
+                              '翌日までに自分から返事をしたい。', (
+        ('やってみたいことを選ぶ自分', '「少し待ってください。明日までにこちらから返事をします」と伝えます。'
+         '次に迷ったときも、自分がその役目をやってみたいかを確かめます。', '役目の内容を聞ける'),
+        ('助け合い方を考える自分', '「少し待ってください。明日までにこちらから返事をします」と伝えます。'
+         '誰かの役に立ちたいとき、ほかの人とどこまで分担できるかを相談します。', '分担を相談できる'),
+        ('先約を大切にする自分', '「少し待ってください。明日までにこちらから返事をします」と伝えます。'
+         '先に入れた予定を動かさずに時間を取れるかを考えます。', '予定を確認できる'),
+    ))
+
+
+def _same_attendance_cases():
+    return _everyday_options('次の勉強会には参加したい。どんな気持ちで参加したいか考えたい。',
+                              '勉強会の後はまっすぐ帰りたい。', (
+        ('自分の関心を確かめる自分', '勉強会に参加します。次の機会にも自分で調べたいことを一つ持っていきます。', '関連する資料がある'),
+        ('人の話を聞く自分', '勉強会に参加します。誰かの話を聞くたび、自分との見方の違いを考えます。', '話せる時間がある'),
+        ('日々の暮らしに生かす自分', '勉強会に参加します。毎回、暮らしの中で試せることを一つ選びます。', '準備が間に合う'),
+    ))
+
+@pytest.mark.parametrize('factory', [_same_reply_cases, _same_attendance_cases])
+def test_the_same_first_action_can_lead_to_different_views_of_self(factory):
+    prepared, value = factory()
+    assert prepared.messages()[0]['content'].endswith(if_route._IF_SAME_ACTION)
+    receipt = response(prepared, value)
+    outcome = if_route.admit_if_model_response(prepared, receipt)
+    assert outcome.status is EngineStatus.GENERATED
+    stored = outcome.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert stored['bundle']['epistemic_partition'] == 'HYPOTHETICAL'
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for shown, raw in zip(stored['safe_projection']['scenarios'], value['scenarios'], strict=True):
+        assert shown['visible_label'] == raw['label']
+        assert shown['required_conditions'] == [prepared.request.constraints[0].text]
+        assert shown['nodes'][1]['origin'] == 'SIMULATED_EXTENSION'
+        words = shown['nodes'][1]['visible_label']
+        assert raw['nodes'][1]['text'].rsplit('。', 2)[-2] in words
+        assert words.endswith('？')
+        assert '明日までにこちらから返事をします' in words or '勉強会の後はまっすぐ帰ります' in words
+        assert shown['nodes'][2]['visible_label'] == raw['nodes'][2]['text']
+        ref = shown['scenario_ref']
+        saved = if_route.save_route_intent(outcome.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('choice', ref),
+            saved_at='2026-12-13T13:41:15+00:00').to_storage()
+        assert saved['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+        assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    if factory is _same_reply_cases:
+        assert '好きだと思えるところ' in stored['content_text']
+        assert '人と関わる自分を、どう思いますか' in stored['content_text']
+        assert 'そうありたいと思いますか' in stored['content_text']
+
+
+@pytest.mark.parametrize('other, accepted', [
+    ('次に迷ったときも、先約を確かめる人になります。', False),
+    ('自分がやりたいかを確認します。', True),
+    ('この先も、先約を確認するようにします。', False),
+    ('これからも、先約をたしかめる。', False),
+    ('次回も、先約を確かめないことにします。', True),
+    ('部長として、先約を確かめます。', True),
+    ('忙しいときも、先約を確かめます。', True),
+])
+def test_similar_phrasing_must_keep_distinct_roles_limits_and_negation(other, accepted):
+    prepared, value = _same_reply_cases()
+    first, second, _ = value['scenarios']
+    first['nodes'][1]['text'] = '明日までに返事をします。毎回、先約を確かめます。'
+    second['nodes'][1]['text'] = '明日までに連絡すると伝えます。' + other
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if accepted else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('answer, allowed', [
+    ('その場で引き受けます。', False),
+    ('明後日、こちらから返事をします。', False),
+    ('返事は数日後にします。', False),
+    ('友達から連絡があるまで返事を待ちます。', False),
+    ('明日までにこちらから連絡します。', True),
+    ('明後日の予定を見てから、明日までに自分から返事をします。', True),
+    ('その場で引き受けるのは待って、明日までに返事をします。', True),
+])
+def test_a_concrete_reply_time_applies_to_the_reply_itself(answer, allowed):
+    prepared, value = _same_reply_cases()
+    value['scenarios'][1]['nodes'][1]['text'] = answer + '分担できることがあるかを確かめます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('step, allowed', [
+    ('勉強会に参加せずに帰ります。', False),
+    ('勉強会の後は店に立ち寄る。', False),
+    ('勉強会の後は一緒にお茶を飲む。', False),
+    ('勉強会が終わった後に寄ることはせず、家に帰ります。', True),
+    ('勉強会に参加して、終わったら家に帰ります。', True),
+    ('勉強会の後は帰宅してからお茶を飲む。', True),
+])
+def test_choosing_to_participate_and_go_home_directly_applies_to_all_options(step, allowed):
+    prepared, value = _same_attendance_cases()
+    value['scenarios'][1]['nodes'][1]['text'] = step + 'ほかの人との見方の違いに注目します。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('wish', [
+    '次の会に参加するかどうかを考えたい。',
+    'まだ参加したいかは決まっていません。どんな役目を選ぶか考えたい。',
+    '今回は参加したくない。どう言うか考えたい。',
+    '会に参加したい。日程を考えたい。',
+])
+def test_unsettled_or_unrelated_purposes_do_not_get_the_same_action_instruction(wish):
+    prepared = if_route.prepare_if_model_request(_leave_choice_request(wish, '家族の予定は変えない。'))
+    assert if_route._IF_SAME_ACTION not in prepared.messages()[0]['content']
+
+
+def test_saved_receipt_and_in_flight_request_keep_the_previous_same_action_prompt():
+    current, value = _same_reply_cases()
+    messages = current.messages()
+    messages[0]['content'] = messages[0]['content'].removesuffix(if_route._IF_SAME_ACTION)
+    before = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(current.request), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(before, value)
+    assert if_route.prepare_if_model_request(current.request, response=receipt) == before
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    old = if_route.admit_if_model_response(before, receipt).artifact.to_storage()
+    assert if_route.from_storage(old, authenticated_owner_scope=OWNER).to_storage() == old
+    assert old['safe_projection']['scenarios'][0]['nodes'][1]['visible_label'] == value['scenarios'][0]['nodes'][1]['text']
+
+
+@pytest.mark.parametrize('repeated', [False, True])
+def test_the_shared_trip_home_is_not_the_reason_for_going(repeated):
+    prepared, value = _same_attendance_cases()
+    motives = ['今まで知らなかったことを学びたい', 'ほかの人の考えを聞きたい', '日々の暮らしで新しいことを試したい']
+    if repeated:
+        motives[1] = motives[0]
+    for row, motive, suffix in zip(value['scenarios'], motives, ('から', 'ので', 'ので'), strict=True):
+        row['nodes'][1]['text'] = motive + suffix + '、勉強会に参加します。勉強会の後はまっすぐ帰ります。'
+    out = if_route.admit_if_model_response(prepared, response(prepared, value))
+    if repeated:
+        assert out.status is EngineStatus.QUESTION_PENDING and out.artifact is None
+        return
+    stored = out.artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for row, motive in zip(stored['safe_projection']['scenarios'], motives, strict=True):
+        text = row['nodes'][1]['visible_label']
+        assert f'「{motive}」という思い' in text
+        assert text.count('まっすぐ帰ります') == 1 and text.endswith('？')
+
+
+def _delayed_answer():
+    return _everyday_options('同僚から研修に誘われたら、その場では返事を保留したい。何を確かめて答えるか考えたい。',
+                              '翌日までに自分から返事をしたい。', (
+        ('自分の時間を取る自分', '「自分の予定を確認してから、明日中に答えたい」と言い、その時間を自分のために使う。', '返事ができる'),
+        ('準備をする自分', '研修の日程や費用をメモし、翌日朝に同僚に連絡する。', '日程が決まる'),
+        ('相手に伝える自分', '「今すぐは決められないが、明日中に必ず返事する」と伝え、その間自分の優先順位を整理する。', '予定を確認できる'),
+    ))
+
+
+def _playing_together():
+    return _everyday_options('次のバンドのリハーサルには参加したい。何を大切にするか考えたい。',
+                              'リハーサルの後はまっすぐ帰りたい。', (
+        ('最後まで見届ける自分', '自分の出番が終わったら楽器を置く。ほかの人が演奏するのを見守る。', '周りが気にする'),
+        ('周りと音を合わせる自分', 'ほかの人のリズムに自分の音を合わせる。自分のパートを遅らせる。', 'ほかの人が許してくれる'),
+        ('静かに聴く自分', '休符でもほかの楽器に耳を澄ませる。譜面を一度も見ないで演奏する。', '譜面を見ずに演奏できる'),
+    ))
+
+
+@pytest.mark.parametrize('fixture, ideas', [
+    (_delayed_answer, ('どう過ごしたかったか', '研修の日程や費用', 'いつまでに答えられるか')),
+    (_playing_together, ('役目を終えたあとも', '自分が加わると全体がどう変わるか', 'ほかの人がどんな工夫をしているか')),
+])
+def test_keep_three_concrete_reasons_without_inventing_feelings_or_conditions(fixture, ideas):
+    prepared, value = fixture()
+    for scenario in value['scenarios']:
+        scenario['frictions'] = ['自分の手間']
+        scenario['unmodelled_factors'] = ['相手の焦り']
+    receipt = response(prepared, value)
+    result = if_route.admit_if_model_response(prepared, receipt)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for absent in ('相手の焦り', '譜面を一度も', '自分の手間', 'パートを遅らせる', '周りが気にする', '許してくれる'):
+        assert absent not in stored['content_text']
+    for row, focus in zip(stored['safe_projection']['scenarios'], ideas, strict=True):
+        words = row['nodes'][1]['visible_label']
+        assert row['required_conditions'] == [prepared.request.constraints[0].text]
+        assert words.endswith('？') and focus in words
+        assert '翌朝' in words or '明日中' in words or 'リハーサルが終わったらまっすぐ帰ります' in words
+        ref = row['scenario_ref']
+        saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('selected', ref),
+            saved_at='2026-12-13T13:47:15+00:00').to_storage()
+        assert saved['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+        assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+@pytest.mark.parametrize('mismatch', ['event', 'detour', 'intent'])
+def test_unsupported_roles_and_conflicting_actions_cannot_be_recast_as_compatible(mismatch):
+    prepared, value = _delayed_answer() if mismatch == 'event' else _playing_together()
+    if mismatch == 'event':
+        node = value['scenarios'][1]['nodes'][1]
+        node['text'] = node['text'].replace('研修', '遠足')
+    elif mismatch == 'detour':
+        value['scenarios'][1]['nodes'][1]['text'] += 'リハーサルの後はカフェに寄る。'
+    else:
+        prepared = if_route.prepare_if_model_request(replace(prepared.request,
+            branch_intent=source('wish', '次の演劇のリハーサルには参加したい。何を大切にするか考えたい。')))
+    out = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert out.status is EngineStatus.QUESTION_PENDING and out.artifact is None

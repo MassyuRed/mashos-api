@@ -452,7 +452,7 @@ _VISIT_ADDITIONS = re.compile(
     r'ために|によって|ことで|ようとして|のだと思|大切にし|振り返りながら')
 
 
-def _separate_visit_action(fields):
+def _independent_action(fields):
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
     from .natural_reply import _PLUS_ACTION_LINK, _PLUS_SEPARATE_ACTION, _PLUS_WRITTEN_ACTION_APPRAISAL
     from .natural_reply_cognition import source_context_allows_finite_hints
@@ -463,34 +463,40 @@ def _separate_visit_action(fields):
                        and _bounded_structural_action_endpoint(act) and source_context_allows_finite_hints(act))
 
 
-def _anticipated_visit(current, visit, records):
-    """Only match a single earlier anticipation of this activity, never a reason for the later reaction."""
+def _earlier_anticipation(current, records, expected, feeling):
+    """Match a single earlier anticipation of this activity, never a reason for the later reaction."""
     from publish_governance import parse_iso_utc
     from .natural_reply import _selected_emotion_degree
 
     now = parse_iso_utc(current.get('created_at'))
     if not now or not current.get('category'):
         return None
-    activity = visit['activity']
-    plain = {'に会え': 'に会う', 'と会え': 'と会う', 'と話せ': 'と話す', 'とおしゃべりでき': 'とおしゃべりする'}
-    expected = re.compile(
-        r'(?:(?:明日|あした|今度|週末)(?:は|に)?[、，,]?)?(?:久しぶりに|久々に)?'
-        + re.escape(visit['person']) + rf'(?:{activity}る|{plain[activity]})(?:の|こと)が'
-        + rf'(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
     match = None
     for row in records:
         past = row['original']
-        if past.get('category') != current['category'] or past.get('emotions') != ['喜び']:
+        if past.get('category') != current['category'] or past.get('emotions') != [feeling]:
             continue
         earlier = expected.fullmatch((past.get('memo') or '').strip())
         if not earlier:
             continue
         before = parse_iso_utc(past.get('created_at'))
         if (match or row.get('answers') or row.get('interpretation_corrections')
-                or not before or before >= now or not _separate_visit_action(past)):
+                or not before or before >= now or not _independent_action(past)):
             return None
-        match = row, earlier['degree'] or _selected_emotion_degree(past, '喜び')
+        match = row, earlier['degree'] or _selected_emotion_degree(past, feeling), earlier
     return match
+
+
+def _dated_anticipation(earlier, comparison, levels, feeling, text, received):
+    """A date needs the same record and selections in both authorized sources."""
+    if (not earlier or text != received or comparison.get('previous_day_id')
+            or earlier[0].get('input_id') != comparison['source_id'] or comparison['current'] != levels
+            or set(comparison['previous']) != {feeling}
+            or earlier[0]['original'].get('emotion_details') != [
+                {'type': feeling, 'strength': comparison['previous'][feeling]}]):
+        return None
+    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    return period + received.removeprefix('前の記録')
 
 
 def receive_visit(current, text, records, *, comparison=None):
@@ -503,10 +509,16 @@ def receive_visit(current, text, records, *, comparison=None):
         return None
     visit = _VISIT_AND_LEAVING.fullmatch((current.get('memo') or '').strip())
     levels = _paired_strengths(current, '悲しみ')
-    if not visit or not levels or visit['person'] not in _RECIPIENT or not _separate_visit_action(current):
+    if not visit or not levels or visit['person'] not in _RECIPIENT or not _independent_action(current):
         return None
     name = _RECIPIENT[visit['person']]
-    earlier = _anticipated_visit(current, visit, records)
+    activity = visit['activity']
+    plain = {'に会え': 'に会う', 'と会え': 'と会う', 'と話せ': 'と話す', 'とおしゃべりでき': 'とおしゃべりする'}
+    expected = re.compile(
+        r'(?:(?:明日|あした|今度|週末)(?:は|に)?[、，,]?)?(?:久しぶりに|久々に)?'
+        + re.escape(visit['person']) + rf'(?:{activity}る|{plain[activity]})(?:の|こと)が'
+        + rf'(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
+    earlier = _earlier_anticipation(current, records, expected, '喜び')
     degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
     joy = visit['joy'] or degree[levels['喜び']]
     sad = visit['sad'] or degree[levels['悲しみ']]
@@ -524,19 +536,11 @@ def receive_visit(current, text, records, *, comparison=None):
     else:
         text_now = f'{meeting}て、{joy}うれしかったと伺って、Emlisも一緒に喜んでいます。{later}のですね。'
     if earlier:
-        row, before = earlier
+        _, before, _ = earlier
         text_now = (f'前の記録では、{name}{visit["activity"]}るのを{before}楽しみにしていらっしゃいましたね。'
                     f'{text_now}')
     if comparison is not None:
-        # Use a date only if both the graph and the original authorize it.
-        if (not earlier or text != text_now or comparison.get('previous_day_id')
-                or row.get('input_id') != comparison['source_id'] or comparison['current'] != levels
-                or row['original'].get('emotion_details') != [
-                    {'type': '喜び', 'strength': comparison['previous'].get('喜び')}]
-                or set(comparison['previous']) != {'喜び'}):
-            return None
-        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
-        return period + text_now.removeprefix('前の記録')
+        return _dated_anticipation(earlier, comparison, levels, '喜び', text, text_now)
     visible = _top_level_text(text)
     if not visible or text == text_now:
         return None
@@ -547,6 +551,81 @@ def receive_visit(current, text, records, *, comparison=None):
                                  rf'(?P<weak>少しの?|ちょっと|小さな))?(?:{feeling})', visible):
             if match.lastgroup and match.lastgroup != levels[label]:
                 return text_now
+
+
+_ACTIVITY = r'(?:運転|通勤|出勤|登校|外出|旅行|一人旅|出張|発表|面接|試験|テスト|本番|試合|練習|演奏|発表会|演奏会|打ち合わせ)'
+_BEFORE_AND_AFTER = re.compile(
+    rf'(?:(?P<occasion>(?:久しぶりの|久々の|初めての)?(?P<activity>{_ACTIVITY}))(?:です|でした)?[。、，,]\s*)?'
+    rf'(?P<before>(?:(?:家|自宅|駅|会社)を出る|出かける|出発する|始まる|話す|乗る|行く|始める|'
+    rf'(?P<subject>{_ACTIVITY})(?:の|する|が始まる))(?:前|直前|まで))は[、，,]?'
+    rf'(?P<anxiety>{_VISIT_DEGREE})?(?P<feeling>不安|心配)(?:だった|でした)'
+    r'(?:。\s*(?:でも|けれど)?|けれども?|けど|が)[、，,]?\s*'
+    r'(?P<outcome>(?:無事に?|なんとか|何とか|やっと|予定通りに?|時間通りに?)?'
+    r'(?:帰って(?:こられ|来られ|これ|き)|帰れ|戻って(?:こられ|き)|戻れ|着い|たどり着け|到着でき|'
+    r'間に合っ|終わっ|終えられ|終え|話せ|伝えられ|説明でき|発表でき|演奏でき|弾け|歌え|やり切れ)'
+    r'(?:て|たら|たときは))[、，,]?'
+    rf'(?P<relief>{_VISIT_DEGREE}|心から)?(?P<reaction>ほっと|ホッと|安心)(?:した|しました)。?')
+_ADDED_RESOLUTION = re.compile(
+    r'乗り越え|勇気|絆|愛情|思いやり|責任感|成長|自信|成功体験|事前に|おかげ|からこそ|'
+    r'のために|に違い|に備え|慎重|見事|証拠|平穏な|不安を抱えながら|不安(?:は|が|も)(?:消え|なくな|解消)|'
+    r'不安を(?:感じてい|抱えてい)|安心させ|安心してくれ|してみてください')
+
+
+def receive_timed_relief(current, text, records, *, comparison=None):
+    """A concern before an event and relief at an outcome have different times and degrees."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .natural_reply import _paired_strengths
+
+    if set(current.get('emotions') or ()) != {'平穏', '不安'}:
+        return None
+    levels = _paired_strengths(current, '平穏', first='不安')
+    scene = _BEFORE_AND_AFTER.fullmatch((current.get('memo') or '').strip())
+    if (not levels or not scene or not _independent_action(current)
+            or (scene['activity'] and scene['subject'] and scene['activity'] != scene['subject'])):
+        return None
+    activity = scene['activity'] or scene['subject']
+    earlier = None
+    if activity and records:
+        expected = re.compile(
+            r'(?:(?:明日|あした|今度|週末)(?:は|に|の)?[、，,]?)?'
+            rf'(?P<topic>(?:久しぶり[にの]|久々[にの]|初めての)?{activity}(?:する(?:の|こと))?)[がは]'
+            rf'(?P<degree>{_VISIT_DEGREE})?(?P<state>不安|心配)(?:だ|です)?。?')
+        earlier = _earlier_anticipation(current, records, expected, '不安')
+    worry = scene['anxiety'] or {'strong': 'とても', 'medium': '', 'weak': '少し'}[levels['不安']]
+    relief = scene['relief'] or {'strong': '心から', 'medium': '', 'weak': '少し'}[levels['平穏']]
+    stage = scene['before'] + 'は' + worry + scene['feeling'] + 'だった'
+    trip = re.fullmatch(r'(母|父|妹|弟|姉|兄|友人|友達|娘|息子|子ども)を(駅|空港|学校|会社|バス停|実家|自宅)まで送(?:った|りました)。?',
+                        (current.get('memo_action') or '').strip()) if activity == '運転' else None
+    drive = f'{_RELATIVE_ADDRESS[trip[1]]}を{trip[2]}まで送った' if trip else ''
+    lead = scene['occasion'] + 'で、' if scene['occasion'] else ''
+    if scene['subject'] and scene['occasion']:
+        lead = scene['occasion'].removesuffix(scene['subject'])
+    if earlier:
+        _, degree, prior = earlier
+        lead = f'前の記録では、{prior["topic"]}が{degree}{prior["state"]}だったと伺いました。'
+        lead += f'{drive}今回は、' if drive else '今回は、'
+        if scene['before'].endswith('前'):
+            stage = f'{scene["before"]}に{worry}{scene["feeling"]}があった'
+    elif drive:
+        lead += drive + 'のですね。'
+    result = scene['outcome'] + relief + scene['reaction'] + 'した'
+    if earlier:
+        received = f'{lead}{stage}のですね。{result}と聞いて、Emlisも安心しました。'
+    elif drive:
+        received = f'{lead}{stage}けれど、{result}と伺い、Emlisも安心しました。'
+    else:
+        received = f'{lead}{stage}けれど、{result}のですね。Emlisもほっとしました。'
+    if comparison is not None:
+        return _dated_anticipation(earlier, comparison, levels, '不安', text, received)
+    visible = _top_level_text(text)
+    if not visible or text == received:
+        return None
+    if (_ADDED_RESOLUTION.search(visible) or scene['before'] not in visible or not polite_text(text)
+            or (earlier and not re.search(r'以前|前回|前日の記録|前の記録', visible))
+            or _wrong_degree(worry, visible)
+            or (worry and worry + scene['feeling'] not in visible)
+            or (relief and relief + scene['reaction'] not in visible)):
+        return received
 
 
 def respectful_observation(text, request, *, initial):
@@ -561,6 +640,9 @@ def respectful_observation(text, request, *, initial):
         visit = receive_visit(current, text, source.get('past_user_records') or ())
         if visit:
             return visit
+        relief = receive_timed_relief(current, text, source.get('past_user_records') or ())
+        if relief:
+            return relief
         paired = receive_named_concern(current, text, records=source.get('past_user_records') or ())
         if paired:
             return paired

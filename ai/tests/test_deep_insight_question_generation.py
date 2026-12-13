@@ -3084,6 +3084,50 @@ def test_record_reflection_respects_the_speaker_and_existing_reasons(text, quote
     assert not result.candidate and result.plan_rejection_reason == reason and len(calls) == 1
 
 
+@pytest.mark.parametrize("quote,body", [
+    ("木の本棚を買った", "買う決め手になったのは何でしたか？"),
+    ("木の本棚を購入しました", "買う決め手になったのは何でしたか？"),
+    ("木の本棚を買わなかった", "そのとき、どんな事情で買わなかったのですか？"),
+    ("収納箱を買いませんでした", "そのとき、どんな事情で買わなかったのですか？"),
+    ("今回は収納箱を購入しませんでした", "そのとき、どんな事情で購入しなかったのですか？"),
+    ("木の本棚を買えなかった", "そのとき、どんな事情で買えなかったのですか？"),
+    ("木の本棚を購入できませんでした", "そのとき、どんな事情で購入できなかったのですか？"),
+    ("木の本棚を買っていません", "買っていないのは、どんな理由からですか？"),
+    ("木の本棚を購入していない", "購入していないのは、どんな理由からですか？"),
+    ("周囲の反感を買った", "そのとき、どんなことがありましたか？"),
+])
+def test_asking_about_a_purchase_keeps_the_actual_choice_and_difficulty_distinct(quote, body):
+    plan = ask(quote=quote)
+    result, calls = run(material(source(quote + "。")), plan, "そうしたのはなぜですか？")
+    assert result.candidate.text == calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{body}"
+    assert not run(material(source("山田さんは" + quote + "。")), plan)[0].candidate
+    if "反感" not in quote:
+        assert run(material(source(quote + "。予算に余裕がなかったからです。")), plan)[0].plan_rejection_reason == "known_reason"
+
+
+def test_a_purchase_clip_cannot_drop_a_known_reason_or_another_buyer():
+    plan = ask(quote="木の本棚を買った")
+    known, _ = run(material(source("私は木の本棚を買った。予算に余裕があったからです。")), plan)
+    assert known.plan_rejection_reason == "known_reason"
+    for ending in ("のは妹だった。", "と思ったが勘違いだった。"):
+        assert not run(material(source(plan["quote"] + ending)), plan)[0].candidate
+
+
+@pytest.mark.parametrize("tail,known", [
+    ("予定が空いていたからです。", True),
+    ("予定が空いていたためです。", True),
+    ("開店は十時からです。", False),
+    ("たぶん予定が空いていたからです。", False),
+    ("妹は予定が空いていたからです。", False),
+    ("予定が空いていたからです。前の説明を撤回します。", False),
+])
+def test_ask_for_a_decision_reason_only_if_the_next_sentence_leaves_it_open(tail, known):
+    quote = "臨時の当番を引き受けた"
+    result, _ = run(material(source(quote + "。" + tail)), ask(quote=quote))
+    assert (result.plan_rejection_reason == "known_reason") is known
+    assert bool(result.candidate) is not known
+
+
 def test_a_partial_statement_is_not_a_decision_or_a_negative_wish():
     for quote, rest in (("参加することにした", "とはまだ言っていない。"),
                         ("もう家に帰りたくない", "と弟が言った。")):

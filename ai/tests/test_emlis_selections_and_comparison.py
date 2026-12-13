@@ -163,22 +163,20 @@ def test_prior_activity_does_not_resurface_after_a_correction_or_answer():
         assert receive_named_concern(current, bad, records=[record]) == received
 
 
-@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
-@pytest.mark.parametrize('joy,sad', [('strong', 'weak'), ('weak', 'strong')])
-def test_meeting_then_parting_and_earlier_anticipation(natural_questions, qdb, monkeypatch, tier, joy, sad):
+def _mixed_anticipation(natural_questions, qdb, monkeypatch, tier, category, current, previous, draft):
     from test_emlis_natural_reply_application import insert_past
 
-    memo = '久しぶりに祖母に会えてうれしかった。駅で別れた後は寂しかった。'
+    memo, act, now = current
+    prior_memo, prior_act, before = previous
     user, parent, _, _ = natural_questions(tier=tier, memo=memo)
-    prior = insert_past(qdb, user, '明日、祖母に会えるのが楽しみ。')
-    now, before = {'悲しみ': sad, '喜び': joy}, {'喜び': 'strong'}
-    for record, action, feelings in ((parent, '帰りの電車で写真を見返した。', now), (prior, 'お土産を買った。', before)):
+    prior = insert_past(qdb, user, prior_memo)
+    for record, action, feelings in ((parent, act, now), (prior, prior_act, before)):
         assert 'code' not in qdb.query(
-            "update public.emotions set memo_action=$2,category=array['人間関係'],emotions=$3,emotion_details=$4 where id=$1",
-            [record, action, list(feelings),
+            'update public.emotions set memo_action=$2,category=$3,emotions=$4,emotion_details=$5 where id=$1',
+            [record, action, [category], list(feelings),
              json.dumps([dict(type=k, strength=v) for k, v in feelings.items()])])
     calls = []
-    owner = _replay(monkeypatch, '帰りに写真を見返したことで、温かい時間をもう一度心に留められたのですね。', calls)
+    owner = _replay(monkeypatch, draft, calls)
     available = True
 
     async def chart(user_id, before_time, *, current_record, source_id=None, **kwargs):
@@ -191,14 +189,69 @@ def test_meeting_then_parting_and_earlier_anticipation(natural_questions, qdb, m
     result = run(owner.start(user, parent))
     assert result['state'] == 'COMPLETED' and result == run(owner.get(user, parent))
     text = result['current_observation']['text']
+    available = False
+    assert run(owner.get(user, parent))['current_observation']['text'] == text.replace('前日の記録', '前の記録')
+    assert len(calls) == 1
+    return text
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('joy,sad', [('strong', 'weak'), ('weak', 'strong')])
+def test_meeting_then_parting_and_earlier_anticipation(natural_questions, qdb, monkeypatch, tier, joy, sad):
+    text = _mixed_anticipation(
+        natural_questions, qdb, monkeypatch, tier, '人間関係',
+        ('久しぶりに祖母に会えてうれしかった。駅で別れた後は寂しかった。', '帰りの電車で写真を見返した。', {'悲しみ': sad, '喜び': joy}),
+        ('明日、祖母に会えるのが楽しみ。', 'お土産を買った。', {'喜び': 'strong'}),
+        '帰りに写真を見返したことで、温かい時間をもう一度心に留められたのですね。')
     assert ('前日の記録では、おばあさんに会えるのをとても楽しみに' in text) == (tier != 'free')
     assert ('とてもうれしかった' if joy == 'strong' else '少しうれしかった') in text
     assert ('駅で別れた後は、少し寂しかった' if sad == 'weak' else '駅で別れた後は、とても寂しかった') in text
     assert 'おばあさん' in text and 'Emlis' in text
     assert not any(word in text for word in ['温かい時間', '心に留め', '選んで', '記録して'])
-    available = False
-    assert run(owner.get(user, parent))['current_observation']['text'] == text.replace('前日の記録', '前の記録')
-    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('worry,relief', [('strong', 'weak'), ('weak', 'strong')])
+def test_anticipation_leaving_and_return_are_three_different_moments(
+        natural_questions, qdb, monkeypatch, tier, worry, relief):
+    text = _mixed_anticipation(
+        natural_questions, qdb, monkeypatch, tier, '生活',
+        ('久しぶりの運転。家を出る前は不安だったけど、無事に帰ってこられてほっとした。', '母を駅まで送った。',
+         {'不安': worry, '平穏': relief}),
+        ('明日、久しぶりに運転するのが不安。', '地図で駅までの道を確認した。', {'不安': relief}),
+        'お母さんを駅まで送ったおかげで不安は消えたのですね。親思いの優しさが伝わってきました。')
+    assert ('前日の記録では、久しぶりに運転するのが' in text) == (tier != 'free')
+    assert 'お母さんを駅まで送った' in text and 'Emlis' in text
+    present = text.split('家を出る前')[1]
+    assert ('とても不安' if worry == 'strong' else '少し不安') in present
+    assert ('心からほっとした' if relief == 'strong' else '少しほっとした') in present
+    assert not any(word in text for word in ('地図', '親思い', '優しさ', '消えた', 'おかげ', '記録して'))
+
+
+@pytest.mark.parametrize('memo,action,prior', [
+    ('発表の前は不安でした。無事に終わって安心しました。', '資料をコピーした。', '明日の発表が心配。'),
+    ('初めての試験。始まる前は心配だったけれど、何とか間に合ってほっとした。', '', '試験が不安。'),
+    ('久々の演奏。始まるまでは不安だったけど、なんとか弾けてほっとした。', '水を飲んだ。', '久々に演奏することが不安。'),
+])
+def test_timed_relief_requires_an_unqualified_same_activity(memo, action, prior):
+    from cocolon_meaning_experience_engine.observation_voice import receive_timed_relief
+
+    current = dict(memo=memo, memo_action=action, category=['学習'], created_at='2026-12-10T00:00:00Z',
+                   emotions=['平穏', '不安'], emotion_details=[dict(type='平穏', strength='weak'),
+                                                          dict(type='不安', strength='strong')])
+    earlier = dict(memo=prior, category=['学習'], created_at='2026-12-09T10:00:00Z', emotions=['不安'])
+    draft = '不安を乗り越えて自信になったのですね。'
+    plain = receive_timed_relief(current, draft, [])
+    assert 'とても' in plain and '少し' in plain and '自信' not in plain
+    assert receive_timed_relief(current, plain, []) is None
+    assert receive_timed_relief(current, draft, [dict(original=earlier)]).startswith('前の記録')
+    for other in [dict(original=dict(earlier, memo='明日の旅行が不安。')),
+                  dict(original=earlier, answers=[dict(text='別のことです。')]),
+                  dict(original=earlier, interpretation_corrections=[dict(user_explanation='妹の話です。')])]:
+        assert receive_timed_relief(current, draft, [other]) == plain
+    for changed in [dict(memo='妹は' + memo), dict(memo=f'「{memo}」と聞きました。'),
+                    dict(memo_action='不安だったので資料を用意した。'), dict(emotions=['平穏'])]:
+        assert receive_timed_relief(dict(current, **changed), draft, []) is None
 
 
 def test_meeting_and_contact_keep_their_own_time_people_and_degrees():
