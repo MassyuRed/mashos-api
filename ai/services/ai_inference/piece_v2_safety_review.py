@@ -193,7 +193,7 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
             return 'transformed' if ((meaning.original is not None and meaning.original.role_bindings)
                 or (meaning.supplemental is not None and meaning.supplemental.role_bindings)) else 'ready'
         if type(handoff) is PieceSavedHandoff and (saved_original_literal_piece(source) == artifact
-                or saved_original_short_memo_piece(source) == artifact):
+                or saved_original_short_memo_piece(source, verbatim_blocks=artifact.body_blocks) == artifact):
             # Same current saved field and every visible byte must match.
             return 'ready'
         owner = handoff.original.authenticated_owner_id

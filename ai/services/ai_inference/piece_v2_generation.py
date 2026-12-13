@@ -358,15 +358,16 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                          and (_SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())
                               or _dated_negative_impression(source.original_text.strip())
                               or _personal_reflection_source(source)
+                              or _verbatim_reflection(source.original_text.removesuffix('。'))
                               or _state_concession(source.original_text))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
+            blocks = validate_piece_model_input(request, model_candidate)
             fallback = saved_original_short_memo_piece(
-                source, require_single_thought=outcome.reason_codes == ('expression_meaning_not_admitted',))
-            if fallback is not None:
-                blocks = validate_piece_model_input(request, model_candidate)
-                if _matches_written_memo(model_candidate, blocks, fallback.body_blocks):
-                    return fallback.as_candidate()
+                source, require_single_thought=outcome.reason_codes == ('expression_meaning_not_admitted',),
+                verbatim_blocks=blocks)
+            if fallback is not None and _matches_written_memo(model_candidate, blocks, fallback.body_blocks):
+                return fallback.as_candidate()
         raise unavailable(outcome.reason_codes[0] if outcome.reason_codes else 'piece_content_unavailable')
     # A GENERATED result is not authority to attach another input's text to
     # this request. Rebind the returned meaning to the complete original,
@@ -1292,8 +1293,10 @@ _DIARY_RECALL = re.compile(
     rf'(?:胸が(?:痛い|痛くなる|苦しくなる)|{_SHORT_FEELING_STEM}(?:い|くなった|くなる)))')
 # A remembered alternative keeps its conditional. Nothing here
 # establishes what happened, or fills in an unnamed interlocutor.
+_DIARY_RECALLED_MOMENT = (
+    r'(?:あの|その)(?:時|とき|日|頃|ころ)に?、?(?:もっと|もう少し|もうちょっと|ちゃんと|きちんと|素直に|早く){0,2}')
 _DIARY_PAST_ALTERNATIVE = re.compile(
-    r'(?:あの|その)(?:時|とき|日|頃|ころ)に?、?(?:もっと|もう少し|もうちょっと|ちゃんと|きちんと|素直に|早く){0,2}'
+    _DIARY_RECALLED_MOMENT +
     r'(?:(?:(?:話|気持ち|本音|意見|お礼)を)?(?:聞け|聴け|言え|伝えれ|話せ|尋ねれ)|'
     r'謝れ|相談すれ|休め|断れ|行け)ば(?:よ|良)かった(?:な[あぁ]?|です)?')
 _DIARY_PRESENT_DOUBT = re.compile(
@@ -1404,7 +1407,8 @@ _DIARY_PERMISSION_BASE = _DIARY_LINKED_VERB + r'も(?:いい|良い)'
 _DIARY_PERMISSION = re.compile(_DIARY_PERMISSION_BASE + r'(?:の)?かな[ぁあ]?\Z')
 _DIARY_AFFIRMATION = re.compile(_DIARY_PERMISSION_BASE + r'よね\Z')
 _DIARY_CHANGE = rf'(?:{_SHORT_MEMO_NOMINAL_STATE}|穏やか|元気|楽|大変|嫌)に'
-_DIARY_REACTION = r'(?:ほっと|ホッと|安心|がっかり|びっくり|すっきり|のんびり|ゆっくり)し(?:た|ました)'
+_DIARY_REACTION_BASE = r'(?:ほっと|ホッと|安心|がっかり|びっくり|すっきり|のんびり|ゆっくり)'
+_DIARY_REACTION = _DIARY_REACTION_BASE + r'し(?:た|ました)'
 _DIARY_PAST_RESULT = re.compile(
     rf'(?:{_SHORT_MEMO_DEGREE}(?:{_DIARY_CHANGE}(?:なった|なりました)|{_DIARY_REACTION})|'
     r'(?:もう|まだ|すでに)(?:朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時)(?:だった|でした))')
@@ -1449,9 +1453,10 @@ _DIARY_DIRECT_WISH = re.compile(
     _SHORT_MEMO_THOUGHT_TOPIC + r'(?:やっぱり|やはり|今度こそ|できれば)?(?:直接|もう一度|ちゃんと)?'
     r'(?:(?:会って|顔を見て)(?:自分の言葉で|きちんと|ちゃんと)?|きちんと|ちゃんと)'
     r'(?:話し|伝え|謝り|お礼を言い)(?:たい|たかった)(?:です|な[あぁ]?)?')
+_DIARY_CLOCK_READING = r'(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?'
 _DIARY_CLOCK = re.compile(
     r'(?:気[づ付]いたら|気が[つ付]いたら|ふと時計を見たら)(?:、)?(?:もう|いつの間にか)?'
-    r'(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?')
+    + _DIARY_CLOCK_READING)
 # A written observation may close with a reflective んだな. Do not
 # introduce a referent or complete a trailing modal on its own.
 _DIARY_REALIZATION = re.compile(
@@ -1647,7 +1652,7 @@ _DIARY_TIME_PASSED = re.compile(
     rf'{_DIARY_PLAN_PACE}{_DIARY_PLAN_BASE}(?:予定|つもり)だった)のに|'
     r'(?:お?休み|休日|連休|週末|祝日)なのに|'
     r'(?:[ぁ-ん]{1,3}ーっと|ゆっくり|のんびり|ぼんやり|だらだら)してい?たら)'
-    r'、?(?:気[づ付]いたら、?)?もう(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?')
+    r'、?(?:気[づ付]いたら、?)?もう' + _DIARY_CLOCK_READING)
 _DIARY_FUTURE_INTENT = re.compile(
     rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_PACE}(?:(?:{_DIARY_PLAN_ARGUMENT})?{_PLAN_VERB}|'
     rf'{_DIARY_PLAN_OBJECT}を[一-龥々]{{1,6}}[かがさたなばまらわ]?そう)(?:かな|{_PLAN_THOUGHT})?')
@@ -1765,6 +1770,95 @@ _DIARY_REGRET_NEGATIVE = re.compile(
 
 def _negative_regret(line):
     return not _DIARY_OTHER_VOICE.search(line) and _DIARY_REGRET_NEGATIVE.fullmatch(line) is not None
+
+
+# Read clauses in an intact first-person thought. Match the *whole*
+# predicate after its time and degree, never an arbitrary prefix ending
+# in a verb. A date, a potential, a connective or a spoken ending cannot
+# stand in for the other parts or be detached from them in the output.
+_DIARY_CAPABILITY = (r'(?:[一-龥々][いきぎしちびみりえけげせてねべめれ]?られ|'
+                     r'[一-龥々][えけげせてねべめれ]|[一-龥々]{2,4}でき|なれ)')
+_RECALLED_POSSIBILITY = re.compile(
+    rf'{_DIARY_RECALLED_MOMENT}{_DIARY_PACE}{_DIARY_CAPABILITY}たら(?:よ|良)かった(?:な[あぁ]?|です)?')
+_DIARY_THOUGHT_END = re.compile(r'、?' + _PLAN_THOUGHT + r'\Z')
+
+
+def _verbatim_reflection(words):
+    # Only a time reference attached to a complete counterfactual
+    # or an independently recognized self-question can be retained.
+    thought = _DIARY_THOUGHT_END.search(words)
+    return bool(_RECALLED_POSSIBILITY.fullmatch(words)
+                or (thought and _DIARY_PRESENT_DOUBT.fullmatch(words[:thought.start()])))
+
+
+_DIARY_PERIOD = r'(?:[月火水木金土日]曜日?|平日|休日|週末|連休|祝日|お?休み)'
+_DIARY_TIME_TOPIC = re.compile(
+    rf'(?:(?:あんなに|こんなに|以前は|前は)?(?:{_SHORT_MEMO_NOMINAL_STATE}|好き|嫌い?|苦手)だった'
+    rf'|(?:予定|用事|仕事|約束)の(?:ある|ない))?{_DIARY_PERIOD}[はがも]、?')
+_DIARY_CLAUSE_START = re.compile(
+    rf'(?:{_DIARY_PLAN_TIME}|{_SHORT_MEMO_THOUGHT_TOPIC})(?:一番|いちばん|ずっと|よく|早く|また|少しだけ|たくさん)?'
+    rf'{_SHORT_MEMO_DEGREE}{_DIARY_PACE}')
+_DIARY_CLAUSE_END = re.compile(r'(?:(?:ん|の)だ)?(?:よね|ね|な[あぁ]?)\Z')
+_DIARY_REACTION_NOW = re.compile(
+    rf'(?:{_DIARY_REACTION_BASE}する|{_SHORT_MEMO_NOMINAL_STATE}でもある'
+    rf'|{_DIARY_WHEN}よりは?(?:まし|マシ|良い|いい)(?:だ|です)?)')
+_DIARY_CLAUSE_LINK = re.compile(r'(?:けど|けれども?|(?:はずな)?のに|だけで)、?')
+# No intervening noun, case particle, or arbitrary kana run. In particular
+# a single kanji followed by がいた or といた may be somebody's name.
+_DIARY_BARE_VERB = r'(?:[一-龥々][うくぐすつぬぶむる]|[一-龥々]{2}る|[一-龥々]{2,4}する)'
+_DIARY_VOLITION = rf'(?:(?![一-龥々]{{3}}){_PLAN_VERB})'
+_DIARY_INFLECTION = re.compile(
+    rf'(?:{_DIARY_CAPABILITY}(?:る|た|ない)|{_DIARY_BARE_VERB}|{_DIARY_VOLITION}|'
+    r'(?:[見寝来着居出煮得]|[一-龥々][いきぎしじちびみりえけげせぜてでねべめれ])(?:たい|たくない)|'
+    r'[一-龥々]{2,4}し(?:た|たい|たくない|なかった)|'
+    r'(?:[一-龥々][っいきぎしちびみりえけげせてねべめれ]?|[一-龥々]{2,4}し)'
+    r'(?:た|て(?:きた|い?[るた])|んだ|んでい?[るた]))')
+_DIARY_PREVIOUS_INTENT = re.compile(
+    rf'(?:{_DIARY_BARE_VERB}(?:前|直前|時)に、?)?{_DIARY_CLAUSE_START.pattern}{_DIARY_VOLITION}と思ってい?た')
+_DIARY_ABANDON_INTENT = re.compile(
+    rf'(?:無理(?:に|して)|つい|いつも){_DIARY_BARE_VERB}の(?:[をは]、?|、)'
+    r'(?:もう|そろそろ|少しずつ)?(?:や|止)めよう(?:かな[あぁ]?)?')
+
+
+def _verbatim_diary_clause(words):
+    start = _DIARY_CLAUSE_START.match(words)
+    predicate = words[start.end():]
+    return bool(re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, predicate)
+                or _DIARY_REACTION_NOW.fullmatch(predicate)
+                or _DIARY_INFLECTION.fullmatch(predicate)
+                or re.fullmatch(r'(?:いろいろ|色々)(?:ある|あった)', predicate))
+
+
+def _verbatim_diary(words):
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+', words)
+            or any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _OMITTED_ACCOUNT_QUESTION,
+                                                     _DEPENDENT_START))
+            or re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
+                         rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words)):
+        return False
+    if _verbatim_reflection(words):
+        return True
+    if (_REFERENCE.search(words) or _OMITTED_LEXICAL_SCOPE.search(words)
+            or _has_unread_explicit_account_scope(words)):
+        return False
+    if _DIARY_ABANDON_INTENT.fullmatch(words):
+        return True
+    if re.fullmatch(rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_PACE}{_DIARY_CAPABILITY}る{_DIARY_WONDER_END}', words):
+        return True
+    line = _DIARY_CLAUSE_END.sub('', words)
+    period = _DIARY_TIME_TOPIC.match(line)
+    if period:
+        after = line[period.end():]
+        return bool(re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, after[_DIARY_CLAUSE_START.match(after).end():]))
+    link = _DIARY_CLAUSE_LINK.search(line)
+    if not link:
+        return False
+    before, after = line[:link.start()], line[link.end():]
+    if not (_verbatim_diary_clause(before) or _DIARY_PREVIOUS_INTENT.fullmatch(before)):
+        return False
+    return bool(_verbatim_diary_clause(after) or re.fullmatch(r'もう(?:お昼|' + _DIARY_CLOCK_READING + ')', after))
 
 
 _DIARY_ROUTINE = re.compile(
@@ -2052,6 +2146,15 @@ _DIARY_NEXT_INTENT = re.compile(
 def _state_concession(text):
     """それでも may connect two retained sentences, never supply a missing referent."""
     from piece_v2_expression import _REFERENCE
+    # A complete retrospective judgement can close the writer's own
+    # hesitation. Only the full pair binds それでも, with no inferred cause.
+    hesitation = re.fullmatch(
+        r'(?:少し|ずいぶん|かなり|最後まで)?(?:迷った|悩んだ|ためらった)[。！!]\s*'
+        r'それでも、?(?P<choice>' + _DIARY_LINKED_VERB + r')(?:よかった|良かった)(?:です)?[。！!]', text)
+    if hesitation:
+        choice = hesitation['choice']
+        return not (_DIARY_OTHER_VOICE.search(choice) or _REFERENCE.search(choice)
+                    or re.search(r'[がはも誰何]|言われ|されて', choice))
     link = _STATE_CONCESSION.search(text)
     if not link or _REFERENCE.search(text.replace('それでも', '', 1)):
         return False
@@ -2114,10 +2217,47 @@ _DIARY_THANKS_AND_GREETING = re.compile(
     r'(?:明日|来週|来年|これから)もよろしく(?:お願いします)?')
 
 
+_DIARY_INTERVAL_QUESTION = re.compile(
+    r'(?:何(?:日|週間|[ヶかカ]月|年)ぶり|いつ以来)(?:だろうか?|かな[ぁあ]?|でしょうか?)')
+_DIARY_BREAK = re.compile(
+    r'(?:やっと|ようやく|久しぶりの|せっかくの|待ちに待った|(?:明日|今日|今週末)は)'
+    r'(?:お?休み|休日|連休|週末|休暇)(?:だ|です)?')
+_DIARY_ALONE = re.compile(
+    r'(?:一人|ひとり)(?:でいるの|の時間)?[はもが](?:好き|楽|大事|大切)(?:だ|です)?')
+_DIARY_COMPANY_WISH = re.compile(
+    r'(?:でも|だけど|けれども?)、?(?:たまには|時々は?|今日[はも]|今は|今夜は)?、?'
+    r'誰か(?:と(?:一緒に)?(?:話し|笑い|出かけ|過ごし|食事し)|に会い)たい'
+    r'(?:な[ぁあ]?|です|(?:日|とき|時)もある)?')
+
+
+def _diary_pair_in_context(first, last, closed):
+    """Bind a fragment to its other half only within the same complete memo."""
+    from piece_v2_expression import _REFERENCE
+
+    if _DIARY_INTERVAL_QUESTION.fullmatch(first):
+        # The second sentence identifies what the author is asking about.
+        inversion = re.fullmatch(r'(?:こんなに|これほど)(?:ぐっすり|ゆっくり|思い切り)?'
+                                 r'([一-龥々ぁ-ん]{2,16})のは', last)
+        if not inversion or re.search(r'[がはも誰何]|(?:言|書|聞|話)われ', inversion[1]):
+            return False
+        return bool(_DIARY_PAST.fullmatch(inversion[1])
+                    or re.fullmatch(r'(?:夢中|本気|真剣)になった|[一-龥々][ぁ-ん]{1,4}[しれ]た', inversion[1]))
+    if _DIARY_BREAK.fullmatch(first):
+        return bool(closed[1] and not _REFERENCE.search(last)
+                    and re.search(r'(?:たくない|たい|よう)(?:な[あぁ]?|です|かな)?$', last))
+    return bool(re.fullmatch(r'(?:今(?:日|夜|週)|朝から)(?:は|も)?、?(?:何もかも|全部|何だか)?'
+                             r'(?:面倒くさい|面倒だ|めんどくさい|しんどい|だるい)', first)
+                and closed[1] and re.fullmatch(rf'{_PLAN_HOW}?{_PLAN_VERB}(?:かな)?', last))
+
+
 def _complete_diary_sequence(units, closed):
     """Read a complete memo as a sequence, keeping every sentence in its original slot."""
     from piece_v2_expression import _REFERENCE
     lines = [unit[:-1] for unit in units]
+    # 誰かと話したい is a wish, not the reported speech と話した.
+    if (len(units) == 2 and all(unit.endswith(('。', '！', '!')) for unit in units)
+            and _DIARY_ALONE.fullmatch(lines[0]) and _DIARY_COMPANY_WISH.fullmatch(lines[1])):
+        return tuple(lines)
     if any(not u.endswith(('。', '！', '!')) or _DIARY_OTHER_VOICE.search(u)
            or re.search(r'[「」『』？?]', u) for u in units):
         return ()
@@ -2125,6 +2265,8 @@ def _complete_diary_sequence(units, closed):
     if _dated_diary_reflection(text) or _DIARY_THANKS_AND_GREETING.fullmatch(text):
         return tuple(lines)
     if len(lines) == 2:
+        if _diary_pair_in_context(lines[0], lines[1], closed) or _state_concession(''.join(units)):
+            return tuple(lines)
         if _unsettled_doubt('。'.join(lines)):
             return tuple(lines)
         # A concessive afterthought carries the time of the reflection.
@@ -2184,7 +2326,8 @@ def _complete_diary_sequence(units, closed):
     return tuple(lines)
 
 
-def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_single_thought=False):
+def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_single_thought=False,
+                                    verbatim_blocks=None):
     """Retain a complete selected field, including an action-only entry."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
@@ -2205,6 +2348,11 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         single = _single_thought_arguments(selected, action=action) if not action_only else None
         if not paragraphs:
             return None
+        # A compound thought may be retained only as one unchanged memo.
+        # No punctuation tolerance, omitted action, or inferred speaker.
+        if (not single and not action_only and not action and selected == source.original_text
+                and verbatim_blocks == (selected,) and _verbatim_diary(selected.removesuffix('。'))):
+            single = (selected,)
         # Read each sentence independently, including the final one if the
         # author omitted its stop. The artifact keeps every original block.
         # A complete exclamation can precede or follow a line with an
