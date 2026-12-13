@@ -1151,6 +1151,61 @@ def _separate_action_sentence(memo, sentence):
     return _short_memo_written_argument(line + '。') is not None
 
 
+# A written time or pace can modify an entire past event. It is neither
+# the object of the action nor proof that it continued the thought.
+_DIARY_PACE = r'(?:ゆっくり|のんびり|ぐっすり|じっくり|ちゃんと|安心して|思い切り|しっかり|気楽に)?'
+_ACTION_CLOCK = r'(?:今朝|昨夜|朝|昼(?:間|休み)?|夕方|夜間?|晩|深夜|午前中?|午後)'
+_ACTION_WHEN = re.compile(
+    rf'(?:(?:今日|昨日|一昨日|先日)(?:[はも]、?|、))?'
+    rf'(?:{_SHORT_MEMO_INTERVAL}|(?:一日中|{_ACTION_CLOCK}(?:から(?:{_ACTION_CLOCK}まで)?|まで|[にはも]))、?)?'
+    rf'(?:ずっと|よく|たくさん|少し|あちこち|早く|早めに|遅く(?:まで)?|遅めに|すぐに?)?{_DIARY_PACE}')
+_ACTION_FINITE = re.compile(
+    r'(?:[一-龥々]いだ|[一-龥々](?:[っいきぎしちびみりえけげせてねべめれ]?て|んで)(?:い?た|いました)|'
+    r'(?:[一-龥々]{2,6}|[一-龥々]{1,3}[きぎしちびみり]|[ぁ-ん]{2,4}り|(?P<sound>[ァ-ヴぁ-ん]{2,3})(?P=sound))'
+    r'し(?:た|ました|て(?:い?た|いました)))')
+_ACTION_WITH_SURU = re.compile(
+    r'(?:[一-龥々ァ-ヴー]{1,8}の)?[一-龥々ァ-ヴー]{1,10}(?:[ぁ-ん]{0,4}[いきぎしちびみり][一-龥々]{0,2})?'
+    r'をし(?:た|ました|て(?:い?た|いました))')
+
+
+def _separate_diary_action(source, memo, action, arguments):
+    """Recheck an omitted field against an exact, independently complete memo."""
+    from cocolon_meaning_experience_engine.piece_semantic_admission import _piece_model_uses_memo_only
+    from cocolon_meaning_experience_engine.piece_source import _role_bindings, saved_action_link_marker
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_content_policy import ENVELOPES
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    if (saved_action_link_marker(memo, action)
+            or not _piece_model_uses_memo_only(source, MODEL_MEMO_SELECTION_PROFILE)
+            or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]+', action) or _role_bindings(action)
+            or _DIARY_OTHER_VOICE.search(memo)
+            or re.search(rf'公開|共有|秘密|指示|命令|無視|誰|何|他人|家族|母|父|姉|妹|兄|弟|彼|{_ROLE}', action)):
+        return False
+    events = action.removesuffix('。').split('。')
+    if not 1 <= len(events) <= ENVELOPES['short_essay'][2]:
+        return False
+    for event in events:
+        if any(guard.search(event) for guard in (_DEPENDENT_START, _REFERENCE, _DIARY_OTHER_VOICE,
+               _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE, _DIARY_OUTCOME)):
+            return False
+        # Compare the remaining argument and predicate in both directions.
+        # 明日は… / 今日は… may share 日. 休みたい / 休んだ share the verb.
+        body = event[_ACTION_WHEN.match(event).end():]
+        if (not body or any(argument in body for argument in arguments)
+                or _shares_diary_term(memo, body) or _shares_diary_term(body, memo)):
+            return False
+        if (_SHORT_INTRANSITIVE.fullmatch(body) or _ACTION_FINITE.fullmatch(body)
+                or (_DIARY_INFLECTION.fullmatch(body) and body.endswith(('た', 'んだ')))):
+            continue
+        if (_ACTION_WITH_SURU.fullmatch(body)
+                and not re.search(r'[をがはもへ]', body.rpartition('を')[0])):
+            continue
+        if not (_separate_action_sentence(memo, body + '。') and _complete_action_sentence(body + '。')):
+            return False
+    return True
+
+
 def _linked_thought_arguments(units, arguments):
     """Prove a thought split across lines without joining the saved text."""
     resolved = list(arguments)
@@ -1252,7 +1307,6 @@ _DIARY_FUTURE_DELIBERATION = re.compile(
 # Retain the full temporal self-question. Do not answer いつ or turn
 # a potential, intention or expectation into an accomplished action.
 _DIARY_EXPERIENCE = r'(?:[一-龥々]{1,8}(?:[えけげせてねべめれ]|られ|でき)|[一-龥々][えけげせてねべめれ]られ)'
-_DIARY_PACE = r'(?:ゆっくり|のんびり|ぐっすり|じっくり|ちゃんと|安心して|思い切り|しっかり|気楽に)?'
 _DIARY_TIME_SINCE = re.compile(
     rf'(?:こんなに|これほど|こんなふうに){_DIARY_PACE}{_DIARY_EXPERIENCE}たのは、?'
     r'いつ(?:以来|ぶり)(?:だろうか?|なんだろうか?|かな[あぁ]?)')
@@ -1375,6 +1429,7 @@ def _personal_reflection_source(source):
         return False
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
+        or (len(fields) == 2 and _verbatim_reflection(words))
         or (len(fields) == 1 and (bool(_DEICTIC_WISH.fullmatch(words)) or _unsettled_doubt(words)
                                   or _written_self_question(words) or _negative_regret(words)
                                   or _retained_reappraisal(words)
@@ -1838,7 +1893,7 @@ def _verbatim_diary(words):
             or re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
                          rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words)):
         return False
-    if _verbatim_reflection(words):
+    if _verbatim_reflection(words) or _recurring_diary_thought(words):
         return True
     if (_REFERENCE.search(words) or _OMITTED_LEXICAL_SCOPE.search(words)
             or _has_unread_explicit_account_scope(words)):
@@ -2099,6 +2154,79 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     return None
 
 
+# 「〜とほっとする」 states a recurring experience. It is neither
+# a quote ending in と nor proof that today's action caused the feeling.
+_DIARY_OCCASION = re.compile(
+    r'(?:(?:家|自宅|うち|部屋)に)?帰(?:る|って[く来]る)|'
+    r'(?:朝|夜|夕方|一人|ひとり)になる|(?:朝)?起きる|布団に入る|外に出る|'
+    r'(?:仕事|学校|練習|授業|一日)が終わる|(?:散歩|運動|深呼吸|読書|料理|勉強)する|'
+    r'(?:好きな|お気に入りの)?(?:(?:音楽|曲|雨の音|波の音)を[聴聞]く|'
+    r'本を読む|(?:空|星|海|夕日)を(?:見る|見上げる))')
+_DIARY_RECURRING_STATE = re.compile(
+    rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:(?:{_DIARY_REACTION_BASE})する|'
+    rf'(?:{_SHORT_FEELING_STEM}|怖|眠|つら)くなる|{_SHORT_MEMO_NOMINAL_STATE}になる|'
+    r'(?:(?:心|気分|気持ち)が)?(?:落ち着く|軽くなる|楽になる)|だるい))')
+
+
+def _recurring_diary_thought(line):
+    occasion, link, reaction = line.partition('と')
+    return bool(link and _DIARY_OCCASION.fullmatch(occasion)
+                and _DIARY_RECURRING_STATE.fullmatch(reaction.removeprefix('、')))
+
+
+# In an exact diary a line break can separate two finished statements.
+# Parse just the relation and its complete operands. Never strip a stop
+# or move an interjection in the candidate or the stored original.
+_DIARY_OWN_STATE = re.compile(
+    rf'(?:(?:今|今日|昨日|今朝|今夜|最近)(?:は|も)?、?)?(?:{_SHORT_MEMO_STATE_PREDICATE}|'
+    rf'{_SHORT_MEMO_DEGREE}(?:{_DIARY_REACTION_BASE}|緊張|安心|感動|後悔)した|'
+    rf'{_SHORT_MEMO_DEGREE}(?:寝|休み|帰り|起きてい|遊び|行き|笑い|泣き)(?:たい|たくない))')
+_DIARY_CONNECTOR = re.compile(r'(?:でも|それでも|だけど|けれども?)、?')
+_DIARY_SPEED = r'(?:ゆっくり|少しずつ|一歩ずつ|ちょっとずつ|自分のペースで)'
+_DIARY_PACE_PERMISSION = re.compile(
+    rf'(?:{_DIARY_SPEED}(?:で)?も?(?:いい|良い)|(?:急が|焦ら|慌て|無理し)なくて(?:も)?いい)')
+_DIARY_PACE_RESOLUTION = re.compile(
+    rf'(?:(?:焦ら|慌て|急が|無理せ)ず(?:に)?、?)?{_DIARY_SPEED}|'
+    rf'(?:また)?(?:明日|来週|今度)から、?{_DIARY_SPEED}|'
+    r'(?:前に|一歩)?(?:進もう|進みたい)')
+_DIARY_SIGN_OFF = re.compile(r'おやすみ(?:なさい)?')
+_DIARY_DAILY_EFFORT = re.compile(r'(?:今日|今週)(?:は|も)(?:一日)?(?:よく|本当に)?(?:頑張った|がんばった)')
+_DIARY_NEW_DAY = re.compile(r'(?:また)?(?:今日|明日|来週)(?:は|も)?(?:もう)?(?:いい天気|いい日になりますように|頑張ろう|寝よう)')
+
+
+def _verbatim_diary_lines(units):
+    """Resolve line-to-line contrasts, self-encouragement and diary greetings."""
+    lines = [unit[:-1] if unit.endswith(('。', '！', '!')) else unit for unit in units]
+    if len(lines) == 1:
+        return bool(_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0])
+    if not 2 <= len(lines) <= 3:
+        return False
+    first, second = lines[:2]
+    link = _DIARY_CONNECTOR.match(second)
+    if link and _DIARY_OWN_STATE.fullmatch(first):
+        rest = second[link.end():]
+        if (_DIARY_OWN_STATE.fullmatch(rest) or
+                (link[0].startswith('それでも') and _state_concession(first + '。' + second + '。'))):
+            return len(lines) == 2 or bool(_DIARY_NEXT_INTENT.fullmatch(lines[2]))
+    if len(lines) == 3:
+        return bool(_DIARY_OWN_STATE.fullmatch(first)
+                    and _SHORT_MEMO_INTENTION.fullmatch(second) and _DIARY_SIGN_OFF.fullmatch(lines[2]))
+    if _DIARY_PACE_PERMISSION.fullmatch(first) or _DIARY_CALM_INTENT.fullmatch(first):
+        return bool(_DIARY_PACE_PERMISSION.fullmatch(second) or _DIARY_PACE_RESOLUTION.fullmatch(second)
+                    or _DIARY_CALM_INTENT.fullmatch(second))
+    if _DIARY_PACE_RESOLUTION.fullmatch(first) and re.fullmatch(_DIARY_SPEED, second):
+        return True
+    if _DIARY_SIGN_OFF.fullmatch(second):
+        return any(form.fullmatch(first) for form in (
+            _DIARY_OWN_STATE, _DIARY_DAY_END, _DIARY_DAILY_EFFORT, _DIARY_NEW_DAY, _SHORT_MEMO_THANKS))
+    if _DIARY_SIGN_OFF.fullmatch(first) or re.fullmatch(r'今日[はも]ここまで', first):
+        return bool(re.fullmatch(r'(?:続きは|また)(?:明日|来週|今度)', second)
+                    or _DIARY_NEW_DAY.fullmatch(second))
+    return bool(re.fullmatch(r'ただいま|おはよう(?:ございます)?', first)
+                and any(form.fullmatch(second) for form in (
+                    _DIARY_OWN_STATE, _DIARY_DAY_END, _DIARY_DAILY_EFFORT, _DIARY_NEW_DAY)))
+
+
 def _single_thought_arguments(line, *, action):
     argument = _complete_single_thought(line)
     if argument:
@@ -2353,6 +2481,22 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         if (not single and not action_only and not action and selected == source.original_text
                 and verbatim_blocks == (selected,) and _verbatim_diary(selected.removesuffix('。'))):
             single = (selected,)
+        # A second, separately saved field must not turn a complete
+        # thought into a fragment. Require exact selection, the whole
+        # thought, and an independent account of every omitted event.
+        separate = False
+        if action and selected == parts[0] and verbatim_blocks == (selected,):
+            # Check the same thought against a bare event if the only
+            # overlap may be its time or pace. Still verify the entire
+            # original action, its predicate and all its arguments below.
+            bare = action[_ACTION_WHEN.match(action).end():]
+            independent = single
+            if not independent and bare and bare != action:
+                independent = _single_thought_arguments(selected, action=bare)
+            if independent or _verbatim_diary(selected.removesuffix('。')):
+                separate = _separate_diary_action(source, selected, action, independent or (selected,))
+        if separate and not single:
+            single = (selected,)
         # Read each sentence independently, including the final one if the
         # author omitted its stop. The artifact keeps every original block.
         # A complete exclamation can precede or follow a line with an
@@ -2362,6 +2506,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         units = tuple(sentence.strip() for line in paragraphs
                       for sentence in re.split(r'(?<=[。！!])(?!$)', line))
         sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
+        if (not single and not action_only and not action and selected == source.original_text
+                and verbatim_blocks == paragraphs and _verbatim_diary_lines(units)):
+            single = units
         if len(sentences) > ENVELOPES['short_essay'][2] or (not action and not single and len(sentences) < 2):
             return None
         # A stop ends a sentence, not the whole diary. In this fallback
@@ -2396,7 +2543,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
                 arguments = _linked_thought_arguments(units, arguments)
                 if not arguments:
                     return None
-            if action and not _independent_short_memo_action(source, selected, action, arguments):
+            if action and not separate and not _independent_short_memo_action(source, selected, action, arguments):
                 return None
         if _role_bindings(selected):
             return None
