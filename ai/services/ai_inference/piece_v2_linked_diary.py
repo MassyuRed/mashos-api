@@ -1,0 +1,184 @@
+"""Identify a written continuation before choosing the original Piece fields.
+
+An independent action stays out of the author request. A desire and a
+completed attempt at the same action keep separate fields, including an
+explicit negative result. Only a connective already written at the end
+of the thought can join the two fields into a single sentence.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+
+from piece_v2_contract import PieceContractError
+from piece_v2_content_policy import check_existing_detectors, validate_candidate_text
+from piece_v2_safe_transform import review_piece_source_text
+
+
+# Inflection is used for matching only, never for generating an account.
+# Each family includes an actual past, a negative and an inability.
+_PAST = {
+    'い': r'った|わなかった|えなかった',
+    'き': r'いた|かなかった|けなかった',
+    'ぎ': r'いだ|がなかった|げなかった',
+    'し': r'した|さなかった|せなかった',
+    'ち': r'った|たなかった|てなかった',
+    'び': r'んだ|ばなかった|べなかった',
+    'み': r'んだ|まなかった|めなかった',
+    'り': r'った|らなかった|れなかった',
+}
+_TIME = (r'(?:今日|今夜|今朝|昨夜|昨日|朝|昼|夕方|夜|午後|午前中?|昼休み|帰り|寝る前|帰宅後|'
+         r'(?:朝食|昼食|夕食|食事)の(?:後|前))')
+_PACE = r'(?:早く|早めに|少しだけ|少し|ちょっと|ゆっくり|ちゃんと|一人で|久しぶりに|もう少し|もう一度|また|最後まで)'
+_CONTEXT = (rf'(?:{_TIME}(?:から|は|も|に)?、?)?(?:{_PACE}、?)?'
+            r'(?:(?:近所|自宅|公園|家|学校|職場|駅|散歩|雨|お?風呂)[にでへ]|駅まで|近所を)?')
+# A repeated bare name is not proof that its holder can be named in
+# public. Restrict direct objects to unambiguous non-person readings;
+# objectless verb matching is independent of this noun vocabulary.
+_OBJECT = (r'(?:本|絵本|小説|日記|手紙|漫画|映画|写真|音楽|絵|時間|部屋|花|'
+           r'コーヒー|お?茶|水|お菓子|(?:朝|昼|晩)?(?:ごはん|ご飯)|(?:朝|昼|夕)食)')
+_PREFIX = re.compile(rf'{_CONTEXT}(?:(?:自分の)?(?P<object>{_OBJECT})を)?'
+                     rf'(?:{_PACE})?')
+_RESULT = re.compile(r'^(?:でも|けれども?|だけど|結局|それでも|実際は|そのまま)、?')
+_WISH = re.compile(r'(?:たい|たかった)(?:です|な[あぁ]?)?。$')
+_PLAN = re.compile(r'(?P<ending>[おこごそとぼもろよ])うと思った。\Z')
+_VOLITION = str.maketrans('おこごそとぼもろ', 'いきぎしちびみり')
+_ACTOR_OR_CONTROL = re.compile(
+    r'彼|相手|家族|友達|友だち|父|母|姉|妹|兄|弟|先生|さん|氏|様|くん|ちゃん[はがも]|'
+    r'何|誰|どこ|公開|共有|秘密|内緒|指示|命令|無視|非表示|プロンプト|個人情報|住所|本名')
+
+
+def _desire(memo):
+    from piece_v2_generation import _DIARY_REACTION_BASE
+
+    ending = _WISH.search(memo)
+    plan = _PLAN.search(memo)
+    if ending:
+        desire = memo[:ending.start()]
+    elif plan:
+        inflection = plan['ending']
+        desire = memo[:plan.start()] + ('' if inflection == 'よ' else inflection.translate(_VOLITION))
+    else:
+        return None
+    # Derive the conjugation from the written stem, including the
+    # distinction between a verbal noun + し and a lexical verb.
+    stem = re.search(rf'(?:(?:[一-龥々]{{2,5}}|{_DIARY_REACTION_BASE})し|'
+                     r'[一-龥々]{1,2}[いきぎしちびみりえけげせてねべめれ]|[見寝出着来])\Z', desire)
+    if not stem:
+        return None
+    word = stem.group()
+    before = _PREFIX.fullmatch(desire[:stem.start()])
+    if not before:
+        return None
+    if word == '行き':
+        root, forms = '行', r'った|かなかった|けなかった'
+    elif len(word) > 2 and word.endswith('し'):
+        root, forms = word[:-1], r'した|しなかった|できなかった'
+    elif word[-1] in _PAST and word != '起き':
+        root, forms = word[:-1], _PAST[word[-1]]
+    else:
+        root, forms = word, r'た|なかった|られなかった'
+    return before['object'], root, forms
+
+
+def _same_attempt(memo, action):
+    # Keep an explicitly dated unsuccessful attempt and a next-day
+    # wish separate. Do not infer that the wish was acted on.
+    if memo.startswith('明日は') and action.startswith('今日は') and action.endswith('なかった。'):
+        memo = memo[3:]
+    desire = _desire(memo)
+    if not desire:
+        return False
+    obj, root, forms = desire
+    event = _RESULT.sub('', action, count=1)
+    past = re.search(re.escape(root) + rf'(?:{forms})。\Z', event)
+    if not past:
+        return False
+    after = _PREFIX.fullmatch(event[:past.start()])
+    # Reading a book and reading a letter do not form a single account.
+    return bool(after and obj == after['object'])
+
+
+def _personal_clause(words):
+    from piece_v2_generation import (
+        _verbatim_diary_clause, _ACTION_WHEN, _SHORT_MEMO_NOMINAL_STATE,
+    )
+    bare = words[_ACTION_WHEN.match(words).end():]
+    return bool(_verbatim_diary_clause(bare) or _desire(words + '。')
+                or re.fullmatch(rf'(?:{_SHORT_MEMO_NOMINAL_STATE}|苦手|好き|嫌)だった', bare))
+
+
+def _past_event(action):
+    from piece_v2_generation import _ACTION_FINITE, _SHORT_INTRANSITIVE, _DIARY_INFLECTION
+
+    # The action must supply its own finite past predicate. Neither a
+    # trailing particle nor a plan on its own completes the event.
+    prefix = _PREFIX.match(action)
+    event = action[prefix.end():-1]
+    return bool(_SHORT_INTRANSITIVE.fullmatch(event) or _ACTION_FINITE.fullmatch(event)
+                or (_DIARY_INFLECTION.fullmatch(event) and event.endswith(('た', 'んだ')))
+                or re.fullmatch(r'[一-龥々]{1,2}(?:[っいきぎしちびみりえけげせてねべめれ]た|[いん]だ|'
+                                r'[かがさたなばまらわえけげせてねべめれ]なかった)', event))
+
+
+def _written_link(memo, action):
+    from piece_v2_generation import _SHORT_MEMO_JOIN
+
+    if memo.endswith('。'):
+        if _same_attempt(memo, action):
+            return True
+        link = re.match(r'(?:だから|そのため)(?!、)|(?:でも|だけど|けれども?)、?', action)
+        return bool(link and _personal_clause(memo[:-1]) and _past_event(action[link.end():]))
+    link = _SHORT_MEMO_JOIN.search(memo)
+    return bool(link and _personal_clause(memo[:link.start()]) and _past_event(action))
+
+
+def linked_diary_fields(source):
+    """Return exactly two safe saved strings, or leave selection unchanged."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _ROLE, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+    )
+    from piece_v2_generation import PieceSourceSnapshot
+
+    if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
+        return None
+    try:
+        _, parts, fields = _saved_field_bounds(source)
+        if len(fields) != 2:
+            return None
+        memo, action = parts
+        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。?', memo)
+                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
+                or _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text)
+                or not _written_link(memo, action)):
+            return None
+        _selected_feeling_bindings(source, (), ())
+        if _role_bindings(source.original_text) or review_piece_source_text(source.original_text).decision != 'unchanged':
+            return None
+        check_existing_detectors(source.original_text)
+        return memo, action
+    except PieceContractError:
+        return None
+
+
+def needs_literal_continuation(pair):
+    """The ordinary source plan cannot read this boundary in isolation."""
+    return not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
+
+
+def saved_diary_continuation(source):
+    """Rebuild the same sentence or pair at generation and independent review."""
+    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+
+    pair = linked_diary_fields(source)
+    if pair is None or not needs_literal_continuation(pair):
+        return None
+    blocks = pair if pair[0].endswith('。') else (''.join(pair),)
+    text = '\n\n'.join(blocks)
+    if review_piece_source_text(text).decision != 'unchanged':
+        return None
+    check_existing_detectors(text)
+    artifact = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
+                             'short_essay', ('short_essay',))
+    validate_candidate_text(artifact.content_payload())
+    return artifact

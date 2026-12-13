@@ -359,10 +359,20 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                               or _dated_negative_impression(source.original_text.strip())
                               or _personal_reflection_source(source)
                               or _verbatim_reflection(source.original_text.removesuffix('。'))
+                              or _written_continuation_source(source)
+                              or _DIARY_UNSPOKEN_STATE.fullmatch(source.original_text.removesuffix('。'))
                               or _state_concession(source.original_text))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             blocks = validate_piece_model_input(request, model_candidate)
+            if (outcome.reason_codes in (('source_line_mid_sentence',), ('unresolved_reference',))
+                    and len(blocks) == 2):
+                from piece_v2_linked_diary import saved_diary_continuation
+                continuation = saved_diary_continuation(source)
+                if continuation is not None:
+                    if blocks != tuple(source.original_text.split('\n\n')):
+                        raise unavailable('piece_model_source_mismatch')
+                    return continuation.as_candidate()
             fallback = saved_original_short_memo_piece(
                 source, require_single_thought=outcome.reason_codes == ('expression_meaning_not_admitted',),
                 verbatim_blocks=blocks)
@@ -1437,6 +1447,13 @@ def _personal_reflection_source(source):
                                   or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
 
 
+def _written_continuation_source(source):
+    from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation
+
+    pair = linked_diary_fields(source)
+    return bool(pair and needs_literal_continuation(pair))
+
+
 def _unsettled_doubt(words):
     question, stop, answer = words.partition('。')
     return bool(stop and _DIARY_PRESENT_DOUBT.fullmatch(question)
@@ -1875,6 +1892,55 @@ _DIARY_ABANDON_INTENT = re.compile(
     r'(?:もう|そろそろ|少しずつ)?(?:や|止)めよう(?:かな[あぁ]?)?')
 
 
+# Preserve both sides of a time-bound contrast. These readings can
+# contain an apparent reference (あの時) or a conditional (気づけば).
+# They are considered only for an exact, undivided, single saved memo.
+# In particular neither a plan nor a potential is evidence of completion.
+_DIARY_UNSPOKEN_STATE = re.compile(
+    rf'{_DIARY_TOPIC}(?:うまく|上手く|ちゃんと|素直に|はっきりと?)?'
+    r'(?:言え|伝えられ|話せ|表現でき|笑え|言葉にでき)なかった(?:けど|けれども?|のに)、?'
+    rf'(?:本当は|ほんとうは|実は|心の中では)?、?{_SHORT_MEMO_STATE_PREDICATE}')
+_DIARY_ELAPSED_INTENT = re.compile(
+    rf'{_DIARY_CLAUSE_START.pattern}(?:{_DIARY_BARE_VERB}(?:つもり|予定)だった|{_DIARY_VOLITION}と思ってい?た)'
+    rf'(?:のに|けど|けれども?)、?(?:気[づ付](?:けば|いたら)|気が[つ付](?:けば|いたら))、?'
+    rf'(?:もう|いつの間にか)?{_DIARY_CLOCK_READING}')
+_DIARY_PROSPECT = re.compile(
+    rf'(?:{_DIARY_CAPABILITY}|頑張れ|踏ん張れ|落ち着け|立ち直れ|[一-龥々][いきぎしちびみり]|[一-龥々]{{2,4}}し)そう(?:です|だ)?')
+_DIARY_CONDITION = re.compile(
+    rf'{_DIARY_CLAUSE_START.pattern}(?:[一-龥々](?:んだ|[っいきぎしちびみりえけげせてねべめれ]?た)|[一-龥々]{{2,4}}した)ら、?')
+_DIARY_INVOLUNTARY = re.compile(
+    rf'(?:なんでもない|何でもない|小さな|些細な|ちょっとした|ささいな)こと(?:で|にも|に)、?'
+    rf'{_SHORT_MEMO_DEGREE}(?:(?:{_DIARY_REACTION_BASE}|イライラ|いらいら|緊張|動揺|落胆)し|不安になっ)'
+    r'て(?:しま(?:う|った)|る|いる)')
+_DIARY_EFFORT_RESULT = re.compile(
+    r'(?:(?:気にし|考え|思い出さ|心配し|意識し|焦ら|慌て)ないようにしても|'
+    r'(?P<repeat>[一-龥々][えけげせてねべめれ])れば(?P=repeat)るほど)、?'
+    r'(?:やっぱり|やはり|ますます|余計に?|かえって|どんどん)?'
+    r'(?:気になる|気になってしまう|(?:分|わ)からなくなる|迷う|焦る|不安になる|考えてしまう|思い出してしまう)')
+_DIARY_GENERAL_DAY = re.compile(
+    r'(?:何|なに)を(?:やって|して)も、?(?:うまくいかない|上手くいかない|楽しくない|集中できない|落ち着かない)'
+    r'(?:日|時|とき)(?:って|も|は)ある(?:よね|な[あぁ]?|ね|ものだ)?')
+
+
+def _intact_diary_thought(words):
+    if any(form.fullmatch(words) for form in (
+            _DIARY_UNSPOKEN_STATE, _DIARY_ELAPSED_INTENT, _DIARY_INVOLUNTARY,
+            _DIARY_EFFORT_RESULT, _DIARY_GENERAL_DAY)):
+        return True
+    condition = _DIARY_CONDITION.match(words)
+    if condition:
+        after = words[condition.end():]
+    else:
+        link = _DIARY_CLAUSE_LINK.search(words)
+        if not link:
+            return False
+        before, after = words[:link.start()], words[link.end():]
+        predicate = before[_DIARY_CLAUSE_START.match(before).end():]
+        if not (_verbatim_diary_clause(before) or re.fullmatch(_DIARY_CAPABILITY + 'なかった', predicate)):
+            return False
+    return bool(_DIARY_PROSPECT.fullmatch(after[_DIARY_CLAUSE_START.match(after).end():]))
+
+
 def _verbatim_diary_clause(words):
     start = _DIARY_CLAUSE_START.match(words)
     predicate = words[start.end():]
@@ -1884,14 +1950,17 @@ def _verbatim_diary_clause(words):
                 or re.fullmatch(r'(?:いろいろ|色々)(?:ある|あった)', predicate))
 
 
-def _verbatim_diary(words):
+def _verbatim_diary(words, *, entire_memo=False):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+', words)
-            or any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _OMITTED_ACCOUNT_QUESTION,
-                                                     _DEPENDENT_START))
+            or any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _DEPENDENT_START))
             or re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
                          rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words)):
+        return False
+    if entire_memo and _intact_diary_thought(words):
+        return True
+    if _OMITTED_ACCOUNT_QUESTION.search(words):
         return False
     if _verbatim_reflection(words) or _recurring_diary_thought(words):
         return True
@@ -2479,7 +2548,8 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         # A compound thought may be retained only as one unchanged memo.
         # No punctuation tolerance, omitted action, or inferred speaker.
         if (not single and not action_only and not action and selected == source.original_text
-                and verbatim_blocks == (selected,) and _verbatim_diary(selected.removesuffix('。'))):
+                and verbatim_blocks == (selected,)
+                and _verbatim_diary(selected.removesuffix('。'), entire_memo=True)):
             single = (selected,)
         # A second, separately saved field must not turn a complete
         # thought into a fragment. Require exact selection, the whole

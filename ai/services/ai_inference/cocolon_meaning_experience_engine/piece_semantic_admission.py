@@ -101,7 +101,14 @@ def _piece_model_uses_memo_only(source, profile):
         return False
     memo, action = record['memo'], record['memo_action']
     if saved_action_link_marker(memo, action) is None and not _saved_partial_acceptance_link(memo, action):
-        return True
+        from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation
+        pair = linked_diary_fields(source)
+        if pair is None:
+            return True
+        if needs_literal_continuation(pair):
+            # A connective at the field boundary only has a reading
+            # when its exact continuation is retained.
+            return False
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,
             expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)
