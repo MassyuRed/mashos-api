@@ -518,18 +518,19 @@ def _shared_action_forms(action):
 # When an input has separate thoughts and actions, the two fields can be
 # contrasted across days even if the person never said one caused the other.
 _CONTEXT_EDGE = '行動と一緒に書いたこと'
+_REPEATED_CONTEXT_EDGE = '同じ行動を取った二つの場面'
 _COMPETING_EDGE = '二つの事情と選んだ理由'
 _CONCESSION = re.compile(r'けれども?|けど|(?<=[ただすい])が(?=[、，,])')
 _STATE_CLAUSE = re.compile(
     r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{1,42}?(?:(?:かった|たい|がある|がない|しんどい|つらい|眠い)(?:です)?|'
     r'て(?:いた|いました|いる|います)|で(?:いた|いました|いる|います)|が(?:あった|ありました|ありませんでした)|'
-    r'だった|でした|気にな(?:った|りました)|(?:え|れ|め|べ|け|い)た|(?:焦|迷|困|空)った)')
+    r'だった|でした|気にな(?:った|りました)|にな(?:った|りました)|(?:え|れ|め|べ|け|い)た|(?:焦|迷|困|空)った)')
 # Restrict unfamiliar subjects of a predicate to unambiguous circumstances.
 # '太郎が疲れていた' cannot stand in for the owner's own state.
 _IMPERSONAL = re.compile(
     r'(?:.*(?:の|で|に|と|は|も))?(?:気|気分|時間|余裕|体力|体調|天気|風|雨|雪|日程|予定|先約|用事|都合|'
     r'約束|仕事|会議|授業|気持ち|やる気|元気|勇気|自信|興味|関心|不安|疲れ|熱|体|お腹|頭|腰|足|膝|肩|'
-    r'目|首|喉|背中|予算|費用|値段|金額|出費|続き|結末|結果)')
+    r'目|首|喉|背中|予算|費用|値段|金額|出費|続き|結末|結果|作品|外せない用事|外せない予定)')
 _DIARY_SURU = re.compile(
     r'(?P<activity>(?:[一-鿿々ァ-ヺー]{1,16}(?:の|と|で|に))?(?:散歩|練習|運動|買い物|読書|勉強|出勤|外出|'
     r'通勤|料理|食事|家事|掃除|洗濯|復習|予習|通話|休養|残業|旅行|帰宅|外食|出席|作業|通学|休息))'
@@ -566,7 +567,75 @@ def _context_parts(text):
     return (clauses[0] if len(parts) == 2 else '', clauses[-1], linked)
 
 
-def _context_action(action):
+# Compare participation only for a named event. Going to a venue is a
+# different fact, and not declining an invitation is not an acceptance.
+# Use the same key for comparison only. Both forms on screen retain the
+# object, particle and verb the writer actually used.
+_NAMED_EVENT = (
+    r'(?:[一-鿿々ァ-ヺー]{1,12}の)?[一-鿿々ァ-ヺー]{0,12}'
+    r'(?:会議|会合|研究会|読書会|講演会|懇親会|発表会|説明会|演奏会|交流会|食事会|飲み会|'
+    r'勉強会|総会|打ち合わせ|打合せ|集まり|練習|稽古|研修|授業|講義|講座|'
+    r'ミーティング|イベント|レッスン|セミナー|ワークショップ|部活|試合|式典|清掃)')
+_EVENT_ACTION = re.compile(
+    rf'(?P<name>{_NAMED_EVENT})(?P<case>には?|を|は|への参加を)'
+    r'(?P<verb>参加|出席|欠席|出|休|見送)(?P<ending>した|しました|しなかった|しませんでした|'
+    r'た|ました|なかった|ませんでした|んだ|みました|った|りました)')
+_DESTINATION = re.compile(
+    rf'(?P<name>{_NAMED_CONTEXT})(?P<case>に|へ|まで)(?:は)?(?P<verb>行|帰)'
+    r'(?P<ending>った|きました|かなかった|きませんでした|りました|らなかった|りませんでした)')
+_ROUTINE = re.compile(
+    rf'(?P<name>(?:{_NAMED_CONTEXT}に)?(?:連絡|電話|相談|報告|返信)|'
+    r'(?:散歩|読書|勉強|運動|練習|買い物|料理|掃除|洗濯|外食|テニス|サッカー|ヨガ|筋トレ|ランニング))'
+    r'を?(?P<ending>した|しました|しなかった|しませんでした)')
+
+
+def _parallel_action(action):
+    """Only group complete finite forms with exactly the same written target."""
+    actual = _SELF.sub('', action, count=1)
+    if (_OTHER_ACTOR.search(actual) or _NONACTUAL_ACTION.search(actual) or _NONACTUAL_TIME.search(actual)
+            or _UNCERTAIN_CONTEXT.search(actual) or not source_context_allows_finite_hints(action)):
+        return None
+
+    def read(match, key, affirmative, negative=(), *, attending=True):
+        ending = match['ending']
+        if ending not in (*affirmative, *negative):
+            return None
+        forms = affirmative if ending in affirmative else negative
+        base = actual[:match.start('ending')]
+        return key, (ending in affirmative) == attending, tuple(base + form for form in forms)
+
+    did, did_not = ('した', 'しました'), ('しなかった', 'しませんでした')
+    if event := _EVENT_ACTION.fullmatch(actual):
+        key = event['name'] + 'に参加する'
+        case, verb = event['case'], event['verb']
+        if case in ('に', 'には', 'は') and verb in ('参加', '出席', '出'):
+            if verb == '出':
+                return read(event, key, ('た', 'ました'), ('なかった', 'ませんでした'))
+            return read(event, key, did, did_not)
+        if case in ('を', 'は') and verb == '休':
+            return read(event, key, ('んだ', 'みました'), attending=False)
+        if case in ('を', 'は', 'に', 'には') and verb == '欠席':
+            return read(event, key, did, attending=False)
+        if case == 'への参加を' and verb == '見送':
+            return read(event, key, ('った', 'りました'), attending=False)
+    if move := _DESTINATION.fullmatch(actual):
+        if move['verb'] == '行':
+            return read(move, move['name'] + 'に行く', ('った', 'きました'), ('かなかった', 'きませんでした'))
+        return read(move, move['name'] + 'に帰る', ('った', 'りました'), ('らなかった', 'りませんでした'))
+    if task := _ROUTINE.fullmatch(actual):
+        return read(task, task['name'] + 'する', did, did_not)
+
+
+def _context_action(action, topic=None):
+    original = _written_context_action(action)
+    if original and (topic is None or topic == original[0]):
+        return original
+    parallel = _parallel_action(action)
+    if parallel and (topic is None or topic == parallel[0]):
+        return parallel
+
+
+def _written_context_action(action):
     if found := _daily_action(action):
         return found
     # Some predicates do not require an object (e.g. 帰った / 帰らなかった).
@@ -623,7 +692,7 @@ def _recorded_context(record, fields, thoughts, events, memo_events):
                          dict(field=first['field'], quote=first['quote'][separate.start(2):])]
         else:
             linked = re.fullmatch(r'(.{2,76}(?:ので|から))[、，, ]*(.{2,48})', written)
-            if not whole or not linked or not _CONCESSION.search(linked[1]):
+            if not (whole and linked and (_CONCESSION.search(linked[1]) or _parallel_action(linked[2]))):
                 return None
             context, action = linked.groups()
     if (not _context_parts(context) or not (read := _context_action(action))

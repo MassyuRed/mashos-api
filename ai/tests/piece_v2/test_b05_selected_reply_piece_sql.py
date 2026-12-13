@@ -28,11 +28,17 @@ def selected_answer_db(image_quota_db):
     save = image_quota_db.query(quota)['rows']
     assert len(save) == 1
     migrate(image_quota_db, '20261213020000_piece_selected_answer_time.sql')
+    migrate(image_quota_db, '20261213033000_piece_selected_original_occasion.sql')
     assert before == _catalog(image_quota_db)
     assert save == image_quota_db.query(quota)['rows']
     return image_quota_db
 
 
+_CONSULTATION = '同僚から相談されました。'
+_LISTENED = '助言はせずに、話を聞きました。'
+_LISTENING_ANSWERS = ('助言を求めていないと思ったからです。',
+                      '解決策を聞かずに、つらかったことをずっと話していたからです。',
+                      '自分の意見を押し付けたくなかったからです。')
 _ROLE_MEMO = '自治会の集まりで初めて進行役を頼まれたとき、少し胸が高鳴りました。'
 _ROLE_ANSWERS = ('みんなが話しやすいようにする役だと思いました。', '一人ずつ話を聞きたいです。',
                  '一人ひとりの意見を大切にしています。')
@@ -43,6 +49,10 @@ _REQUEST_ANSWERS = ('部下として上司の力になりたかったからで�
 
 
 @pytest.mark.parametrize('tier,memo,action,answers', [
+    pytest.param('plus', _CONSULTATION, _LISTENED, _LISTENING_ANSWERS[:1], id='listen-first'),
+    pytest.param('premium', _CONSULTATION, _LISTENED,
+                 (_LISTENING_ANSWERS[0], '同僚が解決方法を一度も聞いてこなかったからです。'), id='listen-second'),
+    pytest.param('premium', _CONSULTATION, _LISTENED, _LISTENING_ANSWERS, id='listen-third'),
     ('plus', _ROLE_MEMO, '', _ROLE_ANSWERS[:1]),
     ('premium', _ROLE_MEMO, '', _ROLE_ANSWERS[:1]),
     ('premium', _ROLE_MEMO, '', _ROLE_ANSWERS[:2]),
@@ -77,6 +87,13 @@ def test_selected_role_or_decision_answer_survives_saved_piece(
 
 
 @pytest.mark.parametrize('memo,action,answer,number', [
+    (_CONSULTATION, _LISTENED, _LISTENING_ANSWERS[1], 2),
+    (_CONSULTATION, _LISTENED, '弟が' + _LISTENING_ANSWERS[1], 2),
+    (_CONSULTATION, _LISTENED, 'その人が' + _LISTENING_ANSWERS[1], 2),
+    (_CONSULTATION, _LISTENED, _LISTENING_ANSWERS[2], 1),
+    (_CONSULTATION, _LISTENED, '母は' + _LISTENING_ANSWERS[0], 1),
+    (_CONSULTATION, _LISTENED, '助言を求めていないと思ったから', 1),
+    (_CONSULTATION, _LISTENED, '力になりたかったので', 3),
     (_ROLE_MEMO, '', '姉は' + _ROLE_ANSWERS[0], 1),
     (_ROLE_MEMO, '', '「' + _ROLE_ANSWERS[0] + '」と聞いた。', 1),
     (_ROLE_MEMO, '', '話を聞きたいです。実際に進行役を引き受けました。', 2),
@@ -96,10 +113,15 @@ def test_selected_reply_needs_a_complete_personal_clause(memo, action, answer, n
     assert not _complete_role_or_decision_answer(record, answer, number)
 
 
-def test_selected_reply_writers_reject_foreign_owner_or_wrong_round(selected_answer_db, monkeypatch):
+@pytest.mark.parametrize('memo,action,answers', [
+    (_REQUEST_MEMO, _DECISION, _REQUEST_ANSWERS),
+    (_CONSULTATION, _LISTENED, _LISTENING_ANSWERS),
+])
+def test_selected_reply_writers_reject_foreign_owner_or_wrong_round(
+        selected_answer_db, monkeypatch, memo, action, answers):
     db = selected_answer_db
-    state, _, _ = _prepare_natural(db, monkeypatch, tier='premium', rounds=3, memo_text=_REQUEST_MEMO,
-        action_text=_DECISION, first_answer=_REQUEST_ANSWERS[0], following_answers=_REQUEST_ANSWERS[1:],
+    state, _, _ = _prepare_natural(db, monkeypatch, tier='premium', rounds=3, memo_text=memo,
+        action_text=action, first_answer=answers[0], following_answers=answers[1:],
         paid_reply_bodies=('責任感から引き受けたのですね。',) * 2)
     case = _case(state)
     other = str(uuid4())

@@ -934,6 +934,75 @@ unknown：分担を話し合う時間が取れるかは分かりません。
 frictions：相談の日程調整。unmodelled_factors：相談できる時間。"""
 
 
+_IF_SEPARATE_ANSWERS = """
+相手に先に返事をさせないことは、三案共通です。本人が相手の都合や答えを代弁することはありません。条件はrequired_conditionsで示し、choiceには本人が自分のためにすることだけを書きます。
+それぞれの都合で返事をしたいときの参考例。今回の場面と希望に合わせて書いてください。
+① 考える時間を取る自分
+choice：いつまでに返事が必要かを聞き、自分の予定を確かめてから一人で返事をします。次に何かを頼まれたときも、その場で答える前に予定表を開く時間を取ります。
+unknown：予定を確かめる時間を取れるかは分かりません。
+frictions：予定を確認する手間。unmodelled_factors：返事の期限。
+② 自分の事情を言葉にする自分
+choice：自分がどうしてこの返事にしたかを、自分の都合だけに絞って話します。誰かと一緒に頼まれたときは、自分の答えがほかの人にも当てはまるような言い方を避けます。
+unknown：その場で自分の事情を話せるかは分かりません。
+frictions：話せることを整理する手間。unmodelled_factors：その場にいる人。
+③ 別々に答えられる場を作る自分
+choice：一緒に頼まれた人と普段どおり話し、返事だけは各自で依頼した人に送れないかと提案します。ほかの人と同じ依頼を受けたときは、一緒に相談する場と一人で返事をする場を分けます。
+unknown：個別に連絡できるかは分かりません。
+frictions：連絡方法の相談。unmodelled_factors：使える連絡手段。
+分けるのは本人ともう一人の判断だけです。普段の会話と連絡はそのまま続けられます。三案を①返事までの時間、②自分の事情の伝え方、③個別に返せる手段の順に描き分けます。上の例の長さと文体で、三つのchoiceをそれぞれ二文で書きます。会話文や台詞を使わず、何をするかから書き始めます。二文目は「次に」「誰かと」「ほかの人も」のように、場面から始めます。unknownでは、依頼した人の反応を想像せず、事前に調べられることを書きます。"""
+
+
+def _reply_order_constraints(constraints):
+    """Bind an explicit request not to make somebody else answer first."""
+    peers = set()
+    person = r'(後輩|同僚|先輩|部下|友人|友達|相手)(?:に|には)[、 ]*'
+    first = r'(?:先に|最初に)[、 ]*'
+    for text in constraints:
+        for statement in text.split('。'):
+            limit = re.fullmatch(
+                rf'(?:私は|わたしは)?(?:{person}{first}|{first}{person})'
+                r'(?:(?:返事|回答)(?:を)?させ|答えさせ|(?:返事|回答)を求め)'
+                r'(?:ない|ません|たくない)(?:です)?', statement.strip())
+            if limit:
+                peers.add(limit[1] or limit[2])
+    return peers
+
+
+def _restricts_contact(text, peer):
+    """A constraint on reply order alone never excludes ordinary conversation."""
+    role = re.escape(peer)
+    return bool(re.search(
+        rf'(?:{role}には?[、 ]*(?:直接|一切|もう)?(?:話しかけ|声をかけ|連絡(?:を)?し|相談(?:を)?し)'
+        rf'|{role}とは?[、 ]*(?:直接|一切|もう)?(?:話さ|話し|相談(?:を)?し|連絡(?:を)?取[らり]))'
+        r'(?:ない(?:ように(?:し|提案し|頼み|伝え)ます|ことにします|自分|[。！]|$)|ません|たくない)|'
+        rf'{role}(?:との会話|との相談|への連絡)を(?:避け|控え|やめ)ます', text))
+
+
+def _decides_for_peer(text, peers, written):
+    """Only test AI proposals about the person named in the current condition."""
+    for peer in peers:
+        role = re.escape(peer)
+        if _restricts_contact(text, peer):
+            return True
+        # A conjecture from the old map cannot establish the peer's current circumstances.
+        shared = re.search(rf'{role}も(?:私と|自分と)?(?:同様|同じ事情|同じ都合)(?:なので|だから)', text)
+        if shared and not any(shared[0] in source for source in written):
+            return True
+        first = r'(?:先に|まず|最初に)[、 ]*'
+        answer = r'(?:(?:返事|回答)(?:を)?して|答えて|決めて)'
+        if re.search(
+            rf'(?:{first}{role}には?[、 ]*|{role}には?[、 ]*{first})'
+            rf'(?:{answer}もら(?:います|う(?:ように頼みます|自分|[。]|$))|'
+            r'(?:返事|回答)を(?:求めます|促します|させます)|答えさせます)', text):
+            return True
+        if re.search(
+            rf'{role}に[、 ]*「{first}{answer}ください[。！]?」(?:と|って)(?:伝え|頼み|言い)ます|'
+            rf'{role}の(?:回答|返事)を待ってから[、 ]*(?:私|自分)(?:が|の返事を)(?:伝え|答え|決め)ます|'
+            rf'{role}の代わりに[、 ]*(?:私が|自分が)?(?:断り|引き受け|返事をし|答え)ます', text):
+            return True
+    return False
+
+
 def _attendance_limits(fields):
     """Only unqualified days of absence, never a past choice or a partial day."""
     for field in fields:
@@ -1107,6 +1176,13 @@ def prepare_if_model_request(request, *, response=None):
                             and not re.search(r'協力したくない|手伝いたくない|頼まれたくない', intent['text'])):
                         guidance += _IF_COOPERATION
                 variants.insert(0, (guidance + _IF_CHECKABLE_CONDITIONS, selected))
+            peers = _reply_order_constraints(fields[1:])
+            if peers and not any(_restricts_contact(field, peer) for field in fields for peer in peers):
+                # Keep the previous prompt below for already reserved requests.
+                guidance = variants[0][0].removesuffix(_IF_CHECKABLE_CONDITIONS)
+                if guidance == _IF_DAILY_CHOICES:
+                    guidance = _IF_HABIT
+                variants.insert(0, (guidance + _IF_SEPARATE_ANSWERS + _IF_CHECKABLE_CONDITIONS, selected))
             if response is not None and prompt.startswith(_IF_DAILY_CHOICES):
                 variants.insert(1, (_IF_REPEATED_CHOICES, selected))
         if response is not None:
@@ -1480,10 +1556,13 @@ def _realize_model_set(prepared, response, packet):
     written = [source['text'] for source in sources]
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
     absences = tuple(_attendance_limits(written)) if daily else ()
+    separate = (_reply_order_constraints(s['text'] for s in sources if _source_ref(s) in constraint_refs)
+                if _IF_SEPARATE_ANSWERS in instruction else set())
     supplied_text = '\n'.join(written + [a['visible_label'] for a in anchors.values()])
     if instruction.startswith((_IF_MODEL_ACTIONABILITY, _IF_REPEATED_CHOICES)):
         restated_intent = _wish_restatements(request.branch_intent.text)
     invalid_ai_choice = False
+    forced_reply = False
     trim_opener = instruction.startswith(_IF_HABIT) and _repeated_choice_opener(packet)
     suffix = (_plain_choice_suffix(prepared.request_ref, response.raw_sha256) if trim_opener
               else commitment([prepared.request_ref, response.raw_sha256])[7:])
@@ -1639,11 +1718,13 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
-        if absences:
+        if separate or absences:
             plans = [label] + [node['visible_label'] for node in visible_nodes
                                if node['origin'] == 'SIMULATED_EXTENSION']
-            if any(_proposes_attending(plan, absences) or _adds_unrequested_overtime(plan, request.branch_intent.text)
-                   for plan in plans):
+            if separate and authored_choice is None and any(_decides_for_peer(plan, separate, written) for plan in plans):
+                forced_reply = True
+            if absences and any(_proposes_attending(plan, absences)
+                                or _adds_unrequested_overtime(plan, request.branch_intent.text) for plan in plans):
                 invalid_ai_choice = True
         if daily:
             proposed_words = [node['visible_label'] for node in visible_nodes
@@ -1670,6 +1751,9 @@ def _realize_model_set(prepared, response, packet):
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')
+    if forced_reply:
+        return _pending(request, 'analysis_if_choices_required',
+                        'それぞれが返事を自分で決めるために、どんな方法なら試せそうですか？')
     if invalid_ai_choice:
         return _pending(request, 'analysis_if_choices_required',
                         'その条件で試せそうな、別の具体的な進め方はありますか？')

@@ -675,3 +675,119 @@ def test_explained_or_nonpersonal_choices_do_not_create_new_motives(natural_ques
     assert dto['issued_count'] == 0 and not dto['pending_question']
     text = dto['current_observation']['text']
     assert expected in text and '責任感' not in text and '？' not in text
+
+
+@pytest.mark.parametrize('tier,skip', [
+    ('free', 0), ('plus', 0), ('premium', 1), ('premium', 2), ('premium', 3), ('premium', 0),
+])
+def test_listening_choice_keeps_interpretation_separate_from_the_speakers_wishes(
+        natural_questions, qdb, monkeypatch, tier, skip):
+    user, parent, _, _ = natural_questions(tier=tier, memo='同僚から相談されました。')
+    assert 'code' not in qdb.query(
+        'update public.emotions set memo_action=$2, emotions=array[$3::text], emotion_details=$4 where id=$1',
+        [parent, '助言はせずに、話を聞きました。', '不安', json.dumps([dict(type='不安', strength='strong')])])
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    assert dto == run(owner.get(user, parent))
+    text = dto['current_observation']['text']
+    assert all(part in text for part in ('同僚から相談を受けて', '助言はせずに話を聞いた', 'とても不安'))
+    assert '求めていない' not in text
+    limit = {'free': 0, 'plus': 1, 'premium': 3}[tier]
+    chain = [
+        ('助言はせずに話を聞いたのはどうして', '助言を求めていないと思ったからです。', '助言を求めていない'),
+        ('相手のどんな言葉や様子', '解決策を聞かずに、つらかったことをずっと話していたからです。', '解決策を聞かずに'),
+        ('相手が何を求めているかを考えたのは', '相談してくれたので、相手の求めることに応えたかったからです。', '応えたかった'),
+    ]
+    saved = []
+    for n, (expected, words, _) in enumerate(chain[:limit], 1):
+        question = dto['pending_question']
+        assert question and expected in question['text'] and question['text'].count('？') == 1
+        assert dto['issued_count'] == n
+        if n == skip:
+            dto = run(owner.action(user, dto['thread_id'], action='skip', question_id=question['question_id'],
+                expected_revision=dto['revision'], idempotency_key=f'skip-{n}'))
+            break
+        dto = run(answer(owner, user, dto, words, f'answer-{n}'))
+        saved.append((question['question_id'], words))
+        assert dto == run(owner.get(user, parent))
+        if n < limit:
+            assert dto['can_continue'] and not dto['pending_question']
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key=f'next-{n}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and not dto['pending_question']
+    assert dto['issued_count'] == (skip or limit)
+    assert [(e['question_id'], e['text']) for e in dto['timeline'] if e['kind'] == 'ANSWER'] == saved
+    text = dto['current_observation']['text']
+    assert all(part not in text for part in ('責任感', '？', '求めていなかったのですね'))
+    assert ('と思っ' in text) == bool(saved)
+    for n, (_, _, phrase) in enumerate(chain):
+        assert (phrase in text) == (n < len(saved))
+    assert dto == run(owner.get(user, parent))
+
+
+def test_listening_choice_does_not_assume_the_listener_or_invent_an_unanswered_reason():
+    from cocolon_meaning_experience_engine.emlis_question import completed_reply, decision_step
+    for memo, action in (
+        ('姉が友人から相談された。', 'アドバイスは控えた。'),
+        ('同僚から相談された。', '上司が助言を控えた。'),
+        ('進路の相談を友人にした。', 'アドバイスを聞いた。'),
+        ('後輩から相談されたら、助言はせずに話を聞きたい。', ''),
+        ('同僚に相談された。', '疲れていたので、助言を控えた。'),
+        ('部下から相談されたと聞いた。', '助言を控えた。'),
+    ):
+        assert completed_reply(memo, action) is None
+    event = completed_reply('友人から進路の相談を受けて、アドバイスはしないで話を聞いた。', '')
+    assert event and '友人から進路の相談' in event[0]
+    answer1 = '友人が話を聞いてほしいだけだと思ったからです。'
+    assert '話を聞いてほしいだけだ' in decision_step(event, [answer1], False)[1]
+    assert not decision_step(event, ['分かりません。'], False)
+    assert not decision_step(event, ['先輩が話を聞いてほしいと思ったから。'], False)
+    assert not decision_step(event, [answer1, '先輩がずっと困ったことを話していた。'], False)
+
+
+def test_listening_choice_starts_from_a_friends_consultation(natural_questions, monkeypatch):
+    user, parent, _, _ = natural_questions(tier='premium', memo='友人の相談を聞いて、助言を控えた。')
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    for index, (prompt, words) in enumerate((
+        ('助言を控えたのは', 'その人は助言を求めていないと思った。'),
+        ('言葉や様子', '解決方法を一度も尋ねず、どんなにつらかったかをずっと話していたから。'),
+        ('何を求めているか', '相談してくれたのだから、相手の求めることに応えたかった。'),
+    ), 1):
+        assert prompt in dto['pending_question']['text']
+        dto = run(answer(owner, user, dto, words, f'answer-{index}'))
+        if index < 3:
+            assert dto['can_continue']
+            dto = run(owner.action(user, dto['thread_id'], action='continue',
+                expected_revision=dto['revision'], idempotency_key=f'next-{index}'))
+    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 3 and not dto['pending_question']
+    assert all(word in dto['current_observation']['text'] for word in (
+        '助言を控えた', '求めていない', 'と思った', '一度も尋ねず', '応えたかった'))
+    assert dto == run(owner.get(user, parent))
+
+
+@pytest.mark.parametrize('tier,days,compare', [('plus', 7, True), ('plus', 400, False), ('premium', 400, True)])
+def test_listening_choice_keeps_earlier_advice_and_current_uncertainty_separate(
+        natural_questions, qdb, monkeypatch, tier, days, compare):
+    from test_emlis_natural_reply_application import insert_past
+
+    user, parent, _, _ = natural_questions(tier=tier, memo='同僚に相談された。')
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, '助言を控えた。'])
+    insert_past(qdb, user, '同僚から相談されて、アドバイスをしました。', days=days)
+    owner = _decision_owner(monkeypatch)
+    dto = run(owner.start(user, parent))
+    text = dto['current_observation']['text']
+    assert ('以前の記録' in text) == compare and ('アドバイスをした' in text) == compare
+    assert '助言を控えた' in text
+    dto = run(answer(owner, user, dto, '話を聞いてほしいのかなと感じました。', 'answer-1'))
+    if tier == 'premium':
+        dto = run(owner.action(user, dto['thread_id'], action='continue',
+            expected_revision=dto['revision'], idempotency_key='next'))
+        assert 'ほしいのかな' in dto['pending_question']['text']
+        dto = run(answer(owner, user, dto, '分かりません。', 'answer-2'))
+        assert dto['issued_count'] == 2 and '分からない' in dto['current_observation']['text']
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and not dto['pending_question']
+    text = dto['current_observation']['text']
+    assert '責任感' not in text and 'ほしいのかなと感じた' in text
+    assert ('アドバイスをした' in text) == compare
+    assert dto == run(owner.get(user, parent))

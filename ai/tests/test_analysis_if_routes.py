@@ -962,3 +962,97 @@ def test_shared_if_preface_is_omitted_only_in_new_projections_without_rewriting_
     rehash(stored)
     with pytest.raises(if_route.AnalysisIfRouteError):
         if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+
+
+@pytest.fixture(scope='module')
+def independent_reply_request():
+    notes = (('後輩が断りづらくなるかもしれないと思ったので', '返事を保留しました。'),
+             ('後輩が休みやすくなると思ったので', '休日出勤を引き受けました。'))
+    return replace(_paired_if_request(notes, 'split_decision', 'n1'),
+                   branch_intent=source('wish', '上司に休日出勤を頼まれたら、後輩も私も自分の都合で返事を決められるようにしたい。'),
+                   constraints=(source('constraint', '後輩に先に返事をさせない。'),))
+
+
+@pytest.mark.parametrize('condition, proposed, allowed', [
+    ('後輩に先に返事をさせない。', '先に後輩に返事をしてもらいます。', False),
+    ('後輩に先に返事をさせない。', '後輩に先に答えてもらいます。', False),
+    ('後輩に先に返事をさせない。', '上司に休日出勤の件を個別にメッセージで伝え、後輩には直接話しかけないように提案します。', False),
+    ('後輩に先に返事をさせない。', '後輩との会話を避けます。', False),
+    ('後輩に先に返事をさせない。', '後輩には一切連絡しません。', False),
+    ('後輩に先に返事をさせない。', '後輩とは話しません。', False),
+    ('後輩に先に返事をさせない。', '後輩とは直接話して、返事は一人ずつ送ります。', True),
+    ('同僚には先に答えさせません。', '同僚とは話さないようにします。', False),
+    ('後輩に先に返事をさせない。', '後輩には直接話しかけないと伝わらないこともあるので、時間を取ります。', True),
+    ('後輩に先に返事をさせない。', '後輩と相談し、自分の返事だけ上司に伝えます。', True),
+    ('後輩に先に返事をさせない。', '後輩に先に答えてほしいとは伝えません。', True),
+    ('後輩に先に返事をさせない。', '後輩の代わりに私が断ります。', False),
+    ('後輩に先に返事をさせない。', '上司に「私の場合は今すぐ決められず、後輩も同様なので各自で調整します」と伝えます。', False),
+    ('後輩に先に返事をさせない。', '後輩も同様かはわからないので、自分の予定だけを伝えます。', True),
+    ('後輩に先に返事をさせない。後輩も同様なので今回は別々に返します。', '後輩も同様なので今回は別々に返します。', True),
+    ('後輩には最初に回答をさせません。', '後輩の返事を待ってから自分の返事を伝えます。', False),
+    ('同僚に先に回答を求めない。', '同僚に「先に決めてください」と伝えます。', False),
+    ('先に後輩に返事をさせない。', '後輩には先に返事をさせます。', False),
+    ('後輩に先に返事をさせない。', '先に後輩に返事を求めてはいけないと伝えます。', True),
+    ('後輩に先に返事をさせない。', '後輩に先に答えてもらうと困るので、自分から答えます。', True),
+    ('後輩に先に返事をさせない。', '先に後輩に答えてもらう必要はありません。', True),
+    ('後輩に先に返事をさせない。', '先に自分の予定を確認します。', True),
+    ('後輩に先に返事をさせない。', '後輩には先に返事をさせません。', True),
+    ('後輩に先に返事をさせない。', '先に同僚に返事をしてもらいます。', True),
+    ('後輩に先に返事をさせない。', '後輩と相談する時間を取ります。', True),
+])
+def test_if_reply_order_applies_to_the_named_person_only(independent_reply_request, condition, proposed, allowed):
+    req = replace(independent_reply_request, constraints=(source('constraint', condition),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    value['scenarios'][0]['nodes'][1]['text'] = proposed + '似た場面では自分の都合で返事を決めます。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    if allowed:
+        assert result.status is EngineStatus.GENERATED
+    else:
+        assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+        assert 'それぞれが返事' in json.loads(result.clarification_json)['prompt_private']
+
+
+@pytest.mark.parametrize('condition', [
+    '後輩に先に返事をさせたくないと言われました。', '後輩に先に返事をさせたくなかった。',
+    '時間がなければ、後輩に先に返事をさせない。', '後輩に先に予定の確認をお願いしたい。',
+])
+def test_if_no_new_order_inferred_from_another_person_a_condition_or_the_past(independent_reply_request, condition):
+    req = replace(independent_reply_request, constraints=(source('constraint', condition),))
+    prepared = if_route.prepare_if_model_request(req)
+    assert if_route._IF_SEPARATE_ANSWERS not in prepared.messages()[0]['content']
+
+
+def test_if_reply_order_preserves_the_selected_map_and_prior_reservations(independent_reply_request):
+    request_ = independent_reply_request
+    prepared = if_route.prepare_if_model_request(request_)
+    messages = prepared.messages()
+    assert if_route._IF_SEPARATE_ANSWERS in messages[0]['content']
+    assert json.loads(messages[1]['content'])['anchors'] == [
+        dict(node_ref='n1', visible_label='後輩が断りづらくなるかもしれないと思ったので、返事を保留しました。')]
+    messages[0]['content'] = if_route._IF_DAILY_CHOICES
+    previous = replace(prepared, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(request_), json.loads(prepared.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(previous)
+    assert if_route.prepare_if_model_request(request_, response=receipt) == previous
+    assert if_route.admit_if_model_response(prepared, receipt).status is EngineStatus.REJECTED
+    saved = if_route.admit_if_model_response(previous, receipt).artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+def test_if_reply_order_keeps_the_requested_day_off(independent_reply_request):
+    req = replace(independent_reply_request,
+                  constraints=(*independent_reply_request.constraints, source('day', '土曜日には出勤できません。')))
+    instruction = if_route.prepare_if_model_request(req).messages()[0]['content']
+    assert if_route._IF_ABSENCE in instruction
+    assert if_route._IF_SEPARATE_ANSWERS in instruction
+    assert instruction.count(if_route._IF_CHECKABLE_CONDITIONS) == 1
+
+
+def test_if_reply_order_does_not_override_an_explicit_request_to_avoid_contact(independent_reply_request):
+    req = replace(independent_reply_request,
+                  constraints=(*independent_reply_request.constraints, source('contact', '後輩に直接話しかけない。')))
+    prepared = if_route.prepare_if_model_request(req)
+    assert if_route._IF_SEPARATE_ANSWERS not in prepared.messages()[0]['content']
+    assert json.loads(prepared.messages()[1]['content'])['fields'][-1]['text'] == '後輩に直接話しかけない。'

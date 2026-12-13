@@ -960,7 +960,7 @@ def _complete_role_or_decision_answer(record, text, round_index):
     """
     from .emlis_question import (
         _ASSIGNED_ROLE_RESPONSE, _ROLE_IMAGE, _ROLE_WISH, _DECISION_VALUE,
-        _decision_next, completed_reply, decision_boundary, _PRIOR_COMMITMENT, _WORK_PERSON,
+        _decision_next, completed_reply, decision_boundary, listening_detail, _PRIOR_COMMITMENT, _WORK_PERSON,
     )
     memo, action = record.get('memo') or '', record.get('memo_action') or ''
     role = not action.strip() and _ASSIGNED_ROLE_RESPONSE.fullmatch(memo.strip())
@@ -968,6 +968,18 @@ def _complete_role_or_decision_answer(record, text, round_index):
     if not (role or decision):
         return False
     clause = text.removesuffix('。')
+    if decision and isinstance(decision[2], dict) and decision[2].get('consultation'):
+        # The listener can state a personal impression or a wish. To
+        # carry a speaker's behaviour on its own, require the answer
+        # itself to name the speaker, not a pronoun or an omitted subject.
+        if clause.endswith(('から', 'ので')):
+            return False
+        detail = listening_detail(decision, clause, round_index)
+        if not detail:
+            return False
+        if round_index == 2:
+            return detail['who'] == decision[2]['consultation']
+        return not detail.groupdict().get('who')
     if round_index == 3:
         # 「断ります」 alone could falsely look like the actual reply.
         # The answer must independently state the conditional.

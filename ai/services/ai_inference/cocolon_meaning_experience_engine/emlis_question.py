@@ -1110,11 +1110,65 @@ def decision_boundary(event, answer, work):
     return limit
 
 
+# A listener's choice, their reading of the other person's wishes and the
+# evidence for that reading are three different things. The recorded choice
+# alone does not tell us whether the speaker wanted advice.
+_CONSULTEE = r'友人|友達|友だち|同僚|後輩|先輩|家族|同級生|部下|知人|妹|弟|姉|兄'
+_CONSULTATION = (
+    _DECISION_SELF + rf'(?P<person>{_CONSULTEE})(?:に|から|(?P<heard>の))[、，,]? *'
+    r'(?P<topic>(?:仕事|進路|勉強|転職|人間関係|学校|将来|部活|就職)の)?'
+    r'相談(?(heard)を(?:聞|聴)(?:いて|いた|きました)|(?:され(?:て|た|ました)|を受け(?:て|た|ました)?))(?:[。、，,] *)?')
+_LISTENER = re.compile(
+    _CONSULTATION + r'(?P<reply>(?P<advice>アドバイス|助言|提案)(?:を|は)?'
+    r'(?:(?P<only>せず(?:に)?|しないで|控えて)[、，,]? *(?P<how>ただ|黙って|最後まで|じっくり|ゆっくり)?'
+    r'(?P<listen>話(?:だけ)?を(?:聞|聴)(?:いた|きました))|(?P<held>控えた|控えました|しなかった|しませんでした)))')
+_SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULTEE})(?:は|が)[、，,]?)?'
+_LISTENER_REASON_END = r'(?:から(?:です)?|ので|んです)?'
+_LISTENER_IMPRESSION = re.compile(
+    _SPEAKER + r'(?P<reading>(?:(?:助言|アドバイス|答え|解決策|解決方法)(?:を|は)?(?:求めてい?ない|望んでい?ない)'
+    r'|(?:ただ)?話を(?:聞|聴)いて(?:ほ|欲)しい(?:だけ(?:だ)?)?))(?P<opinion>のかな|のだ|んだ)?と'
+    r'(?P<thought>思った|感じた|思いました|感じました)' + _LISTENER_REASON_END)
+_LISTENER_CUE = re.compile(
+    _SPEAKER + r'(?P<cue>(?:(?:解決策|解決方法|対処法|アドバイス|助言|意見)(?:を|は|も)?(?:一度も|特に)?'
+    r'(?:聞か|尋ね|求め)(?:ず(?:に)?|ないで)[、，,]?)?'
+    r'(?:ずっと|何度も)?(?:どんなに|どれだけ)?(?:つらかった|辛かった|困った|大変だった|苦しかった)'
+    r'(?:こと|か|気持ち|話)(?:を|ばかり|だけを)(?:ずっと|何度も)?(?:話していた|話してた|話していました|繰り返していた)'
+    r'|(?:解決策|解決方法|対処法|意見)(?:を|は|も)?(?:一度も|特に)?(?:聞いてこなかった|尋ねなかった|求めなかった))'
+    + _LISTENER_REASON_END)
+_LISTENER_PRIORITY = re.compile(
+    r'(?P<value>(?:相談してくれた(?:のだから|から|ので)[、，,]?)?'
+    r'(?:(?:(?:相手|その人)の(?:求めること|望み|気持ち|期待)(?:に応え|に寄り添い|を大切にし)'
+    r'|(?:相手|その人)が(?:求めていること|望んでいること)に応え|力になり)たかった'
+    r'|(?:自分の)?(?:意見|考え)を押し付けたくなかった))' + _LISTENER_REASON_END)
+
+
+def listening_detail(event, words, number):
+    """Bind one whole answer to the named participant of the consultation."""
+    if not event or not isinstance(event[2], dict) or not event[2].get('consultation') or not 1 <= number <= 3:
+        return None
+    pattern = (_LISTENER_IMPRESSION, _LISTENER_CUE, _LISTENER_PRIORITY)[number - 1]
+    found = pattern.fullmatch(words.strip().rstrip('。．.'))
+    if found and found.groupdict().get('who') in (None, '相手', 'その人', event[2]['consultation']):
+        return found
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
     source = memo + ('。' + action if action else '')
+    listener = _LISTENER.fullmatch(source)
+    if listener and (not action or action == listener['reply']):
+        advice = listener['advice']
+        response = f'{advice}を控えた' if (listener['held'] or '').startswith('控') else f'{advice}をしなかった'
+        if listener['only']:
+            how = listener['how'] or ''
+            verb = '聴いた' if '聴' in listener['listen'] else '聞いた'
+            response = f"{advice}は{listener['only']}{how}話{'だけ' if 'だけ' in listener['listen'] else ''}を{verb}"
+        scene = (f"{listener['person']}の{listener['topic'] or ''}相談を聞いて" if listener['heard']
+                 else f"{listener['person']}から{listener['topic'] or ''}相談を受けて")
+        return f'{scene}、{response}', f'そのとき、{response}のはどうしてですか？', dict(
+            task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
     invite = _INVITATION_DECISION.fullmatch(source)
     if invite and (not action or action == invite['reply']):
         act = _plain_invitation_reply(invite['reply'])
@@ -1262,6 +1316,15 @@ def decision_step(event, answers, work, *, issued_prompt=None):
     # Do not ask who takes precedence from a role alone. Only consider the
     # clash when the author actually cited BOTH the requester and a schedule
     # check for a different person. A prior appointment remains hypothetical.
+    if isinstance(event[2], dict) and event[2].get('consultation'):
+        first = listening_detail(event, answers[0], 1) if answers else None
+        if first and len(answers) == 1:
+            verb = '感じた' if first['thought'].startswith('感じ') else '思った'
+            guess = first['reading'] + (first['opinion'] or '')
+            return 'reading', f'「{guess}」と{verb}のは、相手のどんな言葉や様子からですか？'
+        if first and len(answers) == 2 and listening_detail(event, answers[1], 2):
+            return 'cue', 'そのとき、相手が何を求めているかを考えたのは、どうしてですか？'
+        return None
     step = _decision_next(event[0], answers, work)
     if (not work or len(answers) != 2 or not step or step[0] != 'criterion'
             or step[1] == issued_prompt or isinstance(event[2], dict)):
@@ -1292,7 +1355,7 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
             return None
         work = '仕事' in thread.original.categories
         if count == 2:
-            previous = _decision_next(event[0], answers[:1], work)
+            previous = decision_step(event, answers[:1], work, issued_prompt=issued[1].prompt_private)
             if not previous or previous[1] != issued[1].prompt_private:
                 return None
         next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
@@ -1635,6 +1698,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     trailing = (len(spans) == 2 and not action and reflection and reflection['unexplained']
                 and (purpose == 'unexplained_reaction' or quoted))
 
+    # A recorded action such as 助言を控えてただ話を聞いた can be
+    # represented as an explicit relation in the second sentence.
+    listening_act = (reply and len(spans) == 2 and isinstance(reply[2], dict)
+                     and reply[2].get('consultation'))
+
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':
             return row.retention == 'required' or (
@@ -1642,8 +1710,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and row.allowed_claim_scope == 'explicit_current_input')
         # The author can contrast a literal quotation with their reaction
         # in one span. The question only asks about that quoted wording.
-        return (linked_contrast and row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
-                and row.allowed_claim_scope == 'source_bounded_relation')
+        return ((linked_contrast or (listening_act and span is spans[-1])) and row.retention == 'required'
+                and row.grounding_kind == 'user_stated_relation' and row.allowed_claim_scope == 'source_bounded_relation')
 
     bound = []
     for span in spans:

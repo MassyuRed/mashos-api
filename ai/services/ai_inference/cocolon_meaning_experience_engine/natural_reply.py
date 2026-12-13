@@ -4278,6 +4278,11 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
+        if isinstance(detail, dict) and detail.get('consultation'):
+            if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
+                state = {'不安': '不安だった', '喜び': 'うれしかった', '悲しみ': '悲しかった'}[feeling]
+                return f'{event}のですね。そのとき、{_selected_emotion_degree(original, feeling)}{state}ことも伝わってきました。'
+            return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if isinstance(detail, dict) and detail.get('daily'):
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if detail['task'] and re.fullmatch(_CHOICE_PAST, detail['act']):
@@ -4811,7 +4816,7 @@ def _assigned_role_reception(memo, metadata, visible, *, before_question=False):
 
 def _earlier_invitation(request, current, *, writer=None):
     """Compare two original choices. A shared role does not identify a person or motive."""
-    from .emlis_question import _INVITATION_DECISION, completed_reply
+    from .emlis_question import _CONSULTATION, _INVITATION_DECISION, completed_reply
 
     if writer is None:
         if not getattr(request, 'writer_material_json', None):
@@ -4831,6 +4836,18 @@ def _earlier_invitation(request, current, *, writer=None):
     fields = {f['field_path']: f['text'] for f in past['active_fields']}
     if len(fields) != len(past['active_fields']) or not set(fields) <= {'memo', 'memo_action'}:
         return ''
+    # Contrast two recorded actions without assuming these were the
+    # same person, the same problem, or that the prior advice was unwelcome.
+    now_reply = completed_reply(current.get('memo') or '', current.get('memo_action') or '')
+    if now_reply and isinstance(now_reply[2], dict) and now_reply[2].get('consultation'):
+        memo = (fields.get('memo') or '').strip().rstrip('。．.！!')
+        action = (fields.get('memo_action') or '').strip().rstrip('。．.')
+        previous = re.fullmatch(_CONSULTATION + r'(?P<reply>(?P<advice>アドバイス|助言|提案)を?(?:した|しました))',
+                                memo + ('。' + action if action else ''))
+        if (not previous or (action and action != previous['reply'])
+                or previous['person'] != now_reply[2]['consultation'] or previous['topic'] != now_reply[2]['topic']):
+            return ''
+        return f"以前の記録には、{previous['person']}からの{previous['topic'] or ''}相談に{previous['advice']}をしたとありましたね。"
     choices = []
     for row in (current, fields):
         memo = (row.get('memo') or '').strip().rstrip('。．.！!')
@@ -8811,6 +8828,36 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _listening_text(event, answers):
+    from .emlis_question import listening_detail
+    act = event[2]['response']
+    if re.fullmatch(r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?[。．.]?', answers[-1]):
+        if len(answers) == 1:
+            return f'{act}理由は、今は分からないのですね。'
+        prior = _listening_text(event, answers[:-1])
+        unknown = 'そう思った手がかり' if len(answers) == 2 else '相手の望みを考えた理由'
+        return prior + f'{unknown}は、今は分からないのですね。' if prior else None
+    impression = listening_detail(event, answers[0], 1)
+    if not impression:
+        return None
+    reading = impression['reading'] + (impression['opinion'] or '')
+    verb = '感じた' if impression['thought'].startswith('感じ') else '思った'
+    if len(answers) == 1:
+        return f'{act}のは、相手が{reading}と{verb}からなのですね。'
+    cue = listening_detail(event, answers[1], 2)
+    if not cue:
+        return None
+    evidence = cue['cue'].replace('話していました', '話していた')
+    if len(answers) == 2:
+        link = '感じて' if verb == '感じた' else '思って'
+        return f'相手が{evidence}ので、「{reading}」と{link}、{act}のですね。'
+    words = f'相手が{evidence}ので、「{reading}」と{verb}のですね。'
+    value = listening_detail(event, answers[2], 3)
+    if not value:
+        return None
+    return words + f"「{value['value']}」という思いがあって、{act}のですね。"
+
+
 def premium_decision_text(request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
     from .emlis_question import (decision_step, decision_boundary, authored_decision_reason, completed_reply,
@@ -8822,15 +8869,19 @@ def premium_decision_text(request, prepared):
         return None
     thread = prepared.thread
     control = thread.control
-    if (control.capability_snapshot != 'Q3_PREMIUM' or control.interpretation_corrections
-            or control.frame_feedback_sources or len(thread.answers) not in (2, 3)):
-        return None
     questions = control.question_control_context.issued_questions
+    # After a skip, the prepared meaning contains the answered prefix only.
+    single_answer = len(thread.answers) == len(questions) == 1
+    if (control.capability_snapshot != 'Q3_PREMIUM' or control.interpretation_corrections
+            or control.frame_feedback_sources or (len(thread.answers) not in (2, 3) and not single_answer)):
+        return None
     fields = thread.original.normalized_current_input
     earlier = _earlier_invitation(request, fields) if control.admitted_history else ''
     if control.admitted_history and not earlier:
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    if single_answer and not (event and isinstance(event[2], dict) and event[2].get('consultation')):
+        return None
     if not event and not control.admitted_history:
         from .emlis_question import role_exchange, _ASSIGNED_ROLE_RESPONSE, _ROLE_WISH
         answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
@@ -8862,6 +8913,13 @@ def premium_decision_text(request, prepared):
             if not step or step[1] != questions[n].prompt_private:
                 return None
             steps.append(step[0])
+    if isinstance(event[2], dict) and event[2].get('consultation'):
+        if len(questions) == len(answers) + 1:
+            pending = decision_step(event, answers, '仕事' in thread.original.categories)
+            if not pending or pending[1] != questions[-1].prompt_private:
+                return None
+        observed = _listening_text(event, answers)
+        return (earlier + '今回、' if earlier else '') + observed if observed else None
     first, second = answers[:2]
     reason = authored_decision_reason(first)
     outing = _INVITATION_DECISION.fullmatch(event[0])
@@ -8978,6 +9036,10 @@ def _choice_after_question(original, question, draft, answer=None):
         if decision and decision[1] == question.prompt_private:
             if answer is None:
                 return _decision_reception(original, memo, action)
+            if isinstance(decision[2], dict) and decision[2].get('consultation'):
+                text = _listening_text(decision, (answer,))
+                if text:
+                    return text
             reason = authored_decision_reason(answer)
             if reason:
                 if isinstance(decision[2], dict) and decision[2].get('daily'):

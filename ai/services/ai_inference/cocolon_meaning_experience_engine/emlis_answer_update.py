@@ -1926,7 +1926,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
-    from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
+    from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary, listening_detail,
                                  _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
@@ -1947,6 +1947,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         or (next_step[0] == 'prior_commitment' and _PRIOR_COMMITMENT.fullmatch(plain))
                         or (next_step[0] in ('criterion', 'prior_commitment') and _DECISION_VALUE.fullmatch(plain))):
                     decision_detail = next_step[0]
+        count = len(thread.answers)
+        if completed and 1 <= count <= 3 and listening_detail(event, answer.source.answer_text_private, count):
+            decision_detail = ('reading', 'cue', 'listening_priority')[count - 1]
     wish_roles = {}
     if (question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
             and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
@@ -2135,7 +2138,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 unresolved.append(EmlisUnresolvedPartV1(ev, "correction_replacement_unsupported"))
                 operation = "WITHDRAW"
         elif decision_detail:
-            about = 'ORIGINAL_OCCASION' if decision_detail in ('setting', 'role_image') else 'ANSWER_TIME'
+            about = 'ORIGINAL_OCCASION' if decision_detail in ('setting', 'role_image', 'reading', 'cue', 'listening_priority') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':
                 temporal_anchor = answer.envelope.envelope_id
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, about_time=about, decision_detail=decision_detail)

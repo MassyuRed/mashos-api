@@ -7,7 +7,7 @@ from collections import Counter
 import re
 
 from .ordinary_choice_evidence import (
-    _CONTEXT_EDGE, _COMPETING_EDGE, _context_action, _context_parts,
+    _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _context_action, _context_parts,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -101,13 +101,37 @@ def _role(node):
         return match['role'], match['interpretation'], thought + '。'
 
 
+def _repeated_context(axis, edge, pair):
+    """Show both original action forms, without treating a thought as an explanation."""
+    if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] != _REPEATED_CONTEXT_EDGE:
+        return None
+    branches = []
+    for node in pair:
+        thought, _, action = node['explanation'].partition('。')
+        stated = action.removesuffix('。')
+        parts, actual = _context_parts(thought), _context_action(stated)
+        if (not parts or parts[2] or thought != node['title'] or not actual or stated not in actual[2]
+                or axis['title'] != actual[2][0] + '二つの場面'):
+            return None
+        branches.append((thought, stated, parts))
+    (first, _, a), (second, _, b) = branches
+    if a[1] == b[1]:
+        return None
+    if a[0] and a[0] == b[0]:
+        description = (f'二つの場面には「{a[0]}」という共通点があります。'
+                       f'一方では「{a[1]}」、もう一方では「{b[1]}」と書いていて、どちらのときも{actual[2][1]}。')
+    else:
+        description = (f'「{first}」と書いたときも、「{second}」と書いたときも、{actual[2][1]}。')
+    return branches, description
+
+
 def _recorded_context_pair(axis, edge, pair):
     """Keep one branch per entry. A nearby thought is not necessarily a reason."""
     if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] not in (_CONTEXT_EDGE, _COMPETING_EDGE):
         return None
     pairs = []
     for node in pair:
-        actual = _context_action(node['title'])
+        actual = _context_action(node['title'], axis['title'].removesuffix('かどうか'))
         suffix = node['title'] + '。'
         if (not actual or axis['title'] != actual[0] + 'かどうか'
                 or not node['explanation'].endswith(suffix)):
@@ -129,8 +153,14 @@ def _recorded_context_pair(axis, edge, pair):
             detail = (f'「{a[0]}」と「{a[1]}」は、二つの場面に共通しています。'
                       f'そのうち、{x[2][0]}理由として挙げたのは「{a[1]}」、'
                       f'{y[2][0]}理由として挙げたのは「{b[1]}」です。')
-        else:
+        elif a[0] and a[0] == b[0]:
+            detail = (f'どちらの場面にも「{a[0]}」と書いています。'
+                      f'そのうえで、{x[2][0]}ときに挙げた理由は「{a[1]}」、'
+                      f'{y[2][0]}ときに挙げた理由は「{b[1]}」です。')
+        elif a[0] or b[0]:
             detail = f'{first}、{x[2][1]}。一方、{second}、{y[2][1]}。'
+        else:
+            detail = caption
         label = '選んだ理由'
     else:
         pieces = [f'{thought}、{act[2][1]}。' if parts[2] else
@@ -138,8 +168,11 @@ def _recorded_context_pair(axis, edge, pair):
                   for act, thought, parts in pairs]
         detail = pieces[0] + '一方、' + pieces[1]
         label = '一緒に書いたこと'
-        caption = (f'「{first}」の記録では「{x[2][0]}」、'
-                   f'「{second}」の記録では「{y[2][0]}」です。') if not a[2] and not b[2] else detail
+        if a[0] and a[0] == b[0] and not a[2] and not b[2]:
+            detail = (f'「{a[0]}」という点は二つの場面に共通しています。'
+                      f'そのほかに、{x[2][0]}ときは「{a[1]}」、{y[2][0]}ときは「{b[1]}」と書いています。')
+        caption = (f'「{first}」の記録では「{pair[0]["title"]}」、'
+                   f'「{second}」の記録では「{pair[1]["title"]}」です。') if not a[2] and not b[2] else detail
     if axis['criterion'].startswith('「') and 'という記録には' in axis['criterion']:
         detail += axis['criterion']
         caption = axis['criterion']
@@ -303,6 +336,12 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                     node['context'] = ['選んだ理由', reason]
             continue
         if tier != 'premium':
+            continue
+        if repeated := _repeated_context(axis, links[0], pair):
+            branches, section['description'] = repeated
+            for node, (thought, action, _) in zip(pair, branches, strict=True):
+                node['title'] = action
+                node['context'] = ['一緒に書いたこと', thought]
             continue
         if repeated := _shared_action(axis, links[0], pair):
             branches, section['description'] = repeated

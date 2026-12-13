@@ -357,7 +357,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                      or (outcome.reason_codes == ('unresolved_reference',)
                          and (_SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())
                               or _dated_negative_impression(source.original_text.strip())
-                              or _future_deliberation_source(source))))
+                              or _personal_reflection_source(source))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             fallback = saved_original_short_memo_piece(
@@ -987,7 +987,12 @@ _KANA_END_OBJECT = re.compile(r'(?P<object>[一-龥々ァ-ヴ][一-龥々ァ-ヴ
 def _separate_action_sentence(memo, sentence):
     line = sentence.removesuffix('。')
     cases = _ACTION_CASE.findall(line)
-    if line.startswith('結果として') or any(word in memo for word in cases + _ACTION_TOPIC.findall(line)):
+    # In an explicitly bounded self-question, 本当に is an adverb,
+    # not the book named by 本を in the adjacent action field.
+    comparison = memo.removesuffix('。')
+    if _DIARY_PRESENT_DOUBT.fullmatch(comparison):
+        comparison = comparison.replace('本当に', '')
+    if line.startswith('結果として') or any(word in comparison for word in cases + _ACTION_TOPIC.findall(line)):
         return False
     # The selected thought is about motivation, not a claim that the
     # writer did or did not act. Only the matching negative action can
@@ -996,6 +1001,17 @@ def _separate_action_sentence(memo, sentence):
             and re.fullmatch(r'何も(?:しなかった|しませんでした)', line)):
         return True
     if not cases:
+        # まで is a destination in a completed walk or run. Do not
+        # separate it from a thought about the same place or activity.
+        if (re.fullmatch(r'(?:家|自宅|実家|職場|海|[一-龥々ァ-ヴー]{0,10}(?:駅|バス停|公園|学校|図書館))'
+                         r'まで(?:歩いた|走った|帰った)', line)
+                and not re.search(r'何|誰', line)):
+            return bool(_short_memo_written_argument(line + '。') and not _shares_diary_term(line, memo))
+        # A dated sequence 帰って〜 has two written actions. Check
+        # overlap with both, instead of treating the latter as a topic.
+        returned = re.fullmatch(_SHORT_MEMO_RECENT + r'帰って(?:から)?(.+)', line)
+        if returned and (after := _SHORT_INTRANSITIVE.fullmatch(returned[1])):
+            return '帰' not in memo and after['verb'][0] not in memo
         activity = _SHORT_INTRANSITIVE.fullmatch(line)
         if activity:
             return activity['verb'][0] not in memo
@@ -1112,7 +1128,24 @@ _DIARY_OTHER_VOICE = re.compile(
 # Bind it to the entire saved thought. Do not license an arbitrary この,
 # それ or あの, or a reference in an adjacent action field.
 _DIARY_FUTURE_DELIBERATION = re.compile(
-    r'これから(?:先)?(?:、)?どう(?:しよう|すればいい|したらいい)(?:かな|か(?:迷ってい?る|考えてい?る))?')
+    r'(?:これから(?:先)?|この先)、?(?:どう(?:しよう|すればいい|したらいい)(?:かな|か(?:迷ってい?る|考えてい?る))?'
+    r'|(?:どうし|どうなり|何をし)(?:たい|たかった)(?:んだろうか?|のだろうか?|のかな[あぁ]?|のか(?:わから|分から)ない))')
+# Retain the full temporal self-question. Do not answer いつ or turn
+# a potential, intention or expectation into an accomplished action.
+_DIARY_EXPERIENCE = r'(?:[一-龥々]{1,8}(?:[えけげせてねべめれ]|られ|でき)|[一-龥々][えけげせてねべめれ]られ)'
+_DIARY_PACE = r'(?:ゆっくり|のんびり|ぐっすり|じっくり|ちゃんと|安心して|思い切り|しっかり|気楽に)?'
+_DIARY_TIME_SINCE = re.compile(
+    rf'(?:こんなに|これほど|こんなふうに){_DIARY_PACE}{_DIARY_EXPERIENCE}たのは、?'
+    r'いつ(?:以来|ぶり)(?:だろうか?|なんだろうか?|かな[あぁ]?)')
+_DIARY_ANTICIPATION = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + rf'(?:やっと|ようやく|そろそろ|もうすぐ|久しぶりに){_DIARY_PACE}'
+    rf'{_DIARY_EXPERIENCE}そう(?:だ|です|な気がする)?')
+_DIARY_INTENDED_MOOD = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:いったん|一旦|たまには|しばらく|少し|もっと|もう少し|なんだか)?、?'
+    rf'(?:一人で|ひとりで|自分で|みんなで)?{_DIARY_PACE}'
+    r'(?:[一-龥々]{2,8}し|[見寝来着居出煮得]|[一-龥々][いきぎしじちびみりえけげせぜてねべめれ])'
+    r'(?:たい|たくない)気分(?:だ|です|だった|でした)?')
+
 _DIARY_SELF_FEELING = re.compile(
     _SHORT_MEMO_THOUGHT_TOPIC + _SHORT_MEMO_DEGREE
     + r'(?:[一-龥々][ぁ-ん]{0,4}(?:って|いて|して|んで)ばかり(?:な|の)自分が(?:嫌になる|嫌になった|もどかしい)'
@@ -1124,20 +1157,67 @@ _DIARY_NO_MOTIVATION = re.compile(
     r'何も(?:する|やる)気に(?:なれなかった|ならなかった|なれませんでした)')
 
 
-def _future_deliberation_source(source):
-    # Check the immutable field itself. A line break inside the memo
-    # cannot turn the rest of that memo into a separate action.
+# An unnamed memory can itself be the subject of a complete observation.
+# Keep the writer's pointer and its predicate together. Do not infer who,
+# where or when, or resolve a generic あの人, それ or これ from another field.
+_DIARY_RECALL_TIME = r'(?:今でも|いまでも|今も|まだ|ずっと|いつまでも|時々|ときどき|よく|ふと|何度も){0,2}'
+_DIARY_RECALL = re.compile(
+    r'(?:(?:何年(?:経|た)っても|ふとした(?:時|とき)に|(?:行き|帰り)道(?:に)?|今でも|いまでも|今も|時々|ふと)、?)?'
+    r'(?:(?:あの|その)(?:時|とき|日|頃|ころ)|'
+    r'(?:(?:(?![何誰])[一-龥々ァ-ヴー]){1,8}(?:会|式|祭|試験|コンサート)|試合|面接|本番|遠足|旅行|引っ越し)の(?:日|時|とき))'
+    r'の(?:こと|事|言葉|ひとこと|一言|声|出来事|景色|光景|気持ち)'
+    rf'(?:(?:が|は){_DIARY_RECALL_TIME}(?:頭から離れ(?:ない|なかった|ません)|'
+    r'(?:心|頭|記憶)に残って(?:い?る|い?た|います)|頭をよぎった|(?:頭|心)に浮か(?:ぶ|んだ|んでくる)|忘れられ(?:ない|なかった|ません))'
+    rf'|を{_DIARY_RECALL_TIME}(?:思い出(?:す|した|します|し(?:てい?る|てしまう))|'
+    r'引きずって(?:い?る|い?た|います)|忘れられ(?:ない|なかった|ません))'
+    rf'|を(?:思い出すと|考えると|思い出して|考えて)、?{_DIARY_RECALL_TIME}'
+    rf'(?:胸が(?:痛い|痛くなる|苦しくなる)|{_SHORT_FEELING_STEM}(?:い|くなった|くなる)))')
+# A remembered alternative keeps its conditional. Nothing here
+# establishes what happened, or fills in an unnamed interlocutor.
+_DIARY_PAST_ALTERNATIVE = re.compile(
+    r'(?:あの|その)(?:時|とき|日|頃|ころ)に?、?(?:もっと|もう少し|ちゃんと|きちんと|素直に|早く){0,2}'
+    r'(?:(?:(?:話|気持ち|本音|意見|お礼)を)?(?:聞け|聴け|言え|伝えれ|話せ|尋ねれ)|'
+    r'謝れ|相談すれ|休め|断れ|行け)ば(?:よ|良)かった(?:な[あぁ]?|です)?')
+_DIARY_PRESENT_DOUBT = re.compile(
+    r'(?:この|今の)ままで(?:本当に|ほんとうに)?(?:いい|良い|よかった|良かった|大丈夫な|大丈夫だった)(?:のかな[あぁ]?|んだろうか|のだろうか|'
+    rf'のか(?:、)?{_SHORT_MEMO_DEGREE}(?:不安|心配)(?:だ|です)?)')
+
+# Keep a reported reassurance only with its explicitly identified speaker,
+# passive receipt, and the writer's own response. A quote must be closed.
+_REASSURANCE = (r'(?:大丈夫(?:だ|です)?|心配ない|(?:無理|心配)しなくて(?:も)?いい|'
+                r'焦らなくて(?:も)?いい|ゆっくりでいい)(?:よ)?')
+_DIARY_RECEIVED_REASSURANCE = re.compile(
+    rf'(?:{_ROLE}|友達|友だち|母|父|姉|兄|妹|弟)(?:に|から)、?'
+    rf'(?:「{_REASSURANCE}」|{_REASSURANCE})(?:と|って)言われ'
+    r'(?:た(?:けど|けれども?|のに)|ましたが|ても|て)、?'
+    rf'(?:やっぱり|やはり|それでも)?{_SHORT_MEMO_DEGREE}'
+    r'(?:気にな(?:る|ります|ってい?る|っています)|'
+    r'(?:不安|心配)(?:が|は)(?:残って(?:い?る|います|い?た)|消え(?:ない|なかった|ません))|'
+    rf'{_SHORT_MEMO_STATE_PREDICATE})')
+
+
+# A separate action field may still settle or qualify a self-question.
+# Do not drop a stated outcome, even when no object is repeated verbatim.
+_DIARY_OUTCOME = re.compile(
+    r'(?:^|[。！？!?、，,\n])\s*(?:やっぱり|やはり|結局|実際は|本当は|ただし|でも|けれど|しかし|だから|その結果|それでも)'
+    r'|(?:に決めた|を決めた|ことにした|ことになった|つもりだ|つもりだった)(?:。|$)')
+
+
+def _complete_personal_reflection(words):
+    return any(form.fullmatch(words) for form in (
+        _DIARY_FUTURE_DELIBERATION, _DIARY_PRESENT_DOUBT, _DIARY_RECALL, _DIARY_PAST_ALTERNATIVE))
+
+
+def _personal_reflection_source(source):
+    # A line break in the memo cannot turn the rest into a separate action.
     from cocolon_meaning_experience_engine.piece_source import _saved_field_bounds
     from piece_v2_contract import PieceContractError
 
-    if not source.original_text.strip().startswith('これから'):
-        return False
     try:
         _, parts, fields = _saved_field_bounds(source)
     except PieceContractError:
         return False
-    return (fields[0][0] == 'memo'
-            and _DIARY_FUTURE_DELIBERATION.fullmatch(parts[0].strip().removesuffix('。')) is not None)
+    return fields[0][0] == 'memo' and _complete_personal_reflection(parts[0].strip().removesuffix('。'))
 
 
 def _dated_negative_impression(text):
@@ -1252,8 +1332,15 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
 
     line = sentence.removesuffix('。')
-    prospective = standalone and _DIARY_FUTURE_DELIBERATION.fullmatch(line)
-    if adjacent and ((not prospective and not _DIARY_MATERIAL_TERM.search(line))
+    reflection = standalone and _complete_personal_reflection(line)
+    received = standalone and _DIARY_RECEIVED_REASSURANCE.fullmatch(line)
+    intention = (standalone and not re.search(r'[何誰]', line) and not _DIARY_OTHER_VOICE.search(line)
+                 and (_DIARY_ANTICIPATION.fullmatch(line) or _DIARY_INTENDED_MOOD.fullmatch(line)))
+    if adjacent and (reflection or received or intention) and (
+            _REFERENCE.search(adjacent) or _DEPENDENT_START.search(adjacent) or _DIARY_OUTCOME.search(adjacent)):
+        return None
+    if adjacent and (_DIARY_PAST_ALTERNATIVE.fullmatch(line)
+                     or (not reflection and not _DIARY_MATERIAL_TERM.search(line))
                      or _shares_diary_term(line, adjacent)
                      or _DIARY_OTHER_VOICE.search(adjacent.rstrip('。!！'))
                      or _OMITTED_LEXICAL_SCOPE.search(adjacent)):
@@ -1266,7 +1353,9 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
         return line
     if retain_only and _DIARY_SELF_FEELING.fullmatch(line):
         return line
-    if prospective:
+    if standalone and retain_only and not re.search(r'[何誰]', line) and _DIARY_TIME_SINCE.fullmatch(line):
+        return line
+    if reflection or received or intention:
         return line
     # でも can contrast two complete thoughts in the same field.
     # Never infer a missing first thought from the adjacent action.

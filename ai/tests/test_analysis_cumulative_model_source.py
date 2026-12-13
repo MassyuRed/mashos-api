@@ -1916,3 +1916,53 @@ def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypa
     count = len(calls)
     assert asyncio.run(service.request_map_refresh(OWNER)) == 'running'
     assert enqueue.await_count == int(expected) and len(calls) == count
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('material', ['emotions', 'deep_insight_questions', 'emlis_thread_events'])
+@pytest.mark.parametrize('when,expected', [
+    ('before', False), ('during', True), ('after', True),
+    ('unknown_start', False), ('reversed', False), ('bad_time', False),
+])
+def test_map_view_recovers_a_save_during_failed_analysis(monkeypatch, tier, material, when, expected):
+    """The worker can miss an input written between its snapshot and a terminal rejection."""
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(minutes=12)
+    end = now - timedelta(minutes=5)
+    saved = {'before': start - timedelta(seconds=1), 'after': end + timedelta(minutes=1)}.get(
+        when, start + timedelta(minutes=1))
+    started_at = {'unknown_start': None, 'bad_time': 'yesterday',
+                  'reversed': now.isoformat()}.get(when, start.isoformat())
+    job = dict(status='failed', job_type='myprofile_latest_refresh_v1',
+               last_error=service.NO_ACCEPTED_MAP_STRUCTURE, started_at=started_at, finished_at=end.isoformat())
+
+    async def read(path, *, params, **kwargs):
+        table = path.rsplit('/', 1)[1]
+        if table == 'astor_jobs':
+            return httpx.Response(200, json=[job])
+        if table != material:
+            return httpx.Response(200, json=[])
+        column = dict(emotions='created_at', deep_insight_questions='answered_at',
+                      emlis_thread_events='recorded_at')[table]
+        bound = params['and'].split('.gt.', 1)[1].split(',', 1)[0]
+        stamp = saved.replace(tzinfo=None) if table == 'emotions' else saved
+        if stamp <= datetime.fromisoformat(bound):
+            return httpx.Response(200, json=[])
+        identity = dict(user_id=OWNER)
+        if table == 'emlis_thread_events':
+            identity = dict(emlis_input_threads=identity)
+        return httpx.Response(200, json=[{column: stamp.isoformat(), **identity}])
+
+    monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'items': [], 'subscription_tier': tier}))
+    monkeypatch.setattr('supabase_client.sb_get', read)
+    enqueue = AsyncMock()
+    monkeypatch.setattr('astor_job_queue.enqueue_job', enqueue)
+    assert asyncio.run(service.request_map_refresh(OWNER)) == ('queued' if expected else 'failed')
+    assert enqueue.await_count == int(expected)
+    # The next attempt already covered this save. Reopening must not loop.
+    job.update(started_at=(now - timedelta(minutes=3)).isoformat(),
+               finished_at=(now - timedelta(minutes=1)).isoformat())
+    assert asyncio.run(service.request_map_refresh(OWNER)) == 'failed'
+    assert enqueue.await_count == int(expected)

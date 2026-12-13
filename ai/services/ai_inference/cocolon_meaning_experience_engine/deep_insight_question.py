@@ -719,9 +719,14 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
-    if (_practice_or_difficulty(anchor.quote)
-            and _EXPLICIT_GROUND.search(prefix + anchor.quote)):
-        return True
+    if _practice_or_difficulty(anchor.quote):
+        sentence = prefix + anchor.quote
+        if _EXPLICIT_GROUND.search(sentence):
+            return True
+        if difficulty := _DIFFICULTY_END.search(sentence):
+            # A directly connected explanation need not use a comma.
+            if _OBSTACLE_REASON.search(sentence[:difficulty.start()]):
+                return True
     if anchor.source.field in {"thought", "action"} and not suffix.strip():
         sentence = prefix + anchor.quote
         subject = _AUTHORED_REASON_SUBJECT.match(sentence)
@@ -778,9 +783,13 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    if (_practice_or_difficulty(anchor.quote)
-            and _OTHER_PERSON_STATEMENT.match(preceding + anchor.quote)):
-        return True
+    if _practice_or_difficulty(anchor.quote):
+        clauses = re.split(r"[、,，]", preceding + anchor.quote)
+        # The actor can change across a contrast, even within a single
+        # citation. A recipient (先輩には) is not a subject (先輩は).
+        if any(_OTHER_PERSON_STATEMENT.match(part.strip()) or _FOREIGN_ACTOR.match(part.strip())
+               for part in clauses):
+            return True
     clauses = re.split(r"[、,，]", preceding)
     # A comma immediately after the subject (同僚は、…) does not
     # change its speaker. A complete preceding clause may have another.
@@ -919,10 +928,14 @@ _DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z"
 # single action. Keep the condition and the negative ending inside the citation.
 _PRACTICE_END = re.compile(r"(?:こと|よう)にして(?:いる|います|いた|いました)\Z")
 _DIFFICULTY_END = re.compile(
-    r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき)"
+    r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
+    r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
+    r"相談ができ|話せ|始められ|選べ|決められ|読め|声をかけられ|声を掛けられ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
-_CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|なら|たら|れば|ても|でも|けれど|けど)[、，,]\s*\Z")
+_CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|では|なら|たら|れば|ても|でも|けれども?|けど|のに)[、，,]\s*\Z")
+_OBSTACLE_REASON = re.compile(
+    r"(?:ので|だから|たくなくて|時間がなくて|余裕がなくて|緊張して|怖くて|恥ずかしくて)[、，,]?\s*\Z")
 _EXPLICIT_GROUND = re.compile(r"(?:ので|だから|るから|ないから|たくて|たくなくて|るために)[、，,]")
 
 
@@ -930,10 +943,25 @@ def _practice_or_difficulty(quote):
     return bool(_PRACTICE_END.search(quote) or _DIFFICULTY_END.search(quote))
 
 
+_DIFFICULTY_CONTRAST = re.compile(
+    r"(?:のに|けれども?|けど|ても|でも)[、，,]\s*"
+    r"(?P<target>(?:上司|部下|同僚|先輩|後輩|先生|家族|親|友人|友達|友だち|相手)には|"
+    r"(?:職場|学校|会社|会議|教室|家|自宅|人前|みんなの前|発表の場)では)\Z")
+
+
 def _difficulty_reason(quote):
     match = _DIFFICULTY_END.search(quote)
     if match:
-        return f"そのとき、どんな事情で{match['stem']}なかったのですか？"
+        # A contrast calls for the particular occasion or person that
+        # the author named. Keep the wording and the particle (には/では).
+        # Do not choose a recipient from a different clause or assign
+        # them an emotion, and do not read a passive as a voluntary act.
+        stem = match['stem']
+        if stem in {"声をかけられ", "声を掛けられ"}:
+            return "そのとき、どんな事情がありましたか？"
+        if contrast := _DIFFICULTY_CONTRAST.search(quote[:match.start()]):
+            return f"{contrast['target']}、どんな事情で{stem}なかったのですか？"
+        return f"そのとき、どんな事情で{stem}なかったのですか？"
     return None
 
 
@@ -1022,12 +1050,12 @@ def _accept_surface(raw, *, plan, theme):
                     rule = plan.quote[:practice.start()]
                     if plan.ask == rule.replace("には、", "で", 1) + "理由":
                         body = body.removeprefix(plan.ask[:-2] + "のは、")
-                # When the writer echoes only the difficulty after a
-                # condition, the full bound citation still appears above.
+                # An exact repetition of the full difficulty or its predicate
+                # after a condition is redundant with the bound citation.
                 if _DIFFICULTY_END.search(plan.quote):
                     echo, mark, reason = body.partition("。")
                     if (mark and _DIFFICULTY_END.search(echo) and plan.quote.endswith(echo)
-                            and _CONDITIONAL_INTRO.search(plan.quote[:-len(echo)])):
+                            and (echo == plan.quote or _CONDITIONAL_INTRO.search(plan.quote[:-len(echo)]))):
                         body = reason
             if _WISH_END.search(plan.quote) or _UNWILLING_END.search(plan.quote):
                 body = body.removeprefix(f"{plan.quote}と思ったのは、")
@@ -1642,8 +1670,14 @@ async def _review_theme_candidate(raw, *, plan, direction, scene, key, material,
     body = _accept_surface(raw, plan=plan, theme=direction["theme"])
     if body is not None:
         body = _without_repeated_introduction(body, scene, repeated_introductions)
-        if editing_form is not None and any(_normal(body) == _normal(draft) for draft in redundant_bodies):
-            body = editing_form
+        if editing_form is not None:
+            # A model may copy the entire target label before the exact
+            # choice question, although both options already appear in the
+            # scene. Never remove a qualification from a different draft.
+            repeats_target = (angle_id == "priority" and editing_form.startswith("どちら")
+                              and body == direction["target"] + "の" + editing_form)
+            if repeats_target or any(_normal(body) == _normal(draft) for draft in redundant_bodies):
+                body = editing_form
         if angle_id == "priority" and decision_in_scene:
             body = _THEME_REPEATED_CHOICE.sub("", body)
         body = _THEME_REDUNDANT_LIMIT.sub(r"\1\2\3", body)

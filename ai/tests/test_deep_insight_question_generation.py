@@ -3087,6 +3087,18 @@ def test_known_reason_cannot_be_requested_as_a_general_preference():
      "そのとき、どんな事情で断れなかったのですか？"),
     ("大きな買い物は、一晩考えてから決めるようにしている",
      "そうしたのはなぜですか？", "そう心がけるようになったきっかけは何でしたか？"),
+    ("みんながいるときは、質問できませんでした",
+     "そうしたのはなぜですか？", "そのとき、どんな事情で質問できなかったのですか？"),
+    ("同僚には相談できたのに、上司には相談できませんでした",
+     "そうしたのはなぜですか？", "上司には、どんな事情で相談できなかったのですか？"),
+    ("本当は意見を伝えたかったけれど、会議では言えませんでした",
+     "そうしたのはなぜですか？", "会議では、どんな事情で言えなかったのですか？"),
+    ("忙しそうな相手には、声をかけられなかった",
+     "そうしたのはなぜですか？", "そのとき、どんな事情がありましたか？"),
+    ("家では発表の練習ができたのに、教室では始められなかった",
+     "そうしたのはなぜですか？", "教室では、どんな事情で始められなかったのですか？"),
+    ("混んでいる電車では、本を読めませんでした",
+     "そうしたのはなぜですか？", "そのとき、どんな事情で読めなかったのですか？"),
     ("電話では自分の気持ちをうまく伝えられなかった",
      "そうしたのはなぜですか？", "そのとき、どんな事情で伝えられなかったのですか？"),
     ("仕事が終わったら、持ち物を確認することにしていました",
@@ -3107,6 +3119,9 @@ def test_record_reflection_recognizes_stated_rules_and_obstacles(quote, draft, e
 
 
 @pytest.mark.parametrize("prefix,part,suffix", [
+    ("みんながいるときは、", "質問できませんでした", ""),
+    ("同僚には相談できたのに、", "上司には相談でき", "ませんでした"),
+    ("本当は意見を伝えたかったけれど、", "会議では言え", "なかった"),
     ("急な頼みには、", "その場で返事をしない", "ことにしています"),
     ("予定が重なっていても、", "上司からの頼みは断れ", "ませんでした"),
     ("余裕があれば、", "本人に確かめる", "ようにしている"),
@@ -3121,6 +3136,10 @@ def test_record_reflection_keeps_condition_and_rule_or_inability_in_the_same_cit
 
 
 @pytest.mark.parametrize("prefix,statement,reason", [
+    ("私は質問できたけど、", "後輩は質問できませんでした", "foreign_actor"),
+    ("私は質問できたのに、", "同僚は質問できませんでした", "foreign_actor"),
+    ("時間がなくて", "確認できませんでした", "known_reason"),
+    ("緊張して、", "発言できなかった", "known_reason"),
     ("先輩は、", "上司からの頼みは断れなかった", "foreign_actor"),
     ("友達が", "週末には電話することにしている", "foreign_actor"),
     ("後輩からの頼みだから、", "その場では断れなかった", "known_reason"),
@@ -3175,3 +3194,25 @@ def test_record_reflection_preserves_condition_when_writer_echoes_the_problem():
     result, _ = run(rows, plan, draft)
     assert result.candidate.text == f"「{sentence}」と書いていましたが、そのとき、どんな事情で断れなかったのですか？"
     assert not run(rows, plan, draft.replace("上司", "友達"))[0].candidate
+
+
+def test_record_reflection_asks_about_inability_when_writer_repeats_the_full_citation():
+    sentence = "みんながいるときは、質問できませんでした"
+    rows = material(source(sentence + "。"))
+    plan = ask(quote=sentence, ask="みんながいるときに質問できなかった理由")
+    draft = sentence + "。どういう理由で、そうしたのですか？"
+    result, calls = run(rows, plan, draft)
+    expected = "そのとき、どんな事情で質問できなかったのですか？"
+    assert result.candidate.text == f"「{sentence}」と書いていましたが、{expected}"
+    assert calls[-1][1]["body"] == expected and calls[-1][1]["citation"] == sentence
+    assert not run(rows, plan, draft.replace("みんな", "先生"))[0].candidate
+    assert not run(rows, plan, draft.replace("できませんでした", "しました"))[0].candidate
+    assert not run(rows, plan, draft, reading={"verdict": "reject", "reason": "already_answered"})[0].candidate
+
+
+def test_theme_uses_the_exact_choice_question_when_the_writer_includes_the_target_label():
+    draft = "確実な方と試したい方の選択のどちらを選ぶか、何が決め手になりますか？"
+    result, calls = theme_run("自分の価値観", draft, choose_theme=select_theme_angle("risk", "priority"))
+    assert calls[-1][1]["body"] == "どちらを選ぶか、何が決め手になりますか？"
+    assert result.candidate.text == "確実な選択と自分が試したい選択の間で迷ったとき、どちらを選ぶか、何が決め手になりますか？"
+    assert result.candidate.question_key == _theme_position_key("自分の価値観", "risk", "priority")
