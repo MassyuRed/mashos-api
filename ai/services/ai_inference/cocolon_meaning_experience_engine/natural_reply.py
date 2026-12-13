@@ -9056,6 +9056,10 @@ def preserve_premium_decision(reply, request, prepared):
 
 def _receive_daily_reason(event, reason):
     # Keep the topic in e.g. 週末の旅行は見送る, without doubling は.
+    # When the writer names a relative, keep their own form of address in
+    # a quotation rather than using it as Emlis's way of addressing them.
+    if re.fullmatch(r'(?:祖母|祖父|父|母|兄|弟|姉|妹)(?:と|に)[^「」『』。！？]{1,48}たかった', reason):
+        return f'「{reason}」という思いがあって、{event}のですね。'
     return f'{reason}から、{event}のですね。'
 
 
@@ -9065,13 +9069,17 @@ def _decision_follow(original, reason, *, different_choices=False):
         return ''
     if original.get('emotions') == ['喜び']:
         degree = _selected_emotion_degree(original, '喜び')
-        feeling = {'とても': '大きな喜び', '少し': '少しの喜び', '': '喜び'}[degree]
-        return f'そう決めた理由と{feeling}を一緒に聞かせてもらえて、Emlisもうれしいです。'
+        if degree == '少し':
+            return '少しうれしい気持ちも聞かせてもらえて、Emlisもうれしいです。'
+        feeling = '大きな喜び' if degree else '喜び'
+        return f'今の{feeling}がEmlisにも伝わってきて、うれしいです。'
     if original.get('emotions') == ['不安']:
         degree = _selected_emotion_degree(original, '不安')
-        feeling = {'とても': '強い不安', '少し': '少しの不安', '': '不安'}[degree]
+        if degree == '少し':
+            return '少し不安な気持ちも、Emlisに伝わりました。'
+        feeling = '強い不安' if degree else '不安'
         if different_choices:
-            return f'今回の{feeling}も、Emlisは心に留めています。'
+            return f'今回の{feeling}が少しでも和らぐよう、Emlisも願っています。'
         return f'そう決めた理由も、今回の{feeling}も、Emlisに伝わりました。'
     return ''
 

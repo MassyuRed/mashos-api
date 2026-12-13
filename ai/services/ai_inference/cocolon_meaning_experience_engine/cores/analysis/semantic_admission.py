@@ -6723,7 +6723,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
         _v3_grounded_answer_wishes(material, nodes)
-        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context'):
+        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context'):
             _ground_written_answer_choices(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
@@ -6882,7 +6882,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8037,7 +8037,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context')
 
 
 def _ordinary_reading_options(reading):
@@ -8059,6 +8059,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     from .ordinary_choice_evidence import (_ACTION_APPRAISAL, _AVAILABILITY_REASON, _REPLY_REASON, _DAILY_REASON, _WANT_LINK, _EVENT_STATE,
                                            _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE,
                                            _context_parts, _other_diary_action, _CONCESSION, _FORECAST,
+                                           _ACTIVITY_VISIT, _REPLY_FORM, _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE,
                                            _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
@@ -8163,7 +8164,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     if len({f['field'] for f in material['fields'] if _DAILY_REASON.match(f['text']) or _WANT_LINK.match(f['text'])}) >= 2:
         repeated = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('shared_action'))
-    contexts, connected = [], []
+    contexts, connected, related = [], [], []
     # An extra pass is useful only when two records can each supply an
     # independent complete action alongside a thought.
     if len({f['record'] for f in material['fields'] if f['field_path'] == 'memo_action'
@@ -8194,7 +8195,23 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             if not any(item['connection'] and item['connection'][1] in (
                     _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE) for item in connected):
                 connected = []
-    if not (connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
+        # The previous reading is kept for old receipts. Select this one
+        # only for new, source-supported comparisons.
+        additional = {(r['field'], r['quote']) for r in self_roots
+                      if len(r['quote']) <= 120 and (r['field'], r['quote']) not in extended
+                      and _context_parts(r['quote'].strip(_STOPS), linked_context=True, related_context=True)}
+        if (additional or any(pattern.fullmatch(_SELF.sub('', r['quote'].strip(_STOPS))) for r in self_roots
+                              for pattern in (_ACTIVITY_VISIT, _REPLY_FORM))
+                or any('。' in f['text'][:-1] for f in material['fields'])
+                or len({r['field'] for r in self_roots if _CONCESSION.search(r['quote'])}) >= 2):
+            related = ordinary_structure_candidates(prepared, material, nodes,
+                pending_appraisals=appraisals | experiences | forecasts | written | extended | additional,
+                **_ordinary_reading_options('related_context'))
+            if not any(item['connection'] and item['connection'][1] in (
+                    _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE,
+                    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE) for item in related):
+                related = []
+    if not (related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
             or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete or linked or answered or replies or daily or repeated):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
@@ -8250,6 +8267,9 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                         if any(c['connection'] and c['connection'][1] == _REPEATED_CONTEXT_EDGE for c in contexts)
                         else '同じ行動をした場面としなかった場面では、各記録にある思考と行動を組にして比べます。')
     for reading, admitted, guidance in (
+        ('related_context', related and related != (connected or contexts),
+         '同じ活動でも行ったことと参加したことは区別し、書いた動詞と理由をそれぞれ残します。'
+         '二つの行動に同じ理由を明記した場合は共通点と場面の違いを読みます。'),
         ('linked_context', connected and connected != contexts,
          '同じ記録で「でも」などを挟んで二つの事情を書いたときは、両方を読みます。'
          '行動の理由は本人がそう書いた範囲に限り、日付や語尾の違いだけを判断の違いにしません。'),

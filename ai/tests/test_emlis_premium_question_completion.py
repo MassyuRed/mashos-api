@@ -154,7 +154,8 @@ def test_decision_questions_follow_authored_answers(natural_questions, monkeypat
     user, parent, _, _ = natural_questions(tier='premium', memo=memo)
     owner = _decision_owner(monkeypatch)
     dto = run(owner.start(user, parent))
-    for n, (expected, written) in enumerate(zip(('決め手', second, third), answers, strict=True), 1):
+    first = '休日出勤を頼まれたとき、返事を保留したのはどうしてですか？' if '返事を保留した' in memo else '決め手'
+    for n, (expected, written) in enumerate(zip((first, second, third), answers, strict=True), 1):
         _question_only(dto)
         assert expected in dto['pending_question']['text'] and dto['issued_count'] == n
         if n == 3 and finish == 'skip':
@@ -358,7 +359,7 @@ def test_another_speakers_image_or_a_result_cannot_start_a_role_chain(answer_tex
 ])
 @pytest.mark.parametrize('answers,next_topic,third_topic,reason,alternative,priority', [
     (('部下として上司の力になりたかったからです。', '同僚からの依頼なら、まず予定を確認します。', '先にした約束を大切にしています。'),
-     '別の人から', '上司から同じことを頼まれて、先約と重なっていたら', '上司の力になりたかった', '同僚からの依頼なら、まず予定を確認する', '先にした約束'),
+     '別の人から新人研修の資料作り', '上司から新人研修の資料作りを頼まれて、先約と重なっていたら', '上司の力になりたかった', '同僚からの依頼なら、まず予定を確認する', '先にした約束'),
     (('資料作りそのものに興味があったからです。', '予定があるときは断ります。', '家族との時間を大切にしています。'),
      '興味のある仕事', '大切に', '資料作りそのものに興味があった', '予定があるときは断る', '家族との時間'),
     (('頼まれたら引き受けるものだと思っていたからです。', 'はい。', '先約があるときは断ります。'),
@@ -617,16 +618,24 @@ def test_response_distinguishes_actual_choice_and_hypothetical_conflict(
         assert '断った' not in text and '少しの不安' not in text
     limit = {'free': 0, 'plus': 1, 'premium': 3}[tier]
     boundary = '同僚からの依頼なら、まず予定を確認します。' if previous else '同僚なら、先に予定を見てから決めます。'
+    current_step = emlis_question.decision_step
+
+    def previous_third(event, answers, work, **kwargs):
+        # Only the third question is historical in this case. Reconstruct
+        # the actual second question while checking its saved answer.
+        if len(answers) == 2:
+            return emlis_question._decision_next(event[0], answers, work)
+        return current_step(event, answers, work, **kwargs)
+
     for n, words in enumerate(('店長の力になりたかったからです。', boundary, third)[:limit], 1):
         _question_only(dto)
         prompt = dto['pending_question']['text']
-        final_topic = '予定を確かめるとき' if previous else 'もし店長から同じことを頼まれて、先約と重なっていたら'
+        final_topic = '予定を確かめるとき' if previous else 'もし店長から進行役を頼まれて、先約と重なっていたら'
         assert ('決め手', '別の人から', final_topic)[n - 1] in prompt
         with monkeypatch.context() as legacy:
             if previous and n == 2:
                 # The next prompt is prepared when the answer is saved.
-                legacy.setattr(emlis_question, 'decision_step',
-                    lambda event, answers, work, **_: emlis_question._decision_next(event[0], answers, work))
+                legacy.setattr(emlis_question, 'decision_step', previous_third)
             dto = run(answer(owner, user, dto, words, f'response-{n}'))
         assert dto == run(owner.get(user, parent))
         if n == limit:
@@ -641,8 +650,7 @@ def test_response_distinguishes_actual_choice_and_hypothetical_conflict(
                 if previous and n == 2:
                     # Emit an already deployed prompt, then restore the new
                     # implementation before GET, answer and final replay.
-                    legacy.setattr(emlis_question, 'decision_step',
-                        lambda event, answers, work, **_: emlis_question._decision_next(event[0], answers, work))
+                    legacy.setattr(emlis_question, 'decision_step', previous_third)
                 dto = run(owner.action(user, dto['thread_id'], action='continue', expected_revision=dto['revision'],
                                        idempotency_key=f'continue-{n}'))
             assert dto == run(owner.get(user, parent))

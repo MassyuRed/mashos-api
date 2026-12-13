@@ -152,3 +152,67 @@ def test_direct_concern_survives_an_initial_skip(natural_questions, qdb, monkeyp
     assert dto['state'] == 'COMPLETED'
     assert '今はとても不安' in dto['current_observation']['text']
     assert run(owner.get(user, parent)) == dto and len(calls) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_conditional_duty_never_becomes_an_assignment(natural_questions, qdb, monkeypatch, tier):
+    user, parent = _input(natural_questions, qdb, tier,
+        '明日、急に休む人がいたら、私が代わることになるのかな。', '来週の当番表を見た。', ['仕事'])
+    calls = []
+    owner = _replay(monkeypatch, '明日は休んだ人の代わりに働くことになったのですね。少し心配ですね。', calls)
+    prior = str(uuid4())
+    available = True
+
+    async def chart(user_id, before, *, current_record, source_id=None, **kwargs):
+        assert user_id == user and current_record['id'] == parent and source_id in (None, prior)
+        if available:
+            return dict(version='emlis.kokoro.comparison.v1', revision='b' * 64, source_id=prior,
+                        same_day=True, previous={'不安': 'weak'}, current={'不安': 'strong'})
+
+    owner.kokoro_comparison_source = chart
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and run(owner.get(user, parent)) == result
+    text = result['current_observation']['text']
+    assert '急に休む人がいたら' in text and 'ご自身が代わることになるのか' in text
+    assert '強い不安' in text and 'Emlis' in text and 'ことになった' not in text and '少し心配' not in text
+    assert ('同じ日の前の記録' in text) == (tier != 'free')
+    available = False
+    current = run(owner.get(user, parent))['current_observation']['text']
+    assert '前の記録' not in current and 'ご自身が代わることになるのか' in current
+    assert '強い不安' in current and '和らぐよう' in current and len(calls) == 1
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('週末、雨が降ったら、私が対応することになるのかな。', 'そのあと担当が決まった。'),
+    ('週末、雨が降ったら、姉が対応することになるのかな。', ''),
+    ('「週末、雨が降ったら、私が対応することになるのかな」と姉が話した。', ''),
+    ('週末、雨が降ったら、私が対応することになった。', ''),
+    ('週末、雨が降ったら、私が対応することになるのかな。', '心配だったのでシフト表を見た。'),
+])
+def test_conditional_reception_does_not_erase_decisions_attribution_or_written_causes(memo, action):
+    assert separate_concern(_concern(memo, action), 'ご自身が担当することになったのですね。') is None
+
+
+def test_other_duty_and_decreasing_strength_keep_the_condition():
+    current = _concern('来週、担当者が不在なら、僕が受付に入ることになるのかな？', '')
+    current['emotion_details'][0]['strength'] = 'weak'
+    text = separate_concern(current, '来週は受付を担当することになったのですね。強い不安を感じているのですね。')
+    assert '担当者が不在なら' in text and 'ご自身が受付に入ることになるのか' in text and '少し不安' in text
+    comparison = dict(previous={'不安': 'strong'}, current={'不安': 'weak'}, same_day=False)
+    with_chart = separate_concern(current, text, comparison=comparison)
+    assert '前日の記録' in with_chart and '不安が弱め' in with_chart and '回復' not in with_chart
+    assert separate_concern(current, text + '別の話もありましたね。', comparison=comparison) is None
+
+
+def test_decision_follow_uses_the_writers_form_of_address_and_keeps_the_degree():
+    from cocolon_meaning_experience_engine.natural_reply import _decision_follow, _receive_daily_reason
+
+    reason = '祖母と手話で話したかった'
+    reply = _receive_daily_reason('来月から手話の勉強を始めることにした', reason)
+    assert reply.startswith('「祖母と手話で話したかった」') and '来月から' in reply
+    joy = dict(emotions=['喜び'], emotion_details=[dict(type='喜び', strength='strong')])
+    assert '大きな喜び' in _decision_follow(joy, reason)
+    assert not _decision_follow(joy, '母がとてもうれしそうだった')
+    current = _concern()
+    current['emotion_details'][0]['strength'] = 'weak'
+    assert '少し不安' in _decision_follow(current, reason, different_choices=True)

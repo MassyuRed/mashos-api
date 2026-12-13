@@ -112,6 +112,24 @@ def feeling_prompt(match):
 
 def legacy_question_prompt(prompt: str) -> str:
     """Compare an already bound question with the exact previous version."""
+    # Keep task, speaker and reply separate. These are only the previous
+    # wordings of the same target, never a match between two new tasks.
+    if match := re.fullmatch(r'[^「」。！？\n]+を((?:引き受ける|引き受けない|断る)[^。！？\n]+)ときの決め手は何でしたか？', prompt):
+        return f'{match[1]}決め手は何でしたか？'
+    if match := re.fullmatch(r'[^「」。！？\n]+を頼まれたとき、(.+)のはどうしてですか？', prompt):
+        return f'{match[1]}とき、何が決め手になりましたか？'
+    if re.fullmatch(r'職場で別の人から.+を頼まれたら、何を基準に返事を決めますか？', prompt):
+        return '職場で別の人から同じことを頼まれたら、どんなふうに返事を決めますか？'
+    if match := re.fullmatch(r'もし(.+?)から.+を頼まれて、先約と重なっていたら、どう返事をしますか？', prompt):
+        return f'もし{match[1]}から同じことを頼まれて、先約と重なっていたら、どう返事をしますか？'
+    if re.fullmatch(r'.+を頼まれて予定を確かめるとき、返事を決めるうえで何を大切にしていますか？', prompt):
+        return '予定を確かめるとき、何を大切にしていますか？'
+    if re.fullmatch(r'仕事で.+を頼まれたとき、どんな事情があれば返事が変わりそうですか？', prompt):
+        return '仕事の依頼でも、どんなときに返事が変わりますか？'
+    if match := re.fullmatch(r'(.+)のお誘いに、今回とは違う返事をするとしたら、どんなときですか？', prompt):
+        return f'{match[1]}に誘われたら、どんなときに判断が変わりそうですか？'
+    if match := re.fullmatch(r'「(.+)」とのことですが、誘いに応じるかどうかを決めるとき、何を大切にしていますか？', prompt):
+        return f'「{match[1]}」というお話で、特に大切にしていることは何ですか？'
     event = received_question_event(prompt)
     if event:
         return f'「{event}」は、あなたにはどんな意味として届きましたか。'

@@ -357,7 +357,8 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                      or (outcome.reason_codes == ('unresolved_reference',)
                          and (_SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())
                               or _dated_negative_impression(source.original_text.strip())
-                              or _personal_reflection_source(source))))
+                              or _personal_reflection_source(source)
+                              or _state_concession(source.original_text))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             fallback = saved_original_short_memo_piece(
@@ -1230,7 +1231,14 @@ def _personal_reflection_source(source):
         return False
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
-        or (len(fields) == 1 and bool(_PRESENT_WISH.fullmatch(words))))
+        or (len(fields) == 1 and (bool(_PRESENT_WISH.fullmatch(words)) or _unsettled_doubt(words))))
+
+
+def _unsettled_doubt(words):
+    question, stop, answer = words.partition('。')
+    return bool(stop and _DIARY_PRESENT_DOUBT.fullmatch(question)
+                and re.fullmatch(r'(?:自分でも)?(?:まだ|よく)?(?:分から|わから)(?:ない|なかった)(?:です)?',
+                                 answer.strip()))
 
 
 def _dated_negative_impression(text):
@@ -1310,7 +1318,7 @@ _DIARY_PLAIN_REFLECTION = re.compile(
 _DIARY_OPEN_PREFERENCE = re.compile(
     r'(?:たまには|時には|ときには|偶には|久しぶりに|休みの日は|今日は)?'
     r'[一-龥々ァ-ヴー][一-龥々ァ-ヴーぁ-ん]{0,22}(?:する|[うくぐすつぬぶむる])'
-    r'(?:の|こと)も(?:いい|良い)な[あぁ]?')
+    r'(?:の|こと)も(?:いい|良い)(?:な[あぁ]?|かも(?:しれない)?)')
 _DIARY_INTEREST = re.compile(r'[一-龥々ァ-ヴー][一-龥々ァ-ヴーぁ-ん]{0,14}が気にな(?:る|ってい?る|った|ります)')
 
 
@@ -1422,6 +1430,35 @@ _TENTATIVE_EXPERIENCE = re.compile(
 _SPOKEN_ACCEPTANCE = re.compile(r'(?:ま[あぁ]|もう|ま)[、，,]?(?:いいか|いっか|良いか)(?:な[あぁ]?)?')
 _WEATHER_NOTE = re.compile(r'(?:朝|昼|夕方|夜|昨日|今朝|昨夜)から(?:ずっと)?(?:雨|雪|曇り|晴れ|小雨|大雨)')
 _DAY_INTENTION = re.compile(_PLAN_WHEN + r'(?:のんびり|ゆっくり|じっくり|ごろごろ|ゴロゴロ)しよう(?:かな)?')
+# A written attempt, intention or possibility is complete in the thought
+# field. It cannot prove that the writer carried it out in the action field.
+_DIARY_ATTEMPT = re.compile(
+    rf'(?:{_DIARY_LINKED_VERB}|やって)み(?:る|た(?:い|くない)(?:な[ぁあ]?)?)\Z')
+_DIARY_QUALIFIED_ATTEMPT = re.compile(
+    rf'(?:できれば|出来れば)、?(?:{_PLAN_WHEN})?(?:自分で|一人で|ひとりで)?'
+    rf'{_DIARY_PACE}{_DIARY_ATTEMPT.pattern}')
+_DIARY_PLAN_NOUN = re.compile(
+    rf'(?:{_PLAN_WHEN}|(?:休日|週末|休みの日)(?:は|も))'
+    rf'(?:少し|ちょっと)?(?:(?:早めに|遅めに|{_DIARY_PACE})'
+    r'(?:[一-龥々][ぁ-ん]{0,4}[うくぐすつぬぶむる]|[一-龥々]{2,8}する)'
+    r'|(?:のんびり|ゆっくり|ごろごろ|ゴロゴロ)する)つもり(?:だ|です|だった|でした)?')
+_DIARY_NAMED_IMPRESSION = re.compile(
+    r'[一-龥々ァ-ヴーぁ-ん]{1,24}(?:[はがも]、?|、)' + _SHORT_MEMO_DEGREE +
+    r'(?:(?:綺麗|きれい|素敵|静か)(?:だ|だった|です|でした)|'
+    r'心地(?:いい|[よ良](?:い|かった|くない|くなかった))(?:です)?)' + _DIARY_STATE_END)
+_DIARY_SPOKEN_NEGATIVE = re.compile(
+    _SHORT_MEMO_THOUGHT_TOPIC + r'(?:(?:朝|昼|夕方)から|最近|ずっと)?' + _SHORT_MEMO_DEGREE +
+    r'(?:ツイ|つい|乗っ|ノッ|落ち着い)てい?な(?:い|かった)' + _DIARY_STATE_END)
+# A degree adverb (やたらと) does not introduce a たら conditional.
+# A question about a named cause is only retained WITH the preceding state.
+_DIARY_INTENSIFIED = re.compile(
+    r'(?:(?:今|今日|最近|今朝|昨日|今夜)[はも]?、?)?やたらと?' + _SHORT_MEMO_STATE_PREDICATE)
+_DIARY_CAUSE_DOUBT = re.compile(r'[一-龥々ァ-ヴー]{1,12}のせい(?:なの|だったの)?かな[ぁあ]?')
+_DIARY_WHY_STATE = re.compile(
+    r'(?:(?:最近|今日|昨日|今朝|今夜|今週)(?:は|も)?[、，,]?)?'
+    r'(?:なんで|なぜ|どうして)(?:こんなにも?|いつも|まだ)?'
+    r'(?:(?:疲れ|緊張し|安心し|焦っ|迷っ)(?:てい?る|た)|落ち込ん(?:でい?る|だ)'
+    rf'|(?:眠|怖|辛|つら|しんど|{_SHORT_FEELING_STEM})い)(?:ん|の)だろうか?')
 # With an anonymous speaker, keep only a delimited quote, its explicit
 # passive attribution and the response together. Never infer who said it.
 _QUOTED_REACTION = re.compile(
@@ -1447,7 +1484,7 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
 
     line = sentence.removesuffix('。')
     if standalone and not adjacent and any(form.fullmatch(line) for form in (
-            _PRESENT_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION)):
+            _PRESENT_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION, _DIARY_WHY_STATE)):
         return line
     reflection = standalone and _complete_personal_reflection(line)
     received = standalone and _DIARY_RECEIVED_REASSURANCE.fullmatch(line)
@@ -1518,6 +1555,12 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     hope = _SHORT_MEMO_POTENTIAL_HOPE.fullmatch(line)
     if '何' not in line and (hope or _DIARY_HOPE.fullmatch(line)):
         return None if adjacent and hope and not hope['stem'] else line
+    if retain_only and _DIARY_INTENSIFIED.fullmatch(line):
+        return line
+    # Keep できれば as the writer's qualification of a complete attempt.
+    # Require the whole clause, with no other condition or reported voice.
+    if retain_only and _DIARY_QUALIFIED_ATTEMPT.fullmatch(line):
+        return line
     # A written past event may introduce a second past event. Keep both
     # and the author's たら, without treating it as an inferred cause.
     clause, link, tail = line.partition('たら')
@@ -1545,6 +1588,11 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
             or _SHORT_MEMO_BARE_END.search(line)):
         return None
     if not _DIARY_OUTCOME.search(adjacent):
+        if ((retain_only or (standalone and adjacent)) and (
+                _DIARY_PLAN_NOUN.fullmatch(line) or _DIARY_NAMED_IMPRESSION.fullmatch(line)
+                or _DIARY_SPOKEN_NEGATIVE.fullmatch(line) or _DIARY_ATTEMPT.search(line)
+                or _DIARY_OPEN_PREFERENCE.fullmatch(line))):
+            return line
         if standalone and _complete_diary_evaluation(line):
             return line
         if not standalone and not _DIARY_OTHER_VOICE.search(previous_line) and (
@@ -1553,7 +1601,8 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     if retain_only and line.endswith('ー') and _SHORT_MEMO_STATE.fullmatch(line[:-1]):
         return line
     if retain_only and (_retained_diary_clause(line) or _DIARY_PLAIN_REFLECTION.fullmatch(line)
-                        or _DIARY_OPEN_PREFERENCE.fullmatch(line)
+                        or (_DIARY_CAUSE_DOUBT.fullmatch(line)
+                            and (_SHORT_MEMO_STATE.fullmatch(previous_line) or _DIARY_INTENSIFIED.fullmatch(previous_line)))
                         or (previous_line and _DIARY_INTEREST.fullmatch(line))):
         return line
     if _DIARY_POSSIBILITY.fullmatch(line) and not _DIARY_OTHER_VOICE.search(previous_line):
@@ -1625,6 +1674,66 @@ def _single_thought_arguments(line, *, action):
     return None
 
 
+_STATE_CONCESSION = re.compile(
+    rf'(?:^|[。！!])(?:[ \t　\r\n]*)(?:{_SHORT_MEMO_STATE_PREDICATE})[。！!][ \t　\r\n]*'
+    r'それでも[、，,]?(?P<act>[一-龥々ぁ-んァ-ヴー]{2,36})[。！!]')
+_DIARY_NEW_SETTING = re.compile(
+    r'(?:今日|明日|週明け|来週|来月|来年|今週|今月|今年)(?:から|は)[、，,]?'
+    r'(?:新しい|新たな|初めての|久しぶりの)[一-龥々ァ-ヴー]{2,12}(?:[ぁ-ん]{0,2}[いきぎしじちびみり])?')
+_DIARY_COEXISTING_STATES = re.compile(
+    rf'{_SHORT_MEMO_DEGREE}{_SHORT_MEMO_NOMINAL_STATE}(?:だけど|だが|だけれども?|なのに)[、，,]?'
+    rf'{_SHORT_MEMO_DEGREE}{_SHORT_MEMO_NOMINAL_STATE}もあ(?:る|ります)')
+_DIARY_DAY_END = re.compile(
+    r'(?:今日|今週|今月|今年)(?:も|は)?(?:一日|一週間|一か月|一年)?[、，,]?お疲れ(?:様|さま)(?:でした)?')
+_DIARY_NEXT_INTENT = re.compile(
+    _SHORT_MEMO_NEXT + rf'(?:{_PLAN_HOW}|ぼちぼち|のんびり|じっくり|こつこつ|コツコツ)?{_PLAN_VERB}(?:かな)?')
+
+
+def _state_concession(text):
+    """それでも may connect two retained sentences, never supply a missing referent."""
+    from piece_v2_expression import _REFERENCE
+    link = _STATE_CONCESSION.search(text)
+    if not link or _REFERENCE.search(text.replace('それでも', '', 1)):
+        return False
+    act = link['act']
+    return (not _DIARY_OTHER_VOICE.search(text)
+            and not re.search(r'[がはも誰何]', act)
+            and _DIARY_PAST.search(act) is not None
+            and bool(_short_memo_written_argument(act + '。', thought=True, memo_only=True)))
+
+
+def _complete_diary_sequence(units, closed):
+    """Read a complete memo as a sequence, keeping every sentence in its original slot."""
+    from piece_v2_expression import _REFERENCE
+    lines = [unit[:-1] for unit in units]
+    if any(not u.endswith(('。', '！', '!')) or _DIARY_OTHER_VOICE.search(u)
+           or re.search(r'[「」『』？?]', u) for u in units):
+        return ()
+    if len(lines) == 2:
+        if _unsettled_doubt('。'.join(lines)):
+            return tuple(lines)
+        if _DIARY_DAY_END.fullmatch(lines[0]) and _DIARY_NEXT_INTENT.fullmatch(lines[1]):
+            return tuple(lines)
+    for i, (line, known) in enumerate(zip(lines, closed, strict=True)):
+        if known:
+            continue
+        if i and line.startswith('それでも') and _state_concession(units[i-1] + units[i]):
+            continue
+        if _REFERENCE.search(line):
+            return ()
+        if (i == 0 and re.fullmatch(r'(?:ゆっくり|少しずつ|自分のペース)で(?:いい|良い)(?:んだ)?', line)
+                and _SHORT_MEMO_PLAIN_END.search(lines[1])):
+            continue
+        # Only a following feeling gives a dated noun phrase a role here.
+        if i == 0 and _DIARY_NEW_SETTING.fullmatch(line) and (
+                _DIARY_COEXISTING_STATES.fullmatch(lines[1]) or _SHORT_MEMO_STATE.fullmatch(lines[1])):
+            continue
+        if _DIARY_COEXISTING_STATES.fullmatch(line) or _complete_diary_evaluation(line):
+            continue
+        return ()
+    return tuple(lines)
+
+
 def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_single_thought=False):
     """Retain a complete selected field, including an action-only entry."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -1667,7 +1776,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             closed = tuple(_complete_single_thought(unit)
                            or _diary_predicate(unit, previous=units[i - 1] if i else '', adjacent=action)
                            for i, unit in enumerate(units))
-            if not all(closed):
+            if not action and not all(closed):
+                closed = _complete_diary_sequence(units, closed)
+            if not closed or not all(closed):
                 return None
         if action_only:
             if not all(_complete_action_sentence(sentence) for sentence in sentences):

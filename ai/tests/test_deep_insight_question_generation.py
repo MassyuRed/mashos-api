@@ -3225,6 +3225,14 @@ def test_theme_uses_the_exact_choice_question_when_the_writer_includes_the_targe
     ("今は少し悔しいです", "どんなことに悔しさを感じますか？"),
     ("みんなといる間はほっとした", "どんなことにほっとしましたか？"),
     ("発表の後は嬉しくなかった", "嬉しくなかったのは、どんな理由からですか？"),
+    ("友人に会う前は緊張していた", "どんなことに緊張しましたか？"),
+    ("明日の発表を思うと不安になった", "どんなことに不安を感じましたか？"),
+    ("帰り道に心配になった", "何が心配になりましたか？"),
+    ("約束の返事が心配になった", "どんな点が心配になりましたか？"),
+    ("電話の後は安心できた", "どんなことが安心につながりましたか？"),
+    ("友人からの返事に戸惑った", "どんなことに戸惑いましたか？"),
+    ("週末の予定が気になった", "どんな点が気になりましたか？"),
+    ("先月は売上が落ち込んだ", "どんなことがきっかけでしたか？"),
 ])
 def test_records_ask_about_an_explicit_feeling_instead_of_an_action(quote, expected):
     draft = "どういう理由で、そうしたのですか？"
@@ -3259,6 +3267,9 @@ def test_record_feeling_question_keeps_the_original_speaker_and_known_reason():
     ("話を聞いて、", "少しこわかった"),
     ("間に合って、", "とてもホッとした"),
     ("会いたかった人に会えて", "本当に嬉しかった"),
+    ("家族と話せて、", "少し安心できた"),
+    ("急に名前を呼ばれて、", "とても緊張した"),
+    ("返事が来なくて、", "少し心配になった"),
 ])
 def test_records_do_not_ask_for_a_trigger_already_linked_to_the_feeling(event, feeling):
     rows = material(source(event + feeling + "。"))

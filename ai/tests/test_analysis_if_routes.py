@@ -1234,3 +1234,191 @@ def test_going_straight_home_does_not_require_stopping_or_feeling_lonely(field, 
     else:
         row[field] = [text]
     assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.QUESTION_PENDING
+
+
+def _shared_time_request(own='練習の前に友達と話す時間を取ります。'):
+    return replace(_practice_request(),
+        branch_intent=source('wish', '友達と過ごす時間も、一人で休む時間も大切にしたい。'),
+        scenario_choices=(source('mine', own),) if own else ())
+
+
+@pytest.mark.parametrize('own', ['', '練習前に友達を誘って、一緒に準備します。'])
+def test_personal_time_and_rest_in_the_same_route_with_or_without_one_personal_option(own):
+    req = _shared_time_request(own)
+    prepared = if_route.prepare_if_model_request(req)
+    instruction = prepared.messages()[0]['content']
+    assert ('会う日と休む日を分ける自分' if own else '休む日と会う日を分ける自分') in instruction
+    value = _practice_routes(prepared)
+    if own:
+        value['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+    receipt = response(prepared, value)
+    saved = if_route.admit_if_model_response(prepared, receipt).artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    rows = saved['safe_projection']['scenarios']
+    assert all(row['required_conditions'] == [req.constraints[0].text] for row in rows)
+    if own:
+        assert rows[0]['visible_label'] == rows[0]['nodes'][1]['visible_label'] == own
+    assert len({row['nodes'][1]['visible_label'].split('。')[1] for row in rows[1:]}) == 2
+
+
+@pytest.mark.parametrize('own, use_examples', [
+    ('読書会の前に仲間と話せないか聞きます。', True),
+    ('読書会の前に仲間を誘わないことにします。', False),
+    ('読書会の前に一人で本を読みます。', False),
+    ('読書会の前に同僚を誘います。', False),
+    ('読書会とは別の日に仲間と会います。', False),
+])
+def test_shared_time_is_not_specific_to_practice_or_inferred_from_any_personal_choice(own, use_examples):
+    intent = '読書会で仲間と話す時間と、ひとりで休む時間を取りたい。'
+    constraint = '読書会の後は真っすぐ家に帰ります。'
+    instruction = if_route._shared_time_instruction(intent, [{'text': constraint}], [{'text': own}])
+    assert bool(instruction) is use_examples
+    for different in [intent + '会うのは今日だけです。', intent + '別の日には会えません。']:
+        assert not if_route._shared_time_instruction(different, [{'text': constraint}], [{'text': own}])
+    assert not if_route._shared_time_instruction(intent, [{'text': constraint + '翌日は家にいます。'}], [{'text': own}])
+
+
+@pytest.mark.parametrize('habit, allowed', [
+    ('練習の後は喫茶店に立ち寄ります。', False),
+    ('練習が終わったら、仲間と公園で話してから帰ります。', False),
+    ('帰る前に駅前で飲み物を買って休みます。', False),
+    ('練習の前に喫茶店に立ち寄ります。', True),
+    ('練習の後は喫茶店に寄らずに帰ります。', True),
+    ('練習の後は公園で話しません。', True),
+    ('練習の後は帰宅し、別の日に公園で話します。', True),
+    ('仕事の後は公園で休みます。', True),
+])
+def test_condition_applies_to_the_habit_and_preserves_the_scope_of_the_event(habit, allowed):
+    req = _shared_time_request()
+    prepared = if_route.prepare_if_model_request(req)
+    value = _practice_routes(prepared)
+    value['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=req.scenario_choices[0].text, source_refs=[3])
+    value['scenarios'][1]['nodes'][1]['text'] = 'いつもの時間に友達を誘ってみます。' + habit
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+def test_previous_partial_request_replays_but_stopping_and_inventing_loneliness_is_still_blocked():
+    req = replace(_shared_time_request(),
+        branch_intent=source('wish', '合唱の練習で友達と過ごす時間も、一人で休む時間も大切にしたい。'))
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    messages[0]['content'] = if_route._IF_SELF_OVER_TIME + if_route._IF_MODEL_PARTIAL_ALTERNATIVES + if_route._IF_MIXED_DAYS
+    prior = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    value = _practice_routes(prior)
+    value['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=req.scenario_choices[0].text, source_refs=[3])
+    receipt = response(prior, value)
+    assert if_route.prepare_if_model_request(req, response=receipt) == prior
+    assert if_route.admit_if_model_response(prior, receipt).status is EngineStatus.GENERATED
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    value['scenarios'][2]['nodes'][1]['text'] = '練習後は友達と別れ、一人で静かな場所で気持ちを整理してから帰宅します。'
+    value['scenarios'][2]['frictions'] = ['練習後に一人でいることへの寂しさ']
+    for prepared in (current, prior):
+        result = if_route.admit_if_model_response(prepared, response(prepared, value))
+        assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+def _shared_time_echo():
+    req = _shared_time_request('練習の前に友達と話す時間を取ります。')
+    prepared = if_route.prepare_if_model_request(req)
+    value = _practice_routes(prepared)
+    for row, (label, question, fact) in zip(value['scenarios'], (
+            ('練習前に話す自分', '開始前に時間を取れるかは分かりません。', '開始時刻'),
+            ('練習中に声をかける自分', '練習中に二人で時間を取れるかは分かりません。', '当日の活動内容'),
+            ('会う日と休む日を分ける自分', '別の日に予定が合うかは分かりません。', 'お互いの空き時間'),
+    ), strict=True):
+        row['label'] = label
+        row['nodes'][1].update(origin='USER_CHOICE', text=req.scenario_choices[0].text, source_refs=[3])
+        row['nodes'][2]['text'] = question
+        row['unmodelled_factors'] = [fact]
+    return prepared, value
+
+
+def test_distinct_time_hypotheses_preserve_one_quote_and_an_immutable_original_response():
+    prepared, value = _shared_time_echo()
+    receipt = response(prepared, value)
+    stored = if_route.admit_if_model_response(prepared, receipt).artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    first, during, separate = stored['safe_projection']['scenarios']
+    assert first['nodes'][1]['visible_label'] == first['visible_label'] == prepared.request.scenario_choices[0].text
+    assert 'いつもの予定の中で' in during['nodes'][1]['visible_label']
+    assert '休める日を先に決め' in separate['nodes'][1]['visible_label']
+    actions = [graph['nodes'][1] for graph in stored['scenario_graphs']]
+    assert [node['origin'] for node in actions] == ['USER_CHOICE', 'SIMULATED_EXTENSION', 'SIMULATED_EXTENSION']
+    assert not any(set(actions[0]['source_refs']) & set(node['source_refs']) for node in actions[1:])
+    during['nodes'][1]['visible_label'] = first['visible_label']
+    rehash(stored)
+    with pytest.raises(if_route.AnalysisIfRouteError):
+        if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+
+
+@pytest.mark.parametrize('mismatch', ['label', 'question', 'factor', 'choice', 'source', 'condition', 'feeling'])
+def test_repeated_user_option_is_not_an_alternative_without_a_distinct_supported_hypothesis(mismatch):
+    prepared, value = _shared_time_echo()
+    row = value['scenarios'][1]
+    if mismatch == 'label':
+        row['label'] = '練習後に友達と店に寄る自分'
+    elif mismatch == 'question':
+        row['nodes'][2]['text'] = '練習の前に時間を取れるかは分かりません。'
+    elif mismatch == 'factor':
+        row['unmodelled_factors'] = ['開始時刻']
+    elif mismatch == 'choice':
+        row['nodes'][1]['text'] = '練習の後に友達と話します。'
+    elif mismatch == 'source':
+        row['nodes'][1]['source_refs'] = [1]
+    elif mismatch == 'condition':
+        row['required_conditions'][0]['text'] = '練習後は寄り道をします。'
+    else:
+        row['frictions'] = ['一人でいることへの寂しさ']
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status in (EngineStatus.REJECTED, EngineStatus.QUESTION_PENDING) and result.artifact is None
+
+
+@pytest.mark.parametrize('conflict', [None, 'negated', 'other_day', 'after', 'promise', 'unrelated'])
+def test_different_event_and_vocabulary_require_consistent_timing_and_action(conflict):
+    notes = (('疲れていたから', '清掃活動に行かなかった。'), ('同僚に会いたかったから', '清掃活動に行った。'))
+    own = '清掃活動の前に同僚を誘って、二人で話す時間を作ります。'
+    req = replace(_paired_if_request(notes, 'daily_reasons', 'n2'),
+        branch_intent=source('wish', '同僚と話す時間と、ひとりで休む時間を大事にしたい。'),
+        constraints=(source('constraint', '清掃活動が終わったら真っすぐ家に帰ります。'),),
+        scenario_choices=(source('mine', own),))
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    for row, (label, question, fact) in zip(value['scenarios'], (
+            ('集合前に同僚を誘う自分', '集合前に話す時間があるかはまだわかりません。', '集合時間'),
+            ('作業中に話しかける自分', '作業中に一緒に動けるかは分かりません。', '作業の進め方'),
+            ('違う日に誘う自分', 'ほかの日に都合が合うかどうかはわかりません。', '二人の予定'),
+    ), strict=True):
+        row['label'] = label
+        row['nodes'][1].update(origin='USER_CHOICE', text=own, source_refs=[3])
+        row['nodes'][2]['text'] = question
+        row['unmodelled_factors'] = [fact]
+        row['frictions'] = []
+    first, during, separate = value['scenarios']
+    if conflict == 'negated':
+        during['label'] = '作業中に話しかけない自分'
+    elif conflict == 'other_day':
+        during['nodes'][2]['text'] = '作業中ではなく別の日に話せるかは分かりません。'
+    elif conflict == 'after':
+        separate['label'] = '清掃活動の後に会う自分'
+    elif conflict == 'promise':
+        separate['nodes'][2]['text'] = 'ほかの日に必ず予定が合います。'
+    elif conflict == 'unrelated':
+        first['unmodelled_factors'] = ['天気予報']
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    if conflict:
+        assert result.artifact is None
+        return
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    first, during, separate = stored['safe_projection']['scenarios']
+    assert first['nodes'][1]['visible_label'] == own
+    assert '清掃活動' in during['nodes'][1]['visible_label'] and '同僚' in separate['nodes'][1]['visible_label']
+    saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+        selected_scenario_ref=separate['scenario_ref'], selection_source=source('selected', separate['scenario_ref']),
+        saved_at='2026-12-13T09:00:00+00:00').to_storage()
+    restored = if_route.from_storage(saved, authenticated_owner_scope=OWNER)
+    assert restored.to_storage() == saved and restored.bundle['epistemic_partition'] == 'USER_SAVED_INTENT'

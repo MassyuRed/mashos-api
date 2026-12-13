@@ -221,6 +221,64 @@ def _wrong_degree(magnitude, visible):
     return False
 
 
+_POSSIBLE_ROLE = re.compile(
+    r'(?P<when>明日|明後日|来週|週末|次回|今度|今夜|今日)?[、，,]?'
+    r'(?P<condition>もし(?:も)?[、，,]?)?(?P<event>[^。！？、，,「」『』\s]{2,42}?)'
+    r'(?P<if>たら|だったら|なら|の場合は|ときは)[、，,]?'
+    r'(?:私|わたし|僕|ぼく|自分|俺|おれ)が(?P<role>[^。！？、，,「」『』\s]{0,28}?'
+    r'(?:代わる|行く|出る|入る|残る|担当する|対応する|引き受ける|手伝う|受け持つ|やる))'
+    r'ことになる(?:のかな|のだろうか|んだろうか|のでしょうか)[？?]?')
+
+
+def _with_anxiety_comparison(text, opening, follow, strength, comparison, *, stronger_follow=None):
+    # Only adjust the matching current-only reply, never an answer, other
+    # speaker's words or an observation carrying independent information.
+    if (text != opening + follow or comparison.get('previous_day_id')
+            or comparison['current'] != {'不安': strength} or set(comparison['previous']) != {'不安'}):
+        return None
+    prior = comparison['previous']['不安']
+    levels = ('weak', 'medium', 'strong')
+    if prior not in levels or prior == strength:
+        return None
+    period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+    if levels.index(strength) > levels.index(prior):
+        return opening + f'{period}よりも、今回は強い不安が伝わってきます。' + (stronger_follow or follow)
+    return opening + f'{period}と比べると、今回は不安が弱めでしたね。' + follow
+
+
+def _possible_role(memo, action, visible, strength, comparison):
+    """A first-person question about a future duty is not an assignment."""
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    match = _POSSIBLE_ROLE.fullmatch(memo)
+    if not match or not source_context_allows_finite_hints(match['event'], match['role'], action):
+        return None
+    if action and (re.search(r'心配|不安|ので|ため|ように|から|たい|たく|決ま|決め', action) or not re.fullmatch(
+            r'[^はがも。！？、，,「」『』\s]{0,20}(?:予定|当番表|予定表|シフト表?|カレンダー|勤務表)を'
+            r'(?:見た|見ました|確認した|確認しました|開いた|開きました)', action)):
+        return None
+    when = match['when']
+    condition = (match['condition'] or '') + match['event'] + match['if']
+    opening = ((when + '、' if when else '') + condition
+               + f'、ご自身が{match["role"]}ことになるのかと考えているのですね。')
+    follow = {
+        'strong': '今の強い不安が少しでも和らぐよう、Emlisも願っています。',
+        'medium': '今の不安が少しでも和らぐよう、Emlisも願っています。',
+        'weak': '少し不安な気持ちも、Emlisに伝わりました。',
+    }[strength]
+    if comparison is not None:
+        return _with_anxiety_comparison(visible, opening, follow, strength, comparison,
+            stronger_follow='少しでも穏やかな気持ちで過ごせるよう、Emlisも願っています。')
+    magnitude = {'strong': 'とても', 'medium': '', 'weak': '少し'}[strength]
+    if (_wrong_degree(magnitude, visible)
+            or (action and re.search(r'を(?:見|確認し|開い)て|を(?:見た|確認した|開いた)(?:ことで|とき)', visible))
+            or re.search(r'真剣|重み|よく分かります|考え始め|普段の判断', visible)
+            or re.search(r'ことになっ|決まっ|引き受けた|責任感|備え|ために|しようと|準備|確かめよう|整理し', visible)
+            or not re.search(r'たら|なら|場合|かもしれ|代わるか|ことになるか|ことになるのか', visible)
+            or not re.search(r'心配|不安', visible)):
+        return opening + follow
+
+
 def separate_concern(current, text, *, comparison=None):
     """Two named speakers, a single concern and optionally a separate deed.
 
@@ -244,6 +302,8 @@ def separate_concern(current, text, *, comparison=None):
     if not visible.strip() or re.search(r'とは限ら|わけでは|とは言え|と決めつけ|かどうかは', visible):
         return None
     memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if 'ことになる' in memo:
+        return _possible_role(memo, action, visible, strength, comparison)
     if not action and comparison is None and (direct := _DIRECT_CONCERN.fullmatch(memo)):
         topic = direct['topic'] or ''
         magnitude = direct['degree'] or degree
@@ -279,19 +339,9 @@ def separate_concern(current, text, *, comparison=None):
                f'ご自身は{concern}{author["degree"] or degree}{author["feeling"]}なのですね。')
     follow = f'その{author["feeling"]}が少しでも和らぐよう、Emlisも願っています。'
     if comparison is not None:
-        # Only replace the matching original-only reply, never an answer
-        # or another observation that carries independent information.
-        if (text != opening + follow or author['degree'] or comparison.get('previous_day_id')
-                or comparison['current'] != {'不安': strength} or set(comparison['previous']) != {'不安'}):
+        if author['degree']:
             return None
-        prior = comparison['previous']['不安']
-        levels = ('weak', 'medium', 'strong')
-        if prior not in levels or prior == strength:
-            return None
-        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
-        if levels.index(strength) > levels.index(prior):
-            return opening + f'{period}よりも、今回は強い不安が伝わってきます。' + follow
-        return opening + f'{period}と比べると、今回は不安が弱めでしたね。' + follow
+        return _with_anxiety_comparison(text, opening, follow, strength, comparison)
     mismatch = _wrong_degree(author['degree'] or degree, visible)
     motive = re.search(r'しようと|心配り|距離感|思いやり|慎重|ために|を[想思]って|かけたくない|整理し|抱えながら|感じながら', visible)
     misplaced = ('楽しみ' in visible and not any(name in visible for name in (person, other['person']))) or re.search(

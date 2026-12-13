@@ -2493,3 +2493,47 @@ def test_written_diary_predicate_cannot_change_or_complete_the_writers_words(
         saved_piece_db, monkeypatch, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'premium', memo, action, draft, False,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('雨の音が心地いい。今日はのんびり過ごしたい。', ''),
+    ('もう少しだけ頑張ってみる。', ''),
+    ('うまくいかなくても、やってみたい。', ''),
+    ('最近やたらと眠い。季節のせいかな。', ''),
+    ('できれば今度は自分で決めてみたい。', ''),
+    ('今日は朝からツイてないなあ。', ''),
+    ('なんでこんなに疲れてるんだろう。', ''),
+    ('明日は早めに起きるつもり。', '晩ご飯を作った。'),
+    ('一度自分で調べてみる。', '散歩をした。'),
+    ('次は山に登るのもいいかも。', '日記を書いた。'),
+    ('久しぶりの花火、きれいだったな。', '早めに帰った。'),
+])
+def test_written_diary_retains_attempts_plans_and_impressions(
+        saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('雨の音が心地いい。今日はのんびり過ごしたい。', '', ['雨の音が心地いい。']),
+    ('うまくいかなくても、やってみたい。', '', ['やってみる。']),
+    ('最近やたらと眠い。季節のせいかな。', '', ['最近やたらと眠い。季節のせいだ。']),
+    ('できれば今度は自分で決めてみたい。', '', ['今度は自分で決めてみたい。']),
+    ('なんでこんなに疲れてるんだろう。', '', ['最近忙しくて疲れてる。']),
+    ('今日は朝からツイてないなあ。', '', ['今日は朝からツイてる。']),
+    ('明日は早めに起きるつもり。', '晩ご飯を作った。', ['明日は早めに起きた。']),
+    ('一度自分で調べてみる。', '散歩をした。', ['一度自分で調べてみた。']),
+    ('次は山に登るのもいいかも。', '日記を書いた。', ['次は山に登る。']),
+    ('明日は早めに起きるつもり。', '結局昼まで寝た。', None),
+    ('一度自分で調べてみる。', '図書館で調べた。', None),
+    ('姉が明日は早めに起きるつもり。', '', None),
+    ('なんでこんなに疲れてるんだろうと父が言った。', '', ['なんでこんなに疲れてるんだろう。']),
+    ('それを自分で調べてみる。', '', None),
+    ('できれば明日はそれを試してみたい。', '', None),
+    ('最近やたらと眠い。季節のせいかな。', '', ['季節のせいかな。']),
+])
+def test_written_diary_attempts_cannot_lose_qualifications_or_absorb_a_voice(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)

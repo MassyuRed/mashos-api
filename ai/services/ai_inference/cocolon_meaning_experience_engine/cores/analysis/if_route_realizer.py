@@ -747,6 +747,10 @@ def _validate_receipt_binding(payload):
                _work_choice_suffix(receipt['request_ref'], receipt['raw_sha256']))
     if explore:
         _require(_distinct_work_choices(packet))
+    if primary['candidate_set_id'] == 'scenario-set:' + _shared_time_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        packet = _shared_time_hypotheses(packet)
+        _require(packet is not None)
     commitments = {source['source_id']: source for source in parent['source_commitments']}
     refs = dict(enumerate(commitments, 1))
     constraint_refs = set(payload['scenario_graphs'][0]['constraint_source_refs'])
@@ -935,6 +939,16 @@ _IF_FIXED_PLANS = """
 分からないことは、必要な作業の量、一つの作業にかかる時間、担当を分けられるかなどです。"""
 _IF_MIXED_DAYS = """
 本人案は一字も変えません。残りのAI案では友達と過ごす時間と一人で休む時間を両方描き、寄り道はしません。たとえば、いつもの練習の中で誰かと過ごせる時間を探す自分と、友達と話す日と一人で休む日を分ける自分では、次に人を誘うときに考えることが違います。本人案と同じ手段は使いません。"""
+_IF_SHARED_TIME = """
+本人が決めたのは、始まる前の過ごし方です。案1はlabelとUSER_CHOICEの両方に本人案をそのまま入れます。unknownは開始前に時間を取れるかだけ。frictionsは時間を確保する手間。unmodelled_factorsは開始時刻。
+どの案も終わったらすぐに帰宅し、自宅で一人で休みます。途中で立ち止まったり、終了後に誰かと過ごす場面を足しません。気持ちや体調は想像しません。
+残りの二案は次の例を参考に、活動と相手の名前を本人の言葉に合わせます。choiceはどちらも二文です。
+案2 いつもの活動を一緒に楽しむ自分
+choice：活動中に一緒にできることを探して声をかけ、終わったらまっすぐ帰って一人で休みます。誰かと過ごしたいときは、普段の予定の中で一緒にできることを探します。
+unknown：活動中に二人で時間を取れるかは分かりません。frictions：声をかける手間。unmodelled_factors：当日の活動内容。
+案3 会う日と休む日を分ける自分
+choice：今日はまっすぐ帰って一人で休み、別の日に会えないか連絡します。誰かと約束をするときは、一人で過ごす日を先に決めてから誘います。
+unknown：別の日に予定が合うかは分かりません。frictions：日程を相談する手間。unmodelled_factors：お互いの空き時間。"""
 _IF_ABSENCE = """
 出勤できない曜日は空けたまま、普段の勤務時間内でできることを考えます。条件はrequired_conditionsに表示するので、choiceはその先の行動から始めます。"""
 _IF_COOPERATION = """
@@ -1114,6 +1128,37 @@ unknownとunmodelled_factorsでは、返事の期限、準備に必要な時間�
     return instruction
 
 
+def _shared_time_returns(fields):
+    """Common ways to say 'straight home', preserving the event in the condition."""
+    return tuple(_direct_return_events(
+        re.sub(r'(まっすぐ|真っ直ぐ|真っすぐ)(?:自宅|家|うち)?(?:に|へ)?帰', 'まっすぐ帰', field)
+        for field in fields))
+
+
+def _shared_time_instruction(intent, constraints, choices):
+    """Keep meeting, rest and a direct return compatible in every example."""
+    if len(choices) > 1 or len(constraints) != 1:
+        return ''
+    limit = constraints[0]['text']
+    if not (len(limit.strip('。').split('。')) == 1 and _shared_time_returns([limit])
+            and re.search(r'(?:友達|友人|仲間|友だち|同僚)(?:と|に)(?:一緒に)?(?:過ごす|会う|話す)時間', intent)
+            and re.search(r'(?:一人|ひとり)で休む時間', intent)
+            and re.search(r'(?:大切にしたい|大事にしたい|取りたい|とりたい|確保したい)', intent)
+            and not re.search(r'ない|ません|だけ|限り|限る|当日|今日|別の日|同じ日|断りたい|避けたい', intent)):
+        return ''
+    if not choices:
+        return _IF_SELF_OVER_TIME + _IF_TIME_TOGETHER + _IF_DIRECT_RETURN + _IF_CHECKABLE_CONDITIONS
+    # Do not tell the model the person chose to meet before the event unless
+    # the supplied action actually describes making time together beforehand.
+    own = choices[0]['text']
+    peer = re.search(r'(友達|友だち|友人|仲間|同僚)(?:と|を|に)', own)
+    if (peer and re.search(re.escape(peer[1]) + r'(?:と|に)(?:一緒に)?(?:過ごす|会う|話す)時間', intent)
+            and re.search(r'(?:前に|開始前|始まる前)[^。]{0,60}(?:誘[ういえっ]|話[すしせ]|会[ういえっ]|一緒に|二人で)', own)
+            and not re.search(r'(?:誘わ|話さ|会わ|過ごさ|行か|参加し)(?:ない|ず|ません)|断[るりっ]|やめ', own)):
+        return _IF_SELF_OVER_TIME + _IF_MODEL_PARTIAL_ALTERNATIVES + _IF_SHARED_TIME
+    return ''
+
+
 def _three_self_instruction(intent, constraints, choices, reflection, prior):
     """Reuse situation-specific examples without stacking older model instructions."""
     guidance = _IF_SELF_OVER_TIME
@@ -1259,6 +1304,9 @@ def prepare_if_model_request(request, *, response=None):
             # prompt for in-flight reservations and their original receipts.
             guidance = _three_self_instruction(intent['text'], constraints, choices, reflection, variants[0][0])
             variants.insert(0, (guidance, selected))
+            shared_time = '' if reflection else _shared_time_instruction(intent['text'], constraints, choices)
+            if shared_time and shared_time != guidance:
+                variants.insert(0, (shared_time, selected))
         if response is not None:
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
@@ -1385,6 +1433,27 @@ def _suggests_stop(text, events):
             r'(?:最短(?:ルート|経路)で)?(?:移動し(?:ます|て)?|行き(?:ます)?|行って|行く|(?:立ち)?寄(?:る|ります|って)))'
             r'(?=[。 、]|$|から|そのまま)', text):
             return True
+    return False
+
+
+def _detour_on_return(text, events):
+    """Check each proposed step, including the habit, with its own time scope."""
+    for sentence in re.split(r'[。！？]', text):
+        if _suggests_stop(sentence, events):
+            return True
+        for event in events:
+            when = r'帰り道?|帰宅前|帰る前|終わったら'
+            if event:
+                when += '|' + re.escape(event) + r'(?:の?後|直後|が終わったら|の帰り道?)'
+            for timing in re.finditer(rf'(?:^|[、 ])(?:{when})(?:には|は|に)?', sentence):
+                after = sentence[timing.end():]
+                # A later outing or a call from home is not a stop on the way.
+                travel = re.split(r'帰宅|家に帰|帰って|別の日|翌日|別日|次回', after, 1)[0]
+                if re.search(r'(?:立ち寄|寄)(?:ります|って|り、|ることにし)|'
+                             r'(?:店|カフェ|公園|喫茶店|別の場所|静かな場所|図書館|駅前)で'
+                             r'[^、]{0,32}(?:します|して|飲んで|取って|(?:過ごし|話し|休み|飲み|待ち)(?:ます|、))',
+                             travel):
+                    return True
     return False
 
 
@@ -1574,6 +1643,94 @@ def _plain_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'omit-repeated-choice-opener-v1'])[7:]
 
 
+def _shared_time_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'shared-time-hypotheses-v1'])[7:]
+
+
+def _time_window_supported(row, window, event, quote):
+    """An action, an open question and a relevant fact must agree on timing."""
+    before = rf'(?:{event}|開始|集合|開場|始まる|始める|スタート)の?前|始まるまで'
+    during = rf'(?:{event}|活動|練習|作業|集まり|会)の?(?:中|最中|時間内)|いつもの(?:予定|活動)'
+    another = r'別の日|別日|ほかの日|他の日|違う日|日を(?:変え|分け)|休む日|休日'
+    label = row['label']
+    question = row['nodes'][2]['text']
+    open_point = re.fullmatch(r'([^。！？]{2,96}か)(?:は|どうかは)?(?:まだ)?(?:分|わ)かりません。?', question)
+    if not open_point:
+        return False
+    issue = open_point[1]
+    factors = row['unmodelled_factors']
+    if not factors or any(re.search(r'ない|なく|ません|ずに?|やめ|断[るりっ]|避け|諦め|無理|禁止|中止|寄り道|立ち寄|減らす', part)
+                          for part in [label, issue, *factors]):
+        return False
+    if window == 'before':
+        timing, contrary = before, f'{during}|{another}'
+        action = label == quote or re.search(r'誘|話|会[うえ]|声|一緒|二人|時間|連絡|過ご', label)
+        evidence = r'(?:開始|集合|開場|始まる|スタート)(?:の|する)?(?:時間|時刻|予定|タイミング)'
+    elif window == 'during':
+        timing, contrary = during, f'{before}|{another}|終了後|{event}の?後'
+        action = re.search(r'声をかけ|話しかけ|誘う|相談する|一緒に(?:過ごす|できることを探す)', label)
+        evidence = rf'(?:{event}|当日|活動|作業|練習|会)の?(?:活動)?(?:内容|進め方|予定|流れ|分担|担当|組み合わせ|時間割)'
+    else:
+        timing, contrary = another, f'{before}|{during}'
+        action = (re.search(another, label) and re.search(r'分ける|決める|確保する|約束する|誘う|相談する|連絡する', label)
+                  or re.fullmatch(rf'(?:{event}の?後|帰宅後)に連絡する自分', label))
+        evidence = r'空き時間|空いている日|空き日|都合|日程|休日|(?:二人|お互い|双方|それぞれ)の(?:予定|スケジュール)'
+    if not action or not re.search(timing, issue) or any(
+            re.search(contrary, part) for part in (label, issue, *factors)):
+        return False
+    if window != 'another' and label != quote and not re.search(timing, label):
+        return False
+    return (re.search(r'時間|会え|会う|一緒|二人|都合|予定|日程|話せ|空き|声をかけ', issue)
+            and all(re.search(evidence, factor) for factor in factors))
+
+
+def _shared_time_hypotheses(packet):
+    """Read two distinct hypotheses from headings AND open conditions.
+
+    Some responses repeat the same quoted personal option in all three
+    choice slots. A duplicate alone provides no alternative. Only use this
+    reading if the independent fields identify before, during and another
+    day unambiguously. The receipt, its genuine quote and every condition
+    stay intact. Neither inferred step cites the person's quoted option.
+    """
+    rows = packet['scenarios']
+    if len(rows) != 3 or any([node['origin'] for node in row['nodes']] !=
+                            ['OBSERVED_ANCHOR', 'USER_CHOICE', 'UNKNOWN'] for row in rows):
+        return None
+    personal, during, separate = rows
+    quote = personal['nodes'][1]
+    if (quote['source_refs'] != [3] or type(quote['source_refs'][0]) is not int
+            or any(row['nodes'][1] != quote or type(row['nodes'][1]['source_refs'][0]) is not int
+                   for row in rows[1:])
+            or any(len(row['required_conditions']) != 1 or row['required_conditions'][0]['source_refs'] != [2]
+                   for row in rows)):
+        return None
+    limit = personal['required_conditions'][0]['text']
+    events = _shared_time_returns([limit])
+    if len(events) != 1 or not events[0]:
+        return None
+    event = events[0]
+    peer = re.search(r'(友達|友だち|友人|仲間|同僚)(?:と|を|に)', quote['text'])
+    if not peer or not re.search(re.escape(event) + r'の?前に', quote['text']):
+        return None
+    if not all(_time_window_supported(row, window, re.escape(event), quote['text'])
+               for row, window in zip(rows, ('before', 'during', 'another'))):
+        return None
+    friend = peer[1]
+    focus = '二人で話せる' if '話' in personal['label'] else '一緒に過ごせる'
+    alternatives = (
+        f'{event}の中で{focus}時間があるか、{friend}に声をかけます。'
+        '誰かと会いたいときは、帰って一人で休む時間を残せるよう、いつもの予定の中で一緒にできることを探します。',
+        f'{event}の後はまっすぐ家に帰り、一人で休んでから、別の日に会えないか{friend}に連絡します。'
+        '誰かと約束をするときは、自分がゆっくり休める日を先に決めてから誘います。')
+    proposals = [personal]
+    for row, action in zip((during, separate), alternatives):
+        anchor, _, unknown = row['nodes']
+        hypothesis = dict(quote, origin='SIMULATED_EXTENSION', source_refs=[1, 2], text=action)
+        proposals.append(dict(row, nodes=[anchor, hypothesis, unknown]))
+    return dict(packet, scenarios=proposals)
+
+
 def _work_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'explore-repeated-work-choices-v1'])[7:]
 
@@ -1667,6 +1824,9 @@ def _realize_model_set(prepared, response, packet):
     choice_flow = seed['anchors'] != _base(seed['projection'], seed['private'],
                                            request.base_observed_map_ref, request.branch_point_id)
     instruction = prepared.messages()[0]['content']
+    shared = _shared_time_hypotheses(packet) if _IF_SHARED_TIME in instruction else None
+    if shared is not None:
+        packet = shared
     recurring_decisions = []
     two_sentences = instruction.startswith(_IF_SELF_OVER_TIME)
     daily = instruction.startswith(_IF_DAILY_CHOICES) or two_sentences
@@ -1674,6 +1834,8 @@ def _realize_model_set(prepared, response, packet):
     # on the other branches (for example, going home immediately in one).
     written = [source['text'] for source in sources if _source_ref(source) not in alternatives]
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
+    if two_sentences and (_IF_SHARED_TIME in instruction or _IF_TIME_TOGETHER in instruction):
+        direct_returns = _shared_time_returns(written)
     absences = tuple(_attendance_limits(written)) if daily else ()
     fixed_plans = tuple(_fixed_plans(written)) if two_sentences else ()
     separate = set()
@@ -1687,7 +1849,8 @@ def _realize_model_set(prepared, response, packet):
     forced_reply = False
     trim_opener = (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
-    suffix = (_work_choice_suffix(prepared.request_ref, response.raw_sha256) if explore
+    suffix = (_shared_time_suffix(prepared.request_ref, response.raw_sha256) if shared is not None
+              else _work_choice_suffix(prepared.request_ref, response.raw_sha256) if explore
               else _plain_choice_suffix(prepared.request_ref, response.raw_sha256) if trim_opener
               else commitment([prepared.request_ref, response.raw_sha256])[7:])
     artifact_id, set_id = 'artifact:' + suffix[:32], 'scenario-set:' + suffix
@@ -1795,7 +1958,7 @@ def _realize_model_set(prepared, response, packet):
             if daily:
                 opening = action['visible_label'].split('。', 1)[0]
                 if (_action_identity(opening) in restated_intent | non_choice_texts
-                        or _suggests_stop(action['visible_label'], direct_returns)):
+                        or (not two_sentences and _suggests_stop(action['visible_label'], direct_returns))):
                     invalid_ai_choice = True
                 if two_sentences and direct_returns and re.search(
                         r'(?:静かな場所|別の場所|店|公園)で[^。]{1,32}してから(?:帰宅|帰り)', opening):
@@ -1861,6 +2024,10 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+            if two_sentences and direct_returns and any(
+                    _detour_on_return(node['visible_label'], direct_returns)
+                    for node in visible_nodes if node['origin'] == 'SIMULATED_EXTENSION'):
+                invalid_ai_choice = True
             if two_sentences and any(
                     re.search(r'成功(?:する|の)?確率', part)
                     or ('誘惑' in part and '誘惑' not in supplied_text)
