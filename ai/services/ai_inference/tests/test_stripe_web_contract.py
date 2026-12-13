@@ -426,3 +426,206 @@ class StripeWebContract(unittest.IsolatedAsyncioTestCase):
             with patch.object(billing, "stripe_request", new=provider), patch.object(billing, "rpc", new=db):
                 await billing.guard_stripe_account_delete(OTHER_OWNER)
             provider.assert_not_awaited()
+
+    def cancellation_fixture(self, plan="plus", *, legacy=False):
+        # No real network or database calls. Cancellation stays available with sales closed.
+        self.enterContext(patch.dict(os.environ, {
+            "EMLIS_STRIPE_MODE": "live", "EMLIS_STRIPE_SECRET_KEY": "rk_live_fixture",
+            "EMLIS_STRIPE_ACCOUNT_DELETE_GUARD": "true", "EMLIS_STRIPE_CHECKOUT_ENABLED": "false",
+        }))
+        self.url = "/subscription/web/cancellation"
+        price = "price_fixture" if plan == "plus" else "price_premium_fixture"
+        self.end = int(time.time()) + 86400
+        self.until = billing.timestamp(self.end)
+        self.sub = {
+            "user_id": OWNER, "livemode": True, "subscription_id": "sub_fixture", "customer_id": "cus_owner",
+            "price_id": price, "stripe_status": "active", "plan_code": plan, "paid_through": self.until,
+            "reconciled_at": billing.timestamp(self.end - 172800), "checkout_key": None if legacy else CHECKOUT_KEY,
+        }
+        self.entitlement = {
+            "user_id": OWNER, "store": "stripe", "store_ref": "sub_fixture", "product_id": price,
+            "status": "active", "expires_at": self.until, "plan_code": plan, "auto_renew": True,
+        }
+        self.rows = {
+            "emlis_stripe_subscriptions": [self.sub],
+            "subscription_entitlements": [self.entitlement],
+        }
+        self.item = {"id": "si_item", "price": {"id": price}, "quantity": 1, "current_period_end": self.end}
+        self.purchase = {
+            "id": "sub_fixture", "livemode": True, "customer": "cus_owner", "status": "active",
+            "collection_method": "charge_automatically", "cancel_at_period_end": False, "cancel_at": None,
+            "metadata": {"emlis_owner": OWNER, "emlis_product": plan, "emlis_price_id": price},
+            "items": {"data": [self.item], "has_more": False},
+        }
+        if not legacy:
+            self.purchase["metadata"]["emlis_checkout_key"] = CHECKOUT_KEY
+
+        async def read(table, *, params):
+            self.assertEqual(params["user_id"], "eq." + self.sub["user_id"])
+            if table == "emlis_stripe_subscriptions":
+                self.assertEqual(params["livemode"], "eq.true")
+            return self.rows[table]
+
+        self.writes = []
+
+        async def stripe(config, method, path, **kwargs):
+            self.assertTrue(config.livemode)
+            self.assertEqual(path, "subscriptions/" + self.sub["subscription_id"])
+            if method == "POST":
+                self.writes.append(kwargs)
+                self.purchase.update(cancel_at_period_end=True, cancel_at=self.end)
+            else:
+                self.assertEqual(method, "GET")
+            return self.purchase.copy()
+
+        self.enterContext(patch.object(billing, "fetch_rows", new=read))
+        self.provider = self.enterContext(patch.object(billing, "stripe_request", new=AsyncMock(side_effect=stripe)))
+        self.db = self.enterContext(patch.object(billing, "rpc", new=AsyncMock()))
+
+    async def cancellation_preview(self, scheduled=False):
+        response = await self.client.get(self.url, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("no-store", response.headers["cache-control"])
+        data = response.json()
+        token = data.pop("confirmation_token")
+        self.assertEqual(data, {"plan_code": self.sub["plan_code"], "paid_through": self.until,
+                                "scheduled": scheduled, "billing_mode": "live"})
+        if scheduled:
+            self.assertIsNone(token)
+        else:
+            self.assertRegex(token, r"^[0-9]+\.[0-9a-f]{64}$")
+        return token
+
+    async def confirm_cancellation(self, token, **extra):
+        return await self.client.post(self.url, headers=self.headers, json={"confirmation_token": token, **extra})
+
+    async def test_free_selection_only_reads_then_schedules_once_even_for_legacy_plus(self):
+        self.cancellation_fixture(legacy=True)
+        token = await self.cancellation_preview()
+        self.assertFalse(self.writes)
+        response = await self.confirm_cancellation(token)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(response.json(), {"plan_code": "plus", "paid_through": self.until, "scheduled": True,
+                                           "confirmation_token": None, "billing_mode": "live"})
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.writes[0]["data"], {"cancel_at_period_end": "true"})
+        self.assertTrue(self.writes[0]["idempotency_key"])
+        self.assertNotIn(token, self.writes[0]["idempotency_key"])
+        self.assertEqual(self.provider.await_args.args[1], "GET")
+        await self.cancellation_preview(scheduled=True)
+        repeated = await self.confirm_cancellation(token)
+        self.assertEqual(repeated.json(), response.json())
+        self.assertEqual(len(self.writes), 1)
+        self.db.assert_not_awaited()
+
+    async def test_premium_cancellation_keeps_paid_period_and_reconciles_via_signed_webhook(self):
+        self.cancellation_fixture("premium")
+        response = await self.confirm_cancellation(await self.cancellation_preview())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["paid_through"], self.until)
+        self.assertTrue(response.json()["scheduled"])
+        self.db.assert_not_awaited()
+        line = {"parent": {"subscription_item_details": {"subscription_item": "si_item", "proration": False}},
+                "pricing": {"price_details": {"price": "price_premium_fixture"}}, "period": {"end": self.end}}
+        self.purchase["latest_invoice"] = {"status": "paid", "currency": "jpy", "amount_paid": 1480,
+                                           "customer": "cus_owner", "lines": {"data": [line]}}
+        body = json.dumps({"id": "evt_stop", "livemode": True, "type": "customer.subscription.updated",
+                           "data": {"object": {"id": "sub_fixture"}}}).encode()
+        self.db.side_effect = [billing.timestamp(int(time.time())), {"status": "ok"}]
+        response = await self.client.post("/subscription/web/webhook", content=body,
+                                          headers={"Stripe-Signature": signature(body)})
+        self.assertEqual(response.json(), {"status": "ok"})
+        params = self.db.await_args.args[1]
+        self.assertEqual(params["p_plan_code"], "premium")
+        self.assertEqual(params["p_paid_through"], self.until)
+        self.assertEqual(params["p_cancel_at"], self.until)
+        self.assertIs(params["p_auto_renew"], False)
+        self.assertEqual(params["p_status"], "active")
+
+    async def test_cancellation_authentication_and_mode_required(self):
+        self.cancellation_fixture()
+        token = "1234567890." + "a" * 64
+        for method in ("GET", "POST"):
+            response = await self.client.request(method, self.url, json={"confirmation_token": token})
+            self.assertEqual(response.status_code, 401)
+        for change in ({"EMLIS_STRIPE_ENABLED": "false"}, {"EMLIS_STRIPE_ACCOUNT_DELETE_GUARD": "false"},
+                       {"EMLIS_STRIPE_MODE": "test", "EMLIS_STRIPE_SECRET_KEY": "sk_test_fixture"}):
+            with self.subTest(change=change), patch.dict(os.environ, change):
+                for response in (await self.client.get(self.url, headers=self.headers), await self.confirm_cancellation(token)):
+                    self.assertIn(response.status_code, (403, 409, 503))
+        self.provider.assert_not_awaited()
+
+    async def test_cancellation_rechecks_current_contract_and_rejects_ambiguous_or_ineligible_records(self):
+        self.cancellation_fixture()
+        token = await self.cancellation_preview()
+        for table in self.rows:
+            for count in (0, 2):
+                with self.subTest(table=table, count=count), patch.dict(self.rows, {table: self.rows[table] * count}):
+                    self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        for target, changes in (
+            (self.entitlement, {"store": "ios"}), (self.entitlement, {"store": "android"}),
+            (self.entitlement, {"user_id": OTHER_OWNER}), (self.entitlement, {"status": "grace_period"}),
+            (self.entitlement, {"store_ref": "sub_other"}), (self.entitlement, {"expires_at": None}),
+            (self.entitlement, {"product_id": "price_other"}), (self.sub, {"stripe_status": "past_due"}),
+            (self.purchase, {"cancel_at": self.end - 60}), (self.purchase, {"pending_update": {"id": "other"}}),
+            (self.purchase, {"livemode": False}), (self.purchase, {"customer": "cus_other"}),
+            (self.purchase, {"status": "canceled"}), (self.purchase, {"schedule": "sub_sched_1"}),
+            (self.purchase["metadata"], {"emlis_owner": OTHER_OWNER}),
+            (self.purchase["metadata"], {"emlis_checkout_key": OTHER_OWNER}),
+            (self.purchase["metadata"], {"emlis_product": "premium"}),
+            (self.item, {"price": {"id": "price_other"}}), (self.item, {"quantity": 2}),
+            (self.item, {"current_period_end": self.end + 60}),
+        ):
+            with self.subTest(changes=changes), patch.dict(target, changes):
+                self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        self.assertFalse(self.writes)
+
+    async def test_confirmation_cannot_be_forged_or_reused_for_another_owner_or_period(self):
+        self.cancellation_fixture()
+        token = await self.cancellation_preview()
+        forged = await self.confirm_cancellation(token, subscription_id="sub_other", user_id=OTHER_OWNER)
+        self.assertEqual(forged.status_code, 422)
+        with patch.dict(self.sub, reconciled_at=billing.timestamp(int(time.time()))):
+            self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        tampered = token[:-1] + ("1" if token[-1] == "0" else "0")
+        self.assertEqual((await self.confirm_cancellation(tampered)).status_code, 409)
+        with patch.object(billing.time, "time", return_value=time.time() + 3600):
+            self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        with patch.object(billing, "_require_user_id", new=AsyncMock(return_value=OTHER_OWNER)), \
+                patch.dict(self.sub, user_id=OTHER_OWNER), patch.dict(self.entitlement, user_id=OTHER_OWNER), \
+                patch.dict(self.purchase["metadata"], emlis_owner=OTHER_OWNER):
+            self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        later = billing.timestamp(self.end + 86400)
+        with patch.dict(self.sub, paid_through=later), patch.dict(self.entitlement, expires_at=later), \
+                patch.dict(self.item, current_period_end=self.end + 86400):
+            self.assertEqual((await self.confirm_cancellation(token)).status_code, 409)
+        self.assertFalse(self.writes)
+
+    async def test_cancellation_lost_reply_is_recoverable_without_repeating_the_write(self):
+        self.cancellation_fixture()
+        token = await self.cancellation_preview()
+        stripe = self.provider.side_effect
+
+        async def lose_reply(config, method, path, **kwargs):
+            result = await stripe(config, method, path, **kwargs)
+            if method == "POST":
+                raise billing.fail(503, "stripe_unavailable")
+            return result
+
+        self.provider.side_effect = lose_reply
+        response = await self.confirm_cancellation(token)
+        self.assertIn(response.status_code, (200, 503))
+        await self.cancellation_preview(scheduled=True)
+        self.assertEqual(len(self.writes), 1)
+
+    async def test_replayed_stripe_reply_does_not_claim_success_after_reactivation(self):
+        self.cancellation_fixture()
+        token = await self.cancellation_preview()
+        # A cached POST can say "scheduled" even though the latest GET says otherwise.
+        stale = dict(self.purchase, cancel_at_period_end=True, cancel_at=self.end)
+        self.provider.side_effect = [self.purchase, stale, self.purchase]
+        response = await self.confirm_cancellation(token)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "billing_cancellation_unconfirmed")
+        self.db.assert_not_awaited()

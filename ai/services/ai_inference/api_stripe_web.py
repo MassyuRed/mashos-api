@@ -418,6 +418,147 @@ async def reconcile_event(config: StripeSettings, event_id: str, subscription_id
     raise fail(503, "billing_reconciliation_pending")
 
 
+# The app never supplies a Stripe identifier or selects a contract by price.
+# Only the verified, paid Web entitlement can be scheduled for cancellation.
+class CancellationRequest(BaseModel, extra="forbid"):
+    confirmation_token: str
+
+
+def _same_expiry(value: Any, expected: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")) == datetime.fromisoformat(expected)
+    except (ValueError, OverflowError):
+        return False
+
+
+@dataclass(frozen=True)
+class PaidWebContract:
+    owner: str
+    subscription: str
+    customer: str
+    price: str
+    plan: PlanCode
+    checkout_key: str | None
+    paid_through: str
+    reconciled_at: str
+
+    def token(self, config: StripeSettings, issued: int) -> str:
+        # A short-lived confirmation binds the exact contract shown to this user,
+        # including its billing period. A new reconciliation invalidates old consent.
+        message = json.dumps(["emlis:stop-renewal:v1", issued, config.livemode, self.owner,
+                              self.subscription, self.customer, self.price, self.plan, self.checkout_key,
+                              self.paid_through, self.reconciled_at], separators=(",", ":"))
+        digest = hmac.new(config.secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+        return f"{issued}.{digest}"
+
+    def check_confirmation(self, config: StripeSettings, token: str) -> None:
+        if not re.fullmatch(r"[0-9]{1,12}\.[0-9a-f]{64}", token):
+            raise fail(409, "billing_confirmation_invalid")
+        issued = int(token.split(".", 1)[0])
+        if not 0 <= int(time.time()) - issued < 900 or not hmac.compare_digest(self.token(config, issued), token):
+            raise fail(409, "billing_confirmation_expired")
+
+    def scheduled(self, purchase: dict) -> bool:
+        metadata = purchase.get("metadata")
+        items = purchase.get("items")
+        if (not isinstance(metadata, dict) or not isinstance(items, dict) or items.get("has_more")
+                or not isinstance(items.get("data"), list) or len(items["data"]) != 1
+                or not isinstance(items["data"][0], dict)):
+            raise fail(409, "billing_subscription_changed")
+        item = items["data"][0]
+        end = timestamp(item.get("current_period_end"))
+        if (stripe_id(purchase, "sub_") != self.subscription or purchase.get("livemode") is not True
+                or stripe_id(purchase.get("customer"), "cus_") != self.customer
+                or metadata.get("emlis_owner") != self.owner or metadata.get("emlis_product") != self.plan
+                or metadata.get("emlis_price_id") != self.price or metadata.get("emlis_checkout_key") != self.checkout_key
+                or stripe_id(item.get("price"), "price_") != self.price or item.get("quantity") != 1
+                or purchase.get("collection_method") != "charge_automatically" or purchase.get("status") != "active"
+                or purchase.get("schedule") or purchase.get("pending_update") or purchase.get("pause_collection")
+                or end != self.paid_through or not in_future(end, datetime.now(timezone.utc))
+                or type(purchase.get("cancel_at_period_end")) is not bool):
+            raise fail(409, "billing_subscription_changed")
+        # Never replace a custom cancellation date with the end of this period.
+        if purchase.get("cancel_at") is not None:
+            if timestamp(purchase["cancel_at"]) != end:
+                raise fail(409, "billing_subscription_changed")
+            return True
+        return purchase["cancel_at_period_end"]
+
+    def display(self, config: StripeSettings, scheduled: bool) -> dict:
+        return {"billing_mode": "live", "plan_code": self.plan, "paid_through": self.paid_through,
+                "scheduled": scheduled, "confirmation_token": None if scheduled else self.token(config, int(time.time()))}
+
+
+async def paid_web_contract(owner: str, config: StripeSettings) -> PaidWebContract:
+    # Availability of new sales is independent from managing existing paid access.
+    if not config.livemode:
+        raise fail(409, "billing_live_subscription_required")
+    now = datetime.now(timezone.utc)
+    try:
+        subs, access = await asyncio.gather(
+            fetch_rows("emlis_stripe_subscriptions", params={
+                "user_id": f"eq.{owner}", "livemode": "eq.true", "stripe_status": "not.in.(canceled,incomplete_expired)",
+                "select": "user_id,livemode,customer_id,subscription_id,price_id,plan_code,checkout_key,stripe_status,paid_through,reconciled_at",
+                "limit": "2",
+            }),
+            fetch_rows("subscription_entitlements", params={
+                "user_id": f"eq.{owner}", "status": "in.(active,cancelled,grace_period)",
+                "or": f"(expires_at.is.null,expires_at.gt.{now.isoformat()})",
+                "select": "user_id,store,store_ref,product_id,plan_code,status,expires_at", "limit": "2",
+            }),
+        )
+    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        raise fail(503, "billing_storage_unavailable") from exc
+    if len(subs) != 1 or len(access) != 1:
+        raise fail(409, "billing_single_subscription_required")
+    sub, grant = subs[0], access[0]
+    plan = sub.get("plan_code")
+    sid = stripe_id(sub.get("subscription_id"), "sub_")
+    customer = stripe_id(sub.get("customer_id"), "cus_")
+    price = stripe_id(sub.get("price_id"), "price_")
+    paid = sub.get("paid_through")
+    key = sub.get("checkout_key")
+    revision = sub.get("reconciled_at")
+    if (not sid or not customer or not price or plan not in ("plus", "premium")
+            or not isinstance(revision, str) or not revision
+            or sub.get("user_id") != owner or sub.get("livemode") is not True or sub.get("stripe_status") != "active"
+            or grant.get("user_id") != owner or grant.get("store") != "stripe" or grant.get("store_ref") != sid
+            or grant.get("plan_code") != plan or grant.get("product_id") != price
+            or grant.get("status") not in ("active", "cancelled") or not in_future(paid, now)
+            or not _same_expiry(grant.get("expires_at"), paid)
+            or (price in (config.plus_price, config.premium_price) and config.price_for(plan) != price)
+            or ((plan == "premium" or key is not None) and not checkout_uuid(key))):
+        raise fail(409, "billing_subscription_changed")
+    end = datetime.fromisoformat(paid.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    return PaidWebContract(owner, sid, customer, price, plan, key, end, revision)
+
+
+async def web_cancellation(authorization: str | None, confirmation: CancellationRequest | None = None) -> dict:
+    owner = await _require_user_id(authorization)
+    config = settings()
+    if not config or not owner_can_use_billing(owner, config):
+        raise fail(503, "billing_cancellation_unavailable")
+    contract = await paid_web_contract(owner, config)
+    path = f"subscriptions/{contract.subscription}"
+    if confirmation is not None:
+        contract.check_confirmation(config, confirmation.confirmation_token)
+    scheduled = contract.scheduled(await stripe_request(config, "GET", path))
+    if confirmation is not None and not scheduled:
+        request_id = hashlib.sha256(confirmation.confirmation_token.encode()).hexdigest()
+        result = await stripe_request(
+            config, "POST", path, data={"cancel_at_period_end": "true"},
+            idempotency_key=f"emlis-stop-renewal-{request_id}",
+        )
+        # A replayed response is not proof that renewal is still off. Only
+        # signed webhooks may update stored access; never downgrade on click.
+        if not contract.scheduled(result) or not contract.scheduled(await stripe_request(config, "GET", path)):
+            raise fail(409, "billing_cancellation_unconfirmed")
+        scheduled = True
+    return contract.display(config, scheduled)
+
+
 def register_stripe_web_routes(app: FastAPI) -> None:
     @app.get("/subscription/web/status")
     async def billing_status(response: Response, authorization: str | None = Header(default=None)) -> dict:
@@ -485,6 +626,17 @@ def register_stripe_web_routes(app: FastAPI) -> None:
             raise fail(409, "checkout_in_progress")
         response.headers.update(NO_STORE)
         return hosted_link(result, "checkout.stripe.com")
+
+    @app.get("/subscription/web/cancellation")
+    async def review_cancellation(response: Response, authorization: str | None = Header(default=None)) -> dict:
+        response.headers.update(NO_STORE)
+        return await web_cancellation(authorization)
+
+    @app.post("/subscription/web/cancellation")
+    async def stop_renewal(response: Response, confirmation: CancellationRequest,
+                           authorization: str | None = Header(default=None)) -> dict:
+        response.headers.update(NO_STORE)
+        return await web_cancellation(authorization, confirmation)
 
     @app.post("/subscription/web/portal")
     async def portal(response: Response, authorization: str | None = Header(default=None)) -> dict:
