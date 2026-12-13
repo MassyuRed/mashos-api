@@ -70,13 +70,20 @@ _EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
     r'(?:^|[、，。])\s*(?:仮に|もし(?!よければ|よろしければ|よかったら|差し支えなければ|可能なら)'
     r'(?=[^。！？?]{1,80}(?:たら|なら|とすれば|場合))'
     r'|次(?:回)?も同じ(?:場面|状況|立場|条件)(?:だったら|なら|だとしたら))'
-    r'|(?:架空|仮想|仮定)の(?:場面|状況)')
+    r'|(?:架空|仮想|仮定)の(?:場面|状況)'
+    # 行こうとしたら can describe an actual attempt. 選ぶとしたら proposes an alternative.
+    r'|(?:(?<![よおこごそとのぼもろ])う|[くぐすつぬぶむるただ])と(?:したら|すれば)[、，]'
+    r'|を想像したとき[、，]')
 
 
 def _imagined_question(question):
     # Do not let the display opening bracket hide an initial もし. Resolve
     # each part separately so a clause never spans the quote and the ask.
     cited = _CITED_REFLECTION.fullmatch(question.strip())
+    if cited and re.fullmatch(
+            r'同じような場面で、[^。！？?]{1,80}を先にするのはどんなときですか[？?]?', cited['body']):
+        # The writer explicitly asks about an unfinished alternative, not the cited act.
+        return True
     parts = cited.groups() if cited else (question,)
     return any(_EXPLICIT_HYPOTHETICAL_QUESTION.search(part) for part in parts)
 
@@ -93,7 +100,8 @@ _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
 _CITED_DECISION = re.compile(
     r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|を選(?:んだ|びました)|'
-    r'(?:断っ|引き受け|保留し)た|(?:断り|引き受け|保留し)ました)\Z')
+    r'(?:断っ|引き受け|保留し|辞退し)た|(?:断り|引き受け|保留し|辞退し)ました|'
+    r'(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)[をはも]見送(?:った|りました))\Z')
 _CITED_REASON = re.compile(
     r'(?:(?:そう決めた|そうした)のは、?)?(?:(?:どんな|どういう|どのような)理由から|なぜ|どうして)(?:です|でしょう)か'
     r'|(?:そうした|その)理由は(?:何|なん)(?:です|でした|でしょう)か')

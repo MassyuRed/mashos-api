@@ -3276,3 +3276,48 @@ def test_records_do_not_ask_for_a_trigger_already_linked_to_the_feeling(event, f
     for quote in (event + feeling, feeling):
         result, calls = run(rows, ask(quote=quote), "そうしたのはなぜですか？")
         assert result.plan_rejection_reason == "known_reason" and len(calls) == 1
+
+
+@pytest.mark.parametrize("quote,body", [
+    ("古本市の店番を引き受けた", "引き受ける決め手になったのは何でしたか？"),
+    ("市民講座の司会を断った", "断る決め手になったのは何でしたか？"),
+    ("日帰りのツアーを選びました", "そのとき、何を重視して選びましたか？"),
+    ("町内会への参加を見送った", "どんな事情で見送りましたか？"),
+    ("今回は返事を保留した", "そのとき、どんな事情で保留しましたか？"),
+    ("土曜の研修を辞退しました", "どんな事情で辞退しましたか？"),
+])
+def test_records_name_the_choice_to_ask_about_without_suggesting_a_reason(quote, body):
+    rows = material(source(None, action=quote + "。"))
+    plan = ask(source="r1.action", quote=quote)
+    result, calls = run(rows, plan)
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert calls[-1][1]["body"] == body and calls[-1][1]["citation"] == quote
+    assert result.candidate.receipt["field"] == "action"
+    assert not run(rows, plan, reading={"verdict": "reject"})[0].candidate
+
+
+def test_record_decision_checks_the_person_and_the_explanation_for_the_selected_occasion():
+    choice = "古本市の店番を断った"
+    earlier = source("授業がなかったので、古本市の店番を引き受けた。", id=ANSWER_ID)
+    plan = ask(quote=choice)
+    result, calls = run(material(source(choice + "。"), earlier), plan)
+    assert result.candidate.text == f"「{choice}」と書いていましたが、断る決め手になったのは何でしたか？"
+    assert "授業" not in calls[-1][1]["body"]
+    explained = choice + "。その理由は授業があったからです。"
+    for text, sibling, reason in (
+        ("時間がなくて、" + choice + "。", None, "known_reason"),
+        ("授業があるので、" + choice + "。", None, "known_reason"),
+        (explained, None, "known_reason"),
+        (choice + "。", explained, "known_reason"),
+        ("先輩が" + choice + "。", None, "foreign_actor"),
+        ("田中さんは、" + choice + "。", None, "foreign_actor"),
+    ):
+        result, calls = run(material(source(text, action=sibling), earlier), plan)
+        assert result.plan_rejection_reason == reason and len(calls) == 1
+
+
+def test_record_choice_does_not_assume_a_deferred_decision_or_ignore_a_disclaimer():
+    for quote, suffix in (("妹を空港で見送った", "。"), ("演奏会の司会を断った", "わけではない。")):
+        result, calls = run(material(source(quote + suffix)), ask(quote=quote), reading={"verdict": "reject"})
+        assert calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{BODY}"
+        assert result.candidate is None

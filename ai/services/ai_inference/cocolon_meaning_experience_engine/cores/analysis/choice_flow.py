@@ -8,7 +8,7 @@ import re
 
 from .ordinary_choice_evidence import (
     _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _saved_context_parts,
-    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE,
+    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE, _SWAPPED_REASON_EDGE, _context_separator,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -110,7 +110,8 @@ def _repeated_context(axis, edge, pair):
     reasons = edge['label'] == _REPEATED_REASON_EDGE
     branches = []
     for node in pair:
-        thought, _, stated = node['explanation'].removesuffix('。').rpartition('、' if reasons else '。')
+        sentence = node['explanation'].removesuffix('。')
+        thought, _, stated = sentence.rpartition('、' if reasons or 'なくて、' in sentence else '。')
         parts = _saved_context_parts(thought)
         actual = _context_action(stated)
         if (not parts or parts[2] != reasons or not actual or stated not in actual[2]
@@ -157,7 +158,7 @@ def _recorded_context_pair(axis, edge, pair):
                 return None
             lead = node['explanation'][:-len(suffix)]
             parts = _saved_context_parts(lead[:-1])
-            if not parts or lead[-1] != ('、' if parts[2] else '。'):
+            if not parts or lead[-1] != _context_separator(lead[:-1]):
                 return None
             thoughts.append(lead[:-1])
         activity = axis['title'].removesuffix('についての二つの選択') if axis['title'].endswith('についての二つの選択') else None
@@ -167,7 +168,7 @@ def _recorded_context_pair(axis, edge, pair):
                        if edge['label'] == _EVENT_SELECTION_EDGE else result[1])
             return result[5], thoughts, result[4], caption
         return None
-    if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] not in (_CONTEXT_EDGE, _COMPETING_EDGE):
+    if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] not in (_CONTEXT_EDGE, _COMPETING_EDGE, _SWAPPED_REASON_EDGE):
         return None
     pairs = []
     for node in pair:
@@ -179,17 +180,23 @@ def _recorded_context_pair(axis, edge, pair):
         lead = node['explanation'][:-len(suffix)]
         text = lead[:-1]
         parts = _saved_context_parts(text)
-        if not parts or lead[-1] != ('、' if parts[2] else '。'):
+        if not parts or lead[-1] != _context_separator(lead[:-1]):
             return None
         pairs.append((actual, text, parts))
     (x, first, a), (y, second, b) = pairs
     if x[1] == y[1] or a[1] == b[1]:
         return None
-    if (edge['label'] == _COMPETING_EDGE) != bool(a[0] and b[0] and a[2] and b[2]):
+    if edge['label'] == _SWAPPED_REASON_EDGE and (a[0], a[1]) != (b[1], b[0]):
+        return None
+    if (edge['label'] in (_COMPETING_EDGE, _SWAPPED_REASON_EDGE)) != bool(a[0] and b[0] and a[2] and b[2]):
         return None
     if a[2] and b[2]:
         caption = f'{x[2][0]}理由は「{a[1]}」、{y[2][0]}理由は「{b[1]}」です。'
-        if a[0] and (a[0], a[1]) == (b[1], b[0]):
+        if edge['label'] == _SWAPPED_REASON_EDGE:
+            detail = (f'どちらの記録にも「{a[0]}」と「{a[1]}」の両方があります。'
+                      f'{x[2][0]}理由は「{a[1]}」、{y[2][0]}理由は「{b[1]}」です。'
+                      '二つの場面で、理由として挙げたことが入れ替わっています。')
+        elif a[0] and (a[0], a[1]) == (b[1], b[0]):
             detail = (f'「{a[0]}」と「{a[1]}」は、二つの場面に共通しています。'
                       f'そのうち、{x[2][0]}理由として挙げたのは「{a[1]}」、'
                       f'{y[2][0]}理由として挙げたのは「{b[1]}」です。')
