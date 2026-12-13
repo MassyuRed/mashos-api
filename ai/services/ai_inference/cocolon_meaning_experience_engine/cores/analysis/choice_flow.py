@@ -9,7 +9,7 @@ import re
 from .ordinary_choice_evidence import (
     _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _saved_context_parts,
     _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE, _SWAPPED_REASON_EDGE, _SCENE_REASON_EDGE, _SCENE_THOUGHT_EDGE, _context_separator, _REQUEST_EDGE,
-    _INVITATION_EDGE,
+    _INVITATION_EDGE, _SUPPORT_EDGE, _support_separator,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -359,14 +359,19 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if any(n.get('node_kind') != 'CHOICE_OUTPUT' or n.get('perspective') != 'SELF'
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
-        if links[0]['relation_kind'] == 'CONTEXT_CONTRAST' and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE):
-            from .ordinary_structure_evidence import _request_comparison
+        if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
+                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE)):
+            from .ordinary_structure_evidence import _request_comparison, _support_comparison
             rows = [re.fullmatch(r'(.+)([、。])([^、。]+)。', n['explanation']) for n in pair]
-            if not all(rows) or any(r[2] != _context_separator(r[1]) for r in rows):
+            separator = _support_separator if links[0]['label'] == _SUPPORT_EDGE else _context_separator
+            if not all(rows) or any(r[2] != separator(r[1]) for r in rows):
                 continue
             actions = [r[3] for r in rows]
-            branches = _request_comparison(actions, [r[1] for r in rows],
-                                           invitation=links[0]['label'] == _INVITATION_EDGE)
+            thoughts = [r[1] for r in rows]
+            if links[0]['label'] == _SUPPORT_EDGE:
+                branches = _support_comparison(actions, thoughts)
+            else:
+                branches = _request_comparison(actions, thoughts, invitation=links[0]['label'] == _INVITATION_EDGE)
             if (not branches or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
                 continue

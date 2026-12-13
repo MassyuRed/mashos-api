@@ -353,15 +353,21 @@ def separate_concern(current, text, *, comparison=None):
 
 _JOYOUS_EVENT = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
-    r'(?P<event>[^はがも。！？、，,「」『』\s]{1,56}?'
-    r'(?:できた|歩けた|走れた|泳げた|行けた|帰れた|会えた|話せた|買えた|取れた|書けた|読めた|'
-    r'歌えた|弾けた|作れた|描けた|乗れた|見られた|食べられた|届けられた|終えられた|間に合った))'
-    r'(?:の|こと)が[、，,]?(?P<degree>とても|少し|すごく|ちょっと|本当に)?'
+    r'(?P<event>(?:(?P<when>今日|今朝|きょう|昨日|今回)(?:の|は|[、，,])?)?'
+    r'(?:[^はがも。！？、，,「」『』\s]{1,18}で[、，,])?[^はがも。！？、，,「」『』\s]{1,56}?'
+    r'(?P<stem>でき|歩け|走れ|泳げ|行け|帰れ|会え|話せ|言え|伝えられ|買え|取れ|書け|読め|'
+    r'歌え|弾け|作れ|描け|乗れ|見られ|食べられ|届けられ|終えられ|間に合っ))'
+    r'(?:て|た(?:の|こと)が)[、，,]?(?P<degree>とても|少し|すごく|ちょっと|本当に)?'
     r'(?:嬉し|うれし)(?P<tense>い|かった)(?:です)?[。．.！!]?')
 _UNWRITTEN_PROGRESS = re.compile(
     r'自信|自立|成長|一歩|達成感|達成した|回復|努力|乗り越え|前向き|積み重|ご褒美|ごほうび|'
     r'報われ|自分の力|勇気|誇らし|特別な|当たり前|ささやか|小さな|重み|大切にして|つながって|繋がって|'
+    r'おかげ|きっかけ|からこそ|成果|決意|意欲|弾み|充実感|象徴|表れ|物語っ|次に向け|新たな気持ち|'
+    r'受け入れられ|認められ|評価され|伝わった|受け取ってくれ|分かってもら|採用され|'
     r'喜びを[^。]{0,12}(?:味わ|噛みしめ|かみしめ|感じながら)|一日にな|一日を過ご')
+_JOY_AS_CAUSE = re.compile(
+    r'(?:喜び|うれしさ|嬉しさ|その気持ち)(?:から|で[、，,]?[^すし]|に(?:背中を押され|後押しされ)|'
+    r'を[^。！？\n]{0,14}(?:ため|形に|残|表現|込め|込ん|込も))|(?:うれし|嬉し)かったので(?!す|し)')
 
 
 def _joy_event(record):
@@ -374,7 +380,7 @@ def _joy_event(record):
     if (not match or not source_context_allows_finite_hints(match['event'])
             or re.search(r'ため|ので|と言|らしい|姉|妹|弟|父|母|兄|娘|息子|同僚|彼女|友人|友達|さん', match['event'])):
         return None
-    return match
+    return dict(match.groupdict(), event=match['event'] + 'た')
 
 
 def different_joy_events(current, records, comparison):
@@ -395,7 +401,33 @@ def different_joy_events(current, records, comparison):
     return False
 
 
-def _receive_joy_event(current, records, text):
+def _anticipated_joy(current, records, joy):
+    """Compare the same ability in the same setting, not a shared noun in two action fields."""
+    if not records:
+        return None
+    stem = joy['stem']
+    subject = joy['event'].removesuffix(stem + 'た')
+    if joy['when']:
+        subject = subject[len(joy['when']):].lstrip('のは、，,')
+    ability = '間に合う' if stem == '間に合っ' else stem + 'る'
+    subject = re.sub(r'[、，,]', '', subject)
+    topic = subject + ability
+    expected = re.compile(
+        r'(?:(?:明日|あした|次回|今度|来週|次)(?:の|は|に)?[、，,]?)?'
+        + re.escape(subject).replace('で', 'で[、，,]?') + re.escape(ability)
+        + r'か(?:どうか)?[、，,]?(?P<degree>とても|少し|すごく|ちょっと|かなり)?'
+        + r'(?P<state>不安|心配)(?:だ|です)?。?')
+    earlier = _earlier_anticipation(current, records, expected, '不安')
+    if earlier:
+        _, degree, worry = earlier
+        return earlier, f'前の記録では、{topic}か、{degree}{worry["state"]}だと伺いました。'
+
+
+def receive_joy(current, text, records, *, comparison=None):
+    return _receive_joy_event(current, records, text, comparison=comparison)
+
+
+def _receive_joy_event(current, records, text, *, comparison=None):
     from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint, _top_level_text
     from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -416,23 +448,44 @@ def _receive_joy_event(current, records, text):
     visible = _top_level_text(text) or ''
     if not visible.strip() or re.search(r'とは限ら|わけでは|と決めつけ', visible):
         return None
+    reaction = 'うれし' + joy['tense']
+    anticipation = _anticipated_joy(current, records, joy)
+    if anticipation:
+        earlier, opening = anticipation
+        when = joy['when'] or '今回'
+        received = (f'{opening}{when}は{joy["stem"]}て、{degree}{reaction}のですね。'
+                    'Emlisも一緒に喜んでいます。')
+        if comparison is not None:
+            levels = {'喜び': details[0]['strength']}
+            return _dated_anticipation(earlier, comparison, levels, '不安', text, received)
+        return received if received != text else None
+    if comparison is not None:
+        return None
     # A valid earlier comparison about this very experience is independent
     # information. Do not replace it with a current-only paraphrase.
     if records:
         earlier = [_joy_event(row['original']) for row in records if not row.get('answers')]
-        if len(earlier) != len(records) or any(not past or past['event'] == joy['event'] for past in earlier):
+        if any(past and (past['event'].endswith(joy['event']) or joy['event'].endswith(past['event']))
+               for past in earlier):
             return None
     unsupported = any(m[0] not in joy['event'] + action for m in _UNWRITTEN_PROGRESS.finditer(visible))
+    if action and _JOY_AS_CAUSE.search(visible):
+        unsupported = True
     if action and (object_ := re.search(r'([^をにでへ。！？、，,\s]{1,24})を', action)):
         # The chosen emotion refers to the event in the memo. A purchase
         # in the action field, for example, need not have brought joy.
         unsupported |= bool(re.search(re.escape(object_[1]) + r'を[^。！？\n]{1,30}(?:喜び|嬉し|うれし|幸せ|満足)', visible))
-    crossed = records and re.search(r'先日|前日|昨日|以前|前の|前回|これまで|引き続き|今回も|共通|どちらも|続いて', visible)
-    underplayed = degree in ('すごく', 'とても') and not re.search(r'とても|大きな|強い|すごく|心から|いっぱい', visible)
-    overstated = degree in ('少し', 'ちょっと') and re.search(r'とても|大きな|強い|すごく|いっぱい', visible)
-    if not (unsupported or crossed or underplayed or overstated or joy['event'] not in text):
+    crossed = records and re.search(r'先日|前日|昨日|以前|前の|前回|これまで|引き続き|今回も|共通|どちらも|続いて|不安|心配', visible)
+    # Emlis's own reaction cannot supply the strength of the writer's joy.
+    writer = re.split(r'Emlis\s*(?:も|は|が)', visible, maxsplit=1)[0]
+    strong = re.search(r'(?:とても|大きな|強い|すごく|心から|とっても|かなり)(?:うれし|嬉し|喜び)|'
+                       r'(?:喜び|うれしさ|嬉しさ)(?:が|で)(?:大き|強|いっぱい)', writer)
+    mild = re.search(r'(?:少し|ちょっと|わずか)(?:の|な)?(?:うれし|嬉し|喜び)', writer)
+    wrong_degree = ((degree in ('すごく', 'とても') and (not strong or mild))
+                    or (degree in ('少し', 'ちょっと') and (not mild or strong))
+                    or (not degree and (strong or mild)))
+    if not (unsupported or crossed or wrong_degree or joy['event'] not in text):
         return None
-    reaction = 'うれし' + joy['tense']
     return f'{joy["event"]}ことが、{degree}{reaction}のですね。Emlisも一緒に喜んでいます。'
 
 
@@ -458,6 +511,10 @@ def _independent_action(fields):
     from .natural_reply_cognition import source_context_allows_finite_hints
 
     act = (fields.get('memo_action') or '').strip().removesuffix('。')
+    # In "ノートに話したいことを書いた" the wish is the object of a completed action.
+    if re.fullmatch(r'(?:(?:ノート|手帳|紙|スマホ|メモ帳)に)?(?:話し|言い|伝え|聞き|相談し|質問し)たい'
+                    r'(?:こと|内容)を(?:書いた|書き出した|まとめた|メモした|書きました)', act):
+        return True
     return not act or (_PLUS_SEPARATE_ACTION.fullmatch(act) and not _PLUS_ACTION_LINK.search(act)
                        and not _PLUS_WRITTEN_ACTION_APPRAISAL.search(act)
                        and _bounded_structural_action_endpoint(act) and source_context_allows_finite_hints(act))
@@ -646,7 +703,7 @@ def respectful_observation(text, request, *, initial):
         paired = receive_named_concern(current, text, records=source.get('past_user_records') or ())
         if paired:
             return paired
-        joy = _receive_joy_event(current, source.get('past_user_records') or (), text)
+        joy = receive_joy(current, text, source.get('past_user_records') or ())
         if joy:
             return joy
     if initial and not any(source.get(field) for field in (

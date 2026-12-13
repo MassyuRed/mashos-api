@@ -1072,6 +1072,14 @@ SITUATED_CONTEXT = (
     ('引き継ぎが心配だったけど、後輩に任せたかったから', '当番を断った。'),
     ('後輩に任せたかったけど、引き継ぎが心配だったから', '当番を引き受けた。'),
 )
+SUPPORT_SETTINGS = (
+    ('仕事では、手戻りを減らしたかったから', '同僚に相談した。'),
+    ('家では、自分のペースで進めたかったから', '一人で進めた。'),
+)
+SUPPORT_AIM = (
+    ('仕事では、期限に間に合わせたかったので', '同僚に手伝いを頼んだ。'),
+    ('家では、期限に間に合わせたかったので', '自分でやった。'),
+)
 DINNER_INVITATIONS = (
     ('友人に夕食に誘われた。翌朝が早かったので', '断った。'),
     ('友人に夕食に誘われた。久しぶりに会いたかったので', '誘いに応じた。'),
@@ -1122,6 +1130,8 @@ LINKED_REPLIES = (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
     ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
     ('situated_context', SITUATED_CONTEXT, '同じ記録で迷った二つの事情は、'),
+    ('support_context', SUPPORT_SETTINGS, '何を考えて誰に相談したか、どんなときに自分で進めたかを比べます。'),
+    ('support_context', SUPPORT_AIM, '何を考えて誰に相談したか、どんなときに自分で進めたかを比べます。'),
     ('invitation_context', DINNER_INVITATIONS, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
     ('invitation_context', MEAL_REPLIES, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
     ('invitation_context', MOVIE_THOUGHTS, '何に誘われたかと本人の返事を同じ記録で確かめます。'),
@@ -1179,9 +1189,10 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             details = [dict(type='不安', strength='strong') if i == 1 else dict(type='喜び', strength='medium')]
             if i == 2 and records == ACTION_STRENGTHS:
                 details = [dict(type='不安', strength='weak')]
+        category = ('仕事', '生活')[i - 1] if reading == 'support_context' else '趣味'
         result = db.query('''insert into public.emotions values ($1,$2,
             (now() at time zone 'UTC') - $3::integer * interval '1 day',$4,$5,$6,$7,$8)''',
-            [str(UUID(int=920 + i)), OWNER, len(records) + 1 - i, thought, action, ['趣味'], [item['type'] for item in details],
+            [str(UUID(int=920 + i)), OWNER, len(records) + 1 - i, thought, action, [category], [item['type'] for item in details],
              json.dumps(details, ensure_ascii=False)])
         assert 'code' not in result, result
 
@@ -1249,6 +1260,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert failure.value.status_code == 422 and failure.value.detail == 'analysis_saved_source_unavailable'
             return
         saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
+        if not read_temporal_connection and records == SUPPORT_AIM:
+            assert saved['report_id'] and not saved['meta']['edges']
+            assert '同僚に手伝いを頼んだ理由' in saved['content_text']
+            assert '自分でや' not in saved['content_text'] and '家では' not in saved['content_text']
+            return
         if not read_temporal_connection and records == DINNER_INVITATIONS:
             # Previously the isolated refusal survived, but the other
             # reply and the invitation tying them together were lost.
@@ -1348,6 +1364,11 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 expected = action.rstrip('。')
             elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
+            elif reading == 'support_context':
+                expected = thought + '、' + {'同僚に相談した。': '同僚に相談しました。', '一人で進めた。': '一人で進めました。',
+                                          '同僚に手伝いを頼んだ。': '同僚に手伝いを頼みました。', '自分でやった。': '自分でやりました。'}[action]
+                assert saved['meta']['edges'][0]['label'] == '進め方の違い'
+                assert all(not n['context'] for n in saved['meta']['nodes'])
             elif reading == 'invitation_context':
                 expected = thought.split('。')[1]
                 assert '参加しました' not in axis['description']
@@ -3140,3 +3161,144 @@ def test_invitation_context_preserves_separately_cited_event_reason_and_action(v
         nodes.append(node)
     entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('invitation_context'))
     assert any(e['connection'] == ('CONTEXT_CONTRAST', '誘われたときの選択') for e in entries) == (variant == 'selected')
+
+
+SUPPORT_TASK = (
+    ('会議の準備で迷った。先に方向を確認したかったので', '先輩に相談した。'),
+    ('会議の準備で迷った。まず自分で考えたかったので', '一人で進めた。'),
+)
+
+
+@pytest.mark.parametrize('combined', [False, True])
+@pytest.mark.parametrize('notes', [
+    SUPPORT_SETTINGS, SUPPORT_SETTINGS[::-1], SUPPORT_AIM, SUPPORT_TASK,
+    (('会社では、ミスを減らしたかったので', '同僚に意見を求めました。'),
+     ('私生活では、自分のペースを守りたかったから', '自分で考えました。')),
+    (('職場では、分からないことがあったので', '先輩に相談した。'),
+     ('自宅では、自信があったので', '自分で決めた。')),
+    (('遅れを取り戻したかったので', '上司に相談しました。'), ('遅れを取り戻したかったから', 'ひとりで進めました。')),
+    (('学校では、責任が重かったので', '先生に相談した。'), ('家では、時間があったので', '自分で調べた。')),
+    (('仕事では、一人では間に合わないと思ったので', '手伝いを頼んだ。'),
+     ('家では、時間に余裕があったから', '自分でやった。')),
+])
+def test_support_context_preserves_choices_and_only_explicit_reasons(notes, combined):
+    assert not _recorded_pairs(notes, 'invitation_context')
+    saved = _choices_for_view('support_context', tuple(t + '、' + a for t, a in notes) if combined else notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['nodes']) == 2 and all(not n['context'] for n in plus['nodes'])
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert plus['edges'][0]['label'] == '進め方の違い'
+    assert plus['edges'][0]['explanation'] in text
+    for (thought, action), node in zip(notes, premium['nodes'], strict=True):
+        reason = thought.split('。')[-1][:-2]
+        assert reason in text and reason.split('、')[-1] in detail
+        assert (node['node_kind'], node['perspective']) == ('CHOICE_OUTPUT', 'SELF')
+        assert node['title'] == action[:-1] and node['explanation'] == thought + '、' + action
+        assert node['context'] == ['選んだ理由', reason]
+        assert node['context'][1] in node['explanation']
+    assert not any(w in text + detail for w in ('相談しなかった', '手伝ってもら', '間に合いました', 'いつも'))
+    if notes == SUPPORT_AIM:
+        assert 'どちらも「期限に間に合わせたかった」と同じ理由を挙げています。' in detail
+    if notes == SUPPORT_SETTINGS:
+        assert '仕事では同僚に相談しました。手戻りを減らしたかったからです。' in detail
+        assert '家では一人で進めました。自分のペースで進めたかったからです。' in detail
+    assert map_projection_for_plan(saved, 'plus') == (plus, text)
+    saved['nodes'][0]['explanation'] = saved['nodes'][1]['explanation']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('notes', [
+    (('仕事では、締切に間に合わせるために', '同僚に手伝いを頼んだ。'),
+     ('家では、締切に間に合わせるために', '自分でやった。')),
+    (('職場では、ミスを防ぎたくて', '上司に相談した。'), ('家庭では、ゆっくり考えたくて', 'ひとりで進めた。')),
+    (('準備を早く済ませるために', '同僚に相談した。'), ('準備を早く済ませるために', '自分でやった。')),
+])
+def test_support_context_keeps_the_purpose_distinct_from_results(notes):
+    saved = _choices_for_view('support_context', notes)
+    premium, text = map_projection_for_plan(saved, 'premium')
+    for (thought, action), node in zip(notes, premium['nodes'], strict=True):
+        assert node['context'] == ['行動の目的', thought]
+        assert node['explanation'] == thought + '、' + action
+    assert not any(word in text for word in ('間に合いました', '防げました', '手伝ってもらいました', '済ませました'))
+
+
+@pytest.mark.parametrize('first,second', [
+    ('仕事では、時間がなかった。', '家では、時間があった。'),
+    ('会社では、急いでいたので', '家庭では、余裕があった。'),
+    ('仕事では、', '家では、'),
+])
+def test_support_context_setting_or_nearby_thought_is_not_an_explanation(first, second):
+    notes = ((first, '同僚に相談した。'), (second, '自分で決めた。'))
+    saved = _choices_for_view('support_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and '理由' not in text + detail
+    assert premium['nodes'][1]['context'][0] not in ('選んだ理由', '行動の目的')
+    assert all('では。' not in n['explanation'] for n in premium['nodes'])
+
+
+@pytest.mark.parametrize('second', [
+    ('家では、時間があったので', '母が自分で決めた。'),
+    ('家では、時間があったので', '一人で進める予定だった。'),
+    ('家では、時間があったので', '一人で進めたらしい。'),
+    ('家では、時間があったので', '一人で進めたい。'),
+    ('家では、時間があったので', '一人で進めなかった。'),
+    ('家では、時間があったので', '自分で決めた。訂正します。'),
+    ('家では、時間があったので', '友達に相談した。'),
+    ('家では、妹が急いでいたから', '自分でやった。'),
+    ('家では、太郎が困っていたので', '自分でやった。'),
+    ('もし家では、時間があったので', '自分でやった。'),
+    ('家では、同僚が休むために', '自分で進めた。'),
+    ('早く帰りたかったので', '自分で進めた。'),
+    ('会議の準備で迷った。時間があったので', '自分で進めた。'),
+])
+def test_support_context_requires_two_actual_personal_approaches_and_a_basis_for_comparison(second):
+    assert not _recorded_pairs((SUPPORT_SETTINGS[0], second), 'support_context')
+
+
+@pytest.mark.parametrize('action', [
+    '同僚が相談した。', '同僚に相談された。', '同僚に手伝ってもらった。', '同僚に手伝いを頼まれた。',
+    '同僚に手伝ってほしい。', '同僚に相談するか迷った。', '同僚に相談することにした。', '同僚に相談しなかった。',
+])
+def test_support_context_does_not_mix_a_request_with_a_response_or_an_intention(action):
+    assert not _recorded_pairs(((SUPPORT_SETTINGS[0][0], action), SUPPORT_SETTINGS[1]), 'support_context')
+
+
+@pytest.mark.parametrize('variant', [
+    'selected', 'scene_wish', 'partial_reason', 'uncertain', 'other_person', 'planned', 'missing_scene',
+])
+def test_support_context_rejoins_only_complete_same_field_citations(variant):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (memo, action), category in zip(snapshot['members'], SUPPORT_SETTINGS, ('仕事', '生活'), strict=True):
+        row['original'].update(memo=memo, memo_action=action, category=[category])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for memo, action in zip(material['fields'][::2], material['fields'][1::2], strict=True):
+        place, reason = memo['text'].split('、')
+        fact = dict(source_mode='RECORDED', unknowns=[], evidence=[
+            dict(field=memo['field'], quote=place), dict(field=action['field'], quote=action['text'][:-1])])
+        thought = dict(source_mode='PERSON_WISH', unknowns=[], evidence=[dict(field=memo['field'], quote=reason)])
+        nodes.append(dict(node_id=f'n{len(nodes) + 1}', perspective='SELF', units=[fact, thought]))
+    if variant == 'partial_reason':
+        thought['evidence'][0]['quote'] = reason[:-2]
+    if variant == 'uncertain':
+        thought['unknowns'] = ['未確認']
+    if variant == 'other_person':
+        nodes[-1]['perspective'] = 'OBSERVED_INTERACTION'
+    if variant == 'planned':
+        fact['source_mode'] = 'DECIDED_PLAN'
+    if variant in ('missing_scene', 'scene_wish'):
+        scene = fact['evidence'].pop(0)
+        if variant == 'scene_wish':
+            thought['evidence'].append(scene)
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('support_context'))
+    pairs = [e for e in entries if e['connection'] == ('CONTEXT_CONTRAST', '進め方の違い')]
+    assert bool(pairs) == (variant == 'selected')
+    if pairs:
+        for row, (memo, action) in zip(pairs[0]['scenes'], SUPPORT_SETTINGS, strict=True):
+            assert [root['quote'] for root in row[0]] == [memo, action]

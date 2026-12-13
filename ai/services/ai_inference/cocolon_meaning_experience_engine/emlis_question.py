@@ -1352,6 +1352,8 @@ def _unsaid_reply(silent):
     for stem, intended in (('相談', '相談'), ('聞', '聞'),
                            ('声を', '声を'), ('決め', '迷った')):
         if act.startswith(stem) and intended not in topic:
+            if stem == '声を' and '相談' in topic:
+                continue
             return None
     name = _RECIPIENT.get(silent['person'], silent['person'])
     when = silent['request_date'] + '、' if silent['request_date'] else ''
@@ -1493,6 +1495,222 @@ def _reschedule_next(event, answers):
     return None
 
 
+# A writer may ask for help, receive it, or keep working alone. Bind a
+# concrete difficulty and the writer's own action before asking why.
+_HELP_TASK = (r'(?:(?:明日まで|来週|明日|今日|週末|会議|初めて|イベント|引っ越し|引越し|発表|部屋|家|'
+              r'プレゼン|仕事|報告書|資料|企画書|旅行|夕飯|引越)の){0,2}'
+              r'(?:準備|仕事|作業|資料|資料作り|荷造り|片付け|発表|勉強|宿題|課題|家事|育児|子育て|'
+              r'企画書|報告書|書類|転職|引っ越し|引越し|書き方|進め方|イベント|レポート|練習|確認|作成|洗い物)')
+_HELP_DIFFICULTY = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + r'(?:急に|帰ってから|家に帰ってから)?(?P<subject>' + _HELP_TASK +
+    r')(?P<state>(?:が|は)(?:思うように|なかなか|全然|まだ|うまく)?(?:進まなかった|進まない|終わらなかった|'
+    r'終わらない|できていない|できなかった|大変だった|分からなかった|わからなかった|増えた|山積みだった)|'
+    r'(?:が|は|、)間に合うか不安(?:だった)?|(?:のこと)?で(?:困っていた|困っている|悩んでいた|悩んでいる|困ったことがあった)|'
+    r'(?:、|の)(?:どう書けばいいか|書き方が)(?:分からなかった|わからなかった)|'
+    r'を作っていて手が止まった|に(?:手こずった|迷った))')
+_HELP_CONTACT = rf'(?:{_ADDRESSEE}|お母さん|お父さん|お姉さん|お兄さん)'
+_HELP_ACT = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?P<person>{_HELP_CONTACT}|誰か|だれか|周りの人|周囲の人)に'
+    rf'(?P<act>(?:(?:{_HELP_TASK}の)?手伝いを|{_HELP_TASK}を)(?:頼んだ|頼みました|お願いした|お願いしました)|'
+    r'(?:手伝って(?:ほしい)?|手を貸してほしい|助けてほしい)と(?:頼んだ|頼みました|お願いした|お願いしました|伝えた|伝えました)|'
+    r'手伝って(?:くれない|もらえる)か(?:聞いた|聞きました)|助けを求め(?:た|ました)|'
+    r'相談(?:した|しました|してみた|してみました)|聞いた|聞いてみた|手伝ってもらった|助けてもらった)')
+_ALONE_ACT = (r'(?:(?:結局|やっぱり|まずは)[、，,]?)?(?:誰にも(?:頼まず|相談せず)に?)?'
+              r'(?:ひとりで|一人で|自分で)(?:進めた|続けた|やった|作った|調べた|取り組んだ|やることにした|進めることにした)')
+_HELP_OR_SELF = re.compile(
+    _DECISION_SELF + rf'(?P<person>{_HELP_CONTACT})に'
+    r'(?P<choice>相談しよう|相談する|頼ろう|頼る|手伝いを頼もう|手伝いを頼む)か(?:どうか)?迷った')
+_HELP_UNSPOKEN = re.compile(
+    _DECISION_SELF + rf'(?P<person>{_HELP_CONTACT})に'
+    r'(?P<topic>手伝ってほしい|助けてほしい|手を貸してほしい|相談したい)と(?P<act>言えなかった|伝えられなかった)')
+_HELP_PENDING = re.compile(
+    _DECISION_SELF + r'(?P<first>(?:ひとり|一人|自分)で(?:やる|進める|考える|調べる))か[、，,]?'
+    rf'(?P<choice>(?:誰か|だれか|{_HELP_CONTACT})に(?:頼む|相談する|聞く|手伝いを頼む|助けを求める))' + _DECISION_STATE)
+_HELP_LATER = re.compile(rf'(?P<person>{_HELP_CONTACT})には?まだ(?:相談していない|話していない|話していません|相談していません)')
+_HELP_WANTED = re.compile(rf'(?P<person>{_HELP_CONTACT})に(?P<want>話を聞いて|相談に乗って|手伝って)ほしかった')
+_HELP_REASON = re.compile(
+    r'(?:(?:自分|一人|ひとり)(?:だけ)?で(?:は|だと)?|このままだと|自分だけでは)?'
+    r'(?:(?:期限|締め切り|締切|当日|今日|明日)(?:まで)?に)?'
+    r'(?:間に合わない|間に合わなそう|終わらない|終わりそうにない|難しい|難しそうだ|無理だ|不安だ|'
+    r'判断できない|決められない|手が足りない|どうしたらいいか分からない)(?:と思った|と感じた)' + _UNSAID_END)
+_HELP_EXPECTATION = re.compile(
+    rf'(?:(?P<who>{_ADDRESSEE}|相手|その人)(?:なら|は))?'
+    r'(?:(?:無理なら|無理なときは|忙しければ|忙しかったら|難しければ|都合が悪ければ)[、，,]?)?'
+    r'(?:ちゃんと|きちんと|正直に|はっきり|親身に|一緒に|最後まで)?'
+    r'(?:断って|話を聞いて|考えて|相談に乗って|手伝って|助けて|分かって|教えて|意見を言って)くれると思った'
+    + _UNSAID_END)
+_HELP_VALUE = re.compile(
+    r'(?:(?:相手|その人)に(?:無理を?させない|負担をかけない|迷惑をかけない)|'
+    r'(?:相手|その人)の(?:都合|予定|気持ち|時間)を(?:大切にする|尊重する|確認する)|'
+    r'相手が断りやすいようにする|断ってもいいと伝える|感謝を伝える|自分でできることは自分でする)'
+    r'こと(?:です|を大切にしています)?')
+
+
+def help_detail(event, words, number):
+    """Only the writer's prediction can explain why they asked this person."""
+    if not event or not isinstance(event[2], dict) or not event[2].get('help_request') or not 1 <= number <= 3:
+        return None
+    raw = words.strip().rstrip('。．.')
+    match = (_HELP_REASON, _HELP_EXPECTATION, _HELP_VALUE)[number - 1].fullmatch(raw)
+    if not match or match.groupdict().get('who') not in (None, '相手', 'その人', event[2]['help_request']):
+        return None
+    text = re.sub(r'(?:から(?:です)?|ので|んです|です|を大切にしています)$', '', raw)
+    return dict(text=text, **match.groupdict())
+
+
+def _help_next(event, answers):
+    reason = help_detail(event, answers[0], 1)
+    if not reason:
+        return None
+    if len(answers) == 1:
+        act = event[2]['response']
+        role = '相談相手' if act.startswith('相談') else '聞く相手' if act.startswith('聞') else '頼む相手'
+        who = event[2]['help_request']
+        if who in ('誰か', 'だれか', '周りの人', '周囲の人'):
+            return 'helper', f"{reason['text']}とき、{role}を決めるうえで、どんなことを考えましたか？"
+        recipient = event[2]['recipient']
+        if re.fullmatch(_FRIEND + '|' + _WORK_PERSON, who):
+            recipient = 'その' + recipient
+        return 'helper', f"{reason['text']}とき、{role}に{recipient}を選んだのはどうしてですか？"
+    if len(answers) == 2 and (expectation := help_detail(event, answers[1], 2)):
+        act = '人に相談する' if event[2]['response'].startswith(('相談', '聞')) else '人に手伝いを頼む'
+        return 'help_value', f"「{expectation['text']}」とのことですが、{act}とき、どんなことを大切にしていますか？"
+    return None
+
+
+# A decision to seek advice, receiving it and being unable to speak are
+# different observations. Do not presume that advice was given or useful.
+_CONSULT_PLAN = re.compile(
+    _DECISION_SELF + rf'(?P<person>{_HELP_CONTACT})に相談することに(?:した|しました|決めた|決めました)')
+_CONSULTED = re.compile(
+    _DECISION_SELF + rf'(?P<person>{_HELP_CONTACT})に(?:相談に乗って|話を聞いて)もら(?:った|いました)')
+_RELIEF = re.compile(r'(?:少し|ちょっと|だいぶ)?(?:気|気持ち)が(?:楽に|軽く)なった')
+_HOUSEHOLD_REQUEST = re.compile(
+    _DECISION_SELF + rf'(?P<person>{_HELP_CONTACT})に(?P<task>家事|料理|買い物|掃除|洗濯|洗い物|夕飯の準備)を'
+    r'(?P<act>頼んだ|頼みました|お願いした|お願いしました)')
+
+
+def _consultation_context(memo, action, difficulty):
+    if plan := _CONSULT_PLAN.fullmatch(action or memo):
+        if action and not (difficulty or re.fullmatch(
+                r'(?:(?:いくら|一人で|自分で)?考えても)?(?:答え|結論)が出なかった', memo)):
+            return None
+        name = _RECIPIENT.get(plan['person'], plan['person'])
+        context = memo + ('なとき、' if memo.endswith('不安') else 'とき、') if action else ''
+        event = context + name + 'に相談することにした'
+        return event, f'{name}に相談しようと決めたのは、何がきっかけでしたか？', dict(
+            task=None, weighed=None, not_yet=True)
+    if (heard := _CONSULTED.fullmatch(memo)) and _RELIEF.fullmatch(action):
+        name = _RECIPIENT.get(heard['person'], heard['person'])
+        act = '話を聞いて' if '話を聞いて' in memo else '相談に乗って'
+        return (f'{name}に{act}もらい、{action}',
+                f'{name}に{act}もらったとき、何か心に残っていることはありますか？',
+                dict(task=None, weighed=None, received_help=True))
+    if (re.fullmatch(r'(?:少し|ちょっと)?気が重い', memo)
+            and re.fullmatch(r'(?:結局[、，,]?)?誰にも相談でき(?:なかった|ませんでした)', action)):
+        return (f'{memo}なか、誰にも相談できなかった',
+                '誰にも相談できなかったとき、何か気になっていたことはありますか？',
+                dict(task=None, weighed=None, not_yet=True))
+    if (re.fullmatch(r'(?:なんか|なんだか)?(?:最近|このところ)?(?:ずっと|あまり)?(?:時間に|気持ちに)?余裕がない', memo)
+            and (house := _HOUSEHOLD_REQUEST.fullmatch(action))):
+        who = house['person']
+        recipient = _RECIPIENT.get(who, who)
+        task = house['task']
+        act = house['act'].replace('頼みました', '頼んだ').replace('お願いしました', 'お願いした')
+        scene = re.sub(r'^(?:なんか|なんだか)', '', memo)
+        return (f'{scene}なかで、{recipient}に{task}を{act}',
+                f'{task}を{act}とき、どんなことを考えていましたか？',
+                dict(task=None, weighed=None, help_request=who, recipient=recipient, topic=task, response=task + 'を' + act))
+    return None
+
+
+def _help_scene(memo, action):
+    if not action and '。' in memo:
+        memo, action = memo.split('。', 1)
+    if not action and (unspoken := _HELP_UNSPOKEN.fullmatch(memo)):
+        who = unspoken['person']
+        name = _RECIPIENT.get(who, who)
+        event = f"{name}に{unspoken['topic']}と{unspoken['act']}"
+        return event, f'{event}とき、どんなことが頭に浮かびましたか？', dict(
+            task=None, weighed=None, hesitation=who, recipient=name, topic=unspoken['topic'], response=unspoken['act'])
+    if not action and (alone := re.fullmatch(
+            _DECISION_SELF + rf'(?P<task>{_HELP_TASK})を(?P<act>{_ALONE_ACT})', memo)):
+        event = alone['task'] + 'を' + alone['act']
+        return event, f'{event}のはどうしてですか？', dict(task=None, weighed=None, alone=True)
+    difficulty = _HELP_DIFFICULTY.fullmatch(memo) if action else None
+    if context := _consultation_context(memo, action, difficulty):
+        return context
+    decision = _HELP_OR_SELF.fullmatch(memo) if action else None
+    if difficulty and (later := _HELP_LATER.fullmatch(action)):
+        name = _RECIPIENT.get(later['person'], later['person'])
+        act = '相談する' if '相談' in action else '話す'
+        status = action.removeprefix(later['person']).replace('いません', 'いない')
+        scene = f"{difficulty['subject']}のことを、{name}{status}"
+        return scene, f"{difficulty['subject']}のことを{name}に{act}かどうか、今はどう考えていますか？", dict(
+            task=None, weighed=None, not_yet=True)
+    if (wanted := _HELP_WANTED.fullmatch(memo)) and re.fullmatch(
+            r'(?:まだ)?連絡(?:できずにいる|できずにいます|できていない|できていません)', action):
+        name = _RECIPIENT.get(wanted['person'], wanted['person'])
+        status = action.replace('います', 'いる').replace('いません', 'いない')
+        event = f"{name}に{wanted['want']}ほしかったけれど、{status}"
+        return event, f'{name}に連絡を取るうえで、今、何が気になっていますか？', dict(
+            task=None, weighed=None, not_yet=True)
+    if action and not (difficulty or decision):
+        return None
+    if decision:
+        name = _RECIPIENT.get(decision['person'], decision['person'])
+        option = f"{name}に{decision['choice']}か"
+        if re.fullmatch(_ALONE_ACT, action):
+            scene = f'{option}迷って、{action}'
+            act = re.sub(r'^(?:結局|やっぱり)[、，,]?', '', action)
+            prompt = f'{option}迷ったとき、{act}決め手は何でしたか？'
+            return scene, prompt, dict(task=None, weighed=None, alone=True)
+        # The recipient can be shared only across the same explicit act.
+        if decision['choice'].startswith('相談') and re.fullmatch(r'(?:結局[、，,]?)?相談した', action):
+            action = decision['person'] + 'に相談した'
+        else:
+            return None
+    subject = difficulty['subject'] if difficulty else ''
+    if difficulty and re.fullmatch(_ALONE_ACT, action):
+        focus = subject + ('について' if action.endswith('調べた') else 'を')
+        act = re.sub(r'^(?:結局|やっぱり)[、，,]?', '', action)
+        event = focus + act
+        return event, f'{event}のはどうしてですか？', dict(task=None, weighed=None, alone=True)
+    request = _HELP_ACT.fullmatch(action or memo)
+    if not request:
+        return None
+    who = request['person']
+    recipient = _RECIPIENT.get(who, who)
+    act = request['act'].replace('頼みました', '頼んだ').replace('聞きました', '聞いた').replace('ました', 'た')
+    if subject and re.search(r'を(?:頼んだ|お願いした)$', act) and not act.startswith(('手伝い', subject)):
+        return None
+    if act.startswith('聞') and not difficulty:
+        return None  # 聞いた on its own can simply mean hearing someone's words.
+    when = request['request_date'] + '、' if request['request_date'] else ''
+    if difficulty:
+        when = memo + ('なとき、' if memo.endswith('不安') else 'とき、')
+    if decision:
+        when = '迷った末に、'
+    focus = f'{recipient}に{act}'
+    event = when + focus
+    topic = (subject + 'で、') if subject else ''
+    if act.endswith('もらった'):
+        prompt = f'{topic}{focus}のは、どんなことですか？'
+        return event, prompt, dict(task=None, weighed=None, received_help=True)
+    if decision:
+        prompt = f'{option}迷っていたとき、相談する決め手になったのは何ですか？'
+    elif act.startswith(('聞', '相談')):
+        about = subject + 'について、' if subject else ''
+        prompt = f'{about}{focus}のはどうしてですか？'
+    elif act.startswith('助けを'):
+        prompt = f'{event}のはどうしてですか？'
+    elif act.startswith(('手伝って', '手を貸して', '助けて')):
+        prompt = f'{topic}{focus}のはどうしてですか？'
+    else:
+        prompt = f'{topic}{focus}決め手は何でしたか？'
+    return event, prompt, dict(task=None, weighed=None, help_request=who, recipient=recipient, topic=subject, response=act)
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
@@ -1509,6 +1727,8 @@ def completed_reply(memo, action):
     silent = _UNSAID.fullmatch(source)
     if silent and (not action or action == silent['reply']):
         return _unsaid_reply(silent)
+    if help_event := _help_scene(memo, action):
+        return help_event
     listener = _LISTENER.fullmatch(source)
     if listener and (not action or action == listener['reply']):
         advice = listener['advice']
@@ -1756,6 +1976,10 @@ def decision_step(event, answers, work, *, issued_prompt=None):
             if limit:
                 return 'criterion', f'「{last}」とのことですが、{focus}ときに何を大切にしていますか？'
         return None
+    if isinstance(event[2], dict) and any(event[2].get(key) for key in ('alone', 'received_help', 'not_yet')):
+        return None
+    if isinstance(event[2], dict) and event[2].get('help_request'):
+        return _help_next(event, answers) if answers else None
     if isinstance(event[2], dict) and event[2].get('reschedule'):
         return _reschedule_next(event, answers) if answers else None
     if isinstance(event[2], dict) and event[2].get('hesitation'):
@@ -1865,6 +2089,8 @@ _UNSPLIT_DECISION = re.compile(_DECISION_SELF + rf'(?P<choice>{_DECISION_OPTION}
 
 
 def _pending_decision(text, *, replay=False, legacy_unsplit=False):
+    if help_choice := _HELP_PENDING.fullmatch(text):
+        return help_choice
     existing = _PENDING_CHOICE.fullmatch(text)
     if existing:
         # 何時に行く asks about time, not whether to go. Still bind any
@@ -1899,6 +2125,8 @@ def _pending_decision(text, *, replay=False, legacy_unsplit=False):
 
 def _choice_question(request, choice, categories):
     if choice:
+        if choice.re is _HELP_PENDING:
+            return f"{choice['first']}か、{choice['choice']}かを考えるとき、何が気になっていますか？"
         if choice.re is _DAILY_DECISION and choice['first']:
             if choice['negative']:
                 return f'{choice["first"]}かどうかを決めるとき、何を大事にしたいですか？'

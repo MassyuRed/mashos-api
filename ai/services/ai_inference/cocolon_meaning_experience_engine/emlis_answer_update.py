@@ -1957,16 +1957,17 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
-                                 listening_detail, hesitation_detail, reschedule_detail, _PRIOR_COMMITMENT,
+                                 listening_detail, hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
-    hesitation = reschedule = False
+    hesitation = reschedule = help_request = False
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
         event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
         completed = event and same_question_prompt(event[1], question.prompt_private)
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
         reschedule = event and isinstance(event[2], dict) and event[2].get('reschedule')
+        help_request = event and isinstance(event[2], dict) and event[2].get('help_request')
         if (event and thread.control.capability_snapshot == 'Q3_PREMIUM' and len(thread.answers) > 1
                 and same_question_prompt(thread.control.question_control_context.issued_questions[0].prompt_private, event[1])):
             prior = [a.source.answer_text_private for a in thread.answers[:-1]]
@@ -1987,6 +1988,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             decision_detail = ('hesitation_concern', 'hesitation_cue', 'hesitation_wish')[count - 1]
         elif completed and reschedule and reschedule_detail(event, answer.source.answer_text_private, count):
             decision_detail = ('prior_plan', 'meeting_wish', 'shared_time')[count - 1]
+        elif completed and help_request and help_detail(event, answer.source.answer_text_private, count):
+            decision_detail = ('help_reason', 'helper', 'help_value')[count - 1]
     wish_roles = {}
     if (question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
             and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
@@ -2178,7 +2181,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             about = 'ORIGINAL_OCCASION' if decision_detail in (
                 'setting', 'role_image', 'reading', 'cue', 'listening_priority',
                 'hesitation_concern', 'hesitation_cue', 'hesitation_wish',
-                'prior_plan', 'meeting_wish', 'shared_time') else 'ANSWER_TIME'
+                'prior_plan', 'meeting_wish', 'shared_time', 'help_reason', 'helper') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':
                 temporal_anchor = answer.envelope.envelope_id
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, about_time=about, decision_detail=decision_detail)
@@ -2210,7 +2213,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
                 continue
             offset = (then.end() if then else now.end() if now else 0)
-            reason = received_reason is not None or bool(explicit_experience_reason and not now and not hesitation and not reschedule
+            reason = received_reason is not None or bool(explicit_experience_reason and not now and not hesitation and not reschedule and not help_request
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or

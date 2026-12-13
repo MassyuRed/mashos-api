@@ -4288,7 +4288,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
-        if isinstance(detail, dict) and (detail.get('hesitation') or detail.get('reschedule')):
+        if _personal_reply(detail):
             return _personal_reply_reception(reply, original)
         if isinstance(detail, dict) and detail.get('consultation'):
             if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
@@ -9094,15 +9094,30 @@ def _listening_text(event, answers):
     return words + f"「{value['value']}」という思いがあって、{act}のですね。"
 
 
+def _personal_reply(detail):
+    return isinstance(detail, dict) and any(detail.get(k) for k in ('hesitation', 'reschedule', 'help_request'))
+
+
 def _personal_reply_reception(event, fields, answers=()):
     """Only the answered prefix explains the author's words, wishes or proposal."""
     from .emlis_question import hesitation_detail, reschedule_detail
 
     name = event[2]['recipient']
     proposed = event[2].get('reschedule')
-    read = reschedule_detail if proposed else hesitation_detail
-    targets = (('提案した理由', 'そのときのお気持ち', 'どんな時間にしたかったか') if proposed else
-               ('そのとき何を考えていたか', 'そう思ったきっかけ', f'{name}にどう過ごしてほしかったか'))
+    if event[2].get('help_request'):
+        from .emlis_question import help_detail
+        read = help_detail
+        act = event[2]['response']
+        context = '人に相談する' if act.startswith(('相談', '聞')) else '人に頼む'
+        choice = ('相手を決めるうえで考えたこと' if name in ('誰か', 'だれか', '周りの人', '周囲の人')
+                  else f'{name}を選んだ理由')
+        targets = (f'{act}決め手', choice, f'{context}ときに大切にしていること')
+    elif proposed:
+        read = reschedule_detail
+        targets = ('提案した理由', 'そのときのお気持ち', 'どんな時間にしたかったか')
+    else:
+        read = hesitation_detail
+        targets = ('そのとき何を考えていたか', 'そう思ったきっかけ', f'{name}にどう過ごしてほしかったか')
     thoughts = []
     unknown = ''
     for number, answer in enumerate(answers, 1):
@@ -9115,6 +9130,8 @@ def _personal_reply_reception(event, fields, answers=()):
         if not part:
             return None
         thoughts.append(part)
+    if event[2].get('help_request'):
+        return _requested_help_text(event, fields, thoughts, unknown, context)
     if proposed and thoughts:
         text = _proposed_time_text(event, thoughts, _decision_feeling(fields))
         if len(thoughts) == 3:
@@ -9142,6 +9159,34 @@ def _personal_reply_reception(event, fields, answers=()):
             return text + f'ご自身の{"強い" if degree else ""}不安が和らぐよう、Emlisも願っています。'
     feeling = _decision_feeling(fields)
     return text + (f'{feeling}も、Emlisは受け止めています。' if feeling else '')
+
+
+def _requested_help_text(event, fields, thoughts, unknown, context):
+    """The request happened. Its result and the other person's reply are not in the answers."""
+    scene, _, detail = event
+    who = detail['recipient']
+    response = who + 'に' + detail['response']
+    text = f'{scene}のですね。'
+    if thoughts:
+        reason = thoughts[0]['text']
+        if scene.endswith(response) and reason.endswith(('と思った', 'と感じた', 'と考えた')):
+            text = f'{scene.removesuffix(response)}{reason[:-1]}て、{response}のですね。'
+        else:
+            text = f'{scene}のは、{reason}からなのですね。'
+    if len(thoughts) >= 2:
+        expectation = thoughts[1]['text']
+        if thoughts[1].get('who') == detail['help_request']:
+            expectation = who + expectation.removeprefix(detail['help_request'])
+        text += f'そのとき、{expectation}ことも伝わってきました。'
+    if len(thoughts) == 3:
+        text += f'{context}ときに大切にしているのは、{thoughts[2]["text"]}なのですね。'
+    text += unknown
+    feeling = _decision_feeling(fields)
+    if feeling:
+        text += f'{feeling}も、Emlisは受け止めています。'
+    if len(thoughts) < 2 and not unknown and context == '人に頼む':
+        text += '必要なときに手を借りられるといいですね。'
+    return text
 
 
 def _proposed_time_text(event, thoughts, feeling):
@@ -9203,7 +9248,7 @@ def premium_decision_text(request, prepared):
     if control.admitted_history and not earlier:
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-    personal = event and isinstance(event[2], dict) and (event[2].get('hesitation') or event[2].get('reschedule'))
+    personal = event and _personal_reply(event[2])
     listening = event and isinstance(event[2], dict) and event[2].get('consultation')
     if single_answer and not (personal or listening):
         return None
@@ -9418,7 +9463,7 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
                 return _decision_reception(original, memo, action)
-            if isinstance(decision[2], dict) and (decision[2].get('hesitation') or decision[2].get('reschedule')):
+            if _personal_reply(decision[2]):
                 text = _personal_reply_reception(decision, original, (answer,))
                 if text:
                     return text

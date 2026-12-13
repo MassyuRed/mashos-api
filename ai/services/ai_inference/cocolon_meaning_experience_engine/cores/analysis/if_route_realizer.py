@@ -772,6 +772,11 @@ def _validate_receipt_binding(payload):
             receipt['request_ref'], receipt['raw_sha256']):
         packet = _specific_considerations(packet) or _same_action_view(packet)
         _require(packet is not None)
+    if primary['candidate_set_id'] == 'scenario-set:' + _weighing_choice_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
+        packet = _weighing_choice_view(packet, intention)
+        _require(packet is not None)
     commitments = {source['source_id']: source for source in parent['source_commitments']}
     refs = dict(enumerate(commitments, 1))
     constraint_refs = set(payload['scenario_graphs'][0]['constraint_source_refs'])
@@ -951,6 +956,11 @@ Emlisのもしもルートです。選び方を重ねていく自分を三つの
 AI案のlabelはその人の姿が浮かぶ、短く具体的な「〜する自分」。SIMULATED_EXTENSIONのtextは敬語で二文。まず今日どうするかを、具体的な手段とともに書きます。次に、選び続ける自分の日常を描きます。二文目だけを読み比べても、次に迷ったとき、何を目安にどんなふうに人と関わるかが伝わるようにします。毎回同じ前置きを使わず、日常の場面から書き始めます。
 日本語JSON、schema_versionはcocolon.analysis.if-candidates.model.v1。scenariosは固有のscenario_idで三案。全anchor→choice→unknownの順。CONSTRAINTの全文をrequired_conditionsに保持。clarificationはnull、成立しないときだけscenariosを空にして質問します。
 unknownは「〜できるかは分かりません。」と、実行の条件を一つだけ。frictionsは本人の手間だけです。unmodelled_factorsは確認できる事実を一つ。どの欄にも成功の確率、誘惑、他の人の反応・気持ちや発言は書きません。"""
+_IF_DISTINCT_REASONS = """
+本人が大事にしたいことが二つあれば、どの案でも両方を守ります。本人が挙げたものを勝手にあきらめたり、関係のない人や出来事を加えたりしません。
+先に三つのlabelを考えます。labelだけで「この人は何を大事にして決めるのか」が伝わる具体的な動詞で「〜する自分」と書きます。三案で、何に目を向けて選ぶ人かが違うようにします。時刻・回数・道具の違いだけにはしません。
+各案のSIMULATED_EXTENSIONのtextは必ず句点二つ。書式は「今回は具体的にどう動くか。次も迷ったら、何を手がかりに何を決めるか。」です。二文目では手順の続きを書かず、その選び方を普段からする自分について書きます。『今回は』『次も迷ったら』をそのまま使う必要はありません。質問や本人への評価は書きません。
+unknownは実行に必要な条件が揃うかだけ。frictionsには自分がする準備を短く。unmodelled_factorsには後で確かめられる具体的な事柄を一つ。性格、気持ちの変化、周りの反応、予想される結果を補いません。"""
 _IF_SAME_ACTION = """
 本人は今回の行動を決めています。同じことをするにも、何を大事にするかを三通り考えたい場面です。三案とも本人が望む行動を変えません。どの案でも期限と条件を守ります。
 SIMULATED_EXTENSIONのtextは句点で区切る二文です。最初の文で今回の行動と条件を具体的に示します。次の文では、同じ選択を重ねる自分を描きます。一案は自分の望み、別の案は人との関わり、もう一案は自分の生活の中で大切にしたいことなど、本人の希望に合う別々の判断材料を使います。単なる時間帯や手段の違いにしません。
@@ -1494,6 +1504,8 @@ def prepare_if_model_request(request, *, response=None):
                     variants.insert(0, (current + _IF_LEAVE_CHOICE, selected))
                 if _settled_action(intent['text']):
                     variants.insert(0, (variants[0][0] + _IF_SAME_ACTION, selected))
+                elif variants[0][0] == _IF_SELF_OVER_TIME:
+                    variants.insert(0, (_IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS, selected))
         if response is not None:
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
@@ -1572,13 +1584,19 @@ def _criterion_key(decision):
     """
     predicted = _PREDICTED_CHOICE.fullmatch(decision)
     criterion = predicted[1] if predicted else decision
-    criterion = re.sub(r'^(?:次に迷った(?:とき|時)も|次に同じ(?:場面|状況)になっても|これからも|今後も|この先も|次回も)', '', criterion)
+    criterion = re.sub(r'^(?:(?:次に|次も|また)迷った(?:(?:とき|時)も|ら)|次に同じ(?:場面|状況)になっても|'
+                       r'これからも|今後も|この先も|次回も)', '', criterion)
     criterion = re.sub(r'([うくぐすつぬぶむるい])ように(?:し(?:てい)?ます|する)$', r'\1', criterion)
     criterion = criterion.replace('かどうかを', 'かを')
     criterion = re.sub(r'を(?:確認し|たしかめ)てから', 'を確かめてから', criterion)
+    criterion = re.sub(r'^(?:まずは?|最初に)', '先に', criterion)
+    criterion = re.sub(r'(話|意見|考え)に耳を傾け(?:る|ます)$', r'\1を聞く', criterion)
+    criterion = re.sub(r'(意見|考え|感想)を(?:述べ|話し|伝え)ます$', r'\1を伝える', criterion)
+    criterion = re.sub(r'(意見|考え|感想)を(?:述べる|話す)$', r'\1を伝える', criterion)
     for verb, plain in (
             (r'確認(?:します|する)|確かめ(?:ます|る)|たしかめ(?:ます|る)', '確かめる'),
             (r'考えます', '考える'), (r'相談します', '相談する'), (r'大切にします|大事に(?:する|します)', '大切にする'),
+            (r'聞きます|聴きます|聴く', '聞く'), (r'待ちます', '待つ'),
             (r'守ります', '守る'), (r'選びます', '選ぶ'), (r'決めます', '決める')):
         normalized, count = re.subn(rf'(?:{verb})\Z', plain, criterion)
         if count:
@@ -1755,6 +1773,33 @@ def _sharing_limits(limits):
             yield re.compile(r'(?:' + re.escape(held[1]) + r'|全員|みんな)に(?:も|は)?、?' +
                              re.escape(held[2]) + r'(?:を|について)(?:話す|話します|話し|伝える|伝えます|伝え)'
                              r'(?=。|、|$)')
+
+
+def _unwanted_actions(limits):
+    """Read a direct negative wish with its object, even inside a longer proposal.
+
+    Only affirmative finite or joined actions count. A reference such as
+    「時間を削るのはやめる」 does not propose shortening that time.
+    """
+    forms = {
+        '削り': ('削る', '削って'), '遮り': ('遮る', '遮って'), '断り': ('断る', '断って'),
+        '使い': ('使う', '使って'), '減らし': ('減らす', '減らして'),
+        '増やし': ('増やす', '増やして'), '変え': ('変える', '変えて'),
+        '見せ': ('見せる', '見せて'), '伝え': ('伝える', '伝えて'),
+        '共有し': ('共有する', '共有して'), '公開し': ('公開する', '公開して'),
+    }
+    for limit in limits:
+        bound = re.fullmatch(
+            r'(?:私は)?((?:[一-龥々ァ-ヴー]{1,16}の)?[一-龥々ァ-ヴー]{1,16})(?:は|を)'
+            r'(?:途中で)?([一-龥ぁ-ん]{1,5})(?:たくない(?:です)?|たくありません)。?', limit)
+        if not bound or bound[2] not in forms:
+            continue
+        subject, stem = bound.groups()
+        plain, joined = forms[stem]
+        yield re.compile(
+            r'(?:^|[。、 ]|まず|私は|ために|少し|だけ)(?:新しい|新たな|余分な)?' + re.escape(subject) + r'(?:は|を)'
+            r'(?:途中で|少し(?:だけ)?|一度|[0-9０-９一二三四五六七八九十]+(?:分|時間)(?:だけ)?)?'
+            rf'(?:(?:{plain}|{stem}ます)(?=。|、|$|自分|ことにし)|{stem}、|{joined}(?!しまわ|いない|はなら|はだめ))')
 
 
 def _excluded_route_actions(constraints):
@@ -2212,6 +2257,201 @@ def _work_choice_suffix(request_ref, raw_sha256):
 
 def _imagined_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'imagine-recurring-choice-v1'])[7:]
+
+
+def _weighing_choice_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'weighing-a-choice-v1'])[7:]
+
+
+def _basis_for_choice(text):
+    """Use the proposal's own affirmative reason or explicit decision criterion.
+    A causal condition, a quotation or an instruction is not a personal wish.
+    """
+    motive = _stated_motive(text)
+    if motive and not re.search(r'と言|と聞|そうだ|らしい|場合|なら|だけど|けれど', motive[0]):
+        reason, step = motive
+        return (step + '。「' + reason + '」という思いをいつも大切にする自分に、'
+                '好きだと思えるところや、少し違うと感じるところはありますか？', reason)
+    basis = re.fullmatch(r'([^。「」『』！？、]{2,42})を(目安|手がかり|基準)に、'
+                         r'([^。「」『』！？、]{3,100}(?:ます|する|選ぶ|決める))。', text)
+    if basis:
+        return (f'{basis[3]}。次に迷ったときも、{basis[1]}を{basis[2]}にする。'
+                'そんな自分を少し離れて見ると、どう感じますか？', basis[1])
+    return None
+
+
+def _effort_in_choice(label, text, efforts):
+    """Time the proposed action actually takes can change whether the person
+    wants to keep choosing it. Do not infer a cost from a title or a mood.
+    """
+    if (len(efforts) != 1 or not re.fullmatch(r'[^。「」『』！？]{5,240}。', text)
+            or not re.fullmatch(r'[^。「」『』！？]{3,42}[うくぐすつぬぶむる]自分', label)
+            or re.search(r'ない|ません|なかった|なければ|やめ|しかたなく|はず|でしょう|ずに', label + text)):
+        return None
+    effort = re.fullmatch(r'([^。、]{1,18}を[一-龥々ァ-ヴー]{2,10})する(?:ための)?(?:時間|手間|準備)。?', efforts[0])
+    if not effort or not re.search(re.escape(effort[1]) + r'し(?:て|、|ます)', text):
+        return None
+    # A concrete element of the proposed self must occur in what the person
+    # would actually do. Reusing the very same headline adds no perspective.
+    terms = re.findall(r'[一-龥々ァ-ヴー]{2,}', label[:-2])
+    if not any(term in text and term not in effort[1] and term not in ('自分', '相手', '時間') for term in terms):
+        return None
+    return f'{effort[1]}する手間も含めて、これからも{label}でいたいですか？'
+
+
+def _taking_turns(label, action, limit):
+    """The order of giving a view, hearing someone out and building on
+    their point matters even when all three options involve both people.
+    """
+    match = re.fullmatch(r'([一-龥々ァ-ヴー]{1,10}|友だち|子ども)の(?:話|発言|説明)を'
+                         r'(?:途中で)?遮りたくない(?:です)?。?', limit)
+    if not match or not re.fullmatch(r'[^。「」！？]{8,180}。', action):
+        return None
+    who = match[1]
+    speaking = re.search(r'(?:自分|私)の(?:主張|意見|考え)(?:を|は)(?:簡潔に|短く|穏やかに|補足として)?'
+                         r'(?:伝え|述べ|提示し|提示す|話し|話す|添え|言葉に)', action)
+    listening = re.search(re.escape(who) + r'の(?:発言|論理|意見|話|説明|考え)を'
+                          r'(?:遮らずに?|否定せずに?|最後まで|静かに|じっくり)*'
+                          r'(?:聞き|聞く|聴き|聴く|受け止め)', action)
+    if (not speaking or not listening or re.search(r'先に遮|割り込|聞かず|遮って|遮る|待たず|'
+            r'(?:伝え|述べ|添え|聞き|受け止め)(?:ない|ず|ません)', action)):
+        return None
+    if (speaking.start() < listening.start() and re.search(r'簡潔に|短く', speaking[0])
+            and re.search(r'伝え|聞|耳を傾け|話す', label)):
+        return ('考えを短く伝えてから聞く自分',
+                f'自分の番に考えを短く伝え、{who}が話すときは口を挟まずに最後まで聞きます。'
+                '意見が違うときも、自分の考えを言葉にしながら、相手が話せる時間を残しておく。'
+                'こんなふうに人と関わる自分を、どう感じますか？',
+                'お互いに話せる時間がどれくらいあるかは分かりません。', '伝えたいことを短くまとめること', '話し合いに使える時間')
+    if listening.start() > speaking.start():
+        return None
+    if '補足' in action and re.search(r'統合|足す|補足|つな|両方|双方', label):
+        return ('二つの考えをつなぐ自分',
+                f'{who}の話を最後まで聞き、その考えに自分なら何を付け加えたいかを伝えます。'
+                '違う意見に出会うたび、両方の考えを生かせるところを探す。'
+                'これからもそんな自分でいたいですか？',
+                '二つの意見を一緒に検討できるかは分かりません。', 'どこを補い合えるか考えること', '一緒に検討する時間')
+    if re.search(r'待つ|聞き終|最後まで', label) and re.search(r'聞き終え|聴き終え|最後まで', action):
+        return (f'{who}が話し終えるのを待つ自分',
+                f'{who}の話を最後まで聞いてから、自分はどう考えているかを伝えます。'
+                '自分の考えが先にまとまっていても、相手が言い終えるまで待つ。'
+                'そんな自分に、好きだと思えるところや、少し違うと感じるところはありますか？',
+                '話を聞いたあとに発言する時間があるかは分かりません。', '自分が話すタイミングを見計らうこと', '自分の発言に使える時間')
+    return None
+
+
+def _protecting_time(label, action, limit, goal):
+    """The person specifies where to do the activity and the time to protect.
+    Capture the proposed duration or move to a different day, not any
+    incidental detail about another place or other people's schedules.
+    """
+    protected = re.fullmatch(r'(睡眠時間|休憩時間|休む時間)(?:を|は)削りたくない(?:です)?。?', limit)
+    if not protected:
+        return None
+    # Saved directions only retain the title and factors. No goal text is
+    # available to rebuild a displayed action for that operation.
+    where, activity = goal.groups() if goal else ('', '')
+    keep = '寝る時間' if protected[1] == '睡眠時間' else protected[1]
+    duration = re.search(r'(?:寝る前|就寝前)の?([1-9１-９][0-9０-９]?分)だけ', action)
+    if (duration and re.search(r'区切|集中|時間を決め', label)
+            and re.search(r'通知を(?:オフに|切[るり]|止め)', action)):
+        return ('切り上げる時間を先に決める自分',
+                f'{where}で{activity}を始める前に、{keep}から逆算して終了時刻を決めます。'
+                f'長くても{duration[1]}と決め、その間は通知を切ります。'
+                'やりたいことがあるとき、始める前にどこで区切るかも自分で決める。そんな自分をどう感じますか？',
+                '夜にどのくらい時間を取れるかは分かりません。', '終える時刻を決めて通知を切ること', '夜に使える時間')
+    short = re.search(r'(食事|朝食|昼食|夕食|家事|料理)中の?([1-9１-９][0-9０-９]?分)だけ'
+                      r'([一-龥々ァ-ヴー]{1,12})を(聞き|聴き|読み|見て)', action)
+    if (short and re.search(r'少し|短い|小さ|積み重ね', label)
+            and re.search(re.escape(protected[1]) + r'を削らず', action)):
+        verb = {'聞き': '聞きます', '聴き': '聴きます', '読み': '読みます', '見て': '見ます'}[short[4]]
+        return ('いつもの生活に少しずつ取り入れる自分',
+                f'{keep}はそのままに、{where}での{short[1]}中に{short[2]}だけ{short[3]}を{verb}。'
+                '忙しい日にも、いつもしていることと一緒に続けられる方法を探す。'
+                'そうして過ごす自分に、気に入ったところや、少し違うと感じるところはありますか？',
+                f'{short[1]}中にその時間を取れるかは分かりません。', f'{short[3]}を選んでおくこと', f'{short[1]}に使える時間')
+    later = re.search(r'(週末|休日|土曜日?|日曜日?)の(朝|午前中?|午後|夕方)にまとめて'
+                      r'(学習|勉強|練習|読書)し、平日は(睡眠|休憩|休む時間)を優先', action)
+    if later and re.search(r'変え|柔軟|まとめ|別の日|週末', label):
+        if (not protected[1].startswith(later[4]) or
+                (goal and not activity.replace('学習', '勉強').endswith(later[3].replace('学習', '勉強')))):
+            return None
+        when = later[1] + 'の' + later[2]
+        return ('一週間の中で時間を見つける自分',
+                f'平日は{keep}を守り、{when}に{where}でまとめて{activity}をします。'
+                '忙しい日が続いたときは、一週間の中でゆっくり取り組める日を探す。これからもそんな自分でいたいですか？',
+                f'{when}に時間が取れるかは分かりません。', f'{when}の予定を確認すること', f'{when}に使える時間')
+    return None
+
+
+def _parallel_priorities(packet, intent):
+    """For a single explicit limit, distinguish the choices inside that limit.
+    Refuse to reinterpret a partial set, an authored option or a missing action.
+    """
+    goal = re.match(r'(家|自宅)で((?:[一-龥々ァ-ヴー]{1,12}の)?(?:勉強|学習|練習|読書))を'
+                    r'(?:続け|し)たい(?:です)?。', intent or '')
+    rows = []
+    for row in packet['scenarios']:
+        if ([n['origin'] for n in row['nodes']] != ['OBSERVED_ANCHOR', 'SIMULATED_EXTENSION', 'UNKNOWN']
+                or len(row['required_conditions']) != 1 or row['required_conditions'][0]['source_refs'] != [2]
+                or type(row['frictions']) is not list or type(row['unmodelled_factors']) is not list
+                or not 1 <= len(row['unmodelled_factors']) <= 12 or len(row['frictions']) > 12):
+            return None
+        for part in _support_material(row):
+            _model_surface(part)
+        label = _model_surface(row['label'])
+        anchor, step, unknown = row['nodes']
+        limit = row['required_conditions'][0]['text']
+        view = _taking_turns(label, step['text'], limit)
+        if view:
+            if intent is not None and (not re.search(r'自分の(?:考え|意見|主張)を(?:伝え|述べ|話し)(?:つつ|ながら|て|たい|、)', intent)
+                    or not re.search(r'(?:最後まで|話を)(?:聞|聴)きたい', intent)
+                    or re.search(r'伝えたくない|話したくない|聞きたくない|聞かず|話さず|伝えず', intent)):
+                return None
+        else:
+            if intent is not None and (not goal or re.search(
+                    r'やめ|たくない|たくありません|毎日|週末だけ|平日だけ|必ず|朝だけ|夜だけ', intent)):
+                return None
+            view = _protecting_time(label, step['text'], limit, goal)
+        if not view:
+            return None
+        title, idea, point, effort, factor = view
+        if intent is None:
+            idea = step['text']
+        rows.append(dict(row, label=title, nodes=[anchor, dict(step, text=idea), dict(unknown, text=point)],
+                         frictions=[effort], unmodelled_factors=[factor]))
+    if goal and 'の' in goal[2]:
+        topic = goal[2].partition('の')[0]
+        if not any(topic in n['text'] for row in packet['scenarios'] for n in row['nodes'][1:]):
+            return None
+    return dict(packet, scenarios=rows) if len({row['label'] for row in rows}) == 3 else None
+
+
+def _weighing_choice_view(packet, intent):
+    """Build the question from the stated aim or from the effort of repeating
+    each individual choice. Keep its conditions and unknown outcomes intact.
+    """
+    balanced = _parallel_priorities(packet, intent)
+    if balanced is not None:
+        return balanced
+    rows = []
+    for row in packet['scenarios']:
+        actions = [n for n in row['nodes'] if n['origin'] in ('USER_CHOICE', 'SIMULATED_EXTENSION')]
+        if (len(actions) != 1 or actions[0]['origin'] != 'SIMULATED_EXTENSION'
+                or not row['label'].endswith('自分') or type(row['frictions']) is not list):
+            return None
+        action = actions[0]
+        text = _model_surface(action['text'])
+        basis = _basis_for_choice(text)
+        if basis:
+            idea, _ = basis
+        else:
+            question = _effort_in_choice(row['label'], text, row['frictions'])
+            if not question:
+                return None
+            idea = text + question
+        rows.append(dict(row, nodes=[dict(n, text=idea) if n is action else n for n in row['nodes']]))
+    return dict(packet, scenarios=rows) if len(rows) == 3 else None
 
 
 def _same_action_suffix(request_ref, raw_sha256):
@@ -2786,7 +3026,7 @@ def _realize_model_set(prepared, response, packet):
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
-    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits))
+    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits))
     reserved = tuple(_reserved_time(limits))
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
     if two_sentences and (_IF_SHARED_TIME in instruction or _IF_TIME_TOGETHER in instruction):
@@ -2805,7 +3045,7 @@ def _realize_model_set(prepared, response, packet):
     trim_opener = not settled and (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
-    in_context = imagine = None
+    in_context = imagine = weighing = None
     specific = _specific_considerations(packet) if settled else None
     same_action = specific or (_same_action_view(packet) if settled else None)
     if same_action is not None:
@@ -2820,12 +3060,19 @@ def _realize_model_set(prepared, response, packet):
                     or not re.search(r'演奏|合奏|楽器|合唱|音楽|楽団|バンド', intent)):
                 invalid_ai_choice = True
         packet = same_action
-    elif instruction == _IF_SELF_OVER_TIME and not trim_opener:
+    elif instruction in (_IF_SELF_OVER_TIME, _IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS) and not trim_opener:
         in_context = _ways_of_deciding(packet, intent=request.branch_intent.text)
-        if in_context is None:
+        if in_context is None and instruction.endswith(_IF_DISTINCT_REASONS):
+            weighing = _weighing_choice_view(packet, request.branch_intent.text)
+            if weighing is None and _parallel_priorities(packet, None) is not None:
+                # A recognizable set with the wrong activity or the wrong
+                # intention cannot fall through to a less specific rewrite.
+                invalid_ai_choice = True
+        if in_context is None and weighing is None:
             imagine = _imagine_choice_view(packet, intent=request.branch_intent.text)
-        packet = in_context or imagine or packet
+        packet = in_context or weighing or imagine or packet
     suffix = (_same_action_suffix(prepared.request_ref, response.raw_sha256) if same_action is not None
+              else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
               else _imagined_choice_suffix(prepared.request_ref, response.raw_sha256) if imagine is not None
               else _support_choice_suffix(prepared.request_ref, response.raw_sha256) if support is not None
@@ -2954,11 +3201,18 @@ def _realize_model_set(prepared, response, packet):
                         r'(?:静かな場所|別の場所|店|公園)で[^。]{1,32}してから(?:帰宅|帰り)', opening):
                     invalid_ai_choice = True
             decision_text = action['visible_label']
-            if trim_opener or imagine is not None or in_context is not None or same_action is not None:
+            if trim_opener or packet is not original:
                 decision_text = next(n['text'] for n in raw_proposal['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
             decision = _recurring_decision(decision_text, compare_wording=daily, two_sentences=two_sentences)
+            if (instruction.endswith(_IF_DISTINCT_REASONS) and decision is None
+                    and re.fullmatch(r'[^。！？「」]{3,300}。', decision_text)):
+                # A different heading cannot turn the same action into two
+                # alternatives. A separate stated reason still takes precedence.
+                decision = _choice_identity(decision_text)
             if settled and (motive := _stated_motive(decision_text)):
                 decision = _choice_identity(motive[0])
+            if weighing is not None and (basis := _basis_for_choice(decision_text)):
+                decision = _choice_identity(basis[1])
             if decision is not None:
                 # Only the habit matters, not a forecast that the person will acquire it.
                 predicted = _PREDICTED_CHOICE.fullmatch(decision)
@@ -3024,6 +3278,12 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+                if (instruction.endswith(_IF_DISTINCT_REASONS)
+                        and request.branch_intent.text.startswith(('家で', '自宅で'))
+                        and '通勤' not in supplied_text and any(
+                            re.search(r'通勤(?:時間|中|時|の電車)(?:に|と|を|で)(?!はしない|はしません)', part)
+                            for part in proposed_words)):
+                    invalid_ai_choice = True
             if other and any(_takes_over_choice(part, other) or _unobserved_support_detail(part)
                              for part in [*proposed_words, *frictions, *factors]):
                 invalid_ai_choice = True
@@ -3058,7 +3318,8 @@ def _realize_model_set(prepared, response, packet):
         shown.append(dict(scenario_ref=scenario_ref, branch_point_ref=request.branch_point_id, visible_label=label,
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
-        route_key = _action_route_key(raw_proposal if in_context is not None or same_action is not None else proposal)
+        route_key = _action_route_key(raw_proposal if in_context is not None or same_action is not None
+                                      or weighing is not None else proposal)
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')

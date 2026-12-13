@@ -196,6 +196,82 @@ def _mixed_anticipation(natural_questions, qdb, monkeypatch, tier, category, cur
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('worry,joy', [('strong', 'weak'), ('weak', 'strong')])
+def test_earlier_concern_and_today_speaking_have_separate_degrees(
+        natural_questions, qdb, monkeypatch, tier, worry, joy):
+    text = _mixed_anticipation(
+        natural_questions, qdb, monkeypatch, tier, '仕事',
+        ('今日の会議で、自分の意見を伝えられてうれしかった。', '帰りに新しいノートを買った。', {'喜び': joy}),
+        ('明日の会議で、自分の意見を伝えられるか不安。', 'ノートに話したいことを書いた。', {'不安': worry}),
+        '意見が受け入れられた喜びが、新しいノートを買うという行動につながったのですね。')
+    assert ('前日の記録では' in text) == (tier != 'free')
+    assert ('不安' in text) == (tier != 'free')
+    if tier != 'free':
+        assert ('とても不安' if worry == 'strong' else '少し不安') in text
+    assert ('とてもうれしかった' if joy == 'strong' else '少しうれしかった') in text
+    assert '自分の意見を伝えられ' in text and '今日' in text and 'Emlis' in text
+    assert not any(term in text for term in ('受け入れ', '明日', 'ノート', 'つながった', '自信', '安心'))
+
+
+@pytest.mark.parametrize('memo,prior', [
+    ('発表会で、最後までピアノを弾けて嬉しかったです。', '明日の発表会で最後までピアノを弾けるか不安です。'),
+    ('朝の電車に間に合ったのがうれしい。', '朝の電車に間に合うか心配。'),
+    ('きょうは一人で駅まで歩けてうれしかった。', '次は一人で駅まで歩けるかどうか不安。'),
+])
+def test_realized_ability_needs_the_writers_same_activity(memo, prior):
+    from cocolon_meaning_experience_engine.observation_voice import receive_joy
+
+    current = dict(memo=memo, category=['生活'], created_at='2026-12-10T00:00:00Z',
+                   emotions=['喜び'], emotion_details=[dict(type='喜び', strength='strong')])
+    past = dict(memo=prior, category=['生活'], created_at='2026-12-09T10:00:00Z',
+                emotions=['不安'], emotion_details=[dict(type='不安', strength='weak')])
+    draft = '不安が自信に変わったのですね。'
+    plain = receive_joy(current, draft, [])
+    assert 'とてもうれし' in plain and '自信' not in plain
+    assert receive_joy(current, plain, []) is None
+    assert receive_joy(current, draft, [dict(original=past)]).startswith('前の記録')
+    for other in [dict(original=dict(past, memo='一人で公園まで歩けるか不安。')),
+                  dict(original=dict(past, memo='妹が' + prior)),
+                  dict(original=dict(past, category=['仕事'])),
+                  dict(original=dict(past, created_at=current['created_at'])),
+                  dict(original=past, answers=[dict(text='別の話です。')]),
+                  dict(original=past, interpretation_corrections=[dict(user_explanation='友達の話です。')])]:
+        assert receive_joy(current, draft, [other]) == plain
+    assert receive_joy(current, draft, [dict(original=past)] * 2) == plain
+    for changed in [dict(memo='兄は' + memo), dict(memo=f'「{memo}」と聞いた。'),
+                    dict(memo_action='うれしかったのでノートを買った。'), dict(emotions=['平穏'])]:
+        assert receive_joy(dict(current, **changed), draft, []) is None
+
+
+def test_saying_something_does_not_establish_a_listeners_response_or_explain_a_purchase():
+    from cocolon_meaning_experience_engine.observation_voice import receive_joy
+
+    current = dict(memo='自分の意見を言えてうれしかったです。', memo_action='画材を買った。',
+                   emotions=['喜び'], emotion_details=[dict(type='喜び', strength='medium')])
+    opening = '自分の意見を言えたことがうれしかったのですね。'
+    assert receive_joy(current, opening + 'Emlisも一緒に喜んでいます。', []) is None
+    for addition in ('その意見が受け入れられてよかったですね。', 'その喜びから画材を買ったのですね。',
+                     '喜びを形に残すために、画材を買いに行ったのですね。'):
+        reply = receive_joy(current, opening + addition, [])
+        assert '自分の意見を言えた' in reply and '画材' not in reply and '受け入れ' not in reply
+
+
+@pytest.mark.parametrize('strength,draft,expected', [
+    ('weak', 'うれしかった', '少しうれしかった'),
+    ('medium', 'とてもうれしかった', '、うれしかった'),
+    ('strong', '少しうれしかった', 'とてもうれしかった'),
+])
+def test_emlis_and_writer_do_not_share_the_same_strength(strength, draft, expected):
+    from cocolon_meaning_experience_engine.observation_voice import receive_joy
+
+    current = dict(memo='一人で駅まで歩けてうれしかった。', emotions=['喜び'],
+                   emotion_details=[dict(type='喜び', strength=strength)])
+    received = receive_joy(current, f'一人で駅まで歩けたことが{draft}のですね。Emlisもとてもうれしいです。', [])
+    assert expected in received
+    assert receive_joy(current, received, []) is None
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 @pytest.mark.parametrize('joy,sad', [('strong', 'weak'), ('weak', 'strong')])
 def test_meeting_then_parting_and_earlier_anticipation(natural_questions, qdb, monkeypatch, tier, joy, sad):
     text = _mixed_anticipation(
