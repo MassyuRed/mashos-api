@@ -547,6 +547,14 @@ def _retained_diary_context(lines, index):
         return bool(_short_memo_written_argument(line[3:], thought=True, memo_only=True))
     if not index or _DIARY_OTHER_VOICE.search(lines[index - 1] + line):
         return False
+    # A closing evaluation may point back to the author's own decision.
+    # Keep it with that decision and, at most, one intervening reaction.
+    if index == len(lines) - 1 and re.fullmatch(r'これで(?:よ|良)かった(?:です)?', line):
+        decision = re.compile(r'(?:でも、)?自分で(?:決めた|選んだ)。')
+        return bool(decision.fullmatch(lines[index - 1]) or (
+            index > 1 and decision.fullmatch(lines[index - 2])
+            and (_SHORT_MEMO_STATE.fullmatch(lines[index - 1].removesuffix('。'))
+                 or re.fullmatch(r'(?:すっきり|スッキリ|安心|ほっと)した。', lines[index - 1]))))
     if index == len(lines) - 1 and re.fullmatch(r'[一-龥々ァ-ヴー]{2,12}に行こうかな', line):
         return True
     previous = lines[index - 1]
@@ -1557,10 +1565,11 @@ _DIARY_QUALIFIED_ATTEMPT = re.compile(
     rf'(?:できれば|出来れば)、?(?:{_PLAN_WHEN})?(?:自分で|一人で|ひとりで)?'
     rf'{_DIARY_PACE}{_DIARY_ATTEMPT.pattern}')
 _DIARY_PLAN_TIME = rf'(?:{_PLAN_WHEN}|(?:休日|週末|休みの日)(?:は|も))'
-_DIARY_PLAN_PACE = rf'(?:(?:もう)?(?:少し|ちょっと))?(?:早めに|早く|遅めに|朝から|{_DIARY_PACE})'
+_DIARY_PLAN_PACE = rf'(?:(?:もう)?(?:少し|ちょっと))?(?:早めに|早く|遅めに|遅く|朝から|{_DIARY_PACE})'
 # One named object or destination may flank the pace adverb. It remains
 # part of the overlap check, as do both stems of a compound verb.
-_DIARY_PLAN_ARGUMENT = r'(?![一-龥々ァ-ヴー]*[何誰])[一-龥々ァ-ヴー]{1,16}[をにへ]'
+_DIARY_PLAN_OBJECT = r'(?![一-龥々ァ-ヴー]*[何誰])[一-龥々ァ-ヴー]{1,16}'
+_DIARY_PLAN_ARGUMENT = _DIARY_PLAN_OBJECT + r'[をにへ]'
 _DIARY_PLAN_BASE = (r'(?:[一-龥々](?:[っいきぎしちびみり][一-龥々])?[ぁ-ん]{0,4}[うくぐすつぬぶむる]|'
                     r'[一-龥々]{2,8}する|'
                     r'[一-龥々]{2,8}しない|[一-龥々][かがさたなばまらわ]ない)')
@@ -1572,10 +1581,14 @@ _DIARY_PLAN_NOUN = re.compile(
 _DIARY_TIME_PASSED = re.compile(
     rf'(?:{_DIARY_PLAN_TIME})?(?:(?:(?:まだ|ほとんど)?何もしてい?ない|'
     rf'{_DIARY_PLAN_PACE}{_DIARY_PLAN_BASE}(?:予定|つもり)だった)のに|'
+    r'(?:お?休み|休日|連休|週末|祝日)なのに|'
     r'(?:[ぁ-ん]{1,3}ーっと|ゆっくり|のんびり|ぼんやり|だらだら)してい?たら)'
     r'、?(?:気[づ付]いたら、?)?もう(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?')
 _DIARY_FUTURE_INTENT = re.compile(
     rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_PACE}{_PLAN_VERB}(?:かな|{_PLAN_THOUGHT})?')
+_DIARY_TENTATIVE_ACTION = re.compile(
+    rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_OBJECT}を'
+    r'(?:持って|買って|借りて|着て|履いて|置いて)(?:い|行)こうかな[あぁ]?')
 _DIARY_EXPERIENCE_END = re.compile(
     rf'(?:{_DIARY_LINKED_VERB}|(?:のんびり|ゆっくり|ぐっすり)できて)'
     rf'(?:よ|良|{_SHORT_FEELING_STEM})かったな[ぁあ]?\Z')
@@ -1694,7 +1707,8 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
     hope = _SHORT_MEMO_POTENTIAL_HOPE.fullmatch(line)
     if '何' not in line and (hope or _DIARY_HOPE.fullmatch(line)):
         return None if adjacent and hope and not hope['stem'] else line
-    if retain_only and (_DIARY_INTENSIFIED.fullmatch(line) or _DIARY_TIME_PASSED.fullmatch(line)):
+    if retain_only and (_DIARY_INTENSIFIED.fullmatch(line) or _DIARY_TIME_PASSED.fullmatch(line)
+                        or (standalone and _DIARY_TENTATIVE_ACTION.fullmatch(line))):
         return line
     # Keep できれば as the writer's qualification of a complete attempt.
     # Require the whole clause, with no other condition or reported voice.

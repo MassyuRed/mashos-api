@@ -54,6 +54,8 @@ def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, mo
 
 
 @pytest.mark.parametrize("tier,memo,expected", [
+    ("plus", "少し迷った。\n\nでも、自分で決めた。\nすっきりした。\n\nこれでよかった。",
+     "少し迷った。\n\nでも、自分で決めた。すっきりした。\n\nこれでよかった。"),
     ("free", "朝は怖かった。\nそれでも電車に乗った。\n\n無事に着いた。\nほっとした。",
      "朝は怖かった。それでも電車に乗った。\n\n無事に着いた。ほっとした。"),
     ("plus", "楽しかった\r\n嬉しかった\r\n　\r\nもっと話したかった\r\nまた会いたい",
@@ -80,6 +82,7 @@ def test_blank_lines_separate_complete_thoughts(saved_piece_db, monkeypatch, tie
 
 
 @pytest.mark.parametrize("memo,action", [
+    ("少し迷った。\n\n家に帰った。\nすっきりした。\n\nこれでよかった。", ""),
     ("怖かった。\n\nそれでも妹が電車に乗った。\n無事に着いた。\nほっとした。", ""),
     ("不安だった。\n\nでも、\n今日は早く帰った。\n疲れた。", ""),
     ("嫌だった。\n\nそれでもそれをした。\n帰った。\n疲れた。", ""),
@@ -96,3 +99,16 @@ def test_blank_lines_do_not_waive_source_checks(memo, action):
     source = PieceSourceSnapshot("owner", record["id"], "emlis.current_input_bundle.v1",
         "\n\n".join(filter(None, (memo, action))), saved_original_json=canonical_json_bytes(record))
     assert saved_original_literal_piece(source) is None
+
+
+@pytest.mark.parametrize("tier,memo,action,altered", [
+    ("premium", "明日は少し遅く家を出る予定。", "駅で飲み物を買った。", "少し遅く家を出た。"),
+    ("free", "明日は傘を持っていこうかな。", "", "明日は傘を持っていこう。"),
+    ("plus", "来週は上着を着て行こうかな。", "", "来週は上着を着て行きます。"),
+    ("plus", "休みなのに、もうこんな時間。", "", "休みなのに、もう夜だった。"),
+])
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_elapsed_time_and_intent_keep_their_qualification(
+        saved_piece_db, monkeypatch, tier, memo, action, altered, unchanged):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action,
+                               None if unchanged else [altered], unchanged, receive_questions=False)
