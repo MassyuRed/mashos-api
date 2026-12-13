@@ -655,6 +655,85 @@ def saved_map_source(sql_source):
     return db, rpc, other, originals, snapshot
 
 
+@pytest.mark.parametrize('answer,actual', [
+    ('先月、実際に会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('実際には会場が遠かったので、私は朗読会の司会を断った。次は参加したいです。', True),
+    ('会場が遠かったので、私は朗読会の司会を断った。', False),
+    ('実際には、会場が遠かったので、妹は朗読会の司会を断った。', False),
+    ('実際には、会場が遠かったので、私は朗読会の司会を断りたいです。', False),
+    ('実際には、会場が遠かったので、私は朗読会の司会を断った。前の話は訂正します。', False),
+    ('実際には、会場が遠かったので、私は朗読会の司会を断った。実はこれは想像です。', False),
+    ('実際には、会場が遠かったので、私は朗読会の司会を断った。次はこの説明を撤回したいです。', False),
+])
+def test_imagined_question_only_allows_an_explicit_self_report_of_a_past_choice(answer, actual):
+    snapshot = source_snapshot(3, tier='plus')
+    snapshot['members'][0]['original'].update(memo='会場が近かったので、私は朗読会の司会を引き受けた。', memo_action='')
+    snapshot['members'][2]['original'].update(memo='窓を開けた。', memo_action='')
+    _as_answer(snapshot['members'][1], answer, '司会を頼まれたとしたら、何を基準に決めますか？')
+    artifact, _, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert bool(graph['overview']['primary_structures']) is actual
+    assert bool(graph['edges']) is actual
+    if actual:
+        assert '会場が遠かったので、朗読会の司会を断りました。' in graph['overview']['primary_structures'][0]['description']
+    assert graph['nodes'][1]['explanation'] == answer
+
+
+@pytest.mark.parametrize('lane,question', [
+    ('theme', '町の行事に協力するとしたら、何を基準に役割を選びますか？'),
+    ('records', '「朝市の受付を引き受けた」と書いていましたが、次も同じ状況だったらどうしますか？'),
+])
+def test_actual_experience_inside_a_hypothetical_answer_keeps_the_wish_and_original_evidence(
+        saved_map_source, monkeypatch, lane, question):
+    db, rpc, _, originals, _ = saved_map_source
+    sql_script(db, '20261125205000_analysis_premium_structure_relations.sql')
+    tier, theme = ('plus', '人間関係') if lane == 'theme' else ('premium', None)
+    first = '日程に余裕があったので、私は朝市の受付を引き受けた。'
+    actual = '実際には、日程に余裕がなかったので、私は朝市の受付を断った。'
+    wish = '次は引き受けたいです。'
+    answer = actual + wish if lane == 'theme' else wish + actual
+    assert 'code' not in db.query('delete from public.emotions where user_id=$1 and id not in ($2,$3)',
+                                  [OWNER, originals[0]['id'], originals[1]['id']])
+    assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [first, originals[0]['id']])
+    assert 'code' not in db.query('update public.profiles set subscription_tier=$1 where id=$2', [tier, OWNER])
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    qid = str(UUID(int=873))
+    issued = db.query('''insert into public.deep_insight_questions
+        (id,user_id,lane,theme,question_text,issued_on,issued_at,question_key,text_key)
+        values ($1,$2,$3,$4,$5,(now() at time zone 'Asia/Tokyo')::date,now(),'example-question','example-text')''',
+        [qid, OWNER, lane, theme, question])
+    assert 'code' not in issued, issued
+
+    async def save_and_read():
+        saved = await rpc('deep_insight_answer', dict(p_user_id=OWNER, p_question_id=qid, p_answer_text=answer))
+        assert saved['question']['answer_text'] == answer
+        snapshot = await rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER))
+        artifact, coverage, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True)
+        graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+        axis, = graph['overview']['primary_structures']
+        edge, = graph['edges']
+        assert '日程に余裕がなかったので、朝市の受付を断りました。' in axis['description']
+        assert edge['label'] == '日程に余裕があった → 私は朝市の受付を引き受けた／日程に余裕がなかった → 私は朝市の受付を断った'
+        assert wish not in axis['description'] and question not in str(graph)
+        private = artifact.private_evidence()
+        recorded, = [row for row in private['graph']['nodes'] if row['record_refs'] == [qid]]
+        assert recorded['explanation'] == answer
+        proof, = recorded['evidence_refs']
+        assert proof['literal_sha256'] == hashlib.sha256(answer.encode()).hexdigest()
+        private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
+        text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+        rid = await rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
+            p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph, p_text=text,
+            p_start=snapshot['period_start'], p_end=snapshot['period_end']))
+        current, = (await service.read_maps(OWNER, limit=1))['items']
+        detail, = (await service.read_maps(OWNER, report_id=rid, limit=1))['items']
+        assert current['id'] == detail['id'] == rid
+        assert current['content_json']['watashiMap'] == detail['content_json']['watashiMap'] == graph
+        assert current['content_text'] == detail['content_text'] == text
+
+    asyncio.run(save_and_read())
+
+
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):
     import analysis_model_source as sources
     from unittest.mock import AsyncMock

@@ -774,7 +774,7 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
-    if (_CHOICE_END.search(anchor.quote) and not suffix.strip()
+    if ((_CHOICE_END.search(anchor.quote) or _options_question(anchor.quote)) and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
         return True
     if _practice_or_difficulty(anchor.quote):
@@ -842,7 +842,7 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    choice = _CHOICE_END.search(anchor.quote)
+    choice = _CHOICE_END.search(anchor.quote) or _options_question(anchor.quote)
     if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
@@ -904,6 +904,15 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 if anchor is None or _state_reason_question(anchor) is None:
                     return "quote_unbound"
                 quote = anchor.quote
+            # A plan may point only at the last option. Restore both
+            # literal alternatives and their unresolved tense, never infer one.
+            if _CURRENT_HESITATION.search(quote) or _PAST_HESITATION.search(quote):
+                prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1].lstrip()
+                if prefix and _options_question(prefix + quote):
+                    anchor = _bind_anchor(selected, prefix + quote)
+                    if anchor is None or _state_reason_question(anchor) is None:
+                        return "quote_unbound"
+                    quote = anchor.quote
             if _practice_or_difficulty(quote):
                 # Keep the condition in the same sentence even if the planner
                 # only cites the final predicate. Never invent a subject or
@@ -1028,6 +1037,21 @@ def _difficulty_reason(quote):
 _HESITATION = r"か(?:どうか)?[、,， ]*(?:まだ|少し|ちょっと|ずっと|今も)?迷"
 _PAST_HESITATION = re.compile(_HESITATION + r"(?:った|いました|ってい?(?:た|ました))\Z")
 _CURRENT_HESITATION = re.compile(_HESITATION + r"ってい?(?:る|ます)\Z")
+_NAMED_OPTIONS = re.compile(
+    r"[^。！？、，,「」]{1,32}[うくぐすつぬぶむるい]か[、，,]\s*"
+    r"[^。！？、，,「」]{1,32}[うくぐすつぬぶむるい]")
+_OPTIONS_NOW = "どちらを選ぶか、どんな点で迷っていますか？"
+_OPTIONS_THEN = "どちらを選ぶか、どんな点で迷いましたか？"
+
+
+def _options_question(quote):
+    match = _CURRENT_HESITATION.search(quote) or _PAST_HESITATION.search(quote)
+    if match and _NAMED_OPTIONS.fullmatch(quote[:match.start()]):
+        return _OPTIONS_NOW if match.re is _CURRENT_HESITATION else _OPTIONS_THEN
+    return None
+
+
+
 _REGRET_END = re.compile(r"(?:こと|の)を後悔(?:してい?(?:る|た|ます|ました)|した|しました)\Z")
 _UNCHECKED_REPLY = re.compile(
     r"(?:予定|都合)を(?:確認せずに?|確認しないで|確かめ(?:ないで|ずに?))[、,， ]*(?:すぐに?|その場で)?"
@@ -1086,6 +1110,8 @@ def _state_reason_question(anchor):
         return choice_question
     if _REGRET_END.search(quote):
         return _REPLY_QUESTION if _UNCHECKED_REPLY.search(quote) else _REGRET_QUESTION
+    if options := _options_question(quote):
+        return options
     if _PAST_HESITATION.search(quote):
         return "そのとき、どんな理由で迷いましたか？"
     if _CURRENT_HESITATION.search(quote):
@@ -1973,7 +1999,8 @@ async def generate_question(prepared, sources, *, material, generate):
         citation, _, body = question.partition(_CITATION_JOIN)
         reading = {"citation": citation[1:], "body": body, "material": prepared}
     if (plan.is_record_reason and not plan.condition
-            and question.endswith(("どんな理由で迷っていますか？", "そのとき、どんな理由で迷いましたか？"))
+            and question.endswith(("どんな理由で迷っていますか？", "そのとき、どんな理由で迷いましたか？",
+                                   _OPTIONS_NOW, _OPTIONS_THEN))
             and _display_citation_matches(question, plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote,
                    "body": question.partition(_CITATION_JOIN)[2], **reading}

@@ -1284,6 +1284,15 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "music", "change"): "何をきっかけに、音楽を止めて静かに過ごしたくなりますか？",
     ("これからのこと", "revisit", "priority"): "再挑戦するかどうか、何を決め手にしますか？",
     ("これからのこと", "community", "cue"): "参加を決める前に、その集まりについて何を知っておきたいですか？",
+    ("人間関係", "borrow", "priority"): "貸すかどうかの決め手は何ですか？",
+    ("自分の価値観", "useful_gift", "priority"): "どちらを優先するか、何を決め手にしますか？",
+    ("自分の価値観", "spare_time", "priority"): "誰のために時間を使うか、何を決め手にしますか？",
+    ("仕事・学び", "shift", "priority"): "その日の出勤を引き受けるかどうか、何が決め手になりますか？",
+    ("仕事・学び", "finish", "priority"): "進め方と結果のどちらを先に振り返るか、何が決め手になりますか？",
+    ("日々の過ごし方", "messages", "priority"): "すぐに返事をするか、後にするかの決め手は何ですか？",
+    ("日々の過ごし方", "food", "priority"): "初めての料理を注文するかどうか、何が決め手になりますか？",
+    ("これからのこと", "several_goals", "priority"): "最初に取りかかるものを選ぶ決め手は何ですか？",
+    ("これからのこと", "trial", "priority"): "自分に合うかを見極めるために、どんな点を一番重視しますか？",
 }
 
 
@@ -1468,6 +1477,10 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("仕事・学び", "tools", "change"),
     ("日々の過ごし方", "messages", "change"),
     ("これからのこと", "community", "cue"),
+    ("人間関係", "borrow", "priority"),
+    ("仕事・学び", "shift", "priority"),
+    ("日々の過ごし方", "food", "priority"),
+    ("これからのこと", "trial", "priority"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
