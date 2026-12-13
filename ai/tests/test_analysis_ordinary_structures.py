@@ -2148,3 +2148,126 @@ def test_recorded_context_does_not_mistake_a_wish_to_talk_with_someone_for_repor
         node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
         assert node['context'] == ['選んだ理由', thought]
         assert thought in comparison
+
+
+@pytest.mark.parametrize('notes', [
+    (('みんなと歌いたかった。', '合唱練習に参加した。'), ('喉が痛かった。', '合唱練習を休んだ。')),
+    (('発表を聞きたかった。', '研究会に出席した。'), ('出張の予定があった。', '研究会を欠席した。')),
+    (('別の予定があった。', '打ち合わせに出なかった。'), ('直接説明したかった。', '打ち合わせに出た。')),
+    (('運動したかった。', '体育館に行った。'), ('疲れていた。', '体育館まで行かなかった。')),
+    (('体を動かしたかった。', 'ヨガ教室へ行った。'), ('予定があった。', 'ヨガ教室に行かなかった。')),
+    (('写真を見せたかった。', '写真部の集まりに参加した。'), ('外せない用事があった。', '写真部の集まりへの参加を見送った。')),
+    (('前から気になっていた。', '研修に参加しました。'), ('仕事が忙しかった。', '研修は欠席しました。')),
+    (('予定があった。', '読書会に参加しなかった。'), ('最初の作品が気になっていた。', '読書会に参加した。')),
+    (('早く寝たかった。', 'テニスをしなかった。'), ('体を動かしたかった。', 'テニスをした。')),
+    (('心配になった。', '母に連絡をした。'), ('時間がなかった。', '母に連絡しなかった。')),
+])
+def test_parallel_action_preserves_the_written_verb_and_its_own_thought(notes):
+    saved = _choices_for_view('recorded_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    assert '理由' not in text + detail
+    for thought, action in notes:
+        node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
+        assert node['context'] == ['一緒に書いたこと', thought[:-1]]
+        assert node['explanation'] == thought + action
+        assert f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」' in text
+        assert f'「{action[:-1]}」' in plus['edges'][0]['explanation']
+
+
+@pytest.mark.parametrize('separate', [True, False])
+@pytest.mark.parametrize('notes', [
+    (('音楽を聴きたかったから', '演奏会へ行った。'), ('頭が痛かったので', '演奏会には行かなかった。')),
+    (('仲間に会いたかったけど、足が痛かったから', '早朝練習を休んだ。'),
+     ('足が痛かったけど、仲間に会いたかったから', '早朝練習に参加した。')),
+    (('発表を聞きたかったけど、出張の予定があったので', '研究会を欠席した。'),
+     ('発表を聞きたかったけど、予定が空いたので', '研究会に参加した。')),
+])
+def test_parallel_action_preserves_the_explicit_reason_and_any_competing_wish(notes, separate):
+    saved = _choices_for_view('recorded_context', notes if separate else tuple(t + '、' + a for t, a in notes))
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    for thought, action in notes:
+        node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
+        assert node['context'] == ['選んだ理由', thought]
+        assert node['explanation'] == thought + '、' + action
+        assert thought in text
+        assert thought.split('、')[-1][:-2] in detail and action[:-1] in detail
+
+
+@pytest.mark.parametrize('notes', [
+    (('疲れていた。', '散歩した。'), ('外の空気を吸いたかった。', '散歩した。')),
+    (('みんなと歌いたかった。', '合唱練習に参加した。'), ('喉が痛かった。', '合唱練習に参加した。')),
+    (('目が疲れていた。', '小説を読みました。'), ('続きが気になった。', '小説を読んだ。')),
+    (('運動したかったけど、足が痛かった。', '体育館に行かなかった。'),
+     ('運動したかったけど、別の予定があった。', '体育館に行かなかった。')),
+    (('発表を聞きたかった。', '研究会を欠席した。'), ('出張の予定があった。', '研究会を欠席した。')),
+    (('心配になった。', '母に連絡をした。'), ('声を聞きたかった。', '母に連絡をした。')),
+])
+def test_repeated_context_same_action_two_distinct_notes_no_inferred_motives(notes):
+    saved = _choices_for_view('recorded_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    assert plus['edges'][0]['label'] == '同じ行動を取った二つの場面'
+    assert {n['title'] for n in plus['nodes']} == {t[:-1] for t, _ in notes}
+    assert all(not n['context'] for n in plus['nodes'])
+    assert '理由' not in text + detail
+    for thought, action in notes:
+        node, = [n for n in premium['nodes'] if n['context'] == ['一緒に書いたこと', thought[:-1]]]
+        assert node['title'] == action[:-1] and node['explanation'] == thought + action
+        assert thought[:-1] in text and thought[:-1].split('、')[-1] in detail
+    assert (plus, text) == map_projection_for_plan(saved, 'plus')
+
+
+def _recorded_pairs(notes):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(len(notes), tier='plus')
+    for row, (thought, action) in zip(snapshot['members'], notes, strict=True):
+        row['original'].update(memo=thought, memo_action=action, category=['趣味'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = [dict(node_id=f"n{f['field']}", perspective='SELF',
+                  units=[dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=f['field'], quote=f['text'])])])
+             for f in material['fields']]
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('recorded_context'))
+    return [e for e in entries if e['connection']]
+
+
+@pytest.mark.parametrize('thought,action', [
+    ('時間がなかった。', '別の研究会を欠席した。'),
+    ('時間がなかった。', '研究会の会場まで行かなかった。'),
+    ('時間がなかった。', '研究会に出席しなかったらしい。'),
+    ('時間がなかった。', '研究会を欠席する予定だ。'),
+    ('時間がなかった。', '研究会を欠席しなかった。'),
+    ('時間がなかった。', '研究会に参加しなかったと聞いた。'),
+    ('時間がなかった。', '兄が研究会を欠席した。'),
+    ('太郎が疲れていた。', '研究会を欠席した。'),
+    ('もし疲れていた。', '研究会を欠席した。'),
+    ('私は発表を聞きたい。', '研究会に参加しました。'),
+    ('発表を聞きたかった。', '研究会に参加した。'),
+])
+def test_parallel_action_only_compares_complete_self_reports_with_distinct_contexts(thought, action):
+    assert not _recorded_pairs((('発表を聞きたかった。', '研究会に参加した。'), (thought, action)))
+
+
+def test_repeated_context_does_not_displace_a_distinct_choice_in_a_later_record():
+    pair, = _recorded_pairs((('発表を聞きたかった。', '研究会に参加した。'),
+                             ('仲間に会いたかった。', '研究会に参加した。'),
+                             ('時間がなかった。', '研究会を欠席した。')))
+    assert pair['connection'][1] == '行動と一緒に書いたこと'
+    assert {s[1] for s in pair['scenes']} == {'研究会に参加した', '研究会を欠席した'}
+
+
+@pytest.mark.parametrize('plain,polite', [
+    ('心配になった。', '心配になりました。'),
+    ('時間があった。', '時間がありました。'),
+    ('時間がなかった。', '時間がありませんでした。'),
+    ('疲れていた。', '疲れていました。'),
+])
+def test_repeated_context_does_not_compare_a_change_of_register(plain, polite):
+    assert not _recorded_pairs(((plain, '散歩した。'), (polite, '散歩しました。')))

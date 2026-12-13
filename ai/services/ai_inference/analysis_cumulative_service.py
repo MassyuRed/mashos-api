@@ -1940,7 +1940,7 @@ def _map_refresh_queue_enabled():
         os.getenv('ASTOR_WORKER_QUEUE_ENABLED', 'false').strip().lower() in {'1', 'true', 'yes', 'y', 'on'})
 
 
-async def _new_map_material_after(owner, end):
+async def _new_map_material_after(owner, end, *, started_at=None):
     """Recover a missed enqueue on a paid view. Never load a memo or an answer.
 
     A saved input can outlive its background enqueue. A failed analysis only
@@ -1966,6 +1966,13 @@ async def _new_map_material_after(owner, end):
     until = datetime.now(timezone.utc)
     if after is None or after >= until:
         return False
+    # A save can succeed after the worker has read its input, while the
+    # separate "dirty" signal fails. Looking only after the failure would
+    # permanently lose that save. The claim bounds the earliest snapshot.
+    # A subsequent attempt has a later claim and cannot loop on this input.
+    began = stamp(started_at)
+    if began is not None and began < after:
+        after = began
 
     async def changed(table, clock):
         via_thread = table == 'emlis_thread_events'
@@ -2003,7 +2010,7 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
     from supabase_client import sb_get
     include_reason = for_automatic_refresh or include_analysis_outcome
     response = await sb_get(f'/rest/v1/{JOBS_TABLE}', params={
-        'select': ('status,job_type,last_error,finished_at' if for_automatic_refresh else
+        'select': ('status,job_type,last_error,started_at,finished_at' if for_automatic_refresh else
                    'status,job_type,last_error' if include_reason else 'status,job_type'),
         'user_id': 'eq.' + owner,
         'job_key': 'eq.myprofile_latest_refresh:' + owner, 'limit': '1'}, timeout=3.0)
@@ -2023,7 +2030,8 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
                 if for_automatic_refresh:
                     if reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                         return None
-                    if reason == NO_ACCEPTED_MAP_STRUCTURE and await _new_map_material_after(owner, row.get('finished_at')):
+                    if reason == NO_ACCEPTED_MAP_STRUCTURE and await _new_map_material_after(
+                            owner, row.get('finished_at'), started_at=row.get('started_at')):
                         return None
             if status in {'queued', 'running', 'failed'}:
                 return status

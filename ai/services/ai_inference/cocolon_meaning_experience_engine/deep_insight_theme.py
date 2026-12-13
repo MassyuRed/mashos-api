@@ -1112,6 +1112,31 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "disagreement", "change"): "どんな様子なら、話し合いをいったん休もうと思いますか？",
+    ("人間関係", "personal_topic", "change"): "どんな場合に、話すのをもう少し待とうと思いますか？",
+    ("人間関係", "cancel", "first_action"): "相手への連絡では、最初に何を伝えますか？",
+    ("人間関係", "feedback", "first_action"): "まずどんな言葉で話を切り出しますか？",
+    ("人間関係", "thanks", "outcome"): "相手のどんな反応を見たら、感謝の気持ちが伝わったと思えますか？",
+    ("自分の価値観", "outside_expectations", "outcome"): "あとで振り返って、自分で決めたと思えるのはどんな場合ですか？",
+    ("自分の価値観", "giving_credit", "priority"): "誰のどんな働きに触れるか、何を基準に選びますか？",
+    ("自分の価値観", "public_private", "outcome"): "何があれば、あとから振り返ってもその選択でよかったと思えますか？",
+    ("自分の価値観", "risk", "priority"): "どちらを選ぶか、何が決め手になりますか？",
+    ("自分の価値観", "ownership", "priority"): "その勧めを受け入れるかどうか、何が決め手になりますか？",
+    ("仕事・学び", "question", "first_action"): "疑問を解くために、その場でまず何をしますか？",
+    ("仕事・学び", "sources", "cue"): "自分の課題にも使える手順かどうか、資料のどこを確かめますか？",
+    ("仕事・学び", "collaboration", "cue"): "担当を決める前に、メンバーに何を聞いておきたいですか？",
+    ("仕事・学び", "review", "change"): "今の復習のやり方を変えようと思うきっかけは何ですか？",
+    ("仕事・学び", "error", "priority"): "直すところがいくつかあれば、何を目安に順番を決めますか？",
+    ("日々の過ごし方", "meal", "first_action"): "作り始める前に、まず何を準備しますか？",
+    ("日々の過ごし方", "housework", "first_action"): "取りかかりやすくするために、最初に何を用意しますか？",
+    ("日々の過ごし方", "screen", "boundary"): "今日はもう見るのをやめようと決める目安は何ですか？",
+    ("日々の過ごし方", "quiet_time", "outcome"): "一人で過ごしたあと、自分にどんな変化があれば休めたと感じますか？",
+    ("日々の過ごし方", "commute", "change"): "道の途中で、何をきっかけに寄り道したくなりますか？",
+    ("これからのこと", "first_step", "first_action"): "具体的には何から始めたいですか？",
+    ("これからのこと", "first_step", "outcome"): "やってみて、どんな手応えがあればこの始め方でよかったと思えますか？",
+    ("これからのこと", "trial", "outcome"): "体験してみて、どんなことから自分に合っていると感じますか？",
+    ("これからのこと", "uncertainty", "priority"): "どの準備を先に進めるか、何を目安に決めますか？",
+    ("これからのこと", "new_role", "first_action"): "気になる役割を具体的に思い描くために、まず何をしてみますか？",
     ("人間関係", "new_people", "priority"): "最初の話題を選ぶ手がかりは何ですか？",
     ("人間関係", "group", "cue"): "参加する人たちの都合について、先に何を聞いておきたいですか？",
     ("人間関係", "new_people", "boundary"): "自分のことを、どこまでなら話せそうですか？",
@@ -1357,6 +1382,11 @@ THEME_REDUNDANT_BODIES = {
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "cancel", "first_action"),
+    ("自分の価値観", "risk", "priority"),
+    ("仕事・学び", "question", "first_action"),
+    ("日々の過ごし方", "screen", "boundary"),
+    ("これからのこと", "uncertainty", "priority"),
     ("人間関係", "introduce", "boundary"),
     ("自分の価値観", "competing_commitments", "cue"),
     ("仕事・学び", "transfer", "boundary"),

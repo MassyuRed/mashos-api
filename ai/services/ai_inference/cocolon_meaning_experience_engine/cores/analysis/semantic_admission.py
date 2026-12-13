@@ -8057,7 +8057,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         return
     from analysis_merge_wire import legacy_messages, prepare_messages
     from .ordinary_choice_evidence import (_ACTION_APPRAISAL, _AVAILABILITY_REASON, _REPLY_REASON, _DAILY_REASON, _WANT_LINK, _EVENT_STATE,
-                                           _CONTEXT_EDGE, _COMPETING_EDGE, _context_parts, _FORECAST, _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
+                                           _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _context_parts, _FORECAST,
+                                           _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
 
     nodes = _semantic_v4_join(plan, bodies)
@@ -8165,7 +8166,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     # An extra pass is useful only when two records can each supply an
     # independent complete action alongside a thought.
     if len({f['record'] for f in material['fields'] if f['field_path'] == 'memo_action'
-            or re.search(r'。 *[^。]|けど|けれど|が[、，,]', f['text'])}) >= 2:
+            or re.search(r'。 *[^。]|けど|けれど|が[、，,]', f['text'])
+            or _DAILY_REASON.match(f['text'])}) >= 2:
         # A complete entry can be awaiting qualification review in NODES.
         # Preview it only to select the RELATIONS prompt. Final admission
         # uses reviewed units and still excludes any unresolved reading.
@@ -8174,7 +8176,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         contexts = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written | possible_contexts,
             **_ordinary_reading_options('recorded_context'))
-        if not any(item['connection'] and item['connection'][1] in (_CONTEXT_EDGE, _COMPETING_EDGE) for item in contexts):
+        if not any(item['connection'] and item['connection'][1] in (_CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE)
+                   for item in contexts):
             contexts = []
     if not (contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
             or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete or linked or answered or replies or daily or repeated):
@@ -8228,10 +8231,12 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     experience_guidance = ((action_guidance if actions != paired else '')
                            + '両欄に同じ行動が明記されているときは、行動の共通点と、本人が言葉にした感じ方の違いを比べます。'
                              '本人が感じ方に添えた時刻を行動の時刻と決めず、理由や順序を補いません。')
+    context_guidance = ('行動が同じ場合も異なる場合も、各記録にある思考と行動を組にして比べます。'
+                        if any(c['connection'] and c['connection'][1] == _REPEATED_CONTEXT_EDGE for c in contexts)
+                        else '同じ行動をした場面としなかった場面では、各記録にある思考と行動を組にして比べます。')
     for reading, admitted, guidance in (
         ('recorded_context', contexts and contexts != repeated,
-         '同じ行動をした場面としなかった場面では、各記録にある思考と行動を組にして比べます。'
-         '理由が書かれていないときは因果を補いません。二つの事情が重なった場合、どちらを理由にしたと本人が書いたかを確かめます。'),
+         context_guidance + '理由が書かれていないときは因果を補いません。二つの事情が重なった場合、どちらを理由にしたと本人が書いたかを確かめます。'),
         ('shared_action', repeated and repeated != daily,
          '同じ行動を二度記録していても、本人が書いた理由を場面ごとに区別します。'
          '本人の回答も、実際にしたことと理由が明記された範囲で比べます。問いの文面は根拠にしません。'),
