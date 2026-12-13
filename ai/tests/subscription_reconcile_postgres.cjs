@@ -117,12 +117,36 @@ async function checkStripePlans(db, migrations, begin, reconcile, access) {
 
     await db.exec("RESET ROLE");
     await db.exec(fs.readFileSync(path.join(migrations, "20261212133000_emlis_stripe_web_plan_entitlements.sql"), "utf8"));
+    const contract = async () => (await db.query(`SELECT oid, proowner, proacl::text, prosecdef, proconfig::text,
+        pg_get_function_arguments(oid) AS args FROM pg_proc
+        WHERE pronamespace = 'public'::regnamespace AND proname = 'emlis_stripe_apply_subscription'`)).rows;
+    const original = await contract();
+    assert.equal(original.length, 1);
+    await db.exec(fs.readFileSync(path.join(migrations, "20261213062000_emlis_stripe_require_paid_period.sql"), "utf8"));
+    assert.deepEqual(await contract(), original);
     await db.exec("SET ROLE service_role");
     assert.deepEqual((await db.query("SELECT plan_code FROM public.emlis_stripe_subscriptions WHERE subscription_id = $1", [plus.subscription])).rows,
         [{plan_code: "plus"}]);
     assert.deepEqual(await settlement("evt_plus_old_api_after_migration", plus), {status: "ok", subscription_tier: "plus"});
     assert.deepEqual(await settlement("evt_wrong_plan", {...plus, plan: "premium"}), {status: "ownership_conflict"});
     assert.deepEqual(await reserve(testOwner, false, "price_plus"), {...legacyCheckout, include_checkout_key: false});
+
+    // A cancellation date can shorten a verified paid period, never create one.
+    // Use the same owner for independent live and sandbox fixture customers.
+    const unpaid = {user: testOwner, customer: "cus_unpaid", subscription: "sub_unpaid",
+        plan: "plus", price: "price_plus", paid: null, cancelAt: "2099-01-01T00:00:00Z"};
+    const checkout = await reserve(testOwner, true, unpaid.price, unpaid.plan);
+    assert.equal(checkout.status, "ok");
+    unpaid.checkoutKey = checkout.key;
+    assert.deepEqual(await bind(testOwner, true, unpaid.customer), {status: "ok"});
+    for (const status of ["active", "past_due"]) {
+        assert.deepEqual(await settlement("evt_unpaid_" + status, {...unpaid, status}),
+            {status: "ok", subscription_tier: "free"});
+        assert.deepEqual(await access(testOwner), {tier: "free", read_allowed: false, write_allowed: false});
+        assert.deepEqual((await db.query(`SELECT status, expires_at, auto_renew
+            FROM public.subscription_entitlements WHERE store = 'stripe' AND store_ref = $1`,
+            [unpaid.subscription])).rows, [{status: "pending", expires_at: null, auto_renew: false}]);
+    }
 
     const premiumCheckout = await reserve(premiumOwner, true, "price_premium", "premium");
     assert.equal(premiumCheckout.status, "ok");
@@ -147,6 +171,8 @@ async function checkStripePlans(db, migrations, begin, reconcile, access) {
     assert.deepEqual(await settlement("evt_wrong_reservation", {checkoutKey: replacedCheckout.key}), {status: "ownership_conflict"});
     assert.deepEqual(await settlement("evt_premium_pending", {status: "incomplete", paid: null, checkoutKey: premiumCheckout.key}),
         {status: "ok", subscription_tier: "free"});
+    assert.deepEqual(await settlement("evt_premium_unconfirmed", {paid: null, cancelAt: "2099-01-01T00:00:00Z"}),
+        {status: "ok", subscription_tier: "free"});
     assert.deepEqual(await settlement("evt_premium_paid"), {status: "ok", subscription_tier: "premium"});
     assert.deepEqual(await settlement("evt_premium_paid"), {status: "duplicate"});
     assert.deepEqual(await settlement("evt_reservation_reused", {subscription: "sub_other", checkoutKey: premiumCheckout.key}),
@@ -156,10 +182,16 @@ async function checkStripePlans(db, migrations, begin, reconcile, access) {
     assert.deepEqual(await call("emlis_stripe_begin_account_delete", [premiumOwner]), {status: "billing_active"});
 
     const beforeCancel = await begin();
+    // A later event with no new invoice must retain the previously paid period.
+    assert.deepEqual(await settlement("evt_premium_no_new_invoice", {paid: null, cancelAt: "2100-01-01T00:00:00Z"}),
+        {status: "ok", subscription_tier: "premium"});
+    assert.deepEqual((await db.query(`SELECT expires_at = '2099-01-01T00:00:00Z' AS preserved
+        FROM public.subscription_entitlements WHERE store_ref = 'sub_premium'`)).rows, [{preserved: true}]);
     assert.deepEqual(await settlement("evt_premium_period_end", {cancelAt: "2098-01-01T00:00:00Z"}),
         {status: "ok", subscription_tier: "premium"});
-    const cancelled = await db.query("SELECT status FROM public.subscription_entitlements WHERE store_ref = 'sub_premium'");
-    assert.deepEqual(cancelled.rows, [{status: "cancelled"}]);
+    const cancelled = await db.query(`SELECT status, auto_renew, expires_at = '2098-01-01T00:00:00Z' AS capped
+        FROM public.subscription_entitlements WHERE store_ref = 'sub_premium'`);
+    assert.deepEqual(cancelled.rows, [{status: "cancelled", auto_renew: false, capped: true}]);
     // After the reserved checkout is gone, renewals are still bound to the original tier and price.
     await db.exec("RESET ROLE");
     await db.query("UPDATE public.emlis_stripe_customers SET checkout_price_id = NULL WHERE user_id = $1", [premiumOwner]);
