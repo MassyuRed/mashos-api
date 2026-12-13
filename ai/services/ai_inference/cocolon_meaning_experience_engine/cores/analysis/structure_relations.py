@@ -97,7 +97,7 @@ def choice_evidence_fields(material):
             or field['record'] not in imagined_records]
 
 
-_PAST_OCCASION = r"(?:初回|前回|先週|先月|去年|昨年|昨日|先日)"
+_PAST_OCCASION = r"(?:初回|前回|先週|先月|去年|昨年|昨日|先日|一昨日|昨夜|先々週|先々月)"
 _ACTUAL_EVENT_INTRO = re.compile(
     # Match the full introduction before the shorter 実際に. It describes
     # the example, and must not become part of the reason in the diagram.
@@ -105,20 +105,23 @@ _ACTUAL_EVENT_INTRO = re.compile(
     rf"|(?:実際に(?:は|{_PAST_OCCASION}は)?|実際は|実際の経験では|私の実体験では)[、，,]?"
     rf"|{_PAST_OCCASION}は?[、，,]実際に[、，,]?)")
 _EXPERIENCE_SUBJECT = r"(?:私|わたし|僕|ぼく|自分|俺)は"
+_DATED_EVENT = re.compile(
+    rf"^{_PAST_OCCASION}(?:は?[、，,]\s*|は(?![ず])|(?={_EXPERIENCE_SUBJECT}))")
+_INVENTED_SCENE = re.compile(r"架空|仮想|想像|仮定の(?:場面|状況)")
 _EXPERIENCE_CAUSE = r"[^。、，,]{2,90}(?:ので|から|ため)[、，,]"
 _EXPERIENCE_ACT = re.compile(
     rf"(?:(?P<opening>{_EXPERIENCE_SUBJECT}[、，,]))?{_EXPERIENCE_CAUSE}"
     rf"(?(opening)|{_EXPERIENCE_SUBJECT}[、，,]?)(?P<action>[^。、，,]{{2,80}}。?)")
 _EXPERIENCE_WISH = re.compile(
-    r'(?:次は|次回は|今後は|これからは)[、，,]?[^。！？!?「」『』\r\n]{1,80}'
+    r'(?:次|次回|今度|今後|これから|来週|来月|来年)[はも][、，,]?[^。！？!?「」『』\r\n]{1,80}'
     r'(?:[てで]み|し|[一-鿿々][いきぎしちにびみりえけげせてでねべめれ])'
     r'(?P<ending>たい|たくない)(?:です|と思います|と思っています)?。?')
 
 
-def explicit_experience_passage(field):
-    """A marked past event can answer a hypothetical question by example.
+def explicit_experience_passage(field, *, ordinary=False, question=''):
+    """Read a first-person choice separately from a subsequent wish.
 
-    Return the event to read and the complete passage the plan must cite.
+    Return the event and the complete passages that can witness that event.
     Only the event may explain a choice. Keep a separate future wish in the
     original answer, and never discard a qualification, retraction or quote.
     """
@@ -153,9 +156,16 @@ def explicit_experience_passage(field):
             parts.remove(wish.string)
     statement = ''.join(parts)
     intro = _ACTUAL_EVENT_INTRO.match(statement)
-    if not intro or not source_context_allows_finite_hints(statement):
+    if not intro and (ordinary or (question and not _INVENTED_SCENE.search(question))):
+        intro = _DATED_EVENT.match(statement)
+    # Ordinary questions already accept an unmarked completed choice. The
+    # same choice must survive a separate wish. An imagined question still
+    # needs a reference to an actual experience or a specific past occasion.
+    if not intro and (not ordinary or statement == text):
         return None
-    event = statement[intro.end():]
+    if not source_context_allows_finite_hints(statement):
+        return None
+    event = statement[intro.end():] if intro else statement
     if len(parts) == 2:
         # A complete first-person choice may be explained in the next
         # sentence. Let the existing choice reader verify the action and
@@ -167,7 +177,7 @@ def explicit_experience_passage(field):
                 or _NONACTUAL_TIME.search(trailing['action'][actor.end():])
                 or _NONACTUAL_TIME.search(trailing['condition'])):
             return None
-        return event, passage
+        return event, (passage,)
     # 私は、<reason>ので、<action> and <reason>ので、私は<action>
     # both identify the author. Preserve the full clause for the choice parser.
     match = _EXPERIENCE_ACT.fullmatch(event)
@@ -175,7 +185,9 @@ def explicit_experience_passage(field):
             or _NONACTUAL_TIME.search(event[len(match['opening'] or ''):])
             or _NONACTUAL_TIME.search(match['action'])):
         return None
-    return event, passage
+    # When choice and reason are together, either the full answer or
+    # that first sentence can be selected. The wish alone cannot.
+    return event, ((text, statement) if statement != text and text.startswith(statement) else (text,))
 
 
 _PAST_RETROSPECTIVE_QUESTION = re.compile(

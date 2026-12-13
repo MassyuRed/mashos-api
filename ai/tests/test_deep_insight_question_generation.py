@@ -3128,6 +3128,38 @@ def test_ask_for_a_decision_reason_only_if_the_next_sentence_leaves_it_open(tail
     assert bool(result.candidate) is not known
 
 
+@pytest.mark.parametrize("quote,body", [
+    ("町内会の受付をその場で引き受けた", "その場で引き受けたとき、何が決め手になりましたか？"),
+    ("土曜の当番をすぐに断りました", "すぐに断ったとき、何が決め手になりましたか？"),
+    ("参加の返事は保留中です", "返事を保留しているのは、どんな理由からですか？"),
+    ("町内会の係への返答を保留している", "返答を保留しているのは、どんな理由からですか？"),
+    ("係の依頼への返事がまだできていない", "返事ができずにいるのは、どんな事情からですか？"),
+    ("手伝いの依頼にまだ返事をしていません", "返事をしていないのは、どんな事情からですか？"),
+    ("旅行の誘いへの返信を待ってもらっている", "返信を待ってもらっているのは、どんな理由からですか？"),
+    ("会食の誘いにすぐには返事ができなかった", "どんな事情で、すぐには返事ができなかったのですか？"),
+    ("その場では誘いを断れなかった", "どんな事情で、その場では断れなかったのですか？"),
+])
+def test_reply_circumstances_and_timing_do_not_imply_a_later_decision(quote, body):
+    plan = ask(quote=quote)
+    result, calls = run(material(source(quote + "。")), plan, "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert calls[-1][1]["citation"] == quote and calls[-1][1]["body"] == body
+    assert not run(material(source("先輩は" + quote + "。")), plan)[0].candidate
+    assert not run(material(source(quote + "。先約があったからです。")), plan)[0].candidate
+    assert not run(material(source(quote + "。")), plan, reading={"verdict": "reject"})[0].candidate
+
+
+@pytest.mark.parametrize("clip,full", [
+    ("誘いを断れなかった", "その場では誘いを断れなかった"),
+    ("返事を保留している", "朝市の手伝いについて返事を保留している"),
+    ("その場で断った", "朝市の手伝いをその場で断った"),
+])
+def test_a_reply_clip_keeps_the_named_request_and_timing(clip, full):
+    result, _ = run(material(source(full + "。")), ask(quote=clip))
+    assert result.candidate.text.startswith(f"「{full}」")
+    assert not run(material(source(full + "とは言っていない。")), ask(quote=clip))[0].candidate
+
+
 def test_a_partial_statement_is_not_a_decision_or_a_negative_wish():
     for quote, rest in (("参加することにした", "とはまだ言っていない。"),
                         ("もう家に帰りたくない", "と弟が言った。")):

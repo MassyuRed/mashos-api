@@ -1323,6 +1323,16 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "shopping", "change"): "どんな場合に、その場では買わずに考え直すことにしますか？",
     ("これからのこと", "first_step", "boundary"): "最初はどこまでなら無理なく取り組めそうですか？",
     ("これからのこと", "support", "cue"): "協力を頼む前に、相手にどんなことを確かめておきたいですか？",
+    ("人間関係", "favors", "boundary"): "どこまでなら自分で無理なく引き受けられますか？",
+    ("人間関係", "group_entry", "outcome"): "周りの人とどんなやり取りができると、自然に輪に入れたと感じますか？",
+    ("自分の価値観", "money", "change"): "どんなときに、使い道ごとに決めた金額を見直しますか？",
+    ("自分の価値観", "privacy", "boundary"): "日記に書いたどんなことなら、人に見せてもいいと思いますか？",
+    ("仕事・学び", "error", "outcome"): "直したあと、何が確認できれば提出に進めますか？",
+    ("仕事・学び", "routine", "first_action"): "まずどんな準備から始めますか？",
+    ("日々の過ごし方", "sleep", "first_action"): "朝の支度で、前の晩に済ませておきたいのは何ですか？",
+    ("日々の過ごし方", "messages", "cue"): "返事をする前に、届いたメッセージのどんな点を確かめますか？",
+    ("これからのこと", "support", "priority"): "一人で続けるより、誰かに協力を頼もうと思う決め手は何ですか？",
+    ("これからのこと", "tradition", "first_action"): "一年目に向けて、まずどんな準備をしますか？",
 }
 
 
@@ -1525,6 +1535,10 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("自分の価値観", "repair", "boundary"),
     ("日々の過ごし方", "shopping", "boundary"),
     ("これからのこと", "first_step", "boundary"),
+    ("人間関係", "group_entry", "outcome"),
+    ("自分の価値観", "money", "change"),
+    ("仕事・学び", "error", "outcome"),
+    ("これからのこと", "support", "priority"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

@@ -671,6 +671,14 @@ def saved_map_source(sql_source):
 @pytest.mark.parametrize('answer,actual', [
     ('先月、実際に会場が遠かったので、私は朗読会の司会を断った。', True),
     ('先月、実際に私は、会場が遠かったので、朗読会の司会を断った。', True),
+    ('先週は、会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('先月、私は朗読会の司会を断りました。会場が遠かったからです。', True),
+    ('昨日私は朗読会の司会を断った。会場が遠かったからです。', True),
+    ('昨日は、会場が遠かったので、私は朗読会の司会を断った。来月は引き受けたいです。', True),
+    ('先週は、会場が遠かったので、妹は朗読会の司会を断った。', False),
+    ('先週は、会場が遠かったので、私は朗読会の司会を断ろうと思った。', False),
+    ('先月、私は朗読会の司会を断ったつもりです。会場が遠かったからです。', False),
+    ('来月、私は朗読会の司会を断った。会場が遠かったからです。', False),
     ('実際には、会場が遠かったので、僕は、朗読会の司会を断った。', True),
     ('実際には、会場が遠かったので、自分は朗読会の司会を断った。', True),
     ('実際に私は、会場が遠かったので、後輩が朗読会の司会を断った。', False),
@@ -800,6 +808,37 @@ def test_experience_before_a_wish_requires_both_complete_sentences_and_an_unqual
         assert '会場が遠かったので、朗読会の司会を断りました。' in graph['overview']['primary_structures'][0]['description']
 
 
+@pytest.mark.parametrize('question,prefix,selected,expected', [
+    ('当番を引き受けるかどうか、何を重視しますか？', '', 'whole', True),
+    ('当番を引き受けるかどうか、何を重視しますか？', '', 'event', True),
+    ('当番を引き受けるかどうか、何を重視しますか？', '', 'wish', False),
+    ('「朗読会の司会を断った」と書いていましたが、断る決め手になったのは何でしたか？', '', 'event', True),
+    ('もし同じ役割を頼まれたら、何を重視しますか？', '', 'event', False),
+    ('もし同じ役割を頼まれたら、何を重視しますか？', '先月、', 'event', True),
+    ('架空の場面でどんな役割を選びましたか？', '先月、', 'event', False),
+])
+def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, selected, expected):
+    snapshot = source_snapshot(3, tier='premium')
+    snapshot['members'][0]['original'].update(memo='会場が近かったので、私は朗読会の司会を引き受けた。', memo_action='')
+    snapshot['members'][2]['original'].update(memo='窓を開けた。', memo_action='')
+    event, wish = prefix + '会場が遠かったので、私は朗読会の司会を断った。', '来月は司会を引き受けたいです。'
+    answer = event + wish
+    member = snapshot['members'][1]
+    _as_answer(member, answer, question)
+    if question.startswith('「'):
+        member['deep_insight'].update(lane='records', theme=None)
+    passage = {'whole': answer, 'event': event, 'wish': wish}[selected]
+    artifact, _, _ = _artifact(answer, snapshot, authored_axes=False, recover_witnessed_structures=True,
+                               cited_passages={answer: passage})
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert bool(graph['overview']['primary_structures']) is expected
+    assert bool(graph['edges']) is expected
+    if expected:
+        assert wish not in graph['overview']['primary_structures'][0]['description']
+        assert '会場が遠かった → 私は朗読会の司会を断った' in graph['edges'][0]['label']
+        assert wish not in graph['edges'][0]['label']
+
+
 @pytest.mark.parametrize('theme,scene,prior,theme_body,quote,record_body,first,second,factor,label', [
     ('仕事・学び', 'shift', '引き受けるとしたら、何時間くらいまでなら無理がないですか？',
      '何時間くらいまで無理なく働けそうですか？', '夜間の当番を断ってよかった', 'どんな点で、よかったと感じましたか？',
@@ -821,7 +860,21 @@ def test_experience_before_a_wish_requires_both_complete_sentences_and_an_unqual
      '実体験ですが、私は木の本棚を買わなかった。その理由は、予算に余裕がなかったからです。次は木の本棚を買いたいです。',
      '予算に余裕があったかどうか',
      '予算に余裕があった → 私は木の本棚を買った／予算に余裕がなかった → 私は木の本棚を買わなかった'),
-], ids=['shift', 'shopping', 'shopping_with_wish'])
+    ('人間関係', 'favors', '頼まれたことのうち、どこまでなら自分で引き受けられますか？',
+     'どこまでなら自分で無理なく引き受けられますか？', '町内会の受付をその場で引き受けた',
+     'その場で引き受けたとき、何が決め手になりましたか？',
+     '私は町内会の受付を断った。時間に余裕がなかったからです。次は受付を引き受けたいです。',
+     '時間に余裕があったので、私は町内会の受付を引き受けた。来月も引き受けたいです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は町内会の受付を引き受けた／時間に余裕がなかった → 私は町内会の受付を断った'),
+    ('仕事・学び', 'shift', '引き受けるとしたら、何時間くらいまでなら無理がないですか？',
+     '何時間くらいまで無理なく働けそうですか？', '土曜の当番をすぐに断った',
+     'すぐに断ったとき、何が決め手になりましたか？',
+     '先月、私は土曜の当番を引き受けた。勤務が半日だったからです。',
+     '先週は、勤務が半日ではなかったので、私は土曜の当番を断った。',
+     '勤務が半日だったかどうか',
+     '勤務が半日だった → 私は土曜の当番を引き受けた／勤務が半日ではなかった → 私は土曜の当番を断った'),
+], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -865,7 +918,8 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         answers[qid] = candidate.text, answer
 
     snapshot = call('analysis_cumulative_source_snapshot')
-    passages = {answer: answer.partition('次は')[0] for _, answer in answers.values() if answer.count('。') == 3}
+    passages = {answer: answer.partition('次は')[0].partition('来月も')[0] for _, answer in answers.values()
+                if answer.count('。') == 3 or '来月も' in answer}
     artifact, coverage, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True,
                                       cited_passages=passages)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
@@ -894,6 +948,7 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
             assert original['memo'] == answers[original['id']][1]
     if passages:
         assert '次は' not in str(graph) and '次は' not in text
+        assert '来月も' not in str(graph) and '来月も' not in text
 
 
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):

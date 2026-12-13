@@ -740,12 +740,19 @@ def _bind_anchor(source, quote):
 # These are completed decisions with an explicit object. 見送った alone
 # may refer to seeing a person off, so require a named proposal or activity.
 _CHOICE_END = re.compile(
-    r"(?:[をはも](?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
+    r"(?:[をはも](?P<timing>その場で|すぐに?|その日のうちに|即座に)?"
+    r"(?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
     r"買(?:った|いました)|(?:購入|辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
     r"[をはも](?P<defer>見送(?:った|りました)))\Z")
 _FIGURATIVE_BUY = re.compile(
     r"(?:反感|怒り|恨み|不評|ひんしゅく|顰蹙|けんか|ケンカ|喧嘩|不興|歓心|失笑|不信|好感|信頼|苦労)[をはも]買")
 _PURCHASE_STATE = re.compile(r"[をはも](?P<verb>買って|購入して)い(?:ない|ません)\Z")
+_PENDING_REPLY = re.compile(
+    r"(?P<reply>返事|返信|返答)(?:[をはも]?(?:まだ)?(?:"
+    r"(?P<hold>保留(?:に?して(?:いる|る|います)|中(?:です)?))|"
+    r"(?P<wait>待ってもらって(?:いる|る|います))|して(?:いない|ない|いません))"
+    r"|[がはも]?(?:まだ)?(?P<unable>でき(?:ていない|てない|ていません|ない|ません)))\Z")
+_LIMITED_TIMING = re.compile(r"(その場では|すぐには|その日のうちには)(?:[^、，,]{1,24}[をに])?\Z")
 # Not doing something is distinct from being unable to do it or deciding
 # against it. In particular, 断らなかった does not establish 引き受けた.
 _NOT_DONE_END = re.compile(
@@ -770,6 +777,15 @@ def _recorded_choice_question(anchor):
         return None
     if not source_context_allows_finite_hints(anchor.quote):
         return None
+    if pending := _PENDING_REPLY.search(anchor.quote):
+        reply = pending["reply"]
+        if pending["hold"]:
+            return f"{reply}を保留しているのは、どんな理由からですか？"
+        if pending["wait"]:
+            return f"{reply}を待ってもらっているのは、どんな理由からですか？"
+        if pending["unable"]:
+            return f"{reply}ができずにいるのは、どんな事情からですか？"
+        return f"{reply}をしていないのは、どんな事情からですか？"
     if _FIGURATIVE_BUY.search(anchor.quote) and (
             _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)):
         return "そのとき、どんなことがありましたか？"
@@ -785,6 +801,9 @@ def _recorded_choice_question(anchor):
     if choice["defer"]:
         return "どんな事情で見送りましたか？"
     act = choice["act"]
+    if (timing := choice["timing"]) and act.startswith(("引き受け", "断", "保留")):
+        past = "引き受けた" if act.startswith("引き受け") else "断った" if act.startswith("断") else "保留した"
+        return f"{timing}{past}とき、何が決め手になりましたか？"
     if act.startswith("引き受け"):
         return "引き受ける決め手になったのは何でしたか？"
     if act.startswith("断"):
@@ -812,7 +831,7 @@ def _stated_reason(anchor):
                      prefix + anchor.quote[:reflection.start()]):
             return True
     if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
-         or _options_question(anchor.quote)
+         or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
          or _REFLECTION_END.search(anchor.quote))
             and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
@@ -888,7 +907,7 @@ def _foreign_reason_anchor(anchor):
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
     choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
-              or _options_question(anchor.quote)
+              or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote))
     if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
@@ -968,9 +987,10 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     break
             if _REFLECTION_END.search(quote) and _state_reason_question(anchor) is None:
                 return "quote_unbound"
-            # 「本棚を買ったのは妹だった」 does not describe my purchase.
-            if (_PURCHASE_STATE.search(quote) or
-                    ((choice := _CHOICE_END.search(quote)) and (choice["act"] or "").startswith(("買", "購入")))):
+            # A choice can be attributed to someone else beyond a short clip.
+            if (_PURCHASE_STATE.search(prefix + quote) or _PENDING_REPLY.search(prefix + quote) or
+                    ((choice := _CHOICE_END.search(prefix + quote)) and
+                     (choice["timing"] or (choice["act"] or "").startswith(("買", "購入"))))):
                 if prefix:
                     anchor = _bind_anchor(selected, prefix + quote)
                 if anchor is None or _recorded_choice_question(anchor) is None:
@@ -1004,7 +1024,7 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 # only cites the final predicate. Never invent a subject or
                 # turn an indirect report into the author's own rule.
                 prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1]
-                if prefix.strip() and _CONDITIONAL_INTRO.search(prefix):
+                if prefix.strip() and (_CONDITIONAL_INTRO.search(prefix) or _LIMITED_TIMING.search(prefix)):
                     quote = prefix.lstrip() + quote
                     anchor = _bind_anchor(selected, quote)
                 if anchor is None or _state_reason_question(anchor) is None:
@@ -1121,6 +1141,8 @@ def _difficulty_reason(quote):
             return "そのとき、どんな事情がありましたか？"
         if contrast := _DIFFICULTY_CONTRAST.search(quote[:match.start()]):
             return f"{contrast['target']}、どんな事情で{stem}なかったのですか？"
+        if timing := _LIMITED_TIMING.search(quote[:match.start()]):
+            return f"どんな事情で、{timing[1]}{stem}なかったのですか？"
         return f"そのとき、どんな事情で{stem}なかったのですか？"
     return None
 
@@ -1979,6 +2001,11 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
+    if any(row.field in {"thought", "action"} and _PENDING_REPLY.search(row.text.rstrip("。！!"))
+           for row in sources.values()):
+        plan_guidance += ("\n保留中、まだ返事をしていない、返事ができていないという本人の言葉を区別します。"
+                          "事情が分からないときだけ、相手や場面と今の状況が分かる原文を引用し、"
+                          "focusはREASON、askは「引用した内容の理由」です。")
     if any(row.field in {"thought", "action"} and _NOT_DONE_END.search(row.text.rstrip("。！!"))
            for row in sources.values()):
         plan_guidance += ("\n本人がしなかったことを、できなかったことや反対の行動に置き換えません。"
@@ -2130,6 +2157,12 @@ async def generate_question(prepared, sources, *, material, generate):
                             "予定を確認せずに返事をしたときの考えを確かめる問いは、どちらも理由を聞くREASONです。"
                             "当時の判断と後からの評価を取り違える問いや、後悔の理由を決めつけたり、"
                             "既に書かれたことを聞き直したりする問いはrejectです。")
+    elif (plan.is_record_reason and not plan.condition and _PENDING_REPLY.search(plan.quote)
+          and _display_citation_matches(question, plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote,
+                   "body": question.partition(_CITATION_JOIN)[2], **reading}
+        source_guidance += ("\n返事を保留中の理由や、返事がまだできていない事情を確かめる問いはREASONです。"
+                            "本人の言葉にない返事や意図を決めつける問い、事情が既に分かる問いはrejectです。")
     elif (plan.is_record_reason and not plan.condition and _recorded_choice_question(plan.anchor)
           and _display_citation_matches(question, plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote,

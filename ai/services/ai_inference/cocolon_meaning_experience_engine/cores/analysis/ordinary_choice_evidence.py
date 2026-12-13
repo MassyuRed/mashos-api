@@ -1085,7 +1085,88 @@ def _request_reply(context, action, *, invitation=False):
     return _RequestReply(request[0], target, thought, link, forms, modifier)
 
 
-def _request_choice(record, roots, thoughts, events, memo_events, *, invitation=False):
+# Asking for help and receiving it are different events. Only the
+# writer's own completed approach can supply either side of this pair.
+_SUPPORT_EDGE = '進め方の違い'
+_SUPPORT_ACTION = re.compile(
+    rf'(?:(?:(?:{_INVITER}|相手|周り|周囲|担当者|店長|部長|課長)に)?'
+    r'(?:相談を?し(?:た|ました)|(?:手伝い|お手伝い|協力|応援)を(?:頼(?:んだ|みました)|お願いし(?:た|ました))|'
+    r'(?:助け|助言|協力|意見|アドバイス)を求め(?:た|ました))|'
+    r'(?P<solo>一人で|ひとりで|自分で|自分一人で|自分ひとりで)'
+    r'(?:(?:作業|準備|仕事|片付け)を)?(?:進め(?:た|ました)|や(?:った|りました)|'
+    r'(?:決め|考え|調べ|片付け|終わらせ|対応し|作業し|解決し|準備し)(?:た|ました)))$')
+_SUPPORT_SETTING = re.compile(rf'(?P<scene>(?:{_SETTING}|(?:私生活|プライベート|大学|勉強)で)は)[、，, ]*')
+_SUPPORT_TASK = re.compile(
+    rf'(?:{_ACTIVITY_STATE.pattern}|(?:資料|書類|報告書|企画書)の作成|引っ越しの準備)'
+    r'(?:で|について)(?:迷った|困った|悩んだ)。')
+_SUPPORT_CIRCUMSTANCE = re.compile(
+    r'(?:まだ|少し|もう)?(?:時間|余裕|自信|経験|人手)が(?:あった|なかった|足りなかった)|'
+    r'(?:助け|手助け|協力|人手|確認)が必要だった|責任が重かった|'
+    r'(?:ミス|間違い|失敗|手戻り|納期|締め?切り?)が(?:不安|心配)だった|'
+    r'(?:間違え|失敗し)たくなかった|(?:分からない|わからない)ことがあった|'
+    r'(?:一人|ひとり|自分だけ)では(?:無理だ|間に合わない|難しい)と(?:思った|考えた)')
+
+
+def _support_separator(context):
+    if _SUPPORT_SETTING.fullmatch(context) or _PURPOSE_RESULT.search(context):
+        return '、'
+    return _context_separator(context)
+
+
+@dataclass(frozen=True, slots=True)
+class _SupportStep:
+    scene: str
+    thought: str
+    link: str
+    forms: tuple[str, str]
+    solo: bool
+
+
+def _support_step(context, action):
+    text = _SELF.sub('', action, count=1)
+    match = _SUPPORT_ACTION.fullmatch(text)
+    if not match:
+        return None
+    for endings in (('頼んだ', '頼みました'), ('やった', 'やりました'), ('た', 'ました')):
+        if text.endswith(endings):
+            ending = endings[1] if text.endswith(endings[1]) else endings[0]
+            forms = tuple(text[:-len(ending)] + e for e in endings)
+            break
+    else:
+        return None
+    # A scene is not a reason. Keep the two spans separate even when
+    # the wish is the same on both occasions.
+    solo = bool(match['solo'])
+    if parts := _scene_reason(context, deliberation=True):
+        return _SupportStep(*parts, forms, solo)
+    task = _SUPPORT_TASK.match(context)
+    place = _SUPPORT_SETTING.match(context)
+    scene = task[0] if task else place['scene'] if place else ''
+    clause = context[(task or place).end():] if scene else context
+    if task and not source_context_allows_finite_hints(scene):
+        return None
+    if not clause:
+        return _SupportStep(scene, '', '', forms, solo) if place else None
+    if _PURPOSE_RESULT.search(clause):
+        goal = clause[:-3]
+        if (not re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{3,44}', goal)
+                or re.search(r'は|が|とのこと|らしい|も(?:いる|する)', goal)
+                or _OTHER_ACTOR.search(goal) or _NONACTUAL_ACTION.search(goal)
+                or _UNCERTAIN_CONTEXT.search(goal) or not source_context_allows_finite_hints(goal)):
+            return None
+        return _SupportStep(scene, clause, clause[-3:], forms, solo)
+    link = clause[-2:] if clause.endswith(('から', 'ので')) else ''
+    reason = clause.removesuffix(link)
+    if clause.endswith('たくて'):
+        link = 'たくて'
+    parsed = _saved_context_parts(clause)
+    if not (_SUPPORT_CIRCUMSTANCE.fullmatch(reason)
+            or parsed and not parsed[0] and parsed[2] == bool(link)):
+        return None
+    return _SupportStep(scene, reason, link, forms, solo)
+
+
+def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False):
     from .semantic_admission import _semantic_qualification_spans
 
     first, last = roots[0], roots[-1]
@@ -1105,13 +1186,16 @@ def _request_choice(record, roots, thoughts, events, memo_events, *, invitation=
     else:
         # Either a separately written reply or an explicit causal
         # connective must delimit the final recorded action.
-        start = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(memo).end()
+        start = 0 if support else (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(memo).end()
         # 前から見たかったので contains a temporal から. Only the
         # final connective can introduce one of the invitation replies.
-        prefix = r'.+' if invitation else r'.+?'
-        split = re.fullmatch('(' + prefix + r'(?:ので|から))[、，, ]*([^。]{2,48})', memo[start:].rstrip('。．.'))
+        prefix = r'.+' if invitation or support else r'.+?'
+        links = r'(?:ので|から|たくて|ために|ように)' if support else r'(?:ので|から)'
+        split = re.fullmatch('(' + prefix + links + r')[、，, ]*([^。]{2,48})', memo[start:].rstrip('。．.'))
         if split:
             context, action = memo[:start] + split[1], split[2]
+        elif support and len(spans) == 1 and (place := _SUPPORT_SETTING.match(memo)):
+            context, action = place['scene'], memo[place.end():].rstrip('。．.')
         elif len(spans) >= 2:
             context, action = ''.join(spans[:-1]).rstrip('。'), spans[-1].rstrip('。')
         else:
@@ -1122,7 +1206,21 @@ def _request_choice(record, roots, thoughts, events, memo_events, *, invitation=
     if ((number, memo.strip(_STOPS)) not in selected
             and ((number, spans[-1].strip(_STOPS)) not in selected
                  or not all((number, s.strip(_STOPS)) in thoughts for s in spans[:-1]))):
-        return None
+        # A planner may cite the setting with the action, then cite the
+        # desire separately. Only a recorded setting plus the complete
+        # remainder of this same field recovers the original pair.
+        if not (support and len(roots) == 2 and len(spans) == 1
+                and (place := _SUPPORT_SETTING.match(context))
+                and (number, place['scene']) in memo_events
+                and (number, context[place.end():]) in thoughts):
+            return None
+    if support:
+        step = _support_step(context, action)
+        if not step or (step.scene.endswith('。') and not any(
+                (number, q.strip(_STOPS)) in memo_events for q in (memo, spans[0]))):
+            return None
+        return WrittenChoice(record, tuple(roots), context, action, step.forms, 'support_context',
+                             paired_topic=_SUPPORT_EDGE)
     reply = _request_reply(context, action, invitation=invitation)
     if not reply:
         return None
@@ -1133,7 +1231,7 @@ def _request_choice(record, roots, thoughts, events, memo_events, *, invitation=
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
-                      invitation_context=False):
+                      invitation_context=False, support_context=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1148,11 +1246,14 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
                 or field['text'].strip() != text or not 1 <= len(text) <= 120):
             return None
         roots.append(dict(field=field['field'], quote=text))
+    if support_context and _SUPPORT_ACTION.search(roots[-1]['quote'].rstrip('。．.')):
+        if choice := _context_choice(record, roots, thoughts, events, memo_events, support=True):
+            return choice
     if invitation_context and _INVITATION_EVENT.match(roots[0]['quote']):
-        if choice := _request_choice(record, roots, thoughts, events, memo_events, invitation=True):
+        if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True):
             return choice
     if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
-        return _request_choice(record, roots, thoughts, events, memo_events)
+        return _context_choice(record, roots, thoughts, events, memo_events)
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
     bridge = _NEXT_THOUGHT.search(written) if linked_context else None
@@ -1634,7 +1735,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
-                     allow_invitation_context=False):
+                     allow_invitation_context=False, allow_support_context=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1689,7 +1790,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         linked_context=allow_linked_context, related_context=allow_related_context,
                                         situated_context=allow_situated_context, scene_reason=allow_scene_reason,
                                         deliberation=allow_deliberation, request_context=allow_request_context,
-                                        invitation_context=allow_invitation_context)
+                                        invitation_context=allow_invitation_context, support_context=allow_support_context)
             if context:
                 choices.append(context)
         all_sentences = []
