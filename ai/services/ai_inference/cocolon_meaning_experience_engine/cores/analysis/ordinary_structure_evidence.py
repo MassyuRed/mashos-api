@@ -38,7 +38,7 @@ def _reading(choice):
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
-    if choice.kind in ('recorded_context', 'scene_reason', 'scene_thought'):
+    if choice.kind in ('recorded_context', 'scene_reason', 'scene_thought', 'request_context'):
         from .ordinary_choice_evidence import _context_separator
         return context + _context_separator(context) + action + '。'
     if choice.paired_topic:
@@ -487,12 +487,98 @@ def _scene_reason_comparison(actions, thoughts):
                 linked=bool(link))
 
 
+def _request_comparison(actions, thoughts):
+    """Read both requests again before describing or displaying either reply."""
+    from .ordinary_choice_evidence import _request_reply, _CONSIDERED_OPTION, _FORECAST
+
+    pair = [_request_reply(t, a) for t, a in zip(thoughts, actions, strict=True)]
+    if not all(pair):
+        return None
+    x, y = pair
+    same_task = x.target == y.target
+    same_reason = bool(x.link and y.link and x.thought == y.thought)
+    # A shared task is a comparison in its own right. Across different
+    # tasks, require a shared aim stated as the reason on both occasions.
+    if not same_task and not (same_reason and x.thought.endswith('たかった') and len(x.thought) >= 8):
+        return None
+    events = [re.sub('ました$', 'た', r.event) for r in pair]
+    same_event = events[0] == events[1]
+    repeated = x.forms == y.forms
+    if same_event and (not (x.thought or y.thought) or repeated and _context_key(x.thought) == _context_key(y.thought)):
+        return None
+    title = x.target + 'を頼まれたときの返事' if same_task else '違う依頼に返事をしたときの共通点'
+    labels = actions
+    if repeated:
+        labels = events if not same_event else [r.thought for r in pair]
+    if not all(_short_text(t, 52) for t in labels) or labels[0] == labels[1]:
+        return None
+
+    # A shared role need not refer to the same individual. Describe the
+    # two occasions without assigning a fixed rule to the writer.
+    lead = f'どちらも、{events[0]}場面です。' if same_event else ''
+    summary, details, contexts, choices = [], [], [], []
+    for event, r, written in zip(events, pair, thoughts, strict=True):
+        first = '' if same_event else event + 'とき、'
+        scene = '' if same_event else event[:-1] + 'ました。'
+        reason, (plain, polite) = r.thought, r.forms
+        # The app draws causal branches only when both nodes carry the
+        # same label and a literal part of their own explanation. Keep the
+        # complete request in each branch if it distinguishes the two.
+        context = ['一緒に書いたこと', written]
+        choices.append(first + r.modifier + polite + '。')
+        if r.link:
+            summary.append(first + reason + r.link + '、' + r.modifier + polite + '。')
+            if _FORECAST.fullmatch(reason):
+                expectation = re.sub(r'と(?:思った|考えた)$', '', reason)
+                details.append(f'{first}「{expectation}」と考え、{r.modifier}{polite}。')
+            else:
+                if r.modifier == '今回は':
+                    details.append(f'{scene}今回は{polite}。{reason}からです。')
+                else:
+                    details.append(f'{scene}{r.modifier}{plain}のは、{reason}からです。')
+            context = ['選んだ理由', reason if same_event else written.removesuffix(r.link)]
+        elif reason:
+            summary.append(f'{first}{r.modifier}{polite}。「{reason}」とも書いています。')
+            option = _CONSIDERED_OPTION.fullmatch(reason)
+            considered = (f'「{option["option"]}か」と考えました。' if option else f'「{reason}」と書いています。')
+            details.append(first + considered + ('今回は' if r.modifier == '今回は' else '実際には' + r.modifier) + polite + '。')
+        else:
+            summary.append(choices[-1])
+            details.append(choices[-1])
+        contexts.append(context)
+    criterion = lead + summary[0]
+    description = criterion + '一方、' + summary[1]
+    if same_reason:
+        detail = lead + '一方、'.join(choices) + f'どちらの返事にも「{x.thought}」という理由がありました。'
+    else:
+        if repeated and x.link and y.link and _context_key(x.thought) != _context_key(y.thought):
+            lead += f'どちらも{x.forms[1]}。その理由は場面によって違います。'
+        elif (not repeated and x.link and y.link and same_event
+              and any(re.fullmatch(r'(?:予定が空いていた|(?:先約|予定|用事)がなかった)', r.thought) for r in pair)
+              and any(re.fullmatch(r'(?:[一-鿿々ァ-ヺー]{1,12}との?)?(?:予定|先約|約束|用事)'
+                                   r'(?:が(?:あった|入っていた)|を(?:守り|優先し|大切にし)たかった)', r.thought) for r in pair)):
+            lead = events[0] + 'とき、予定の違いで返事が分かれました。'
+        detail = lead + '一方、'.join(details)
+    if len(criterion) > 160 or max(len(description), len(detail)) > 360:
+        return None
+    return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, contexts=contexts)
+
+
 def _paired_context(mode, topic, choices, records, scenes):
     """Contrast only the distinction actually expressed in the two original pairs."""
     from .ordinary_choice_evidence import _REPLY_REASON, _EVENT_STATE, _forecast_parts
     from .semantic_admission import _named_choice_object
 
     left, right = choices
+    if mode in ('request_context', 'request_aim'):
+        from .ordinary_choice_evidence import _REQUEST_EDGE
+        # A category cannot establish a setting or veto an explicitly
+        # shared task or purpose in the two complete original passages.
+        branches = _request_comparison([s[1] for s in scenes], [c.condition for c in choices])
+        if not branches:
+            return None
+        scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
+        return branches['title'], branches['criterion'], branches['description'], _REQUEST_EDGE, scenes
     categories = [records.get(c.record, (None, ()))[0] for c in choices]
     # The predicted effect and both replies stand on their own. An
     # unwritten category cannot supply a setting, but it need not erase
@@ -718,7 +804,7 @@ def _structure(comparison, choices, records=None):
         connection = ('CONTEXT_CONTRAST', label)
         different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context',
                                       'common_reason', 'event_selection')
-                             or mode in ('action_appraisal', 'scene_reason', 'scene_thought') and choices[0].forms != choices[1].forms)
+                             or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim') and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -865,7 +951,7 @@ def _structure(comparison, choices, records=None):
             and choices[0].action == choices[1].action):
         result['different_strengths'] = True
     if comparison and (mode in ('shared_action', 'repeated_context', 'repeated_reason')
-                       or mode in ('scene_reason', 'scene_thought') and not different_actions):
+                       or mode in ('scene_reason', 'scene_thought', 'request_context', 'request_aim') and not different_actions):
         result['shared_action'] = True
     if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
         result['memo_wish_outcomes'] = True
@@ -986,7 +1072,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                                   allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                                   allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
-                                  allow_scene_reason=False, allow_deliberation=False,
+                                  allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                                   pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -1081,7 +1167,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_shared_action=allow_shared_action, allow_recorded_context=allow_recorded_context,
                                    allow_linked_context=allow_linked_context, allow_related_context=allow_related_context,
                                    allow_situated_context=allow_situated_context, allow_scene_reason=allow_scene_reason,
-                                   allow_deliberation=allow_deliberation):
+                                   allow_deliberation=allow_deliberation, allow_request_context=allow_request_context):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -1120,6 +1206,11 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     for choice in choices:
         if choice.paired_topic:
             topics[choice.kind, choice.paired_topic].append(choice)
+            if choice.kind == 'request_context':
+                from .ordinary_choice_evidence import _request_reply
+                request = _request_reply(choice.condition, choice.action)
+                if request.link and request.thought.endswith('たかった'):
+                    related['request_aim', request.thought].append(choice)
             if allow_deliberation and choice.kind in ('scene_reason', 'scene_thought'):
                 from .ordinary_choice_evidence import _ACTIVITY_VISIT
                 if event := _ACTIVITY_VISIT.fullmatch(_action_text(choice)):

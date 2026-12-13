@@ -2376,7 +2376,7 @@ def test_theme_rejects_non_polite_endings_and_unbound_questions(body):
      "休める時間を残すには、用事を何件くらいまで入れますか？"),
     ("日々の過ごし方", "weather", "priority",
      "その外出の目的が、予定を当日に行うか後日に回すかをどう決める基準になりますか？",
-     "予定どおり出かけるか後日に回すか、外出の目的のどんな点を重く見て決めますか？"),
+     "出かける目的を考えると、予定どおり行くか別の日にするかの決め手は何ですか？"),
 ])
 def test_theme_repairs_advice_and_repeated_decision_criteria_before_reading(theme, scene, angle, draft, revised):
     result, calls = theme_run(theme, draft, repair=revised, choose_theme=select_theme_angle(scene, angle))
@@ -3032,6 +3032,16 @@ def test_a_spoken_explanation_does_not_assume_the_listener_has_it_in_writing():
     ("来週の当番は水曜日に決めました", "そのとき、何が決め手になりましたか？"),
     ("みんなの前で意見を言いたくなかった", "そう感じたのは、どんな理由からですか？"),
     ("今日はあまり人に会いたくないです", "そう感じたのは、どんな理由からですか？"),
+    ("途中で家に帰りたくなった", "どんなことがきっかけで、そうしたくなりましたか？"),
+    ("誰かに話したくなりました", "どんなことがきっかけで、そうしたくなりましたか？"),
+    ("また絵を描きたくなってきた", "どんなことがきっかけで、そうしたくなりましたか？"),
+    ("同窓会に行きたくなくなった", "気持ちが変わったきっかけは何でしたか？"),
+    ("夜間の当番を断ってよかった", "どんな点で、よかったと感じましたか？"),
+    ("あの日は休んで良かったです", "どんな点で、よかったと感じましたか？"),
+    ("今回は参加しなくてよかった", "どんな点で、よかったと感じましたか？"),
+    ("もう少し待てばよかった", "振り返ってそう思ったのは、どんな理由からですか？"),
+    ("先に相談すればよかった", "振り返ってそう思ったのは、どんな理由からですか？"),
+    ("本当は行かなければよかった", "振り返ってそう思ったのは、どんな理由からですか？"),
 ])
 def test_record_reason_is_about_the_choice_or_feeling_without_implying_action(quote, body):
     rows, plan = material(source(quote + "。")), ask(quote=quote)
@@ -3044,6 +3054,34 @@ def test_record_reason_is_about_the_choice_or_feeling_without_implying_action(qu
     assert run(explained, plan)[0].plan_rejection_reason == "known_reason"
     skipped = material(source(quote + "。", emlis_skipped_question=body))
     assert not run(skipped, plan)[0].candidate
+
+
+@pytest.mark.parametrize("clip,ending,body", [
+    ("交流会に参加した", "くなった", "どんなことがきっかけで、そうしたくなりましたか？"),
+    ("交流会に参加した", "くなくなった", "気持ちが変わったきっかけは何でしたか？"),
+    ("夜間の当番を断って", "よかった", "どんな点で、よかったと感じましたか？"),
+])
+def test_record_reflection_restores_the_end_of_a_clipped_verb(clip, ending, body):
+    quote = "昨日は" + clip + ending
+    plan = ask(quote=clip, source="r1.action")
+    result, calls = run(material(source(None, action=quote + "。")), plan, "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{body}"
+    assert result.candidate.receipt["literal_sha256"] == hashlib.sha256(quote.encode()).hexdigest()
+    assert calls[-1][1]["citation"] == quote and calls[-1][1]["body"] == body
+    assert not run(material(source(None, action=quote + "とは言っていない。")), ask(quote=quote, source="r1.action"))[0].candidate
+    for rest in ("とは言っていない。", "と友達が言った。"):
+        assert not run(material(source(None, action=quote + rest)), plan, "そうしたのはなぜですか？")[0].candidate
+
+
+@pytest.mark.parametrize("text,quote,reason", [
+    ("先輩は、夜間の当番を断ってよかった。", "夜間の当番を断ってよかった", "foreign_actor"),
+    ("昨日、山田さんが遠くへ行きたくなった。", "遠くへ行きたくなった", "foreign_actor"),
+    ("楽しくて帰りたくなくなった。", "帰りたくなくなった", "known_reason"),
+    ("途中で家に帰りたくなった。理由は眠かったからです。", "途中で家に帰りたくなった", "known_reason"),
+])
+def test_record_reflection_respects_the_speaker_and_existing_reasons(text, quote, reason):
+    result, calls = run(material(source(text)), ask(quote=quote))
+    assert not result.candidate and result.plan_rejection_reason == reason and len(calls) == 1
 
 
 def test_a_partial_statement_is_not_a_decision_or_a_negative_wish():

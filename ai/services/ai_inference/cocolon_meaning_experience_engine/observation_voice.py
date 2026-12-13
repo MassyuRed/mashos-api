@@ -436,6 +436,119 @@ def _receive_joy_event(current, records, text):
     return f'{joy["event"]}ことが、{degree}{reaction}のですね。Emlisも一緒に喜んでいます。'
 
 
+_VISIT_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり)'
+_VISIT_AND_LEAVING = re.compile(
+    r'(?P<interval>久しぶりに|久々に|やっと)?(?P<person>[^。、，,「」『』\s]{1,8}?)'
+    r'(?P<activity>[にと]会え|と話せ|とおしゃべりでき)(?:て|たの[がは])[、，,]?'
+    rf'(?P<joy>{_VISIT_DEGREE})?(?:嬉し|うれし)かった(?:です)?'
+    r'(?:。\s*(?:でも|ただ|けれど)?|けど|けれども?|が)[、，,]?\s*'
+    r'(?P<later>(?:(?:駅|空港|バス停|改札|玄関)で)?(?:別れた|見送った|電話を切った|通話を終えた)'
+    r'(?:後|あと|とき|時)|帰り道|帰りの(?:電車|バス|車)|帰り際|一人になった(?:とき|時))'
+    rf'(?:は|に)?[、，,]?(?P<sad>{_VISIT_DEGREE})?(?P<feeling>寂し|さびし|さみし|悲し)かった(?:です)?。?')
+_VISIT_ADDITIONS = re.compile(
+    r'裏側|からこそ|証拠|その証|絆|愛情|前向き|てみてください|大切な存在|かけがえのない|'
+    r'また会いた|もっと一緒|心の支え|胸がいっぱい|涙が|名残惜し|切なさ|幸せ|'
+    r'(?:(?:寂|さび|さみ|悲)しさ|悲しみ|気持ち|心)[をがも](?:少し)?(?:和ら|癒|紛ら|落ち着|埋め|晴れ|消え|軽く)|'
+    r'ために|によって|ことで|ようとして|のだと思|大切にし|振り返りながら')
+
+
+def _separate_visit_action(fields):
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
+    from .natural_reply import _PLUS_ACTION_LINK, _PLUS_SEPARATE_ACTION, _PLUS_WRITTEN_ACTION_APPRAISAL
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    act = (fields.get('memo_action') or '').strip().removesuffix('。')
+    return not act or (_PLUS_SEPARATE_ACTION.fullmatch(act) and not _PLUS_ACTION_LINK.search(act)
+                       and not _PLUS_WRITTEN_ACTION_APPRAISAL.search(act)
+                       and _bounded_structural_action_endpoint(act) and source_context_allows_finite_hints(act))
+
+
+def _anticipated_visit(current, visit, records):
+    """Only match a single earlier anticipation of this activity, never a reason for the later reaction."""
+    from publish_governance import parse_iso_utc
+    from .natural_reply import _selected_emotion_degree
+
+    now = parse_iso_utc(current.get('created_at'))
+    if not now or not current.get('category'):
+        return None
+    activity = visit['activity']
+    plain = {'に会え': 'に会う', 'と会え': 'と会う', 'と話せ': 'と話す', 'とおしゃべりでき': 'とおしゃべりする'}
+    expected = re.compile(
+        r'(?:(?:明日|あした|今度|週末)(?:は|に)?[、，,]?)?(?:久しぶりに|久々に)?'
+        + re.escape(visit['person']) + rf'(?:{activity}る|{plain[activity]})(?:の|こと)が'
+        + rf'(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
+    match = None
+    for row in records:
+        past = row['original']
+        if past.get('category') != current['category'] or past.get('emotions') != ['喜び']:
+            continue
+        earlier = expected.fullmatch((past.get('memo') or '').strip())
+        if not earlier:
+            continue
+        before = parse_iso_utc(past.get('created_at'))
+        if (match or row.get('answers') or row.get('interpretation_corrections')
+                or not before or before >= now or not _separate_visit_action(past)):
+            return None
+        match = row, earlier['degree'] or _selected_emotion_degree(past, '喜び')
+    return match
+
+
+def receive_visit(current, text, records, *, comparison=None):
+    """One person can be glad to meet and later feel lonely. Neither statement explains a separate deed."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+    from .emlis_question import _RECIPIENT
+    from .natural_reply import _paired_strengths
+
+    if set(current.get('emotions') or ()) != {'喜び', '悲しみ'}:
+        return None
+    visit = _VISIT_AND_LEAVING.fullmatch((current.get('memo') or '').strip())
+    levels = _paired_strengths(current, '悲しみ')
+    if not visit or not levels or visit['person'] not in _RECIPIENT or not _separate_visit_action(current):
+        return None
+    name = _RECIPIENT[visit['person']]
+    earlier = _anticipated_visit(current, visit, records)
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    joy = visit['joy'] or degree[levels['喜び']]
+    sad = visit['sad'] or degree[levels['悲しみ']]
+    meeting = (visit['interval'] or '') + name + visit['activity']
+    later = f'{visit["later"]}は、{sad}{visit["feeling"]}かった'
+    if levels['悲しみ'] == 'strong':
+        text_now = (f'{meeting}て{joy}うれしかった一方で、{later}のですね。'
+                    f'その{visit["feeling"]}さが少しでも和らぐよう、Emlisも願っています。')
+    elif earlier and visit['interval']:
+        text_now = (f'{visit["interval"]}{visit["activity"][1:]}て、{joy}うれしかったと聞いて、'
+                    f'Emlisもうれしいです。{later}のですね。')
+    elif visit['activity'].startswith(('と話', 'とおしゃべり')):
+        text_now = (f'{meeting}たことが{joy}うれしかったのですね。'
+                    f'{later}というお気持ちも、Emlisに伝わりました。')
+    else:
+        text_now = f'{meeting}て、{joy}うれしかったと伺って、Emlisも一緒に喜んでいます。{later}のですね。'
+    if earlier:
+        row, before = earlier
+        text_now = (f'前の記録では、{name}{visit["activity"]}るのを{before}楽しみにしていらっしゃいましたね。'
+                    f'{text_now}')
+    if comparison is not None:
+        # Use a date only if both the graph and the original authorize it.
+        if (not earlier or text != text_now or comparison.get('previous_day_id')
+                or row.get('input_id') != comparison['source_id'] or comparison['current'] != levels
+                or row['original'].get('emotion_details') != [
+                    {'type': '喜び', 'strength': comparison['previous'].get('喜び')}]
+                or set(comparison['previous']) != {'喜び'}):
+            return None
+        period = '同じ日の前の記録' if comparison['same_day'] else '前日の記録'
+        return period + text_now.removeprefix('前の記録')
+    visible = _top_level_text(text)
+    if not visible or text == text_now:
+        return None
+    if (earlier and not re.search(r'楽しみに|楽しみだ', visible)) or _VISIT_ADDITIONS.search(visible):
+        return text_now
+    for label, feeling in (('喜び', '嬉し|うれし|喜び'), ('悲しみ', '寂し|さみし|さびし|悲し')):
+        for match in re.finditer(rf'(?:(?P<strong>とても|強い|大きな|すごく|かなり)|'
+                                 rf'(?P<weak>少しの?|ちょっと|小さな))?(?:{feeling})', visible):
+            if match.lastgroup and match.lastgroup != levels[label]:
+                return text_now
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -445,6 +558,9 @@ def respectful_observation(text, request, *, initial):
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         from .natural_reply import receive_named_concern
 
+        visit = receive_visit(current, text, source.get('past_user_records') or ())
+        if visit:
+            return visit
         paired = receive_named_concern(current, text, records=source.get('past_user_records') or ())
         if paired:
             return paired

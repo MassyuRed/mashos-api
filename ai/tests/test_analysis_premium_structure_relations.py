@@ -422,6 +422,10 @@ def test_both_lanes_use_the_actual_answer_and_never_borrow_an_action_from_the_qu
     ('theme', '人から頼み事を受けたとき、引き受けるかどうかの決め手になるのは、どんなことですか？', True),
     ('records', '「古本市の店番を断った」と書いていましたが、断る決め手になったのは何でしたか？', True),
     ('theme', '来年の古本市に参加するとしたら、どんな役割を選びますか？', False),
+    ('theme', '来年の古本市に参加するとしたらどんな役割を選びますか？', False),
+    ('records', '「古本市の店番を断った」と書いていましたが、今度も同じ条件ならどうしますか？', False),
+    ('records', '「古本市の店番を断った」と書いていましたが、店番を引き受けるとすれば何を確かめますか？', False),
+    ('records', '「古本市の店番を断った」と書いていましたが、引き受けようとしたら何が起きたのですか？', True),
     ('theme', '何年か先に昔の仲間と集まることを想像したとき、集まる場所は、何を大切にして選びたいですか？', False),
     ('records', '「今は古本市より、勉強を優先している」と書いていましたが、今、古本市を選ぶとしたら、どんなときですか？', False),
     ('records', '「返却を先に済ませた」と書いていましたが、同じような場面で、自分の仕事を先にするのはどんなときですか？', False),
@@ -670,6 +674,12 @@ def saved_map_source(sql_source):
     ('実際に私は、会場が遠かったので、後輩が朗読会の司会を断った。', False),
     ('実際に私は、来月は会場が遠いので、朗読会の司会を断った。', False),
     ('実際には会場が遠かったので、私は朗読会の司会を断った。次は参加したいです。', True),
+    ('実体験ですが、会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('実際にあったことですが、会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('実際の経験を挙げると、私は、会場が遠かったので、朗読会の司会を断った。', True),
+    ('実際の話ですが、会場が遠かったので、妹は朗読会の司会を断った。', False),
+    ('実体験ですが、会場が遠かったので、私は朗読会の司会を断りたくなった。', False),
+    ('実際にあったことですが、会場が遠かったので、私は朗読会の司会を断ればよかった。', False),
     ('会場が遠かったので、私は朗読会の司会を断った。', False),
     ('実際には、会場が遠かったので、妹は朗読会の司会を断った。', False),
     ('実際には、会場が遠かったので、私は朗読会の司会を断りたいです。', False),
@@ -749,6 +759,74 @@ def test_actual_experience_inside_a_hypothetical_answer_keeps_the_wish_and_origi
         assert current['content_text'] == detail['content_text'] == text
 
     asyncio.run(save_and_read())
+
+
+def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(saved_map_source, monkeypatch):
+    from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
+
+    db, rpc, _, originals, _ = saved_map_source
+    for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
+                      '20261121190000_deep_insight_theme_candidate_context.sql',
+                      '20261125205000_analysis_premium_structure_relations.sql'):
+        sql_script(db, migration)
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    quote = '夜間の当番を断ってよかった'
+    assert 'code' not in db.query('delete from public.emotions where user_id=$1 and id not in ($2,$3)',
+                                  [OWNER, originals[0]['id'], originals[1]['id']])
+    for row, memo in zip(originals[:2], ('窓を開けた。', quote + '。')):
+        assert 'code' not in db.query('update public.emotions set memo=$1 where id=$2', [memo, row['id']])
+    assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [OWNER])
+
+    def call(name, **payload):
+        return asyncio.run(rpc(name, dict(p_user_id=OWNER, **payload)))
+
+    day = call('deep_insight_state')['day']
+    theme = '仕事・学び'
+    first = '実体験ですが、勤務が三時間以内だったので、私は夜間の当番を引き受けた。次は日中の当番を引き受けたいです。'
+    second = '実際にあったことですが、勤務が三時間以内ではなかったので、私は夜間の当番を断った。'
+    answers = {}
+    for lane, answer in [('theme', first), ('records', second)]:
+        if lane == 'theme':
+            context = call('deep_insight_theme_candidate_context', p_theme=theme)
+            result, _ = theme_run(theme, '引き受けるとしたら、何時間くらいまでなら無理がないですか？',
+                                  questions=context['material']['questions'],
+                                  choose_theme=select_theme_angle('shift', 'boundary'))
+            assert '何時間くらいまで無理なく働けそうですか？' in result.candidate.text
+        else:
+            context = call('deep_insight_candidate_context')
+            result, _ = run(context['material'], ask(quote=quote), 'そうしたのはなぜですか？')
+            assert 'どんな点で、よかったと感じましたか？' in result.candidate.text
+        candidate = result.candidate
+        issued = call('deep_insight_issue_grounded', p_day=day, p_lane=lane,
+                      p_theme=theme if lane == 'theme' else None, p_question_text=candidate.text,
+                      p_question_key=candidate.question_key, p_text_key=candidate.text_key,
+                      p_material_guard=context['guard'], p_grounding_receipt=candidate.receipt)
+        assert issued['status'] == 'issued'
+        qid = issued['question']['id']
+        saved = call('deep_insight_answer', p_question_id=qid, p_answer_text=answer)
+        assert saved['question']['answer_text'] == answer
+        answers[qid] = candidate.text, answer
+
+    snapshot = call('analysis_cumulative_source_snapshot')
+    artifact, coverage, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    axis, = graph['overview']['primary_structures']
+    edge, = graph['edges']
+    assert '勤務が三時間以内だったかどうか' in axis['description']
+    assert edge['label'] == '勤務が三時間以内だった → 私は夜間の当番を引き受けた／勤務が三時間以内ではなかった → 私は夜間の当番を断った'
+    assert '次は' not in axis['description']
+    private = artifact.private_evidence()
+    for qid, (question, answer) in answers.items():
+        node, = [row for row in private['graph']['nodes'] if row['record_refs'] == [qid]]
+        assert node['explanation'] == answer and question not in str(graph)
+        assert node['evidence_refs'][0]['literal_sha256'] == hashlib.sha256(answer.encode()).hexdigest()
+    private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
+    text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    rid = call('analysis_cumulative_commit', p_guard=snapshot['guard'], p_artifact_id=artifact.artifact_id,
+               p_private_evidence=private, p_projection=graph, p_text=text,
+               p_start=snapshot['period_start'], p_end=snapshot['period_end'])
+    current, = asyncio.run(service.read_maps(OWNER, limit=1))['items']
+    assert current['id'] == rid and current['content_json']['watashiMap'] == graph and current['content_text'] == text
 
 
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):

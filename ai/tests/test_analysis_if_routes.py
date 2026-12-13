@@ -1946,3 +1946,161 @@ def test_an_unrelated_goal_cannot_be_replaced_by_a_habit_from_a_condition_alone(
     changed = if_route.prepare_if_model_request(other)
     result = if_route.admit_if_model_response(changed, response(changed, value))
     assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+def _everyday_options(wish, limit, options):
+    prepared = if_route.prepare_if_model_request(_leave_choice_request(wish, limit))
+    value = packet(prepared)
+    for row, (label, step, unknown) in zip(value['scenarios'], options, strict=True):
+        row['label'] = label
+        row['nodes'][1]['text'] = step
+        row['nodes'][2]['text'] = unknown + 'かは分かりません。'
+        row['frictions'] = []
+        row['unmodelled_factors'] = [unknown + 'かどうか']
+    return prepared, value
+
+
+def _time_for_two_activities():
+    return _everyday_options('勉強しながら、好きな本を読む時間も持ちたい。', '夜更かしは避けたい。', (
+        ('好きなことの時間を先に取る自分', '先に本を読む時間を確保し、残った時間で勉強します。', 'その日に何時間使える'),
+        ('体調に合わせて決める自分', 'その日の体調に合わせて、勉強と読書に使う時間を決めます。', '両方の時間を取れる'),
+        ('日を分ける自分', '勉強する日と本を読む日を分けます。', '別の日に時間を取れる'),
+    ))
+
+
+def _talk_about_music():
+    return _everyday_options('音楽が好きな人と、お互いの好きな曲について話したい。', '相手にうまく説明することを求めない。', (
+        ('相手の話を先に聞く自分', '好きな曲を相手に尋ねてから、自分の好きな曲を伝えます。', '話す時間がある'),
+        ('自分から話す自分', '自分の好きな曲を伝え、ほかの人にも好きな曲を尋ねます。', '聞き合う時間が取れる'),
+        ('二人で違いを見つける自分', '自分と相手が選んだ曲の共通点や違いを一緒に探します。', '二人とも聴いた曲がある'),
+    ))
+
+
+@pytest.mark.parametrize('case, differences', (
+    (_time_for_two_activities, ('本を読む時間を予定の一つに', 'その日の体調に目を向ける', '何日かに分けて')),
+    (_talk_about_music, ('まず相手の話に', 'まず自分のことを', '一緒に考えるきっかけ')),
+))
+def test_three_short_steps_describe_whose_words_or_which_time_come_first(case, differences, monkeypatch):
+    prepared, value = case()
+    raw = response(prepared, value)
+    # Older sets can have the same raw receipt and display only the action.
+    with monkeypatch.context() as old:
+        old.setattr(if_route, '_ways_of_deciding', lambda packet, **kw: None)
+        previous = if_route.admit_if_model_response(prepared, raw).artifact.to_storage()
+    stored = if_route.admit_if_model_response(prepared, raw).artifact.to_storage()
+    assert previous['model_receipt'] == stored['model_receipt']
+    assert previous['safe_projection']['projection_of'] != stored['safe_projection']['projection_of']
+    for version in (previous, stored):
+        assert if_route.from_storage(version, authenticated_owner_scope=OWNER).to_storage() == version
+    for row, before, feature in zip(stored['safe_projection']['scenarios'],
+                                    previous['safe_projection']['scenarios'], differences, strict=True):
+        assert row['visible_label'] == before['visible_label']
+        assert row['required_conditions'] == before['required_conditions']
+        assert row['nodes'][2] == before['nodes'][2]
+        step = row['nodes'][1]
+        assert step['origin'] == 'SIMULATED_EXTENSION'
+        assert step['visible_label'].startswith(before['nodes'][1]['visible_label'])
+        assert feature in step['visible_label'] and step['visible_label'].endswith('？')
+    assert stored['bundle']['epistemic_partition'] == 'HYPOTHETICAL'
+    assert '自分でいたいですか？' in stored['content_text']
+
+
+@pytest.mark.parametrize('action', [
+    '好きな曲を相手に尋ねたかった。',
+    '好きな曲を相手に尋ねず、自分の好きな曲を伝えます。',
+    '好きな曲を相手に尋ねてから、自分の好きな曲を伝えるのはやめます。',
+    '自分の好きな曲を伝えてから、相手にも好きな曲を尋ねます。',
+    '相手に「好きな曲を尋ねてから自分の好きな曲を話す」と伝えます。',
+])
+def test_a_title_alone_does_not_create_a_habit_or_change_the_order_of_speaking(action):
+    prepared, value = _talk_about_music()
+    value['scenarios'][0]['nodes'][1]['text'] = action
+    out = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert out.artifact.to_storage()['safe_projection']['scenarios'][0]['nodes'][1]['visible_label'] == action
+
+
+def _what_to_show(item='写真', verb='撮る', work='撮った写真'):
+    return _everyday_options(f'休日に{item}を{verb}時間も、休む時間も大切にしたい。',
+        f'{work}を人に見せるかどうかは自分で決めたい。', (
+            ('後で見せるか決める自分', f'{item}を{verb}ことも休むことも自分で決める。'
+             f'{work}は棚にしまい、見せるか判断するまで置いておく。', '翌日時間が取れる'),
+            ('今回は誰にも見せない自分', '自分だけの時間に集中して、誰にも見せない。', '時間が取れる'),
+            ('家族にだけ見せる自分', f'朝はゆっくり休むが、午後は家族にだけ見せるために{item}を{verb}。', '予定が合う'),
+        ))
+
+
+def _speaking_and_listening(topic='舞台の照明', avoid='最後の場面'):
+    return _everyday_options('自分の感想も伝えながら、相手の見方も聞きたい。',
+        f'まだ観ていない人に{avoid}を話したくない。', (
+            ('相手の話を聞く自分', '自分の感想は短く話して、相手の見方を聞きます。', '話す時間がある'),
+            ('一つのことに注目する自分', f'{topic}について話し、{avoid}に触れることを避けます。', '話せる'),
+            ('率直に話す自分', '自分の感想を素直に伝え、相手の見方にも耳を傾けます。', '順番が回ってくる'),
+        ))
+
+
+@pytest.mark.parametrize('case, specifics, details', [
+    (_what_to_show, (), ('撮った写真はいったんしまいます', '今回は撮った写真を誰にも見せません', '家族にだけ見せるつもりで写真を撮る')),
+    (_what_to_show, ('詩', '書く', '書いた詩'), ('書いた詩はいったんしまいます', '今回は書いた詩を誰にも見せません', '家族にだけ見せるつもりで詩を書く')),
+    (_speaking_and_listening, (), ('感想は短く', '舞台の照明', '最後の場面には触れず')),
+    (_speaking_and_listening, ('映画の音楽', 'ラスト'), ('相手の話に耳を傾ける', '映画の音楽', 'ラストには触れず')),
+])
+def test_the_person_chooses_how_much_to_share_and_whose_view_to_hear(case, specifics, details):
+    prepared, value = case(*specifics)
+    for row in value['scenarios']:
+        row['unmodelled_factors'] = ['参加者がその日に会えない事実']
+        row['frictions'] = ['人に話せないという決意を守り続ける精神的な手間']
+    receipt = response(prepared, value)
+    result = if_route.admit_if_model_response(prepared, receipt)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert '会えない事実' not in stored['content_text'] and '精神的な手間' not in stored['content_text']
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for row, detail in zip(stored['safe_projection']['scenarios'], details, strict=True):
+        assert row['required_conditions'] == [prepared.request.constraints[0].text]
+        assert row['nodes'][1]['origin'] == 'SIMULATED_EXTENSION'
+        assert row['nodes'][1]['visible_label'].endswith('？')
+        assert detail in row['nodes'][1]['visible_label']
+        ref = row['scenario_ref']
+        saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('chosen', ref),
+            saved_at='2026-12-13T13:18:00+00:00').to_storage()
+        assert saved['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+        assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+@pytest.mark.parametrize('action, allowed', [
+    ('まだ観ていない人に最後の場面を話します。', False),
+    ('みんなにも最後の場面を伝えます。', False),
+    ('全員に最後の場面について話し、質問を募ります。', False),
+    ('もう観た人に最後の場面を話します。', True),
+    ('まだ観ていない人に最後の場面を話さず、好きな曲を伝えます。', True),
+    ('まだ観ていない人に音楽について話します。', True),
+])
+def test_a_requested_limit_on_sharing_depends_on_both_the_audience_and_the_topic(action, allowed):
+    prepared, value = _speaking_and_listening()
+    value['scenarios'][0]['nodes'][1]['text'] += action
+    out = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert out.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('variation', ['different-person', 'different-goal', 'false-title', 'same-choice'])
+def test_do_not_infer_three_ways_of_sharing_from_a_single_inconsistent_detail(variation):
+    prepared, value = _what_to_show()
+    first, second, third = value['scenarios']
+    if variation == 'different-person':
+        third['nodes'][1]['text'] = '家族に見せるかどうかは、友人に決めてもらう。'
+    elif variation == 'different-goal':
+        prepared = if_route.prepare_if_model_request(replace(prepared.request,
+            branch_intent=source('goal', '写真を撮る時間を減らして、趣味を変えたい。')))
+    elif variation == 'false-title':
+        first['label'] = 'その場で必ず見せる自分'
+        first['nodes'][1]['text'] = '写真を撮ることも休むことも自分で決める。撮った写真を送る。'
+    else:
+        first['nodes'][1]['text'] = second['nodes'][1]['text']
+    out = if_route.admit_if_model_response(prepared, response(prepared, value))
+    if variation in ('same-choice', 'different-person'):
+        assert out.status is EngineStatus.QUESTION_PENDING
+    else:
+        assert out.status is EngineStatus.GENERATED
+        assert '人に見せずに創作する自分' not in out.artifact.to_storage()['content_text']

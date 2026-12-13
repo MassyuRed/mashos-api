@@ -4288,6 +4288,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     reply = completed_reply(memo, action)
     if reply:
         event, _, detail = reply
+        if isinstance(detail, dict) and detail.get('hesitation'):
+            return _unsaid_reception(reply, original)
         if isinstance(detail, dict) and detail.get('consultation'):
             if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
                 state = {'不安': '不安だった', '喜び': 'うれしかった', '悲しみ': '悲しかった'}[feeling]
@@ -9092,6 +9094,50 @@ def _listening_text(event, answers):
     return words + f"「{value['value']}」という思いがあって、{act}のですね。"
 
 
+def _unsaid_reception(event, fields, answers=()):
+    """Receive the wish and the actual silence without assuming why or what the other person felt."""
+    from .emlis_question import hesitation_detail
+
+    detail = event[2]
+    name = detail['recipient']
+    thoughts = []
+    unknown = ''
+    for number, answer in enumerate(answers, 1):
+        words = answer.strip().rstrip('。．.')
+        if number == len(answers) and re.fullmatch(
+                r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+            target = ('そのとき何を考えていたか', 'そう思ったきっかけ',
+                      f'{name}にどう過ごしてほしかったか')[number - 1]
+            unknown = f'{target}は、今は分からないのですね。'
+            break
+        part = hesitation_detail(event, words, number)
+        if not part:
+            return None
+        thoughts.append(part)
+    text = f'{event[0]}のですね。'
+    if thoughts:
+        concern = thoughts[0]['care'] + 'たくなかった'
+        if len(thoughts) == 1:
+            if thoughts[0]['particle']:
+                concern = name + thoughts[0]['particle'] + concern
+            text += f'{concern}というお気持ちが、Emlisに伝わりました。'
+        else:
+            # The second answer says how the recipient appeared to the
+            # writer. Only the third can supply a wish about their welfare.
+            cue = thoughts[1]
+            when = cue['when'] + '、' if cue['when'] else ''
+            text += f'{when}{name}が{cue["appearance"]}そうで、{concern}のですね。'
+            if len(thoughts) == 3:
+                text += f'{thoughts[2]["wish"]}という願いも伝わってきました。'
+    text += unknown
+    if fields.get('emotions') == ['不安']:
+        degree = _selected_emotion_degree(fields, '不安')
+        if degree != '少し':
+            return text + f'ご自身の{"強い" if degree else ""}不安が和らぐよう、Emlisも願っています。'
+    feeling = _decision_feeling(fields)
+    return text + (f'{feeling}も、Emlisは受け止めています。' if feeling else '')
+
+
 def premium_decision_text(request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
     from .emlis_question import (decision_step, decision_boundary, authored_decision_reason, completed_reply,
@@ -9114,7 +9160,8 @@ def premium_decision_text(request, prepared):
     if control.admitted_history and not earlier:
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
-    if single_answer and not (event and isinstance(event[2], dict) and event[2].get('consultation')):
+    if single_answer and not (event and isinstance(event[2], dict)
+                              and (event[2].get('consultation') or event[2].get('hesitation'))):
         return None
     if not event and not control.admitted_history:
         from .emlis_question import role_exchange, _ASSIGNED_ROLE_RESPONSE, _ROLE_WISH
@@ -9147,11 +9194,13 @@ def premium_decision_text(request, prepared):
             if not step or not same_question_prompt(step[1], questions[n].prompt_private):
                 return None
             steps.append(step[0])
-    if isinstance(event[2], dict) and event[2].get('consultation'):
+    if isinstance(event[2], dict) and (event[2].get('consultation') or event[2].get('hesitation')):
         if len(questions) == len(answers) + 1:
             pending = decision_step(event, answers, '仕事' in thread.original.categories)
             if not pending or not same_question_prompt(pending[1], questions[-1].prompt_private):
                 return None
+        if event[2].get('hesitation'):
+            return _unsaid_reception(event, fields, answers)
         observed = _listening_text(event, answers)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
     first, second = answers[:2]
@@ -9325,6 +9374,15 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
                 return _decision_reception(original, memo, action)
+            if isinstance(decision[2], dict) and decision[2].get('hesitation'):
+                text = _unsaid_reception(decision, original, (answer,))
+                if text:
+                    return text
+                # A reported opinion, a correction or a retrospective wish
+                # may answer the question without being the writer's motive.
+                if len(answer) <= 92 and not re.search(r'[「」『』\r\n]', answer):
+                    return f'「{answer.rstrip("。．.")}」と、お話しくださってありがとうございます。'
+                return None
             if isinstance(decision[2], dict) and decision[2].get('consultation'):
                 text = _listening_text(decision, (answer,))
                 if text:

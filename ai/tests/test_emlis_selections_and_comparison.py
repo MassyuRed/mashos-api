@@ -161,3 +161,65 @@ def test_prior_activity_does_not_resurface_after_a_correction_or_answer():
         dict(original=dict(prior, created_at=current['created_at'])),
     ]:
         assert receive_named_concern(current, bad, records=[record]) == received
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('joy,sad', [('strong', 'weak'), ('weak', 'strong')])
+def test_meeting_then_parting_and_earlier_anticipation(natural_questions, qdb, monkeypatch, tier, joy, sad):
+    from test_emlis_natural_reply_application import insert_past
+
+    memo = '久しぶりに祖母に会えてうれしかった。駅で別れた後は寂しかった。'
+    user, parent, _, _ = natural_questions(tier=tier, memo=memo)
+    prior = insert_past(qdb, user, '明日、祖母に会えるのが楽しみ。')
+    now, before = {'悲しみ': sad, '喜び': joy}, {'喜び': 'strong'}
+    for record, action, feelings in ((parent, '帰りの電車で写真を見返した。', now), (prior, 'お土産を買った。', before)):
+        assert 'code' not in qdb.query(
+            "update public.emotions set memo_action=$2,category=array['人間関係'],emotions=$3,emotion_details=$4 where id=$1",
+            [record, action, list(feelings),
+             json.dumps([dict(type=k, strength=v) for k, v in feelings.items()])])
+    calls = []
+    owner = _replay(monkeypatch, '帰りに写真を見返したことで、温かい時間をもう一度心に留められたのですね。', calls)
+    available = True
+
+    async def chart(user_id, before_time, *, current_record, source_id=None, **kwargs):
+        assert tier != 'free' and user_id == user and current_record['id'] == parent and source_id in (None, prior)
+        if available:
+            return dict(version='emlis.kokoro.comparison.v1', revision='a' * 64, source_id=prior,
+                        same_day=False, previous=before, current=now)
+
+    owner.kokoro_comparison_source = chart
+    result = run(owner.start(user, parent))
+    assert result['state'] == 'COMPLETED' and result == run(owner.get(user, parent))
+    text = result['current_observation']['text']
+    assert ('前日の記録では、おばあさんに会えるのをとても楽しみに' in text) == (tier != 'free')
+    assert ('とてもうれしかった' if joy == 'strong' else '少しうれしかった') in text
+    assert ('駅で別れた後は、少し寂しかった' if sad == 'weak' else '駅で別れた後は、とても寂しかった') in text
+    assert 'おばあさん' in text and 'Emlis' in text
+    assert not any(word in text for word in ['温かい時間', '心に留め', '選んで', '記録して'])
+    available = False
+    assert run(owner.get(user, parent))['current_observation']['text'] == text.replace('前日の記録', '前の記録')
+    assert len(calls) == 1
+
+
+def test_meeting_and_contact_keep_their_own_time_people_and_degrees():
+    from cocolon_meaning_experience_engine.observation_voice import receive_visit
+
+    current = dict(memo='父と話せて嬉しかったです。電話を切った後、少し悲しかったです。', memo_action='散歩をした。',
+                   category=['人間関係'], created_at='2026-12-10T00:00:00Z', emotions=['喜び', '悲しみ'],
+                   emotion_details=[dict(type='悲しみ', strength='weak'), dict(type='喜び', strength='strong')])
+    prior = dict(category=['人間関係'], created_at='2026-12-09T01:00:00Z', emotions=['喜び'],
+                 memo='明日は父と話せるのが楽しみ。')
+    draft = 'お父さんと話せて少し嬉しかったのですね。電話を切った後は大きな悲しみに包まれたのですね。'
+    received = receive_visit(current, draft, [])
+    assert 'お父さんと話せたことがとてもうれしかった' in received and '電話を切った後は、少し悲しかった' in received
+    assert receive_visit(current, received, []) is None
+    for row in [dict(original=dict(prior, memo='母と話せるのが楽しみ。')),
+                dict(original=dict(prior, memo='父に会えるのが楽しみ。')),
+                dict(original=prior, interpretation_corrections=[dict(user_explanation='友人の話です。')]),
+                dict(original=prior, answers=[dict(text='別の話です。')])]:
+        assert receive_visit(current, draft, [row]) == received
+    assert receive_visit(current, draft, [dict(original=prior)] * 2) == received
+    assert receive_visit(current, draft, [dict(original=prior)]).startswith('前の記録')
+    for changed in [dict(memo='妹は' + current['memo']), dict(memo_action='気分転換のために散歩をした。'),
+                    dict(memo=f'「{current["memo"]}」と言われた。'), dict(emotions=['不安', '喜び'])]:
+        assert receive_visit(dict(current, **changed), draft, []) is None

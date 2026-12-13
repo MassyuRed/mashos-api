@@ -127,6 +127,7 @@ _PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され|依頼され|指�
 _PLUS_RECEIVED_EVENT = re.compile(
     rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}|{_ASSIGNED_ROLE_NAME}{_ROLE_ARRANGEMENT}")
 _PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}(?:た|ました)$")
+_CORRESPONDENCE = r'(?:手紙|メール|メッセージ|はがき|葉書|便り)'
 _PLUS_OWNED_RECEIPT = re.compile(
     r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)の[^はがも、，,。．.!！?？「」『』\r\n]{1,30}に(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
@@ -1298,11 +1299,124 @@ def listening_detail(event, words, number):
         return found
 
 
+# An intention and what happened next are distinct. In particular, do
+# not turn 言えなかった or ためらった into a decision to remain silent.
+_ADDRESSEE = rf'(?:{_REQUEST_PERSON}|親|夫|妻|パートナー|恋人|彼氏|彼女|息子|娘|子ども|子供|部活の(?:先輩|後輩))'
+_UNSAID = re.compile(
+    _DECISION_SELF + _REQUEST_DATE +
+    rf'(?P<person>{_ADDRESSEE})には?[、，,]? *'
+    r'(?P<topic>(?:(?:(?:今の|本当の|自分の|素直な|正直な)?(?:気持ち|考え|意見|本音)|感謝|お礼|本当のこと|'
+    r'(?:仕事|学校|家族|進路|転職|将来|受験|昨日)の(?:こと|話))を)?'
+    r'(?:伝えたかった|話したかった|言いたかった|相談したかった|打ち明けたかった|聞きたかった)|'
+    r'謝りたかった|声をかけたかった|(?:言い|伝え|聞き|話し|相談し)たいことがあった|'
+    r'(?:相談しよう|話そう|伝えよう|謝ろう|声をかけよう)か迷った)'
+    r'(?:です)?(?:[。．.]\s*|(?:けれども?|けど|が|のに)[、，,]? *)'
+    r'(?P<reply>(?:(?:でも|けれど|結局|その場では|そのときは)[、，,]? *)?(?:何も)?'
+    r'(?P<act>(?:言わずに?|話さずに?|伝えずに?|聞かずに?|黙って|声をかけずに?|相談せずに?|'
+    r'(?:言え|言い出せ|伝えられ|話せ|相談でき|声をかけられ|聞け|謝れ)(?:ないまま|ずに?))(?:いた|いました|帰った|帰りました)|'
+    r'(?:言え|言わ|言い出せ|言い出さ|話せ|話さ|伝えられ|伝え|相談でき|相談し|聞け|聞か|声をかけられ|'
+    r'声をかけ|謝れ|謝ら|決められ|ごめんと言え)なかった|'
+    r'(?:言え|言い|言い出せ|言い出し|話せ|話し|伝えられ|伝え|相談でき|相談し|聞け|聞き|声をかけられ|'
+    r'声をかけ|謝れ|謝り|決められ|ごめんと言え)ませんでした|'
+    r'(?:(?:言う|話す|伝える|相談する|声をかける)のを)?ためらった))')
+_RECIPIENT = {'母': 'お母さん', '父': 'お父さん', '兄': 'お兄さん', '姉': 'お姉さん',
+              '祖母': 'おばあさん', '祖父': 'おじいさん', '弟': '弟さん', '妹': '妹さん',
+              '娘': '娘さん', '息子': '息子さん', '家族': 'ご家族', '両親': 'ご両親', '親': '親御さん',
+              '友達': 'お友達', '友だち': 'お友だち', '友人': 'ご友人', '子ども': 'お子さん', '子供': 'お子さん'}
+
+
+def _unsaid_reply(silent):
+    topic = silent['topic']
+    # A specific action in the second field must correspond to the
+    # first. Not apologising is not the same as not expressing thanks.
+    act = silent['act']
+    if act.startswith(('謝', 'ごめん')) and not topic.startswith('謝'):
+        return None
+    for stem, intended in (('相談', '相談'), ('聞', '聞'),
+                           ('声を', '声を'), ('決め', '迷った')):
+        if act.startswith(stem) and intended not in topic:
+            return None
+    name = _RECIPIENT.get(silent['person'], silent['person'])
+    when = silent['request_date'] + '、' if silent['request_date'] else ''
+    response = re.sub(r'^(?:でも|けれど)[、，,]? *', '', silent['reply'])
+    if response.endswith('ませんでした'):
+        stem = act.removesuffix('ませんでした')
+        plain = {'言い': '言わ', '言い出し': '言い出さ', '話し': '話さ', '聞き': '聞か', '謝り': '謝ら'}
+        response = response.removesuffix(act) + plain.get(stem, stem) + 'なかった'
+    response = response.replace('帰りました', '帰った').replace('いました', 'いた')
+    link = topic.removesuffix('迷った') + '迷って' if topic.endswith('迷った') else topic + 'けれど'
+    event = f'{when}{name}に{link}、{response}'
+    if response.endswith('決められなかった'):
+        prompt = f"{when}{name}に{topic.removesuffix('迷った')}どうか迷っていたとき、何が気になっていましたか？"
+    elif response.endswith('ためらった'):
+        prompt = f'{event}とき、何が気になっていましたか？'
+    elif response.endswith(('帰った', '黙っていた')):
+        prompt = f'{event}とき、どんな思いがありましたか？'
+    elif response.endswith(('言い出せなかった', '言えなかった', '話せなかった', '謝れなかった', '相談できなかった',
+                            '聞けなかった', '声をかけられなかった', '伝えられなかった')):
+        prompt = f'{event}とき、どんなことが頭に浮かびましたか？'
+    else:
+        prompt = f'{event}とき、どんなことを考えていましたか？'
+    return event, prompt, dict(task=None, weighed=None, hesitation=silent['person'],
+                               recipient=name, topic=topic, response=response)
+
+
+_UNSAID_END = r'(?:から(?:です)?|ので|んです|です)?'
+_CONCERN = re.compile(
+    rf'(?:(?P<who>{_ADDRESSEE}|相手|その人)(?P<particle>に|を))?'
+    r'(?P<care>心配を?かけ|負担をかけ|迷惑をかけ|気を遣わせ|心配させ|困らせ|傷つけ|邪魔し|無理をさせ)'
+    r'たくなかった' + _UNSAID_END)
+_APPEARANCE = re.compile(
+    r'(?P<when>最近|そのとき|あの日|その日|前から|その頃)?[、，,]?'
+    rf'(?:(?P<who>{_ADDRESSEE}|相手|その人)(?:が|は)[、，,]?)?'
+    r'(?P<appearance>(?:(?:仕事|勉強|学校|家事|育児|部活|受験勉強)で)?(?:とても|少し|かなり|すごく)?'
+    r'(?:忙し|大変|疲れてい|疲れて|つら|辛|しんど|余裕がな|元気がな|眠|悲し|寂し|困ってい))'
+    r'そう(?:だった|でした)' + _LISTENER_REASON_END)
+_WISH_FOR_OTHER = re.compile(
+    rf'(?:(?P<who>{_ADDRESSEE}|相手|その人)に(?:は)?)?'
+    r'(?P<wish>(?:少しでも|もっと|少し|しばらく|その日は)?(?:ゆっくり|安心して|一人で)?'
+    r'(?:休んで|過ごして|眠って|寝て|安心して|自分の時間を大切にして|無理を?しないで|'
+    r'仕事に集中して|気にしないで|元気でいて|元気になって)(?:ほし|欲し)かった)' + _UNSAID_END)
+
+
+def hesitation_detail(event, words, number):
+    """The writer's concern, perception and wish belong to the same recipient."""
+    if not event or not isinstance(event[2], dict) or not event[2].get('hesitation') or not 1 <= number <= 3:
+        return None
+    text = words.strip().rstrip('。．.')
+    match = (_CONCERN, _APPEARANCE, _WISH_FOR_OTHER)[number - 1].fullmatch(text)
+    if not match or match['who'] not in (None, '相手', 'その人', event[2]['hesitation']):
+        return None
+    detail = match.groupdict()
+    if number == 1:
+        particle = 'に' if match['care'].endswith(('かけ', '遣わせ', '無理をさせ')) else 'を'
+        if match['who'] and match['particle'] != particle:
+            return None
+        detail['particle'] = particle
+    return detail
+
+
+def _hesitation_next(event, answers):
+    first = hesitation_detail(event, answers[0], 1)
+    if not first:
+        return None
+    name = event[2]['recipient']
+    if len(answers) == 1:
+        return 'concern', f"{name}{first['particle']}{first['care']}たくないと思ったのは、どんなことからですか？"
+    if len(answers) == 2 and (cue := hesitation_detail(event, answers[1], 2)):
+        return 'wish', (f"{name}が{cue['appearance']}そうだと感じたとき、"
+                        f"{name}にどんなふうに過ごしてほしいと思いましたか？")
+    return None
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
     source = memo + ('。' + action if action else '')
+    silent = _UNSAID.fullmatch(source)
+    if silent and (not action or action == silent['reply']):
+        return _unsaid_reply(silent)
     listener = _LISTENER.fullmatch(source)
     if listener and (not action or action == listener['reply']):
         advice = listener['advice']
@@ -1542,6 +1656,8 @@ def decision_step(event, answers, work, *, issued_prompt=None):
             if limit:
                 return 'criterion', f'「{last}」とのことですが、{focus}ときに何を大切にしていますか？'
         return None
+    if isinstance(event[2], dict) and event[2].get('hesitation'):
+        return _hesitation_next(event, answers) if answers else None
     if isinstance(event[2], dict) and event[2].get('consultation'):
         first = listening_detail(event, answers[0], 1) if answers else None
         if first and len(answers) == 1:
@@ -1818,7 +1934,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         spans.insert(0, events[0])
     elif action and (reply or invitation):
         events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
-        if len(events) != 1 or events[0].raw_text != action:
+        if (reply and isinstance(reply[2], dict) and reply[2].get('hesitation') and len(events) == 2
+                and events[0].raw_text in ('でも', 'けれど')
+                and action == events[0].raw_text + '、' + events[1].raw_text):
+            # The connector supplies no additional action.
+            events = events[1:]
+        elif len(events) != 1 or events[0].raw_text != action:
             return None
         performed_span = events[0]
     elif action:
@@ -1935,6 +2056,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if not received:
             return None
         lead = received['lead']
+        # Broader contact wording must not turn a reply to someone else's
+        # letter into contact with the writer. Keep already issued prompts.
+        if (respect_control and received['contact'] and received['contact'].startswith(('返事', '返信', '連絡'))
+                and re.search(rf'(?:{_CORRESPONDENCE}|{_ADDRESSEE})(?:に|へ)$', lead)
+                and not re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:の|が(?:書いた|送った|出した))'
+                                  rf'{_CORRESPONDENCE}(?:に|へ)$', lead)):
+            return None
         if received['contact'] and (
                 re.search(r'は|が|も|なら|たら|仮に|ために|ので|くて|だけど|という話', _SELF.sub('', lead))
                 or (received['contact'] == '呼ばれ' and not re.fullmatch(
@@ -1969,8 +2097,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
 
     # A recorded action such as 助言を控えてただ話を聞いた can be
     # represented as an explicit relation in the second sentence.
-    listening_act = (reply and len(spans) == 2 and isinstance(reply[2], dict)
-                     and reply[2].get('consultation'))
+    related_act = (reply and isinstance(reply[2], dict) and (
+        (len(spans) == 2 and reply[2].get('consultation')) or reply[2].get('hesitation')))
 
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':
@@ -1979,7 +2107,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and row.allowed_claim_scope == 'explicit_current_input')
         # The author can contrast a literal quotation with their reaction
         # in one span. The question only asks about that quoted wording.
-        return ((linked_contrast or (listening_act and span is spans[-1])) and row.retention == 'required'
+        return ((linked_contrast or (related_act and span is spans[-1])) and row.retention == 'required'
                 and row.grounding_kind == 'user_stated_relation' and row.allowed_claim_scope == 'source_bounded_relation')
 
     bound = []

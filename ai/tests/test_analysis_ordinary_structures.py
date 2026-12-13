@@ -1072,6 +1072,14 @@ SITUATED_CONTEXT = (
     ('引き継ぎが心配だったけど、後輩に任せたかったから', '当番を断った。'),
     ('後輩に任せたかったけど、引き継ぎが心配だったから', '当番を引き受けた。'),
 )
+REQUEST_THOUGHT = (
+    ('同僚に当番を頼まれた。予定が空いていた。', '当番を引き受けた。'),
+    ('同僚に当番を頼まれた。家族との予定があった。', '当番を断った。'),
+)
+REQUEST_CONTEXT = (
+    ('職場の同僚からシフトの交代を頼まれた。予定が空いていたので', '引き受けた。'),
+    ('職場の同僚からシフトの交代を頼まれた。家族との先約を守りたかったので', '断った。'),
+)
 NAMED_REPLIES = (
     ('一人で頼まれたときは、すぐに力になりたかったから', '展示会の受付を引き受けた。'),
     ('後輩と一緒に頼まれたときは、自分が先に引き受けると後輩が断りづらくなると思ったから', '展示会の受付については返事を保留した。'),
@@ -1102,6 +1110,8 @@ LINKED_REPLIES = (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
     ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
     ('situated_context', SITUATED_CONTEXT, '同じ記録で迷った二つの事情は、'),
+    ('request_context', REQUEST_THOUGHT, '依頼と返事は同じ記録の中で結びつけます。'),
+    ('request_context', REQUEST_CONTEXT, '依頼と返事は同じ記録の中で結びつけます。'),
     ('deliberation', NAMED_REPLIES, 'どんな状況で何を考え、'),
     ('scene_reason', SCENE_REASON, '場面と本人が理由として書いた考えを分け'),
     ('recorded_context', RECORDED_CONTEXT, '理由が書かれていないときは因果を補いません。'),
@@ -1164,7 +1174,10 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
         variants = core.semantic_node_local_v4_ordinary_structure_variants
 
         def previous_guidance(*args, **kwargs):
-            yield from ((name, messages) for name, messages in variants(*args, **kwargs) if name != reading)
+            # Reconstruct the reader before wish contrasts. The later
+            # deliberation reader can already describe these as two settings.
+            absent = {reading, 'deliberation'} if reading == 'wish_contrast' else {reading}
+            yield from ((name, messages) for name, messages in variants(*args, **kwargs) if name not in absent)
 
         monkeypatch.setattr(core, 'semantic_node_local_v4_ordinary_structure_variants', previous_guidance)
     seen = []
@@ -1221,6 +1234,13 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert failure.value.status_code == 422 and failure.value.detail == 'analysis_saved_source_unavailable'
             return
         saved = map_response_for_renderer(await ensure_map(OWNER, model_source=source, paid_only=True), 'semantic.v3')
+        if not read_temporal_connection and records == REQUEST_CONTEXT:
+            # The older reading detected two isolated reasons but could
+            # not retain the shared request or connect the decisions.
+            assert saved['report_id'] and not saved['meta']['edges']
+            assert 'シフトの交代' not in saved['content_text']
+            assert all(word in saved['content_text'] for word in ('引き受けた理由', '断った理由'))
+            return
         if not read_temporal_connection:
             assert saved['report_id'] is None and not saved['has_visible_content']
             assert saved['skip_reason'] == 'analysis_primary_structure_unavailable'
@@ -1306,6 +1326,13 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 expected = action.rstrip('。')
             elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
+            elif records == REQUEST_THOUGHT:
+                assert '同僚に当番を頼まれた' in axis['description']
+                assert '理由' not in axis['description']
+                expected = thought.split('。')[1]
+            elif reading == 'request_context':
+                assert '職場の同僚からシフトの交代を頼まれた' in axis['description']
+                expected = thought.split('。')[1] + ('、引き受けました。' if action == '引き受けた。' else '、断りました。')
             elif reading == 'deliberation':
                 expected = thought + '、展示会の受付' + ('を引き受けました。' if '引き受けた' in action else 'については返事を保留しました。')
             elif reading == 'scene_reason':
@@ -1365,7 +1392,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
 @pytest.mark.parametrize(('prior_reading', 'fresh_reading'), (
     ('original', 'unpunctuated_reason'), ('unpunctuated_reason', 'written_time'), ('written_time', 'written_order'),
     ('written_order', 'role_appraisal'), ('role_appraisal', 'field_time'), ('field_time', 'shared_actor'),
-    ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'), ('wish_contrast', 'feeling_contrast'),
+    ('shared_actor', 'wish_action'), ('wish_action', 'wish_contrast'), ('deliberation', 'wish_contrast'), ('wish_contrast', 'feeling_contrast'),
     ('feeling_contrast', 'mixed_feelings'),
     ('mixed_feelings', 'role_in_setting'),
     ('role_in_setting', 'setting_decision'),
@@ -1399,7 +1426,7 @@ def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh
     if fresh_reading == 'wish_action':
         records = SHARED_ROLE_ACTIONS + WISH_ACTIONS
     if fresh_reading == 'wish_contrast':
-        records = WISH_ACTIONS + OPPOSITE_WISHES
+        records = OPPOSITE_WISHES if prior_reading == 'deliberation' else WISH_ACTIONS + OPPOSITE_WISHES
     if fresh_reading == 'feeling_contrast':
         records = OPPOSITE_WISHES + SHARED_WISH_AND_ACTION
     if fresh_reading == 'mixed_feelings':
@@ -2779,3 +2806,161 @@ def test_considering_a_reply_is_a_thought_and_not_a_report_of_performance_or_mot
     assert map_projection_for_plan(saved, 'plus') == (plus, summary)
     saved['edges'][0]['label'] = '場面ごとに選んだ理由'
     assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('combined', [False, True])
+@pytest.mark.parametrize('notes', [
+    REQUEST_CONTEXT, REQUEST_CONTEXT[::-1],
+    (('同僚から当番の交代を頼まれたときは、予定が空いていたので', '引き受けた。'),
+     ('同僚から当番の交代を頼まれたときは、家族との約束があったので', '断った。')),
+    (('上司に休日出勤を頼まれた。後輩が断りづらくなると思ったから', '返事を保留した。'),
+     ('同僚に休日出勤を頼まれた。時間があったので', '引き受けた。')),
+    (('家族に買い出しを頼まれた。時間に余裕があったので', 'その場で引き受けた。'),
+     ('家族に買い出しを頼まれた。約束があったから', '今回は断った。')),
+    (('姉に子どもの送迎を頼まれた。姉の力になりたかったので', '私は引き受けた。'),
+     ('弟に子どもの送迎を頼まれた。帰りの時間が気になっていたので', '予定を確認したいと伝えた。')),
+])
+def test_request_context_resolves_only_the_task_in_the_same_record(notes, combined):
+    assert not _recorded_pairs(notes, 'deliberation')
+    saved = _choices_for_view('request_context', tuple(t + '、' + a for t, a in notes) if combined else notes)
+    plus, summary = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['nodes']) == 2 and len(plus['edges']) == 1
+    assert plus['edges'] == premium['edges']
+    assert all(not n['context'] for n in plus['nodes'])
+    for thought, action in notes:
+        request, reason = thought.replace('ときは、', '。').split('。')
+        node, = [n for n in premium['nodes'] if n['title'] == action.removeprefix('私は')[:-1]]
+        # SemanticWatashiMap.choicePair needs a shared label and a
+        # literal span from each individual explanation.
+        assert node['perspective'] == 'SELF' and node['node_kind'] == 'CHOICE_OUTPUT'
+        assert node['context'][0] == '選んだ理由' and len(node['context']) == 2
+        assert reason[:-2] in node['context'][1] and node['context'][1] in node['explanation']
+        assert node['context'][1] in thought and thought in node['explanation']
+        if 'シフトの交代' in request:
+            assert node['context'][1] == reason[:-2]
+        assert node['title'] == action.removeprefix('私は')[:-1]
+        assert reason in summary and request in summary and request[:-1] in detail
+        assert reason in node['explanation'] and request in node['explanation']
+        assert node['explanation'].endswith(action.removeprefix('私は'))
+    if 'シフトの交代' in summary:
+        assert '予定の違いで返事が分かれました' in detail
+        assert '引き受けたのは、予定が空いていたからです' in detail
+        assert '断ったのは、家族との先約を守りたかったからです' in detail
+        assert '同じ同僚' not in detail + summary
+    if '後輩' in summary:
+        assert '「後輩が断りづらくなる」と考え、返事を保留しました。' in detail
+        assert '断りました' not in summary + detail
+    if '送迎' in summary:
+        assert '予定を確認したいと伝えました' in summary
+        assert '予定を確認しました' not in summary + detail
+    assert map_projection_for_plan(saved, 'plus') == (plus, summary)
+    saved['nodes'][0]['explanation'] = saved['nodes'][1]['explanation']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('second', [
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '別の仕事を断った。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '当番について返事を保留した。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '同僚が断った。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断ったつもりだった。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断る予定だ。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断りたかった。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断らなかった。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断ったかもしれない。'),
+    ('職場の同僚からシフトの交代を頼まれた。先約があったから', '断ったと聞いた。'),
+    ('職場の同僚からシフトの交代を頼まれた。後輩が休みたかったから', '断った。'),
+    ('もし職場の同僚からシフトの交代を頼まれたら、先約があるので', '断った。'),
+    ('家族が職場の同僚からシフトの交代を頼まれた。先約があったから', '断った。'),
+    ('同僚から残業を頼まれた。先約があったから', '断った。'),
+    ('同僚からシフトの交代と残業を頼まれた。先約があったから', '断った。'),
+    ('同僚からシフトの交代を頼まれた。別の仕事を頼まれた。先約があったから', '断った。'),
+    ('先約があったので', '断った。'),
+])
+def test_request_context_excludes_unbound_ambiguous_and_hypothetical_replies(second):
+    assert not _recorded_pairs((REQUEST_CONTEXT[0], second), 'request_context')
+
+
+@pytest.mark.parametrize('notes', [
+    REQUEST_THOUGHT,
+    (('仕事では、課長から会議の進行を頼まれた。少し余裕があったので', '引き受けた。'),
+     ('私生活では、友人から会議の進行を頼まれた。予定を確認しようかと考えた。', '返事を保留した。')),
+    (('店長に休日出勤を頼まれた。', '引き受けた。'), ('同僚から休日出勤を頼まれた。', '返事を保留した。')),
+])
+def test_request_context_keeps_unexplained_replies_separate_from_considered_options(notes):
+    saved = _choices_for_view('request_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert '理由' not in text + detail and '予定の違いで' not in detail
+    assert all(n['context'] for n in premium['nodes'])
+    assert all(not n['context'] for n in plus['nodes'])
+    if '進行' in detail:
+        assert '「予定を確認しようか」と考えました。実際には返事を保留しました。' in detail
+        assert '予定を確認しました' not in text + detail
+        assert premium['nodes'][0]['context'][0] == '選んだ理由'
+        assert premium['nodes'][1]['context'][0] == '一緒に書いたこと'
+    assert not all(n['context'][0] == '選んだ理由' for n in premium['nodes'])
+    for node in premium['nodes']:
+        assert node['context'][1] in node['explanation']
+
+
+@pytest.mark.parametrize('combined', [False, True])
+def test_request_context_only_connects_different_tasks_with_the_same_explicit_aim(combined):
+    notes = (('仕事では、上司から資料の確認を頼まれた。先にした約束を守りたかったので', '断った。'),
+             ('私生活では、友達に引っ越しの手伝いを頼まれた。先にした約束を守りたかったから', '返事を保留した。'))
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (t, a), category in zip(snapshot['members'], notes, ['仕事', '生活'], strict=True):
+        row['original'].update(memo=t + '、' + a if combined else t, memo_action='' if combined else a, category=[category])
+    stage = _merge_snapshot(snapshot)
+    data = _bind_ordinarily(stage, merge_artifact(stage, source_reading=True), ordinary_reading='request_context')
+    result = core.build_semantic_stage(stage, response(stage, data))
+    saved = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert 'どちらの返事にも「先にした約束を守りたかった」という理由がありました。' in detail
+    assert all(word in text and word in detail for word in ('資料の確認', '引っ越しの手伝い', '断りました', '返事を保留しました'))
+    assert all('必ず' not in t and 'いつも' not in t for t in (text, detail))
+    assert len(plus['nodes']) == len(premium['nodes']) == 2
+    for (thought, _), node in zip(notes, premium['nodes'], strict=True):
+        assert node['context'] == ['選んだ理由', thought[:-2]]
+        assert thought in node['explanation']
+    for replacement in ('予定があったので', '先にした約束を守りたかった。'):
+        changed = (notes[1][0].replace('先にした約束を守りたかったから', replacement), notes[1][1])
+        assert not _recorded_pairs((notes[0], changed), 'request_context')
+
+
+@pytest.mark.parametrize('notes', [
+    (('学校で先生から図書係を頼まれた。本が好きだったので', '引き受けた。'),
+     ('学校で先生から図書係を頼まれた。部活に集中したかったので', '断った。')),
+    (('友人から結婚式の司会を頼まれた。人前で話すのが不安だった。', '返事を保留した。'),
+     ('姉から結婚式の司会を頼まれた。姉の役に立ちたかったので', '引き受けた。')),
+    (('店長から棚卸しを頼まれた。収入を増やしたかったから', '引き受けた。'),
+     ('店長から棚卸しを頼まれた。先約があったから', '断った。')),
+    (('母に犬の散歩を頼まれた。時間があった。', '引き受けた。'),
+     ('父から犬の散歩を頼まれた。暗い道が怖かった。', '断った。')),
+    (('友達にイベントの撮影を頼まれた。撮影に挑戦したかったから', 'その場で引き受けた。'),
+     ('兄にイベントの撮影を頼まれた。機材がなかったので', '断った。')),
+    (('弟から祖母の送迎を頼まれた。運転が心配だった。', '断った。'),
+     ('姉に祖母の送迎を頼まれた。予定がなかった。', '引き受けた。')),
+])
+def test_request_context_preserves_the_task_and_the_writers_feeling_or_availability(notes):
+    assert not _recorded_pairs(notes, 'deliberation')
+    saved = _choices_for_view('request_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == len(premium['edges']) == 1
+    for (t, a), node in zip(notes, premium['nodes'], strict=True):
+        feeling = t.split('。')[1].removesuffix('ので').removesuffix('から').rstrip('。')
+        assert feeling in text and feeling in detail
+        assert node['title'] == a[:-1] and t in node['explanation'] and a in node['explanation']
+        assert node['context'][0] == ('一緒に書いたこと' if t.endswith('。') else '選んだ理由')
+        assert feeling in node['context'][1] and node['context'][1] in t
+
+
+@pytest.mark.parametrize('statement', [
+    '田中さんが怖かった', '太郎が好きだった', '姉が運転するのが心配だった', '後輩が人前で話すのが不安だった',
+    '本が好きだったらしい', '道が怖かったと聞いた', '機材がなかったかもしれない', 'たぶん機材がなかった',
+])
+def test_request_context_does_not_supply_another_persons_thought_or_an_uncertain_reason(statement):
+    other = (f'職場の同僚からシフトの交代を頼まれた。{statement}から', '断った。')
+    assert not _recorded_pairs((REQUEST_CONTEXT[0], other), 'request_context')

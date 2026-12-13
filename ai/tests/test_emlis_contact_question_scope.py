@@ -131,3 +131,24 @@ def test_role_image_is_followed_only_after_an_answer_and_an_explicit_continue(
         text = dto['current_observation']['text']
         assert '質問しやすい雰囲気をつくる役' in text and 'ひとりずつ話を聞きたい' in text and '全員の声' in text
         assert '引き受けた' not in text
+
+
+@pytest.mark.parametrize('memo,scene', [
+    ('妹の手紙に返事が来たとき、悲しかった。', '妹の手紙に返事が来た'),
+    ('お礼の手紙に返事が来たとき、悲しかった。', 'お礼の手紙に返事が来た'),
+    ('上司のメールに返信が来て、悲しかった。', '上司のメールに返信が来た'),
+    ('妹に返信が届いて、悲しかった。', '妹に返信が届いた'),
+])
+def test_contact_of_unproven_recipient_only_reconstructs_an_issued_question(memo, scene):
+    from cocolon_meaning_experience_engine.emlis_question import identity, question_candidate
+
+    thread, plan, question = choose(memo, emotion='悲しみ')
+    assert not question
+    original = next(row for row in plan.nuclei if row.source_fields == ('memo',))
+    target = identity('emlis-target', thread.original.envelope.envelope_id, original.nucleus_id, 'conversation_reaction')
+    _, previous = question_candidate(thread, plan, parent_request_id='question-source', respect_control=False,
+                                     replay_received_target=target)
+    assert previous.prompt_private == f'{scene}とき、どんなことに悲しさを感じましたか？'
+    bind(thread, plan, previous)
+    with pytest.raises(ValueError, match='emlis_question_noncanonical'):
+        bind(thread, plan, replace(previous, prompt_private='いつお返事を受け取りましたか？'))
