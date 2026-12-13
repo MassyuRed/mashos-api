@@ -16,8 +16,19 @@ from emlis_ai_grounded_observation_plan import (
 )
 from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 
+from .emlis_question_wording import (
+    BACKGROUND, conversation_prompt, feeling_prompt, legacy_question_prompt, quoted_prompt, received_prompt,
+    received_question_event, same_question_prompt,
+)
 from .emlis_thread_contracts import EmlisClarificationV1, EmlisQuestionDecisionV1
+from .setting_concern import (
+    _ASSIGNED_ROLE_NAME, _FIRST_TIME_ROLE, _ROLE_OCCASION, _PLUS_UNSPECIFIED_ENVIRONMENT, _setting_question,
+)
 from .emlis_thread_source import AdmittedEmlisThread, identity
+
+# Selection reads the same original for both paid plans. Issuance and
+# subsequent rounds remain bounded by the admitted question control.
+_PAID_Q3 = frozenset({'Q3_PLUS', 'Q3_PREMIUM'})
 
 _RECEIVED_EVENT = re.compile(
     r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|"
@@ -52,18 +63,74 @@ _NAMED_FEELING = (
 )
 _NAMED_REASON_LEAD = rf"{_NAMED_FEELING}(?:のは|理由は)"
 _FEELING_ALIASES = {'うれし': '嬉し', 'さびし': '寂し', 'さみし': '寂し', '辛': 'つら', 'こわ': '怖'}
-_RECEIVED_REACTION = re.compile(
-    r"(?:(?:のに|けれども?|けど|が)[、，,]?|[、，,])[ \t\u3000]*"
-    r"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
-    rf"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?{_NAMED_FEELING}(?:です|んです)?"
+_RECEIVED_TIME_LINK = r"(?:とき|時)(?:に|は)?[、，,]"
+_RECEIVED_SCENE_SEPARATOR = re.compile(r"(?:のに|けれど|けど|が[、,]|[、,])")
+_RECEIVED_TIME_REACTION = re.compile(_RECEIVED_TIME_LINK)
+_RECEIVED_REACTION_OPEN = (
+    r"[ \t\u3000]*(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:には|にも|は|も)[、，,]?[ \t\u3000]*)?"
+    r"(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)?"
 )
+_RECEIVED_REACTION_FEELING = rf"{_RECEIVED_REACTION_OPEN}{_NAMED_FEELING}(?:です|んです)?"
+_RECEIVED_REACTION = re.compile(
+    rf"(?:(?:のに|けれども?|けど|が)[、，,]?|{_RECEIVED_TIME_LINK}|[、，,]){_RECEIVED_REACTION_FEELING}"
+)
+_PLUS_RECEIVED_TIME_LINK = (
+    r"(?:(?:あと|後|場面)で[、，,]?|(?:とき|時|際|直後|あと|後|瞬間|途端)(?:には|に|は)?[、，,]?)"
+)
+# A physical response alone does not say what the new role meant to the writer.
+_ROLE_REQUEST = r"(?:を(?:頼まれ|任され|依頼され)|に指名され)"
+_ROLE_ARRANGEMENT = r"を(?:する|務める|担当する)ことにな(?:っ(?=た|て)|り(?=ました))"
+_RECEIVED_ROLE_CONTEXT = (
+    r"[^。！？、，,「」『』はがも\s]{1,26}?(?:の|(?:で|から|に)[、，,]?[ \t\u3000]*)"
+    rf"(?={_FIRST_TIME_ROLE}{_ASSIGNED_ROLE_NAME}{_ROLE_REQUEST})")
+_ASSIGNED_ROLE_EVENT = re.compile(
+    r"(?:(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*)?"
+    r"(?P<event>(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が))?"
+    rf"(?:{_ROLE_OCCASION}|{_RECEIVED_ROLE_CONTEXT})?{_FIRST_TIME_ROLE}"
+    rf"(?P<role>{_ASSIGNED_ROLE_NAME})"
+    rf"(?:{_ROLE_REQUEST}|(?P<arranged>{_ROLE_ARRANGEMENT})))")
+_ASSIGNED_ROLE_ALONE = re.compile(_ASSIGNED_ROLE_EVENT.pattern + r"(?:た|ました)[。．.]?")
+# The degree of a physical response is not the recorded strength of an emotion.
+_BODILY_DEGREE = r"(?:ほんの少し|少し|ちょっと|かなり|とても|すごく|強く|大きく)"
+_ASSIGNED_ROLE_RESPONSE = re.compile(
+    _ASSIGNED_ROLE_EVENT.pattern +
+    r"(?:た(?:とき|時|瞬間|直後|際|途端)(?:には|に|は)?|て|"
+    r"(?P<separate>(?:た|ました)[。．.]\s*その(?:とき|時|瞬間|直後)(?:には|に|は)?))[、，,]?"
+    rf"(?P<response>(?P<degree>{_BODILY_DEGREE})?(?:"
+    rf"胸が(?(degree)|{_BODILY_DEGREE}?)高鳴(?:った|りました)|"
+    rf"(?:胸|心臓)が(?(degree)|{_BODILY_DEGREE}?)(?:どきどき|ドキドキ|ばくばく|バクバク)(?:した|しました)|"
+    rf"(?:緊張で)?手が(?(degree)|{_BODILY_DEGREE}?)震え(?:た|ました)))"
+    r"[。．.]?"
+)
+_PLUS_RECEIVED_DATE_PREFIX = re.compile(r"^(?:今日|昨日|一昨日|今朝|今夜|先週|先月|先日|前回)[、，,][ \t\u3000]*")
+_PLUS_NEXT_RECEIVED_TIME = re.compile(r"その(?:とき|時|直後)(?=[、，,には])")
+_PLUS_RECEIVED_TIME_REACTION = re.compile(_PLUS_RECEIVED_TIME_LINK)
+_PLUS_TIMED_RECEIVED_REACTION = re.compile(rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_FEELING}")
+_PLUS_TIMED_NOMINAL_REACTION = re.compile(
+    rf"{_PLUS_RECEIVED_TIME_LINK}{_RECEIVED_REACTION_OPEN}"
+    r"(?P<stem>不安(?=だ|で|に)|緊張(?=し))(?P<ending>になりました|になった|だった|でした|です|だ|しました|した)"
+)
+_PLUS_NOMINAL_REASON_LEAD = (
+    r"(?P<stem>不安(?=だ|な|に)|緊張(?=し))(?P<ending>になった|だった|な|した)(?:のは|理由は)"
+)
+_PLUS_NOMINAL_PERSONAL_REASON = re.compile(
+    rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_PLUS_NOMINAL_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
+)
+_PLUS_NOMINAL_REASON_MENTION = re.compile(_PLUS_NOMINAL_REASON_LEAD)
 _NAMED_PERSONAL_REASON = re.compile(
     rf"(?:(?:私|わたし|僕|ぼく|俺|おれ|自分)が)?{_NAMED_REASON_LEAD}{_COMPLETE_PERSONAL_REASON}"
 )
 _NAMED_REASON_MENTION = re.compile(_NAMED_REASON_LEAD)
 _NONFACT = re.compile(r"(?:と言った|と言って|そうなら|たら|なら|かもしれ|と言う話|なかった|ていない|なかったら|だろう)")
 _FACTUAL_RECEIVED = re.compile(r"(?:褒められ|ほめられ|言われ|伝えられ|評価され|断られ|誘われ|頼まれ|声をかけられ|声を掛けられ)(?:た|ました)$|(?:連絡|返事|返信)が来(?:た|ました)$")
+_PLUS_ADDITIONAL_RECEIVED_EVENT = r"(?:知らされ|任され|依頼され|指名され)"
+_PLUS_RECEIVED_EVENT = re.compile(
+    rf"{_RECEIVED_EVENT.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}|{_ASSIGNED_ROLE_NAME}{_ROLE_ARRANGEMENT}")
+_PLUS_FACTUAL_RECEIVED = re.compile(rf"{_FACTUAL_RECEIVED.pattern}|{_PLUS_ADDITIONAL_RECEIVED_EVENT}(?:た|ました)$")
+_PLUS_OWNED_RECEIPT = re.compile(
+    r"^(?:私|わたし|僕|ぼく|俺|おれ|自分)の[^はがも、，,。．.!！?？「」『』\r\n]{1,30}に(?:連絡|返事|返信)が来(?:た|ました)$")
 PERSONAL_FEELING_CIRCUMSTANCE = "PERSONAL_FEELING_CIRCUMSTANCE"
+PERSONAL_EXPERIENCE_REASON = "PERSONAL_EXPERIENCE_REASON"
 PERSONAL_UNSPECIFIED_CONCERN = "PERSONAL_UNSPECIFIED_CONCERN"
 PERSONAL_SELF_UNDERSTANDING_FOCUS = 'PERSONAL_SELF_UNDERSTANDING_FOCUS'
 _OPEN_SELF_UNDERSTANDING = re.compile(
@@ -376,8 +443,11 @@ def _appraisal_standard_candidate(thread, plan, *, parent_request_id, respect_co
     question = EmlisClarificationV1(
         identity("emlis-question", thread.control.thread_id, target), parent_request_id,
         thread.control.thread_id, thread.original.envelope.envelope_id, decision,
-        f"「{appraisal}」は、やりたかったことには手が届かなかった、ということでしょうか。"
-        "違っていたら、その意味を教えてください。")
+        (f"「{appraisal}」と感じたとき、何かできたらよかったと思うことはありましたか？"
+         if thread.control.capability_snapshot in _PAID_Q3 or (
+             not respect_control and thread.control.capability_snapshot == "Q3_FREE") else
+         f"「{appraisal}」は、やりたかったことには手が届かなかった、ということでしょうか。"
+         "違っていたら、その意味を教えてください。"))
     return decision, question
 
 
@@ -417,10 +487,9 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
     decision = EmlisQuestionDecisionV1("ASK", target, PERSONAL_FEELING_CIRCUMSTANCE, (evidence,),
         "personal_feeling_circumstance", affected, affected,
         control.asked_target_refs if respect_control else (), "source_bound_feeling_circumstance_missing")
-    feeling = match["adjective"] or match["nominal"] + ("だった" if match["past"] else "な")
     question = EmlisClarificationV1(identity("emlis-question", thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
-        f"なにが{feeling}んですか？")
+        feeling_prompt(match))
     return decision, question
 
 
@@ -488,6 +557,14 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
         return None
     original = thread.original
     focus = unspecified_concern_focus(original.normalized_current_input)
+    # A named setting is not yet the aspect the writer is worried about.
+    # Do not ask when another clause or field could already supply that detail.
+    fields = original.normalized_current_input
+    if (focus is None and thread.control.capability_snapshot in _PAID_Q3
+            and not (fields.get('memo_action') or '').strip()):
+        setting = _PLUS_UNSPECIFIED_ENVIRONMENT.fullmatch((fields.get('memo') or '').strip())
+        if setting:
+            focus = (setting[0].rstrip('。．.!！'), 'environment', _setting_question(setting))
     if focus is None:
         return None
     anchor, kind, prompt = focus
@@ -525,12 +602,18 @@ def _unspecified_concern_candidate(thread, plan, *, parent_request_id, respect_c
 def _same_named_feeling(first, second):
     first_stem = _FEELING_ALIASES.get(first['stem'], first['stem'])
     second_stem = _FEELING_ALIASES.get(second['stem'], second['stem'])
+    if first_stem == second_stem == '不安':
+        past = first['ending'] in {'だった', 'でした', 'になった', 'になりました'}
+        return (second['ending'] != 'な') == past
+    if first_stem == second_stem == '緊張':
+        return first['ending'] in {'した', 'しました'} and second['ending'] == 'した'
     return first_stem == second_stem and first['ending'] == second['ending']
 
 
-def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True):
+def _states_received_reaction_reason(region, event, reason_text, *, allow_linked=True,
+                                     reaction_pattern=_RECEIVED_REACTION):
     """Read an opening reason whose wording binds it to the recorded reaction."""
-    reaction = _RECEIVED_REACTION.fullmatch(region.removeprefix(event))
+    reaction = reaction_pattern.fullmatch(region.removeprefix(event))
     if not reaction:
         return False
     sentence_end = re.search(r'[。．.]', reason_text)
@@ -542,7 +625,8 @@ def _states_received_reaction_reason(region, event, reason_text, *, allow_linked
         reason_text = reason_text[:sentence_end.end()]
     if allow_linked and _LINKED_PERSONAL_REASON.fullmatch(reason_text):
         return True
-    reason = _NAMED_PERSONAL_REASON.fullmatch(reason_text)
+    reason_pattern = _PLUS_NOMINAL_PERSONAL_REASON if reaction['stem'] in {'不安', '緊張'} else _NAMED_PERSONAL_REASON
+    reason = reason_pattern.fullmatch(reason_text)
     return bool(reason and _same_named_feeling(reaction, reason))
 
 
@@ -611,8 +695,10 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
             continue
         # A polite negative can be classified as a factual state of not
         # knowing. The complete source clause still states an open focus.
-        polite_open_focus = (frame.modality == 'fact' and frame.time_scope in {'current_input', 'present'}
-                            and match['uncertainty'].endswith('ません'))
+        polite_open_focus = ((frame.modality == 'fact'
+                              or (frame.modality == 'feeling' and thread.control.capability_snapshot in _PAID_Q3))
+                             and frame.time_scope in {'current_input', 'present'}
+                             and match['uncertainty'].endswith('ません'))
         if frame.modality == 'uncertain' or polite_open_focus:
             candidates.append((nucleus, span, match))
     if len(candidates) != 1:
@@ -644,11 +730,1025 @@ def _self_understanding_candidate(thread, plan, *, parent_request_id, respect_co
     return decision, question
 
 
+def _paid_received_by_current_user(nucleus, event):
+    if nucleus.semantic_frame.actor != 'current_user':
+        return False
+    remaining = re.sub(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)', '', event)
+    return not re.search(r'[はがも]', remaining) or bool(_PLUS_OWNED_RECEIPT.fullmatch(remaining))
+
+
+def _next_received_reaction(nucleus, event, source, source_spans, source_positions, reactions):
+    # A separate sentence can pin the author's reaction to the immediately
+    # preceding event by explicitly saying "そのとき" or "その直後".
+    if (nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
+            or len(nucleus.source_span_ids) != 1 or not _PLUS_FACTUAL_RECEIVED.search(event)
+            or not _paid_received_by_current_user(nucleus, event)):
+        return None
+    position = source_positions[nucleus.source_span_ids[0]]
+    if position + 1 == len(source_spans):
+        return None
+    first, following = source_spans[position:position + 2]
+    if (first.raw_text != event or following.source_field != first.source_field
+            or not re.fullmatch(r'[。．.]\s*', source[first.end_index:following.start_index])
+            or not _PLUS_NEXT_RECEIVED_TIME.match(following.raw_text)):
+        return None
+    bound = tuple(r for r in reactions if r.source_span_ids == (following.span_id,)
+                  and r.grounding_kind == 'explicit' and r.retention == 'required'
+                  and r.semantic_frame.actor == 'current_user')
+    if len(bound) != 1:
+        return None
+    return first, following, bound
+
+
+_EXPLICIT_OPEN_EXPERIENCE_REASON = re.compile(
+    r"(?:その(?:理由|わけ|決め手)(?:は|が)|(?:なぜ|どうして)"
+    r"(?:なのか|(?P<action>そうした)のか|(?P<feeling>そう感じた)のか)(?:は|が)?)[、，,]?[ \t　]*"
+    r"(?:(?:私|わたし|自分|僕|ぼく|俺|おれ)(?:でも|にも|には))?(?:まだ|よく|はっきり){0,2}"
+    r"(?:分かりません|わかりません|分からない|わからない)(?:です)?"
+)
+_WRITTEN_EXPERIENCE_CAUSE = re.compile(
+    r"(?:理由|わけ|決め手)(?:は|が)|(?:から|ので|ため)[、，,]|(?:た|だ|ない)(?:から|ので)|"
+    r"(?:おかげ|せい)で|だから|そのため"
+)
+_REPORTED_OR_HYPOTHETICAL_EXPERIENCE = re.compile(
+    r"もし|かもしれ|そうだ|らしい|ならば|によると|いわく|曰く|と(?:言|聞|話)|って(?:言|聞|話)"
+)
+
+
+def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, respect_control):
+    """Ask about a written experience or choice whose author left its reason open."""
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _past_forms
+
+    if respect_control and thread.answers:
+        return None
+    original = thread.original
+    fields = original.normalized_current_input
+    memo = fields.get('memo', '').strip()
+    if not memo or _top_level_text(memo) != memo or _source_prefix_opens_report(memo):
+        return None
+    resolver = thread.resolver()
+    spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo']
+    if len(spans) < 2:
+        return None
+    scene, uncertainty = spans[-2:]
+    open_reason = _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
+    if (not open_reason
+            or any(_EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(span.raw_text) for span in spans[:-1])
+            or memo[uncertainty.end_index:].strip('。．.！! \t　\r\n')
+            or not re.fullmatch(r'[。．.]\s*', memo[scene.end_index:uncertainty.start_index])
+            or not 2 <= len(scene.raw_text) <= 74
+            or (respect_control and _OTHER_ACTOR.search(scene.raw_text))
+            or _WRITTEN_EXPERIENCE_CAUSE.search(memo[:uncertainty.start_index])
+            or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(scene.raw_text)):
+        return None
+    # The planner may omit a trailing "why I felt that way" from the
+    # observation. It still explicitly identifies the missing explanation.
+    # The preceding experience itself must always be retained.
+    rows = {span.span_id: tuple(row for row in plan.nuclei
+                                if row.source_fields == ('memo',) and row.source_span_ids == (span.span_id,)
+                                and row.grounding_kind == 'explicit'
+                                and (row.retention in {'required', 'should'}
+                                     or (span is uncertainty and open_reason['feeling']
+                                         and row.retention == 'optional'
+                                         and row.allowed_claim_scope == 'explicit_current_input'))
+                                and row.semantic_frame.actor == 'current_user')
+            for span in (scene, uncertainty)}
+    if any(len(matched) != 1 for matched in rows.values()):
+        return None
+    experienced, = rows[scene.span_id]
+    feeling = (experienced.semantic_frame.modality == 'feeling'
+               and experienced.kind in {'state', 'reaction', 'self_evaluation'})
+    choice = experienced.semantic_frame.modality == 'fact' and _past_forms(scene.raw_text, '')
+    if (not (feeling or choice) or (open_reason['action'] and not choice)
+            or (open_reason['feeling'] and not feeling)):
+        return None
+    action = fields.get('memo_action', '').strip().rstrip('。．.')
+    if action:
+        other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
+        if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
+                or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
+                or _WRITTEN_EXPERIENCE_CAUSE.search(action)):
+            return None
+    control = thread.control.question_control_context
+    target = identity('emlis-target', original.envelope.envelope_id, experienced.nucleus_id, 'personal_experience_reason')
+    if target in control.asked_target_refs:
+        return None
+    evidence = tuple(resolver.qualified_ref(span.span_id).evidence.evidence_id for span in (scene, uncertainty))
+    affected = (experienced.nucleus_id,)
+    decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_EXPERIENCE_REASON, evidence,
+        'personal_experience_reason', affected, affected,
+        control.asked_target_refs if respect_control else (), 'source_bound_experience_reason_explicitly_open')
+    return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
+        f'「{scene.raw_text}」と書かれていますが、{"そう感じた" if feeling else "そうした"}きっかけに心当たりはありますか？')
+
+
+# The speaker can report an event and its effect in one sentence, or write
+# the reaction on the next line. A quotation alone is never the reaction.
+_CONVERSATION_TIME = re.compile(r'その(?:とき|時|直後|瞬間)(?:には|は|に)?[、，,]?')
+_QUOTED_WORD_REACTION = re.compile(
+    r'その(?:言葉|一言)(?:が|は)[、，,]?(?:まだ|ずっと|今も|少し|なぜか)?'
+    r'(?:引っかか|気にな)(?:った|りました|っている|っています)')
+_CONVERSATION_REACTION = re.compile(
+    rf'(?:{_CONVERSATION_TIME.pattern})?'
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?P<unexplained>なぜか|なぜだか|なんだか|なんとなく|何となく|どういうわけか)?[、，,]?'
+    r'(?:少し|ちょっと|とても|すごく|かなり|まだ|今も)?'
+    # A welcome reaction is a question only when the writer marks it as unexplained.
+    r'(?:(?(unexplained)(?:(?:ほっと|ホッと|安心)(?:した|しました|している|しています)|'
+    r'(?:嬉し|うれし|楽し|懐かし|心が軽)(?:(?:い|かった|くなった)(?:んです|です)?|くなりました))|(?!))|'
+    r'(?:不安|心配|複雑)(?:です|だ|でした|だった|になった|になりました)?|'
+    r'(?:緊張|もやもや|モヤモヤ|そわそわ|ソワソワ|ざわざわ|困惑|がっかり|動揺)'
+    r'(?:する|している|しています|した|しました)|'
+    r'(?:すっきりし|スッキリし|気が晴れ|気持ちが晴れ|安心でき|喜べ|割り切れ|納得でき)'
+    r'(?:(?:ない|なかった)(?:んです|です)?|ません(?:でした)?)|'
+    r'落ち着(?:か(?:ない|なかった)(?:んです|です)?|きません(?:でした)?)|'
+    r'戸惑(?:った|いました|っている|っています)|(?:気が重|寂し|さびし|さみし|悲し|つら|辛|怖|こわ|苦し)'
+    r'(?:(?:い|かった|くなった)(?:んです|です)?|くなりました)|'
+    r'(?:嬉し|うれし|楽し)く(?:ない|なかった|ありません)(?:です)?|'
+    r'(?:引っかか|気にな)(?:った|りました|っている|っています))')
+_CONVERSATION_EVENT = re.compile(
+    r'(?P<lead>[^。．.!！?？「」『』\r\n]{0,44}?)'
+    r'(?:「(?P<quote>[^「」『』。！？?\r\n]{1,42})」(?:と|って)(?P<verb>言われ|伝えられ|声をかけられ)|'
+    r'(?:誘われ|頼まれ|任され|断られ|褒められ|ほめられ|注意され|指摘され|相談され|'
+    r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され))'
+    r'(?P<ending>て|た|ました)(?P<link>ときに?|時に?|瞬間|直後|のに|けれども?|けど|が)?[、，,]?')
+_REGRETTED_CHOICE = re.compile(
+    r'(?P<act>[^。．.!！?？「」『』\r\n]{0,48}?(?:引き受け|断っ|選ん|決め|答え|返事を?し|返信し|即答し|'
+    r'参加し|辞退し|欠席し|申し込ん|約束し|伝え|言っ|送っ|やめ|辞め|諦め)(?:てしまっ)?[ただ])'
+    r'ことを(?P<degree>今も|少し|とても)?後悔(?:している|しています|してる|した|しました)')
+_OPEN_REFLECTION = re.compile(
+    r'(?P<act>[^。．.!！?？「」『』\r\n]{0,44}?(?:引き受け|受け|断ら|選ば|決め|答え|返事を?し|返信し|'
+    r'参加し|辞退し|送ら|言わ|伝え|やめ|辞め)(?:なければ|なきゃ|なけりゃ)よかった)'
+    r'(?:です|と(?:思う|思った|思っています|思いました|思っている))?')
+_UNDO_CHOICE = re.compile(
+    r'(?P<act>(?:(?:(?!は|が|も|から|ので|なら|たら|ため|仮に|例えば|たとえば)[一-鿿々ァ-ヺーぁ-ん]){1,40}(?:を|に))?'
+    r'(?:引き受ける|断る|選ぶ|決める|言う|答える|返事を?する|返信する|参加する|申し込む|約束する|辞める|やめる|送る)'
+    r'(?:んじゃ|べきじゃ|べきでは)なかった)(?:です)?')
+_SCHEDULE_REFLECTION = re.compile(
+    r'(?P<act>(?P<schedule>(?:(?:自分|その日|週末|土曜日?|日曜日?|来週|家族)の)?予定)を'
+    r'(?:確認して|確かめて|見て)から[、，,]?(?:返事を?|返信を?)すればよかった)'
+    r'(?:です|と(?:思う|思った|思っています|思いました|思っている))?')
+_ACCEPTED_CHOICE = re.compile(
+    r'(?P<object>(?:今回の|その)?(?:仕事|休日出勤|残業|当番|依頼|頼まれごと|手伝い|係))を引き受けたこと(?:自体)?は'
+    r'(?:よかった|良かった)(?:です)?')
+_UNCHECKED_SCHEDULE = re.compile(
+    r'予定を(?:確認せず|確かめず|見ず|確認しない|確かめない)(?:に|で)?(?:返事|返信|即答)')
+_DECISION_WITHOUT_PRIORITY = re.compile(
+    r'(?:(?:[一-鿿々ァ-ヺー]{1,16}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係)を)?'
+    r'(?:引き受けた|引き受けました|断った|断りました)')
+_CONTRASTED_EVENT = re.compile(
+    r'(?P<event>[^。．.!！?？「」『』\r\n]{2,46}?(?:ました|た|だ))'
+    r'(?P<link>のに|けれども?|けど|が)[、，,]?(?P<response>.+)')
+_UNBOUND_CHOICE_SUBJECT = re.compile(
+    r'(?:^|[、，,\sの])(?:[一-鿿々ァ-ヺーA-Za-z]{1,12}|いとこ|おじ|おば|めい|おい|きょうだい|あの子)(?:は|が|も)')
+_REQUEST_BOUNDARY = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?:(?P<scope>仕事|職場|会社|学校|プライベート|私生活)で(?:は)?[、，,]?)?'
+    r'(?:(?P<person>同僚|上司|部下|先輩|後輩|友人|友達|家族|先生|人)(?:に|から))?'
+    r'(?:(?:急な|追加の|週末の)?(?P<object>仕事|当番|手伝い|残業|休日出勤|進行役|幹事)を)?'
+    r'(?P<event>頼まれ|誘われ)(?:ると|たら)[、，,]?(?:なぜか|どうしても|つい|いつも|なかなか|どうも)?'
+    r'(?:(?P<decline>断れ(?:ない|ません|ないです|なくなります|なくなってしまう|なくなってしまいます)|断ることができない|'
+    r'断り(?:にくい|づらい)(?:です)?)|'
+    r'(?P<accept>引き受け(?:てしまう|てしまいます|ちゃう|ちゃいます))|'
+    r'(?P<rule>引き受け(?:るものだ|ないといけない|るべきだ))と'
+    r'(?P<thought>思う|思っている|思っています|思っていた|思っていました|思った|思いました))')
+_DECISION_STATE = (
+    r'か(?:どうか)?で?[、，,]?(?:まだ)?(?P<degree>少し|ちょっと)?(?P<state>迷って(?:いる|います|る)|悩んで(?:いる|います|る)|決められ(?:ません|ない|ないです))')
+_PENDING_CHOICE = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
+    r'(?P<choice>(?:[一-鿿々ァ-ヺー]{1,12}の){0,3}(?:[一-鿿々ァ-ヺー]{1,18}|誘い|手伝い)'
+    r'(?:を(?:(?:引き受け|続け|やめ|辞め|受け)(?:る|よう)|断る|断ろう|選ぶ|選ぼう)|'
+    r'に(?:(?:参加|応募)(?:する|しよう)|行く|行こう|申し込む|申し込もう|出る|出よう)))'
+    + _DECISION_STATE)
+
+# Keep a whole self-directed choice, including an addressee, place or time.
+# Japanese alternatives can share an object and omit the comma between
+# the two ～か clauses. Without punctuation, require a distinct start for
+# the next option so e.g. 行くかばん is not parsed as two alternatives.
+_DECISION_VERB = (
+    r'(?:する|しよう|行く|行こう|来る|来よう|帰る|帰ろう|休む|休もう|歩く|歩こう|買う|買おう|'
+    r'会う|会おう|話す|話そう|送る|送ろう|断る|断ろう|書く|書こう|働く|働こう|'
+    r'(?:伝え|始め|続け|やめ|辞め|引き受け|受け|変え|出|見)(?:る|よう))')
+_OPTION_END = re.compile(_DECISION_VERB + '$')
+# A negative ending must negate the same verb. In 連絡するかしないか
+# the second option shares the object, but it is not a separate action.
+_NEGATED_DECISION = {
+    'する': 'しない', '行く': '行かない', '来る': '来ない', '帰る': '帰らない',
+    '休む': '休まない', '歩く': '歩かない', '買う': '買わない', '会う': '会わない',
+    '話す': '話さない', '送る': '送らない', '断る': '断らない', '書く': '書かない',
+    '働く': '働かない', **{stem + 'る': stem + 'ない' for stem in (
+        '伝え', '始め', '続け', 'やめ', '辞め', '引き受け', '受け', '変え', '出', '見')},
+}
+_NEGATIVE_OPTION = '(?:' + '|'.join(_NEGATED_DECISION.values()) + ')'
+_UNBOUND_OPTION = re.compile(
+    r'は|が|も|ので|から|ため|たら|なら|仮に|例えば|たとえば|という|そうだ|けど|けれど|'
+    r'か(?:[一-鿿]|$)|らしい|と言|って言|と聞|の話|どう|どこ|どちら|どっち|どれ|どの|どんな|何|いつ|誰|だれ')
+_DECISION_OPTION = r'[一-鿿々ァ-ヺーぁ-んA-Za-z0-9０-９]{0,40}?' + _DECISION_VERB
+_OPTION_BOUNDARY = rf'(?:[、，,]\s*|(?=[一-鿿々ァ-ヺーA-Za-z0-9０-９]|(?:{_DECISION_VERB}|{_NEGATIVE_OPTION})か))'
+_DECISION_SELF = r'(?:(?:私|わたし|僕|ぼく|自分)(?:は|が)[、，,]?)?'
+# First bind the requested object. The request verb allows a noun outside the
+# finite task vocabulary, but a bare noun and acceptance alone do not.
+_REPLY_TASK = (r'(?:[一-鿿々ァ-ヺー]{1,12}の){0,2}(?:仕事|休日出勤|残業|当番|依頼|誘い|手伝い|係|幹事|進行役|司会|'
+               r'確認|作成|作業|担当|受付|準備|棚卸し|発表|説明|出張|打ち合わせ|申し送り|引き継ぎ|片付け|'
+               r'[一-鿿々ァ-ヺー]{1,10}(?:作り|づくり|当番|係|担当|作業|対応|作成|確認|整理))')
+_REQUEST_NOUN = rf'(?:{_REPLY_TASK}|(?:[一-鿿々ァ-ヺー]{{1,16}}の){{0,2}}[一-鿿々ァ-ヺー]{{2,16}})'
+_WORK_PERSON = r'(?:上司|同僚|部下|先輩|後輩|上長|部長|課長|店長|チームリーダー)'
+# Keep an explicit occasion distinct from the person making the request.
+# 「講習会で受付を頼まれた」does not put the speaker in charge of the entire event.
+_REQUEST_OCCASION = (r'(?:(?:今度|今回|次回|来週|来月|週末)の)?'
+                     r'[一-鿿々ァ-ヺー]{0,12}(?:会|式|式典|研修|祭|教室|行事|イベント|セミナー|催し)で')
+_REQUESTED_TASK = (rf'(?:(?P<person>{_WORK_PERSON}|友人|友達|友だち|家族|先生)(?:に|から)[、，,]?[ 　]*)?'
+                   rf'(?:(?P<occasion>{_REQUEST_OCCASION})[、，,]?[ 　]*)?'
+                   rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され)')
+# A decision is not necessarily a reply. Keep an explicitly stated intention
+# to take something on separate from having done so or having given an answer.
+_CHOICE_PAST = (r'(?:引き受ける|断る|引き受けない)(?:ことに(?:した|しました)|と(?:決めた|決めました|'
+                r'答えた|答えました|伝えた|伝えました|(?:返事|返信)(?:を)?(?:した|しました)))')
+_REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPLY_TASK})を)?'
+                   rf'(?P<act>引き受けた|引き受けました|断った|断りました|{_CHOICE_PAST})')
+_REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUESTED_TASK}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
+                      r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?')
+_REPLIED = re.compile(_REPLY_OPENING + _REPLY_DECISION)
+_HELD_ACTION = (r'(?:(?:いったん|一旦|一度)[、，,]?)?(?:返事|回答|返答)を(?:いったん|一旦|一度)?保留(?:した|しました)'
+                r'|予定を確認してから返事をしたいと伝え(?:た|ました)')
+_HELD_REPLY = re.compile(_REPLY_OPENING + rf'(?P<act>{_HELD_ACTION})')
+_EXPECTED_EFFECT = re.compile(
+    r'(?P<person>後輩|同僚|部下|先輩|相手)が(?P<effect>(?:断り|言い|話し|休み|相談し|頼み)(?:やすく|づらく|にくく)なる'
+    r'(?:かもしれない|かも)?)と(?:思った|考えた)')
+_REQUEST_RULE = re.compile(
+    r'頼まれ(?:たら|ると)引き受け(?:るもの|るのが当たり前|るべき)(?:だ)?と(?:思っていた|思ってた|考えていた|思った)')
+_SUPPORT_REASON = re.compile(
+    rf'(?:{_WORK_PERSON}として)?(?P<beneficiary>{_WORK_PERSON}|相手)'
+    r'(?:の力になり|の役に立ち|を手伝い|を助け|を支え)たかった')
+_INTEREST_REASON = re.compile(rf'(?P<subject>{_REQUEST_NOUN})(?:そのもの|自体)?に(?:興味|関心)があった')
+_WORK_REASONS = ('仕事だ', '仕事だった', '自分の仕事だ', '自分の仕事だった', '業務だ', '業務だった')
+_SETTING_YES = ('はい', 'はい、そうです', 'そうです', '関係していました')
+_SETTING_NO = ('いいえ', '関係ありません', '関係ありませんでした', '仕事だからではありません')
+_INVITATION_EVENT = (r'(?P<person>友人|友達|友だち|家族|同僚|先輩|後輩|上司|同級生|知人)(?:に|から)[、，,]?[ 　]*'
+                     r'(?P<outing>食事|ご飯|ごはん|飲み会|遊び|夕飯|ランチ|映画|旅行|お茶|散歩|'
+                     r'(?:[一-鿿々ァ-ヺー]{1,10})?(?:会|教室|イベント|ライブ|試合))に誘われ')
+_INVITATION = _DECISION_SELF + _INVITATION_EVENT
+_INVITATION_LINK = r'(?:て[、，,]?|[、，,]|(?:た|ました)[。．.]\s*)'
+_OUTING_OPTION = r'(?:行く|行かない|参加する|参加しない|出席する|出席しない)'
+_OUTING_REPLY = (rf'(?:断った|断りました|{_HELD_ACTION}|(?:断る|{_OUTING_OPTION})'
+                 r'(?:ことに(?:した|しました)|と(?:決めた|決めました|答えた|答えました|伝えた|伝えました|'
+                 r'(?:返事|返信)(?:を)?(?:した|しました))))')
+# Only a stated choice/answer qualifies. Wanting to go and actually
+# attending belong to different times and do not imply a reply.
+_INVITATION_DECISION = re.compile(_INVITATION + _INVITATION_LINK + rf'(?P<reply>{_OUTING_REPLY})')
+_OUTING_MOTIVE = re.compile(
+    r'(?:(?:久しぶりに|また|もっと|ゆっくり|直接|一緒に|少し)?'
+    r'(?:(?:友人|友達|家族|同僚|先輩|後輩|みんな|皆|相手)(?:と|に))?'
+    r'(?:会い|話し|話をし|話を聞き|行き|参加し|過ごし|仲良くなり|楽しみ|気分転換し)たかった|'
+    r'(?:時間|余裕)があった|予定が(?:なかった|空いていた))')
+_REST_REASONS = ('疲れてた', '疲れていた', '休みたかった', '一人で休みたかった', 'ゆっくりしたかった',
+                 '一人でいたかった', '自分の時間がほしかった', '先約があった', '予定があった')
+_DECISION_VALUE = re.compile(
+    r'((?!今思えば|今になって|振り返ると)[^、。!?？「」はがも\r\n]{1,48})'
+    r'(を大切にして(?:る|います)|を優先して(?:る|います)|を守りたい(?:です)?)')
+_DECISION_BOUNDARY = re.compile(
+    r'(?P<condition>(?:(?:(?:先約|予定|別の予定|用事|時間|余裕|締め切り|締切)が(?:ある|ない)|'
+    r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
+    r'(?:(?:翌日|次の日)が|明日(?:も|が))(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
+    r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あれば|なければ|あったら|なかったら)|'
+    r'(?P<daily_condition>雨の日|晴れの日|仕事の日|休みの日|休日|平日)(?:は|なら)|'
+    rf'(?P<request_condition>(?P<requester>{_WORK_PERSON})(?:からの(?:依頼|頼み|頼まれごと)なら|'
+    r'なら|だったら|(?:に|から)頼まれ(?:たら|た(?:とき|時)は))))[、，,]?'
+    rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
+    r'行きます|行きません|参加します|参加しません|出席します|出席しません|'
+    r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)(?:する|します)|'
+    r'(?:早く|早めに|ゆっくり)?(?:寝る|寝ます|休む|休みます|走る|走ります|歩く|歩きます))|'
+    r'(?P<schedule>(?:まず|先に|最初に)?(?:自分の)?(?:予定|スケジュール)を'
+    r'(?:確認(?:する|します)|確かめ(?:る|ます)|見(?:る|ます)|'
+    r'(?:確認し|確かめ|見)てから(?:決め(?:る|ます)|返事を(?:する|します)))))')
+
+
+def authored_decision_reason(text):
+    """Only an explicit reason. Preserve an expectation as an expectation."""
+    clause = text.strip().rstrip('。．.')
+    match = re.fullmatch(r'([^。．.！？!?「」『』、，,\r\n]{1,82}(?:た|だ|ない))(から|ので|ため)(?:です|でした)?', clause)
+    if match and (_EXPECTED_EFFECT.fullmatch(match[1]) or _REQUEST_RULE.fullmatch(match[1])):
+        return match[1]
+    if (not match or (match[1].endswith('だ') and match[2] != 'から')
+            or re.search(r'今(?:思|考|にな|は|なら)|後(?:で|から|になって)|あとから|振り返|思い返|先ほど|違う|違います|'
+                         r'勘違い|かもしれ|ような気|だろう|らしい|と聞|と言|そうです|ならば|たら|わから|分から', clause)):
+        return None
+    return match[1]
+
+
+def _plain_invitation_reply(reply):
+    return reply.replace('断りました', '断った').replace('しました', 'した').replace('ました', 'た')
+
+
+def outing_choice(outing):
+    """The action that the writer chose, distinct from being invited."""
+    act = _plain_invitation_reply(outing['reply'])
+    if act.startswith('断る'):
+        return f"{outing['outing']}の誘いを{act}"
+    return act if re.fullmatch(_HELD_ACTION, act) else f"{outing['outing']}に{act}"
+
+
+# Standalone decisions have their own tense. Retain the whole time phrase
+# and either the chosen action or its negative. Free text before the verb
+# could supply the reason, a different actor or a condition, so bind it as
+# a topic, place, companion or date rather than stripping it.
+_DAILY_DATE = (r'(?:(?:今日|明日|明後日|昨日|週末|[月火水木金土日]曜日)(?:の(?:朝|昼|夕方|夜|午前|午後|昼休み))?|'
+               r'今夜|今朝|今度|今回|平日|休日|毎日|毎朝|毎晩|'
+               r'(?:今|来|先|再来)(?:週|月|年)|[月火水木金土日]曜日?|朝|昼|夕方|夜|午後|午前|昼休み|仕事の後|仕事帰り|学校帰り|帰り)')
+_DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
+                   r'(?:旅行|外出|集まり|勉強会|食事会|飲み会|読書会|練習|買い物|予定|約束|'
+                   r'誘い|仕事|習い事|散歩|運動|ジョギング|ランニング|部活|イベント|ライブ|試合|大会|'
+                   r'勉強|残業|読書|趣味|料理|映画|習慣|連絡|休み|お出かけ|お誘い)')
+_DAILY_PLACE = (r'(?:家|自宅|実家|部屋|外|職場|'
+                r'[一-鿿々ァ-ヺー]{0,8}(?:館|公園|駅|教室|病院|会社|学校|劇場|会場))')
+_CHOSEN_DAILY = re.compile(
+    _DECISION_SELF + r'(?P<choice>'
+    rf'(?:{_DAILY_DATE}(?:から|まで|に|は)?[、，,]?){{0,2}}'
+    rf'(?:(?P<activity>{_DAILY_ACTIVITY})(?:は|を|には?|も)?[、，,]?)?'
+    rf'(?:(?:一人|ひとり|家族|友達|友人|みんな|{_DAILY_PLACE})(?:で|と|に|へ|まで)|'
+    r'ゆっくり|のんびり|少し|早めに|早く|しばらく|運動|散歩|勉強|料理|読書|参加|出席|連絡|見に|観に){0,3}'
+    r'(?P<verb>過ごす|見送る|走る|寝る|起きる|行く|帰る|休む|歩く|する|やめる|続ける|始める|寄る|寄らない|'
+    r'行かない|しない|休まない|出かける|出かけない|会う|会わない|話す|話さない|'
+    r'(?P<volition>過ごそう|見送ろう|走ろう|寝よう|起きよう|行こう|帰ろう|休もう|歩こう|寄ろう|'
+    r'しよう|やめよう|続けよう|始めよう|出かけよう|会おう|話そう)))'
+    r'(?P<ending>(?(volition)と決め|(?:ことにし|と決め)))(?:た|ました)')
+
+
+def daily_decision(text):
+    selected = _CHOSEN_DAILY.fullmatch(text)
+    if (not selected or selected['choice'] == selected['verb']
+            or re.search(r'何|誰|仮定|伝聞', selected['choice'])):
+        return None
+    return selected
+
+
+def _daily_next(choice, reason):
+    """Ask how the choice could vary only after the writer explains it."""
+    if reason in _REST_REASONS or re.fullmatch(
+            r'(?:仕事|学校|練習|部活|勉強|家事)で疲れて(?:いた|た)|(?:友人|友達|家族)との約束があった', reason):
+        if (choice['verb'] in ('見送る', '見送ろう') and choice['activity']
+                and choice['activity'].endswith(('旅行', '食事会', '飲み会', '読書会', 'イベント', 'ライブ', '試合', '大会'))):
+            return 'boundary', f"{choice['activity']}に行くとしたら、どんなときですか？"
+        if choice['verb'].startswith(('過ご', '休', '寝')):
+            return 'boundary', '過ごし方を変えるとしたら、どんなときですか？'
+        return 'boundary', f'「{choice["choice"]}」という選択を変えるとしたら、どんなときですか？'
+    if re.fullmatch(r'(?:(?:少し|もっと|また)?(?:体|身体)を動かし|運動し|気分転換し|歩き|走り)たかった', reason):
+        if re.search(r'走る|走ろう|歩く|歩こう|散歩|運動|ジョギング|ランニング', choice['choice']):
+            return 'boundary', '運動の仕方を変えるとしたら、どんなときですか？'
+        return 'boundary', f'「{choice["choice"]}」という選択を変えるとしたら、どんなときですか？'
+    return None
+
+
+def decision_boundary(event, answer, work):
+    """Use the same context for saving the answer, asking again and rendering it."""
+    limit = _DECISION_BOUNDARY.fullmatch(answer)
+    if not limit:
+        return None
+    if daily_decision(event):
+        if limit['request_condition'] or limit['act'].startswith(('断', '引き受け', '返事')) or limit['schedule']:
+            return None
+    elif limit['daily_condition'] or limit['daily_act']:
+        return None
+    elif limit['request_condition'] or limit['schedule']:
+        if not work or _INVITATION_DECISION.fullmatch(event) or event.endswith('誘いを断った'):
+            return None
+    return limit
+
+
+# A listener's choice, their reading of the other person's wishes and the
+# evidence for that reading are three different things. The recorded choice
+# alone does not tell us whether the speaker wanted advice.
+_CONSULTEE = r'友人|友達|友だち|同僚|後輩|先輩|家族|同級生|部下|知人|妹|弟|姉|兄'
+_CONSULTATION = (
+    _DECISION_SELF + rf'(?P<person>{_CONSULTEE})(?:に|から|(?P<heard>の))[、，,]? *'
+    r'(?P<topic>(?:仕事|進路|勉強|転職|人間関係|学校|将来|部活|就職)の)?'
+    r'相談(?(heard)を(?:聞|聴)(?:いて|いた|きました)|(?:され(?:て|た|ました)|を受け(?:て|た|ました)?))(?:[。、，,] *)?')
+_LISTENER = re.compile(
+    _CONSULTATION + r'(?P<reply>(?P<advice>アドバイス|助言|提案)(?:を|は)?'
+    r'(?:(?P<only>せず(?:に)?|しないで|控えて)[、，,]? *(?P<how>ただ|黙って|最後まで|じっくり|ゆっくり)?'
+    r'(?P<listen>話(?:だけ)?を(?:聞|聴)(?:いた|きました))|(?P<held>控えた|控えました|しなかった|しませんでした)))')
+_SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULTEE})(?:は|が)[、，,]?)?'
+_LISTENER_REASON_END = r'(?:から(?:です)?|ので|んです)?'
+_LISTENER_IMPRESSION = re.compile(
+    _SPEAKER + r'(?P<reading>(?:(?:助言|アドバイス|答え|解決策|解決方法)(?:を|は)?(?:求めてい?ない|望んでい?ない)'
+    r'|(?:ただ)?話を(?:聞|聴)いて(?:ほ|欲)しい(?:だけ(?:だ)?)?))(?P<opinion>のかな|のだ|んだ)?と'
+    r'(?P<thought>思った|感じた|思いました|感じました)' + _LISTENER_REASON_END)
+_LISTENER_CUE = re.compile(
+    _SPEAKER + r'(?P<cue>(?:(?:解決策|解決方法|対処法|アドバイス|助言|意見)(?:を|は|も)?(?:一度も|特に)?'
+    r'(?:聞か|尋ね|求め)(?:ず(?:に)?|ないで)[、，,]?)?'
+    r'(?:ずっと|何度も)?(?:どんなに|どれだけ)?(?:つらかった|辛かった|困った|大変だった|苦しかった)'
+    r'(?:こと|か|気持ち|話)(?:を|ばかり|だけを)(?:ずっと|何度も)?(?:話していた|話してた|話していました|繰り返していた)'
+    r'|(?:解決策|解決方法|対処法|意見)(?:を|は|も)?(?:一度も|特に)?(?:聞いてこなかった|尋ねなかった|求めなかった))'
+    + _LISTENER_REASON_END)
+_LISTENER_PRIORITY = re.compile(
+    r'(?P<value>(?:相談してくれた(?:のだから|から|ので)[、，,]?)?'
+    r'(?:(?:(?:相手|その人)の(?:求めること|望み|気持ち|期待)(?:に応え|に寄り添い|を大切にし)'
+    r'|(?:相手|その人)が(?:求めていること|望んでいること)に応え|力になり)たかった'
+    r'|(?:自分の)?(?:意見|考え)を押し付けたくなかった))' + _LISTENER_REASON_END)
+
+
+def listening_detail(event, words, number):
+    """Bind one whole answer to the named participant of the consultation."""
+    if not event or not isinstance(event[2], dict) or not event[2].get('consultation') or not 1 <= number <= 3:
+        return None
+    pattern = (_LISTENER_IMPRESSION, _LISTENER_CUE, _LISTENER_PRIORITY)[number - 1]
+    found = pattern.fullmatch(words.strip().rstrip('。．.'))
+    if found and found.groupdict().get('who') in (None, '相手', 'その人', event[2]['consultation']):
+        return found
+
+
+def completed_reply(memo, action):
+    """A stated decision with an open reason. Never promote a request into acceptance."""
+    memo = memo.strip().rstrip('。．.！!')
+    action = action.strip().rstrip('。．.')
+    source = memo + ('。' + action if action else '')
+    listener = _LISTENER.fullmatch(source)
+    if listener and (not action or action == listener['reply']):
+        advice = listener['advice']
+        response = f'{advice}を控えた' if (listener['held'] or '').startswith('控') else f'{advice}をしなかった'
+        if listener['only']:
+            how = listener['how'] or ''
+            verb = '聴いた' if '聴' in listener['listen'] else '聞いた'
+            response = f"{advice}は{listener['only']}{how}話{'だけ' if 'だけ' in listener['listen'] else ''}を{verb}"
+        scene = (f"{listener['person']}の{listener['topic'] or ''}相談を聞いて" if listener['heard']
+                 else f"{listener['person']}から{listener['topic'] or ''}相談を受けて")
+        return f'{scene}、{response}', f'そのとき、{response}のはどうしてですか？', dict(
+            task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
+    invite = _INVITATION_DECISION.fullmatch(source)
+    if invite and (not action or action == invite['reply']):
+        act = _plain_invitation_reply(invite['reply'])
+        if act == '断った':
+            event = focus = f"{invite['person']}からの{invite['outing']}の誘いを断った"
+        else:
+            event = f"{invite['person']}から{invite['outing']}に誘われて、{act}"
+            focus = outing_choice(invite)
+        return event, f'{focus}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
+    if action and not re.fullmatch(_DECISION_SELF + _REQUESTED_TASK + r'(?:た|ました)', memo):
+        return None
+    if not action and (daily := daily_decision(source)):
+        event = daily['choice'] + daily['ending'] + 'た'
+        return event, f'「{daily["choice"]}」と決めたのは、どんな理由からですか？', dict(task=None, weighed=None, daily=True)
+    held = _HELD_REPLY.fullmatch(source)
+    if held:
+        event = held['act'].replace('しました', 'した').replace('伝えました', '伝えた')
+        return event, f'{event}とき、何が決め手になりましたか？', held
+    done = _REPLIED.fullmatch(source)
+    if (not done or not (done['task'] or done['object'])
+            or (done['task'] and done['object'] and done['task'] != done['object'])):
+        return None
+    task = done['task'] or done['object']
+    if re.search(r'何|誰|仮定|伝聞', (done['occasion'] or '') + task):
+        return None
+    decision = _plain_invitation_reply(done['act'])
+    event = f'{task}を{decision}'
+    if re.fullmatch(_CHOICE_PAST, done['act']):
+        return event, f'{decision}決め手は何でしたか？', done
+    return event, f'{event}とき、何が決め手になりましたか？', done
+
+
+def _decision_next(event, answers, work):
+    """Ask about the writer's last explanation, not a guessed role or result."""
+    last = answers[-1].strip().rstrip('。．.')
+    reason = authored_decision_reason(last)
+    outing = _INVITATION_DECISION.fullmatch(event)
+    if len(answers) == 1:
+        if not reason:
+            return None
+        if outing:
+            if reason in _REST_REASONS or _OUTING_MOTIVE.fullmatch(reason):
+                return 'boundary', f"{outing['outing']}に誘われたら、どんなときに判断が変わりそうですか？"
+            return None
+        if daily := daily_decision(event):
+            return _daily_next(daily, reason)
+        if work and _REQUEST_RULE.fullmatch(reason):
+            return 'setting', f'「{reason}」とのことですが、仕事の依頼だったことも関係していましたか？'
+        if work and _SUPPORT_REASON.fullmatch(reason) and '誘いを' not in event:
+            return 'boundary', '職場で別の人から同じことを頼まれたら、どんなふうに返事を決めますか？'
+        if (work and '誘いを' not in event and (interest := _INTEREST_REASON.fullmatch(reason))
+                and (interest['subject'] in ('仕事', '業務', '作業') or event.startswith(interest['subject'] + 'を')
+                     or ('の' + interest['subject'] + 'を') in event)):
+            return 'boundary', '興味のある仕事でも、引き受けるかどうかを迷うとしたら、どんなときですか？'
+        if work and re.fullmatch(rf'{_WORK_PERSON}(?:に|から)(?:頼まれた|依頼された)', reason):
+            return 'setting', f'{reason}とき、仕事の依頼だったことも、返事に関係していましたか？'
+        if _EXPECTED_EFFECT.fullmatch(reason):
+            return 'expectation', f'「{reason}」とのことですが、何がそう思うきっかけになりましたか？'
+        if event.endswith('誘いを断った') and reason in _REST_REASONS:
+            return 'boundary', 'お誘いへの返事が変わるのは、どんなときですか？'
+        if reason in _WORK_REASONS:
+            return 'boundary', '仕事の依頼でも、どんなときに返事が変わりますか？'
+    if len(answers) == 2:
+        prior = _decision_next(event, answers[:1], work)
+        if not prior:
+            return None
+        if prior[0] == 'boundary' and (limit := decision_boundary(event, last, work)):
+            if daily_decision(event):
+                return 'criterion', f'「{last}」という選び方で、特に大切にしていることは何ですか？'
+            if limit['act'].startswith(('行', '参加', '出席')) and not (outing or event.endswith('誘いを断った')):
+                return None
+            if limit['schedule']:
+                return 'criterion', '予定を確かめるとき、何を大切にしていますか？'
+            if (work and (_INTEREST_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
+                          or _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or ''))):
+                return 'criterion', f'「{last}」と判断するうえで、何を大切にしていますか？'
+            if outing:
+                if limit['act'].startswith('引き受け'):
+                    return None
+                return 'criterion', f'「{last}」というお話で、特に大切にしていることは何ですか？'
+            return 'criterion', f'「{last}」と判断するとき、何を大切にしていますか？'
+        if prior[0] == 'setting':
+            if last in _SETTING_YES or reason in _WORK_REASONS:
+                return 'boundary', '仕事の依頼でも、どんなときに返事が変わりますか？'
+            if last in _SETTING_NO:
+                return 'scope', f'{event}とき、依頼のどんなところが決め手になりましたか？'
+        if prior[0] == 'expectation' and reason and re.fullmatch(
+                r'(?:(?:自分|私)も)?(?:昔|以前|前に)?(?:先輩|上司|同僚)に(?:助けて|代わって|話を聞いて)もらった', reason):
+            return 'experience', f'「{reason}」という経験の、どんなところが心に残っていますか？'
+    return None
+
+
+_ROLE_IMAGE = re.compile(
+    r'(?P<image>(?:(?:みんな|みなさん|皆|全員|参加者|一人ひとり)が'
+    r'(?:話し|発言し|参加し|相談し|意見を言い)やすい(?:ようにする|場を作る|雰囲気を作る)|'
+    r'(?:(?:みんな|全員|一人ひとり|参加者)の)?(?:発言|意見|話)を(?:聞く|まとめる|整理する|引き出す))役)'
+    r'だと思(?:った|いました)')
+_ROLE_WISH = re.compile(
+    r'(?P<wish>(?:一人ずつ|一人ひとりに|順番に|丁寧に|ゆっくり)?'
+    r'(?:(?:みんな|参加者|全員|一人ひとり)の)?(?:話を聞き|意見を聞き|話を振り|声をかけ|'
+    r'意見をまとめ|発言を整理し|話を引き出し|意見を引き出し)たい)(?:です)?')
+
+
+def has_bodily_degree(role):
+    return re.search(_BODILY_DEGREE, role['response']) is not None
+
+
+def role_exchange(fields, issued, answers):
+    """An image of the role, a wish and a priority each require their own answer."""
+    if ((fields.get('memo_action') or '').strip() or not 1 <= len(answers) <= 3 or len(issued) != len(answers)
+            or any(q.decision.target_kind != 'PERSONAL_RECEIVED_MEANING' for q in issued)):
+        return None
+    role = _ASSIGNED_ROLE_RESPONSE.fullmatch((fields.get('memo') or '').strip())
+    # This chain is for the newly admitted, explicitly qualified reactions.
+    # Keep the checkpoint interpretation of earlier unqualified replies.
+    if (not role or not has_bodily_degree(role)
+            or issued[0].prompt_private != f"「{role['role']}」と聞いて、どんなことをイメージしましたか？"):
+        return None
+    written = [a.strip().rstrip('。．.') for a in answers]
+    image = _ROLE_IMAGE.fullmatch(written[0])
+    if not image:
+        return None
+    prompt = f"「{image['image']}」だとしたら、ご自身はどんなふうに関わりたいですか？"
+    if len(answers) == 1:
+        return 'role_image', prompt
+    wish = _ROLE_WISH.fullmatch(written[1])
+    if not wish or issued[1].prompt_private != prompt:
+        return None
+    prompt = f"「{wish['wish']}」というお気持ちの中で、大切にしていることは何ですか？"
+    if len(answers) == 2:
+        return 'role_wish', prompt
+    if issued[2].prompt_private == prompt and _DECISION_VALUE.fullmatch(written[2]):
+        return 'role_priority', None
+    return None
+
+
+_PRIOR_COMMITMENT = re.compile(
+    r'(?P<condition>(?:先約|予定|別の予定|先に入っている予定|先にした約束)が(?:ある(?:時|とき|場合)(?:は|なら)|あれば|あったら)[、，,]?)?'
+    r'(?P<choice>断る|断ります|引き受ける|引き受けます|返事を保留する|返事を保留します|'
+    r'(?:先約|先にした約束|先に入っている予定)を優先(?:します|する))'
+    r'(?P<tentative>(?<!ます)と思(?:う|います))?')
+
+
+def decision_step(event, answers, work, *, issued_prompt=None):
+    # Do not ask who takes precedence from a role alone. Only consider the
+    # clash when the author actually cited BOTH the requester and a schedule
+    # check for a different person. A prior appointment remains hypothetical.
+    if isinstance(event[2], dict) and event[2].get('consultation'):
+        first = listening_detail(event, answers[0], 1) if answers else None
+        if first and len(answers) == 1:
+            verb = '感じた' if first['thought'].startswith('感じ') else '思った'
+            guess = first['reading'] + (first['opinion'] or '')
+            return 'reading', f'「{guess}」と{verb}のは、相手のどんな言葉や様子からですか？'
+        if first and len(answers) == 2 and listening_detail(event, answers[1], 2):
+            return 'cue', 'そのとき、相手が何を求めているかを考えたのは、どうしてですか？'
+        return None
+    step = _decision_next(event[0], answers, work)
+    if (not work or len(answers) != 2 or not step or step[0] != 'criterion'
+            or same_question_prompt(step[1], issued_prompt) or isinstance(event[2], dict)):
+        return step
+    requester = event[2]['person']
+    support = _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
+    limit = decision_boundary(event[0], answers[1].strip().rstrip('。．.'), work)
+    if (not requester or not support or support['beneficiary'] != requester or not limit
+            or not limit['requester'] or limit['requester'] == requester or not limit['schedule']):
+        return step
+    return 'prior_commitment', f'もし{requester}から同じことを頼まれて、先約と重なっていたら、どう返事をしますか？'
+
+
+def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt=None):
+    """Rebuild each round from the original event and the admitted preceding answer only."""
+    control = thread.control.question_control_context
+    count = control.issued_count
+    if (thread.control.capability_snapshot != 'Q3_PREMIUM' or count not in (1, 2)
+            or thread.control.interpretation_corrections or thread.control.frame_feedback_sources
+            or len(thread.answers) != count + int(replay)):
+        return None
+    fields = thread.original.normalized_current_input
+    event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    issued = control.issued_questions
+    answers = [a.source.answer_text_private for a in thread.answers[:count]]
+    if event:
+        if not same_question_prompt(issued[0].prompt_private, event[1]) or issued[0].decision.target_kind != PERSONAL_EXPERIENCE_REASON:
+            return None
+        work = '仕事' in thread.original.categories
+        if count == 2:
+            previous = decision_step(event, answers[:1], work, issued_prompt=issued[1].prompt_private)
+            if not previous or not same_question_prompt(previous[1], issued[1].prompt_private):
+                return None
+        next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
+    else:
+        next_step = role_exchange(fields, issued, answers)
+    if not next_step:
+        return None
+    answer = thread.answers[count - 1]
+    resolver = thread.resolver()
+    spans = [sid for sid in resolver.span_ids
+             if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id]
+    if len(spans) != 1:
+        return None
+    focus = [n for n in plan.nuclei if n.source_span_ids == tuple(spans)
+             and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
+    if len(focus) != 1:
+        return None
+    row = focus[0]
+    purpose, prompt = next_step
+    subjects = (('thread_subject:authored_experience_reason', 'thread_subject:decision_detail')
+                if event else ('thread_subject:' + purpose,))
+    if not set(row.semantic_frame.attribute_codes).intersection(subjects):
+        return None
+    target = identity('emlis-target', answer.envelope.envelope_id, row.nucleus_id, purpose)
+    if target in control.asked_target_refs:
+        return None
+    evidence = (*issued[-1].decision.supporting_evidence_refs, resolver.qualified_ref(spans[0]).evidence.evidence_id)
+    bound = (row.nucleus_id,)
+    decision = EmlisQuestionDecisionV1('ASK', target, issued[0].decision.target_kind, evidence,
+        'personal_experience_reason' if event else 'personal_received_meaning', bound, bound, control.asked_target_refs,
+        'source_bound_experience_reason_missing' if event else 'source_bound_event_personal_meaning_missing')
+    return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, thread.original.envelope.envelope_id, decision, prompt)
+
+
+_DAILY_DECISION = re.compile(
+    _DECISION_SELF +
+    rf'(?:(?P<first>{_DECISION_OPTION})か{_OPTION_BOUNDARY})?'
+    rf'(?P<choice>{_DECISION_OPTION}|(?P<negative>{_NEGATIVE_OPTION}))' + _DECISION_STATE)
+_UNSPLIT_DECISION = re.compile(_DECISION_SELF + rf'(?P<choice>{_DECISION_OPTION})' + _DECISION_STATE)
+
+
+def _pending_decision(text, *, replay=False, legacy_unsplit=False):
+    existing = _PENDING_CHOICE.fullmatch(text)
+    if existing:
+        # 何時に行く asks about time, not whether to go. Still bind any
+        # question that was already issued with this wording.
+        if not replay and re.search(r'誰|何', existing['choice']):
+            return None
+        return existing
+    decision = (_UNSPLIT_DECISION if replay and legacy_unsplit else _DAILY_DECISION).fullmatch(text)
+    if not decision:
+        return None
+    first = decision.groupdict().get('first')
+    negative = decision.groupdict().get('negative')
+    if negative:
+        verb = first and _OPTION_END.search(first)
+        if not verb or _NEGATED_DECISION.get(verb[0]) != negative:
+            return None
+    if decision['choice'] == first:
+        return None
+    for option in (first, decision['choice']):
+        if not option:
+            continue
+        # Test the subject and qualifiers separately from the conjugated ending
+        # (e.g. the も in 休もう is not a topic marker).
+        lead = _OPTION_END.sub('', option)
+        # Only the second alternative can share an implicit object.
+        if not lead and (not first or first.endswith(option)):
+            return None
+        if _UNBOUND_OPTION.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead):
+            return None
+    return decision
+
+
+def _choice_question(request, choice, categories):
+    if choice:
+        if choice.re is _DAILY_DECISION and choice['first']:
+            if choice['negative']:
+                return f'{choice["first"]}かどうかを決めるとき、何を大事にしたいですか？'
+            return f'「{choice["first"]}」か「{choice["choice"]}」かを決めるとき、何を大事にしたいですか？'
+        if choice['choice'].endswith('う'):
+            return f'{choice["choice"]}かどうか、決めるうえで何が気になっていますか？'
+        return f'「{choice["choice"]}」かどうか、決めるうえで何が気になっていますか？'
+    # Topic is only a possible explanation. A named private setting or
+    # conflicting input must never become a work-related question by default.
+    work = (request['scope'] in ('仕事', '職場', '会社') or (
+        not request['scope'] and (request['object'] == '仕事' or
+            (categories == ('仕事',) and request['person'] not in ('友人', '友達', '家族', '先生')))))
+    if request['rule']:
+        past = request['thought'].endswith('た')
+        focus = f'「{request["rule"]}」と{"思った" if past else "思う"}のは'
+    elif request['decline']:
+        state = request['decline'].removesuffix('です') if request['decline'].startswith('断り') else '断れない'
+        focus = f'{state}と感じるのは'
+        if request['event'] == '誘われ':
+            person = request['person']
+            return focus + (f'、{person}からのお誘いだからですか？' if person and person != '人' else '、どんな理由からですか？')
+        if not work and request['person'] not in (None, '人') and request['decline'].startswith('断り'):
+            return focus + f'、{request["person"]}からの頼まれごとだからですか？'
+    else:
+        focus = '引き受けてしまうのは'
+    return focus + ('、仕事の頼まれごとだからですか？' if work else '、どんな理由からですか？')
+
+
+_ACTION_WHEN = r'(?:とき|時|あと|後|直後|瞬間)'
+_ACTION_LINK = re.compile(rf'その(?P<when>{_ACTION_WHEN})(?:には|は|に)?[、，,]?\s*')
+_ACTION_AND_REACTION = re.compile(
+    rf'(?P<act>[^「」『』。．.！!？?、，,\s]{{2,48}}[ただ])(?P<when>{_ACTION_WHEN})'
+    r'(?:には|は|に)?[、，,]?\s*(?P<reaction>.+)')
+
+
+def _open_action_reaction(memo, action):
+    """An action is not an explanation. Only the author's timing can join the fields."""
+    from emlis_ai_grounded_observation_plan import _bounded_structural_action_endpoint
+    from .cores.analysis.ordinary_choice_evidence import (
+        _NONACTUAL_ACTION, _NONACTUAL_TIME, _OTHER_ACTOR, _SELF, _past_forms,
+    )
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    link = _ACTION_LINK.match(memo) if action else _ACTION_AND_REACTION.fullmatch(memo)
+    if not link and not action:
+        return None
+    statement = memo
+    if link:
+        statement = memo[link.end():] if action else link['reaction']
+    reaction = _CONVERSATION_REACTION.fullmatch(statement)
+    if not reaction or not reaction['unexplained'] or _CONVERSATION_TIME.match(statement):
+        return None
+    act = action or link['act']
+    # An invitation or assignment already has a more specific target.
+    if (_CONVERSATION_EVENT.match(act) or not _bounded_structural_action_endpoint(act)
+            or _OTHER_ACTOR.search(act) or _NONACTUAL_ACTION.search(act) or _NONFACT.search(act)
+            or not source_context_allows_finite_hints(act) or _NONACTUAL_TIME.search(act)
+            or _WRITTEN_EXPERIENCE_CAUSE.search(act) or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(act)
+            or re.search(r'^(?:これから|明後日|明日|来週|来月|来年|いつか)|[はがも]|れば|うとした|'
+                         r'くて|ために|ように|ので|を理由に|(?:る|い|ます|です)から|たかった|だった|でした',
+                         _SELF.sub('', act))):
+        return None
+    occasion = ''
+    if link:
+        # A plain perfective can be copied as written, even for a new verb.
+        # Convert a polite ending only when the inflection is known.
+        plain = act
+        if act.endswith('ました'):
+            forms = _past_forms(act, '')
+            if not forms or not act.endswith(forms[1]):
+                return None
+            plain = act.removesuffix(forms[1]) + forms[0]
+        occasion = _SELF.sub('', plain) + link['when']
+    prefix = occasion + 'の' if occasion else ''
+    prompt = f'{prefix}「{statement}」{BACKGROUND}'
+    return occasion, statement, prompt
+
+
+def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_control,
+                                 replay_received_target, replay_experience_reason):
+    """Bind a single unresolved interpretation without inventing a cause or a speaker."""
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _SELF
+
+    if thread.answers and respect_control:
+        return None
+    fields = thread.original.normalized_current_input
+    memo = (fields.get('memo') or '').strip()
+    if not memo or len(memo) > 160:
+        return None
+    resolver = thread.resolver()
+    spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo']
+    # Explicitly approving the choice and regretting the timing are compatible.
+    # Keep both original source spans; never ask why the writer accepted the job.
+    approved = None
+    if len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
+        approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
+        if not approved or not re.fullmatch(
+                re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
+                + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
+            return None
+        spans = [spans[0], spans[2]]
+    elif (not 1 <= len(spans) <= 2 or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
+          != '。'.join(span.raw_text for span in spans)):
+        return None
+    action = (fields.get('memo_action') or '').strip().rstrip('。．.')
+    # A single event can be recorded in the action field and explicitly
+    # referred to in the thought. Keep both original spans for answer replay.
+    reply = completed_reply(memo, action) if respect_control or replay_experience_reason else None
+    linked = performed_span = None
+    if len(spans) == 1 and action and (
+            _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
+        linked = _CONVERSATION_EVENT.fullmatch(action)
+    if linked:
+        events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
+        if (len(events) != 1 or events[0].raw_text != action or not action.endswith('た')
+                or re.search(r'もし|仮に|例えば|たとえば|なら|たら|によると|の話では', linked['lead'])
+                or re.search(r'[はがも]', _SELF.sub('', linked['lead']))):
+            return None
+        spans.insert(0, events[0])
+    elif action and reply:
+        events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
+        if len(events) != 1 or events[0].raw_text != action:
+            return None
+        performed_span = events[0]
+    elif action:
+        other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
+        if len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations):
+            return None
+        performed_span = resolver.resolve(other[0].source_span_ids[0])
+        if (performed_span.raw_text != action
+                or _WRITTEN_EXPERIENCE_CAUSE.search(action) or _PERSONAL_MEANING.search(action)
+                or re.search(r'ために|ように|気持ち|不安|緊張|もやもや|モヤモヤ', action)):
+            return None
+    first = spans[0].raw_text
+    regret = None
+    if len(spans) == 1 or approved:
+        focus = spans[-1].raw_text
+        regret = (_REGRETTED_CHOICE.fullmatch(focus) or _OPEN_REFLECTION.fullmatch(focus)
+                  or _UNDO_CHOICE.fullmatch(focus) or _SCHEDULE_REFLECTION.fullmatch(focus))
+    schedule = regret and (regret.re is _SCHEDULE_REFLECTION or _UNCHECKED_SCHEDULE.search(regret['act']))
+    if approved and not schedule:
+        return None
+    contrast = _CONTRASTED_EVENT.fullmatch(first) if len(spans) == 1 else None
+    reflection = (_CONVERSATION_REACTION.fullmatch(contrast['response']) if contrast else
+                  _CONVERSATION_REACTION.fullmatch(spans[-1].raw_text) if len(spans) == 2 else None)
+    asks_background = (reflection and reflection['unexplained'] and not _CONVERSATION_EVENT.match(first))
+    request = _REQUEST_BOUNDARY.fullmatch(first) if len(spans) == 1 else None
+    choice = _pending_decision(first, replay=not respect_control) if len(spans) == 1 else None
+    if not respect_control and replay_experience_reason and len(spans) == 1 and not request:
+        # Before split alternatives were supported, e.g. 電話するかメールする
+        # could be issued as a single option. Bind only the exact earlier
+        # prompt and still reconstruct its evidence, target and ID below.
+        previous = _pending_decision(first, replay=True, legacy_unsplit=True)
+        if previous and replay_experience_reason == _choice_question(None, previous, thread.original.categories):
+            choice = previous
+    if request and request['event'] == '誘われ' and (not request['decline'] or request['object']):
+        return None
+    role = None
+    if len(spans) == 2:
+        role = _ASSIGNED_ROLE_RESPONSE.fullmatch(first + '。' + memo if linked else memo)
+    quoted = linked_contrast = False
+    action_reaction = (_open_action_reaction(first, action)
+                       if len(spans) == 1 and (respect_control or replay_experience_reason) else None)
+    if reply:
+        if action:
+            spans.append(performed_span)
+        prompt = reply[1]
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'completed_reply'
+    elif role and role['separate']:
+        # Retain both the assignment and the explicitly linked response.
+        # The writer has named the emotion already. Only their view of the role is open.
+        if ((not linked and (role['role'] in action or 'たい' in action)) or not (respect_control or replay_received_target)
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(first) or re.search(r'仮に|例えば|たとえば', first)):
+            return None
+        prompt = f"「{role['role']}」と聞いて、どんなことをイメージしましたか？"
+        kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
+        purpose = 'personal_role_image'
+    elif request or choice:
+        if action or not (respect_control or replay_experience_reason):
+            return None
+        prompt = _choice_question(request, choice, thread.original.categories)
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'request_boundary' if request else 'pending_choice'
+    elif regret:
+        act = regret['act']
+        # Accepting or declining a task does not explain how the writer weighed
+        # the schedule. Other actions may already describe that reasoning.
+        if action and (not schedule or approved or not _DECISION_WITHOUT_PRIORITY.fullmatch(action)):
+            return None
+        if (not (respect_control or replay_experience_reason) or _OTHER_ACTOR.search(act)
+                or (regret.re is not _SCHEDULE_REFLECTION and _WRITTEN_EXPERIENCE_CAUSE.search(act))
+                or _UNBOUND_CHOICE_SUBJECT.search(_MATERIAL_PREFIX.sub('', _SELF.sub('', act)))
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(act)
+                # New questions must also recognise a reason without a comma.
+                # Retain the wording and binding for a previously issued item.
+                or (respect_control and re.search(
+                    r'仮に|例えば|たとえば|の話では|なら|たら|(?:る|い|ます|です)(?:から|ので)', act))):
+            return None
+        if approved:
+            prompt = f'返事をしたとき、{approved["object"]}と予定のどちらを優先するか考えていましたか？'
+        elif regret.re is _SCHEDULE_REFLECTION:
+            prompt = f'返事をしたとき、{regret["schedule"]}のことは頭にありましたか？'
+        elif regret.re in (_OPEN_REFLECTION, _UNDO_CHOICE):
+            prompt = f'「{act}」と思ったのは、どんな理由からですか？'
+        elif schedule:
+            prompt = '返事をしたとき、予定のことは頭にありましたか？'
+        else:
+            prompt = f'「{act}こと」を後悔しているのは、どんな理由からですか？'
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'regretted_choice'
+    elif action_reaction:
+        occasion, _, prompt = action_reaction
+        if occasion and performed_span:
+            # An independent action is evidence for the timing only if
+            # the author linked it explicitly to the reaction.
+            spans.insert(0, performed_span)
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'unexplained_reaction'
+    elif asks_background:
+        # Ask about the unexplained reaction, without treating an adjacent
+        # occurrence as its cause. A quoted or hypothetical scene is not enough.
+        event = contrast['event'] if contrast else first
+        if (action or not (respect_control or replay_experience_reason)
+                or not event.endswith(('た', 'だ')) or _top_level_text(event) != event
+                or _OTHER_ACTOR.search(event) or _WRITTEN_EXPERIENCE_CAUSE.search(event)
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(event) or _NONFACT.search(event)):
+            return None
+        prompt = f'「{reflection[0]}」{BACKGROUND}'
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'unexplained_reaction'
+    else:
+        if not (respect_control or replay_received_target):
+            return None
+        received = linked or _CONVERSATION_EVENT.match(first)
+        if not received:
+            return None
+        lead = received['lead']
+        if (_OTHER_ACTOR.search(lead) or _WRITTEN_EXPERIENCE_CAUSE.search(lead)
+                or _REPORTED_OR_HYPOTHETICAL_EXPERIENCE.search(lead)
+                or _UNBOUND_CHOICE_SUBJECT.search(_MATERIAL_PREFIX.sub('', _SELF.sub('', lead)))
+                or (not lead and not received['quote'])):
+            return None
+        if len(spans) == 2 and (received.end() != len(first) or received['link'] or received['ending'] == 'て'):
+            return None
+        rest = spans[-1].raw_text if len(spans) == 2 else first[received.end():]
+        reaction = _CONVERSATION_REACTION.fullmatch(rest)
+        if not reaction and not (received['quote'] and _QUOTED_WORD_REACTION.fullmatch(rest)):
+            return None
+        if received['quote']:
+            quoted = True
+            linked_contrast = len(spans) == 1 and received['link'] in ('のに', 'けど', 'けれど', 'けれども', 'が')
+            prompt = quoted_prompt(received['quote'], received['verb'], rest, received['link'])
+        else:
+            event = first[:received.start('ending')] + 'た'
+            occasion = f'「{event}」という場面で' if _SELF.match(event) else f'{event}とき'
+            prompt = conversation_prompt(occasion, reaction[0])
+        kind, dimension = 'PERSONAL_RECEIVED_MEANING', 'personal_received_meaning'
+        purpose = 'conversation_reaction'
+    # A self-reported reaction can be optional for the initial response
+    # while explicitly naming what the author has yet to understand.
+    # Keep the preceding scene mandatory and both original span IDs.
+    trailing = (len(spans) == 2 and not action and reflection and reflection['unexplained']
+                and (purpose == 'unexplained_reaction' or quoted))
+
+    # A recorded action such as 助言を控えてただ話を聞いた can be
+    # represented as an explicit relation in the second sentence.
+    listening_act = (reply and len(spans) == 2 and isinstance(reply[2], dict)
+                     and reply[2].get('consultation'))
+
+    def supports_span(row, span):
+        if row.grounding_kind == 'explicit':
+            return row.retention == 'required' or (
+                (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
+                and row.allowed_claim_scope == 'explicit_current_input')
+        # The author can contrast a literal quotation with their reaction
+        # in one span. The question only asks about that quoted wording.
+        return ((linked_contrast or (listening_act and span is spans[-1])) and row.retention == 'required'
+                and row.grounding_kind == 'user_stated_relation' and row.allowed_claim_scope == 'source_bounded_relation')
+
+    bound = []
+    for span in spans:
+        rows = [row for row in plan.nuclei if row.source_fields == (span.source_field,)
+                and row.source_span_ids == (span.span_id,) and row.semantic_frame.actor == 'current_user'
+                and supports_span(row, span)]
+        if len(rows) != 1:
+            return None
+        bound.append(rows[0].nucleus_id)
+    control = thread.control.question_control_context
+    envelope = thread.original.envelope.envelope_id
+    if asks_background or action_reaction or reply:
+        bound = bound[-1:]
+    target = identity('emlis-target', envelope, bound[0], purpose)
+    if target in control.asked_target_refs or replay_received_target not in (None, target):
+        return None
+    evidence = tuple(resolver.qualified_ref(span.span_id).evidence.evidence_id for span in spans)
+    decision = EmlisQuestionDecisionV1('ASK', target, kind, evidence, dimension, tuple(bound), tuple(bound),
+        control.asked_target_refs if respect_control else (),
+        'source_bound_event_personal_meaning_missing' if kind == 'PERSONAL_RECEIVED_MEANING'
+        else 'source_bound_experience_reason_missing')
+    return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
+        parent_request_id, thread.control.thread_id, envelope, decision, prompt)
+
+
 def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: str,
                        respect_control: bool = True, allow_affect_question: bool = False,
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
                        allow_independent_self_understanding_action: bool = False,
-                       allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None):
+                       allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None,
+                       replay_experience_reason: str | None = None):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -656,6 +1756,12 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         return EmlisQuestionDecisionV1("END", decision_reason="free_round_complete"), None
     if plan.input_profile.safety_kind != TRIAGE_SAFE_OBSERVATION:
         return EmlisQuestionDecisionV1("BLOCKED", decision_reason="separate_safety_owner"), None
+    if q3 and thread.answers and (respect_control or replay_experience_reason or replay_received_target):
+        follow = _decision_followup(thread, plan, parent_request_id, replay=not respect_control,
+                                    replay_prompt=replay_experience_reason)
+        if follow and (respect_control or same_question_prompt(follow[1].prompt_private, replay_experience_reason)
+                       or follow[0].target_ref == replay_received_target):
+            return follow
     if allow_self_understanding and q3 and thread.original.emotion == '自己理解':
         candidate = _self_understanding_candidate(thread, plan, parent_request_id=parent_request_id,
             respect_control=respect_control, allow_independent_action=allow_independent_self_understanding_action,
@@ -676,6 +1782,11 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     if (not thread.answers
         and _source_initial_personal_meaning_from_resolver(plan.nuclei, plan.relations, resolver)):
         return EmlisQuestionDecisionV1("END", decision_reason="source_bound_personal_meaning_already_stated"), None
+    if thread.control.capability_snapshot in _PAID_Q3 and (respect_control or replay_experience_reason):
+        open_reason = _explicit_experience_reason_candidate(thread, plan,
+            parent_request_id=parent_request_id, respect_control=respect_control)
+        if open_reason is not None:
+            return open_reason
     if allow_affect_question and q3:
         feeling = _feeling_circumstance_candidate(thread, plan,
             parent_request_id=parent_request_id, respect_control=respect_control)
@@ -685,27 +1796,117 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}
                       and set(row.source_fields) & {"memo", "memo_action"})
-    if not reactions:
+    # History is projected under Q3_FREE even when the saved question was
+    # issued on a paid tier. Rebuild that exact target for validation only.
+    paid_received = ((respect_control and thread.control.capability_snapshot in _PAID_Q3)
+                     or (not respect_control and q3 and replay_received_target is not None))
+    if not reactions and not paid_received and not replay_experience_reason:
         return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
+    received_event = _PLUS_RECEIVED_EVENT if paid_received else _RECEIVED_EVENT
+    source_spans = tuple(resolver.resolve(s) for s in resolver.span_ids)
+    source_positions = {span.span_id: index for index, span in enumerate(source_spans)}
     for nucleus in plan.nuclei:
         if not set(nucleus.source_fields) & {"memo", "memo_action"}:
             continue
         anchor = final_reception_source_anchor_text(nucleus.nucleus_id, index, resolver)
-        match = _RECEIVED_EVENT.search(anchor)
-        if not match or _NONFACT.search(anchor):
+        if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
+        source = original.normalized_current_input[nucleus.source_fields[0]]
+        if paid_received and respect_control and len(nucleus.source_span_ids) == 1:
+            # The reception anchor can omit quotation marks. A feeling inside
+            # someone else's words is not the author's reaction to them.
+            utterance = _CONVERSATION_EVENT.fullmatch(resolver.resolve(nucleus.source_span_ids[0]).raw_text)
+            if utterance and utterance['quote']:
+                continue
+        if (paid_received and (not thread.answers or replay_received_target) and nucleus.source_fields == ("memo",)
+                and nucleus.grounding_kind == "explicit"
+                and nucleus.retention == "required" and len(nucleus.source_span_ids) == 1):
+            from .natural_reply_cognition import source_context_allows_finite_hints
+            role = _ASSIGNED_ROLE_RESPONSE.fullmatch(source.strip())
+            if role and respect_control and not source_context_allows_finite_hints(role['event']):
+                role = None
+            if role and texts[1].strip():
+                # A separate, completed action does not tell us what the role meant.
+                action = texts[1].strip().rstrip('。．.')
+                other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
+                if (len(other) != 1 or not _source_independent_performed_action(other[0], plan.relations)
+                        or resolver.resolve(other[0].source_span_ids[0]).raw_text != action
+                        or role['role'] in action or _WRITTEN_EXPERIENCE_CAUSE.search(action)
+                        or _PERSONAL_MEANING.search(action) or re.search(r'ために|ように|たい|気持ち|緊張|不安', action)):
+                    role = None
+            # A written assignment and the author's selected anxiety already
+            # identify a meaningful occasion. The missing part is what the role
+            # means to them, not the name of the feeling or a bodily reaction.
+            if (not role and not texts[1].strip()
+                    and '不安' in (original.normalized_current_input.get('emotions') or ())):
+                if source_context_allows_finite_hints(source):
+                    role = _ASSIGNED_ROLE_ALONE.fullmatch(source.strip())
+            if role and not role.groupdict().get("separate") and _paid_received_by_current_user(nucleus, role["event"]):
+                target = identity("emlis-target", original.envelope.envelope_id,
+                                  nucleus.nucleus_id, "personal_role_image")
+                if target in control.asked_target_refs or replay_received_target not in (None, target):
+                    continue
+                evidence = (resolver.qualified_ref(nucleus.source_span_ids[0]).evidence.evidence_id,)
+                affected = (nucleus.nucleus_id,)
+                decision = EmlisQuestionDecisionV1(
+                    "ASK", target, "PERSONAL_RECEIVED_MEANING", evidence,
+                    "personal_received_meaning", affected, affected,
+                    control.asked_target_refs if respect_control else (),
+                    "source_bound_event_personal_meaning_missing",
+                )
+                return decision, EmlisClarificationV1(
+                    identity("emlis-question", thread.control.thread_id, target), parent_request_id,
+                    thread.control.thread_id, original.envelope.envelope_id, decision,
+                    f"「{role['role']}」と聞いて、どんなことをイメージしましたか？",
+                )
+        received_pair = (_next_received_reaction(nucleus, anchor, source, source_spans, source_positions, reactions)
+                         if paid_received and len(nucleus.source_fields) == 1 else None)
+        evidence_spans = nucleus.source_span_ids
+        if received_pair:
+            first, following, _ = received_pair
+            anchor += following.raw_text.removeprefix('その')
+            evidence_spans = (first.span_id, following.span_id)
         # Keep the event clause only. No arbitrary character truncation and no
         # hidden cause/character/third-party intention in the question premise.
-        event = re.split(r"(?:のに|けれど|けど|が[、,]|[、,])", anchor, maxsplit=1)[0]
-        if (not event or not _FACTUAL_RECEIVED.search(event) or len(event) > 48
+        date = _PLUS_RECEIVED_DATE_PREFIX.match(anchor) if paid_received else None
+        start = date.end() if date else 0
+        event = anchor[:start] + _RECEIVED_SCENE_SEPARATOR.split(anchor[start:], maxsplit=1)[0]
+        factual_received = _FACTUAL_RECEIVED
+        reaction_pattern = _RECEIVED_REACTION
+        if paid_received:
+            timing = next((match for match in _PLUS_RECEIVED_TIME_REACTION.finditer(anchor)
+                           if match.start() < len(event) and _PLUS_FACTUAL_RECEIVED.search(anchor[:match.start()])), None)
+            if timing is not None:
+                reaction_pattern = _PLUS_TIMED_RECEIVED_REACTION
+                reaction = reaction_pattern.fullmatch(anchor[timing.start():])
+                if reaction is None:
+                    reaction_pattern = _PLUS_TIMED_NOMINAL_REACTION
+                    reaction = reaction_pattern.fullmatch(anchor[timing.start():])
+                received = anchor[:timing.start()]
+                # A time link can establish context without stating the reason.
+                # Require the writer's own feeling and an unambiguous recipient.
+                if (reaction is None or not _paid_received_by_current_user(nucleus, received)
+                        or (reaction["stem"] in {"嬉し", "うれし", "楽し"}
+                            and reaction["ending"] in {"かった", "い"})):
+                    continue
+                event = received
+                factual_received = _PLUS_FACTUAL_RECEIVED
+        if (not event or not factual_received.search(event) or len(event) > 48
                 or any(c in event for c in "「」『』\n")
                 or re.match(r"^(?:彼|彼女|母|父|妹|弟|兄|姉|友人|上司)(?:は|が|も)", event)):
             continue
-        bound_reactions = tuple(r for r in reactions
-                                if set(r.source_span_ids) & set(nucleus.source_span_ids))
+        bound_reactions = (received_pair[2] if received_pair else tuple(
+            r for r in reactions if set(r.source_span_ids) & set(nucleus.source_span_ids)))
         if not bound_reactions:
-            continue
-        region = " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
+            # A required whole clause can use its field's event/action role
+            # while still explicitly containing the person's reaction.
+            explicit_reaction = reaction_pattern.fullmatch(anchor.removeprefix(event))
+            if (not paid_received or not explicit_reaction or not _paid_received_by_current_user(nucleus, event)
+                    or nucleus.grounding_kind != 'explicit' or nucleus.retention != 'required'
+                    or len(nucleus.source_span_ids) != 1 or any(char in anchor for char in '「」『』')):
+                continue
+            bound_reactions = (nucleus,)
+        region = anchor if received_pair else " ".join(resolver.resolve(s).raw_text for s in nucleus.source_span_ids)
         if _PERSONAL_MEANING.search(region):
             continue
         # The two fields can describe the same reaction. A reason before the
@@ -713,38 +1914,44 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         # Keep already issued questions canonical when validating an answer.
         check_new_reason = q3 and respect_control
         reaction_region = region.strip().rstrip("。．.")
+        authored_region = reaction_end = reaction_region
+        if received_pair:
+            authored_region = source[first.start_index:following.end_index]
+            reaction_end = following.raw_text
         if check_new_reason:
             if (nucleus.source_fields == ("memo",)
-                    and reaction_region == texts[0].strip().rstrip("。．.")
+                    and authored_region == texts[0].strip().rstrip("。．.")
                     and (_LINKED_PERSONAL_REASON.fullmatch(texts[1].strip())
-                         or _states_received_reaction_reason(reaction_region, event, texts[1].strip()))):
+                         or _states_received_reaction_reason(reaction_region, event, texts[1].strip(),
+                                                            reaction_pattern=reaction_pattern))):
                 continue
             if (nucleus.source_fields == ("memo_action",)
-                    and reaction_region == texts[1].strip().rstrip("。．.")
+                    and authored_region == texts[1].strip().rstrip("。．.")
                     and _states_received_reaction_reason(reaction_region, event, texts[0].strip(),
-                                                         allow_linked=False)):
+                                                         allow_linked=False, reaction_pattern=reaction_pattern)):
                 continue
         # An immediately following self explanation of this single received
         # event also answers the target. Foreign reports and marked other
         # occasions cannot suppress it merely by sharing an input field.
-        source_spans = tuple(resolver.resolve(s) for s in resolver.span_ids)
-        last = max(i for i, s in enumerate(source_spans) if s.span_id in nucleus.source_span_ids)
+        last = max(source_positions[span] for span in evidence_spans)
         if last + 1 < len(source_spans):
             following = source_spans[last + 1]
             if following.source_field in nucleus.source_fields:
                 source = original.normalized_current_input[following.source_field]
                 preceding = source[:following.start_index].rstrip().rstrip("。．.")
                 preceding_sentence = re.split(r"[。．.!！?？\r\n]", preceding)[-1].strip()
-                reaction = _RECEIVED_REACTION.fullmatch(reaction_region.removeprefix(event))
-                named_reason = _NAMED_REASON_MENTION.search(following.raw_text)
+                reaction = reaction_pattern.fullmatch(reaction_region.removeprefix(event))
+                named_reason = (_NAMED_REASON_MENTION.search(following.raw_text)
+                                or (paid_received and _PLUS_NOMINAL_REASON_MENTION.search(following.raw_text)))
                 # A reason for a different feeling cannot explain this scene.
-                adjacent_reaction = preceding_sentence == reaction_region
+                adjacent_reaction = preceding_sentence == reaction_end
                 requires_reason_binding = q3 and adjacent_reaction and reaction and named_reason
                 if (not requires_reason_binding and _PERSONAL_MEANING.search(following.raw_text)
                         and not re.search(r"別|ほか|他の|[「」『』]|(?:彼|彼女|母|父|上司)(?:は|が|も)", following.raw_text)):
                     continue
                 if (check_new_reason and adjacent_reaction
-                        and _states_received_reaction_reason(reaction_region, event, source[following.start_index:])):
+                        and _states_received_reaction_reason(reaction_region, event, source[following.start_index:],
+                                                             reaction_pattern=reaction_pattern)):
                     continue
         target = identity("emlis-target", original.envelope.envelope_id,
                           nucleus.nucleus_id, "personal_received_meaning")
@@ -752,7 +1959,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             continue
         if (respect_control or q3) and target in control.asked_target_refs:
             continue
-        evidence = tuple(resolver.qualified_ref(s).evidence.evidence_id for s in nucleus.source_span_ids)
+        evidence = tuple(resolver.qualified_ref(s).evidence.evidence_id for s in evidence_spans)
         affected = tuple(dict.fromkeys((nucleus.nucleus_id, *(r.nucleus_id for r in bound_reactions))))
         decision = EmlisQuestionDecisionV1(
             "ASK", target, "PERSONAL_RECEIVED_MEANING", evidence,
@@ -765,9 +1972,16 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         question = EmlisClarificationV1(
             identity("emlis-question", thread.control.thread_id, target), parent_request_id,
             thread.control.thread_id, original.envelope.envelope_id, decision,
-            f"「{event}」は、あなたにはどんな意味として届きましたか。",
+            (received_prompt(event, reaction_pattern.fullmatch(reaction_region.removeprefix(event)))
+             if paid_received else f"「{event}」は、あなたにはどんな意味として届きましたか。"),
         )
         return decision, question
+    if thread.control.capability_snapshot in _PAID_Q3 or paid_received:
+        missing = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
+            respect_control=respect_control, replay_received_target=replay_received_target,
+            replay_experience_reason=replay_experience_reason)
+        if missing is not None:
+            return missing
     appraisal = _appraisal_standard_candidate(thread, plan, parent_request_id=parent_request_id,
                                               respect_control=respect_control)
     if appraisal is not None:
@@ -793,11 +2007,17 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         respect_control=False, allow_affect_question=question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE,
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
         allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
-        allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target)
+        allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target,
+        replay_experience_reason=question.prompt_private
+            if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON else None)
     if canonical is not None:
         canonical = replace(canonical, decision=replace(
             canonical.decision, asked_target_refs=question.decision.asked_target_refs))
         if question == canonical:
+            return
+        # A historical item must still match every original proof and ID.
+        # Only the previous wording for this exact target can be substituted.
+        if question == replace(canonical, prompt_private=legacy_question_prompt(canonical.prompt_private)):
             return
         if canonical.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
             # Only the historical display wording may differ. Its target,

@@ -236,6 +236,54 @@ def analysis_received_answer_control(admitted):
     return AnalysisReceivedAnswerControl(question, answer)
 
 
+def _reaction_question(question):
+    from ...emlis_question_wording import legacy_question_prompt, received_question_event
+
+    return (question.decision.target_kind == 'PERSONAL_RECEIVED_MEANING'
+        and received_question_event(question.prompt_private) is not None
+        and legacy_question_prompt(question.prompt_private) != question.prompt_private)
+
+
+def _reaction_reason_ranges(prepared, memo):
+    """Keep an explicit reason attached to the named feeling, never the event or action."""
+    from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
+
+    checkpoint, thread = prepared.checkpoint, prepared.thread
+    question = thread.control.question_control_context.pending_question
+    answer, = thread.answers
+    update = checkpoint.answer_update
+    if (checkpoint.assessment_status != 'RESOLVED' or checkpoint.inactive_claim_refs
+            or checkpoint.unresolved_parts or update is None or len(update.updates) != 1
+            or update.question_ref != question.question_id
+            or update.answer_source_ref != answer.envelope.envelope_id or len(answer.evidence_refs) != 1):
+        return None
+    item, = update.updates
+    reason, = answer.evidence_refs
+    if (item.operation != 'ADD' or item.binding_kind != 'QUESTION_FOCUS'
+            or item.temporal_binding.about_time != 'ORIGINAL_OCCASION'
+            or item.temporal_binding.anchor_source_ref != thread.original.envelope.envelope_id
+            or item.evidence_refs != (reason.evidence_id,) or len(item.target_meaning_refs) != 1
+            or not any(n.nucleus_id in item.changed_claim_refs
+                and 'thread_subject:authored_experience_reason' in n.semantic_frame.attribute_codes
+                for n in prepared.accepted_nuclei)):
+        return None
+    index = {n.nucleus_id: n for n in prepared.original_plan.nuclei}
+    target = index.get(item.target_meaning_refs[0])
+    if (target is None or target.nucleus_id not in question.decision.affected_meaning_refs
+            or target.kind != 'reaction' or target.semantic_frame.actor != 'current_user'
+            or target.source_fields != ('memo',) or len(target.source_span_ids) != 1):
+        return None
+    resolver = thread.resolver()
+    evidence = resolver.qualified_ref(target.source_span_ids[0]).evidence
+    text = final_reception_source_anchor_text(target.nucleus_id, index, resolver)
+    if not text or evidence.source_envelope_id != thread.original.envelope.envelope_id:
+        return None
+    start = memo.find(text, evidence.scalar_start, evidence.scalar_end)
+    if start < 0 or memo.find(text, start + 1, evidence.scalar_end) != -1:
+        return None
+    return (start, start + len(text)), (reason.scalar_start, reason.scalar_end)
+
+
 def _checked_received_answer(supplement, original):
     from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
     from ...contracts import GenerationRequest
@@ -271,10 +319,16 @@ def _checked_received_answer(supplement, original):
         return {'bound_setting_concern': True}
     question_control = EmlisQuestionControlV1(question, (question.decision.target_ref,), 1,
         issued_questions=(question,), question_limit=3)
+    # Replay only the policy used for an issued reaction question. Historical
+    # questions retain their original scope, even after a plan change.
+    reaction = _reaction_question(question)
     thread = EmlisThreadInputV1(question.thread_id, question.original_source_ref, answers=(answer,),
-        current_round=1, capability_snapshot='Q3_FREE', question_control_context=question_control)
+        current_round=1, capability_snapshot='Q3_PLUS' if reaction else 'Q3_FREE',
+        question_control_context=question_control)
     try:
         prepared = prepare_emlis_meaning(replace(request, emlis_thread=thread))
+        if reaction and (ranges := _reaction_reason_ranges(prepared, adapted['memo'])):
+            return {'feeling_circumstance_ranges': ranges}
         anchors = received_answer_anchors(prepared.thread, adapted, prepared)
     except ValueError:
         # A saved question that cannot be proven by this isolated current
@@ -627,7 +681,8 @@ def emlis_analysis_source_request(request, *, owner_scope, original_record, as_o
         circumstance = None
     received = None
     question = admitted.control.question_control_context.pending_question
-    if (question and question.decision.target_kind == 'PERSONAL_UNSPECIFIED_CONCERN'
+    if (question and (question.decision.target_kind == 'PERSONAL_UNSPECIFIED_CONCERN'
+                      or _reaction_question(question))
             and request.request_id == 'emlis-' + admitted.control.thread_id):
         received = analysis_received_answer_control(admitted)
     answers = tuple(AnalysisSupplement(a.source.answer_id, owner_scope,
