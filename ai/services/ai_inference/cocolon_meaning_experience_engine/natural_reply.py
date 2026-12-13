@@ -511,6 +511,7 @@ class NaturalReplyInput:
     standard_free_initial_pair: bool = False
     plus_initial_pair: bool = False
     premium_decision_question_recovery: str | None = None
+    polite_observation: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -9827,7 +9828,25 @@ def _separate_action_before_question(writer):
                 and _plus_initial_timed_feeling(memo))
 
 
+_POLITE_OBSERVATION = """
+本人に直接話すEmlisの言葉は、どの文も必ず自然な敬語（です・ます調）で結びます。引用の中の言葉は変えません。
+本人の言葉から、その人が大事にした違いを具体的に受け止めます。短い返事で十分です。本人の喜びには一緒に喜び、ためらいはそのまま受け止めてください。話者と時点を守り、相手の言葉を本人の発言にしません。本人の気持ちに新しい意味を足さず、行動から意図や自信を推測しません。希望、準備、決定、実行はそれぞれ別です。評価、助言、先の予想は入れません。"""
+
+
 def build_natural_reply_messages(request, *, correction_target_context=False):
+    messages = _recipient_messages(request, correction_target_context=correction_target_context)
+    if request.polite_observation:
+        messages[0]['content'] += _POLITE_OBSERVATION
+        from .observation_voice import unresolved_wish
+
+        if unresolved_wish(json.loads(request.material_json)):
+            messages[0]['content'] += (
+                '\n今回は、本人が何をどう感じたかと、まだ迷っていることに一文ずつで応じます。'
+                '行動の説明は省きます。意思が固まったとは言わず、どちらの気持ちも残してください。')
+    return messages
+
+
+def _recipient_messages(request, *, correction_target_context=False):
     if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
         return [
             {"role": "system", "content": _FREE_SOURCE_BOUND_VOICE_MESSAGE.strip()

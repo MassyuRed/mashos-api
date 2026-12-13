@@ -1133,7 +1133,8 @@ def test_free_calm_selection_does_not_add_an_evaluation_of_the_day(
     provider.model = QWEN_9B_NATURAL_ALIAS
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
     saved = run(owner.start(user, parent))
-    assert saved['current_observation']['text'] == (raw if authored_calm else observed)
+    expected = (raw if authored_calm else observed).replace('思わなかった。', '思わなかったのですね。')
+    assert saved['current_observation']['text'] == expected
     assert saved['state'] == 'COMPLETED' and saved['issued_count'] == 0
     assert run(owner.get(user, parent)) == saved
 

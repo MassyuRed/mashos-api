@@ -944,7 +944,8 @@ def test_home_receives_captured_9b_appraisals_as_separate_past_thoughts(
         elif case == 'free-written-reason':
             extra = '見本を見たときに作品への愛情を感じた。'
             memo = extra + memo
-            raw = expected = extra + raw
+            raw = extra + raw
+            expected = raw.replace('感じた。', '感じたのですね。').replace('分からない。', '分からないのですね。')
     else:
         focus = 'どんなときに友人へ相談したくなるのか'
         memo = ('下絵は一人で直す方が好きだと思っていました。\n\n作業は一人で進める方が好きだと思っていました。\n\n'
@@ -1271,7 +1272,7 @@ def test_plus_self_understanding_first_skip_preserves_the_open_view(
                'とても誠実な気づきを受け取りました。')
     elif reply_kind == 'copied_with_valid_follow':
         raw = memo + '\n\nどんなときに手伝いたくなるかは今の言葉のまま受け取りました。'
-        expected = raw
+        expected = raw.replace('分からない。', '分からないのですね。')
     else:
         raw = '手伝うのは好きだと思っていたんですね。どんな頼まれ方が合うかは、まだ決まっていないんですね。'
         expected = raw
@@ -1778,7 +1779,7 @@ def test_plus_self_understanding_preserves_condition_without_inventing_a_cause(
     elif case == 'pottery_linked':
         assert result['current_observation'] is None
     else:
-        assert result['current_observation']['text'] == raw
+        assert result['current_observation']['text'] == raw.replace('本選び。', '本選び、')
     assert run(owner.get(user, parent)) == result
     assert run(owner.store.read(user, input_id=parent))['original']['memo_action'] == action
     assert len(requests) == 1
@@ -2466,7 +2467,7 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
     receipt = [event['payload'] for event in saved['events']
                if event['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED'][-1]
     expected_context = (SOURCE_CONTEXT_VERSION if legacy_receipt else SCOPED_FEELING_ANSWER_CONTEXT_VERSION)
-    expected_reply = blended_reply if legacy_receipt else answer_reply
+    expected_reply = blended_reply.replace('こと。どちらも', 'こと、どちらも') if legacy_receipt else answer_reply
     assert receipt['writer_context_version'] == expected_context
     assert receipt['reply']['text'] == expected_reply
     authored, = [event for event in saved['events'] if event['kind'] == 'ANSWER']
@@ -2589,6 +2590,8 @@ def test_plus_answer_keeps_an_unfamiliar_sight_tied_to_its_written_route(
     follow = '見慣れないものが並んでいたことを、今日の不安と一緒にEmlisは受け止めています。'
     raw = received + inferred + follow
     expected = received + follow if scenario in {'riverside', 'park'} else raw
+    if scenario in {'authored-habit', 'other-object'}:
+        expected = raw.replace('並んでいる。', '並んでいます。')
 
     user, parent, _, _ = natural_questions(tier='plus', memo=memo)
     qdb.query("update public.emotions set category=array['生活'], emotion_details=$2 where id=$1",
@@ -3386,7 +3389,7 @@ def test_initial_verification_receives_the_authored_reason_without_an_inner_moti
     assert run(owner.get(user, parent)) == saved
     writer, = calls
     assert ('history_followup' in writer) == related
-    expected = raw
+    expected = raw if case == 'quoted-motive' else raw.replace('嬉しくなかった。', '嬉しくなかったのですね。')
     if case in {'free-current', 'plus-related', 'plus-current', 'other-topic',
                 'free-action-named', 'plus-action-linked', 'plus-related-action-named'}:
         past = '前の記録には「寂しかった」と書いていましたね。今回は' if related else ''
@@ -4521,6 +4524,16 @@ def test_question_admission_after_missing_database_ack(natural_questions, qdb, m
         [(question['question_id'], params['answer_text'])] if action == 'answer' else [])
 
 
+def _archived_wire(wire):
+    # Compare with the archived bytes after verifying the new instruction.
+    from cocolon_meaning_experience_engine.natural_reply import _POLITE_OBSERVATION
+
+    instruction = json.dumps(_POLITE_OBSERVATION, ensure_ascii=False)[1:-1].encode()
+    assert wire.count(instruction) == 1
+    assert json.loads(wire)['messages'][0]['content'].endswith(_POLITE_OBSERVATION)
+    return wire.replace(instruction, b'', 1)
+
+
 @pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text',
                                    'praise_with_extra_text', 'invalid_repair'))
 @pytest.mark.parametrize('tier', ('free', 'plus'))
@@ -4569,13 +4582,14 @@ def test_preserves_archived_9b_contrast_reactions_in_the_current_thread(
         if topic == 'praise_with_extra_text':
             bodies = (bodies[0] + 'ここに書いてくださって、ありがとうございます。', bodies[1])
             expected = bodies
+        expected = (expected[0].replace('寂しかった。', '寂しかったのですね。'), expected[1])
         hashes = ('11d20adbcedde3229cb21e0f38ed2ab09fc10993200ad6467f828712b6514b0e',
                   'ec6bb2334007f19ec509f1fffa3fee00b49bf145aae230ea6269399cae454d23')
     calls = []
 
     def transport(request):
         body = bodies[len(calls)]
-        calls.append(sha256(request.content).hexdigest())
+        calls.append(sha256(_archived_wire(request.content)).hexdigest())
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body + '\n'}}]})
 
@@ -4677,7 +4691,7 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(
     assert '問いが指す場面' not in materials[0]
     assert materials[1:] == [expected, expected]
     assert wire[1] == wire[2]
-    assert sha256(wire[1]).hexdigest() == 'dadd210c0fbea4a5dc79ecec66e01ffec08cdd2c4f025a3654345f72fa3c8e1e'
+    assert sha256(_archived_wire(wire[1])).hexdigest() == 'dadd210c0fbea4a5dc79ecec66e01ffec08cdd2c4f025a3654345f72fa3c8e1e'
     assert answered['current_observation']['text'] == received
     assert done['state'] == 'COMPLETED' and done['current_observation']['text'] == received
     snapshot = run(owner.store.read(user, input_id=parent))

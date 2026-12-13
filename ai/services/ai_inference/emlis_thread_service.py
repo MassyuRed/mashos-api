@@ -2020,6 +2020,10 @@ class EmlisThreadService:
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS)))
         writer_identity = ({"recipient_voice_version": voice_version, "recipient_display_name_call": name_call}
                            if voice_version else {})
+        # A receipt in progress must replay its exact original writer messages.
+        if prior is None or prior['payload'].get('observation_style') == 'polite.v1':
+            material = replace(material, polite_observation=True)
+            writer_identity['observation_style'] = 'polite.v1'
         # The message digest covers serialized key order. Old operations have
         # no projection version and must reconstruct the original wire bytes.
         saved_projection = prior is not None and 'writer_projection_version' in prior['payload']
@@ -2055,9 +2059,26 @@ class EmlisThreadService:
                     or payload.get('writer_history_sha256') != writer_identity.get('writer_history_sha256')):
                 raise NaturalReplyError('natural_reply_writer_identity_changed')
 
+        def address_recipient(reply):
+            from cocolon_meaning_experience_engine.observation_voice import respectful_observation
+
+            text = respectful_observation(reply.text, material, initial=(
+                response_stage in ('PRE_QUESTION', 'FINAL') and not t.get('latest_answer_event_id')
+                and not correcting and not current_only))
+            if text == reply.text:
+                return reply
+            return validate_reply(replace(reply, text=text), material)
+
         def with_history(reply):
             try:
-                return validate_reply(replace(reply, text=f'{reply.text}\n\n{history_line}'), material)
+                line = history_line
+                if material.polite_observation:
+                    from cocolon_meaning_experience_engine.observation_voice import polite_text
+
+                    line = polite_text(history_line)
+                    if not line:
+                        return reply
+                return validate_reply(replace(reply, text=f'{reply.text}\n\n{line}'), material)
             except NaturalReplyError:
                 # Keep the current reply if the optional paragraph cannot fit.
                 return reply
@@ -2072,8 +2093,15 @@ class EmlisThreadService:
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
             if history_line:
                 provider_reply = replace(candidate, text=received['payload'].get('provider_reply_text'))
-                if with_history(validate_reply(provider_reply, material)) != candidate:
+                base = validate_reply(provider_reply, material)
+                if material.polite_observation:
+                    base = address_recipient(base)
+                if with_history(base) != candidate:
                     raise NaturalReplyError('natural_reply_writer_identity_changed')
+            if not material.polite_observation:
+                # An old, unfinished receipt must first pass its original
+                # identity check. Only the still unpublished reply changes.
+                candidate = address_recipient(candidate)
         else:
             if started:
                 check_writer_identity(started)
@@ -2209,14 +2237,15 @@ class EmlisThreadService:
                     else:
                         provider_evidence.setdefault('provider_reply_text', candidate.text)
                         candidate = recovered
-            if history_line:
-                provider_evidence['provider_reply_text'] = candidate.text
-                candidate = with_history(candidate)
             if response_stage == 'PRE_QUESTION' and not history_line:
                 received = receive_distinct_appraisal_reason(candidate, material)
                 if received != candidate:
                     provider_evidence.setdefault('provider_reply_text', candidate.text)
                     candidate = validate_reply(received, material)
+            respectful = address_recipient(candidate)
+            if history_line or respectful != candidate:
+                provider_evidence.setdefault('provider_reply_text', candidate.text)
+                candidate = with_history(respectful) if history_line else respectful
             if provider_evidence.get('provider_reply_text') is not None:
                 candidate = validate_reply(candidate, material)
             # The provider must have seen just this original, and no later
