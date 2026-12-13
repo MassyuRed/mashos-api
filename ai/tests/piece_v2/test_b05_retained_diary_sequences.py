@@ -112,3 +112,73 @@ def test_elapsed_time_and_intent_keep_their_qualification(
         saved_piece_db, monkeypatch, tier, memo, action, altered, unchanged):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action,
                                None if unchanged else [altered], unchanged, receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo", [
+    ("premium", "昔は大嫌いだったのに、今は毎日飲んでる。自分でも不思議。"),
+    ("plus", "今までずっと頑張ってきた。これからはもう少し力を抜きたい。"),
+    ("free", "あれからもう一年。まだ昨日のことみたい。"),
+    ("plus", "できたこともある。できなかったこともある。"),
+    ("premium", "不安はあるけど、やってみたい。失敗してもいい。"),
+    ("free", "今日も雨。\n昨日も雨。\n明日は晴れるといいな。"),
+    ("plus", "最近ずっと眠い。寝ても寝ても眠い。"),
+    ("premium", "あれからもう半年。まるで昨日のことみたい。"),
+    ("plus", "先週は緊張した。この先は自分で決めたい。"),
+])
+def test_time_contrast_and_retrospect_keep_the_whole_memo(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True, receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,draft", [
+    ("あれからもう一年。まだ昨日のことみたい。", ["別れてからもう一年。まだ昨日のことみたい。"]),
+    ("あれからもう一年。まだ昨日のことみたい。", ["あれからもう半年。まだ昨日のことみたい。"]),
+    ("あれからもう一年。昨日も雨だった。", None),
+    ("今までずっと頑張ってきた。これからはもう少し力を抜きたい。", ["これからはもう少し力を抜きたい。"]),
+    ("今までずっと頑張ってきた。これからはそれをやめたい。", None),
+    ("できたこともある。できなかったこともある。", ["できたこともある。"]),
+    ("不安はあるけど、やってみたい。失敗してもいい。", ["不安はあるけど、やってみたい。失敗した。"]),
+    ("最近ずっと眠い。寝ても寝ても眠い。", ["最近ずっと眠い。寝ても眠い。"]),
+    ("今日も雨。\n昨日も雨。\n明日は晴れるといいな。", ["今日も雨。", "昨日も雨。", "明日は晴れる。"]),
+])
+def test_time_contrast_does_not_justify_inferences_or_edits(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo", [
+    "昨日は走れなかった。今日は走れた。これからも頑張りたい。",
+    "最近はずっと不安だ。考えても考えても不安だ。",
+    "ここ数日ずっと眠い。たくさん寝たのに眠い。",
+    "もうすぐ春。去年は何をしてたかな。",
+    "今日は朝から雨。明日は晴れるといいな。",
+    "今日も暑い。まだ夏は始まったばかり。",
+    "昨日も今日もありがとう。明日もよろしく。",
+    "焦らずにいこう。間に合わなくてもいい。",
+])
+def test_complete_diary_does_not_lose_a_time_or_a_qualification(saved_piece_db, monkeypatch, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, "", None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,draft", [
+    ("昨日も今日もありがとう。明日もよろしく。", ["今日もありがとう。明日もよろしく。"]),
+    ("今日は朝から雨。明日は晴れるといいな。", ["今日は朝から雨。明日は晴れる。"]),
+    ("昨日は走れなかった。今日は走れた。これからも頑張りたい。", ["昨日も今日は走れた。これからも頑張りたい。"]),
+    ("ここ数日ずっと眠い。たくさん寝たのに眠い。", ["今日は眠い。たくさん寝たのに眠い。"]),
+    ("もうすぐ春。去年は何をしてたかな。", ["もうすぐ春。去年は働いていた。"]),
+    ("焦らずにいこう。間に合わなくてもいい。", ["焦らずにいこう。間に合う。"]),
+])
+def test_qualification_must_survive_the_candidate(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, "", draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo,altered", [
+    ("free", "今週末から水彩画を始める予定。", "今週末から水彩画を始めた。"),
+    ("plus", "来週末から水泳を始めるつもりです。", "今週末から水泳を始めるつもりです。"),
+    ("premium", "週末から、読書を始める予定。", "週末から、読書を始めた。"),
+])
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_weekend_start_keeps_the_plan_and_date(saved_piece_db, monkeypatch, tier, memo, altered, unchanged):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "",
+                               None if unchanged else [altered], unchanged, receive_questions=False)

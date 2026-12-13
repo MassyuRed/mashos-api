@@ -1572,3 +1572,167 @@ def test_display_leaves_the_verdict_with_the_person_and_preserves_the_original_s
     rehash(stored)
     with pytest.raises(if_route.AnalysisIfRouteError):
         if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+
+
+def _leave_choice_request(wish='子どもが自分で選ぶ時間を大切にしたい。', limit='子どもの代わりに読む本を決めたくない。'):
+    return replace(request(count=3), constraints_confirmed=True,
+                   branch_intent=source('wish', wish), constraints=(source('limit', limit),))
+
+
+@pytest.mark.parametrize('wish, limit, expected', [
+    ('父自身が考える時間を大事にしたい。', '父に自分の考えを押し付けない。', True),
+    ('友人が自分で決める時間を大切にしたい。', '友人に答えを押しつけません。', True),
+    ('娘が選ぶ時間を確保したい。', '娘の代わりに買う本を選びたくない。', True),
+    ('弟が考える時間を取りたい。', '弟に意見を押しつけたくない。', True),
+    ('姉が考える時間を取りたい。', '妹に意見を押しつけたくない。', False),
+    ('祖母が考える時間を大切にしたい。', '母に答えを押しつけたくない。', False),
+    ('父が決める時間を取るかはまだ決めていない。', '父の代わりに決めたくない。', False),
+    ('私が自分で選ぶ時間を確保したい。', '家族に意見を押しつけない。', False),
+    ('娘が話す時間を大切にしたい。', '娘から先に返事をさせない。', False),
+])
+def test_leave_choice_matches_the_same_person_and_an_explicit_positive_goal(wish, limit, expected):
+    prepared = if_route.prepare_if_model_request(_leave_choice_request(wish, limit))
+    assert (if_route._IF_LEAVE_CHOICE in prepared.messages()[0]['content']) == expected
+
+
+@pytest.mark.parametrize('step, allowed', [
+    ('子どもの代わりに読む本を決めます。', False),
+    ('子どもの代わりに読む本を選びます。', False),
+    ('読む本は私が決めます。', False),
+    ('候補を一つに絞ってから見せます。', False),
+    ('子どもの代わりに本を運びます。', True),
+    ('子どもの代わりに出発時刻を決めます。', True),
+    ('読む本を決めるまで、子どもの隣で待ちます。', True),
+    ('私が読む本は自分で選び、子どもが決めるのを待ちます。', True),
+    ('子どもの代わりに読む本を決めずに、傍で待ちます。', True),
+    ('一緒に候補を見比べようかと聞きます。', True),
+])
+def test_helping_someone_still_leaves_the_named_choice_open(step, allowed):
+    prepared = if_route.prepare_if_model_request(_leave_choice_request())
+    value = packet(prepared)
+    value['scenarios'][1]['nodes'][1]['text'] = step
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+@pytest.mark.parametrize('field, statement, allowed', [
+    ('choice', '私の答えを押しつけます。', False),
+    ('choice', '私の答えを押しつけずに、友人の話に耳を傾けます。', True),
+    ('choice', '友人が私の意見を知りたいか聞いてみます。', True),
+    ('unknown', '友人は安心するでしょう。', False),
+    ('unknown', '友人が何を考えているかは分かりません。', True),
+    ('frictions', 'その人はきっと感謝してくれます。', False),
+    ('unmodelled_factors', '友人もこれで納得するはずです。', False),
+])
+def test_listening_does_not_write_the_reply_or_predict_a_reaction(field, statement, allowed):
+    req = _leave_choice_request('友人が自分で考える時間を大切にしたい。', '友人に自分の答えを押しつけたくない。')
+    prepared = if_route.prepare_if_model_request(req)
+    value = packet(prepared)
+    row = value['scenarios'][1]
+    if field in ('choice', 'unknown'):
+        row['nodes'][1 if field == 'choice' else 2]['text'] = statement
+    else:
+        row[field] = [statement]
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)
+
+
+def test_an_inflight_request_about_a_relatives_own_choice_still_replays():
+    req = _leave_choice_request()
+    current = if_route.prepare_if_model_request(req)
+    messages = current.messages()
+    messages[0]['content'] = messages[0]['content'].removesuffix(if_route._IF_LEAVE_CHOICE)
+    prior = replace(current, request_ref='analysis-if-request:' + commitment(
+        [if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:],
+        messages_json=if_route._json(messages))
+    receipt = response(prior, packet(prior))
+    assert if_route.prepare_if_model_request(req, response=receipt) == prior
+    assert if_route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    stored = if_route.admit_if_model_response(prior, receipt).artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+def _library_visit(prepared, simple):
+    value = packet(prepared)
+    for row, (label, action, habit, unknown) in zip(value['scenarios'], (
+        ('ページをめくるのを見守る自分', '子どもが本を見ている間は横で待ちます。',
+         '誰かに先を急がせる前に、その人が試す時間を残します。', '本を見る時間がどれくらい取れるかは分かりません。'),
+        ('手助けがいるか尋ねる自分', '手伝ってほしいことがあるか子どもに聞きます。',
+         '誰かを手伝うときは、どこから自分の出番かを確かめます。', '手伝うことがあるかは分かりません。'),
+        ('一緒に見比べる自分', '気になった本を並べて見比べようかと提案します。',
+         '一緒に考えるときは、その人が選べる形に材料を整理します。', '本を何冊か並べられる場所があるかは分かりません。'),
+    ), strict=True):
+        row['label'] = label
+        row['nodes'][1]['text'] = action if simple else action + habit
+        row['nodes'][2]['text'] = unknown
+        row['frictions'] = []
+        row['unmodelled_factors'] = [unknown]
+    return value
+
+
+@pytest.mark.parametrize('simple', [False, True])
+def test_observing_the_self_who_helps_respects_the_choice_that_belongs_to_someone_else(simple):
+    prepared = if_route.prepare_if_model_request(_leave_choice_request())
+    value = _library_visit(prepared, simple)
+    value['scenarios'].reverse()  # meaning, not the model's position, selects a reflection
+    receipt = response(prepared, value)
+    result = if_route.admit_if_model_response(prepared, receipt)
+    stored = result.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    rows = stored['safe_projection']['scenarios']
+    for row, raw, question in zip(rows, value['scenarios'], ('でいたいですか？', 'どう思いますか？', 'どう感じますか？'), strict=True):
+        action = row['nodes'][1]
+        assert row['required_conditions'] == [prepared.request.constraints[0].text]
+        assert action['origin'] == 'SIMULATED_EXTENSION' and action['visible_label'].endswith(question)
+        assert action['visible_label'].startswith(raw['nodes'][1]['text'])
+        assert row['nodes'][2]['visible_label'] == raw['nodes'][2]['text']
+    saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+        selected_scenario_ref=rows[0]['scenario_ref'], selection_source=source('selected', rows[0]['scenario_ref']),
+        saved_at='2026-12-13T12:15:00+00:00').to_storage()
+    assert saved['bundle']['epistemic_partition'] == 'USER_SAVED_INTENT'
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    rows[0]['nodes'][1]['visible_label'] = '子どもの代わりに自分で決めます。'
+    rehash(stored)
+    with pytest.raises(if_route.AnalysisIfRouteError):
+        if_route.from_storage(stored, authenticated_owner_scope=OWNER)
+
+
+def test_a_reflection_cannot_turn_the_same_habit_into_three_different_ones():
+    prepared = if_route.prepare_if_model_request(_leave_choice_request())
+    value = _library_visit(prepared, True)
+    for row in value['scenarios']:
+        row['nodes'][1]['text'] += '誰かを手伝うときは、どこから自分の出番かを確かめます。'
+    assert if_route.admit_if_model_response(prepared, response(prepared, value)).status is EngineStatus.QUESTION_PENDING
+
+
+@pytest.mark.parametrize('negative', [
+    '子どもが本を選ぶのを待ちません。',
+    '一緒に整理しないことにします。',
+    '手伝う必要があるかは聞かずに先に動きます。',
+    '前は、手伝うことがあるかを聞きました。',
+])
+def test_a_negated_or_past_offer_does_not_supply_a_repeated_future_habit(negative):
+    assert if_route._support_role(negative) is None
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_an_unobserved_mood_is_not_a_fact_and_cannot_excuse_overriding_the_choice(conflict):
+    req = _leave_choice_request()
+    prepared = if_route.prepare_if_model_request(req)
+    value = _library_visit(prepared, True)
+    for row in value['scenarios']:
+        row['unmodelled_factors'] = ['子どものその日の疲労度と本音']
+        row['frictions'] = ['自制心']
+    if conflict:
+        value['scenarios'][0]['nodes'][1]['text'] += '最後は子どもの代わりに読む本を決めます。'
+    receipt = response(prepared, value)
+    outcome = if_route.admit_if_model_response(prepared, receipt)
+    if conflict:
+        assert outcome.status is EngineStatus.QUESTION_PENDING
+        return
+    stored = outcome.artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    assert stored['model_receipt']['raw'] == receipt.raw and '疲労度' in receipt.raw
+    assert '読む本' in stored['content_text'] and '見比べ' in stored['content_text']
+    assert all(term not in stored['content_text'] for term in ['疲労度', '本音', '自制心'])

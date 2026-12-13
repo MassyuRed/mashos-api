@@ -2614,6 +2614,21 @@ def test_spoken_reservations_keep_the_inner_predicate_and_open_ending(
     ('父が汗をかいた。それはそれで気持ちよかった。', '', False),
     ('汗をかいた。それはこれで気持ちよかった。', '', False),
     ('汗をかいた。それはそれで気持ちよかった。', 'タオルを洗った。', False),
+    ('もっとゆっくり考えればよかったかな。', '', True),
+    ('明日から毎日少しずつ運動しよう。', '洗濯をした。', True),
+    ('来年から図書館で働く予定。', '公園で本を読んだ。', True),
+    ('少しずつ自分で選べる気がする。', 'おかずを作った。', True),
+    ('せっかくだから少し遠回りして帰ろうかな。', '電車を降りた。', True),
+    ('明日は家で本を読むつもり。', 'ゆっくり過ごした。', True),
+    ('まだ決められない気がする。', 'それを食べた。', False),
+    ('明日から毎日少しずつ運動しよう。', '運動した。', False),
+    ('来年から図書館で働く予定。', '図書館で本を読んだ。', False),
+    ('少しずつ自分で選べる気がする。', 'おかずを選んだ。', False),
+    ('せっかくだから少し遠回りして帰ろうかな。', '遠回りをした。', False),
+    ('明日は家で本を読むつもり。', '本を買った。', False),
+    ('明日は少し早めに起きるつもり。', '早めに家で起きた。', False),
+    ('来週から勉強を始めるつもり。', '何かを食べた。', False),
+    ('来週から勉強を始めるつもり。', 'だからストレッチした。', False),
 ])
 def test_selected_sensations_and_compound_plans_keep_their_own_context(memo, action, eligible):
     from piece_v2_contract import canonical_json_bytes
@@ -2628,3 +2643,50 @@ def test_selected_sensations_and_compound_plans_keep_their_own_context(memo, act
         assert piece is not None and piece.body_blocks == (memo,)
     else:
         assert piece is None
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo, action', [
+    ('今日はもう寝ちゃおうかな。', ''),
+    ('明日は家でゆっくりしてよう。', ''),
+    ('今日のうちに終わらせておこう。', ''),
+    ('もう少しだけここにいたかったなあ。', ''),
+    ('そろそろ部屋を片付けなきゃ。', ''),
+    ('明日はまた頑張れる気がする。', ''),
+    ('明日は少し早めに起きるつもり。', 'ごはんを食べた。'),
+    ('明日は少し早めに起きるつもり。', 'ストレッチした。'),
+    ('明日は少し早めに起きるつもり。', '早めに布団に入った。'),
+    ('ゆっくり考えたい気分。', 'ぼーっとした。'),
+    ('やっぱり家が一番落ち着くな。', '晩ごはんを作った。'),
+    ('来週から仕事に戻るつもり。', '近所のパン屋に行った。'),
+    ('明日から少しずつ体を動かそう。', '夕飯の支度をした。'),
+    ('今日はよく頑張れたと思う。', '家で映画を観た。'),
+])
+def test_spoken_intent_and_kana_action_keep_the_writers_times(
+        saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize('memo, action, draft', [
+    ('今日はもう寝ちゃおうかな。', '', ['今日はもう寝ちゃった。']),
+    ('今日のうちに終わらせておこう。', '', ['今日のうちに終わらせた。']),
+    ('もう少しだけここにいたかったなあ。', '', ['もう少しだけここにいたいなあ。']),
+    ('まだ気持ちの整理がつかないな。', '', ['もう気持ちの整理がついた。']),
+    ('そろそろ部屋を片付けなきゃ。', '', ['そろそろ部屋を片付ける。']),
+    ('明日はまた頑張れる気がする。', '', ['明日はまた頑張れる。']),
+    ('明日は少し早めに起きるつもり。', 'ごはんを食べた。', ['ごはんを早めに食べた。']),
+    ('明日は少し早めに起きるつもり。', 'ストレッチした。', ['ストレッチして早めに起きた。']),
+    ('明日から少しずつ体を動かそう。', '夕飯の支度をした。', ['明日から体を動かした。']),
+    ('明日は少し早めに起きるつもり。', '早めに起きた。', None),
+    ('明日は少し早めに起きるつもり。', 'それを食べた。', None),
+    ('明日は少し早めに起きるつもり。', 'なにを食べた。', None),
+    ('来週から仕事に戻るつもり。', '職場に戻った。', None),
+    ('今日はよく頑張れたと思う。', '帰宅後も頑張った。', None),
+    ('もう少しだけここにいたかったなあ。', '公園で遊んだ。', None),
+    ('母がそろそろ部屋を片付けなきゃ。', '', None),
+])
+def test_spoken_intent_and_kana_action_reject_omissions_and_reversed_events(
+        saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, 'plus', memo, action, draft, False,
+                               receive_questions=False)

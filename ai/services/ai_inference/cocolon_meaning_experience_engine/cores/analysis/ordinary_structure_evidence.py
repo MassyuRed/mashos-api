@@ -38,7 +38,7 @@ def _reading(choice):
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
-    if choice.kind == 'recorded_context':
+    if choice.kind in ('recorded_context', 'scene_reason'):
         from .ordinary_choice_evidence import _context_separator
         return context + _context_separator(context) + action + '。'
     if choice.paired_topic:
@@ -391,6 +391,48 @@ def _related_comparison(actions, conditions, *, activity=None):
     return title, criterion, description, edge, detail, '選んだ理由' if a[2] and b[2] else '一緒に書いたこと'
 
 
+def _scene_reason_comparison(actions, thoughts):
+    """Keep each setting, reason and outcome together, even for the same action."""
+    from .ordinary_choice_evidence import _PERSONAL_WEIGHING, _context_action, _scene_reason
+
+    steps = [_scene_reason(t) for t in thoughts]
+    choices = [_context_action(a) for a in actions]
+    if not all(steps) or not all(choices):
+        return None
+    (first, left, _), (second, right, _) = steps
+    x, y = choices
+    labels = [s.removesuffix('では') if s.endswith('では') else s[:-1] for s in (first, second)]
+    settings = [label.replace('ひとり', '一人').replace('ふたり', '二人').replace('の時', 'のとき')
+                for label in labels]
+    if x[0] != y[0] or settings[0] == settings[1]:
+        return None
+    repeated = x[1] == y[1]
+    common = _context_key(left) == _context_key(right)
+    if (repeated and (x[2] != y[2] or common)) or (common and left != right):
+        return None
+    criterion = f'{thoughts[0]}、{x[2][1]}。'
+    description = criterion + f'一方、{thoughts[1]}、{y[2][1]}。'
+    if repeated:
+        title = x[2][0] + '二つの場面'
+        caption = f'{first}「{left}」、{second}「{right}」と理由を挙げています。'
+        detail = f'どちらも{x[2][1]}。その理由は場面によって違います。' + caption
+    else:
+        title = x[0] + 'かどうか'
+        labels = actions
+        caption = f'{first}{x[2][1]}。一方、{second}{y[2][1]}。'
+        if common:
+            detail = f'二つの場面で選んだ行動は違いますが、理由はどちらも「{left}」です。' + caption
+        elif _PERSONAL_WEIGHING.fullmatch(left) or _PERSONAL_WEIGHING.fullmatch(right):
+            detail = (f'{first}、{x[2][0]}理由として「{left}」と書いています。'
+                      f'一方、{second}、{y[2][0]}理由に「{right}」を挙げています。')
+        else:
+            detail = (f'{first}「{left}」と書いています。これが{x[2][0]}理由です。'
+                      f'一方、{second}「{right}」という理由で{y[2][1]}。')
+    if max(len(criterion), len(caption)) > 160 or max(len(description), len(detail)) > 360:
+        return None
+    return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, caption=caption)
+
+
 def _paired_context(mode, topic, choices, records, scenes):
     """Contrast only the distinction actually expressed in the two original pairs."""
     from .ordinary_choice_evidence import _REPLY_REASON, _EVENT_STATE, _forecast_parts
@@ -403,6 +445,13 @@ def _paired_context(mode, topic, choices, records, scenes):
     # either explicit reason. Keep different stated settings separate.
     if all(categories) and set(categories[0]) != set(categories[1]):
         return None
+    if mode == 'scene_reason':
+        from .ordinary_choice_evidence import _SCENE_REASON_EDGE
+        branches = _scene_reason_comparison([s[1] for s in scenes], [c.condition for c in choices])
+        if not branches:
+            return None
+        scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
+        return branches['title'], branches['criterion'], branches['description'], _SCENE_REASON_EDGE, scenes
     if mode == 'shared_action':
         from .ordinary_choice_evidence import _SHARED_ACTION_EDGE, _SELF, _shared_ground
 
@@ -614,7 +663,7 @@ def _structure(comparison, choices, records=None):
         connection = ('CONTEXT_CONTRAST', label)
         different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context',
                                       'common_reason', 'event_selection')
-                             or mode == 'action_appraisal' and choices[0].forms != choices[1].forms)
+                             or mode in ('action_appraisal', 'scene_reason') and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -760,7 +809,8 @@ def _structure(comparison, choices, records=None):
     if (comparison and mode in ('action_appraisal', 'action_reaction') and choices[0].condition == choices[1].condition
             and choices[0].action == choices[1].action):
         result['different_strengths'] = True
-    if comparison and mode in ('shared_action', 'repeated_context', 'repeated_reason'):
+    if comparison and (mode in ('shared_action', 'repeated_context', 'repeated_reason')
+                       or mode == 'scene_reason' and not different_actions):
         result['shared_action'] = True
     if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
         result['memo_wish_outcomes'] = True
@@ -881,6 +931,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
                                   allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                                   allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
+                                  allow_scene_reason=False,
                                   pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -974,7 +1025,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_reply_reasons=allow_reply_reasons, allow_daily_reasons=allow_daily_reasons,
                                    allow_shared_action=allow_shared_action, allow_recorded_context=allow_recorded_context,
                                    allow_linked_context=allow_linked_context, allow_related_context=allow_related_context,
-                                   allow_situated_context=allow_situated_context):
+                                   allow_situated_context=allow_situated_context, allow_scene_reason=allow_scene_reason):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

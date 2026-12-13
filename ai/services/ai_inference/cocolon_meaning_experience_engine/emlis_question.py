@@ -855,7 +855,8 @@ _CONVERSATION_REACTION = re.compile(
     r'(?P<unexplained>なぜか|なぜだか|なんだか|なんとなく|何となく|どういうわけか)?[、，,]?'
     r'(?:少し|ちょっと|とても|すごく|かなり|まだ|今も)?'
     # A welcome reaction is a question only when the writer marks it as unexplained.
-    r'(?:(?(unexplained)(?:(?:ほっと|ホッと|安心)(?:した|しました|している|しています)|'
+    r'(?:(?P<body>(?:胸|心臓)が(?:どきどき|ドキドキ|ざわざわ|ザワザワ)(?:した|しました))|'
+    r'(?(unexplained)(?:(?:ほっと|ホッと|安心)(?:した|しました|している|しています)|'
     r'(?:嬉し|うれし|楽し|懐かし|心が軽)(?:(?:い|かった|くなった)(?:んです|です)?|くなりました))|(?!))|'
     r'(?:不安|心配|複雑)(?:です|だ|でした|だった|になった|になりました)?|'
     r'(?:緊張|もやもや|モヤモヤ|そわそわ|ソワソワ|ざわざわ|困惑|がっかり|動揺)'
@@ -874,7 +875,7 @@ _CONVERSATION_EVENT = re.compile(
     r'声をかけられ|声を掛けられ|依頼され|評価され|知らされ|伝えられ|指名され|'
     r'(?P<contact>話し(?:かけ|掛け)られ|呼ばれ|(?:手伝って|助けて|教えて|声をかけて)もらっ|'
     r'を(?:もらっ|受け取っ)|'
-    r'(?:連絡|返事|返信|メール|メッセージ|知らせ)が(?:来|届い))))'
+    r'(?:連絡|返事|返信|メール|メッセージ|知らせ|手紙|はがき|葉書|便り|通知)が(?:来|届い))))'
     r'(?P<ending>て|た|ました)(?P<link>ときに?|時に?|瞬間|直後|のに|けれども?|けど|が)?[、，,]?')
 _REGRETTED_CHOICE = re.compile(
     r'(?P<act>[^。．.!！?？「」『』\r\n]{0,48}?(?:引き受け|断っ|選ん|決め|答え|返事を?し|返信し|即答し|'
@@ -993,6 +994,15 @@ _HELD_ACTION = (r'(?:(?:いったん|一旦|一度)[、，,]?)?(?:返事|回答|
 # request. Do not treat a standalone hold as a reply or a rejection.
 _REQUEST_HOLD = rf'(?:{_REPLY_TIMING}|(?:いったん|一旦|一度)[、，,]?)?(?:(?:返事|回答|返答)を)?保留(?:した|しました)'
 _HELD_REPLY = re.compile(_REPLY_OPENING + rf'(?P<act>{_HELD_ACTION}|(?P<short_hold>{_REQUEST_HOLD}))')
+# Keep reported requests distinct from the writer's own wishes. Require the
+# actual reply as a separate fact. 「代わって」does not mean the writer agreed.
+_COVER_REQUEST = re.compile(
+    _DECISION_SELF + _REQUEST_DATE +
+    rf'(?P<person>{_WORK_PERSON}|{_FAMILY_PERSON}|{_FRIEND})(?:から|に)[、，,]?'
+    rf'(?P<task>{_REQUEST_NOUN})を(?P<wish>代わって(?:ほ|欲)しい)と(?P<asked>言われ|頼まれ)'
+    r'(?:て[、，,]?|[、，,]|(?:た|ました)[。．.]\s*)'
+    rf'(?P<act>{_REQUEST_HOLD}|(?:返事|回答|返答)(?:を|は)(?:いったん|一旦|一度)?保留(?:した|しました)|'
+    rf'(?P<decision>(?:{_REPLY_TIMING})?(?:引き受けた|引き受けました|断った|断りました)))')
 _EXPECTED_EFFECT = re.compile(
     r'(?P<person>後輩|同僚|部下|先輩|相手)が(?P<effect>(?:断り|言い|話し|休み|相談し|頼み)(?:やすく|づらく|にくく)なる'
     r'(?:かもしれない|かも)?)と(?:思った|考えた)')
@@ -1042,11 +1052,15 @@ _DECISION_BOUNDARY = re.compile(
     r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
     r'(?:(?:翌日|次の日)が|明日(?:も|が))(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
     r'(?:先約|予定|別の予定|用事|時間|余裕)が(?:あれば|なければ|あったら|なかったら)|'
+    r'(?P<overlap>(?:(?:家族|親|友人|友達|子ども)との)?(?:約束|用事|予定|先約|仕事)(?:と|が)'
+    r'(?:重なったら|重なるときは|重なっていたら|かぶったら))|'
+    r'(?P<busy>(?:仕事|学校|部活|勉強)が(?:忙しくなったら|忙しいときは))|'
     r'(?P<daily_condition>雨の日|晴れの日|仕事の日|休みの日|休日|平日)(?:は|なら)|'
     rf'(?P<request_condition>(?P<requester>{_WORK_PERSON}|別の人|ほかの人|他の人)(?:からの(?:依頼|頼み|お願い|頼まれごと)(?:なら|だったら)|'
     r'なら|だったら|(?:に|から)(?:頼まれ|依頼され)(?:たら|た(?:とき|時)は))))[、，,]?'
     rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
     r'行きます|行きません|参加します|参加しません|出席します|出席しません|'
+    r'(?P<postpone>(?:延期|先送り)(?:する|します))|'
     r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)(?:する|します)|'
     r'(?:早く|早めに|ゆっくり)?(?:寝る|寝ます|休む|休みます|走る|走ります|歩く|歩きます))|'
     r'(?P<schedule>(?:まず|先に|最初に|ひとまず|一度)?(?:自分の)?(?:予定|スケジュール)を'
@@ -1110,6 +1124,13 @@ _DAILY_ACTIVITY = (r'(?:[一-鿿々ァ-ヺー]{1,12}(?:と)?の){0,2}'
 _NAMED_ACTIVITY = (rf'(?:{_ACTIVITY_NOUN}の){{0,2}}{_ACTIVITY_NOUN}'
                    r'(?=を(?:始め|続け|再開|やめ|辞め|休|見送|やってみ|試してみ|習|学|勉強|練習|つけ|書|記録)|'
                    r'には?(?:出る|出ない|参加|出席|応募|申し?込|入る|入ろう|入らない)|は欠席)')
+# A dated plan does not assert that it has already started or that
+# the writer was the one who decided. Ask what led to it in their words.
+_PLANNED_ACTIVITY = re.compile(
+    _DECISION_SELF +
+    rf'(?P<start>明日|明後日|今週末|来週末|来週|来月|来年|来年度|来学期|再来週|再来月|来[春夏秋冬])から[、，,]?'
+    rf'(?P<subject>{_NAMED_ACTIVITY})を(?:(?P<stem>始め|再開し|習い)ます|(?P<verb>始める|再開する|習う)予定(?:です|だ)?)')
+_PLAN_EVENT = re.compile(rf'(?:{_DAILY_DATE}|今週末|来週末)から{_NAMED_ACTIVITY}を(?:始める|再開する|習う)(?:予定でいる)?')
 _DAILY_PLACE = (r'(?:家|自宅|実家|部屋|外|職場|'
                 r'[一-鿿々ァ-ヺー]{0,8}(?:館|公園|駅|教室|病院|会社|学校|劇場|会場))')
 _CHOSEN_DAILY = re.compile(
@@ -1162,6 +1183,12 @@ def decision_boundary(event, answer, work):
     """Use the same context for saving the answer, asking again and rendering it."""
     limit = _DECISION_BOUNDARY.fullmatch(answer)
     if not limit:
+        return None
+    if '代わって' in event and event.endswith('保留した'):
+        return limit if not limit['request_condition'] and limit['act'].startswith(('断', '引き受け')) else None
+    if limit['postpone']:
+        return limit if (limit['busy'] or limit['overlap']) and _PLAN_EVENT.fullmatch(event) else None
+    if _PLAN_EVENT.fullmatch(event):
         return None
     if daily_decision(event):
         if limit['request_condition'] or limit['act'].startswith(('断', '引き受け', '返事')) or limit['schedule']:
@@ -1249,6 +1276,24 @@ def completed_reply(memo, action):
         if act.endswith('ことに決めた'):
             return event, f'{focus}のは、どうしてですか？', dict(task=None, weighed=None)
         return event, f'{focus}とき、何が決め手になりましたか？', dict(task=None, weighed=None)
+    if not action and (plan := _PLANNED_ACTIVITY.fullmatch(memo)) and not re.search(r'何|誰|仮定|伝聞', plan['subject']):
+        verb = plan['verb'] or {'始め': '始める', '再開し': '再開する', '習い': '習う'}[plan['stem']]
+        event = f"{plan['start']}から{plan['subject']}を{verb}"
+        prompt = f'{event}とのことですが、何かきっかけがありましたか？'
+        return (event + ('予定でいる' if plan['verb'] else ''), prompt,
+                dict(task=None, weighed=None, daily=True, planned=plan['subject'] + 'を' + verb))
+    cover = _COVER_REQUEST.fullmatch(source)
+    if (cover and (not action or action == cover['act'])
+            and not re.search(r'何|誰|仮定|伝聞', cover['task'])):
+        date = cover['request_date'] + '、' if cover['request_date'] else ''
+        request = f"{date}{cover['person']}から{cover['task']}を{cover['wish']}と{cover['asked']}"
+        act = _plain_invitation_reply(cover['act'])
+        if cover['decision']:
+            return (f'{request}て、{act}', f'{request}たとき、{act}決め手は何でしたか？',
+                    dict(task=None, weighed=None))
+        focus = act.replace('は', 'を')
+        return (f'{request}て、{act}', f'{request}たとき、{focus}のはどうしてですか？',
+                dict(task=None, weighed=None, cover=cover['task']))
     if action and not re.fullmatch(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)', memo):
         return None
     if not action and (daily := daily_decision(source)):
@@ -1338,6 +1383,8 @@ def _decision_next(event, answers, work, *, task=None):
             if outing:
                 if limit['act'].startswith('引き受け'):
                     return None
+                if limit['overlap'] or limit['busy']:
+                    return 'criterion', f"「{last}」とのことですが、そのとき何を大切にして返事を決めますか？"
                 return 'criterion', f'「{last}」とのことですが、誘いに応じるかどうかを決めるとき、何を大切にしていますか？'
             return 'criterion', f'「{last}」と判断するとき、何を大切にしていますか？'
         if prior[0] == 'setting':
@@ -1403,9 +1450,29 @@ _PRIOR_COMMITMENT = re.compile(
 
 
 def decision_step(event, answers, work, *, issued_prompt=None):
-    # Do not ask who takes precedence from a role alone. Only consider the
-    # clash when the author actually cited BOTH the requester and a schedule
-    # check for a different person. A prior appointment remains hypothetical.
+    # Ask about timing only when the writer has made it relevant. A plan
+    # or a request to cover a shift by itself implies no schedule conflict.
+    if isinstance(event[2], dict) and (event[2].get('planned') or event[2].get('cover')):
+        reason = authored_decision_reason(answers[0]) if answers else None
+        plan = event[2].get('planned')
+        if plan and reason and re.fullmatch(
+                r'(?:自分の)?(?:時間(?:に余裕)?|余裕|空き時間)が(?:できた|あった)|仕事が落ち着いた', reason):
+            if len(answers) == 1:
+                return 'boundary', f'{plan}時期を変えるとしたら、どんなときですか？'
+            focus = '時期を決める'
+        elif not plan and reason and re.fullmatch(
+                r'(?:まず|先に|一度)?(?:自分の)?(?:予定|スケジュール)を(?:確認し|見|確かめ)たかった', reason):
+            if len(answers) == 1:
+                return 'boundary', f"{event[2]['cover']}を代わるかどうか決めるとき、予定のどんな点を確認しますか？"
+            focus = '返事を決める'
+        else:
+            return None
+        if len(answers) == 2:
+            last = answers[1].strip().rstrip('。．.')
+            limit = decision_boundary(event[0], last, work)
+            if limit:
+                return 'criterion', f'「{last}」とのことですが、{focus}ときに何を大切にしていますか？'
+        return None
     if isinstance(event[2], dict) and event[2].get('consultation'):
         first = listening_detail(event, answers[0], 1) if answers else None
         if first and len(answers) == 1:
@@ -1422,6 +1489,8 @@ def decision_step(event, answers, work, *, issued_prompt=None):
     if (not work or len(answers) != 2 or not step or step[0] != 'criterion'
             or step[1] == issued_prompt or isinstance(event[2], dict)):
         return step
+    # Only consider a clash if the author actually cited BOTH the
+    # requester and a schedule check for a different person.
     requester = event[2]['person']
     support = _SUPPORT_REASON.fullmatch(authored_decision_reason(answers[0]) or '')
     limit = decision_boundary(event[0], answers[1].strip().rstrip('。．.'), work)
@@ -1557,6 +1626,10 @@ def _choice_question(request, choice, categories):
 
 
 _ACTION_WHEN = r'(?:とき|時|あと|後|直後|瞬間)'
+_TIMED_OCCASION = re.compile(
+    r'(?P<when>(?:(?:今日|昨日|今朝|昨夜|先日)の)?(?:[一-鿿々ァ-ヺー]{1,10}の)?[一-鿿々ァ-ヺー]{0,12}'
+    r'(?:会|会議|研修|面接|面談|試験|授業|参観|発表|試合|式典|打ち合わせ|ミーティング)'
+    r'の(?:後|あと|直後|前|直前))(?:に|は)?[、，,]?\s*(?P<reaction>.+)')
 _ACTION_LINK = re.compile(rf'その(?P<when>{_ACTION_WHEN})(?:には|は|に)?[、，,]?\s*')
 _ACTION_AND_REACTION = re.compile(
     rf'(?P<act>[^「」『』。．.！!？?、，,\s]{{2,48}}[ただ])(?P<when>{_ACTION_WHEN})'
@@ -1571,6 +1644,16 @@ def _open_action_reaction(memo, action):
     )
     from .natural_reply_cognition import source_context_allows_finite_hints
 
+    # A named occasion only anchors the time. It need not be the cause.
+    if not action and (timed := _TIMED_OCCASION.fullmatch(memo)):
+        statement = timed['reaction']
+        reaction = _CONVERSATION_REACTION.fullmatch(statement)
+        if (reaction and (reaction['unexplained'] or reaction['body']) and not _CONVERSATION_TIME.match(statement)
+                and not re.search(r'仮定|伝聞|何|誰', timed['when'])):
+            from .natural_reply import _plain_reaction
+            feeling = _plain_reaction(statement).removeprefix(reaction['unexplained'] or '').lstrip('、，,')
+            if feeling.endswith(('た', 'だ')):
+                return timed['when'], statement, f"{timed['when']}、{feeling}ことに、何か心当たりはありますか？"
     link = _ACTION_LINK.match(memo) if action else _ACTION_AND_REACTION.fullmatch(memo)
     if not link and not action:
         return None
@@ -1842,7 +1925,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                        allow_unspecified_concern: bool = False, allow_self_understanding: bool = False,
                        allow_independent_self_understanding_action: bool = False,
                        allow_earlier_self_understanding_quote: bool = False, replay_received_target: str | None = None,
-                       replay_experience_reason: str | None = None):
+                       replay_experience_reason: str | None = None, replay_received_prompt: str | None = None):
     control = thread.control.question_control_context
     q3 = thread.control.capability_snapshot.startswith("Q3_")
     if respect_control and (control.stop or control.issued_count >= control.question_limit
@@ -2078,10 +2161,19 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             control.asked_target_refs if respect_control else (),
             "source_bound_event_personal_meaning_missing",
         )
+        reaction_text = reaction_region.removeprefix(event)
+        reaction = reaction_pattern.fullmatch(reaction_text)
+        # Keep the same accepted event, proof and identifier. A qualifier
+        # formerly hid the named feeling. Replay its exact older question.
+        if (paid_received and not reaction and reaction_pattern is _RECEIVED_REACTION
+                and not (replay_received_target and replay_received_prompt == received_prompt(event, None))):
+            clarified = re.sub(r'^(のに|けれども?|けど|が|[、，,])([、，,]?)(?:なんだか|なぜか|なんとなく|なぜだか)[、，,]?',
+                               r'\1\2', reaction_text)
+            reaction = reaction_pattern.fullmatch(clarified)
         question = EmlisClarificationV1(
             identity("emlis-question", thread.control.thread_id, target), parent_request_id,
             thread.control.thread_id, original.envelope.envelope_id, decision,
-            (received_prompt(event, reaction_pattern.fullmatch(reaction_region.removeprefix(event)))
+            (received_prompt(event, reaction)
              if paid_received else f"「{event}」は、あなたにはどんな意味として届きましたか。"),
         )
         return decision, question
@@ -2120,6 +2212,7 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         allow_unspecified_concern=question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN,
         allow_self_understanding=self_understanding, allow_independent_self_understanding_action=self_understanding,
         allow_earlier_self_understanding_quote=self_understanding, replay_received_target=replay_target,
+        replay_received_prompt=question.prompt_private if replay_target else None,
         replay_experience_reason=question.prompt_private
             if question.decision.target_kind == PERSONAL_EXPERIENCE_REASON else None)
     if canonical is not None:

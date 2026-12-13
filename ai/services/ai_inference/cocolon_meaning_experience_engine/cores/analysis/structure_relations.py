@@ -96,6 +96,53 @@ def choice_evidence_fields(material):
             or field['record'] not in imagined_records]
 
 
+_PAST_OCCASION = r"(?:初回|前回|先週|先月|去年|昨年|昨日|先日)"
+_ACTUAL_EVENT_INTRO = re.compile(
+    rf"^(?:(?:実際に(?:は|{_PAST_OCCASION}は)?|実際は|実際の経験では|私の実体験では)[、，,]?"
+    rf"|{_PAST_OCCASION}は?[、，,]実際に[、，,]?)")
+_EXPERIENCE_WISH = re.compile(
+    r'(?:次は|次回は|今後は|これからは)[、，,]?[^。！？!?「」『』\r\n]{1,80}'
+    r'(?:[てで]み|し|[一-鿿々][いきぎしちにびみりえけげせてでねべめれ])'
+    r'(?P<ending>たい|たくない)(?:です|と思います|と思っています)?。?')
+
+
+def explicit_experience_passage(field):
+    """A marked past event can answer a hypothetical question by example.
+
+    Only the event may explain a choice. Keep a separate future wish in the
+    original answer, and never discard a qualification, retraction or quote.
+    """
+    from ...natural_reply_cognition import source_context_allows_finite_hints
+    from .ordinary_choice_evidence import _CORRECTION, _NONACTUAL_TIME, _UNCERTAIN_CONTEXT, _OTHER_ACTOR
+
+    if ((field['source_role'], field['field_path']) != ('USER_DEEP_INSIGHT_ANSWER', 'memo')
+            or not field.get('fragment_is_complete_field', True)):
+        return None
+    text = field['text']
+    if len(text) > 240 or _CORRECTION.search(text) or _UNCERTAIN_CONTEXT.search(text):
+        return None
+    parts = re.findall(r'[^。！？!?\r\n]+。?', text)
+    if len(parts) not in (1, 2) or ''.join(parts) != text:
+        return None
+    if len(parts) == 2:
+        wishes = [match for p in parts if (match := _EXPERIENCE_WISH.fullmatch(p))]
+        if len(wishes) != 1:
+            return None
+        wish, = wishes
+        if not source_context_allows_finite_hints(wish.string[:wish.start('ending')]):
+            return None
+        parts.remove(wish.string)
+    statement, = parts
+    intro = _ACTUAL_EVENT_INTRO.match(statement)
+    if not intro or not source_context_allows_finite_hints(statement):
+        return None
+    event = statement[intro.end():]
+    if _OTHER_ACTOR.search(event) or _NONACTUAL_TIME.search(event) or not re.fullmatch(
+            r'[^。、，,]{2,90}(?:ので|から|ため)[、，,](?:私|わたし|僕|ぼく)は[^。、，,]{2,80}。?', event):
+        return None
+    return event
+
+
 _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
 _CITED_DECISION = re.compile(

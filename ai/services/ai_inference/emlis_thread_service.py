@@ -2371,6 +2371,14 @@ class EmlisThreadService:
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo,
                     current_reply=candidate.text if not has_reply_history else None)
+                if comparison and has_reply_history and snapshot['original'].get('emotions') == ['喜び']:
+                    from cocolon_meaning_experience_engine.observation_voice import different_joy_events
+
+                    # Only the exact earlier record used for this comparison
+                    # can establish that the writer named a different event.
+                    history = json.loads(material.material_json).get('past_user_records') or ()
+                    if different_joy_events(snapshot['original'], history, comparison):
+                        comparison = None
                 if comparison:
                     kokoro_reply = comparison.pop('selection_reply', None)
                     if response_stage == 'PRE_QUESTION' and not kokoro_reply:

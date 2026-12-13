@@ -8857,7 +8857,14 @@ def _receive_action_reaction(original, draft, *, before_question=False, prompt=N
     independent = f'「{action}」' if action.endswith('ました') else action
     if answer:
         reason = re.fullmatch(r'([^「」『』。！？?、，,\r\n]{2,60})から(?:です|だ)[。．.]?', answer.strip())
-        if not reason or _WRITER_RELATIVE_REASON.search(reason[1]):
+        if not reason:
+            return None
+        # A first-person phrase belongs to the writer, not to Emlis.
+        # Keep it in quotation marks and never adopt a relative's voice.
+        own_words = re.fullmatch(
+            r'(?:自分|私|わたし|僕|ぼく)の(?:発言|言葉|話し方|態度|表情|答え|返事|行動|説明|言い方)が'
+            r'(?:少し|ずっと|まだ)?(?:気になった|気になっていた|心配だった)', reason[1])
+        if not own_words and _WRITER_RELATIVE_REASON.search(reason[1]):
             return None
         # Preserve an explicitly tentative perception, including its
         # qualifier, without asserting the suspected mistake occurred.
@@ -8865,10 +8872,11 @@ def _receive_action_reaction(original, draft, *, before_question=False, prompt=N
             tentative = re.fullmatch(r'([^はがも\s]{1,32})を間違えた気がした', reason[1])
             if not tentative or not source_context_allows_finite_hints(tentative[1]):
                 return None
-        uncertainty = _CONVERSATION_REACTION.fullmatch(statement)['unexplained']
+        uncertainty = _CONVERSATION_REACTION.fullmatch(statement)['unexplained'] or ''
         feeling = feeling.removeprefix(uncertainty).lstrip('、，,')
         anchor = when + 'に' if when else ''
-        opening = f'{anchor}{feeling}のは、{reason[1]}からなのですね。'
+        reason_text = f'「{reason[1]}」' if own_words else reason[1]
+        opening = f'{anchor}{feeling}のは、{reason_text}からなのですね。'
         if action and not when:
             return opening + f'{independent}というお話も、{degree}{emotion}お気持ちも、Emlisに伝わりました。'
         if when and not degree and selected[0].rstrip('み') in feeling:
@@ -9095,7 +9103,6 @@ def premium_decision_text(request, prepared):
                 text += f'{different}と伺いました。'
                 text += f'もし{requester}からの同じ依頼が先約と重なったら、{choice}'
                 text += 'と思っているのですね。' if match['tentative'] else 'というお考えも伝わってきました。'
-                text += _decision_follow(fields, reason, different_choices=True)
             elif steps[-1] in ('criterion', 'prior_commitment'):
                 value = _DECISION_VALUE.fullmatch(answers[2])
                 if not value:
@@ -9119,6 +9126,9 @@ def premium_decision_text(request, prepared):
                     text += f'そこには、{priority}お気持ちがあるのですね。'
             else:
                 text += f'{different}のですね。'
+            # A stop or a skipped next question still receives the original
+            # feeling. Hypothetical actions never supply its cause or time.
+            text += _decision_follow(fields, reason, different_choices=True)
     return earlier + text
 
 
@@ -9143,7 +9153,7 @@ def _receive_daily_reason(event, reason):
 
 def _decision_follow(original, reason, *, different_choices=False):
     """A reason for a choice need not be the cause of the selected emotion."""
-    if re.search(r'不安|心配|うれし|嬉し|悲し|寂し|怖[いかく]|腹が立|落ち着|安心', reason):
+    if re.search(r'不安|心配|うれし|嬉し|悲し|寂し|怖[いかく]|腹が立|落ち着|安心|怒り|穏やか|ほっと', reason):
         return ''
     if original.get('emotions') == ['喜び']:
         degree = _selected_emotion_degree(original, '喜び')
@@ -9159,6 +9169,17 @@ def _decision_follow(original, reason, *, different_choices=False):
         if different_choices:
             return f'今回の{feeling}が少しでも和らぐよう、Emlisも願っています。'
         return f'そう決めた理由も、今回の{feeling}も、Emlisに伝わりました。'
+    if original.get('emotions') == ['悲しみ']:
+        degree = _selected_emotion_degree(original, '悲しみ')
+        if degree == 'とても':
+            return '今の深い悲しみが少しでも和らぐよう、Emlisも願っています。'
+        return f'今の{degree}悲しいお気持ちも、Emlisに伝わりました。'
+    if original.get('emotions') == ['平穏']:
+        degree = _selected_emotion_degree(original, '平穏')
+        return f'今は{degree}穏やかな気持ちでいることも、Emlisに伝わりました。'
+    if original.get('emotions') == ['怒り']:
+        degree = _selected_emotion_degree(original, '怒り')
+        return f'今の{degree}腹立たしいお気持ちも、Emlisは大切に受け止めています。'
     return ''
 
 

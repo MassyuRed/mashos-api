@@ -755,6 +755,10 @@ def _validate_receipt_binding(payload):
             receipt['request_ref'], receipt['raw_sha256']):
         packet = _open_self_view(packet)
         _require(packet is not None)
+    if primary['candidate_set_id'] == 'scenario-set:' + _support_choice_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        packet = _support_choice_view(packet)
+        _require(packet is not None)
     commitments = {source['source_id']: source for source in parent['source_commitments']}
     refs = dict(enumerate(commitments, 1))
     constraint_refs = set(payload['scenario_graphs'][0]['constraint_source_refs'])
@@ -934,6 +938,14 @@ Emlisのもしもルートです。選び方を重ねていく自分を三つの
 AI案のlabelはその人の姿が浮かぶ、短く具体的な「〜する自分」。SIMULATED_EXTENSIONのtextは敬語で二文。まず今日どうするかを、具体的な手段とともに書きます。次に、選び続ける自分の日常を描きます。二文目だけを読み比べても、次に迷ったとき、何を目安にどんなふうに人と関わるかが伝わるようにします。毎回同じ前置きを使わず、日常の場面から書き始めます。
 日本語JSON、schema_versionはcocolon.analysis.if-candidates.model.v1。scenariosは固有のscenario_idで三案。全anchor→choice→unknownの順。CONSTRAINTの全文をrequired_conditionsに保持。clarificationはnull、成立しないときだけscenariosを空にして質問します。
 unknownは「〜できるかは分かりません。」と、実行の条件を一つだけ。frictionsは本人の手間だけです。unmodelled_factorsは確認できる事実を一つ。どの欄にも成功の確率、誘惑、他の人の反応・気持ちや発言は書きません。"""
+_IF_LEAVE_CHOICE = """
+本人が大切にしたいのは、相手が自分で考え、選べることです。三案とも、相手の代わりに決めたり、正解を示したり、先回りして選択肢を絞ったりしません。本人の立場から、その場で自分にできることだけを書きます。どの案も相手の答えはまだ分かりません。
+三案の違いは、次のように考えます。実際の活動や相手の呼び方を入力に合わせます。
+① 相手のペースを待つ自分。相手が考えるあいだは、横で自分の意見を挟まずに待ちます。人の力になりたいときも、相手が自分から話し始めるまでの間を大切にします。
+② 手伝い方を尋ねる自分。どんな手助けなら必要かを相手に聞きます。何かを手伝う前に、どこまで自分に関わってほしいかを相手に確かめます。
+③ 一緒に考えられる場を作る自分。迷っている点を一緒に整理しようかと提案します。誰かと考えるときは、その人が大切にしたいことを並べて見比べられるようにします。
+choiceのtextは例と同じ二文、敬語です。性格や将来を決めつけず、三案を比べれば、同じ目的でも人との関わり方が違うと分かるようにします。
+unknownは時間が取れるか、手伝いが必要か、整理する材料があるかなど確認できる点を一つ。frictionsは本人が行う準備や確認の手間だけ。unmodelled_factorsは具体的な事柄。感情、評価、相手の発言を創作しません。"""
 _IF_OPEN_SELF = """
 三案ともSIMULATED_EXTENSIONです。choiceのtextを「今回の行動。普段もこの選び方をする自分の姿。」の二文にしてください。本人が大事にしたい条件は三案すべてで守ります。本人の目的をかなえる手段は案によって変えます。二文目では、次に似た場面に出会ったときも誰にどう関わるかを書きます。三案とも「条件を守ります」で終わらせません。
 分からない点は実際に確認できる時間、日程、作業の内容などだけです。気まずさ、罪悪感、相手の反応、体調などを想像しません。frictionsには連絡や準備など、本人がする手間だけを短く書きます。"""
@@ -1187,6 +1199,58 @@ def _shared_time_instruction(intent, constraints, choices):
     return ''
 
 
+def _support_limit(limit):
+    return re.fullmatch(
+        r'(?:私は|わたしは)?(?P<other>[一-龥々ァ-ヴー]{1,12}?|友だち|子ども|こども|きょうだい)'
+        r'(?:の?代わりに(?P<object>[^。、]{0,24}?)(?:決め|選び|選ば)|'
+        r'に(?:は)?(?P<advice>[^。、]{0,24}?)押し(?:つけ|付け))'
+        r'(?:たくない|ない|ません)(?:です)?。?', limit)
+
+
+def _other_persons_choice(intent, limits):
+    """An explicit wish to leave the decision to the same named person."""
+    if len(limits) != 1 or re.search(r'ない|ません|断りたい|避けたい', intent):
+        return None
+    condition = _support_limit(limits[0]['text'])
+    if not condition:
+        return None
+    other = condition['other']
+    if re.search(r'(?<![一-龥々ァ-ヴー])' + re.escape(other) + r'(?:自身)?が(?:自分で)?'
+                 r'(?:考える|決める|選ぶ|選べる|考えられる)時間(?:を|も)(?:大事に|大切に|確保し|取りたい)', intent):
+        return other, (condition['object'] or condition['advice'] or '').removesuffix('を')
+    return None
+
+
+def _takes_over_choice(text, other):
+    """A person can offer help without choosing or answering on someone's behalf."""
+    peer, target = other
+    person = rf'(?:{re.escape(peer)}|相手|その人)'
+    objects = r'選択肢|候補|結論|答え|解決策|考え|意見'
+    if target:
+        objects += '|' + re.escape(target)
+        if re.search(r'買う|品物|商品|購入', target):
+            objects += r'|買う物|買うもの|商品|品物|購入品'
+    goal = '(?:' + objects + ')'
+    final = r'(?:ます|る|う|ぶ|って|んで|て)(?=[。！、 ]|$|自分|から|しま|あげ|おき|手伝|伝え)'
+    if re.search(goal + r'(?:を|は)[、 ]*(?:一方的に)?押し(?:つけ|付け)' + final, text):
+        return True
+    # Bind the action to its own clause: waiting until the other person
+    # decides, or helping carry their things, leaves the choice open.
+    if re.search(person + r'の?代わりに[、 ]*(?:(?:私|自分|こちら)が)?'
+                 rf'(?:先に)?(?:{goal}を)?(?:決め|選び?|答え|決定し)' + final, text):
+        return True
+    if re.search(r'(?:(?:私|こちら)が[、 ]*(?:先に|一方的に)?(?:' + person + r'の)?'
+                 rf'{goal}を|{goal}は(?:私|こちら)が)'
+                 r'(?:決め|選び?|決定し)' + final, text):
+        return True
+    if re.search(r'(?:選択肢|候補)(?:を|は)[、 ]*(?:先に|こちらで|私が)?(?:一つ|ひとつ|一個|1つ)に絞り?'
+                 + final, text):
+        return True
+    return bool(re.search(person + r'(?:は|が|も)[、 ]*(?:きっと|これで|その結果)?'
+                          r'(?:安心|満足|感謝|納得|感動)(?:し(?:てくれ)?(?:ます|たはずです)|'
+                          r'(?:する|してくれる)(?:でしょう|はずです|に違いありません))', text))
+
+
 def _three_self_instruction(intent, constraints, choices, reflection, prior):
     """Reuse situation-specific examples without stacking older model instructions."""
     guidance = _IF_SELF_OVER_TIME
@@ -1345,6 +1409,8 @@ def prepare_if_model_request(request, *, response=None):
                     current += _IF_OFFER_EXAMPLES
                 if any(example in current for example in (_IF_TIME_TOGETHER, _IF_FIXED_PLANS, _IF_OFFER_EXAMPLES)):
                     variants.insert(0, (current + _IF_OPEN_SELF, selected))
+                if current == _IF_SELF_OVER_TIME and _other_persons_choice(intent['text'], constraints):
+                    variants.insert(0, (current + _IF_LEAVE_CHOICE, selected))
         if response is not None:
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
@@ -1853,6 +1919,121 @@ def _open_self_view(packet):
     return dict(packet, scenarios=readings)
 
 
+def _support_choice_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'leaving-a-choice-open-v1'])[7:]
+
+
+def _support_role(text):
+    """Use the concrete offer, not a heading or a hoped-for reaction."""
+    if (text.endswith(('ました。', 'だった。', 'でした。', 'ません。', 'ない。'))
+            or re.search(r'(?:整理し|聞か|尋ね|待た|見守ら|書き出さ|並べ|比べ)(?:ない|ず|ません)', text)):
+        return None
+    if re.search(r'整理|書き出|見比べ|比べ|並べ|一覧|メモに', text):
+        return 'organize'
+    if (re.search(r'手助け|手伝|助け|必要|どこまで|どの程度|どう関わ|何かできる|どうしてほしい|聞いてほしい|考えてほしい', text)
+            and re.search(r'聞[いきく]|尋ね|たずね|問いかけ|確かめ|確認[しす]|声をかけ', text)):
+        return 'ask'
+    if re.search(r'見守|待(?:つ|ち|って)|耳を傾け|話を聞[いきく]|口を挟まず|意見を挟まず', text):
+        return 'wait'
+    return None
+
+
+def _unobserved_support_detail(text):
+    return bool(re.search(r'疲労|足取り|歩くペース|混乱|気分|自制心|本音|彼(?:女)?が|聞き出す|'
+                          r'構造化された情報|可視化|先入観|関わりたと思', text))
+
+
+def _support_material(row):
+    return [row['nodes'][1]['text'], row['nodes'][2]['text'], *row['frictions'], *row['unmodelled_factors']]
+
+
+def _concrete_support(row, role, peer, target):
+    """Describe the supported action and an observable condition, not the other person's state."""
+    if target:
+        steps = {
+            'wait': (f'{peer}が{target}を選ぶあいだは、自分の意見を挟まず、そばで待ちます。',
+                     '一緒に選ぶ時間をどれくらい取れるかは分かりません。', '待つ時間を空けておくこと', '二人で使える時間'),
+            'ask': (f'{peer}に何か手伝えることがあるか聞き、頼まれたところだけ手を貸します。',
+                    f'{peer}がどんな手助けを必要としているかは分かりません。', '手伝ってほしいことを確かめる時間', '必要な手助けの範囲'),
+            'organize': (f'{peer}が{target}に迷ったら、気になるものを一緒に見比べようかと提案します。',
+                         'どんな候補を比べられるかは分かりません。', '候補の違いを一緒に確かめること', '比べられる候補の数'),
+        }
+    else:
+        steps = {
+            'wait': (f'{peer}の話が途切れても、こちらの答えをすぐには伝えず、次の言葉を待ちます。',
+                     'どのくらい話す時間を取れるかは分かりません。', '話を聞く時間を空けておくこと', '二人で話せる時間'),
+            'ask': (f'{peer}に、話を聞いてほしいのか、一緒に考えてほしいのかを尋ねます。',
+                    'どんな助けが必要かは分かりません。', '手伝い方を確かめる時間', '相談したいことの範囲'),
+            'organize': (f'{peer}に、迷っていることを一緒に整理して、どんな選択肢があるか並べてみようかと提案します。',
+                         '今ある情報でどこまで比べられるかは分かりません。', '選択肢ごとの違いを整理すること', '比べるために必要な情報'),
+        }
+    action, question, effort, factor = steps[role]
+    if target:
+        action += {
+            'wait': '自分にも勧めたいものがあるとき、まず相手が何に目を留めるかを見守る。',
+            'ask': '一緒に選ぶたびに、自分が手伝うところと相手が自分でやりたいところを確かめる。',
+            'organize': '選ぶものが変わっても、何を大切にして比べるかはその人に任せる。',
+        }[role]
+    anchor, step, unknown = row['nodes']
+    return dict(row, nodes=[anchor, dict(step, text=action), dict(unknown, text=question)],
+                frictions=[effort], unmodelled_factors=[factor])
+
+
+def _support_choice_view(packet):
+    """Keep both authored sentences when available. Evaluation belongs to the reader."""
+    rows = packet['scenarios']
+    if len(rows) != 3:
+        return None
+    result, roles, habits = [], set(), set()
+    questions = {
+        'wait': ('誰かの力になりたいときにも、自分の意見を話す前に相手が考える時間を残す。', 'そんな自分をどう感じますか？'),
+        'ask': ('手を貸す前に、どこまで関わってほしいかをその人に確かめる。', 'そうやって人と関わる自分をどう思いますか？'),
+        'organize': ('誰かと一緒に考えるたび、その人が自分で選べるように迷っている点を整理する。', 'これからもそういう自分でいたいですか？'),
+    }
+    for row in rows:
+        if [n['origin'] for n in row['nodes']] != ['OBSERVED_ANCHOR', 'SIMULATED_EXTENSION', 'UNKNOWN']:
+            return None
+        if any(_unobserved_support_detail(part) for part in _support_material(row)):
+            if (not row['unmodelled_factors'] or type(row['unmodelled_factors']) is not list
+                    or type(row['frictions']) is not list or len(row['required_conditions']) != 1
+                    or row['required_conditions'][0]['source_refs'] != [2]):
+                return None
+            limit = _support_limit(row['required_conditions'][0]['text'])
+            if not limit:
+                return None
+            peer = limit['other']
+            target = (limit['object'] or '').removesuffix('を')
+            role = _support_role(row['nodes'][1]['text'])
+            if (not role or _support_role(row['label']) != role
+                    or any(_takes_over_choice(_model_surface(part), (peer, target)) for part in _support_material(row))
+                    or (target and not re.search(r'物|もの|本|服|商品|品物|靴|道具|食材|家具|玩具', target))
+                    or (not target and not limit['advice'])):
+                return None
+            row = _concrete_support(row, role, peer, target)
+        anchor, step, unknown = row['nodes']
+        match = re.fullmatch(r'([^。！？]+。)([^。！？]+。)?', step['text'])
+        if not match:
+            return None
+        action, habit = match.groups()
+        role = _support_role(action)
+        if not role or role in roles:
+            return None
+        roles.add(role)
+        default, question = questions[role]
+        if habit:
+            criterion = _recurring_decision(step['text'], compare_wording=True, two_sentences=True)
+            if not criterion or criterion in habits:
+                return None
+            habits.add(criterion)
+            # A model's predicted identity is only an imagined habit here.
+            habit = re.sub(r'(?<=[うくぐすつぬぶむる])(?:自分|人)に(?:なる|なります)。$', '。', habit)
+        else:
+            habit = default
+        shown = dict(step, text=action + habit + question)
+        result.append(dict(row, nodes=[anchor, shown, unknown]))
+    return dict(packet, scenarios=result)
+
+
 def _work_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'explore-repeated-work-choices-v1'])[7:]
 
@@ -1952,8 +2133,13 @@ def _realize_model_set(prepared, response, packet):
     open_view = _open_self_view(packet) if instruction.endswith(_IF_OPEN_SELF) else None
     if open_view is not None:
         packet = open_view
+    support = _support_choice_view(packet) if instruction.endswith(_IF_LEAVE_CHOICE) else None
+    if support is not None:
+        packet = support
     recurring_decisions = []
     two_sentences = instruction.startswith(_IF_SELF_OVER_TIME)
+    other = (_other_persons_choice(request.branch_intent.text, [s for s in sources if _source_ref(s) in constraint_refs])
+             if instruction.endswith(_IF_LEAVE_CHOICE) else None)
     daily = instruction.startswith(_IF_DAILY_CHOICES) or two_sentences
     # A choice proposed by the person is one branch, never a new condition
     # on the other branches (for example, going home immediately in one).
@@ -1974,7 +2160,8 @@ def _realize_model_set(prepared, response, packet):
     forced_reply = False
     trim_opener = (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
-    suffix = (_open_self_suffix(prepared.request_ref, response.raw_sha256) if open_view is not None
+    suffix = (_support_choice_suffix(prepared.request_ref, response.raw_sha256) if support is not None
+              else _open_self_suffix(prepared.request_ref, response.raw_sha256) if open_view is not None
               else _shared_time_suffix(prepared.request_ref, response.raw_sha256) if shared is not None
               else _work_choice_suffix(prepared.request_ref, response.raw_sha256) if explore
               else _plain_choice_suffix(prepared.request_ref, response.raw_sha256) if trim_opener
@@ -2151,6 +2338,9 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+            if other and any(_takes_over_choice(part, other) or _unobserved_support_detail(part)
+                             for part in [*proposed_words, *frictions, *factors]):
+                invalid_ai_choice = True
             if two_sentences and direct_returns and any(
                     _detour_on_return(node['visible_label'], direct_returns)
                     for node in visible_nodes if node['origin'] == 'SIMULATED_EXTENSION'):

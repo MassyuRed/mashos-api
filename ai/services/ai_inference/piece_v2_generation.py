@@ -1017,13 +1017,23 @@ _FUTURE_TRAVEL = re.compile(
     r'(?:帰ろう|行こう)(?:かな|と思う)?)')
 _JOURNEY_SETTING = re.compile(
     r'(?P<place>[一-龥々]{0,8})(?P<direction>帰り|行き)(?:道)?[にで]、?(?P<event>[^。！？!?\r\n]+)。?')
+_ACTION_PACE = re.compile(r'(?P<pace>早めに|早く|遅めに|遅く)(?P<event>[^。！？!?\r\n]+)。?')
 
 
 def _action_for_overlap(memo, action):
     # In a past account 帰りに / 行きに sets the scene. It does not
     # settle a separately dated future trip. Compare all other terms,
     # including the place, and still check the complete original action.
-    trip = _FUTURE_TRAVEL.fullmatch(memo.removesuffix('。'))
+    words = memo.removesuffix('。')
+    # A past and a future verb can both be modified by 早めに. Compare
+    # the written object and verb, never disregard a repeated activity.
+    paced = _ACTION_PACE.fullmatch(action)
+    if (paced and paced['pace'] in words and words.startswith(('明日', '来週', '来月', '今度', '次'))
+            and _DIARY_PLAN_NOUN.fullmatch(words)
+            and (_SHORT_MEMO_PLAIN_PAST.fullmatch(paced['event'])
+                 or _SHORT_MEMO_POLITE_PAST.fullmatch(paced['event']))):
+        return paced['event']
+    trip = _FUTURE_TRAVEL.fullmatch(words)
     setting = trip and _JOURNEY_SETTING.fullmatch(action)
     if setting and setting['direction'].startswith(trip['verb']):
         event = setting['event'].removeprefix('お')
@@ -1064,6 +1074,30 @@ _SHORT_INTRANSITIVE = re.compile(
     r'(?P<verb>帰った|寝た|泣いた|眠った|休んだ|歩いた|走った|笑った|起きた)')
 _KANA_END_OBJECT = re.compile(r'(?P<object>[一-龥々ァ-ヴ][一-龥々ァ-ヴーぁ-ん]{0,22}[ぁ-ん])を'
                               r'[ァ-ヴー]{2,16}し(?:た|ました)')
+_KANA_PAST_OBJECT = re.compile(
+    r'(?P<object>[一-龥々ァ-ヴぁ-ん][一-龥々ァ-ヴーぁ-ん]{0,22}[ぁ-ん])を' + _SHORT_MEMO_PAST_VERB)
+_KANA_ACTIVITY = re.compile(
+    r'(?P<activity>[ァ-ヴ][ァ-ヴー]{1,16}|[ぁ-ん]{1,3}ーっと|(?P<echo>[ぁ-ん]{2,3})(?P=echo))し(?:た|ました)'
+    r'|(?:のんびり|ゆっくり|ひとりで|一人で)過ごし(?:た|ました)')
+
+
+def _independent_kana_action(memo, line):
+    # A kana object has no kanji boundary before を. Prove the full
+    # argument and the past verb. Compare the kana word itself too.
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    obj = _KANA_PAST_OBJECT.fullmatch(line)
+    activity = _KANA_ACTIVITY.fullmatch(line)
+    if not (obj or activity) or _shares_diary_term(line, memo):
+        return False
+    if (re.search(r'何|誰|なに|だれ|どれ|どこ|なんか', line)
+            or any(guard.search(line) for guard in (_REFERENCE, _DEPENDENT_START, _DIARY_OTHER_VOICE,
+                _OMITTED_ACCOUNT_QUESTION, _OMITTED_LEXICAL_SCOPE, _DIARY_OUTCOME))):
+        return False
+    if obj:
+        return bool(obj['object'] not in memo and not _unproved_explicit_account_object(obj['object'])
+                    and _short_memo_written_argument(line + '。'))
+    return not activity['activity'] or activity['activity'] not in memo
 
 
 def _separate_action_sentence(memo, sentence):
@@ -1083,6 +1117,8 @@ def _separate_action_sentence(memo, sentence):
             and re.fullmatch(r'何も(?:しなかった|しませんでした)', line)):
         return True
     if not cases:
+        if _independent_kana_action(memo, line):
+            return True
         # まで is a destination in a completed walk or run. Do not
         # separate it from a thought about the same place or activity.
         if (re.fullmatch(r'(?:家|自宅|実家|職場|海|[一-龥々ァ-ヴー]{0,10}(?:駅|バス停|公園|学校|図書館))'
@@ -1290,12 +1326,12 @@ def _complete_personal_reflection(words):
         _DIARY_FUTURE_DELIBERATION, _DIARY_PRESENT_DOUBT, _DIARY_RECALL, _DIARY_PAST_ALTERNATIVE))
 
 
-# In a present-tense wish the writer can name the current place or
+# In a wish the writer can name the current place or
 # moment without telling us where or when it is. This is deliberately
 # limited to one entire thought, with no other field to resolve it from.
 _WISH_DURATION = r'(?:(?:もう)?(?:少し|ちょっと)(?:だけ)?|ずっと)'
-_PRESENT_WISH = re.compile(
-    rf'(?:(?:(?:{_WISH_DURATION}[、，,]?)?ここに|ここに{_WISH_DURATION})(?:い|居)たい(?:です|な[あぁ]?)?'
+_DEICTIC_WISH = re.compile(
+    rf'(?:(?:(?:{_WISH_DURATION}[、，,]?)?ここに|ここに{_WISH_DURATION})(?:い|居)(?:たい|たかった)(?:です|な[あぁ]?)?'
     r'|この(?:時間|ひととき|瞬間)が(?:ずっと|もっと|もう少し)?'
     r'(?:続けば|続いたら|続くと)(?:いい|良い)(?:のに|な[あぁ]?))')
 
@@ -1336,8 +1372,10 @@ def _personal_reflection_source(source):
         return False
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
-        or (len(fields) == 1 and (bool(_PRESENT_WISH.fullmatch(words)) or _unsettled_doubt(words)
-                                  or _retained_reappraisal(words))))
+        or (len(fields) == 1 and (bool(_DEICTIC_WISH.fullmatch(words)) or _unsettled_doubt(words)
+                                  or _retained_reappraisal(words)
+                                  or _dated_diary_reflection(words)
+                                  or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
 
 
 def _unsettled_doubt(words):
@@ -1460,7 +1498,18 @@ def _emphatic_diary_line(text):
 
 _DIARY_CONTRACTED_RESULT = re.compile(
     r'[一-龥々][ぁ-ん]{0,6}(?<![はがもをにへとで])(?:ちゃ|[いん]じゃ)'
-    r'(?:う|った|います|いました)(?:な[ぁあ]?)?\Z')
+    r'(?:(?:う|った|います|いました)(?:な[ぁあ]?)?|おう(?:かな[あぁ]?)?)\Z')
+_DIARY_SPOKEN_INTENT = re.compile(
+    _DIARY_LINKED_VERB + r'(?:おこう|い?よう)(?:かな[あぁ]?)?\Z')
+_DIARY_SPOKEN_REGRET = re.compile(
+    r'(?:(?:もう)?(?:少し|ちょっと)|もっと)?'
+    rf'(?:(?:のんびり|ゆっくり|じっくり|[一-龥々]{{2,8}})すれ|'
+    rf'{_DIARY_PACE}[一-龥々]{{1,6}}[ぁ-ん]{{0,3}}[えけげせてねべめれ])'
+    r'ば(?:よ|良)かった(?:か?な[あぁ]?|です)?')
+_DIARY_ABUNDANCE = re.compile(
+    r'(?:(?:やり|し|[見寝来着居出煮得]|[一-龥々]{1,6}[いきぎしじちびみりえけげせぜてねべめれ])'
+    r'たい(?:こと|事|もの|物|場所|ところ)|'
+    r'[一-龥々ァ-ヴー]{2,16})が(?:いっぱい|たくさん|沢山)?(?:あり|多)すぎる(?:な[あぁ]?)?')
 _DIARY_VALUE = re.compile(
     r'[一-龥々ァ-ヴー]{1,24}[もがは]' + _SHORT_MEMO_DEGREE +
     r'(?:大切|大事|必要|好き|苦手|嫌い|大変|幸せ)(?:だ|だった|じゃない|ではない)\Z')
@@ -1483,6 +1532,19 @@ def _retained_spoken_predicate(line):
     """Read the predicate inside the writer's qualification, never emit it alone."""
     if _DIARY_ECHO_STATE.fullmatch(line):
         return True
+    if _DIARY_SPOKEN_INTENT.search(line) or _DIARY_ABUNDANCE.fullmatch(line):
+        return True
+    # A soft final particle follows a finite predicate. Check its
+    # interior only, without stripping it from the writer's sentence.
+    soft = re.search(r'な[あぁ]?\Z', line)
+    if soft:
+        inner = line[:soft.start()]
+        if _DIARY_NEGATIVE.search(inner) or (_DIARY_PAST.search(inner)
+                and _short_memo_written_argument(inner + '。', thought=True, memo_only=True)):
+            return True
+    if line.endswith(('なきゃ', 'なくちゃ')):
+        stem = line.removesuffix('なきゃ').removesuffix('なくちゃ')
+        return bool(_DIARY_NEGATIVE.search(stem + 'ない'))
     # Read a closed inner predicate. Keep a spoken のに open, a reminder
     # unresolved and permission tentative. Do not infer what happened.
     if _DIARY_OPEN_REGRET.search(line):
@@ -1564,8 +1626,9 @@ _DIARY_ATTEMPT = re.compile(
 _DIARY_QUALIFIED_ATTEMPT = re.compile(
     rf'(?:できれば|出来れば)、?(?:{_PLAN_WHEN})?(?:自分で|一人で|ひとりで)?'
     rf'{_DIARY_PACE}{_DIARY_ATTEMPT.pattern}')
-_DIARY_PLAN_TIME = rf'(?:{_PLAN_WHEN}|(?:休日|週末|休みの日)(?:は|も))'
-_DIARY_PLAN_PACE = rf'(?:(?:もう)?(?:少し|ちょっと))?(?:早めに|早く|遅めに|遅く|朝から|{_DIARY_PACE})'
+_DIARY_PLAN_TIME = rf'(?:{_PLAN_WHEN}|(?:休日|週末|休みの日)(?:は|も)|(?:明日|次|(?:今|来)?週末|来週|来月|来年)から、?)'
+_DIARY_PLAN_PACE = (rf'(?:毎日|毎朝|毎週)?(?:(?:もう)?(?:少し|ちょっと))?'
+                    rf'(?:早めに|早く|遅めに|遅く|朝から|少しずつ|久しぶりに|{_DIARY_PACE})')
 # One named object or destination may flank the pace adverb. It remains
 # part of the overlap check, as do both stems of a compound verb.
 _DIARY_PLAN_OBJECT = r'(?![一-龥々ァ-ヴー]*[何誰])[一-龥々ァ-ヴー]{1,16}'
@@ -1574,7 +1637,7 @@ _DIARY_PLAN_BASE = (r'(?:[一-龥々](?:[っいきぎしちびみり][一-龥々
                     r'[一-龥々]{2,8}する|'
                     r'[一-龥々]{2,8}しない|[一-龥々][かがさたなばまらわ]ない)')
 _DIARY_PLAN_NOUN = re.compile(
-    rf'{_DIARY_PLAN_TIME}(?:(?:{_DIARY_PLAN_PACE}(?:{_DIARY_PLAN_ARGUMENT})?|'
+    rf'{_DIARY_PLAN_TIME}(?:{_DIARY_PLAN_OBJECT}で)?(?:(?:{_DIARY_PLAN_PACE}(?:{_DIARY_PLAN_ARGUMENT})?|'
     rf'{_DIARY_PLAN_ARGUMENT}{_DIARY_PLAN_PACE}){_DIARY_PLAN_BASE}|'
     r'(?:少し|ちょっと)?(?:何もしないで)?(?:のんびり|ゆっくり|ごろごろ|ゴロゴロ)する)'
     r'(?:つもり|予定)(?:だ|です|だった|でした)?')
@@ -1585,7 +1648,17 @@ _DIARY_TIME_PASSED = re.compile(
     r'(?:[ぁ-ん]{1,3}ーっと|ゆっくり|のんびり|ぼんやり|だらだら)してい?たら)'
     r'、?(?:気[づ付]いたら、?)?もう(?:こんな時間|朝|昼|夕方|夜|深夜|[0-9０-９一二三四五六七八九十]{1,3}時(?:半)?)(?:だった|でした)?')
 _DIARY_FUTURE_INTENT = re.compile(
-    rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_PACE}{_PLAN_VERB}(?:かな|{_PLAN_THOUGHT})?')
+    rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_PACE}(?:(?:{_DIARY_PLAN_ARGUMENT})?{_PLAN_VERB}|'
+    rf'{_DIARY_PLAN_OBJECT}を[一-龥々]{{1,6}}[かがさたなばまらわ]?そう)(?:かな|{_PLAN_THOUGHT})?')
+_DIARY_TENTATIVE_POTENTIAL = re.compile(
+    rf'(?:{_DIARY_PLAN_TIME}(?:また|もう一度|少しずつ|きっと)?|少しずつ|きっと|もう一度)'
+    rf'(?:自分で|ひとりで|一人で)?{_DIARY_PACE}{_DIARY_EXPERIENCE}る')
+_DIARY_LINKED_INTENT = re.compile(_DIARY_LINKED_VERB + _PLAN_VERB + r'かな[あぁ]?\Z')
+_DIARY_PERSONAL_PREFERENCE = re.compile(
+    rf'(?:やっぱり|やはり)?{_DIARY_PLAN_OBJECT}が(?:一番|いちばん)'
+    r'(?:落ち着く|安心する|好きだ|楽しい|いい|良い)(?:な[あぁ]?)?')
+_DIARY_REASSURING_DOUBT = re.compile(
+    r'(?:ま[あぁ]、?|きっと|たぶん|多分)?(?:なん|何)とかなる(?:かな[あぁ]?|かも(?:しれない)?)')
 _DIARY_TENTATIVE_ACTION = re.compile(
     rf'{_DIARY_PLAN_TIME}{_DIARY_PLAN_OBJECT}を'
     r'(?:持って|買って|借りて|着て|履いて|置いて)(?:い|行)こうかな[あぁ]?')
@@ -1634,13 +1707,14 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
 
     line = sentence.removesuffix('。')
     if standalone and not adjacent and any(form.fullmatch(line) for form in (
-            _PRESENT_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION, _DIARY_WHY_STATE)):
+            _DEICTIC_WISH, _SPOKEN_ACCEPTANCE, _QUOTED_REACTION, _DIARY_WHY_STATE)):
         return line
     reflection = standalone and _complete_personal_reflection(line)
     received = standalone and _DIARY_RECEIVED_REASSURANCE.fullmatch(line)
     intention = (standalone and not re.search(r'[何誰]', line) and not _DIARY_OTHER_VOICE.search(line)
                  and (_DIARY_ANTICIPATION.fullmatch(line) or _DIARY_INTENDED_MOOD.fullmatch(line)))
-    if adjacent and (reflection or received or intention) and (
+    personal_doubt = standalone and _DIARY_REASSURING_DOUBT.fullmatch(line)
+    if adjacent and (reflection or received or intention or personal_doubt) and (
             _REFERENCE.search(adjacent) or _DEPENDENT_START.search(adjacent) or _DIARY_OUTCOME.search(adjacent)):
         return None
     if adjacent and (_DIARY_PAST_ALTERNATIVE.fullmatch(line)
@@ -1661,7 +1735,7 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
         return line
     if standalone and retain_only and not re.search(r'[何誰]', line) and _DIARY_TIME_SINCE.fullmatch(line):
         return line
-    if reflection or received or intention:
+    if reflection or received or intention or personal_doubt:
         return line
     # でも can contrast two complete thoughts in the same field.
     # Never infer a missing first thought from the adjacent action.
@@ -1712,7 +1786,7 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
         return line
     # Keep できれば as the writer's qualification of a complete attempt.
     # Require the whole clause, with no other condition or reported voice.
-    if retain_only and _DIARY_QUALIFIED_ATTEMPT.fullmatch(line):
+    if retain_only and (_DIARY_QUALIFIED_ATTEMPT.fullmatch(line) or _DIARY_SPOKEN_REGRET.fullmatch(line)):
         return line
     # A written past event may introduce a second past event. Keep both
     # and the author's たら, without treating it as an inferred cause.
@@ -1744,6 +1818,8 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
         if ((retain_only or (standalone and adjacent)) and (
                 _DIARY_PLAN_NOUN.fullmatch(line) or _DIARY_NAMED_IMPRESSION.fullmatch(line)
                 or _DIARY_FUTURE_INTENT.fullmatch(line) or _DIARY_EXPERIENCE_END.search(line)
+                or _DIARY_LINKED_INTENT.search(line)
+                or _DIARY_PERSONAL_PREFERENCE.fullmatch(line) or _DIARY_PLAIN_REFLECTION.fullmatch(line)
                 or (standalone and _DAY_INTENTION.fullmatch(line))
                 or _DIARY_SPOKEN_NEGATIVE.fullmatch(line) or _DIARY_ATTEMPT.search(line)
                 or _DIARY_OPEN_PREFERENCE.fullmatch(line))):
@@ -1755,7 +1831,7 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
             return line
     if retain_only and line.endswith('ー') and _SHORT_MEMO_STATE.fullmatch(line[:-1]):
         return line
-    if retain_only and (_retained_diary_clause(line) or _DIARY_PLAIN_REFLECTION.fullmatch(line)
+    if retain_only and (_retained_diary_clause(line)
                         or (_DIARY_CAUSE_DOUBT.fullmatch(line)
                             and (_SHORT_MEMO_STATE.fullmatch(previous_line) or _DIARY_INTENSIFIED.fullmatch(previous_line)))
                         or (previous_line and _DIARY_INTEREST.fullmatch(line))):
@@ -1777,7 +1853,9 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
         line = line[:modal.start()]
         if line.endswith(('です', 'ます', 'ました', 'でした', 'ません')) or _DIARY_OTHER_VOICE.search(line):
             return None
-        if _DIARY_NEGATIVE.search(line) or _DIARY_RECOLLECTION.search(line) or _DIARY_ASPECT.search(line):
+        if (_DIARY_NEGATIVE.search(line) or _DIARY_RECOLLECTION.search(line) or _DIARY_ASPECT.search(line)
+                or ((retain_only or standalone) and not _DIARY_OUTCOME.search(adjacent)
+                    and _DIARY_TENTATIVE_POTENTIAL.fullmatch(line))):
             return line
     elif (_DIARY_PLAN.search(line) or _DIARY_ASPECT.search(line) or _DIARY_NEGATIVE.search(line)
           or re.search(r'(?:たい|たくない|ない|かった)(?:日|時|とき|こと|事)もある\Z', line)
@@ -1858,6 +1936,58 @@ def _state_concession(text):
             and bool(_short_memo_written_argument(act + '。', thought=True, memo_only=True)))
 
 
+_ELAPSED_IMPRESSION = re.compile(
+    r'あれから(?:もう|早くも)?(?:半年|[0-9０-９一二三四五六七八九十]{1,3}(?:年|[かヶカ]月|週間|日))。'
+    r'(?:まだ|まるで|まるでまだ|つい)?昨日のこと(?:みたい|のよう)(?:だ|です)?')
+_NEXT_WISH = re.compile(r'(?:これから|この先)(?:は|も)[、，,]?(?P<wish>[^。！？!?「」『』\r\n]{2,60})')
+
+
+def _dated_diary_reflection(words):
+    """Only a complete reflection can resolve the temporal use of これから."""
+    from piece_v2_expression import _REFERENCE
+
+    if _ELAPSED_IMPRESSION.fullmatch(words):
+        # Leave the unnamed occasion unnamed. Both the duration and the
+        # author's impression of that duration must survive together.
+        return True
+    before, stop, last = words.rpartition('。')
+    wish = _NEXT_WISH.fullmatch(last.strip()) if stop else None
+    if not wish or _REFERENCE.search(before + wish['wish']) or _DIARY_OTHER_VOICE.search(words):
+        return False
+    past = [s.strip() for s in before.split('。')]
+    return bool(all(_DIARY_PAST.search(s) and _short_memo_written_argument(s + stop, thought=True, memo_only=True)
+                    for s in past)
+                and _SHORT_MEMO_PLAIN_END.search(wish['wish'])
+                and _complete_single_thought(wish['wish'] + stop))
+
+
+_DIARY_WEATHER = re.compile(
+    r'(?:昨日|一昨日|今日|今朝|今夜|今週|朝|昼|夕方|夜)(?:から|は|も)'
+    r'(?:(?:朝|昼|夕方|夜)から)?(?:ずっと|また)?'
+    r'(?:(?:雨|雪|曇り|晴れ|小雨|大雨|快晴)(?:だ|だった|です|でした)?|'
+    r'(?:暑|寒|涼し|暖か)(?:い|かった)(?:です)?)')
+_SEASON_NOTE = re.compile(r'(?:(?:もうすぐ|そろそろ)(?:春|夏|秋|冬|梅雨)|'
+                          r'(?:まだ|ようやく)?(?:春|夏|秋|冬|梅雨)[はが]始まったばかり)(?:だ|です)?')
+_LOOKING_BACK = re.compile(
+    r'(?:昨日|先週|先月|去年|昨年|一昨年|前の年)(?:の今頃|の今ごろ)?は、?'
+    r'(?:(?:何をして|どうして)い?|どこにい)た(?:かな[ぁあ]?|んだろう|のだろう)')
+_DIARY_CONTINUING_FEELING = re.compile(
+    r'(?:最近|この頃|ここ数日|今日|昨日|今週|今朝)(?:は|も|から)?(?:ずっと|いつも|毎日)'
+    + _SHORT_MEMO_STATE_PREDICATE)
+_DIARY_PAIRED_CAPABILITY = re.compile(
+    r'(?:できた|出来た|できなかった|出来なかった)こと(?:も|は)あ(?:る|った|ります|りました)')
+_DIARY_SEQUENCE_PERMISSION = re.compile(
+    r'(?:[一-龥々]{2,8}し|[一-龥々][ぁ-ん]{0,5}[いしっべめけせれ]|'
+    r'[一-龥々][ぁ-ん]{0,2}[一-龥々][ぁ-ん]{0,3}なく)ても(?:いい|良い)(?:んだ|よね|と思う)?')
+_DIARY_CALM_INTENT = re.compile(r'(?:焦ら|急が|慌て|無理せ)ずに(?:い|行)こう(?:かな)?')
+_DIARY_STATE_CONTRAST = re.compile(
+    r'(?:いっぱい|たくさん|十分|しっかり|ぐっすり|よく)(?:[一-龥々][ぁ-ん]{0,6}[ただ])のに'
+    + _SHORT_MEMO_STATE_PREDICATE)
+_DIARY_THANKS_AND_GREETING = re.compile(
+    r'(?:昨日も今日も|今日も|今週も|今年も|いつも)ありがとう(?:ございました|ございます)?。'
+    r'(?:明日|来週|来年|これから)もよろしく(?:お願いします)?')
+
+
 def _complete_diary_sequence(units, closed):
     """Read a complete memo as a sequence, keeping every sentence in its original slot."""
     from piece_v2_expression import _REFERENCE
@@ -1865,6 +1995,9 @@ def _complete_diary_sequence(units, closed):
     if any(not u.endswith(('。', '！', '!')) or _DIARY_OTHER_VOICE.search(u)
            or re.search(r'[「」『』？?]', u) for u in units):
         return ()
+    text = '。'.join(lines)
+    if _dated_diary_reflection(text) or _DIARY_THANKS_AND_GREETING.fullmatch(text):
+        return tuple(lines)
     if len(lines) == 2:
         if _unsettled_doubt('。'.join(lines)):
             return tuple(lines)
@@ -1875,8 +2008,23 @@ def _complete_diary_sequence(units, closed):
             continue
         if i and line.startswith('それでも') and _state_concession(units[i-1] + units[i]):
             continue
+        if _DIARY_CONTINUING_FEELING.fullmatch(line):
+            continue
         if _REFERENCE.search(line):
             return ()
+        if any(form.fullmatch(line) for form in (
+                _DIARY_PAIRED_CAPABILITY, _DIARY_WEATHER, _SEASON_NOTE, _DIARY_STATE_CONTRAST)):
+            continue
+        if i == 0 and _DIARY_CALM_INTENT.fullmatch(line) and _DIARY_SEQUENCE_PERMISSION.fullmatch(lines[1]):
+            continue
+        if i and _LOOKING_BACK.fullmatch(line) and _SEASON_NOTE.fullmatch(lines[i - 1]):
+            continue
+        if i and (closed[i - 1] or _DIARY_CALM_INTENT.fullmatch(lines[i - 1])) and (
+                re.fullmatch(r'自分でも(?:不思議|意外|驚き|びっくり)(?:だ|だった|です|でした)?', line)
+                or _DIARY_SEQUENCE_PERMISSION.fullmatch(line)):
+            continue
+        if re.fullmatch(r'(?P<verb>[一-龥々][ぁ-ん]{0,6}[てで]も)(?P=verb)' + _SHORT_MEMO_STATE_PREDICATE, line):
+            continue
         if (i == 0 and re.fullmatch(r'(?:ゆっくり|少しずつ|自分のペース)で(?:いい|良い)(?:んだ)?', line)
                 and _SHORT_MEMO_PLAIN_END.search(lines[1])):
             continue

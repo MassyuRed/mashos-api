@@ -3321,3 +3321,26 @@ def test_record_choice_does_not_assume_a_deferred_decision_or_ignore_a_disclaime
         result, calls = run(material(source(quote + suffix)), ask(quote=quote), reading={"verdict": "reject"})
         assert calls[-1][1]["question"] == f"「{quote}」と書いていましたが、{BODY}"
         assert result.candidate is None
+
+
+@pytest.mark.parametrize('first,last,body', [
+    ('今日は歩いて行くか、', 'バスに乗るか迷っている', 'どちらを選ぶか、どんな点で迷っていますか？'),
+    ('発表を引き受けるか、', '今回は断るか、まだ迷っています', 'どちらを選ぶか、どんな点で迷っていますか？'),
+    ('図書館で調べるか、', '先生に相談するか迷いました', 'どちらを選ぶか、どんな点で迷いましたか？'),
+])
+def test_recorded_options_retain_both_actual_alternatives_without_assuming_what_won(first, last, body):
+    quote = first + last
+    rows = material(source(quote + '。'))
+    for excerpt in (quote, last):
+        result, calls = run(rows, ask(quote=excerpt))
+        assert result.candidate.text == f'「{quote}」と書いていましたが、{body}'
+        assert calls[-1][1]['citation'] == quote and calls[-1][1]['body'] == body
+        assert not run(rows, ask(quote=excerpt), reading={'verdict': 'reject'})[0].candidate
+
+
+def test_recorded_options_do_not_take_a_colleagues_choice_or_supply_a_missing_alternative():
+    last = '今回は断るか迷っている'
+    foreign = '先輩は発表を引き受けるか、' + last
+    assert run(material(source(foreign + '。')), ask(quote=last))[0].plan_rejection_reason == 'foreign_actor'
+    single, _ = run(material(source('発表について相談した。' + last + '。')), ask(quote=last))
+    assert single.candidate.text == f'「{last}」と書いていましたが、どんな理由で迷っていますか？'

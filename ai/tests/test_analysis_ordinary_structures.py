@@ -1072,6 +1072,10 @@ SITUATED_CONTEXT = (
     ('引き継ぎが心配だったけど、後輩に任せたかったから', '当番を断った。'),
     ('後輩に任せたかったけど、引き継ぎが心配だったから', '当番を引き受けた。'),
 )
+SCENE_REASON = (
+    ('一人のときは、自分の仕事を先に終えたかったから', '準備の手伝いを断った。'),
+    ('新人と一緒のときは、手順を伝えたかったから', '準備の手伝いを引き受けた。'),
+)
 COMPETING_REASONS = (
     ('友達に会いたかったけど、仕事で疲れていたので', '練習に行かなかった。'),
     ('仕事で疲れていたけど、友達に会いたかったので', '練習に行った。'),
@@ -1094,6 +1098,7 @@ LINKED_REPLIES = (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
     ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
     ('situated_context', SITUATED_CONTEXT, '同じ記録で迷った二つの事情は、'),
+    ('scene_reason', SCENE_REASON, '場面と本人が理由として書いた考えを分け'),
     ('recorded_context', RECORDED_CONTEXT, '理由が書かれていないときは因果を補いません。'),
     ('daily_reasons', DAILY_REASONS, '同じ行動をしたときとしなかったとき、'),
     ('reply_reasons', REPLY_REASONS, '同じ対象を引き受けたときと断ったときに、'),
@@ -1296,6 +1301,8 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
                 expected = action.rstrip('。')
             elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
+            elif reading == 'scene_reason':
+                expected = thought + '、' + ('準備の手伝いを断りました。' if '断った' in action else '準備の手伝いを引き受けました。')
             elif reading == 'situated_context':
                 expected = f'{action[:-1]}理由'
                 assert '「' + thought.split('、')[-1][:-2] + '」' in axis['description']
@@ -2596,3 +2603,74 @@ def test_situated_context_may_preview_a_complete_reason_but_still_requires_resol
         node['units'][0]['unknowns'] = []
     entry, = ordinary_structure_candidates(prepared, material, nodes, **options)
     assert entry['connection'][1] == '同じ二つの事情と選んだ理由の違い'
+
+
+@pytest.mark.parametrize('separate', [True, False])
+@pytest.mark.parametrize('notes', [
+    SCENE_REASON, SCENE_REASON[::-1],
+    (('後輩といるときは、自分から動くのが自分の役目だと思ったので', '当番を引き受けた。'),
+     ('先輩といるときは、仕事を優先するべきだと考えたので', '当番を断った。')),
+    (('午前中は、仕事を終えたかったので', '食事に行かなかった。'),
+     ('夕方は、同僚と話したかったので', '食事に行った。')),
+    (('後輩がいたときは、無理をしない方がいいと思ったから', '残業を断った。'),
+     ('一人のときは、今日のうちに終えるべきだと思ったから', '残業を引き受けた。')),
+    (('一人のときは、整理したかったから', 'メモを取った。'),
+     ('上司といるときは、あとで確認したかったので', 'メモを取った。')),
+    (('平日は、家族と過ごしたかったので', '外食しなかった。'),
+     ('休日は、家族と過ごしたかったから', '外食した。')),
+])
+def test_scene_reason_keeps_settings_reasons_and_executed_choices_together(notes, separate):
+    assert not _recorded_pairs(notes, 'situated_context')
+    saved = _choices_for_view('scene_reason', notes if separate else tuple(t + '、' + a for t, a in notes))
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert all(not node['context'] for node in plus['nodes'])
+    for thought, action in notes:
+        scene, reason = thought.split('、')
+        assert thought in text and scene in detail and reason[:-2] in detail
+        branch, = [n for n in premium['nodes'] if n['context'] == ['選んだ理由', thought]]
+        assert branch['title'] == action[:-1] and branch['explanation'] == thought + '、' + action
+    if notes[0][1] == notes[1][1]:
+        assert 'その理由は場面によって違います' in detail
+        assert len({n['title'] for n in plus['nodes']}) == 2
+    if '外食' in text:
+        assert '理由はどちらも' in detail
+    assert map_projection_for_plan(saved, 'plus') == (plus, text)
+    saved['nodes'][0]['unknowns'] = ['未確認です。']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('notes', [
+    (('検査の時間が取れなかった。', '受診しなかった。'), ('休みが取れた。', '受診した。')),
+    (('電池が残ってた。', 'カメラを持って行った。'), ('電池がなかった。', 'カメラを持って行かなかった。')),
+    (('稽古の時間が気になってた。', '手伝いを断った。'), ('余力があった。', '手伝いを引き受けた。')),
+    (('起きるのが遅くなった。', '片付けをしなかった。'), ('時間が余ってた。', '片付けをした。')),
+    (('家を出るのが遅くなった。', 'バスに乗らなかった。'), ('今日は余裕があった。', 'バスに乗った。')),
+])
+def test_scene_reason_does_not_turn_a_state_into_a_reason(notes):
+    assert not _recorded_pairs(notes, 'situated_context')
+    saved = _choices_for_view('scene_reason', notes)
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert len(graph['edges']) == 1 and '理由' not in text
+        for thought, action in notes:
+            node, = [n for n in graph['nodes'] if n['title'] == action[:-1]]
+            assert node['explanation'] == thought + action
+            assert node['context'] == ([] if tier == 'plus' else ['一緒に書いたこと', thought[:-1]])
+
+
+@pytest.mark.parametrize('notes', [
+    (SCENE_REASON[0], ('新人と一緒のときは、新人がやりたかったから', '準備の手伝いを引き受けた。')),
+    (SCENE_REASON[0], ('新人と一緒のときは、新人が休むべきだと思ったから', '準備の手伝いを引き受けた。')),
+    (SCENE_REASON[0], ('新人といるときは、先輩が動くのが自分の役目だと思ったから', '準備の手伝いを引き受けた。')),
+    (SCENE_REASON[0], ('新人といるときは、自分から動くのが新人の役目だと思ったから', '準備の手伝いを引き受けた。')),
+    (SCENE_REASON[0], (SCENE_REASON[1][0], '母が準備の手伝いを引き受けた。')),
+    (SCENE_REASON[0], (SCENE_REASON[1][0], '準備の手伝いを引き受ける予定だ。')),
+    (SCENE_REASON[0], (SCENE_REASON[1][0], '片付けの手伝いを引き受けた。')),
+    (('電池が残ってた。', 'カメラを持って帰った。'), ('電池がなかった。', 'カメラを持って行かなかった。')),
+    (('余裕があった。', '犬を連れて行った。'), ('時間がなかった。', '猫を連れて行かなかった。')),
+    (('起きるのが遅くなった。', 'バスに乗らなかった。'), ('今日は余裕があった。', '電車に乗った。')),
+])
+def test_scene_reason_never_substitutes_another_person_object_plan_or_direction(notes):
+    assert not _recorded_pairs(notes, 'scene_reason')
