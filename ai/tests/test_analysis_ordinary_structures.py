@@ -1064,6 +1064,10 @@ LINKED_CONTEXT = (
     ('先約があった。でも、仲間の力になりたかったから', '当番を引き受けた。'),
     ('仲間の力になりたかった。でも、先約があったから', '当番を断った。'),
 )
+RELATED_CONTEXT = (
+    ('準備ができた。', '応募書類を出した。'),
+    ('予定があった。', '応募書類を出さなかった。'),
+)
 COMPETING_REASONS = (
     ('友達に会いたかったけど、仕事で疲れていたので', '練習に行かなかった。'),
     ('仕事で疲れていたけど、友達に会いたかったので', '練習に行った。'),
@@ -1084,6 +1088,7 @@ LINKED_REPLIES = (
 
 @pytest.mark.parametrize(('reading', 'records', 'guidance'), (
     ('linked_context', LINKED_CONTEXT, '同じ記録で「でも」などを挟んで'),
+    ('related_context', RELATED_CONTEXT, '同じ活動でも行ったことと参加したことは区別し'),
     ('recorded_context', RECORDED_CONTEXT, '理由が書かれていないときは因果を補いません。'),
     ('daily_reasons', DAILY_REASONS, '同じ行動をしたときとしなかったとき、'),
     ('reply_reasons', REPLY_REASONS, '同じ対象を引き受けたときと断ったときに、'),
@@ -1284,7 +1289,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             expected = thought.replace('時は', 'ときは') + action.removeprefix('私は')
             if reading in ('action_appraisal', 'action_experience'):
                 expected = action.rstrip('。')
-            elif reading == 'recorded_context':
+            elif reading in ('recorded_context', 'related_context'):
                 expected = f'「{action[:-1]}」と書いた記録には「{thought[:-1]}」とあります。'
             elif reading == 'linked_context':
                 earlier, reason = thought.split('。でも、')
@@ -2431,3 +2436,63 @@ def test_linked_context_wish_and_fact_can_quote_the_same_completed_action_but_a_
                   evidence=[root(m2, m2['text'].split('。')[1]), root(a2)])])]
     entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('linked_context'))
     assert any(e['connection'] and e['connection'][1] == '二つの事情と選んだ理由' for e in entries) == (variant == 'same_action')
+
+
+@pytest.mark.parametrize('notes', [
+    RELATED_CONTEXT,
+    (('忘れ物が心配だった。', '集まりに行かなかった。'), ('顔を見たかった。', '集まりに行った。')),
+    (('帰りが遅かった。', '買い物しなかった。'), ('時間が残ってた。', '買い物した。')),
+    (('明日のことが気になっていた。', '早く寝なかった。'), ('朝が早かった。', '早く寝た。')),
+    (('資料の準備ができた。', '会議に出席した。'), ('予定が重なってた。', '会議を欠席した。')),
+    (('余裕があった。', '清掃当番を引受けた。'), ('用事があった。', '清掃当番をお断りしました。')),
+    (('時間があった。', '仕事の依頼をお引き受けしました。'), ('先約があった。', '仕事の依頼を断った。')),
+])
+@pytest.mark.parametrize('separate', (True, False))
+def test_related_contexts_bind_the_actual_state_and_action_without_a_causal_claim(notes, separate):
+    assert not _recorded_pairs(notes, 'linked_context')
+    saved = _choices_for_view('related_context', notes if separate else tuple(t + a for t, a in notes))
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert len(graph['edges']) == 1 and '理由' not in text
+        for thought, action in notes:
+            node, = [n for n in graph['nodes'] if n['title'] == action[:-1]]
+            assert node['explanation'] == thought + action and thought[:-1] in text
+            assert node['context'] == ([] if tier == 'plus' else ['一緒に書いたこと', thought[:-1]])
+
+
+@pytest.mark.parametrize('notes', [
+    (('予定が空いていたので', '料理教室に行きました。'), ('外せない約束があったから', '料理教室を休んだ。')),
+    (('疲れていたけど、友達に会いたかったので', '練習に行った。'), ('友達に会いたかったけど、疲れていたから', '練習を休んだ。')),
+    (('時間があったけど、体を休めたかったから', '散歩した。'), ('膝が痛かったけど、体を休めたかったので', '散歩しなかった。')),
+    (('一人で休みたくて', '図書館に行かなかった。'), ('静かに過ごしたくて', '図書館に行った。')),
+])
+@pytest.mark.parametrize('reverse', (True, False))
+def test_related_choices_keep_verbs_and_distinguish_shared_and_swapped_reasons(notes, reverse):
+    notes = notes[::-1] if reverse else notes
+    saved = _choices_for_view('related_context', notes)
+    plus, text = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert '参加し' not in text + detail and len(plus['edges']) == 1 and premium['edges'] == plus['edges']
+    for thought, action in notes:
+        node, = [n for n in premium['nodes'] if n['title'] == action[:-1]]
+        assert node['context'] == ['選んだ理由', thought]
+        assert node['explanation'] == thought + '、' + action
+    if '散歩' in text:
+        assert '体を休めたかった' in text and '体を休めたかった' in detail
+        assert '時間があった' in detail and '膝が痛かった' in detail
+    elif '練習' in text:
+        assert '選んだ理由が入れ替わっています' in detail
+    assert (plus, text) == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize(('thought', 'action'), (
+    ('先約があった。', '別の練習を休んだ。'),
+    ('時間が残ってた。', '練習を休むことにした。'),
+    ('姉が迷ってた。', '練習を休んだ。'),
+    ('先約があった。', '兄が練習を休んだ。'),
+    ('明日は時間が空いてた。', '練習を休んだ。'),
+    ('上司の準備ができた。', '練習を休んだ。'),
+    ('先約があった。', '練習を休まなかった。'),
+))
+def test_related_context_rejects_unconfirmed_actions_and_different_targets(thought, action):
+    assert not _recorded_pairs((('時間があった。', '練習に行った。'), (thought, action)), 'related_context')

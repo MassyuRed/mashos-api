@@ -65,27 +65,38 @@ _OPTION_RELATIVE_CLAUSE = re.compile(
     r'[一-鿿々ァ-ヺー][\w・ ]*')
 
 
+_CITED_REFLECTION = re.compile(r'「(?P<citation>[^「」\r\n]{6,70})」と書いていましたが、(?P<body>[^「」]+)')
 _EXPLICIT_HYPOTHETICAL_QUESTION = re.compile(
     r'(?:^|[、，。])\s*(?:仮に|もし(?!よければ|よろしければ|よかったら|差し支えなければ|可能なら)'
-    r'(?=[^。！？?]{1,80}(?:たら|なら|とすれば|場合)))|(?:架空|仮想|仮定)の(?:場面|状況)')
+    r'(?=[^。！？?]{1,80}(?:たら|なら|とすれば|場合))'
+    r'|次(?:回)?も同じ(?:場面|状況|立場|条件)(?:だったら|なら|だとしたら))'
+    r'|(?:架空|仮想|仮定)の(?:場面|状況)')
+
+
+def _imagined_question(question):
+    # Do not let the display opening bracket hide an initial もし. Resolve
+    # each part separately so a clause never spans the quote and the ask.
+    cited = _CITED_REFLECTION.fullmatch(question.strip())
+    parts = cited.groups() if cited else (question,)
+    return any(_EXPLICIT_HYPOTHETICAL_QUESTION.search(part) for part in parts)
 
 
 def choice_evidence_fields(material):
     """Keep explicitly imagined answers available as text, outside completed-choice evidence."""
     imagined_records = {record['record'] for record in material.get('records', ())
-                        if _EXPLICIT_HYPOTHETICAL_QUESTION.search(record.get('deep_insight_question') or '')}
+                        if _imagined_question(record.get('deep_insight_question') or '')}
     return [field for field in material['fields'] if field['source_role'] != 'USER_DEEP_INSIGHT_ANSWER'
             or field['record'] not in imagined_records]
 
 
 _PAST_RETROSPECTIVE_QUESTION = re.compile(
     r'(?:ましたか|でしたか|(?:[一-鿿々いきぎしちぢにびみりえけげせぜてでねへべぺめれっ]た|[いん]だ)ので(?:す|しょう)か)$')
-_CITED_REFLECTION = re.compile(r'「(?P<citation>[^「」\r\n]{6,70})」と書いていましたが、(?P<body>[^「」]+)')
 _CITED_DECISION = re.compile(
     r'(?:にし(?:た|ました)|[にと]決め(?:た|ました)|を選(?:んだ|びました)|'
     r'(?:断っ|引き受け|保留し)た|(?:断り|引き受け|保留し)ました)\Z')
 _CITED_REASON = re.compile(
-    r'(?:(?:そう決めた|そうした)のは、?)?(?:(?:どんな|どういう|どのような)理由から|なぜ|どうして)ですか')
+    r'(?:(?:そう決めた|そうした)のは、?)?(?:(?:どんな|どういう|どのような)理由から|なぜ|どうして)(?:です|でしょう)か'
+    r'|(?:そうした|その)理由は(?:何|なん)(?:です|でした|でしょう)か')
 
 
 def retrospective_answer_fields(material):
@@ -99,6 +110,8 @@ def retrospective_answer_fields(material):
         # The records writer displays a citation before the question. Its
         # delimiters are UI punctuation, not a quotation inside the answer.
         # Keep both the cited text and the body subject to the same exclusions.
+        if _imagined_question(question):
+            continue
         if cited := _CITED_REFLECTION.fullmatch(question):
             citation, body = cited.groups()
             if (source_context_allows_finite_hints(citation, body)

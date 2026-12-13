@@ -7,7 +7,8 @@ from collections import Counter
 import re
 
 from .ordinary_choice_evidence import (
-    _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _context_parts,
+    _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _saved_context_parts,
+    _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE,
     _DAILY_EDGE, _DAILY_REASON, _ROLE_IN_SETTING, _WRITTEN_ROLE_APPRAISAL, _REPLY_REASON,
     _daily_action, _past_forms, _shared_action_forms, _shared_ground, _SHARED_ACTION_EDGE,
 )
@@ -110,7 +111,7 @@ def _repeated_context(axis, edge, pair):
     branches = []
     for node in pair:
         thought, _, stated = node['explanation'].removesuffix('。').rpartition('、' if reasons else '。')
-        parts = _context_parts(thought) or _context_parts(thought, linked_context=True)
+        parts = _saved_context_parts(thought)
         actual = _context_action(stated)
         if (not parts or parts[2] != reasons or not actual or stated not in actual[2]
                 or axis['title'] != actual[2][0] + '二つの場面'):
@@ -147,6 +148,25 @@ def _repeated_context(axis, edge, pair):
 
 def _recorded_context_pair(axis, edge, pair):
     """Keep one branch per entry. A nearby thought is not necessarily a reason."""
+    if edge['relation_kind'] == 'CONTEXT_CONTRAST' and edge['label'] in (_COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE):
+        from .ordinary_structure_evidence import _related_comparison
+        thoughts = []
+        for node in pair:
+            suffix = node['title'] + '。'
+            if not node['explanation'].endswith(suffix):
+                return None
+            lead = node['explanation'][:-len(suffix)]
+            parts = _saved_context_parts(lead[:-1])
+            if not parts or lead[-1] != ('、' if parts[2] else '。'):
+                return None
+            thoughts.append(lead[:-1])
+        activity = axis['title'].removesuffix('についての二つの選択') if axis['title'].endswith('についての二つの選択') else None
+        result = _related_comparison([n['title'] for n in pair], thoughts, activity=activity)
+        if result and result[:4] == (axis['title'], axis['criterion'], axis['description'], edge['label']):
+            caption = (f'「{pair[0]["title"]}」と「{pair[1]["title"]}」という二つの選択がありました。'
+                       if edge['label'] == _EVENT_SELECTION_EDGE else result[1])
+            return result[5], thoughts, result[4], caption
+        return None
     if edge['relation_kind'] != 'CONTEXT_CONTRAST' or edge['label'] not in (_CONTEXT_EDGE, _COMPETING_EDGE):
         return None
     pairs = []
@@ -158,7 +178,7 @@ def _recorded_context_pair(axis, edge, pair):
             return None
         lead = node['explanation'][:-len(suffix)]
         text = lead[:-1]
-        parts = _context_parts(text) or _context_parts(text, linked_context=True)
+        parts = _saved_context_parts(text)
         if not parts or lead[-1] != ('、' if parts[2] else '。'):
             return None
         pairs.append((actual, text, parts))

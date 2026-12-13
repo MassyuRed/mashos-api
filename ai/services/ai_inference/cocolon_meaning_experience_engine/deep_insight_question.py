@@ -176,16 +176,22 @@ _RECORD_SENTENCE = re.compile(r"[^。！？!?\n\r]+")
 _FEELING_STEM = r"寂し|さびし|悲し|かなし|嬉し|うれし|悔し|くやし|怖|こわ|心細|つら|楽し"
 _FEELING_ENDING = r"い|かった|くない|くなかった|くなった"
 _FEELING_RELIEF = r"ほっと|ホッと|安心"
+_FEELING_CHANGE = (
+    r"(?P<worry>不安|心配)にな(?:った|りました)"
+    r"|(?P<tension>緊張)(?:した|しました|していた|していました)"
+    r"|(?P<ease>安心)でき(?:た|ました)|(?P<confusion>戸惑)(?:った|いました)"
+    r"|(?P<concern>が気にな)(?:った|りました)|(?P<drop>落ち込)(?:んだ|みました)")
 _FEELING_END = re.compile(
     rf"(?P<stem>{_FEELING_STEM})(?P<ending>{_FEELING_ENDING})(?:です)?\Z"
-    rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z")
+    rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z|(?:{_FEELING_CHANGE})\Z")
 # A trigger can be joined directly to the feeling (会えて嬉しかった).
 # A topic (〜について) or a change of sentence does not give its reason.
 _FEELING_IN_SAME_EVENT = re.compile(
     r"(?:(?:て|[んい]で)(?<!そして)(?<!そうして)(?<!について)(?<!に関して)(?<!どうして)[、,，]\s*"
     r"|(?:[いえきけげせぜてでねへべぺめれっ]て|[んい]で)(?<!について))(?P<feeling>"
     r"(?:(?:少し|ちょっと|とても|かなり|すごく|本当に|なんだか|やや)\s*)?"
-    rf"(?:(?:{_FEELING_STEM}|辛)(?:{_FEELING_ENDING})|不安(?:だ|に|を)|(?:{_FEELING_RELIEF})し)[^、,，]*)"
+    rf"(?:(?:{_FEELING_STEM}|辛)(?:{_FEELING_ENDING})|不安(?:だ|に|を)|"
+    rf"(?:{_FEELING_RELIEF})し|{_FEELING_CHANGE})[^、,，]*)"
 )
 _PENDING_ACTION = re.compile(
     r"まだ[^、,]*(?:途中|未着手|終わっていな|済んでいな)|やりかけ|"
@@ -989,12 +995,30 @@ _REGRET_QUESTION = "後悔したのは、どんな理由からですか？"
 _REPLY_QUESTION = "そのとき、どんなことを考えて返事をしましたか？"
 
 
-def _feeling_reason_question(anchor):
+def _feeling_reason_question(anchor, *, draft=None):
     """A feeling is not a deliberate action, even if the writer used そうした."""
     if anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
     match = _FEELING_END.search(anchor.quote)
     if not match:
+        return None
+    if match["worry"]:
+        if match["worry"] == "心配":
+            return "どんな点が心配になりましたか？" if "が心配にな" in anchor.quote else "何が心配になりましたか？"
+        return "どんなことに不安を感じましたか？"
+    if match["tension"]:
+        return "どんなことに緊張しましたか？"
+    if match["ease"]:
+        return "どんなことが安心につながりましたか？"
+    if match["confusion"]:
+        return "どんなことに戸惑いましたか？"
+    if match["concern"]:
+        return "どんな点が気になりましたか？"
+    if match["drop"]:
+        # 落ち込んだ can also refer to e.g. sales. Do not assert an emotion.
+        return "どんなことがきっかけでしたか？"
+    # Keep an already neutral question about a directly stated feeling.
+    if draft is not None and "そうした" not in _normal(draft):
         return None
     if match["relief"]:
         return f"どんなことに{match['relief']}しましたか？"
@@ -1131,7 +1155,7 @@ def _accept_surface(raw, *, plan, theme):
         # writer's grounds, never present the predicted effect as a fact.
         if state_question:
             body = state_question
-        elif "そうした" in _normal(body) and (feeling := _feeling_reason_question(plan.anchor)):
+        elif feeling := _feeling_reason_question(plan.anchor, draft=body):
             body = feeling
         elif plan.quote.endswith(("と思った", "と考えた", "と思いました", "と考えました")):
             body = "そう考えたきっかけは何でしたか？"
@@ -1946,7 +1970,7 @@ async def generate_question(prepared, sources, *, material, generate):
                             "既に理由が分かっている問いはrejectにします。")
     elif (plan.is_record_reason and not plan.condition and (feeling := _feeling_reason_question(plan.anchor))
           and question.endswith(feeling)):
-        source_guidance += ("\n引用した気持ちを本人がそう感じた理由を尋ねる問いはREASONです。"
+        source_guidance += ("\n引用した気持ちや変化のきっかけを尋ねる問いはREASONです。"
                             "本人が意図して行った動作に置き換えたり、否定を反転したりせず、"
                             "本人が既に理由を説明した場合はrejectにします。")
     elif plan.is_record_reason and not plan.condition and _state_reason_question(plan.anchor):

@@ -337,6 +337,9 @@ def test_authored_answer_comparison_binds_object_identity_only_when_it_is_claime
     ('架空の場面ならどの便を選んだのでしょうか？', '輪転機の翌朝便にしました', False),
     ('「輪転機の翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしました', True),
     ('「輪転機の翌朝便を選んだ」と書いていましたが、どんな理由からですか？', '輪転機の翌朝便にしました', True),
+    ('「輪転機の翌朝便を選んだ」と書いていましたが、その理由は何ですか？', '輪転機の翌朝便にしました', True),
+    ('「輪転機の翌朝便を選んだ」と書いていましたが、そうした理由は何ですか？', '活字の夕方便にしました', True),
+    ('「輪転機の翌朝便を選んだ」と書いていましたが、その理由は何ですか？', '活字の夕方便にしたいです', False),
     ('「輪転機の翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしたいです', False),
     ('「輪転機の翌朝便に決めた」と書いていましたが、もし別の日なら何を選びましたか？', '輪転機の翌朝便にしました', False),
     ('「架空の場面では翌朝便に決めた」と書いていましたが、そのとき、何が決め手になりましたか？', '輪転機の翌朝便にしました', False),
@@ -367,6 +370,8 @@ def test_priority_uses_a_completed_retrospective_answer_with_its_own_grounding(a
     ('もしよければ、その日の選択をどう決めましたか？', True),
     ('架空の場面では何を選びましたか？', False),
     ('もし同じように頼まれたら、どうしたいですか？', False),
+    ('「もし手袋が使えなかったら断る」と書いていましたが、その場合はどうしますか？', False),
+    ('「前回は苗の移動を断った」と書いていましたが、次も同じ状況だったらどうしますか？', False),
 ])
 def test_map_uses_an_actual_choice_instead_of_a_hypothetical_reflection(question, expected):
     notes = ('手袋が使えたので、私は温室の苗の移動を引き受けた。',
@@ -380,6 +385,30 @@ def test_map_uses_an_actual_choice_instead_of_a_hypothetical_reflection(question
     assert bool(graph['overview']['primary_structures']) is expected
     assert bool(graph['edges']) is expected
     assert notes[1] in graph['nodes'][1]['explanation']
+
+
+@pytest.mark.parametrize('lane,question', [
+    ('theme', '人から頼み事を受けたとき、引き受けるかどうかの決め手になるのは、どんなことですか？'),
+    ('records', '「温室の苗の移動を断った」と書いていましたが、その理由は何ですか？'),
+])
+def test_both_lanes_use_the_actual_answer_and_never_borrow_an_action_from_the_question(lane, question):
+    original = '手袋が使えたので、私は温室の苗の移動を引き受けた。'
+    for reply, complete in [('手袋が破れていたので、私は温室の苗の移動を断った。', True),
+                            ('手袋が破れていました。', False)]:
+        snapshot = source_snapshot(3, tier='plus' if lane == 'theme' else 'premium')
+        snapshot['members'][0]['original'].update(memo=original, memo_action='')
+        snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+        row = snapshot['members'][1]
+        _as_answer(row, reply, question)
+        row['deep_insight'].update(lane=lane, theme='人間関係' if lane == 'theme' else None)
+        artifact, _, _ = _artifact(reply, snapshot, authored_axes=False, recover_witnessed_structures=True)
+        graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+        assert bool(graph['overview']['primary_structures']) is complete
+        assert bool(graph['edges']) is complete
+        assert reply in graph['nodes'][1]['explanation'] and question not in str(graph)
+        if complete:
+            assert graph['edges'][0]['explanation'] == original + '\n' + reply
+            assert '手袋が破れていたので、温室の苗の移動を断りました。' in graph['overview']['primary_structures'][0]['description']
 
 
 @pytest.mark.parametrize('after', [
@@ -899,8 +928,9 @@ def test_real_sql_commits_private_proof_and_rereads_one_saved_id_at_each_tier(sa
     '別の日はどの便を選んだのですか？',
     '別の日はどの便を選んだのでしょうか？',
     '「活字の夕方便に決めました」と書いていましたが、そのとき、何が決め手になりましたか？',
+    '「活字の夕方便を選んだ」と書いていましたが、その理由は何ですか？',
     '「活字の夕方便にすることにした」と書いていましたが、そう決めたのは、どんな理由からですか？',
-], ids=['polite-past', 'explanatory-past', 'reflective-past', 'cited-choice', 'cited-reason'])
+], ids=['polite-past', 'explanatory-past', 'reflective-past', 'cited-choice', 'cited-simple', 'cited-reason'])
 def test_repeated_reflection_answers_keep_each_supported_priority_choice(
         saved_map_source, monkeypatch, followup, later_question):
     db, rpc, _, originals, _ = saved_map_source
