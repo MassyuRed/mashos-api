@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Sequence, Set, Tuple
 
 from supabase_client import sb_delete, sb_delete_auth_user, sb_get
 
@@ -13,15 +13,6 @@ _DELETE_TIMEOUT = 10.0
 _SELECT_TIMEOUT = 8.0
 _INVENTORY_PAGE_SIZE = 1000
 _IN_FILTER_CHUNK_SIZE = 100
-_RANKING_METRIC_KEYS: Sequence[str] = (
-    "emotions",
-    "input_count",
-    "input_length",
-    "login_streak",
-    "mymodel_questions",
-    "mymodel_resonances",
-    "mymodel_discoveries",
-)
 
 
 @dataclass
@@ -324,18 +315,18 @@ async def _refresh_global_surfaces(user_id: str) -> None:
 
     tasks = []
     try:
-        from astor_ranking_enqueue import enqueue_ranking_board_refresh_many
+        from astor_ranking_enqueue import enqueue_ranking_board_refresh
 
         tasks.append(
-            enqueue_ranking_board_refresh_many(
-                metric_keys=_RANKING_METRIC_KEYS,
+            enqueue_ranking_board_refresh(
+                metric_key="emotions",
                 user_id=uid,
                 trigger="account_delete",
                 debounce=True,
             )
         )
     except Exception as exc:
-        logger.warning("account_delete ranking refresh enqueue unavailable user_id=%s err=%r", uid, exc)
+        logger.warning("account_delete emotion summary refresh enqueue unavailable user_id=%s err=%r", uid, exc)
 
     try:
         from astor_global_summary_enqueue import enqueue_global_summary_refresh

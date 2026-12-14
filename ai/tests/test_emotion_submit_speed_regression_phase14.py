@@ -311,7 +311,7 @@ async def test_map_job_is_reserved_before_unrelated_side_effects_without_generat
     monkeypatch.setattr(submit.astor_engine, 'handle', ingest)
     queued = AsyncMock()
     monkeypatch.setattr(queue, 'enqueue_job', queued)
-    for name in ('enqueue_ranking_board_refresh_many', 'enqueue_account_status_refresh', 'enqueue_global_summary_refresh'):
+    for name in ('enqueue_ranking_board_refresh', 'enqueue_account_status_refresh', 'enqueue_global_summary_refresh'):
         monkeypatch.setattr(submit, name, AsyncMock())
 
     owner = '00000000-0000-0000-0000-000000000001'
@@ -324,6 +324,8 @@ async def test_map_job_is_reserved_before_unrelated_side_effects_without_generat
     assert events[0][2]['trigger'] == 'emotion_submit'
     assert events[0][2]['requested_at'] == '2026-11-08T00:00:00Z'
     assert events[0][2]['debounce_seconds'] == submit.ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS
+    submit.enqueue_ranking_board_refresh.assert_awaited_once()
+    assert submit.enqueue_ranking_board_refresh.await_args.kwargs["metric_key"] == "emotions"
     queued.assert_awaited_once()  # Central snapshot stays available to its other consumers.
     snapshot_job = queued.await_args.kwargs
     assert snapshot_job['job_type'] == 'snapshot_generate_v1'

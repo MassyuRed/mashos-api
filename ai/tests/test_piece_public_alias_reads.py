@@ -137,7 +137,7 @@ def alias_case(sql_db, monkeypatch):
     monkeypatch.setattr(service, 'fetch_profiles_by_ids', profiles)
     monkeypatch.setattr(service, 'has_myprofile_link', allowed)
     monkeypatch.setattr(service, 'get_public_generated_reflection_text', lambda row: '保存済み本文です。')
-    for name in ('enqueue_ranking_board_refresh', 'enqueue_account_status_refresh',
+    for name in ('enqueue_account_status_refresh',
                  'enqueue_global_summary_refresh'):
         monkeypatch.setattr(service, name, noop)
     return sql_db, row, aliases, canonical, groups, state, calls

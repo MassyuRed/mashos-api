@@ -16,6 +16,12 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     They remain available only as 410 compatibility surfaces during the sunset window.
     """
 
+    @app.get("/profile-create/questions")
+    @app.get("/account/profile-create")
+    @app.post("/profile-create/answers")
+    async def profile_create_retired() -> Any:
+        raise _gone("固定質問による自己紹介は終了しました。")
+
     @app.get("/friends/manage")
     async def friends_manage_retired() -> Any:
         raise _gone("Friends manage is no longer available")
@@ -35,6 +41,19 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     @app.get("/mymodel/qna/discoveries/history")
     async def piece_discoveries_history_retired() -> Any:
         raise _gone("Discoveries is no longer available")
+
+    @app.get("/ranking/input_count")
+    @app.get("/ranking/input_length")
+    @app.get("/ranking/login_streak")
+    @app.get("/ranking/piece_views")
+    @app.get("/ranking/piece_resonances")
+    @app.get("/ranking/mymodel_resonances")
+    async def personal_rankings_retired() -> Any:
+        raise _gone("個人ランキングは終了しました。")
+
+    @app.get("/ranking/mymodel_used")
+    async def ranking_mymodel_used_retired() -> Any:
+        raise _gone("マイモデルの利用回数ランキングは利用できません")
 
     @app.get("/ranking/mymodel_questions")
     async def ranking_piece_questions_retired() -> Any:

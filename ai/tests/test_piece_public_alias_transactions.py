@@ -106,7 +106,7 @@ def case(alias_db, monkeypatch):
     monkeypatch.setattr(api, '_sb_post_rpc', rpc)
     for name in ('_is_resonated', '_sb_post', '_sb_delete', '_inc_metric'):
         monkeypatch.setattr(api, name, forbidden)
-    for name in ('enqueue_global_snapshot_refresh','enqueue_ranking_board_refresh',
+    for name in ('enqueue_global_snapshot_refresh',
                  'enqueue_account_status_refresh','enqueue_global_summary_refresh',
                  'enqueue_global_summary_refresh_many'):
         monkeypatch.setattr(api, name, noop)

@@ -715,7 +715,6 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     import subscription_projection as projection
     import subscription_store as store
     import subscription_webhooks as webhooks
-    from publish_governance import parse_iso_utc
 
     owner = "synthetic-owner"
     auth = {"Authorization": "Bearer synthetic-token"}
@@ -742,10 +741,9 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
     async def read_history(*, params):
         assert ("user_id", f"eq.{owner}") in params
         history_reads.append(params)
-        start = next(value.removeprefix("gte.") for name, value in params if name == "created_at" and value.startswith("gte."))
-        return httpx.Response(200, json=[
-            row for row in (recent_record, old_record) if parse_iso_utc(row["created_at"]) >= parse_iso_utc(start)
-        ])
+        # A plan change updates the displayed tier, not the owner's history range.
+        assert not any(name == "created_at" for name, _ in params)
+        return httpx.Response(200, json=[recent_record, old_record])
 
     async def verify_order(**_kwargs):
         return projection.VerifiedPurchase(
@@ -818,6 +816,6 @@ def test_history_observes_a_purchase_change_written_by_another_process(client, m
 
     read("plus", [recent_record["id"], old_record["id"]])
     deliver("revoked")
-    read("free", [recent_record["id"]])
+    read("free", [recent_record["id"], old_record["id"]])
     deliver("active")
     read("plus", [recent_record["id"], old_record["id"]])

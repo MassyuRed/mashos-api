@@ -140,9 +140,6 @@ from astor_job_queue import (
 from supabase_client import sb_get, sb_patch, sb_post, sb_post_rpc  # type: ignore
 
 
-# NOTE:
-# In your repo, the module is expected to be `astor_myprofile_report.py`.
-# (This patch provides an updated version that adds `refresh_myprofile_latest_report`.)
 from astor_self_structure_report import AnalysisMapContentUnavailable, refresh_myprofile_latest_report  # type: ignore
 
 # Phase X: material snapshots (central input snapshots)
@@ -232,6 +229,7 @@ from piece_generation_store import (  # type: ignore
 )
 
 from astor_ranking_boards import (  # type: ignore
+    EMOTIONS_METRIC,
     RANKING_BOARDS_TABLE,
     RANKING_BOARD_VERSION,
     BOARD_STATUS_READY,
@@ -241,7 +239,6 @@ from astor_ranking_boards import (  # type: ignore
     upsert_ranking_board_draft,
 )
 from astor_ranking_kernel import (  # type: ignore
-    SUPPORTED_RANKING_METRICS,
     RANKING_RANGE_KEYS as RANKING_BOARD_RANGE_KEYS,
     generate_ranking_board,
 )
@@ -1018,6 +1015,7 @@ async def _fetch_ranking_board_row_by_id(board_id: str) -> Optional[Dict[str, An
     resp = await sb_get(
         f"/rest/v1/{RANKING_BOARDS_TABLE}",
         params={
+            "metric_key": f"eq.{EMOTIONS_METRIC}",
             "select": "id,metric_key,status,payload,source_hash,version,meta,created_at,updated_at,published_at",
             "id": f"eq.{bid}",
             "limit": "1",
@@ -1040,13 +1038,6 @@ except Exception:
     _ASTOR_RANKING_BOARD_MAX_ROWS = 200
 
 
-_SUPPORTED_RANKING_METRIC_SET = {
-    str(x or "").strip()
-    for x in (SUPPORTED_RANKING_METRICS or [])
-    if str(x or "").strip()
-}
-
-
 def _coerce_ranking_int(value: Any) -> Optional[int]:
     if value is None or value == "" or isinstance(value, bool):
         return None
@@ -1065,7 +1056,7 @@ def _validate_ranking_board_payload(metric_key: str, payload: Any) -> List[str]:
     if not mk:
         flags.append("metric_key_missing")
         return flags
-    if mk not in _SUPPORTED_RANKING_METRIC_SET:
+    if mk != EMOTIONS_METRIC:
         flags.append(f"unsupported_metric:{mk}")
 
     if not isinstance(payload, dict):
@@ -1093,7 +1084,6 @@ def _validate_ranking_board_payload(metric_key: str, payload: Any) -> List[str]:
         if len(rows) > _ASTOR_RANKING_BOARD_MAX_ROWS:
             flags.append(f"range_too_large:{rk}:{len(rows)}")
 
-        seen_user_ids = set()
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
                 flags.append(f"row_not_object:{rk}:{idx}")
@@ -1102,37 +1092,28 @@ def _validate_ranking_board_payload(metric_key: str, payload: Any) -> List[str]:
             if _coerce_ranking_int(row.get("rank")) is None:
                 flags.append(f"rank_invalid:{rk}:{idx}")
 
-            if mk == "emotions":
-                emotion = str(row.get("emotion") or "").strip()
-                if not emotion:
-                    flags.append(f"emotion_missing:{rk}:{idx}")
-                if (
-                    _coerce_ranking_int(row.get("value")) is None
-                    and _coerce_ranking_int(row.get("count")) is None
-                ):
-                    flags.append(f"value_missing:{rk}:{idx}")
-            else:
-                uid = str(row.get("user_id") or "").strip()
-                if not uid:
-                    flags.append(f"user_id_missing:{rk}:{idx}")
-                elif uid in seen_user_ids:
-                    flags.append(f"duplicate_user_id:{rk}:{uid}")
-                else:
-                    seen_user_ids.add(uid)
-                if _coerce_ranking_int(row.get("value")) is None:
-                    flags.append(f"value_missing:{rk}:{idx}")
+            if not str(row.get("emotion") or "").strip():
+                flags.append(f"emotion_missing:{rk}:{idx}")
+            if (
+                _coerce_ranking_int(row.get("value")) is None
+                and _coerce_ranking_int(row.get("count")) is None
+            ):
+                flags.append(f"value_missing:{rk}:{idx}")
 
     return flags
 
 
 async def _handle_refresh_ranking_board_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    uid = str(user_id or "").strip()
-    if not uid:
-        raise ValueError("user_id is required")
-
     metric_key = str((payload or {}).get("metric_key") or "").strip()
     if not metric_key:
         raise ValueError("payload.metric_key is required")
+    if metric_key != EMOTIONS_METRIC:
+        # Older jobs settle normally without a board_id or follow-up inspection.
+        return {"status": "skipped_retired_ranking"}
+
+    uid = str(user_id or "").strip()
+    if not uid:
+        raise ValueError("user_id is required")
 
     trigger = str((payload or {}).get("trigger") or "worker").strip() or "worker"
     requested_at = str((payload or {}).get("requested_at") or _now_iso_z()).strip() or _now_iso_z()
@@ -1161,6 +1142,10 @@ async def _handle_refresh_ranking_board_v1(*, user_id: str, payload: Dict[str, A
 
 
 async def _handle_inspect_ranking_board_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    requested_metric = str((payload or {}).get("metric_key") or "").strip()
+    if requested_metric and requested_metric != EMOTIONS_METRIC:
+        return {"status": "skipped_retired_ranking"}
+
     uid = str(user_id or "").strip()
     if not uid:
         raise ValueError("user_id is required")
@@ -1173,7 +1158,9 @@ async def _handle_inspect_ranking_board_v1(*, user_id: str, payload: Dict[str, A
     if not board_row:
         return {"status": "missing", "user_id": uid, "board_id": board_id}
 
-    metric_key = str(board_row.get("metric_key") or (payload or {}).get("metric_key") or "").strip()
+    metric_key = str(board_row.get("metric_key") or "").strip()
+    if metric_key != EMOTIONS_METRIC:
+        return {"status": "skipped_retired_ranking"}
     board_payload = board_row.get("payload") if isinstance(board_row.get("payload"), dict) else {}
     flags = _validate_ranking_board_payload(metric_key, board_payload)
 

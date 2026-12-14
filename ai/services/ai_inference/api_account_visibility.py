@@ -33,14 +33,13 @@ from typing import Any, Dict, Optional
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from api_emotion_submit import (
     _ensure_supabase_config,
     _extract_bearer_token,
     _resolve_user_id_from_token,
 )
-from astor_ranking_enqueue import enqueue_ranking_board_refresh_many
 from follow_content_visibility import NO_STORE, follower_sharing_enabled
 from moderation_store import require_contact_available
 
@@ -60,7 +59,6 @@ class AccountVisibilityResponse(BaseModel):
     is_share_code_public: bool = True
     is_friend_code_public: bool = True
     is_recommendation_enabled: bool = True
-    is_ranking_visible: bool = True
     is_private_account: bool = False
     requires_follow_approval: bool = False
     updated_at: Optional[str] = None
@@ -70,7 +68,6 @@ class AccountVisibilityUpdateBody(BaseModel):
     is_share_code_public: Optional[bool] = None
     is_friend_code_public: Optional[bool] = None
     is_recommendation_enabled: Optional[bool] = None
-    is_ranking_visible: Optional[bool] = None
     is_private_account: Optional[bool] = None
     requires_follow_approval: Optional[bool] = None
 
@@ -172,7 +169,6 @@ def _visibility_response(row: Dict[str, Any], user_id: str) -> AccountVisibility
         is_share_code_public=row.get("is_friend_code_public") is not False,
         is_friend_code_public=row.get("is_friend_code_public") is not False,
         is_recommendation_enabled=row.get("is_recommendation_enabled") is not False,
-        is_ranking_visible=row.get("is_ranking_visible") is not False,
         is_private_account=is_private,
         requires_follow_approval=is_private if explicit_approval is None else bool(explicit_approval),
         updated_at=str(row["updated_at"]) if row.get("updated_at") is not None else None,
@@ -183,7 +179,7 @@ async def _get_or_create_settings(user_id: str) -> Dict[str, Any]:
     resp = await _sb_get(
         "/rest/v1/account_visibility_settings",
         params={
-            "select": "user_id,is_friend_code_public,is_recommendation_enabled,is_ranking_visible,is_private_account,requires_follow_approval,updated_at",
+            "select": "user_id,is_friend_code_public,is_recommendation_enabled,is_private_account,requires_follow_approval,updated_at",
             "user_id": f"eq.{user_id}",
             "limit": "1",
         },
@@ -322,14 +318,8 @@ def register_account_visibility_routes(app: FastAPI) -> None:
             payload["is_friend_code_public"] = bool(body.is_friend_code_public)
         if body.is_recommendation_enabled is not None:
             payload["is_recommendation_enabled"] = bool(body.is_recommendation_enabled)
-        if body.is_ranking_visible is not None:
-            payload["is_ranking_visible"] = bool(body.is_ranking_visible)
         if body.is_private_account is not None:
             payload["is_private_account"] = bool(body.is_private_account)
-
-        ranking_visibility_touched = (
-            "is_ranking_visible" in payload or "is_private_account" in payload
-        )
 
         if not payload:
             return JSONResponse(
@@ -355,32 +345,6 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         if not row:
             # Defensive: read again / create
             row = await _get_or_create_settings(me)
-
-        if ranking_visibility_touched:
-            try:
-                await enqueue_ranking_board_refresh_many(
-                    metric_keys=[
-                        "input_count",
-                        "input_length",
-                        "login_streak",
-                        "mymodel_views",
-                        "mymodel_resonances",
-                    ],
-                    user_id=me,
-                    trigger="account_visibility_patch",
-                    requested_at=(
-                        str(row.get("updated_at"))
-                        if row.get("updated_at") is not None
-                        else None
-                    ),
-                    debounce=True,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "ranking refresh enqueue skipped after visibility patch (user_id=%s): %s",
-                    me,
-                    exc,
-                )
 
         return _visibility_response(row, me)
 

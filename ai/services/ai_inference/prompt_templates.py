@@ -115,7 +115,7 @@ def _tpl_myprofile_qna_v1(vars_: Dict[str, Any], *, target: str) -> str:
 
 def _tpl_myprofile_monthly_report_v1(vars_: Dict[str, Any], *, target: str) -> str:
     # 互換用。/mymodel/infer が is_myprofile_monthly_report_instruction() で検出するための
-    # マーカー文字列を含める。実際の生成は astor_myprofile_report に移譲される。
+    # マーカー文字列を含める。実際の生成は astor_self_structure_report に移譲される。
     range_label = str(vars_.get("range_label") or "").strip()
     prev = str(vars_.get("prev_report_text") or "").strip()
     has_prev = bool(prev)

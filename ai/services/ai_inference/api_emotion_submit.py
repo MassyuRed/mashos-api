@@ -63,7 +63,7 @@ except ImportError:  # pragma: no cover
     ConfigDict = None  # type: ignore
 
 from astor_core import AstorEngine, AstorRequest, AstorMode, AstorEmotionPayload
-from astor_ranking_enqueue import enqueue_ranking_board_refresh_many
+from astor_ranking_enqueue import enqueue_ranking_board_refresh
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_emotion_log_feed_enqueue import enqueue_emotion_log_feed_refresh_many
 from astor_global_summary_enqueue import enqueue_global_summary_refresh
@@ -797,7 +797,7 @@ async def _auto_refresh_myprofile_latest_report(user_id: str) -> None:
     try:
         days = 28
         try:
-            # reuse astor_myprofile_report's parser if available
+            # Use the same period parser as the monthly report.
             from astor_self_structure_report import parse_period_days
             days = int(parse_period_days(MYPROFILE_LATEST_PERIOD))
         except Exception:
@@ -2064,15 +2064,15 @@ async def _post_submit_background_async(
                     logger.error("Snapshot enqueue failed (bg): %s", exc)
 
                 try:
-                    await enqueue_ranking_board_refresh_many(
-                        metric_keys=("emotions", "input_count", "input_length"),
+                    await enqueue_ranking_board_refresh(
+                        metric_key="emotions",
                         user_id=user_id,
                         trigger="emotion_submit",
                         requested_at=created_at,
                         debounce=True,
                     )
                 except Exception as exc:
-                    logger.error("Ranking board enqueue failed (bg): %s", exc)
+                    logger.error("Emotion aggregate enqueue failed (bg): %s", exc)
 
                 try:
                     await enqueue_account_status_refresh(

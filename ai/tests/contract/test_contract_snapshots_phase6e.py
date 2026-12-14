@@ -202,72 +202,15 @@ def test_report_distribution_settings_matches_snapshot_shape(client, monkeypatch
 
 
 
-def test_mymodel_create_answers_accepts_missing_is_secret_fixture(client, monkeypatch):
-    import api_profile_create as create_module
-
+def test_retired_profile_create_has_no_question_or_answer_write_path(client):
     fixture = _load_fixture("legacy_mymodel_create_answers_request_v1.json")
-    expected_shape = _load_fixture("mymodel_create_answers_response_shape_v1.json")
-    saved_batches = []
-
-    async def fake_resolve_user_id_from_token(_access_token: str) -> str:
-        return "user-789"
-
-    async def fake_touch_active_user(_user_id: str, activity: Optional[str] = None):
-        return None
-
-    async def fake_get_subscription_tier_for_user(_user_id: str):
-        return create_module.SubscriptionTier.PLUS
-
-    async def fake_fetch_questions(*, build_tier: str):
-        return [
-            {"id": 1, "question_text": "Question 1", "sort_order": 1, "tier": build_tier, "is_active": True},
-        ]
-
-    async def fake_fetch_questions_all_active():
-        return [
-            {"id": 1, "question_text": "Question 1", "sort_order": 1, "tier": "light", "is_active": True},
-        ]
-
-    async def fake_fetch_answers(*, user_id: str, question_ids=None):
-        return {
-            1: {"question_id": 1, "answer_text": "Existing answer", "updated_at": "2026-03-10T00:00:00Z", "is_secret": True},
-        }
-
-    async def fake_sb_post(path, *, params=None, json=None, prefer=None):
-        saved_batches.extend(list(json or []))
-        return _FakeResponse(201, [])
-
-    async def fake_sb_delete(path, *, params=None):
-        return _FakeResponse(204, [])
-
-    async def fake_enqueue_global_snapshot_refresh(*args, **kwargs):
-        return None
-
-    async def fake_enqueue_account_status_refresh(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(create_module, "_resolve_user_id_from_token", fake_resolve_user_id_from_token)
-    monkeypatch.setattr(create_module, "touch_active_user", fake_touch_active_user)
-    monkeypatch.setattr(create_module, "get_subscription_tier_for_user", fake_get_subscription_tier_for_user)
-    monkeypatch.setattr(create_module, "_fetch_questions", fake_fetch_questions)
-    monkeypatch.setattr(create_module, "_fetch_questions_all_active", fake_fetch_questions_all_active)
-    monkeypatch.setattr(create_module, "_fetch_answers", fake_fetch_answers)
-    monkeypatch.setattr(create_module, "_sb_post", fake_sb_post)
-    monkeypatch.setattr(create_module, "_sb_delete", fake_sb_delete)
-    monkeypatch.setattr(create_module, "enqueue_global_snapshot_refresh", fake_enqueue_global_snapshot_refresh)
-    monkeypatch.setattr(create_module, "enqueue_account_status_refresh", fake_enqueue_account_status_refresh)
-
-    response = client.post(
-        "/profile-create/answers",
-        headers=fixture["headers"],
-        json=fixture["json"],
-    )
-
-    assert response.status_code == 200, response.text
-    assert saved_batches, "expected at least one upsert payload"
-    assert saved_batches[0]["is_secret"] is True
-    _assert_shape_subset(expected_shape, response.json())
-
+    for response in (
+        client.get("/profile-create/questions", headers=fixture["headers"]),
+        client.get("/account/profile-create", headers=fixture["headers"]),
+        client.post("/profile-create/answers", headers=fixture["headers"], json=fixture["json"]),
+    ):
+        assert response.status_code == 410
+        assert set(response.json()) == {"detail"}
 
 
 def test_myweb_unread_status_matches_snapshot_shape(client, monkeypatch):

@@ -248,7 +248,7 @@ def test_public_detail_overlap_reaches_actual_store_and_actual_sql(sql_db, monke
     monkeypatch.setattr(public_service, 'has_myprofile_link', allowed)
     monkeypatch.setattr(public_service, 'is_resonated', no_resonance)
     monkeypatch.setattr(public_service, 'upsert_read', noop)
-    for name in ('enqueue_ranking_board_refresh', 'enqueue_account_status_refresh',
+    for name in ('enqueue_account_status_refresh',
                  'enqueue_global_summary_refresh'):
         monkeypatch.setattr(public_service, name, noop)
     monkeypatch.setattr(public_store, 'sb_get', read_metrics)
@@ -348,7 +348,7 @@ def reaction_app(monkeypatch):
     monkeypatch.setattr(api, '_sb_post', forbidden)
     monkeypatch.setattr(api, '_sb_delete', forbidden)
     monkeypatch.setattr(api, '_sb_post_rpc', rpc)
-    for name in ('_upsert_read', 'enqueue_global_snapshot_refresh', 'enqueue_ranking_board_refresh',
+    for name in ('_upsert_read', 'enqueue_global_snapshot_refresh',
                  'enqueue_account_status_refresh', 'enqueue_global_summary_refresh',
                  'enqueue_global_summary_refresh_many'):
         monkeypatch.setattr(api, name, noop)

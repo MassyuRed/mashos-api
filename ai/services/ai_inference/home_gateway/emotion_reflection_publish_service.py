@@ -24,7 +24,7 @@ from .emotion_submit_service import persist_emotion_submission
 
 
 def _reflection_module_override(name: str, default: Any) -> Any:
-    module = sys.modules.get("api_emotion_piece") or sys.modules.get("api_emotion_reflection")
+    module = sys.modules.get("api_emotion_piece")
     if module is None:
         return None
     candidate = getattr(module, name, None)

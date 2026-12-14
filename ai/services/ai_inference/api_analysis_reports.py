@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-api_myweb_reports.py
+api_analysis_reports.py
 
 Phase1: MyWeb ensure API (on-demand, per-user)
 
@@ -10,7 +10,7 @@ Phase1: MyWeb ensure API (on-demand, per-user)
 - JST(UTC+9) 固定で period を計算し、端末TZやアプリ稼働状況に依存しない。
 
 提供エンドポイント
-- POST /myweb/reports/ensure
+- POST /analysis/reports/ensure
 
 設計
 - 対象: 認証された自分自身(user_id)

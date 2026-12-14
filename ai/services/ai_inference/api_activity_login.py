@@ -9,7 +9,7 @@ Endpoint:
 
 Purpose:
 - Record that the authenticated user has been active on the app for the
-  current JST day (Asia/Tokyo). This is used for "連続ログイン日数" ranking.
+  current JST day (Asia/Tokyo).
 
 Design:
 - JST day boundary (Asia/Tokyo) at 00:00.
@@ -36,7 +36,6 @@ from api_emotion_submit import (
     _resolve_user_id_from_token,
 )
 
-from astor_ranking_enqueue import enqueue_ranking_board_refresh
 from astor_account_status_enqueue import enqueue_account_status_refresh
 
 
@@ -142,17 +141,6 @@ def register_activity_login_routes(app: FastAPI) -> None:
         stored = await _sb_upsert_login_day(user_id=str(user_id), login_date_iso=login_date)
 
         if stored:
-            try:
-                await enqueue_ranking_board_refresh(
-                    metric_key="login_streak",
-                    user_id=str(user_id),
-                    trigger="activity_login",
-                    requested_at=_iso_z(datetime.now(timezone.utc)),
-                    debounce=True,
-                )
-            except Exception as exc:
-                logger.warning("ranking enqueue failed (activity_login): %s", exc)
-
             try:
                 await enqueue_account_status_refresh(
                     target_user_id=str(user_id),

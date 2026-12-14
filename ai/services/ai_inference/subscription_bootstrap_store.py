@@ -225,11 +225,6 @@ def _replace_legacy_subscription_text(value: Any) -> Optional[str]:
 
 
 
-def _should_hide_obsolete_profile_create_feature(value: Any) -> bool:
-    text = _clean(value)
-    return "ProfileCreate" in text and "編集" in text
-
-
 def _normalize_platform(value: Any) -> str:
     return "ios" if _clean(value).lower() == "ios" else "android"
 

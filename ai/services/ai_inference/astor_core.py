@@ -293,7 +293,7 @@ class AstorEngine:
         """
         MyWeb 用の期間レポート生成モード。
 
-        v1.0 では astor_myweb_insight.generate_myweb_insight_payload() を呼び出し、
+        v1.0 では astor_analysis_insight.generate_myweb_insight_payload() を呼び出し、
         MyWeb 用の「構文（=レポートスキーマ）」と、表示用テキストを返す。
         """
         user_id = req.user_id

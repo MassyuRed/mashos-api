@@ -33,17 +33,15 @@ import logging
 import os
 import re
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional, Tuple
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Response
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 # Reuse auth helpers & config checks from emotion submit module
 from api_emotion_submit import (
-    _ensure_supabase_config,
     _extract_bearer_token,
     _resolve_user_id_from_token,
 )
@@ -51,8 +49,7 @@ from api_emotion_submit import (
 try:
     from astor_self_structure_report import MYPROFILE_REPORT_SCHEMA_VERSION
 except Exception:  # pragma: no cover
-    # Keep a safe fallback here as well because api_myprofile.py uses the
-    # schema check during /myprofile/latest reads before any regeneration path.
+    # The latest report read checks the schema before any regeneration.
     MYPROFILE_REPORT_SCHEMA_VERSION = "myprofile.report.v5"
 
 # New national system: Analysis core validity gate (additive content_json meta).
@@ -1977,7 +1974,7 @@ def register_self_structure_routes(app: FastAPI) -> None:
             j = dt_utc.astimezone(JST)
             return f"{j.month}/{j.day}"
 
-        # parse period days via astor_myprofile_report (keeps behavior consistent)
+        # Use the same period parser as the monthly report.
         try:
             from astor_self_structure_report import parse_period_days
             period_days = parse_period_days(effective_period)

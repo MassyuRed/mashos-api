@@ -1,26 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Storage helpers for ASTOR ranking board artifacts.
-
-Purpose
--------
-既存の Ranking RPC kernel をそのまま使いながら、結果を
-`public.ranking_boards` に DRAFT / READY artifact として保存・取得する。
-
-Scope (Phase 1)
----------------
-- global ranking board の保存
-- latest READY board の取得
-- inspection 後の READY promote / failed mark
-- payload から range 別の rows を安全に取り出す
-- source_hash の deterministic 計算
-
-Design notes
-------------
-- Ranking は cross-user artifact なので `analysis_results` には入れない
-- Phase 1 は generic products table ではなく専用 `ranking_boards` を使う
-- board payload は machine-readable raw rows を保存する
-- display_name / visibility などの presentation 情報は publish 時に後付けする
-"""
+"""Store, inspect and publish global emotion counts in the existing ranking_boards table."""
 
 from __future__ import annotations
 
@@ -43,6 +22,7 @@ RANKING_BOARDS_TABLE = (
     or "ranking_boards"
 ).strip() or "ranking_boards"
 
+EMOTIONS_METRIC = "emotions"
 RANKING_BOARD_VERSION = "ranking_board.v1"
 RANKING_BOARD_TIMEZONE = os.getenv("ASTOR_RANKING_TIMEZONE", "Asia/Tokyo") or "Asia/Tokyo"
 
@@ -222,6 +202,7 @@ async def _fetch_board_by_id(board_id: str) -> Optional[Dict[str, Any]]:
         params={
             "select": "id,metric_key,status,payload,source_hash,version,meta,created_at,updated_at,published_at",
             "id": f"eq.{bid}",
+            "metric_key": f"eq.{EMOTIONS_METRIC}",
             "limit": "1",
         },
         timeout=8.0,
@@ -282,8 +263,8 @@ async def upsert_ranking_board_draft(
         insert a new row (status defaults to draft via DB default)
     """
     mk = _canonical_metric_key(metric_key)
-    if not mk:
-        raise ValueError("metric_key is required")
+    if mk != EMOTIONS_METRIC:
+        raise ValueError(f"Unsupported ranking metric: {metric_key}")
 
     ensure_supabase_config()
 
@@ -309,7 +290,7 @@ async def upsert_ranking_board_draft(
         resp = await sb_patch(
             f"/rest/v1/{RANKING_BOARDS_TABLE}",
             json=patch_body,
-            params={"id": f"eq.{existing['id']}"},
+            params={"id": f"eq.{existing['id']}", "metric_key": f"eq.{mk}"},
             prefer="return=representation",
             timeout=8.0,
         )
@@ -362,7 +343,7 @@ async def fetch_latest_ranking_board(
     statuses: Optional[Iterable[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     mk = _canonical_metric_key(metric_key)
-    if not mk:
+    if mk != EMOTIONS_METRIC:
         return None
     ensure_supabase_config()
 
@@ -421,7 +402,7 @@ async def promote_ranking_board(
     resp = await sb_patch(
         f"/rest/v1/{RANKING_BOARDS_TABLE}",
         json=patch_body,
-        params={"id": f"eq.{bid}"},
+        params={"id": f"eq.{bid}", "metric_key": f"eq.{EMOTIONS_METRIC}"},
         prefer="return=representation",
         timeout=8.0,
     )
@@ -471,7 +452,7 @@ async def fail_ranking_board(
     resp = await sb_patch(
         f"/rest/v1/{RANKING_BOARDS_TABLE}",
         json=patch_body,
-        params={"id": f"eq.{bid}"},
+        params={"id": f"eq.{bid}", "metric_key": f"eq.{EMOTIONS_METRIC}"},
         prefer="return=representation",
         timeout=8.0,
     )
@@ -504,6 +485,7 @@ def select_board_rows(board_payload: Any, range_key: str) -> List[Dict[str, Any]
 
 __all__ = [
     "RANKING_BOARDS_TABLE",
+    "EMOTIONS_METRIC",
     "RANKING_BOARD_VERSION",
     "RANKING_BOARD_TIMEZONE",
     "BOARD_STATUS_DRAFT",
