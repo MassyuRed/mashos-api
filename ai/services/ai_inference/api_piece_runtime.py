@@ -1,27 +1,8 @@
 # -*- coding: utf-8 -*-
-"""api_mymodel_qna.py
+"""Piece routes, reactions and saved items.
 
-MyModel 一問一答（新構造）API
-----------------------------
-
-Spec: MyModel_QnA_NewArchitecture_Spec.txt (2026-02-05)
-
-This module implements the *view* side of the new Q&A architecture:
-
-- RN is display-only: it asks MashOS for a question list, shows it, then asks
-  for a body, and sends lightweight events (view / resonance).
-- Questions are *not* freely typed by end-users.
-
-Implementation note (v1):
--------------------------
-To keep this change set small and deterministic, v1 uses **ProfileCreate**
-questions + answers as the Q&A corpus.
-
-- "title" := mymodel_create_questions.question_text
-- "body"  := profile_create_answers.reflection_display_text (current bridge view; fallback: formatted answer_text)
-
-Popularity (views/resonances) is aggregated by q_key.
-Unread ("New") is tracked per viewer x q_instance_id.
+Public read services handle the library and details. Keep the Q&A response
+models used by older clients and the read path for saved profile answers.
 """
 
 from __future__ import annotations
@@ -29,8 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import random
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
@@ -39,34 +19,23 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from api_emotion_submit import (
-    _ensure_supabase_config,
     _extract_bearer_token,
     _resolve_user_id_from_token,
 )
-from api_profile_create import _fetch_answers as _fetch_profile_answers
-from api_profile_create import _fetch_questions as _fetch_profile_questions
+from piece_profile_source import ANSWERS_READ_TABLE as PROFILE_CREATE_ANSWERS_READ_TABLE
+from piece_profile_source import _fetch_answers as _fetch_profile_answers
+from piece_profile_source import _fetch_questions as _fetch_profile_questions
 from follow_content_visibility import filter_piece_visible_owner_ids, hidden_share_code_owner_ids
 from piece_generated_display import get_public_generated_reflection_text
 from piece_generated_identity import compute_generated_question_q_key, generated_instance_aliases
 from piece_generated_access import resolve_generated_reflection_access
 from piece_text_formatter import get_public_create_reflection_text
-from subscription import SubscriptionTier
-from access_policy.piece_access_policy import (
-    build_tier_for_subscription as _build_tier_for_subscription_from_policy,
-    effective_tier as _effective_tier_from_policy,
-    owner_reflection_policy_from_tier as _owner_reflection_policy_from_policy,
-    view_tier_for_subscription as _view_tier_for_subscription_from_policy,
-)
 from access_policy.viewer_access_policy import (
     piece_viewer_history_retention as _piece_viewer_history_retention_from_policy,
     resolve_piece_owner_reflection_policies as _resolve_piece_owner_reflection_policies_from_policy,
-    resolve_piece_owner_reflection_policy as _resolve_piece_owner_reflection_policy_from_policy,
-    resolve_piece_view_tier_for_user as _resolve_piece_view_tier_for_user_from_policy,
-    resolve_piece_view_tiers as _resolve_piece_view_tiers_from_policy,
     resolve_viewer_tier_str as _resolve_viewer_tier_str_from_policy,
 )
 from astor_snapshot_enqueue import enqueue_global_snapshot_refresh
-from astor_ranking_enqueue import enqueue_ranking_board_refresh
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_global_summary_enqueue import (
     enqueue_global_summary_refresh,
@@ -80,15 +49,10 @@ from supabase_client import (
     sb_patch as _sb_patch_shared,
     sb_post as _sb_post_shared,
     sb_post_rpc as _sb_post_rpc_shared,
-    sb_service_role_headers_json as _sb_headers_json_shared,
 )
 
 
 logger = logging.getLogger("mymodel.qna")
-
-# Supabase (service role)
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
 # Tables (overrideable)
 # Current bridge views are backend read-only. Keep write/upsert/delete paths on legacy
@@ -110,22 +74,8 @@ RESONANCES_TABLE = os.getenv(
 )
 
 
-# Echoes / Discoveries tables (overrideable)
+# Echoes table (overrideable)
 ECHOES_TABLE = os.getenv("COCOLON_MYMODEL_QNA_ECHOES_TABLE", "mymodel_qna_echoes")
-DISCOVERY_LOGS_TABLE = os.getenv(
-    "COCOLON_MYMODEL_QNA_DISCOVERY_LOGS_TABLE", "mymodel_qna_discovery_logs"
-)
-
-# ProfileCreate answer reads are SELECT-only and can use the current-name bridge view.
-# ProfileCreate writes/deletes stay on public.mymodel_create_answers in api_profile_create.py.
-PROFILE_CREATE_ANSWERS_READ_TABLE = (
-    os.getenv("COCOLON_PROFILE_CREATE_ANSWERS_READ_TABLE")
-    or os.getenv("COCOLON_MYMODEL_CREATE_ANSWERS_READ_TABLE")
-    or "profile_create_answers"
-).strip() or "profile_create_answers"
-
-# History limits (legacy env kept for backward compatibility; detail endpoints now paginate by retention window)
-FREE_HISTORY_LIMIT = int(os.getenv("COCOLON_MYMODEL_QNA_FREE_HISTORY_LIMIT", "5") or "5")
 
 
 def _viewer_history_retention(viewer_tier: Any, *, now_utc: Optional[datetime] = None) -> Tuple[str, Dict[str, Any]]:
@@ -134,10 +84,6 @@ def _viewer_history_retention(viewer_tier: Any, *, now_utc: Optional[datetime] =
 
 async def _resolve_subscription_tier_str_for_user(user_id: str) -> str:
     return await _resolve_viewer_tier_str_from_policy(user_id)
-
-
-async def _resolve_view_tier_for_user(user_id: str) -> str:
-    return await _resolve_piece_view_tier_for_user_from_policy(user_id)
 
 
 async def _resolve_history_retention_for_user(
@@ -149,37 +95,11 @@ async def _resolve_history_retention_for_user(
     return _viewer_history_retention(tier_str, now_utc=now_utc)
 
 
-def _apply_created_at_retention_params(params: Dict[str, str], bounds: Dict[str, Any]) -> Dict[str, str]:
-    out = dict(params or {})
-    gte_iso = str(bounds.get("gte_iso") or "").strip()
-    lt_iso = str(bounds.get("lt_iso") or "").strip()
-    if gte_iso and lt_iso:
-        out["and"] = f"(created_at.gte.{gte_iso},created_at.lt.{lt_iso})"
-    elif gte_iso:
-        out["created_at"] = f"gte.{gte_iso}"
-    elif lt_iso:
-        out["created_at"] = f"lt.{lt_iso}"
-    return out
-
-# Ranking logs tables (overrideable)
+# View logs feed account and global activity summaries.
 VIEW_LOGS_TABLE = os.getenv("COCOLON_MYMODEL_QNA_VIEW_LOGS_TABLE", "mymodel_qna_view_logs")
-RESONANCE_LOGS_TABLE = os.getenv(
-    "COCOLON_MYMODEL_QNA_RESONANCE_LOGS_TABLE", "mymodel_qna_resonance_logs"
-)
 
 
 VISIBILITY_TABLE = (os.getenv("COCOLON_VISIBILITY_SETTINGS_TABLE", "account_visibility_settings") or "account_visibility_settings").strip()
-
-# RPC function names (overrideable)
-QNA_LIST_RPC = (
-    os.getenv("COCOLON_MYMODEL_QNA_LIST_RPC", "mymodel_qna_list_v1")
-    or "mymodel_qna_list_v1"
-).strip()
-QNA_UNREAD_RPC = (
-    os.getenv("COCOLON_MYMODEL_QNA_UNREAD_RPC", "mymodel_qna_unread_v1")
-    or "mymodel_qna_unread_v1"
-).strip()
-QNA_LIST_RPC_LIMIT = int(os.getenv("COCOLON_MYMODEL_QNA_LIST_RPC_LIMIT", "2000") or "2000")
 
 
 # ----------------------------
@@ -255,7 +175,7 @@ class QnaResonanceResponse(BaseModel):
     resonances: int
 
 
-# --- Echoes / Discoveries (Cocolon) ---
+# --- Echoes ---
 
 class QnaEchoesSubmitRequest(BaseModel):
     q_instance_id: str = Field(..., description="<target_user_id>:<question_id>")
@@ -314,56 +234,6 @@ class QnaEchoesHistoryResponse(BaseModel):
     items: List[QnaEchoesHistoryItem] = Field(default_factory=list)
 
 
-class QnaDiscoverySubmitRequest(BaseModel):
-    q_instance_id: str = Field(..., description="<target_user_id>:<question_id>")
-    q_key: Optional[str] = Field(None, description="Optional; derived if omitted")
-    category: str = Field(
-        ..., description="new_perspective | different_fun | well_worded | not_sorted | shocked"
-    )
-    memo: Optional[str] = Field(None, description="Optional memo text")
-
-
-class QnaDiscoverySubmitResponse(BaseModel):
-    status: str = Field("ok", description="ok")
-    q_key: str
-    q_instance_id: str
-    id: Optional[str] = None
-
-
-class QnaDiscoveryDeleteRequest(BaseModel):
-    q_instance_id: str = Field(..., description="<target_user_id>:<question_id>")
-    q_key: Optional[str] = Field(None, description="Optional; derived if omitted")
-
-
-class QnaDiscoveryDeleteResponse(BaseModel):
-    status: str = Field("ok", description="ok")
-    q_key: str
-    q_instance_id: str
-    discoveries: int = 0
-
-
-class QnaDiscoveryHistoryItem(BaseModel):
-    id: str
-    category: str
-    memo: Optional[str] = None
-    created_at: str
-
-
-class QnaDiscoveryHistoryResponse(BaseModel):
-    status: str = Field("ok", description="ok")
-    q_key: str
-    q_instance_id: str
-    subscription_tier: str
-    total: int = 0
-    limit: int = 0
-    offset: int = 0
-    has_more: bool = False
-    next_offset: Optional[int] = None
-    retention_mode: Optional[str] = None
-    is_limited: bool = False
-    items: List[QnaDiscoveryHistoryItem] = Field(default_factory=list)
-
-
 class QnaSavedReflectionItem(BaseModel):
     q_instance_id: str
     q_key: str
@@ -394,11 +264,6 @@ class QnaSavedReflectionsResponse(BaseModel):
     items: List[QnaSavedReflectionItem] = Field(default_factory=list)
 
 
-
-
-
-
-
 class QnaUnreadResponse(BaseModel):
     status: str = Field("ok", description="ok")
     viewer_user_id: str
@@ -418,44 +283,12 @@ class QnaUnreadStatusResponse(BaseModel):
     has_unread: bool = False
 
 
-class QnaTrendingItem(BaseModel):
-    question_id: int
-    title: str
-    q_key: str
-    views: int = 0
-    resonances: int = 0
-
-
-class QnaTrendingResponse(BaseModel):
-    status: str = Field("ok", description="ok")
-    view_tier: str = Field(..., description="light | standard")
-    total_items: int
-    items: List[QnaTrendingItem]
-    deprecated: bool = False
-    replacement_path: Optional[str] = None
-    disabled_reason: Optional[str] = None
-
-
 class QnaHolderUser(BaseModel):
     id: str
     display_name: Optional[str] = None
     friend_code: Optional[str] = None
     myprofile_code: Optional[str] = None
     is_following: bool = False
-
-
-class QnaHoldersResponse(BaseModel):
-    status: str = Field("ok", description="ok")
-    view_tier: str = Field(..., description="light | standard")
-    question_id: int
-    title: str
-    q_key: str
-    total_items: int
-    users: List[QnaHolderUser]
-    deprecated: bool = False
-    replacement_path: Optional[str] = None
-    disabled_reason: Optional[str] = None
-
 
 
 class QnaRecommendUsersResponse(BaseModel):
@@ -467,10 +300,6 @@ class QnaRecommendUsersResponse(BaseModel):
 # ----------------------------
 # Supabase helpers
 # ----------------------------
-
-
-def _sb_headers_json(*, prefer: Optional[str] = None) -> Dict[str, str]:
-    return _sb_headers_json_shared(prefer=prefer)
 
 
 async def _sb_get(path: str, *, params: Optional[Dict[str, str]] = None) -> httpx.Response:
@@ -522,7 +351,6 @@ async def _sb_count_rows(path: str, *, params: Dict[str, str]) -> int:
     return _parse_content_range_total(cr)
 
 
-
 async def _sb_post(path: str, *, json: Any, prefer: Optional[str] = None) -> httpx.Response:
     return await _sb_post_shared(path, json=json, prefer=prefer, timeout=8.0)
 
@@ -530,7 +358,6 @@ async def _sb_post(path: str, *, json: Any, prefer: Optional[str] = None) -> htt
 async def _sb_post_rpc(fn: str, payload: Dict[str, Any]) -> httpx.Response:
     """POST to Supabase RPC endpoint (service_role)."""
     return await _sb_post_rpc_shared(fn, payload, timeout=8.0)
-
 
 
 async def _sb_patch(
@@ -609,31 +436,6 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _run_in_background(coro: Any, *, label: str) -> None:
-    async def _runner() -> None:
-        try:
-            await coro
-        except Exception as exc:
-            logger.warning("%s: %s", label, exc)
-
-    try:
-        asyncio.create_task(_runner())
-    except Exception as exc:
-        logger.warning("%s: %s", label, exc)
-
-
-def _build_tier_for_subscription(tier: SubscriptionTier) -> str:
-    return _build_tier_for_subscription_from_policy(tier)
-
-
-def _view_tier_for_subscription(tier: SubscriptionTier) -> str:
-    return _view_tier_for_subscription_from_policy(tier)
-
-
-def _effective_tier(*, view_tier: str, build_tier: str) -> str:
-    return _effective_tier_from_policy(view_tier=view_tier, build_tier=build_tier)
-
-
 def _parse_instance_id(q_instance_id: str) -> Tuple[str, int]:
     """Parse '<target_user_id>:<question_id>'"""
     raw = str(q_instance_id or "").strip()
@@ -675,36 +477,8 @@ def _public_create_body_from_answer_row(answer_row: Any) -> Optional[str]:
     return body_s or None
 
 
-async def _fetch_secret_question_ids(*, target_user_id: str, question_ids: Set[int]) -> Set[int]:
-    """Return question_ids that are marked as secret for the target user."""
-    uid = str(target_user_id or "").strip()
-    if not uid:
-        return set()
-
-    ids: Set[int] = set()
-    for x in (question_ids or set()):
-        try:
-            ids.add(int(x))
-        except Exception:
-            continue
-    if not ids:
-        return set()
-
-    answers = await _fetch_profile_answers(user_id=uid, question_ids=ids)
-    secret_ids: Set[int] = set()
-    for qid in ids:
-        a = answers.get(int(qid)) if isinstance(answers, dict) else None
-        if isinstance(a, dict) and _is_secret_flag(a.get("is_secret")):
-            secret_ids.add(int(qid))
-    return secret_ids
-
-
 def _q_key_for_question_id(question_id: int) -> str:
     return f"create:{int(question_id)}"
-
-
-def _instance_id_for_target_question(target_user_id: str, question_id: int) -> str:
-    return f"{str(target_user_id)}:{int(question_id)}"
 
 
 def _quoted_in(values: Set[str]) -> str:
@@ -718,10 +492,6 @@ def _quoted_in(values: Set[str]) -> str:
     inner = ",".join([f'"{v}"' for v in vals_sorted])
     return f"in.({inner})"
 
-
-async def _has_myprofile_link(*, viewer_user_id: str, owner_user_id: str) -> bool:
-    """viewer -> owner のピース閲覧許可を確認。"""
-    return bool(await filter_piece_visible_owner_ids(viewer_user_id, {owner_user_id}))
 
 async def _fetch_profiles_by_ids(user_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     """Bulk fetch profiles by ids (service_role)."""
@@ -749,74 +519,6 @@ async def _fetch_profiles_by_ids(user_ids: List[str]) -> Dict[str, Dict[str, Any
                 if isinstance(r, dict) and r.get("id") is not None:
                     out[str(r.get("id"))] = r
     return out
-
-
-async def _fetch_following_set(*, viewer_user_id: str, owner_ids: Set[str]) -> Set[str]:
-    """Return subset of owner_ids that viewer is already following."""
-    if not viewer_user_id or not owner_ids:
-        return set()
-    resp = await _sb_get(
-        "/rest/v1/myprofile_links",
-        params={
-            "select": "owner_user_id",
-            "viewer_user_id": f"eq.{viewer_user_id}",
-            "owner_user_id": _quoted_in(set(owner_ids)),
-            "limit": str(max(1, len(owner_ids))),
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase myprofile_links select failed: %s %s", resp.status_code, resp.text[:1500])
-        # Fail-soft (treat as none followed)
-        return set()
-    rows = resp.json()
-    out: Set[str] = set()
-    if isinstance(rows, list):
-        for r in rows:
-            oid = str((r or {}).get("owner_user_id") or "").strip()
-            if oid:
-                out.add(oid)
-    return out
-
-
-async def _fetch_holder_user_ids_for_question(*, question_id: int, scan_limit: int) -> List[str]:
-    """Return user_id list (deduped, ordered) who answered the question and remain publishable."""
-    qid = int(question_id)
-    resp = await _sb_get(
-        f"/rest/v1/{PROFILE_CREATE_ANSWERS_READ_TABLE}",
-        params={
-            "select": "*",
-            "question_id": f"eq.{qid}",
-            "answer_text": "not.is.null",
-            "order": "updated_at.desc",
-            "limit": str(int(scan_limit)),
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase %s select failed: %s %s", PROFILE_CREATE_ANSWERS_READ_TABLE, resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to load answer holders")
-    rows = resp.json()
-    ids_raw: List[str] = []
-    if isinstance(rows, list):
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            if not _public_create_body_from_answer_row(r):
-                continue
-            uid = str((r or {}).get("user_id") or "").strip()
-            if uid:
-                ids_raw.append(uid)
-
-    # dedupe preserving order
-    seen: Set[str] = set()
-    out: List[str] = []
-    for uid in ids_raw:
-        if uid in seen:
-            continue
-        seen.add(uid)
-        out.append(uid)
-    return out
-
-
 
 
 async def _fetch_followed_owner_ids(*, viewer_user_id: str, limit: int = 5000) -> Set[str]:
@@ -908,38 +610,6 @@ async def _fetch_active_user_ids(*, since_iso: str, scan_limit: int) -> Set[str]
 
     return out
 
-async def _fetch_metrics(q_keys: Set[str]) -> Dict[str, Dict[str, Any]]:
-    """Fetch *global* popularity metrics aggregated by q_key.
-
-    Note:
-    - Global metrics rows are stored with q_instance_id IS NULL.
-    - Per-answer (per target user) metrics are stored with q_instance_id set.
-    """
-    if not q_keys:
-        return {}
-    resp = await _sb_get(
-        f"/rest/v1/{METRICS_READ_TABLE}",
-        params={
-            "select": "q_key,views,resonances",
-            "q_key": _quoted_in(set(q_keys)),
-            "q_instance_id": "is.null",
-            "limit": str(max(1, len(q_keys))),
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase %s select failed: %s %s", METRICS_READ_TABLE, resp.status_code, resp.text[:1500])
-        # Fail-soft: no metrics
-        return {}
-    rows = resp.json()
-    out: Dict[str, Dict[str, Any]] = {}
-    if isinstance(rows, list):
-        for r in rows:
-            k = str(r.get("q_key") or "").strip()
-            if not k:
-                continue
-            out[k] = r
-    return out
-
 
 async def _fetch_instance_metrics(q_instance_ids: Set[str], *, alias_groups=None) -> Dict[str, Dict[str, Any]]:
     if alias_groups is not None:
@@ -969,126 +639,6 @@ async def _fetch_instance_metrics(q_instance_ids: Set[str], *, alias_groups=None
                 continue
             out[iid] = r
     return out
-
-
-
-async def _fetch_discovery_counts_for_instances(q_instance_ids: Set[str]) -> Dict[str, int]:
-    """Fetch discovery (気づき) counts aggregated by q_instance_id.
-
-    Implementation notes:
-    - Discoveries are stored as rows in DISCOVERY_LOGS_TABLE.
-    - PostgREST has no guaranteed group-by in all setups, so we fetch q_instance_id rows and count in Python.
-    - Chunking is used to keep query strings reasonable.
-
-    Fail-soft: returns empty dict on errors.
-    """
-    ids = [str(x).strip() for x in (q_instance_ids or set()) if str(x).strip()]
-    if not ids:
-        return {}
-
-    out: Dict[str, int] = {}
-
-    # Keep the IN(...) filter size modest
-    chunk_size = 120
-    # Safety cap to avoid transferring too many rows at once (rare in practice)
-    max_rows = 50000
-
-    for i in range(0, len(ids), chunk_size):
-        chunk = set(ids[i : i + chunk_size])
-        try:
-            resp = await _sb_get(
-                f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-                params={
-                    "select": "q_instance_id",
-                    "q_instance_id": _quoted_in(chunk),
-                    "limit": str(max_rows),
-                },
-            )
-            if resp.status_code >= 300:
-                logger.warning(
-                    "Supabase %s select failed (discoveries): %s %s",
-                    DISCOVERY_LOGS_TABLE,
-                    resp.status_code,
-                    (resp.text or "")[:800],
-                )
-                continue
-
-            rows = resp.json()
-            if not isinstance(rows, list):
-                continue
-
-            for r in rows:
-                iid = str((r or {}).get("q_instance_id") or "").strip()
-                if not iid:
-                    continue
-                out[iid] = int(out.get(iid) or 0) + 1
-        except Exception as exc:
-            logger.warning("discoveries count fetch failed: %s", exc)
-
-    return out
-async def _fetch_discovery_count_for_instance(q_instance_id: str) -> int:
-    iid = str(q_instance_id or "").strip()
-    if not iid:
-        return 0
-    try:
-        return await _sb_count_rows(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={"q_instance_id": f"eq.{iid}"},
-        )
-    except Exception as exc:
-        logger.warning("discoveries count failed (instance=%s): %s", iid, exc)
-        return 0
-
-
-async def _fetch_latest_discovery_for_viewer(*, viewer_user_id: str, q_instance_id: str) -> Optional[Dict[str, Any]]:
-    uid = str(viewer_user_id or "").strip()
-    iid = str(q_instance_id or "").strip()
-    if not uid or not iid:
-        return None
-
-    try:
-        resp = await _sb_get(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={
-                "select": "id,category,memo,created_at",
-                "viewer_user_id": f"eq.{uid}",
-                "q_instance_id": f"eq.{iid}",
-                "order": "created_at.desc",
-                "limit": "1",
-            },
-        )
-        if resp.status_code >= 300:
-            logger.warning(
-                "Supabase %s latest discovery select failed: %s %s",
-                DISCOVERY_LOGS_TABLE,
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            return None
-
-        rows = resp.json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        row = rows[0]
-        if not isinstance(row, dict):
-            return None
-
-        item_id = str(row.get("id") or "").strip()
-        if not item_id:
-            return None
-
-        memo = row.get("memo")
-        created_at = str(row.get("created_at") or "").strip()
-        return {
-            "id": item_id,
-            "category": str(row.get("category") or "").strip(),
-            "memo": None if memo is None else str(memo),
-            "created_at": created_at,
-        }
-    except Exception as exc:
-        logger.warning("latest discovery fetch failed (instance=%s): %s", iid, exc)
-        return None
-
 
 
 async def _fetch_reads(viewer_user_id: str, q_instance_ids: Set[str], *, alias_groups=None) -> Set[str]:
@@ -1159,10 +709,9 @@ async def _upsert_read(viewer_user_id: str, q_instance_id: str) -> None:
 async def _insert_view_log(
     *, target_user_id: str, viewer_user_id: str, question_id: int, q_key: str, q_instance_id: str
 ) -> None:
-    """Insert ranking view log (best-effort).
+    """Record a non-owner view for account and global activity totals.
 
     Notes:
-    - This is for *user rankings* (views = other people opened the Q&A).
     - Duplicates are allowed (every open is counted).
     - Self-view is ignored.
     """
@@ -1195,47 +744,6 @@ async def _insert_view_log(
             )
     except Exception as exc:
         logger.warning("Supabase %s insert failed: %s", VIEW_LOGS_TABLE, exc)
-
-
-async def _insert_resonance_log(
-    *, target_user_id: str, viewer_user_id: str, question_id: int, q_key: str, q_instance_id: str
-) -> None:
-    """Insert ranking resonance log (best-effort).
-
-    Notes:
-    - This is for *user rankings* (resonances = other people resonated).
-    - Self-resonance is ignored.
-    - Duplicates are ignored (viewer x q_instance_id is unique).
-    """
-    if not target_user_id or not viewer_user_id or not q_instance_id:
-        return
-    if str(target_user_id) == str(viewer_user_id):
-        return
-
-    payload = {
-        "target_user_id": str(target_user_id),
-        "viewer_user_id": str(viewer_user_id),
-        "question_id": int(question_id),
-        "q_key": str(q_key or "").strip(),
-        "q_instance_id": str(q_instance_id),
-        "created_at": _now_iso(),
-    }
-
-    try:
-        resp = await _sb_post(
-            f"/rest/v1/{RESONANCE_LOGS_TABLE}",
-            json=payload,
-            prefer="resolution=ignore-duplicates,return=minimal",
-        )
-        if resp.status_code >= 300:
-            logger.warning(
-                "Supabase %s insert failed: %s %s",
-                RESONANCE_LOGS_TABLE,
-                resp.status_code,
-                resp.text[:800],
-            )
-    except Exception as exc:
-        logger.warning("Supabase %s insert failed: %s", RESONANCE_LOGS_TABLE, exc)
 
 
 async def _ensure_piece_resonance_allowed(*, viewer_user_id: str, target_user_id: str) -> None:
@@ -1295,29 +803,6 @@ async def _inc_metric(
         raise HTTPException(status_code=502, detail="Failed to update Piece metrics") from exc
 
 
-async def _resolve_tiers(*, viewer_user_id: str, target_user_id: str) -> Tuple[str, str, str, str]:
-    """Return (subscription_tier, view_tier, build_tier, effective_tier)."""
-
-    resolved = await _resolve_piece_view_tiers_from_policy(
-        viewer_user_id=viewer_user_id,
-        target_user_id=target_user_id,
-    )
-    return (
-        str(resolved.subscription_tier),
-        str(resolved.view_tier),
-        str(resolved.build_tier),
-        str(resolved.effective_tier),
-    )
-
-
-def _owner_reflection_policy_from_tier(tier: SubscriptionTier) -> Dict[str, Any]:
-    return _owner_reflection_policy_from_policy(tier)
-
-
-async def _resolve_owner_reflection_policy(owner_user_id: str) -> Dict[str, Any]:
-    return await _resolve_piece_owner_reflection_policy_from_policy(owner_user_id)
-
-
 async def _resolve_owner_reflection_policies(owner_user_ids: Set[str]) -> Dict[str, Dict[str, Any]]:
     return await _resolve_piece_owner_reflection_policies_from_policy(owner_user_ids)
 
@@ -1340,1270 +825,6 @@ async def _fetch_question_maps_for_build_tiers(build_tiers: Set[str]) -> Dict[st
     return out
 
 
-# ----------------------------
-# Routes
-# ----------------------------
-
-
-def register_mymodel_qna_routes(app: FastAPI) -> None:
-    """Register Q&A (new architecture) routes."""
-
-    async def qna_list(
-        target_user_id: Optional[str] = Query(default=None, description="Owner of the MyModel (defaults to viewer)"),
-        sort: str = Query(default="newest", description="newest | popular"),
-        metric: str = Query(default="views", description="views | resonances (compatibility only)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaListResponse:
-        """Compatibility-only façade for the legacy qna list route."""
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        from piece_public_read_service import build_qna_public_list_payload
-
-        payload = await build_qna_public_list_payload(
-            viewer_user_id=str(viewer_user_id),
-            target_user_id=str(target_user_id or "").strip() or None,
-            sort=str(sort or "newest"),
-            metric=str(metric or "views"),
-        )
-        return QnaListResponse(**payload)
-
-    async def qna_unread(
-        target_user_id: Optional[str] = Query(default=None, description="Owner of the MyModel (defaults to viewer)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaUnreadResponse:
-        """Compatibility-only façade for the legacy qna unread route."""
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        from piece_public_read_service import build_qna_public_unread_payload
-
-        payload = await build_qna_public_unread_payload(
-            viewer_user_id=str(viewer_user_id),
-            target_user_id=str(target_user_id or "").strip() or None,
-        )
-        return QnaUnreadResponse(**payload)
-
-    async def qna_detail(
-        q_instance_id: str = Query(..., description="reflection:<uuid>"),
-        mark_viewed: bool = Query(default=False, description="If true, also mark read and apply view counts in the same request"),
-        include_my_discovery_latest: bool = Query(default=False, description="Compatibility flag; discoveries are retired and ignored by the canonical public read path"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaDetailResponse:
-        """Compatibility-only façade for the legacy qna detail route."""
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        from piece_public_read_service import build_qna_public_detail_payload
-
-        payload = await build_qna_public_detail_payload(
-            viewer_user_id=str(viewer_user_id),
-            q_instance_id=str(q_instance_id or "").strip(),
-            mark_viewed=bool(mark_viewed),
-        )
-        return QnaDetailResponse(**payload)
-
-    async def qna_view(
-        req: QnaViewRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaViewResponse:
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        # Mark read (best-effort)
-        await _upsert_read(viewer_user_id, req.q_instance_id)
-
-        # Self views should not affect popularity metrics.
-        if tgt == viewer_user_id:
-            metrics = await _fetch_instance_metrics({str(req.q_instance_id)})
-            m = metrics.get(str(req.q_instance_id)) or {}
-            try:
-                views = int(m.get("views") or 0)
-            except Exception:
-                views = 0
-            try:
-                resonances = int(m.get("resonances") or 0)
-            except Exception:
-                resonances = 0
-            return QnaViewResponse(
-                status="self",
-                q_key=qk,
-                q_instance_id=req.q_instance_id,
-                views=views,
-                resonances=resonances,
-                is_new=False,
-            )
-
-
-        # Ranking view log (best-effort)
-        await _insert_view_log(
-            target_user_id=tgt,
-            viewer_user_id=viewer_user_id,
-            question_id=int(qid),
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-        )
-
-        # Increment views (count every display)
-        counts = await _inc_metric(q_key=qk, q_instance_id=req.q_instance_id, field="views", delta=1)
-        return QnaViewResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-            views=int(counts.get("views") or 0),
-            resonances=int(counts.get("resonances") or 0),
-            is_new=False,
-        )
-
-    async def qna_resonance(
-        req: QnaResonanceRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaResonanceResponse:
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        # Self resonance is not allowed.
-        if tgt == viewer_user_id:
-            metrics = await _fetch_instance_metrics({str(req.q_instance_id)})
-            m = metrics.get(str(req.q_instance_id)) or {}
-            try:
-                views = int(m.get("views") or 0)
-            except Exception:
-                views = 0
-            try:
-                res_cnt = int(m.get("resonances") or 0)
-            except Exception:
-                res_cnt = 0
-            return QnaResonanceResponse(
-                status="self",
-                q_key=qk,
-                q_instance_id=req.q_instance_id,
-                resonated=False,
-                views=views,
-                resonances=res_cnt,
-            )
-
-        # NOTE:
-        # Resonance (+1) is confirmed only after Echoes submission.
-        # This endpoint is kept for backward compatibility, but it does not turn resonance "on".
-        already = await _is_resonated(viewer_user_id, req.q_instance_id)
-
-        # Return current counts without changing state.
-        metrics = await _fetch_instance_metrics({str(req.q_instance_id)})
-        m = metrics.get(str(req.q_instance_id)) or {}
-        try:
-            views = int(m.get("views") or 0)
-        except Exception:
-            views = 0
-        try:
-            res_cnt = int(m.get("resonances") or 0)
-        except Exception:
-            res_cnt = 0
-
-        return QnaResonanceResponse(
-            status="already" if already else "noop",
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-            resonated=bool(already),
-            views=views,
-            resonances=res_cnt,
-        )
-# ---------------------------------------------------------
-    # Echoes (響き) API
-    # ---------------------------------------------------------
-
-
-    async def qna_echoes_reflections(
-        order: str = Query(default="newest", description="newest | oldest"),
-        limit: int = Query(default=50, ge=1, le=200, description="Max items to return"),
-        offset: int = Query(default=0, ge=0, description="Offset (best-effort)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaSavedReflectionsResponse:
-        """List reflections that the viewer has Echoes-saved (履歴ありのみ).
-
-        Notes:
-        - Ordering is by the viewer's saved timestamp (created_at in echoes table).
-        - Only reflections currently accessible to the viewer (myprofile_links) are returned.
-        - Titles are filtered by the viewer's view_tier (light|standard).
-        """
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        order_key = str(order or "newest").strip().lower()
-        if order_key not in ("newest", "oldest"):
-            order_key = "newest"
-        sb_order = "created_at.desc" if order_key == "newest" else "created_at.asc"
-
-        # Viewer tier -> view_tier (light|standard) to avoid leaking inaccessible questions.
-        view_tier = await _resolve_view_tier_for_user(viewer_user_id)
-
-        # Load questions allowed for this view_tier.
-        try:
-            qrows = await _fetch_profile_questions(build_tier=view_tier)
-        except Exception as exc:
-            logger.error("failed to fetch create questions (echoes reflections): %s", exc)
-            raise HTTPException(status_code=502, detail="Failed to load questions")
-
-        qmap: Dict[int, str] = {}
-        for r in qrows or []:
-            try:
-                qid = int((r or {}).get("id"))
-            except Exception:
-                continue
-            txt = str((r or {}).get("question_text") or "").strip()
-            if txt:
-                qmap[int(qid)] = txt
-
-        if not qmap:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # Only reflections currently accessible to the viewer.
-        followed_set = await _fetch_visible_piece_owner_ids(viewer_user_id=str(viewer_user_id))
-        if not followed_set:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        scan_limit = int(min(max(int(limit) * 5, 50), 2000))
-
-        resp = await _sb_get(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "select": "q_instance_id,q_key,question_id,target_user_id,created_at",
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "order": sb_order,
-                "limit": str(scan_limit),
-                "offset": str(int(offset)),
-            },
-        )
-        if resp.status_code >= 300:
-            logger.error(
-                "Supabase %s select failed (echoes reflections): %s %s",
-                ECHOES_TABLE,
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to load echoes reflections")
-
-        rows = resp.json()
-        if not isinstance(rows, list) or not rows:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # Deduplicate by q_instance_id (keep first in the requested order).
-        picked: List[Dict[str, Any]] = []
-        seen_iids: Set[str] = set()
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            iid = str((r or {}).get("q_instance_id") or "").strip()
-            if not iid or iid in seen_iids:
-                continue
-            seen_iids.add(iid)
-            picked.append(r)
-            if len(picked) >= int(limit):
-                break
-
-        # Collect owner ids for profile lookup.
-        owner_ids: Set[str] = set()
-        prepared: List[Tuple[str, str, int, str, str]] = []
-        # tuple: (q_instance_id, owner_user_id, question_id, q_key, saved_at)
-
-        for r in picked:
-            iid = str((r or {}).get("q_instance_id") or "").strip()
-            tgt = str((r or {}).get("target_user_id") or "").strip()
-            if not iid or not tgt:
-                continue
-            if tgt not in followed_set:
-                continue
-
-            qid_val = None
-            try:
-                qid_val = int((r or {}).get("question_id") or 0)
-            except Exception:
-                qid_val = None
-
-            if not qid_val:
-                try:
-                    _, qid2 = _parse_instance_id(iid)
-                    qid_val = int(qid2)
-                except Exception:
-                    qid_val = None
-
-            if not qid_val or int(qid_val) not in qmap:
-                continue
-
-            qk = str((r or {}).get("q_key") or "").strip() or _q_key_for_question_id(int(qid_val))
-            saved_at = str((r or {}).get("created_at") or "").strip()
-            if not saved_at:
-                continue
-
-            owner_ids.add(tgt)
-            prepared.append((iid, tgt, int(qid_val), qk, saved_at))
-
-        if not prepared:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # MyModel Create "secret" answers are never visible (to self or others).
-        if prepared:
-            qids_by_owner: Dict[str, Set[int]] = {}
-            for _, owner_uid, qid_val, _, _ in prepared:
-                qids_by_owner.setdefault(str(owner_uid), set()).add(int(qid_val))
-
-            secret_pairs: Set[Tuple[str, int]] = set()
-            for owner_id, qids in qids_by_owner.items():
-                try:
-                    secret_qids = await _fetch_secret_question_ids(
-                        target_user_id=str(owner_id), question_ids=set(qids)
-                    )
-                except Exception as exc:
-                    logger.warning("secret check failed (saved reflections): %s", exc)
-                    secret_qids = set(qids)  # fail-closed for this owner
-                for qid_val in (secret_qids or set()):
-                    secret_pairs.add((str(owner_id), int(qid_val)))
-
-            if secret_pairs:
-                prepared = [t for t in prepared if (str(t[1]), int(t[2])) not in secret_pairs]
-                if not prepared:
-                    return QnaSavedReflectionsResponse(
-                        status="ok",
-                        order=order_key,
-                        total_items=0,
-                        limit=int(limit),
-                        offset=int(offset),
-                        items=[],
-                    )
-                owner_ids = {t[1] for t in prepared}
-
-        profiles_map = await _fetch_profiles_by_ids(list(owner_ids))
-
-        items: List[QnaSavedReflectionItem] = []
-        for iid, tgt, qid_val, qk, saved_at in prepared:
-            p = profiles_map.get(str(tgt)) or {}
-            dn = p.get("display_name") if isinstance(p, dict) else None
-            dn_s = dn.strip() if isinstance(dn, str) else None
-            items.append(
-                QnaSavedReflectionItem(
-                    q_instance_id=iid,
-                    q_key=qk,
-                    title=str(qmap.get(int(qid_val)) or ""),
-                    owner_user_id=tgt,
-                    owner_display_name=dn_s,
-                    saved_at=saved_at,
-                )
-            )
-
-        return QnaSavedReflectionsResponse(
-            status="ok",
-            order=order_key,
-            total_items=len(items),
-            limit=int(limit),
-            offset=int(offset),
-            items=items,
-        )
-
-    async def qna_echoes_submit(
-        req: QnaEchoesSubmitRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaEchoesSubmitResponse:
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        # Self Echoes is not allowed (same as resonance)
-        if tgt == viewer_user_id:
-            raise HTTPException(status_code=400, detail="Self echoes is not allowed")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        strength = str(req.strength or "").strip().lower()
-        if strength not in ("small", "medium", "large"):
-            raise HTTPException(status_code=400, detail="Invalid strength (small|medium|large)")
-
-        memo = None
-        if req.memo is not None:
-            memo = str(req.memo)
-            # Keep it conservative (UI may enforce its own limits)
-            if len(memo) > 2000:
-                raise HTTPException(status_code=400, detail="Memo too long")
-            if not memo.strip():
-                memo = None
-
-        payload = {
-            "viewer_user_id": str(viewer_user_id),
-            "target_user_id": str(tgt),
-            "question_id": int(qid),
-            "q_key": str(qk),
-            "q_instance_id": str(req.q_instance_id),
-            "strength": strength,
-            "memo": memo,
-            "created_at": _now_iso(),
-        }
-
-        resp = await _sb_post(
-            f"/rest/v1/{ECHOES_TABLE}",
-            json=payload,
-            prefer="resolution=merge-duplicates,return=minimal",
-        )
-        if resp.status_code >= 300:
-            logger.error("Supabase %s upsert failed: %s %s", ECHOES_TABLE, resp.status_code, (resp.text or "")[:800])
-            raise HTTPException(status_code=502, detail="Failed to submit echoes")
-
-                # Echoes送信 = 共鳴確定（共鳴数は Echoes 送信後に増える）
-        resonated = await _is_resonated(viewer_user_id, req.q_instance_id)
-
-        views = 0
-        res_cnt = 0
-
-        if not resonated:
-            payload_res = {
-                "viewer_user_id": str(viewer_user_id),
-                "q_instance_id": str(req.q_instance_id),
-                "q_key": str(qk),
-                "created_at": _now_iso(),
-            }
-            resp2 = await _sb_post(
-                f"/rest/v1/{RESONANCES_TABLE}",
-                json=payload_res,
-                prefer="resolution=merge-duplicates,return=minimal",
-            )
-            if resp2.status_code >= 300:
-                logger.error(
-                    "Supabase %s insert failed (echoes->resonance): %s %s",
-                    RESONANCES_TABLE,
-                    resp2.status_code,
-                    (resp2.text or "")[:800],
-                )
-                raise HTTPException(status_code=502, detail="Failed to confirm resonance")
-
-            # Ranking resonance log (best-effort)
-            await _insert_resonance_log(
-                target_user_id=tgt,
-                viewer_user_id=viewer_user_id,
-                question_id=int(qid),
-                q_key=qk,
-                q_instance_id=req.q_instance_id,
-            )
-
-            counts = await _inc_metric(q_key=qk, q_instance_id=req.q_instance_id, field="resonances", delta=1)
-            views = int(counts.get("views") or 0)
-            res_cnt = int(counts.get("resonances") or 0)
-            resonated = True
-        else:
-            metrics = await _fetch_instance_metrics({str(req.q_instance_id)})
-            m = metrics.get(str(req.q_instance_id)) or {}
-            try:
-                views = int(m.get("views") or 0)
-            except Exception:
-                views = 0
-            try:
-                res_cnt = int(m.get("resonances") or 0)
-            except Exception:
-                res_cnt = 0
-
-        return QnaEchoesSubmitResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-            strength=strength,
-            memo=memo,
-            resonated=bool(resonated),
-            views=int(views or 0),
-            resonances=int(res_cnt or 0),
-        )
-
-    async def qna_echoes_delete(
-        req: QnaEchoesDeleteRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaEchoesDeleteResponse:
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        # Self Echoes is not allowed
-        if tgt == viewer_user_id:
-            raise HTTPException(status_code=400, detail="Self echoes is not allowed")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        # Delete Echoes row (idempotent)
-        resp_del = await _sb_delete(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "q_instance_id": f"eq.{req.q_instance_id}",
-            },
-            prefer="return=minimal",
-        )
-        if resp_del.status_code >= 300:
-            logger.error(
-                "Supabase %s delete failed (echoes): %s %s",
-                ECHOES_TABLE,
-                resp_del.status_code,
-                (resp_del.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to delete echoes")
-
-        # If resonance was confirmed, delete resonance row + decrement metric
-        was_resonated = await _is_resonated(viewer_user_id, req.q_instance_id)
-
-        resp_del2 = await _sb_delete(
-            f"/rest/v1/{RESONANCES_TABLE}",
-            params={
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "q_instance_id": f"eq.{req.q_instance_id}",
-            },
-            prefer="return=minimal",
-        )
-        if resp_del2.status_code >= 300:
-            logger.error(
-                "Supabase %s delete failed (resonances): %s %s",
-                RESONANCES_TABLE,
-                resp_del2.status_code,
-                (resp_del2.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to delete resonance state")
-
-        views = 0
-        res_cnt = 0
-
-        if was_resonated:
-            counts = await _inc_metric(q_key=qk, q_instance_id=req.q_instance_id, field="resonances", delta=-1)
-            views = int(counts.get("views") or 0)
-            res_cnt = int(counts.get("resonances") or 0)
-        else:
-            metrics = await _fetch_instance_metrics({str(req.q_instance_id)})
-            m = metrics.get(str(req.q_instance_id)) or {}
-            try:
-                views = int(m.get("views") or 0)
-            except Exception:
-                views = 0
-            try:
-                res_cnt = int(m.get("resonances") or 0)
-            except Exception:
-                res_cnt = 0
-
-        return QnaEchoesDeleteResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-            resonated=False,
-            views=int(views or 0),
-            resonances=int(res_cnt or 0),
-        )
-
-    async def qna_echoes_history(
-        q_instance_id: str = Query(..., description="<target_user_id>:<question_id>"),
-        q_key: Optional[str] = Query(default=None, description="Optional; derived if omitted"),
-        limit: Optional[int] = Query(default=None, description="Max items (Plus/Premium only)"),
-        offset: Optional[int] = Query(default=None, description="Offset (Plus/Premium only)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaEchoesHistoryResponse:
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        qk = str(q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        # Entitlement (Free: latest N only; Plus/Premium: pagination)
-        viewer_tier_str = await _resolve_subscription_tier_str_for_user(viewer_user_id)
-
-        is_free = viewer_tier_str == "free"
-        eff_limit = int(FREE_HISTORY_LIMIT) if is_free else int(limit or 200)
-        eff_limit = max(1, min(eff_limit, 1000))
-        eff_offset = 0 if is_free else int(offset or 0)
-        eff_offset = max(0, eff_offset)
-
-        # Counts (total + breakdown)
-        total = await _sb_count_rows(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "q_instance_id": f"eq.{q_instance_id}",
-            },
-        )
-        cnt_small = await _sb_count_rows(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "q_instance_id": f"eq.{q_instance_id}",
-                "strength": "eq.small",
-            },
-        )
-        cnt_medium = await _sb_count_rows(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "q_instance_id": f"eq.{q_instance_id}",
-                "strength": "eq.medium",
-            },
-        )
-        cnt_large = await _sb_count_rows(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "q_instance_id": f"eq.{q_instance_id}",
-                "strength": "eq.large",
-            },
-        )
-
-        # Items (anonymized: do not include viewer_user_id)
-        resp = await _sb_get(
-            f"/rest/v1/{ECHOES_TABLE}",
-            params={
-                "select": "strength,created_at",
-                "q_instance_id": f"eq.{q_instance_id}",
-                "order": "created_at.desc",
-                "limit": str(eff_limit),
-                "offset": str(eff_offset),
-            },
-        )
-        if resp.status_code >= 300:
-            logger.error("Supabase %s select failed: %s %s", ECHOES_TABLE, resp.status_code, (resp.text or "")[:800])
-            raise HTTPException(status_code=502, detail="Failed to load echoes history")
-
-        rows = resp.json()
-        items: List[QnaEchoesHistoryItem] = []
-        if isinstance(rows, list):
-            for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                st = str(r.get("strength") or "").strip()
-                ca = str(r.get("created_at") or "").strip()
-                if not st or not ca:
-                    continue
-                items.append(QnaEchoesHistoryItem(strength=st, created_at=ca))
-
-        # My strength / memo (optional)
-        my_strength: Optional[str] = None
-        my_memo: Optional[str] = None
-        try:
-            resp_my = await _sb_get(
-                f"/rest/v1/{ECHOES_TABLE}",
-                params={
-                    "select": "strength,memo,created_at",
-                    "viewer_user_id": f"eq.{viewer_user_id}",
-                    "q_instance_id": f"eq.{q_instance_id}",
-                    "order": "created_at.desc",
-                    "limit": "1",
-                },
-            )
-            if resp_my.status_code < 300:
-                rr = resp_my.json()
-                if isinstance(rr, list) and rr:
-                    row0 = rr[0] if isinstance(rr[0], dict) else {}
-                    my_strength = str((row0 or {}).get("strength") or "").strip() or None
-                    memo_raw = (row0 or {}).get("memo")
-                    my_memo = None if memo_raw is None else (str(memo_raw).strip() or None)
-        except Exception:
-            my_strength = None
-            my_memo = None
-
-        return QnaEchoesHistoryResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=q_instance_id,
-            subscription_tier=str(viewer_tier_str),
-            total=int(total or 0),
-            count_small=int(cnt_small or 0),
-            count_medium=int(cnt_medium or 0),
-            count_large=int(cnt_large or 0),
-            my_strength=my_strength,
-            my_memo=my_memo,
-            limit=int(eff_limit),
-            is_limited=bool(is_free),
-            items=items,
-        )
-
-    # ---------------------------------------------------------
-    # Discoveries (気づき) API
-    # ---------------------------------------------------------
-
-
-    @app.get("/_compat-retired/mymodel/qna/discoveries/reflections", response_model=QnaSavedReflectionsResponse)
-    async def qna_discoveries_reflections(
-        order: str = Query(default="newest", description="newest | oldest"),
-        limit: int = Query(default=50, ge=1, le=200, description="Max items to return"),
-        offset: int = Query(default=0, ge=0, description="Offset (best-effort)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaSavedReflectionsResponse:
-        raise HTTPException(status_code=410, detail="Discoveries is no longer available")
-        """List reflections that the viewer has Discoveries-saved (履歴ありのみ).
-
-        Notes:
-        - Ordering is by the viewer's saved timestamp (created_at in discovery logs table).
-        - Only reflections currently accessible to the viewer (myprofile_links) are returned.
-        - Titles are filtered by the viewer's view_tier (light|standard).
-        """
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        order_key = str(order or "newest").strip().lower()
-        if order_key not in ("newest", "oldest"):
-            order_key = "newest"
-        sb_order = "created_at.desc" if order_key == "newest" else "created_at.asc"
-
-        # Viewer tier -> view_tier (light|standard) to avoid leaking inaccessible questions.
-        view_tier = await _resolve_view_tier_for_user(viewer_user_id)
-
-        # Load questions allowed for this view_tier.
-        try:
-            qrows = await _fetch_profile_questions(build_tier=view_tier)
-        except Exception as exc:
-            logger.error("failed to fetch create questions (discoveries reflections): %s", exc)
-            raise HTTPException(status_code=502, detail="Failed to load questions")
-
-        qmap: Dict[int, str] = {}
-        for r in qrows or []:
-            try:
-                qid = int((r or {}).get("id"))
-            except Exception:
-                continue
-            txt = str((r or {}).get("question_text") or "").strip()
-            if txt:
-                qmap[int(qid)] = txt
-
-        if not qmap:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # Only reflections currently accessible to the viewer.
-        followed_set = await _fetch_visible_piece_owner_ids(viewer_user_id=str(viewer_user_id))
-        if not followed_set:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        scan_limit = int(min(max(int(limit) * 5, 50), 2000))
-
-        resp = await _sb_get(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={
-                "select": "q_instance_id,q_key,question_id,target_user_id,created_at",
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "order": sb_order,
-                "limit": str(scan_limit),
-                "offset": str(int(offset)),
-            },
-        )
-        if resp.status_code >= 300:
-            logger.error(
-                "Supabase %s select failed (discoveries reflections): %s %s",
-                DISCOVERY_LOGS_TABLE,
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to load discoveries reflections")
-
-        rows = resp.json()
-        if not isinstance(rows, list) or not rows:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # Deduplicate by q_instance_id (keep first in the requested order).
-        picked: List[Dict[str, Any]] = []
-        seen_iids: Set[str] = set()
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            iid = str((r or {}).get("q_instance_id") or "").strip()
-            if not iid or iid in seen_iids:
-                continue
-            seen_iids.add(iid)
-            picked.append(r)
-            if len(picked) >= int(limit):
-                break
-
-        owner_ids: Set[str] = set()
-        prepared: List[Tuple[str, str, int, str, str]] = []
-        # tuple: (q_instance_id, owner_user_id, question_id, q_key, saved_at)
-
-        for r in picked:
-            iid = str((r or {}).get("q_instance_id") or "").strip()
-            tgt = str((r or {}).get("target_user_id") or "").strip()
-            if not iid or not tgt:
-                continue
-            if tgt not in followed_set:
-                continue
-
-            qid_val = None
-            try:
-                qid_val = int((r or {}).get("question_id") or 0)
-            except Exception:
-                qid_val = None
-
-            if not qid_val:
-                try:
-                    _, qid2 = _parse_instance_id(iid)
-                    qid_val = int(qid2)
-                except Exception:
-                    qid_val = None
-
-            if not qid_val or int(qid_val) not in qmap:
-                continue
-
-            qk = str((r or {}).get("q_key") or "").strip() or _q_key_for_question_id(int(qid_val))
-            saved_at = str((r or {}).get("created_at") or "").strip()
-            if not saved_at:
-                continue
-
-            owner_ids.add(tgt)
-            prepared.append((iid, tgt, int(qid_val), qk, saved_at))
-
-        if not prepared:
-            return QnaSavedReflectionsResponse(
-                status="ok",
-                order=order_key,
-                total_items=0,
-                limit=int(limit),
-                offset=int(offset),
-                items=[],
-            )
-
-        # MyModel Create "secret" answers are never visible (to self or others).
-        if prepared:
-            qids_by_owner: Dict[str, Set[int]] = {}
-            for _, owner_uid, qid_val, _, _ in prepared:
-                qids_by_owner.setdefault(str(owner_uid), set()).add(int(qid_val))
-
-            secret_pairs: Set[Tuple[str, int]] = set()
-            for owner_id, qids in qids_by_owner.items():
-                try:
-                    secret_qids = await _fetch_secret_question_ids(
-                        target_user_id=str(owner_id), question_ids=set(qids)
-                    )
-                except Exception as exc:
-                    logger.warning("secret check failed (saved reflections): %s", exc)
-                    secret_qids = set(qids)  # fail-closed for this owner
-                for qid_val in (secret_qids or set()):
-                    secret_pairs.add((str(owner_id), int(qid_val)))
-
-            if secret_pairs:
-                prepared = [t for t in prepared if (str(t[1]), int(t[2])) not in secret_pairs]
-                if not prepared:
-                    return QnaSavedReflectionsResponse(
-                        status="ok",
-                        order=order_key,
-                        total_items=0,
-                        limit=int(limit),
-                        offset=int(offset),
-                        items=[],
-                    )
-                owner_ids = {t[1] for t in prepared}
-
-        profiles_map = await _fetch_profiles_by_ids(list(owner_ids))
-
-        items: List[QnaSavedReflectionItem] = []
-        for iid, tgt, qid_val, qk, saved_at in prepared:
-            p = profiles_map.get(str(tgt)) or {}
-            dn = p.get("display_name") if isinstance(p, dict) else None
-            dn_s = dn.strip() if isinstance(dn, str) else None
-            items.append(
-                QnaSavedReflectionItem(
-                    q_instance_id=iid,
-                    q_key=qk,
-                    title=str(qmap.get(int(qid_val)) or ""),
-                    owner_user_id=tgt,
-                    owner_display_name=dn_s,
-                    saved_at=saved_at,
-                )
-            )
-
-        return QnaSavedReflectionsResponse(
-            status="ok",
-            order=order_key,
-            total_items=len(items),
-            limit=int(limit),
-            offset=int(offset),
-            items=items,
-        )
-
-    @app.post("/_compat-retired/mymodel/qna/discoveries/submit", response_model=QnaDiscoverySubmitResponse)
-    async def qna_discovery_submit(
-        req: QnaDiscoverySubmitRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaDiscoverySubmitResponse:
-        raise HTTPException(status_code=410, detail="Discoveries is no longer available")
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        # Self discovery is not allowed (Discoveries are for "other people's reflections")
-        if tgt == viewer_user_id:
-            raise HTTPException(status_code=400, detail="Self discoveries is not allowed")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        category = str(req.category or "").strip()
-        allowed_cats = {"new_perspective", "different_fun", "well_worded", "not_sorted", "shocked"}
-        if category not in allowed_cats:
-            raise HTTPException(status_code=400, detail="Invalid category")
-
-        memo = None
-        if req.memo is not None:
-            memo = str(req.memo)
-            # Keep it conservative (UI may enforce its own limits)
-            if len(memo) > 2000:
-                raise HTTPException(status_code=400, detail="Memo too long")
-
-        payload = {
-            "viewer_user_id": str(viewer_user_id),
-            "target_user_id": str(tgt),
-            "question_id": int(qid),
-            "q_key": str(qk),
-            "q_instance_id": str(req.q_instance_id),
-            "category": category,
-            "memo": memo,
-            "created_at": _now_iso(),
-        }
-
-        resp = await _sb_post(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            json=payload,
-            prefer="return=representation",
-        )
-        if resp.status_code >= 300:
-            logger.error(
-                "Supabase %s insert failed: %s %s",
-                DISCOVERY_LOGS_TABLE,
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to submit discovery")
-
-        inserted_id: Optional[str] = None
-        try:
-            data = resp.json()
-            if isinstance(data, list) and data:
-                inserted_id = str((data[0] or {}).get("id") or "").strip() or None
-        except Exception:
-            inserted_id = None
-
-        return QnaDiscoverySubmitResponse(status="ok", q_key=qk, q_instance_id=req.q_instance_id, id=inserted_id)
-
-    @app.post("/_compat-retired/mymodel/qna/discoveries/delete", response_model=QnaDiscoveryDeleteResponse)
-    async def qna_discovery_delete(
-        req: QnaDiscoveryDeleteRequest,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaDiscoveryDeleteResponse:
-        raise HTTPException(status_code=410, detail="Discoveries is no longer available")
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(req.q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        # Self discovery is not allowed
-        if tgt == viewer_user_id:
-            raise HTTPException(status_code=400, detail="Self discoveries is not allowed")
-
-        qk = str(req.q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        # Delete discovery row(s) (idempotent)
-        resp_del = await _sb_delete(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "q_instance_id": f"eq.{req.q_instance_id}",
-            },
-            prefer="return=minimal",
-        )
-        if resp_del.status_code >= 300:
-            logger.error(
-                "Supabase %s delete failed (discoveries): %s %s",
-                DISCOVERY_LOGS_TABLE,
-                resp_del.status_code,
-                (resp_del.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to delete discovery")
-
-        # Return updated global count for this reflection
-        discoveries = 0
-        try:
-            discoveries = await _sb_count_rows(
-                f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-                params={"q_instance_id": f"eq.{req.q_instance_id}"},
-            )
-        except Exception as exc:
-            logger.warning("discoveries count failed (delete): %s", exc)
-            discoveries = 0
-
-        return QnaDiscoveryDeleteResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=req.q_instance_id,
-            discoveries=int(discoveries or 0),
-        )
-
-    @app.get("/_compat-retired/mymodel/qna/discoveries/history", response_model=QnaDiscoveryHistoryResponse)
-    async def qna_discovery_history(
-        q_instance_id: str = Query(..., description="<target_user_id>:<question_id>"),
-        q_key: Optional[str] = Query(default=None, description="Optional; derived if omitted"),
-        limit: Optional[int] = Query(default=None, description="Max items (Plus/Premium only)"),
-        offset: Optional[int] = Query(default=None, description="Offset (Plus/Premium only)"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> QnaDiscoveryHistoryResponse:
-        raise HTTPException(status_code=410, detail="Discoveries is no longer available")
-        token = _extract_bearer_token(authorization) if authorization else None
-        if not token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        viewer_user_id = await _resolve_user_id_from_token(token)
-        if not viewer_user_id:
-            raise HTTPException(status_code=401, detail="Invalid token")
-
-        try:
-            tgt, qid = _parse_instance_id(q_instance_id)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Invalid q_instance_id")
-
-        # External access control (viewer must be able to view the reflection to see their discoveries)
-        if tgt != viewer_user_id:
-            allowed = await _has_myprofile_link(viewer_user_id=viewer_user_id, owner_user_id=tgt)
-            if not allowed:
-                raise HTTPException(status_code=403, detail="You are not allowed to query this MyProfile")
-
-        qk = str(q_key or "").strip() or _q_key_for_question_id(int(qid))
-
-        viewer_tier_str = await _resolve_subscription_tier_str_for_user(viewer_user_id)
-
-        is_free = viewer_tier_str == "free"
-        eff_limit = int(FREE_HISTORY_LIMIT) if is_free else int(limit or 200)
-        eff_limit = max(1, min(eff_limit, 1000))
-        eff_offset = 0 if is_free else int(offset or 0)
-        eff_offset = max(0, eff_offset)
-
-        total = await _sb_count_rows(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "q_instance_id": f"eq.{q_instance_id}",
-            },
-        )
-
-        resp = await _sb_get(
-            f"/rest/v1/{DISCOVERY_LOGS_TABLE}",
-            params={
-                "select": "id,category,memo,created_at",
-                "viewer_user_id": f"eq.{viewer_user_id}",
-                "q_instance_id": f"eq.{q_instance_id}",
-                "order": "created_at.desc",
-                "limit": str(eff_limit),
-                "offset": str(eff_offset),
-            },
-        )
-        if resp.status_code >= 300:
-            logger.error(
-                "Supabase %s select failed: %s %s",
-                DISCOVERY_LOGS_TABLE,
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            raise HTTPException(status_code=502, detail="Failed to load discoveries history")
-
-        rows = resp.json()
-        items: List[QnaDiscoveryHistoryItem] = []
-        if isinstance(rows, list):
-            for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                iid = str(r.get("id") or "").strip()
-                if not iid:
-                    continue
-                cat = str(r.get("category") or "").strip()
-                memo = r.get("memo")
-                memo_s = None if memo is None else str(memo)
-                ca = str(r.get("created_at") or "").strip()
-                items.append(QnaDiscoveryHistoryItem(id=iid, category=cat, memo=memo_s, created_at=ca))
-
-        return QnaDiscoveryHistoryResponse(
-            status="ok",
-            q_key=qk,
-            q_instance_id=q_instance_id,
-            subscription_tier=str(viewer_tier_str),
-            total=int(total or 0),
-            limit=int(eff_limit),
-            is_limited=bool(is_free),
-            items=items,
-        )
-
-
-
-# ============================================================================
-# Reflection-unified overrides (create + generated)
-# Appended patch: preserve legacy implementation above, override only the
-# route registration function while reusing existing helpers.
-# ============================================================================
-from fastapi.routing import APIRoute as _FastAPIRoute
-
 MYMODEL_REFLECTIONS_TABLE = (
     os.getenv("MYMODEL_REFLECTIONS_TABLE", "mymodel_reflections") or "mymodel_reflections"
 ).strip() or "mymodel_reflections"
@@ -2612,18 +833,6 @@ MYMODEL_REFLECTIONS_READ_TABLE = (
     or os.getenv("MYMODEL_REFLECTIONS_READ_TABLE")
     or "mymodel_reflections_read"
 ).strip() or "mymodel_reflections_read"
-
-
-def _remove_registered_route(app: FastAPI, path: str, methods: Set[str]) -> None:
-    methods_u = {str(m).upper() for m in (methods or set())}
-    kept = []
-    for r in list(app.router.routes):
-        if isinstance(r, _FastAPIRoute) and getattr(r, "path", None) == path:
-            route_methods = {str(m).upper() for m in (getattr(r, "methods", set()) or set())}
-            if route_methods & methods_u:
-                continue
-        kept.append(r)
-    app.router.routes[:] = kept
 
 
 async def _sb_get_json_local(path: str, *, params: Dict[str, str]) -> List[Dict[str, Any]]:
@@ -2658,11 +867,6 @@ def _is_generated_reflection_instance_id(q_instance_id: str) -> bool:
 
 def _is_emotion_generated_row(row: Dict[str, Any]) -> bool:
     return _row_source_type(row) == EMOTION_GENERATED_SOURCE_TYPE
-
-
-def _is_legacy_generated_row(row: Dict[str, Any]) -> bool:
-    source_type = _row_source_type(row)
-    return source_type == "generated" or not source_type
 
 
 def _generated_lookup_values(q_instance_id: str) -> Set[str]:
@@ -2859,146 +1063,6 @@ def _suppress_overlapping_generated_rows(rows: List[Dict[str, Any]]) -> List[Dic
     return sorted(out, key=_generated_row_sort_key, reverse=True)
 
 
-async def _fetch_generated_public_group_rows_for_owner(
-    owner_user_id: str,
-    *,
-    q_key: str,
-    question: str,
-    limit: int = 50,
-) -> List[Dict[str, Any]]:
-    """Legacy generated public grouping helper.
-
-    Emotion-generated rows are post-based and are resolved directly by id,
-    so this helper intentionally scans only legacy `generated` rows.
-    """
-    owner_id = str(owner_user_id or "").strip()
-    qk = str(q_key or "").strip()
-    q = str(question or "").strip()
-    if not owner_id:
-        return []
-
-    merged: Dict[str, Dict[str, Any]] = {}
-    query_sets: List[Dict[str, str]] = []
-    if qk:
-        query_sets.append({
-            "select": "*",
-            "owner_user_id": f"eq.{owner_id}",
-            "source_type": "eq.generated",
-            "is_active": "eq.true",
-            "status": "in.(ready,published)",
-            "q_key": f"eq.{qk}",
-            "order": "updated_at.desc",
-            "limit": str(max(1, int(limit))),
-        })
-    if q:
-        query_sets.append({
-            "select": "*",
-            "owner_user_id": f"eq.{owner_id}",
-            "source_type": "eq.generated",
-            "is_active": "eq.true",
-            "status": "in.(ready,published)",
-            "question": f"eq.{q}",
-            "order": "updated_at.desc",
-            "limit": str(max(1, int(limit))),
-        })
-
-    for params in query_sets:
-        rows = await _sb_get_json_local(f"/rest/v1/{MYMODEL_REFLECTIONS_READ_TABLE}", params=params)
-        for row in rows:
-            pid = _generated_public_id(row)
-            if pid:
-                merged[pid] = row
-    return sorted(list(merged.values()), key=_generated_row_sort_key, reverse=True)
-
-
-async def _fetch_generated_reflection_by_public_id(
-    public_id: str,
-    *,
-    owner_user_id: Optional[str] = None,
-    require_active: bool = True,
-    require_ready: bool = True,
-) -> Optional[Dict[str, Any]]:
-    pid = str(public_id or "").strip()
-    if not pid:
-        return None
-
-    oid = str(owner_user_id or "").strip()
-    lookup_values = _generated_lookup_values(pid)
-    lookup_id = _generated_lookup_id(pid)
-
-    def _base_params() -> Dict[str, str]:
-        params: Dict[str, str] = {"select": "*", "limit": "1"}
-        if oid:
-            params["owner_user_id"] = f"eq.{oid}"
-        if require_active:
-            params["is_active"] = "eq.true"
-        if require_ready:
-            params["status"] = "in.(ready,published)"
-        params["source_type"] = _public_reflection_source_filter()
-        return params
-
-    row: Optional[Dict[str, Any]] = None
-
-    # Prefer id lookup first because emotion-generated rows do not currently set public_id.
-    if lookup_id:
-        params = _base_params()
-        params["id"] = f"eq.{lookup_id}"
-        rows = await _sb_get_json_local(f"/rest/v1/{MYMODEL_REFLECTIONS_READ_TABLE}", params=params)
-        row = rows[0] if rows else None
-
-    if row is None:
-        for candidate in sorted(lookup_values):
-            params = _base_params()
-            params["public_id"] = f"eq.{candidate}"
-            rows = await _sb_get_json_local(f"/rest/v1/{MYMODEL_REFLECTIONS_READ_TABLE}", params=params)
-            row = rows[0] if rows else None
-            if row is not None:
-                break
-
-    if not row:
-        return None
-
-    source_type = _row_source_type(row)
-    if source_type == EMOTION_GENERATED_SOURCE_TYPE:
-        if not get_public_generated_reflection_text(row):
-            return None
-        if require_active and require_ready:
-            owner_id = str((row or {}).get("owner_user_id") or owner_user_id or "").strip()
-            owner_visible_rows = await _fetch_active_generated_reflections_for_owner(owner_id, limit=500)
-            visible_ids = {_generated_public_id(item) for item in owner_visible_rows if _generated_public_id(item)}
-            if _generated_public_id(row) not in visible_ids:
-                return None
-        return row
-
-    # Legacy generated rows remain canonicalized by latest q_key/public group.
-    if require_active and require_ready:
-        owner_id = str((row or {}).get("owner_user_id") or owner_user_id or "").strip()
-        qk = _build_generated_q_key(row)
-        question = str((row or {}).get("question") or "").strip()
-        group_rows = await _fetch_generated_public_group_rows_for_owner(owner_id, q_key=qk, question=question)
-        canonical_rows = _canonicalize_generated_rows_latest_by_qkey(group_rows)
-        canonical_row = canonical_rows[0] if canonical_rows else None
-        if canonical_row is None:
-            return None
-        if _generated_public_id(canonical_row) != _generated_public_id(row):
-            return None
-        if not get_public_generated_reflection_text(canonical_row):
-            logger.info(
-                "generated_reflection_hidden_latest_blocked owner=%s q_key=%s public_id=%s state=%s",
-                owner_id,
-                qk,
-                _generated_public_id(canonical_row),
-                str((((canonical_row or {}).get("content_json") or {}).get("display") or {}).get("answer_display_state") or "").strip(),
-            )
-            return None
-        owner_visible_rows = await _fetch_active_generated_reflections_for_owner(owner_id, limit=200)
-        visible_ids = {_generated_public_id(item) for item in owner_visible_rows if _generated_public_id(item)}
-        if _generated_public_id(canonical_row) not in visible_ids:
-            return None
-        return canonical_row
-    return row
-
-
 async def _fetch_generated_reflections_by_public_ids(
     public_ids: Set[str],
     *,
@@ -3062,56 +1126,6 @@ async def _fetch_generated_reflections_by_public_ids(
     return out
 
 
-async def _fetch_active_generated_reflections_for_owner(owner_user_id: str, *, limit: int = 200) -> List[Dict[str, Any]]:
-    oid = str(owner_user_id or "").strip()
-    if not oid:
-        return []
-    owner_policy = await _resolve_owner_reflection_policy(oid)
-    rows = await _sb_get_json_local(
-        f"/rest/v1/{MYMODEL_REFLECTIONS_READ_TABLE}",
-        params={
-            "select": "*",
-            "owner_user_id": f"eq.{oid}",
-            "source_type": _public_reflection_source_filter(),
-            "is_active": "eq.true",
-            "status": "in.(ready,published)",
-            "order": "published_at.desc,updated_at.desc",
-            "limit": str(max(1, int(limit))),
-        },
-    )
-    visible_rows: List[Dict[str, Any]] = []
-    for row in _canonicalize_generated_rows_latest_by_qkey(rows):
-        source_type = _row_source_type(row)
-        if source_type == "generated" and not bool(owner_policy.get("can_expose_generated_reflections")):
-            continue
-        if get_public_generated_reflection_text(row):
-            visible_rows.append(row)
-    
-    return _suppress_overlapping_generated_rows(visible_rows)
-
-
-async def _fetch_active_emotion_generated_reflections_for_owner(owner_user_id: str, *, limit: int = 200) -> List[Dict[str, Any]]:
-    oid = str(owner_user_id or "").strip()
-    if not oid:
-        return []
-    rows = await _sb_get_json_local(
-        f"/rest/v1/{MYMODEL_REFLECTIONS_READ_TABLE}",
-        params={
-            "select": "*",
-            "owner_user_id": f"eq.{oid}",
-            "source_type": f"eq.{EMOTION_GENERATED_SOURCE_TYPE}",
-            "is_active": "eq.true",
-            "status": "in.(ready,published)",
-            "order": "published_at.desc,updated_at.desc",
-            "limit": str(max(1, int(limit))),
-        },
-    )
-    visible_rows = [row for row in rows if get_public_generated_reflection_text(row)]
-    return sorted(visible_rows, key=_generated_row_sort_key, reverse=True)
-
-
-
-
 async def _resolve_qna_context_for_reaction(
     *, viewer_user_id: str, q_instance_id: str, q_key: Optional[str]
 ) -> Dict[str, Any]:
@@ -3169,10 +1183,6 @@ async def _enqueue_piece_reaction_refreshes(
         "snapshot": enqueue_global_snapshot_refresh(
             user_id=viewer_user_id, trigger=trigger, requested_at=requested_at, debounce=True,
         ),
-        "ranking": enqueue_ranking_board_refresh(
-            metric_key="mymodel_resonances", user_id=viewer_user_id,
-            trigger=trigger, requested_at=requested_at, debounce=True,
-        ),
         "account status": enqueue_account_status_refresh(
             target_user_id=target_user_id, actor_user_id=viewer_user_id,
             trigger=trigger, requested_at=requested_at, debounce=True,
@@ -3220,88 +1230,6 @@ async def _apply_piece_reaction(ctx: Dict[str, Any], viewer_user_id: str,
     except Exception as exc:
         logger.warning("atomic Piece reaction failed")
         raise HTTPException(status_code=502, detail="Failed to update Piece reaction") from exc
-
-
-async def _fetch_create_list_items(
-    *, viewer_user_id: str, target_user_id: str, effective_tier: str
-) -> List[QnaListItem]:
-    qrows = await _fetch_profile_questions(build_tier=effective_tier)
-    if not qrows:
-        return []
-
-    qmap: Dict[int, str] = {}
-    ordered_qids: List[int] = []
-    for r in qrows or []:
-        try:
-            qid = int((r or {}).get("id"))
-        except Exception:
-            continue
-        txt = str((r or {}).get("question_text") or "").strip()
-        if not txt:
-            continue
-        qmap[int(qid)] = txt
-        ordered_qids.append(int(qid))
-
-    if not qmap:
-        return []
-
-    answers = await _fetch_profile_answers(user_id=target_user_id, question_ids=set(qmap.keys()))
-    visible_answer_ids: Set[int] = set()
-    for qid in ordered_qids:
-        row = answers.get(int(qid)) or {}
-        body = _public_create_body_from_answer_row(row)
-        if not body:
-            continue
-        visible_answer_ids.add(int(qid))
-
-    if not visible_answer_ids:
-        return []
-
-    q_instance_ids: Set[str] = {f"{target_user_id}:{qid}" for qid in visible_answer_ids}
-    metrics_task = asyncio.create_task(_fetch_instance_metrics(q_instance_ids))
-    discoveries_task = asyncio.create_task(_fetch_discovery_counts_for_instances(q_instance_ids))
-    reads_task = asyncio.create_task(_fetch_reads(viewer_user_id, q_instance_ids))
-    metrics, discoveries_map, read_set = await asyncio.gather(
-        metrics_task,
-        discoveries_task,
-        reads_task,
-    )
-
-    items: List[QnaListItem] = []
-    for qid in ordered_qids:
-        if int(qid) not in visible_answer_ids:
-            continue
-        iid = f"{target_user_id}:{int(qid)}"
-        m = metrics.get(iid) or {}
-        try:
-            views = int(m.get("views") or 0)
-        except Exception:
-            views = 0
-        try:
-            resonances = int(m.get("resonances") or 0)
-        except Exception:
-            resonances = 0
-        try:
-            discoveries = int(discoveries_map.get(iid) or 0)
-        except Exception:
-            discoveries = 0
-        a = answers.get(int(qid)) or {}
-        generated_at = str(a.get("updated_at") or "").strip() or None
-        items.append(
-            QnaListItem(
-                title=str(qmap.get(int(qid)) or ""),
-                q_key=_q_key_for_question_id(int(qid)),
-                q_instance_id=iid,
-                generated_at=generated_at,
-                views=views,
-                resonances=resonances,
-                discoveries=discoveries,
-                is_new=(iid not in read_set),
-            )
-        )
-    return items
-
-
 
 
 async def _build_saved_generated_items(
@@ -3682,16 +1610,6 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
         counts = (await _fetch_instance_metrics({iid}, alias_groups=ctx["alias_groups"])).get(iid) or {}
         requested_at = _now_iso()
         try:
-            await enqueue_ranking_board_refresh(
-                metric_key="mymodel_views",
-                user_id=viewer_user_id,
-                trigger="qna_view",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("ranking enqueue failed (qna_view): %s", exc)
-        try:
             await enqueue_account_status_refresh(
                 target_user_id=tgt,
                 actor_user_id=viewer_user_id,
@@ -3726,7 +1644,6 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
 
         ctx = await _resolve_qna_context_for_reaction(viewer_user_id=viewer_user_id, q_instance_id=req.q_instance_id, q_key=req.q_key)
         tgt = str(ctx.get("target_user_id") or "").strip()
-        qid = int(ctx.get("question_id") or 0)
         qk = str(ctx.get("q_key") or "").strip()
         iid = ctx["q_instance_id"]
 
@@ -3899,7 +1816,6 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="Invalid token")
         ctx = await _resolve_qna_context_for_reaction(viewer_user_id=viewer_user_id, q_instance_id=req.q_instance_id, q_key=req.q_key)
         tgt = str(ctx.get("target_user_id") or "")
-        qid = int(ctx.get("question_id") or 0)
         qk = str(ctx.get("q_key") or "")
         iid = ctx["q_instance_id"]
         if tgt == viewer_user_id:
@@ -4080,10 +1996,6 @@ def register_piece_runtime_routes(app: FastAPI) -> None:
         )
 
 
-
-
-
-
 __all__ = [
     "PieceLibraryResponse",
     "PieceDetailResponse",
@@ -4116,5 +2028,4 @@ __all__ = [
     "QnaEchoesSubmitRequest",
     "QnaEchoesDeleteRequest",
     "register_piece_runtime_routes",
-    "register_mymodel_qna_routes",
 ]

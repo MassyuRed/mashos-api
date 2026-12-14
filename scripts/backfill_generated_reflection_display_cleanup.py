@@ -26,7 +26,7 @@ for candidate in _IMPORT_CANDIDATES:
     if path_str not in sys.path:
         sys.path.insert(0, path_str)
 
-from generated_reflection_maintenance import run_generated_reflection_backfill_cleanup
+from piece_generated_maintenance import run_generated_reflection_backfill_cleanup
 
 
 

@@ -35,7 +35,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | GET | `/account/visibility/me` | `account.visibility.me.read.v1` | `false` |  |  |
 | PATCH | `/account/visibility/me` | `account.visibility.me.patch.v1` | `false` |  |  |
 | GET | `/account/status` | `account.status.read.v1` | `false` |  |  |
-| GET | `/account/profile-create` | `account.profile_create.read.v1` | `false` |  | Account screen ProfileCreate summary surface |
+| GET | `/account/profile-create` | `account.profile_create.read.v1` | `true` |  | Retired compatibility route (HTTP 410). |
 | GET | `/friends/feed` | `friends.feed.read.v1` | `true` | /emotion-log/feed |  |
 | GET | `/friends/manage` | `friends.manage.read.v1` | `true` |  | Retired compatibility route |
 | GET | `/friends/unread-status` | `friends.unread.status.v1` | `true` | /emotion-log/unread-status |  |
@@ -83,8 +83,8 @@ Deprecated rows remain listed until their compatibility window is closed.
 | GET | `/emotion-notifications/settings` | `emotion_notifications.settings.read.v1` | `false` |  | Current EmotionNotification settings read surface |
 | POST | `/emotion-notifications/settings/{friend_user_id}` | `emotion_notifications.settings.update.v1` | `false` |  | Current EmotionNotification settings update surface |
 | GET | `/global_summary` | `global_summary.read.v1` | `false` |  | Daily app-wide aggregate counters; current JST day prefers synchronous refresh, historical days prefer READY artifacts, legacy table/RPC fallback retained |
-| GET | `/profile-create/questions` | `profile.create.questions.v1` | `false` |  |  |
-| POST | `/profile-create/answers` | `profile.create.answers.v1` | `false` |  |  |
+| GET | `/profile-create/questions` | `profile.create.questions.v1` | `true` |  | Retired compatibility route (HTTP 410). |
+| POST | `/profile-create/answers` | `profile.create.answers.v1` | `true` |  | Retired compatibility route (HTTP 410). |
 | POST | `/mymodel/infer` | `mymodel.infer.v1` | `false` |  |  |
 | GET | `/mymodel/qna/discoveries/reflections` | `mymodel.qna.discoveries.reflections.v1` | `true` |  | Retired compatibility route |
 | GET | `/mymodel/qna/echoes/reflections` | `mymodel.qna.echoes.reflections.v1` | `true` | /piece/resonances/pieces | Legacy Piece compat route |
@@ -111,11 +111,13 @@ Deprecated rows remain listed until their compatibility window is closed.
 | GET | `/myweb/reports/ready` | `myweb.reports.ready.v1` | `true` | /analysis/reports/ready | Shared publish governance + tier retention window |
 | POST | `/myweb/reports/ensure` | `myweb.reports.ensure.v1` | `true` | /analysis/reports/ensure | On-demand MyWeb report generation trigger |
 | GET | `/ranking/emotions` | `ranking.emotions.v1` | `false` |  |  |
-| GET | `/ranking/input_count` | `ranking.input_count.v1` | `false` |  |  |
-| GET | `/ranking/input_length` | `ranking.input_length.v1` | `false` |  |  |
-| GET | `/ranking/login_streak` | `ranking.login_streak.v1` | `false` |  |  |
+| GET | `/ranking/emotions/self` | `ranking.emotions.self.v1` | `false` |  |  |
+| GET | `/ranking/input_count` | `ranking.input_count.v1` | `true` |  | Retired compatibility route |
+| GET | `/ranking/input_length` | `ranking.input_length.v1` | `true` |  | Retired compatibility route |
+| GET | `/ranking/login_streak` | `ranking.login_streak.v1` | `true` |  | Retired compatibility route |
+| GET | `/ranking/mymodel_used` | `ranking.mymodel_used.v1` | `true` |  | Retired compatibility route |
 | GET | `/ranking/mymodel_questions` | `ranking.mymodel_questions.v1` | `true` |  | Retired compatibility route |
-| GET | `/ranking/mymodel_resonances` | `ranking.mymodel_resonances.v1` | `true` | /ranking/piece_resonances |  |
+| GET | `/ranking/mymodel_resonances` | `ranking.mymodel_resonances.v1` | `true` |  | Retired compatibility route |
 | GET | `/ranking/mymodel_discoveries` | `ranking.mymodel_discoveries.v1` | `true` |  | Retired compatibility route |
 | GET | `/subscription/bootstrap` | `subscription.bootstrap.v1` | `false` |  | Runtime subscription sales / plan config; plans may include additive emlis_ai metadata and marketing lines |
 | POST | `/analysis/if-route/scenario-sets` | `analysis.if_route.scenario_sets.create.v1` | `false` |  | Authenticated Premium owner; immutable IF or explicit Saved intent; no generated observation facts |
@@ -153,6 +155,8 @@ Deprecated rows remain listed until their compatibility window is closed.
 | GET | `/follow/list` | `follow.list.v1` | `false` |  |  |
 | GET | `/follow/followers/content-visibility` | `follow.followers.content_visibility.v1` | `false` |  | Authenticated author reads independent sharing choices for accepted followers. |
 | PATCH | `/follow/followers/{follower_user_id}/content-visibility` | `follow.followers.content_visibility.patch.v1` | `false` |  | Authenticated author updates either sharing field for one accepted follower. |
+| GET | `/follow/following/{owner_user_id}/content-reception` | `follow.following.content_reception.v1` | `false` |  | Authenticated viewer reads their own post and emotion notification settings for a followed account. |
+| PATCH | `/follow/following/{owner_user_id}/content-reception` | `follow.following.content_reception.patch.v1` | `false` |  | Authenticated viewer updates their own post or emotion notification settings for a followed account. |
 | GET | `/follow/requests/incoming` | `follow.requests.incoming.v1` | `false` |  |  |
 | GET | `/follow/requests/outgoing` | `follow.requests.outgoing.v1` | `false` |  |  |
 | POST | `/follow/request/cancel` | `follow.request.cancel.v1` | `false` |  |  |
@@ -184,8 +188,8 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/piece/resonances/submit` | `piece.resonances.submit.v1` | `false` |  |  |
 | POST | `/piece/resonances/delete` | `piece.resonances.delete.v1` | `false` |  |  |
 | GET | `/piece/resonances/history` | `piece.resonances.history.v1` | `false` |  |  |
-| GET | `/ranking/piece_resonances` | `ranking.piece_resonances.v1` | `false` |  |  |
-| GET | `/ranking/piece_views` | `ranking.piece_views.v1` | `false` |  |  |
+| GET | `/ranking/piece_resonances` | `ranking.piece_resonances.v1` | `true` |  | Retired compatibility route |
+| GET | `/ranking/piece_views` | `ranking.piece_views.v1` | `true` |  | Retired compatibility route |
 | GET | `/subscription/me` | `subscription.me.v1` | `false` |  |  |
 | GET | `/subscription/test-checkout` | `subscription.test-checkout.v1` | `false` |  | Owner-bound Plus store test checkout availability |
 | POST | `/subscription/downgrade-to-free` | `subscription.downgrade-to-free.v1` | `false` |  | Owner-only release of an app-managed tier to Free |

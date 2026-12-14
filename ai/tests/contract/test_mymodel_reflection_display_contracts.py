@@ -18,7 +18,7 @@ class _FakeResponse:
 
 
 def test_reflection_formatter_masks_pii_and_lightly_normalizes():
-    import reflection_text_formatter as formatter
+    import piece_text_formatter as formatter
 
     result = formatter.format_reflection_text(
         "  連絡は foo@example.com と 090-1234-5678 へ！！！\r\n\r\nよろしく。  "
@@ -33,7 +33,7 @@ def test_reflection_formatter_masks_pii_and_lightly_normalizes():
 
 
 def test_reflection_formatter_blocks_severe_text():
-    import reflection_text_formatter as formatter
+    import piece_text_formatter as formatter
 
     result = formatter.format_reflection_text("住所を晒してやる。殺してやる。")
 
@@ -42,77 +42,27 @@ def test_reflection_formatter_blocks_severe_text():
     assert "block:severe" in result.actions
 
 
-def test_mymodel_create_answers_persists_reflection_display_columns(client, monkeypatch):
-    import api_profile_create as create_module
+def test_saved_piece_profile_source_reads_only_requested_owner_and_preserves_privacy(monkeypatch):
+    import piece_profile_source as source
 
-    saved_batches = []
+    async def read(path, *, params):
+        assert path == f"/rest/v1/{source.ANSWERS_READ_TABLE}"
+        assert params["user_id"] == "eq.viewer"
+        assert params["question_id"] == "in.(3,7)"
+        assert "is_secret" in params["select"] and "reflection_display_text" in params["select"]
+        return _FakeResponse(200, [
+            {"question_id": 3, "is_secret": True, "reflection_display_text": "非公開"},
+            {"question_id": 7, "is_secret": False, "reflection_display_text": "共有用"},
+        ])
 
-    async def fake_resolve_user_id_from_token(_access_token: str) -> str:
-        return "user-formatter"
-
-    async def fake_touch_active_user(_user_id: str, activity: Optional[str] = None):
-        return None
-
-    async def fake_get_subscription_tier_for_user(_user_id: str):
-        return create_module.SubscriptionTier.PLUS
-
-    async def fake_fetch_questions_all_active():
-        return [
-            {"id": 1, "question_text": "Question 1", "sort_order": 1, "tier": "light", "is_active": True},
-        ]
-
-    async def fake_fetch_answers(*, user_id: str, question_ids=None):
-        return {}
-
-    async def fake_sb_post(path, *, params=None, json=None, prefer=None):
-        saved_batches.extend(list(json or []))
-        return _FakeResponse(201, [])
-
-    async def fake_sb_delete(path, *, params=None):
-        return _FakeResponse(204, [])
-
-    async def fake_enqueue_global_snapshot_refresh(*args, **kwargs):
-        return None
-
-    async def fake_enqueue_account_status_refresh(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(create_module, "_resolve_user_id_from_token", fake_resolve_user_id_from_token)
-    monkeypatch.setattr(create_module, "touch_active_user", fake_touch_active_user)
-    monkeypatch.setattr(create_module, "get_subscription_tier_for_user", fake_get_subscription_tier_for_user)
-    monkeypatch.setattr(create_module, "_fetch_questions_all_active", fake_fetch_questions_all_active)
-    monkeypatch.setattr(create_module, "_fetch_answers", fake_fetch_answers)
-    monkeypatch.setattr(create_module, "_sb_post", fake_sb_post)
-    monkeypatch.setattr(create_module, "_sb_delete", fake_sb_delete)
-    monkeypatch.setattr(create_module, "enqueue_global_snapshot_refresh", fake_enqueue_global_snapshot_refresh)
-    monkeypatch.setattr(create_module, "enqueue_account_status_refresh", fake_enqueue_account_status_refresh)
-
-    response = client.post(
-        "/profile-create/answers",
-        headers={"Authorization": "Bearer test-token"},
-        json={
-            "answers": [
-                {
-                    "question_id": 1,
-                    "answer_text": "連絡先は foo@example.com と 090-1234-5678 です。",
-                    "is_secret": False,
-                }
-            ]
-        },
-    )
-
-    assert response.status_code == 200, response.text
-    assert saved_batches, "expected at least one upsert payload"
-    row = saved_batches[0]
-    assert row["reflection_display_state"] == "masked"
-    assert row["reflection_display_text"] == "連絡先は [メールアドレス] と [電話番号] です。"
-    assert row["reflection_format_version"]
-    assert isinstance(row["reflection_format_meta"], dict)
-    assert response.json()["meta"]["reflection_formatting"]["masked_count"] == 1
+    monkeypatch.setattr(source, "_sb_get", read)
+    rows = asyncio.run(source._fetch_answers(user_id="viewer", question_ids={7, 3}))
+    assert rows[3]["is_secret"] is True
+    assert rows[7]["reflection_display_text"] == "共有用"
+    assert asyncio.run(source._fetch_answers(user_id="")) == {}
 
 
 def test_qna_detail_uses_public_display_text_and_hides_blocked_rows(client, monkeypatch):
-    import api_mymodel_qna as qna_module
     import api_piece_runtime as piece_runtime_module
     import piece_public_read_service as piece_read_service
     from piece_generated_identity import compute_generated_question_q_key
@@ -122,7 +72,7 @@ def test_qna_detail_uses_public_display_text_and_hides_blocked_rows(client, monk
         "public_id": "reflection:test-1",
         "owner_user_id": "owner-1",
         "question": "Question 1",
-        "source_type": qna_module.EMOTION_GENERATED_SOURCE_TYPE,
+        "source_type": piece_runtime_module.EMOTION_GENERATED_SOURCE_TYPE,
     }
     current_body = {"value": "[メールアドレス]"}
     expected_aliases = {
@@ -184,7 +134,6 @@ def test_qna_detail_uses_public_display_text_and_hides_blocked_rows(client, monk
 
 
 def test_qna_reaction_context_uses_display_text(monkeypatch):
-    import api_mymodel_qna as qna_module
     import api_piece_runtime as piece_runtime_module
     from piece_generated_identity import compute_generated_question_q_key
 
@@ -193,7 +142,7 @@ def test_qna_reaction_context_uses_display_text(monkeypatch):
         "public_id": "reflection:test-ctx",
         "owner_user_id": "owner-ctx",
         "question": "Question 3",
-        "source_type": qna_module.EMOTION_GENERATED_SOURCE_TYPE,
+        "source_type": piece_runtime_module.EMOTION_GENERATED_SOURCE_TYPE,
     }
     q_key = compute_generated_question_q_key(reflection_row["question"])
 
@@ -206,8 +155,8 @@ def test_qna_reaction_context_uses_display_text(monkeypatch):
         assert row.get("id") == "reflection-row-ctx"
         return "[メールアドレス]"
 
-    monkeypatch.setattr(qna_module, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
-    monkeypatch.setattr(qna_module, "get_public_generated_reflection_text", fake_get_public_generated_reflection_text)
+    monkeypatch.setattr(piece_runtime_module, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
+    monkeypatch.setattr(piece_runtime_module, "get_public_generated_reflection_text", fake_get_public_generated_reflection_text)
 
     ctx = asyncio.run(
         piece_runtime_module._resolve_qna_context_for_reaction(
@@ -217,7 +166,7 @@ def test_qna_reaction_context_uses_display_text(monkeypatch):
         )
     )
 
-    assert ctx["kind"] == qna_module.EMOTION_GENERATED_SOURCE_TYPE
+    assert ctx["kind"] == piece_runtime_module.EMOTION_GENERATED_SOURCE_TYPE
     assert ctx["context_answer"] == "[メールアドレス]"
     assert ctx["q_key"] == q_key
     assert ctx["q_instance_id"] == "reflection:test-ctx"

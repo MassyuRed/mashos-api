@@ -1,25 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Shared helper for enqueuing ASTOR ranking board refresh jobs.
-
-Purpose
--------
-入力 API / operational API から、Ranking 系の global board 再生成ジョブ
-`refresh_ranking_board_v1` を安全に enqueue するための共通ヘルパー。
-
-Design
-------
-- best-effort: enqueue に失敗しても API 成功/失敗は巻き込まない
-- coalescing: 同一 metric の board refresh は job_key で 1 本へ自然に集約
-- debounce: 入力連打を吸収し、global ranking の無駄な再生成を抑える
-- global board: user_id は「誰の操作で汚れたか」の監査用。集約の本体は metric_key
-"""
+"""Coalesce global emotion refreshes without blocking the originating API on failures."""
 
 from __future__ import annotations
 
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("astor_ranking_enqueue")
 
@@ -27,15 +14,6 @@ logger = logging.getLogger("astor_ranking_enqueue")
 def _env_truthy(name: str, default: str = "true") -> bool:
     value = os.getenv(name, default)
     return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
-
-
-def _now_iso_z() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
 
 
 RANKING_BOARD_REFRESH_JOB_TYPE = "refresh_ranking_board_v1"
@@ -63,12 +41,12 @@ async def enqueue_ranking_board_refresh(
     priority: int = 18,
     extra_payload: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Enqueue a global ranking board refresh job for one metric.
+    """Enqueue a global emotion aggregate refresh.
 
     Parameters
     ----------
     metric_key:
-        Ranking metric identifier, e.g. ``input_count`` or ``login_streak``.
+        Only ``emotions`` is active. Ignore requests from older producers.
     user_id:
         User who triggered the refresh. This is used for auditability only;
         coalescing is done by metric-specific job_key.
@@ -94,8 +72,7 @@ async def enqueue_ranking_board_refresh(
     uid = str(user_id or "").strip()
     trig = str(trigger or "").strip()
 
-    if not mk:
-        logger.warning("ranking enqueue skipped: empty metric_key")
+    if mk != "emotions":
         return False
     if not uid:
         logger.warning("ranking enqueue skipped: empty user_id (metric_key=%s)", mk)
@@ -182,44 +159,6 @@ async def enqueue_ranking_board_refresh(
         return False
 
 
-async def enqueue_ranking_board_refresh_many(
-    *,
-    metric_keys: Iterable[str],
-    user_id: str,
-    trigger: str,
-    requested_at: Optional[str] = None,
-    debounce: bool = True,
-    debounce_seconds: Optional[int] = None,
-    priority: int = 18,
-    extra_payload: Optional[Dict[str, Any]] = None,
-) -> Dict[str, bool]:
-    """Enqueue ranking board refresh jobs for multiple metrics.
-
-    Duplicate / empty metric keys are ignored. The same ``requested_at`` and
-    ``trigger`` are reused for all metrics so a single API event can fan out
-    into multiple global board refresh requests.
-    """
-    results: Dict[str, bool] = {}
-    seen = set()
-
-    for raw_key in metric_keys or []:
-        mk = str(raw_key or "").strip()
-        if not mk or mk in seen:
-            continue
-        seen.add(mk)
-        results[mk] = await enqueue_ranking_board_refresh(
-            metric_key=mk,
-            user_id=user_id,
-            trigger=trigger,
-            requested_at=requested_at,
-            debounce=debounce,
-            debounce_seconds=debounce_seconds,
-            priority=priority,
-            extra_payload=extra_payload,
-        )
-    return results
-
-
 __all__ = [
     "RANKING_BOARD_REFRESH_JOB_TYPE",
     "RANKING_BOARD_REFRESH_JOB_KEY_PREFIX",
@@ -227,5 +166,4 @@ __all__ = [
     "ASTOR_RANKING_ENQUEUE_ENABLED",
     "ASTOR_RANKING_DEBOUNCE_SECONDS",
     "enqueue_ranking_board_refresh",
-    "enqueue_ranking_board_refresh_many",
 ]

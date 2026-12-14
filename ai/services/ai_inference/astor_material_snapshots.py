@@ -345,7 +345,7 @@ JST_OFFSET = timedelta(hours=9)
 JST = timezone(JST_OFFSET)
 DAY = timedelta(days=1)
 
-# Strength weights (match client / api_myweb_reports)
+# Strength weights (match client / api_analysis_reports)
 STRENGTH_SCORE: Dict[str, int] = {"weak": 1, "medium": 2, "strong": 3}
 
 # Emotion mapping (JP labels -> keys)

@@ -120,8 +120,6 @@ async def _build_startup_snapshot_payload(
         }
 
     # Lazy imports keep startup light and avoid circular imports during app boot.
-    # Current unread owner is api_emotion_log; do not route startup imports back
-    # through the legacy aggregate api_friends module.
     from api_emotion_log import get_emotion_log_unread_status_payload_for_user
     from api_report_reads import get_analysis_unread_status_payload_for_user
     from home_gateway.read_model_service import get_home_state

@@ -3,11 +3,25 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
 
 OWNER = str(UUID(int=1))
 REPORT = str(UUID(int=101))
 AUTH = {"Authorization": "Bearer test-token", "X-Watashi-Map-Retained-Read": "v1"}
+
+
+def _mock_effective_tier(monkeypatch, user_id, tier):
+    import subscription_store
+
+    async def post_rpc(name, payload, **_kwargs):
+        assert name == "subscription_effective_tier"
+        assert payload == {"p_user_id": user_id}
+        return httpx.Response(
+            200, json=tier["subscription_tier"], request=httpx.Request("POST", "https://example.invalid"),
+        )
+
+    monkeypatch.setattr(subscription_store, "sb_post_rpc", post_rpc)
 
 
 @pytest.mark.parametrize("observed_mode", ["development", "off"])
@@ -16,12 +30,11 @@ def test_free_watashi_map_cannot_expose_saved_content_or_start_work(client, monk
     import api_account_visibility
     import api_self_structure
     import report_artifact_read_service
-    import subscription_store
 
     monkeypatch.setenv("COCOLON_ANALYSIS_OBSERVED_MODE", observed_mode)
     monkeypatch.setattr(api_self_structure, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
     monkeypatch.setattr(api_account_visibility, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
-    monkeypatch.setattr(subscription_store, "_fetch_profile_row", AsyncMock(return_value={"subscription_tier": "free"}))
+    _mock_effective_tier(monkeypatch, OWNER, {"subscription_tier": "free"})
     read = AsyncMock(return_value={
         "items": [{"id": REPORT}], "matched": True, "subscription_tier": "free", "history_limit": 2,
     })
@@ -102,16 +115,11 @@ def test_paid_users_keep_watashi_map_status_and_monthly_history(client, monkeypa
 
 def test_map_unread_uses_current_plan_after_downgrade(client, monkeypatch):
     import api_report_reads
-    import subscription_store
 
     user_id = str(UUID(int=21))
     tier = {"subscription_tier": "plus"}
 
-    async def profile(owner):
-        assert owner == user_id
-        return tier
-
-    monkeypatch.setattr(subscription_store, "_fetch_profile_row", profile)
+    _mock_effective_tier(monkeypatch, user_id, tier)
     monkeypatch.setattr(api_report_reads, "_require_user_id", AsyncMock(return_value=user_id))
     monkeypatch.setattr(api_report_reads, "_fetch_latest_ready_myweb_ids", AsyncMock(return_value=["weather"]))
     history = AsyncMock(return_value=[REPORT])

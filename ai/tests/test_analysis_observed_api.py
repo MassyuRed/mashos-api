@@ -1,7 +1,7 @@
 """Current cumulative FastAPI contract; synthetic transport, real compiler/author.
 
-The withdrawn period/tier API expectations were replaced by Mash's 11/1
-cumulative policy. Period compiler/storage regression remains in its own tests.
+Exercise saved map access on paid plans and denial after a downgrade.
+Period compiler/storage regression remains in its own tests.
 """
 import copy
 from datetime import datetime, timezone, timedelta
@@ -29,7 +29,7 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
         self.months = {}
         self.calls = []
         self.current = True
-        self.tier = 'free'
+        self.tier = 'plus'
         self.month = datetime.now(timezone(timedelta(hours=9))).date().replace(day=1).isoformat()
         self.patches = [
             patch.dict(os.environ, COCOLON_ANALYSIS_OBSERVED_MODE='development'),
@@ -38,6 +38,8 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
             patch.object(auth, '_sb_auth_headers_shared', return_value={}),
             patch.object(auth, '_sb_get_shared', AsyncMock(return_value=httpx.Response(401, json={}))),
             patch.object(service, '_rpc', side_effect=self.rpc),
+            patch.object(service, 'map_refresh_status', AsyncMock(return_value=None)),
+            patch.object(service, '_queue_map_update_notification', AsyncMock()),
             patch.object(reader, 'sb_get', AsyncMock(side_effect=AssertionError('cumulative must not query legacy history'))),
         ]
         for p in self.patches:
@@ -66,23 +68,26 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
                         map_context=p['p_private_evidence']['coverage']))
                 self.saved.append(row)
                 self.current = True
+            return self.saved[-1]['id']
+        if name == 'analysis_cumulative_capture_saved_month':
+            if self.month in self.months or not self.saved:
+                return 0
             row = self.saved[-1]
-            self.months.setdefault(self.month, dict(row, snapshot_month=self.month, report_type='monthly', captured_at=row['generated_at']))
-            return row['id']
+            self.months[self.month] = dict(row, snapshot_month=self.month,
+                report_type='monthly', captured_at=row['generated_at'])
+            return 1
         if name == 'analysis_cumulative_retained_read':
             return dict(items=[], subscription_tier=self.tier, matched=False,
-                history_limit={'free': 2, 'plus': 12, 'premium': None}[self.tier])
+                history_limit=None)
         if name == 'analysis_cumulative_read':
             if p['p_history'] or p.get('p_month'):
                 rows = sorted(self.months.values(), key=lambda r: r['snapshot_month'], reverse=True)
-                cap = {'free': 2, 'plus': 12, 'premium': len(rows)}[self.tier]
-                rows = rows[:cap]
                 if p.get('p_month'):
                     rows = [r for r in rows if r['snapshot_month'] == p['p_month']]
             else:
                 rows = self.saved[-1:] if self.current else []
                 if p.get('p_id') and not rows:
-                    rows = list(self.months.values())[:2]
+                    rows = list(self.months.values())
             if p.get('p_id'):
                 rows = [r for r in rows if r['id'] == p['p_id']]
             rows = rows[p['p_offset']:p['p_offset']+p['p_limit']]
@@ -90,7 +95,7 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
                 rows = [{k:v for k,v in row.items() if k not in {'content_json','content_text'}} for row in rows]
             return dict(items=copy.deepcopy(rows), subscription_tier=self.tier,
                 matched=any(r['id'] == p.get('p_id') for r in self.saved),
-                history_limit={'free': 2, 'plus': 12, 'premium': None}[self.tier])
+                history_limit=None)
         raise AssertionError(name)
 
     async def get(self, path):
@@ -111,6 +116,9 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
         again = (await self.get('/self-structure/latest?ensure=false')).json()
         self.assertEqual(again['meta'], body['meta'])
         self.assertEqual(again['content_text'], body['content_text'])
+        captured = await self.monthly()
+        self.assertEqual(captured.status_code, 200, captured.text)
+        self.assertEqual(captured.json()['report_id'], body['report_id'])
         detail = await self.get('/self-structure/reports/'+body['report_id']+'?month='+self.month)
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()['item']['content_json']['watashiMap'], body['meta'])
@@ -118,19 +126,38 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('private_evidence', response.text+detail.text)
         self.assertEqual(sum(n == 'analysis_cumulative_commit' for n, _ in self.calls), 1)
 
-    async def test_all_plans_use_the_same_current_map_and_free_monthly_is_available(self):
-        first = (await self.get('/self-structure/latest')).json()
-        for tier in ('free', 'plus', 'premium'):
+    async def test_paid_plans_can_read_the_saved_map_and_free_cannot(self):
+        created = await self.get('/self-structure/latest')
+        self.assertEqual(created.status_code, 200, created.text)
+        first = created.json()
+        for tier in ('plus', 'premium'):
             self.tier = tier
             row = (await self.get('/self-structure/latest?ensure=false')).json()
             self.assertEqual(row['meta'], first['meta'])
             self.assertEqual(row['content_text'], first['content_text'])
+            monthly = await self.monthly()
+            self.assertEqual(monthly.status_code, 200, monthly.text)
+            self.assertEqual(monthly.json()['content_text'], first['content_text'])
             history = await self.get('/self-structure/reports/history')
             self.assertEqual(history.status_code, 200, history.text)
             self.assertEqual(history.json()['items'][0]['snapshot_month'], self.month)
+            self.assertEqual(history.json()['subscription_tier'], tier)
+
+        self.tier = 'free'
+        for response in (await self.get('/self-structure/latest?ensure=false'),
+                         await self.get('/self-structure/latest?force=true'), await self.monthly()):
+            self.assertEqual(response.status_code, 403, response.text)
+            self.assertEqual(response.json(), {'detail': 'watashi_map_paid_plan_required'})
+        history = await self.get('/self-structure/reports/history')
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json()['items'], [])
+        self.assertEqual(sum(name == 'analysis_cumulative_commit' for name, _ in self.calls), 1)
 
     async def test_monthly_existing_capture_is_not_regenerated_after_current_becomes_uninterpretable(self):
+        current = await self.get('/self-structure/latest')
+        self.assertEqual(current.status_code, 200, current.text)
         first = (await self.monthly()).json()
+        self.assertEqual(first['report_id'], current.json()['report_id'])
         self.current = False
         self.source['members'][0]['original']['memo'] = 'まだ言葉にできない。'
         with patch.object(service, 'build_cumulative_map', side_effect=AssertionError('historical regeneration forbidden')):
@@ -221,6 +248,7 @@ class AnalysisApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_default_off_does_not_access_cumulative_store(self):
         with patch.dict(os.environ, COCOLON_ANALYSIS_OBSERVED_MODE='off'), \
+                patch.object(service, 'legacy_watashi_map_tier', AsyncMock(return_value=self.tier)), \
                 patch.object(latest, '_sb_get', AsyncMock(return_value=httpx.Response(200, json=[]))):
             response = await self.get('/self-structure/latest/status')
         self.assertEqual(response.status_code, 200)

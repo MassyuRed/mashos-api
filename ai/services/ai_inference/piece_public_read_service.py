@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
 
 from access_policy.viewer_access_policy import resolve_piece_view_tiers
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_global_summary_enqueue import enqueue_global_summary_refresh
-from astor_ranking_enqueue import enqueue_ranking_board_refresh
 from follow_content_visibility import filter_piece_visible_owner_ids, hidden_share_code_owner_ids
 from piece_generated_display import get_public_generated_reflection_text
 from piece_generated_identity import generated_instance_aliases
@@ -299,15 +298,6 @@ async def _build_public_piece_detail_response(
             resonances = int(aggregate.get("resonances") or 0)
             requested_at = _now_iso()
             _run_in_background(
-                enqueue_ranking_board_refresh(
-                    metric_key="mymodel_views",
-                    user_id=viewer_user_id,
-                    trigger="piece_public_detail_mark_viewed",
-                    requested_at=requested_at,
-                    debounce=True,
-                )
-            )
-            _run_in_background(
                 enqueue_account_status_refresh(
                     target_user_id=target_user_id,
                     actor_user_id=viewer_user_id,
@@ -544,16 +534,6 @@ async def delete_nexus_piece_payload(
     cleanup = await delete_piece_related_state(cleanup_ids)
 
     requested_at = _now_iso()
-    for metric_key in ("mymodel_views", "mymodel_resonances"):
-        _run_in_background(
-            enqueue_ranking_board_refresh(
-                metric_key=metric_key,
-                user_id=viewer_id,
-                trigger="piece_delete",
-                requested_at=requested_at,
-                debounce=True,
-            )
-        )
     _run_in_background(
         enqueue_account_status_refresh(
             target_user_id=viewer_id,

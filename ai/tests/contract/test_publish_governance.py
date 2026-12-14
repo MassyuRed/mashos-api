@@ -76,7 +76,7 @@ def test_myweb_unread_status_ignores_non_publishable_reports(client, monkeypatch
 
 
 def test_myweb_weekly_days_rejects_non_publishable_reports(client, monkeypatch):
-    import api_myweb_reads as myweb_reads_module
+    import api_analysis_reads as myweb_reads_module
 
     async def fake_require_user_id(_authorization):
         return "user-456"

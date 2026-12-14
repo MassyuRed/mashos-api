@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 from typing import Any, Dict
 
 
 def test_generated_reflection_display_rewrites_broken_answer():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="大切にしていることは？",
@@ -64,6 +65,8 @@ def test_generated_qna_detail_uses_display_text(client, monkeypatch):
 
     monkeypatch.setattr(piece_runtime_module, "_resolve_user_id_from_token", fake_resolve_user_id_from_token)
     monkeypatch.setattr(piece_read_service, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
+    follower = AsyncMock(return_value=True)
+    monkeypatch.setattr(piece_read_service, "has_myprofile_link", follower)
     monkeypatch.setattr(piece_read_service, "fetch_instance_metrics", fake_fetch_instance_metrics)
     monkeypatch.setattr(piece_read_service, "fetch_reads", fake_fetch_reads)
     monkeypatch.setattr(piece_read_service, "is_resonated", fake_is_resonated)
@@ -71,6 +74,9 @@ def test_generated_qna_detail_uses_display_text(client, monkeypatch):
     response = client.get(
         "/mymodel/qna/detail?q_instance_id=reflection:test-generated-1",
         headers={"Authorization": "Bearer test-token"},
+    )
+    follower.assert_awaited_once_with(
+        viewer_user_id="viewer-generated-1", owner_user_id=generated_row["owner_user_id"],
     )
 
     assert response.status_code == 200, response.text
@@ -80,7 +86,6 @@ def test_generated_qna_detail_uses_display_text(client, monkeypatch):
 
 
 def test_generated_reaction_context_uses_display_text(monkeypatch):
-    import api_mymodel_qna as qna_module
     import api_piece_runtime as piece_runtime_module
 
     generated_row: Dict[str, Any] = {
@@ -101,7 +106,7 @@ def test_generated_reaction_context_uses_display_text(monkeypatch):
     async def fake_resolve_generated_reflection_access(*, viewer_user_id: str, q_instance_id: str):
         return dict(generated_row)
 
-    monkeypatch.setattr(qna_module, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
+    monkeypatch.setattr(piece_runtime_module, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
 
     ctx = asyncio.run(
         piece_runtime_module._resolve_qna_context_for_reaction(
@@ -141,17 +146,22 @@ def test_generated_detail_hides_blocked_text(client, monkeypatch):
 
     monkeypatch.setattr(piece_runtime_module, "_resolve_user_id_from_token", fake_resolve_user_id_from_token)
     monkeypatch.setattr(piece_read_service, "resolve_generated_reflection_access", fake_resolve_generated_reflection_access)
+    follower = AsyncMock(return_value=True)
+    monkeypatch.setattr(piece_read_service, "has_myprofile_link", follower)
 
     response = client.get(
         "/mymodel/qna/detail?q_instance_id=reflection:test-generated-blocked",
         headers={"Authorization": "Bearer test-token"},
     )
+    follower.assert_awaited_once_with(
+        viewer_user_id="viewer-generated-blocked", owner_user_id=generated_row["owner_user_id"],
+    )
     assert response.status_code == 404, response.text
 
 
 def test_generated_stage_keeps_candidate_even_when_same_as_active(monkeypatch):
-    import astor_reflection_store as store_module
-    from generated_reflection_identity import compute_generated_question_q_key
+    import piece_generation_store as store_module
+    from piece_generated_identity import compute_generated_question_q_key
 
     q_key = compute_generated_question_q_key("最近夢中なことは？")
     posted_payloads = []
@@ -200,7 +210,7 @@ def test_generated_stage_keeps_candidate_even_when_same_as_active(monkeypatch):
 
 
 def test_generated_reflection_display_blocks_low_quality_values_fragment():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="大切にしていることは？",
@@ -216,7 +226,7 @@ def test_generated_reflection_display_blocks_low_quality_values_fragment():
 
 
 def test_generated_reflection_display_rewrites_fun_song_fragment():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="最近夢中なことは？",
@@ -232,7 +242,7 @@ def test_generated_reflection_display_rewrites_fun_song_fragment():
 
 
 def test_generated_canonicalization_is_owner_scoped_not_global_qkey():
-    import api_mymodel_qna as qna_module
+    import api_piece_runtime as piece_runtime_module
 
     owner_a_row = {
         "id": "owner-a-generated-1",
@@ -253,7 +263,7 @@ def test_generated_canonicalization_is_owner_scoped_not_global_qkey():
         "updated_at": "2026-04-03T17:00:00+00:00",
     }
 
-    canonical = qna_module._canonicalize_generated_rows_latest_by_qkey([owner_a_row, owner_b_row])
+    canonical = piece_runtime_module._canonicalize_generated_rows_latest_by_qkey([owner_a_row, owner_b_row])
 
     assert len(canonical) == 2
     assert {row["public_id"] for row in canonical} == {
@@ -263,7 +273,7 @@ def test_generated_canonicalization_is_owner_scoped_not_global_qkey():
 
 
 def test_generated_canonicalization_keeps_latest_per_owner_qkey():
-    import api_mymodel_qna as qna_module
+    import api_piece_runtime as piece_runtime_module
 
     latest_row = {
         "id": "owner-latest-generated-1",
@@ -284,7 +294,7 @@ def test_generated_canonicalization_keeps_latest_per_owner_qkey():
         "updated_at": "2026-04-03T10:00:00+00:00",
     }
 
-    canonical = qna_module._canonicalize_generated_rows_latest_by_qkey([older_row, latest_row])
+    canonical = piece_runtime_module._canonicalize_generated_rows_latest_by_qkey([older_row, latest_row])
 
     assert len(canonical) == 1
     assert canonical[0]["public_id"] == "reflection:owner-latest-generated-1"
@@ -292,7 +302,7 @@ def test_generated_canonicalization_keeps_latest_per_owner_qkey():
 
 
 def test_generated_work_concern_uses_work_specific_head():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="仕事で気にしていることは？",
@@ -310,7 +320,7 @@ def test_generated_work_concern_uses_work_specific_head():
 
 
 def test_generated_notice_and_concern_use_different_heads():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     common_raw = "どこか焦ってる毎日で余裕がない気がする。"
     notice = display_module.build_generated_reflection_display(
@@ -338,7 +348,7 @@ def test_generated_notice_and_concern_use_different_heads():
 
 
 def test_generated_stress_time_uses_time_specific_template():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="心が休まる時間は？",
@@ -355,7 +365,7 @@ def test_generated_stress_time_uses_time_specific_template():
 
 
 def test_generated_notice_fragment_is_normalized_or_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="最近気づいたことは？",
@@ -373,7 +383,7 @@ def test_generated_notice_fragment_is_normalized_or_blocked():
 
 
 def test_generated_notice_impulse_buy_fragment_is_normalized_or_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="最近気づいたことは？",
@@ -391,7 +401,7 @@ def test_generated_notice_impulse_buy_fragment_is_normalized_or_blocked():
 
 
 def test_generated_api_suppresses_overlapping_recent_notice_and_concern():
-    import api_mymodel_qna as qna_module
+    import api_piece_runtime as piece_runtime_module
 
     notice_row = {
         "id": "notice-row-1",
@@ -432,14 +442,14 @@ def test_generated_api_suppresses_overlapping_recent_notice_and_concern():
         },
     }
 
-    visible = qna_module._suppress_overlapping_generated_rows([notice_row, concern_row])
+    visible = piece_runtime_module._suppress_overlapping_generated_rows([notice_row, concern_row])
 
     assert len(visible) == 1
     assert visible[0]["public_id"] == "reflection:concern-row-1"
 
 
 def test_generated_api_suppresses_overlapping_stress_time_rows():
-    import api_mymodel_qna as qna_module
+    import api_piece_runtime as piece_runtime_module
 
     relax_row = {
         "id": "relax-row-1",
@@ -480,7 +490,7 @@ def test_generated_api_suppresses_overlapping_stress_time_rows():
         },
     }
 
-    visible = qna_module._suppress_overlapping_generated_rows([relax_row, loosen_row])
+    visible = piece_runtime_module._suppress_overlapping_generated_rows([relax_row, loosen_row])
 
     assert len(visible) == 1
     assert visible[0]["public_id"] == "reflection:relax-row-1"
@@ -488,7 +498,7 @@ def test_generated_api_suppresses_overlapping_stress_time_rows():
 
 
 def test_generated_growth_time_only_fragment_is_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="伸ばしたいことは？",
@@ -504,7 +514,7 @@ def test_generated_growth_time_only_fragment_is_blocked():
 
 
 def test_generated_value_incomplete_clause_fragment_is_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="大切にしていることは？",
@@ -520,7 +530,7 @@ def test_generated_value_incomplete_clause_fragment_is_blocked():
 
 
 def test_generated_fun_recent_broken_fragment_is_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="最近の楽しみは？",
@@ -536,7 +546,7 @@ def test_generated_fun_recent_broken_fragment_is_blocked():
 
 
 def test_generated_notice_colloquial_fragment_is_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="最近気づいたことは？",
@@ -552,7 +562,7 @@ def test_generated_notice_colloquial_fragment_is_blocked():
 
 
 def test_generated_work_concern_long_raw_fragment_is_blocked():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     result = display_module.build_generated_reflection_display(
         question="仕事で気にしていることは？",
@@ -568,7 +578,7 @@ def test_generated_work_concern_long_raw_fragment_is_blocked():
 
 
 def test_generated_api_suppresses_overlapping_stress_method_rows():
-    import api_mymodel_qna as qna_module
+    import api_piece_runtime as piece_runtime_module
 
     body = "心と体を整えるために、体調を大事にしながら生活を整えることを大事にしています。 今の状態を見ながら、焦らず整えています。"
     method_row = {
@@ -610,7 +620,7 @@ def test_generated_api_suppresses_overlapping_stress_method_rows():
         },
     }
 
-    visible = qna_module._suppress_overlapping_generated_rows([method_row, feeling_row])
+    visible = piece_runtime_module._suppress_overlapping_generated_rows([method_row, feeling_row])
 
     assert len(visible) == 1
     assert visible[0]["public_id"] == "reflection:method-row-1"

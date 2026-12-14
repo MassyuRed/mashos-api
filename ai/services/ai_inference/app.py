@@ -145,19 +145,6 @@ from api_cron_distribution import (
     run_report_distribution_push_once,
 )
 from api_ranking import register_ranking_routes
-from api_ranking_piece_views import register_ranking_piece_views_routes
-from api_ranking_piece_resonances import register_ranking_piece_resonances_routes
-
-# Optional: login streak routes may live in a dedicated module in some deployments.
-try:
-    from api_ranking_login_streak import register_ranking_login_streak_routes  # type: ignore
-except Exception:
-    register_ranking_login_streak_routes = None  # type: ignore
-
-try:
-    from api_ranking_login_streak import register_ranking_routes as register_ranking_routes_login_streak  # type: ignore
-except Exception:
-    register_ranking_routes_login_streak = None  # type: ignore
 from api_activity_login import register_activity_login_routes
 from api_account_status import register_account_status_routes
 from api_account_visibility import register_account_visibility_routes
@@ -175,7 +162,6 @@ from api_analysis_reads import register_analysis_read_routes
 from api_self_structure import register_self_structure_routes
 from api_self_structure_reports import register_self_structure_report_routes
 from api_analysis_if_routes import register_analysis_if_routes
-from api_profile_create import register_profile_create_routes
 from api_piece_runtime import register_piece_runtime_routes
 from api_nexus import register_nexus_routes
 from api_nexus_compat import register_nexus_compat_routes
@@ -329,7 +315,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_self_structure_routes(app)
     register_self_structure_report_routes(app)
     register_analysis_if_routes(app)
-    register_profile_create_routes(app)
     register_piece_runtime_routes(app)
     register_nexus_routes(app)
     register_nexus_compat_routes(app)
@@ -340,29 +325,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
                                 include_quota=not preview_candidate)
     register_relationship_compat_routes(app)
     register_retired_legacy_compat_routes(app)
-
-    # Extra ranking routes (Phase: MyModel views/resonances + login streak)
-    # NOTE: Some ranking endpoints live in separate modules; ensure they are registered.
-    def _route_exists(_path: str, _method: str) -> bool:
-        for _r in app.router.routes:
-            if getattr(_r, "path", None) == _path and _method in getattr(_r, "methods", set()):
-                return True
-        return False
-
-    if not _route_exists("/ranking/piece_views", "GET"):
-        register_ranking_piece_views_routes(app)
-
-    if not _route_exists("/ranking/piece_resonances", "GET"):
-        register_ranking_piece_resonances_routes(app)
-
-    # /ranking/login_streak may already exist in api_ranking.py; register it here only if missing.
-    if not _route_exists("/ranking/login_streak", "GET"):
-        if callable(register_ranking_login_streak_routes):
-            register_ranking_login_streak_routes(app)  # type: ignore
-        elif callable(register_ranking_routes_login_streak):
-            # Fallback: module may expose register_ranking_routes (includes login_streak).
-            register_ranking_routes_login_streak(app)  # type: ignore
-
 
     app.post("/myweb/insight", response_model=MyWebInsightResponse)(myweb_insight)
     app.post("/myweb/insight/weekly", response_model=MyWebInsightResponse)(myweb_insight_weekly)

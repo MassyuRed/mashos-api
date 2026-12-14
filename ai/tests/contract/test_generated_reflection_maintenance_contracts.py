@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 
 def test_generated_display_uses_stored_bundle_when_source_signature_matches():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     signature = display_module.compute_generated_display_source_signature(
         question="最近夢中なことは？",
@@ -59,7 +59,7 @@ def test_generated_display_uses_stored_bundle_when_source_signature_matches():
 
 
 def test_generated_maintenance_builds_backfill_plan_for_missing_display_bundle():
-    import generated_reflection_maintenance as maintenance_module
+    import piece_generated_maintenance as maintenance_module
 
     row: Dict[str, Any] = {
         "id": "generated-backfill-1",
@@ -88,7 +88,7 @@ def test_generated_maintenance_builds_backfill_plan_for_missing_display_bundle()
 
 
 def test_generated_maintenance_plans_cleanup_and_reports_remaining_multi_answer_groups():
-    import generated_reflection_maintenance as maintenance_module
+    import piece_generated_maintenance as maintenance_module
 
     duplicate_active_new = {
         "id": "dup-active-new",
@@ -167,7 +167,7 @@ def test_generated_maintenance_plans_cleanup_and_reports_remaining_multi_answer_
 
 
 def test_generated_maintenance_retains_noncanonical_active_same_qkey():
-    import generated_reflection_maintenance as maintenance_module
+    import piece_generated_maintenance as maintenance_module
 
     latest_row = {
         "id": "latest-qkey-row",
@@ -210,7 +210,7 @@ def test_generated_maintenance_retains_noncanonical_active_same_qkey():
 
 
 def test_generated_cleanup_apply_skips_delete_by_default(monkeypatch):
-    import generated_reflection_maintenance as maintenance_module
+    import piece_generated_maintenance as maintenance_module
 
     archived_calls = []
     deleted_calls = []
@@ -269,7 +269,7 @@ def test_generated_cleanup_apply_skips_delete_by_default(monkeypatch):
 
 
 def test_generated_maintenance_canonicalize_active_only_skips_duplicate_delete_planning(monkeypatch):
-    import generated_reflection_maintenance as maintenance_module
+    import piece_generated_maintenance as maintenance_module
 
     latest_ready = {
         "id": "canonical-active-new",
@@ -339,7 +339,7 @@ def test_generated_maintenance_canonicalize_active_only_skips_duplicate_delete_p
 
 
 def test_generated_generation_plan_surfaces_each_state_signal_for_same_question():
-    import astor_reflection_engine as engine_module
+    import piece_generation_engine as engine_module
 
     premium_reflection_view = {
         "version": "premium_reflection_view.v1",
@@ -381,7 +381,7 @@ def test_generated_generation_plan_surfaces_each_state_signal_for_same_question(
 
 
 def test_generated_display_recomputes_stored_bundle_that_now_fails_quality_gate():
-    import generated_reflection_display as display_module
+    import piece_generated_display as display_module
 
     signature = display_module.compute_generated_display_source_signature(
         question="大切にしていることは？",

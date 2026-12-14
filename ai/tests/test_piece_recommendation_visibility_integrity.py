@@ -64,14 +64,38 @@ def test_nexus_active_recommendation_path_never_loads_unverified_profiles(monkey
     requested_profiles = []
     async def active(**kwargs): return {'viewer', 'disabled'}
     async def followed(**kwargs): return set()
+    async def blocked(viewer):
+        assert viewer == "viewer"
+        return set()
     async def fetch(*args, **kwargs): return Response([], status=500)
     async def profiles(ids):
         requested_profiles.extend(ids)
         return {'disabled': {'display_name': 'must not be recommended', 'friend_code': 'hidden-code'}}
     monkeypatch.setattr(nexus, '_fetch_active_user_ids', active)
     monkeypatch.setattr(nexus, '_fetch_followed_owner_ids', followed)
+    monkeypatch.setattr(nexus, 'blocked_user_ids', blocked)
     monkeypatch.setattr(nexus, '_fetch_profiles_by_ids', profiles)
     monkeypatch.setattr(runtime, '_sb_get', fetch)
     result = asyncio.run(nexus._build_nexus_recommend_users_payload(viewer_user_id='viewer', limit=8))
     assert result['users'] == []
     assert requested_profiles == []
+
+
+@pytest.mark.parametrize('available', [True, False])
+def test_active_owners_include_saved_profile_activity_when_available(monkeypatch, available):
+    from piece_profile_source import ANSWERS_READ_TABLE
+    reads = []
+
+    async def fetch(path, *, params):
+        reads.append((path, params['select']))
+        if path == '/rest/v1/emotions':
+            return Response([{'user_id': 'current'}])
+        if not available:
+            raise OSError('simulated source outage')
+        return Response([{'user_id': 'saved'}, {'user_id': 'current'}])
+
+    monkeypatch.setattr(runtime, '_sb_get', fetch)
+    owners = asyncio.run(runtime._fetch_active_user_ids(since_iso='2026-12-01T00:00:00Z', scan_limit=10))
+    assert owners == ({'saved', 'current'} if available else {'current'})
+    assert reads == [('/rest/v1/emotions', 'user_id,created_at'),
+                     (f'/rest/v1/{ANSWERS_READ_TABLE}', 'user_id,updated_at')]

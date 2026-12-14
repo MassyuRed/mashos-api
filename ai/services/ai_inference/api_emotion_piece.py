@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """Current Emotion->Piece write API owner.
 
-This module owns the Emotion input -> Piece preview / publish routes. Legacy
-``api_emotion_reflection`` remains only as a compatibility import path.
+This module owns the Emotion input -> Piece preview / publish routes.
 """
 
 from __future__ import annotations

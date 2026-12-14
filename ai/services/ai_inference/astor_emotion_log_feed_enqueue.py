@@ -18,7 +18,6 @@ Notes
 - worker / queue / DB 互換のため、job_type・job_key_prefix は legacy の
   ``friend_*`` を維持する。
 - env は canonical ``ASTOR_EMOTION_LOG_*`` を優先し、legacy ``ASTOR_FRIEND_*`` を fallback とする。
-- legacy ``astor_friend_feed_enqueue.py`` remains as a thin compat facade.
 """
 
 from __future__ import annotations
