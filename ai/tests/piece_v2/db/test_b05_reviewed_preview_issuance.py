@@ -519,7 +519,13 @@ def _preview_http_harness(database, monkeypatch, *, tier='free', named=False):
         return _B5['OWNER']
 
     async def issue(authorization, value, **kwargs):
-        assert set(kwargs) == {'idempotency_key', 'ttl_seconds', 'renderer_version', 'rpc', 'expected_subscription_tier', 'allowed_renderers', 'require_current'}
+        assert set(kwargs) == {
+            'idempotency_key', 'ttl_seconds', 'renderer_version', 'rpc', 'read_subscription_tier',
+            'authenticated_owner_id', 'allowed_renderers', 'require_current', 'visual_plus_editor',
+            'fixed_image_format',
+        }
+        assert kwargs['authenticated_owner_id'] == _B5['OWNER']
+        assert callable(kwargs['read_subscription_tier'])
         assert callable(kwargs['require_current'])
         assert kwargs['allowed_renderers'] == state.get('expected_renderers', ('synthetic-renderer.v1',))
         result = await actual_issue(authorization, value, load_record=load, **kwargs)
@@ -808,24 +814,33 @@ def test_http_quota_display_does_not_admit_or_block_preview(database, monkeypatc
     stored = conn.execute('SELECT to_jsonb(r) FROM public.piece_records r').fetchone()[0]
     _B5['_B4']['_seed_usage'](conn, 1)
     _no_author(monkeypatch)
-    again = _preview_http_post(app, request)
+    # A current client can replay the same artifact issued to an older client.
+    again = _preview_http_post(app, request, headers=[
+        ('authorization', _B5['AUTH']), ('idempotency-key', 'synthetic-generated-preview'),
+        ('x-piece-image-quota', '2'),
+    ])
     assert again.status_code == 200
     latest = again.json()
-    assert latest.pop('quota')['saved_count'] == count + 1
-    value.pop('quota')
+    assert latest.pop('quota') == dict(value.pop('quota'), saved_count=count + 1,
+                                      save_limit=None, remaining_count=None, can_save=True)
     assert latest == value
     assert conn.execute('SELECT to_jsonb(r) FROM public.piece_records r').fetchone()[0] == stored
     assert state['quota_rpc'] == 2 and state['authors'] == state['http_rpc'] == 1
 
 
 def test_http_missing_quota_read_stops_before_generation_or_persistence(database, monkeypatch):
+    from piece_v2_store import _key_hash
     conn, _, _ = database
     app, _, request, _, state = _preview_http_harness(database, monkeypatch)
     conn.execute('DROP FUNCTION public.piece_read_quota_v2(uuid)')
     result = _preview_http_post(app, request)
     assert result.status_code == 503 and result.json() == {'code': 'PIECE_TEMPORARILY_UNAVAILABLE'}
     assert state['quota_rpc'] == 1 and state['authors'] == state['http_rpc'] == 0
-    assert not state['reads'] and not state['posts']
+    # The authenticated replay lookup starts in parallel with the quota read.
+    preview_id = service._preview_id_for_owner_key(_B5['OWNER'], _key_hash('synthetic-generated-preview'))
+    assert state['reads'] == [(_B5['OWNER'], preview_id)]
+    assert not state['posts'] and state['actual_reviews'] == 0
+    assert _B5['_B4']['_used'](conn) == 0
     assert conn.execute('SELECT count(*) FROM public.piece_records').fetchone() == (0,)
 
 

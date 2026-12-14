@@ -49,8 +49,9 @@ from typing import Any, Final
 # The existing EmlisAI contracts are top-level modules in this repository.
 _AI_ROOT = Path(__file__).resolve().parents[1]
 _AI_INFERENCE = _AI_ROOT / "services" / "ai_inference"
-if str(_AI_INFERENCE) not in sys.path:
-    sys.path.insert(0, str(_AI_INFERENCE))
+for _directory in (_AI_ROOT / "tools" / "p7_review", _AI_INFERENCE):
+    if str(_directory) not in sys.path:
+        sys.path.insert(0, str(_directory))
 
 from emlis_ai_p7_r46_p5_p6_human_readfeel_handoff_material import (  # noqa: E402
     P5_HUMAN_BLIND_QA_RATING_AXES,

@@ -371,23 +371,25 @@ def test_bitmap_brand_negotiation_passes_only_deployed_versions(composition_env,
 
 @pytest.mark.parametrize('renderer', [None, 'piece.rn_bitmap_renderer.ios.v2', 'piece.rn_bitmap_renderer.android.v1'])
 @pytest.mark.parametrize('method', ['POST', 'PATCH'])
-def test_plus_preview_displays_negotiated_image_quota_for_each_renderer(composition_env, monkeypatch, renderer, method):
+@pytest.mark.parametrize('tier,original_limit', [('free', 5), ('plus', 30), ('premium', None)])
+def test_preview_displays_negotiated_image_quota_for_each_renderer(
+        composition_env, monkeypatch, renderer, method, tier, original_limit):
     import supabase_client
 
     class Preview:
         async def issue_original(self, _authorization, _value, **options):
-            assert await options['read_subscription_tier']() == 'plus'
+            assert await options['read_subscription_tier']() == tier
             return dict(composition_env['preview'], renderer_version=options['renderer_version'])
 
         async def mutate_original_visual(self, _authorization, **options):
-            assert options['expected_subscription_tier'] == 'plus'
+            assert options['expected_subscription_tier'] == tier
             selected = renderer or 'piece.rn_bitmap_renderer.ios.v1'
             assert selected in options['allowed_renderers']
             return dict(composition_env['preview'], renderer_version=selected)
 
     async def quota_rpc(name, args, *, timeout):
         assert name == 'piece_read_quota_v2'
-        return httpx.Response(200, json={'subscription_tier': 'plus', 'saved_count': 31,
+        return httpx.Response(200, json={'subscription_tier': tier, 'saved_count': 31,
                                         'server_now': '2026-11-30T15:00:00+00:00'})
 
     monkeypatch.setattr(sys.modules['piece_v2_preview_service'], 'PiecePreviewService', Preview)
@@ -400,11 +402,16 @@ def test_plus_preview_displays_negotiated_image_quota_for_each_renderer(composit
     else:
         path = VISUAL_PATH
         body = {'expected_preview_revision': 1, 'visual_selection': preview_request()['visual_selection']}
-    legacy = send(app, method, path, headers=headers, json=body)
-    assert legacy.status_code == 200 and legacy.json()['quota']['save_limit'] == 30
-    current = send(app, method, path, headers=headers | {'X-Piece-Image-Quota': '1'}, json=body)
-    assert current.status_code == 200
-    assert current.json()['quota'] == legacy.json()['quota'] | {
-        'save_limit': None, 'remaining_count': None, 'can_save': True,
-    }
-    assert current.json()['quota']['month_key'] == '2026-12'
+    responses = []
+    for version, limit in [(None, original_limit), ('1', 5 if tier == 'free' else None), ('2', None)]:
+        extra = {'X-Piece-Image-Quota': version} if version else {}
+        result = send(app, method, path, headers=headers | extra, json=body)
+        assert result.status_code == 200
+        preview = result.json()
+        assert preview.pop('quota') == {
+            'contract_version': 'piece.quota_consumption.v1', 'subscription_tier': tier,
+            'month_key': '2026-12', 'saved_count': 31, 'save_limit': limit,
+            'remaining_count': None if limit is None else 0, 'can_save': limit is None,
+        }
+        responses.append(preview)
+    assert responses[0] == responses[1] == responses[2]

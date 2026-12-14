@@ -26,63 +26,9 @@ if str(AI_INF) not in sys.path:
 
 from astor_job_queue import fetch_queue_stats, requeue_stale_running_jobs  # type: ignore
 
-JOB_TYPE_PROFILES: Dict[str, List[str]] = {
-    "all": [
-        "myprofile_latest_refresh_v1",
-        "snapshot_generate_v1",
-        "analyze_emotion_structure_standard_v1",
-        "analyze_emotion_structure_deep_v1",
-        "analyze_self_structure_standard_v1",
-        "analyze_self_structure_deep_v1",
-        "generate_premium_reflections_v1",
-        "inspect_reflection_v1",
-        "generate_emotion_report_v2",
-        "inspect_emotion_report_v1",
-        "refresh_ranking_board_v1",
-        "inspect_ranking_board_v1",
-        "refresh_account_status_v1",
-        "inspect_account_status_v1",
-        "refresh_friend_feed_v1",
-        "inspect_friend_feed_v1",
-        "refresh_global_summary_v1",
-        "inspect_global_summary_v1",
-        "send_fcm_push_v1",
-    ],
-    "core": [
-        "myprofile_latest_refresh_v1",
-        "snapshot_generate_v1",
-        "refresh_account_status_v1",
-        "refresh_friend_feed_v1",
-        "refresh_global_summary_v1",
-        "refresh_ranking_board_v1",
-    ],
-    "analysis": [
-        "analyze_emotion_structure_standard_v1",
-        "analyze_emotion_structure_deep_v1",
-        "analyze_self_structure_standard_v1",
-        "analyze_self_structure_deep_v1",
-        "generate_emotion_report_v2",
-        "generate_premium_reflections_v1",
-    ],
-    "inspect": [
-        "inspect_reflection_v1",
-        "inspect_emotion_report_v1",
-        "inspect_ranking_board_v1",
-        "inspect_account_status_v1",
-        "inspect_friend_feed_v1",
-        "inspect_global_summary_v1",
-    ],
-    "ranking": ["refresh_ranking_board_v1", "inspect_ranking_board_v1"],
-    "summary": [
-        "refresh_account_status_v1",
-        "inspect_account_status_v1",
-        "refresh_friend_feed_v1",
-        "inspect_friend_feed_v1",
-        "refresh_global_summary_v1",
-        "inspect_global_summary_v1",
-    ],
-    "notification": ["send_fcm_push_v1"],
-}
+from astor_job_types import (  # noqa: E402
+    DEEP_INSIGHT_RECORD_ASSESSMENT_JOB, JOB_TYPE_PROFILES, WEB_PUSH_JOB_TYPE,
+)
 
 
 def _parse_job_types(raw: Optional[str], profile: str) -> Optional[List[str]]:
@@ -123,8 +69,13 @@ async def _main_async(args: argparse.Namespace) -> int:
     job_types = _parse_job_types(args.job_types, args.profile)
     requeued = 0
     if args.requeue_stale:
+        # Reporting covers the full worker. Do not expand the scope of an
+        # existing manual recovery command unless job types were explicit.
+        recovery_types = job_types if args.job_types else [
+            kind for kind in job_types if kind not in (WEB_PUSH_JOB_TYPE, DEEP_INSIGHT_RECORD_ASSESSMENT_JOB)
+        ]
         requeued = await requeue_stale_running_jobs(
-            job_types=job_types,
+            job_types=recovery_types,
             stale_running_seconds=args.stale_running_seconds,
             limit=args.requeue_limit,
             worker_id=args.worker_id or "astor-worker-status",

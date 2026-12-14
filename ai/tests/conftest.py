@@ -14,8 +14,8 @@ from pathlib import Path
 pytest_plugins = ("helpers.emlis_ai_fb172_migration",)
 
 _AI_ROOT = Path(__file__).resolve().parents[1]
-_AI_INFERENCE_PATH = _AI_ROOT / "services" / "ai_inference"
-
-_path = str(_AI_INFERENCE_PATH)
-if _path not in sys.path:
-    sys.path.insert(0, _path)
+# P7 imports are available to the historical review tests but not to the service.
+for _directory in (_AI_ROOT / "tools" / "p7_review", _AI_ROOT / "services" / "ai_inference"):
+    _path = str(_directory)
+    if _path not in sys.path:
+        sys.path.insert(0, _path)

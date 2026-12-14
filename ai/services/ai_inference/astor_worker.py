@@ -124,6 +124,10 @@ _install_optional_perf_runtime_stubs()
 
 from analysis_job_progress import MapHistoryProgress, MapJobClaimChanged, MapJobClaimUnavailable, map_job_progress
 from analysis_cumulative_service import AnalysisMapProviderBusy
+from astor_job_types import (
+    DEEP_INSIGHT_RECORD_ASSESSMENT_JOB, JOB_TYPE_PROFILES, PUSH_JOB_TYPES,
+    REQUIRED_JOB_TYPES, RETIRED_EMOTION_REPORT_JOBS, WEB_PUSH_JOB_TYPE,
+)
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
     MAP_MODEL_PROVIDER_BUSY,
@@ -167,6 +171,7 @@ from follow_request_notifications import (
     FOLLOW_REQUEST_NOTIFICATION_BODY,
     follow_request_notification_data,
 )
+from web_push import deliver_web_push_job, enqueue_due_web_push
 
 # Generation lock (avoid concurrent snapshot generation per user/scope)
 from generation_lock import build_lock_key, make_owner_id, release_lock, try_acquire_lock  # type: ignore
@@ -398,40 +403,10 @@ def _parse_job_types(raw: str) -> List[str]:
     return xs
 
 
-_RETIRED_EMOTION_REPORT_JOBS = ("generate_emotion_report_v2", "inspect_emotion_report_v1")
-_DEEP_INSIGHT_RECORD_ASSESSMENT_JOB = "deep_insight_records_assessment_v1"
-
-
-# Always include the core job types required by the current pipeline even when
-# ASTOR_WORKER_JOB_TYPES is left at an older/stale value in Render.
-_REQUIRED_WORKER_JOB_TYPES: List[str] = [
-    "myprofile_latest_refresh_v1",
-    "snapshot_generate_v1",
-    "analyze_emotion_structure_standard_v1",
-    "analyze_emotion_structure_deep_v1",
-    "analyze_self_structure_standard_v1",
-    "analyze_self_structure_deep_v1",
-    "generate_premium_reflections_v1",
-    "inspect_reflection_v1",
-    # Claim already queued report jobs so they can be settled without report writes.
-    *_RETIRED_EMOTION_REPORT_JOBS,
-    "refresh_ranking_board_v1",
-    "inspect_ranking_board_v1",
-    "refresh_account_status_v1",
-    "inspect_account_status_v1",
-    "refresh_friend_feed_v1",
-    "inspect_friend_feed_v1",
-    "refresh_global_summary_v1",
-    "inspect_global_summary_v1",
-    "send_fcm_push_v1",
-    _DEEP_INSIGHT_RECORD_ASSESSMENT_JOB,
-]
-
-
 def _merge_required_job_types(job_types: List[str]) -> List[str]:
     merged: List[str] = []
     seen = set()
-    for jt in list(job_types or []) + list(_REQUIRED_WORKER_JOB_TYPES):
+    for jt in list(job_types or []) + list(REQUIRED_JOB_TYPES):
         s = str(jt or "").strip()
         if not s or s in seen:
             continue
@@ -461,51 +436,6 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
-_WORKER_JOB_TYPE_PROFILES: Dict[str, List[str]] = {
-    "all": list(_REQUIRED_WORKER_JOB_TYPES),
-    "core": [
-        "myprofile_latest_refresh_v1",
-        "snapshot_generate_v1",
-        "refresh_account_status_v1",
-        "refresh_friend_feed_v1",
-        "refresh_global_summary_v1",
-        "refresh_ranking_board_v1",
-    ],
-    "analysis": [
-        "analyze_emotion_structure_standard_v1",
-        "analyze_emotion_structure_deep_v1",
-        "analyze_self_structure_standard_v1",
-        "analyze_self_structure_deep_v1",
-        "generate_emotion_report_v2",
-        "generate_premium_reflections_v1",
-        _DEEP_INSIGHT_RECORD_ASSESSMENT_JOB,
-    ],
-    "inspect": [
-        "inspect_reflection_v1",
-        "inspect_emotion_report_v1",
-        "inspect_ranking_board_v1",
-        "inspect_account_status_v1",
-        "inspect_friend_feed_v1",
-        "inspect_global_summary_v1",
-    ],
-    "ranking": [
-        "refresh_ranking_board_v1",
-        "inspect_ranking_board_v1",
-    ],
-    "summary": [
-        "refresh_account_status_v1",
-        "inspect_account_status_v1",
-        "refresh_friend_feed_v1",
-        "inspect_friend_feed_v1",
-        "refresh_global_summary_v1",
-        "inspect_global_summary_v1",
-    ],
-    "notification": [
-        "send_fcm_push_v1",
-    ],
-}
-
-
 def _resolve_worker_job_types() -> List[str]:
     """Resolve worker scope for horizontal scaling.
 
@@ -521,7 +451,7 @@ def _resolve_worker_job_types() -> List[str]:
         return _merge_required_job_types(job_types) if include_required else job_types
 
     profile = (os.getenv("ASTOR_WORKER_PROFILE") or "all").strip().lower() or "all"
-    return list(_WORKER_JOB_TYPE_PROFILES.get(profile) or _WORKER_JOB_TYPE_PROFILES["all"])
+    return list(JOB_TYPE_PROFILES.get(profile) or JOB_TYPE_PROFILES["all"])
 
 
 def _format_queue_stats_for_log(stats: Dict[str, Any]) -> str:
@@ -585,6 +515,14 @@ async def _run_worker_maintenance(
                 logger.info("DeepInsight theme reminders queued. count=%s", result["queued"])
         except Exception:
             logger.warning("DeepInsight theme reminder scheduling unavailable")
+
+    if WEB_PUSH_JOB_TYPE in job_types:
+        try:
+            queued = await enqueue_due_web_push()
+            if queued:
+                logger.info("Web Push theme notices queued. count=%s", queued)
+        except Exception:
+            logger.warning("Web Push theme notice scheduling unavailable")
 
     if stats_enabled:
         try:
@@ -3807,7 +3745,7 @@ async def _worker_loop() -> None:
 
         # Only a MAP claimant may settle its running generation.
         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
-        settlement_claim = claimed if map_claim is not None or claimed.job_type == "send_fcm_push_v1" else None
+        settlement_claim = claimed if map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
         # Process claimed job
         try:
             if claimed.job_type == "myprofile_latest_refresh_v1":
@@ -3836,7 +3774,7 @@ async def _worker_loop() -> None:
                             delay_seconds=1,
                         )
                 logger.info("job done. key=%s type=%s user=%s res=%s", claimed.job_key, claimed.job_type, claimed.user_id, res)
-            elif claimed.job_type == _DEEP_INSIGHT_RECORD_ASSESSMENT_JOB:
+            elif claimed.job_type == DEEP_INSIGHT_RECORD_ASSESSMENT_JOB:
                 status = await _run_deep_insight_record_assessment(claimed)
                 logger.info("DeepInsight record assessment %s", status)
             elif claimed.job_type == "snapshot_generate_v1":
@@ -4501,7 +4439,7 @@ async def _worker_loop() -> None:
                     claimed.user_id,
                     insp_res,
                 )
-            elif claimed.job_type in _RETIRED_EMOTION_REPORT_JOBS:
+            elif claimed.job_type in RETIRED_EMOTION_REPORT_JOBS:
                 done = await mark_done_if_unchanged(
                     job_key=claimed.job_key,
                     worker_id=worker_id,
@@ -4516,6 +4454,24 @@ async def _worker_loop() -> None:
                     )
                 else:
                     logger.info("Retired emotion report job settled. key=%s type=%s", claimed.job_key, claimed.job_type)
+
+            elif claimed.job_type == WEB_PUSH_JOB_TYPE:
+                result = await deliver_web_push_job(claimed.user_id, claimed.payload or {})
+                done = await mark_done_if_unchanged(
+                    job_key=claimed.job_key,
+                    worker_id=worker_id,
+                    expected_updated_at=claimed.updated_at,
+                    claim=claimed,
+                )
+                if not done:
+                    await requeue(
+                        job_key=claimed.job_key,
+                        worker_id=worker_id,
+                        error="updated_while_running",
+                        delay_seconds=1,
+                        claim=claimed,
+                    )
+                logger.info("Web Push job settled. result=%s", result)
 
             elif claimed.job_type == "send_fcm_push_v1":
                 push_res = await _handle_send_fcm_push_v1(

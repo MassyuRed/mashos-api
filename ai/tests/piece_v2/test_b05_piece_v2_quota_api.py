@@ -80,8 +80,8 @@ def _error(response, status, code):
 
 
 @pytest.mark.parametrize('tier,count,limit,remaining,can_save', [
-    ('free', 0, 5, 5, True), ('free', 5, 5, 0, False),
-    ('plus', 29, 30, 1, True), ('plus', 31, 30, 0, False),
+    ('free', 0, 5, 5, True), ('free', 5, 5, 0, False), ('free', 6, 5, 0, False),
+    ('plus', 29, 30, 1, True), ('plus', 30, 30, 0, False), ('plus', 31, 30, 0, False),
     ('premium', 10000, None, None, True)])
 def test_quota_returns_exact_save_contract_with_only_preview_enabled(harness, tier, count, limit, remaining, can_save):
     call, state = harness
@@ -95,10 +95,12 @@ def test_quota_returns_exact_save_contract_with_only_preview_enabled(harness, ti
 
 
 @pytest.mark.parametrize('tier,count,header,limit,remaining,can_save', [
+    ('free', 2, '1', 5, 3, True),
     ('free', 8, '1', 5, 0, False),
     ('free', 8, '2', None, None, True),
     ('plus', 31, '1', None, None, True),
     ('plus', 31, '2', None, None, True),
+    ('premium', 40, '1', None, None, True),
     ('premium', 40, '2', None, None, True),
 ])
 def test_image_quota_version_preserves_usage_and_negotiates_unlimited_display(
@@ -110,6 +112,23 @@ def test_image_quota_version_preserves_usage_and_negotiates_unlimited_display(
     assert response.json() == {'contract_version': 'piece.quota_consumption.v1',
         'subscription_tier': tier, 'month_key': '2026-10', 'save_limit': limit,
         'saved_count': count, 'remaining_count': remaining, 'can_save': can_save}
+
+
+@pytest.mark.parametrize('versions', [('',), ('3',), ('1, 2',), ('2', '2'), ('1', '2')])
+@pytest.mark.parametrize('tier,limit', [('free', 5), ('plus', 30), ('premium', None)])
+def test_ambiguous_quota_headers_preserve_original_display(harness, versions, tier, limit):
+    call, state = harness
+    state['snapshot'].update(subscription_tier=tier, saved_count=31)
+    headers = [('Authorization', 'Bearer synthetic-owner')]
+    headers.extend(('X-Piece-Image-Quota', version) for version in versions)
+    response = call(headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {
+        'contract_version': 'piece.quota_consumption.v1', 'subscription_tier': tier,
+        'month_key': '2026-10', 'saved_count': 31, 'save_limit': limit,
+        'remaining_count': None if limit is None else 0, 'can_save': limit is None,
+    }
+    assert len(state['calls']) == 1
 
 
 def test_quota_reads_current_plan_and_usage_on_every_call(harness):

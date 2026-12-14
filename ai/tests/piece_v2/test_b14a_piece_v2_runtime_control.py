@@ -119,13 +119,13 @@ def wire(monkeypatch):
              'before_source_return': None, 'before_rpc': None, 'after_rpc': None,
              'verified': OWNER, 'preview': {'piece_text': 'Synthetic gate-only preview.'}}
     import supabase_client
-    from datetime import datetime, timezone
-    from piece_v2_quota import project_piece_quota, project_piece_plan_capabilities
+    from piece_v2_quota import project_piece_plan_capabilities
     from piece_v2_visual import build_visual_recipe
     state['quota_calls'] = 0
     state['preview'].update(format_type='short_essay',
-        quota=project_piece_quota(server_tier='free', saved_count=0,
-        server_now=datetime(2026, 10, 10, tzinfo=timezone.utc)),
+        # This fixture models the original HTTP response without a version header.
+        quota=dict(contract_version='piece.quota_consumption.v1', subscription_tier='free',
+                   month_key='2026-10', save_limit=5, saved_count=0, remaining_count=5, can_save=True),
         renderer_version='synthetic-renderer.v1',
         visual_recipe=build_visual_recipe('short_essay', tier='free', language='en'),
         plan_capabilities=project_piece_plan_capabilities(server_tier='free'))

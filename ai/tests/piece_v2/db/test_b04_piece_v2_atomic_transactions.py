@@ -390,16 +390,19 @@ def test_b04_native_preview_expiring_during_month_lock_wait(database):
     assert conn.execute('SELECT lifecycle_status FROM public.piece_records').fetchone()==('preview_draft',)
 
 
-@pytest.mark.parametrize('tier,count,limit,remaining,can_save', [
-    ('free',0,5,5,True),('free',5,5,0,False),('free',6,5,0,False),
-    ('plus',29,30,1,True),('plus',30,30,0,False),('premium',100,None,None,True),
-    ('unknown',5,5,0,False),
+@pytest.mark.parametrize('tier,count', [
+    ('free', 0), ('free', 5), ('free', 6), ('plus', 29), ('plus', 30),
+    ('premium', 100), ('unknown', 5),
 ])
-def test_b04_quota_projection(tier,count,limit,remaining,can_save):
+def test_b04_quota_projection(tier, count):
+    # The image ledger survives legacy display limits. The HTTP tests cover
+    # the previous limits for clients without the current version header.
     value=project_piece_quota(server_tier=tier,saved_count=count,
                              server_now=datetime(2026,9,30,15,tzinfo=timezone.utc))
     assert value['month_key']=='2026-10'
-    assert (value['save_limit'],value['remaining_count'],value['can_save'])==(limit,remaining,can_save)
+    assert value['subscription_tier'] == ('free' if tier == 'unknown' else tier)
+    assert value['saved_count'] == count
+    assert (value['save_limit'], value['remaining_count'], value['can_save']) == (None, None, True)
     assert set(value)=={'contract_version','subscription_tier','month_key','save_limit','saved_count','remaining_count','can_save'}
     before=project_piece_quota(server_tier=tier,saved_count=count,
         server_now=datetime(2026,9,30,14,59,59,tzinfo=timezone.utc))

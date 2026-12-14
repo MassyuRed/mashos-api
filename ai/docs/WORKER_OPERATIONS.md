@@ -1,6 +1,6 @@
 # ASTOR Worker Operations
 
-対象: Cocolon 新国家システム / 高負荷・処理速度対策
+Emlis の API とワーカーは[同じソース](../../ARCHITECTURE.md)の同じコミットから別々に起動します。
 
 この資料は、API process に重い後続処理を抱え込ませず、ASTOR worker を最大活用するための運用メモです。
 
@@ -9,7 +9,7 @@
 高負荷時は、API service と worker service を分けます。
 
 - API service: `/emotion/submit` などの即時応答、保存、enqueue
-- Worker service: snapshot / analysis / ranking / summary / inspection / FCM通知送信 などの後続処理
+- Worker service: snapshot / analysis / 全体感情集計 / summary / inspection / FCM・Web通知送信 などの後続処理
 - DB: `astor_jobs` queue と成果物保存
 
 API service で必ず有効化する環境変数:
@@ -51,11 +51,15 @@ ASTOR_WORKER_LOG_LEVEL=INFO
 |---|---|
 | `all` | 全jobを処理する通常worker |
 | `core` | myprofile / snapshot / account / feed / global summary / ranking refresh |
-| `analysis` | 感情分析・自己構造分析・report生成など重い生成系 |
+| `analysis` | 感情分析・自己構造分析・記録をふりかえる問いの判定 |
 | `inspect` | 生成物inspection / publish gate系 |
-| `ranking` | ranking refresh / inspect |
+| `ranking` | 全体感情の集計と検査 |
 | `summary` | account / friend feed / global summary |
-| `notification` | FCM push 送信専用。token解決とFirebase外部通信をAPIから切り離す |
+| `notification` | アプリの FCM とブラウザーの Web Push |
+
+処理の一覧は [astor_job_types.py](../services/ai_inference/astor_job_types.py) で管理します。旧文章レポートのジョブ名は残った処理を終了するために受け取ります。新しい旧レポートは生成しません。
+
+稼働確認の対象には Web Push と記録からの問いの判定も含まれます。既存の手動復旧の範囲を保つため、この2種類の手動再登録は対象を `--job-types` で明示した場合に限ります。
 
 初期運用では `all` を1本で十分です。queue滞留が出たら、profile分割してworkerを増やします。
 
@@ -217,7 +221,7 @@ Worker service:
 
 ## 10. FCM通知専用queue
 
-感情入力通知やレポート配布通知は、API / cron が直接 Firebase へ送らず、`astor_jobs` に `send_fcm_push_v1` としてenqueueします。
+アプリの感情通知などは、API / cron が直接 Firebase へ送らず、`astor_jobs` に `send_fcm_push_v1` としてenqueueします。
 
 ```text
 API / cron

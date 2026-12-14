@@ -19,7 +19,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from supabase_client import sb_post_rpc
 
-WEB_PUSH_JOB_TYPE = "send_web_push_v1"
 EVENT_TYPES = {
     "emotion_log",
     "follow_request",

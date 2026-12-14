@@ -104,13 +104,23 @@ def _response(value: dict, status: int = 200) -> JSONResponse:
 
 
 def _piece_quota_display(request: Request, quota: dict) -> dict:
-    # Preserve the historical display for older previews. The requested
-    # response version does not participate in image-use admission.
-    quota_version = request.headers.getlist('x-piece-image-quota')
-    if (quota_version == ['2']
-            or (quota_version == ['1'] and quota['subscription_tier'] == 'plus')):
-        return dict(quota, save_limit=None, remaining_count=None, can_save=True)
-    return quota
+    """Render legacy counts only on the wire. They never authorize image use."""
+    versions = request.headers.getlist('x-piece-image-quota')
+    if versions == ['2']:
+        return quota
+
+    # Version 1 removed the Plus limit. Missing, unknown or repeated headers
+    # retain the original client display, including its Plus limit.
+    tier = quota['subscription_tier']
+    if tier == 'free':
+        limit = 5
+    elif tier == 'plus' and versions != ['1']:
+        limit = 30
+    else:
+        return quota
+    count = quota['saved_count']
+    return dict(quota, save_limit=limit, remaining_count=max(0, limit - count),
+                can_save=count < limit)
 
 
 class _OperationFeatures:

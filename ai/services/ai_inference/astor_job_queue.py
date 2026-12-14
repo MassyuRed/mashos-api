@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from astor_job_types import PUSH_JOB_TYPES
 from analysis_job_progress import MapJobClaimChanged, MapJobClaimUnavailable
 from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_patch, sb_post_rpc
 
@@ -478,7 +479,7 @@ def _map_claim_params(job: AstorJob) -> Dict[str, str]:
 
 
 def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
-    if job.job_type != "send_fcm_push_v1":
+    if job.job_type not in PUSH_JOB_TYPES:
         return _map_claim_params(job)
     if not job.worker_id or job.attempts < 1 or not job.started_at or not job.updated_at:
         raise MapJobClaimUnavailable("push_claim_incomplete")

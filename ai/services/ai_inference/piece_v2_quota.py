@@ -1,20 +1,18 @@
-"""Piece v2 body-free quota read/projection, NOT terminal save admission.
+"""Piece image usage for all current plans.
 
-The atomic SQL owner re-reads profiles and the ledger under locks. This pure
-projection consumes a server-read count and aware server time; it neither reads
-old published rows nor writes quota. The HTTP owner supplies authenticated
-identity and the existing guarded service-role RPC transport.
+Image exports are unlimited. Keep the server-provided usage count and month
+for existing clients. Ownership, version checks and idempotency remain in SQL.
+Older response formats are rendered only at the HTTP boundary.
 """
 from __future__ import annotations
 
 from datetime import datetime
-from types import MappingProxyType
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from piece_v2_contract import PieceContractError
 
-SAVE_LIMITS = MappingProxyType({'free': 5, 'plus': 30, 'premium': None})
+_PLAN_TIERS = frozenset({'free', 'plus', 'premium'})
 _JST = ZoneInfo('Asia/Tokyo')
 
 
@@ -23,16 +21,15 @@ def project_piece_quota(*, server_tier: str, saved_count: int, server_now: datet
         raise PieceContractError('PIECE_REQUEST_INVALID', 'quota_count')
     if not isinstance(server_now, datetime) or server_now.utcoffset() is None:
         raise PieceContractError('PIECE_REQUEST_INVALID', 'server_time')
-    tier = server_tier if isinstance(server_tier, str) and server_tier in SAVE_LIMITS else 'free'
-    limit = SAVE_LIMITS[tier]
+    tier = server_tier if isinstance(server_tier, str) and server_tier in _PLAN_TIERS else 'free'
     return {
         'contract_version': 'piece.quota_consumption.v1',
         'subscription_tier': tier,
         'month_key': server_now.astimezone(_JST).strftime('%Y-%m'),
-        'save_limit': limit,
+        'save_limit': None,
         'saved_count': saved_count,
-        'remaining_count': None if limit is None else max(0, limit - saved_count),
-        'can_save': limit is None or saved_count < limit,
+        'remaining_count': None,
+        'can_save': True,
     }
 
 
@@ -55,7 +52,7 @@ async def read_piece_quota(*, authenticated_user_id: str, post_rpc) -> dict:
         if (type(value) is not dict
                 or set(value) != {'subscription_tier', 'saved_count', 'server_now'}
                 or type(value['subscription_tier']) is not str
-                or value['subscription_tier'] not in SAVE_LIMITS
+                or value['subscription_tier'] not in _PLAN_TIERS
                 or type(value['saved_count']) is not int
                 or not 0 <= value['saved_count'] <= 9223372036854775807
                 or type(value['server_now']) is not str
@@ -87,7 +84,7 @@ def project_piece_plan_capabilities(*, server_tier: str, expanded_palette: bool 
     Neither this table nor quota.can_save authorizes a feature or a mutation.
     Return fresh lists so the response cannot mutate the plan definition.
     """
-    if type(server_tier) is not str or server_tier not in SAVE_LIMITS:
+    if type(server_tier) is not str or server_tier not in _PLAN_TIERS:
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
     from piece_v2_visual import (ACCENT_STYLES, BACKGROUND_STYLES, BODY_LAYOUT_OPTIONS, CURRENT_ASPECT_RATIO,
                                 CURRENT_PLUS_TEXT_SIZES, CURRENT_TEXT_SIZES, DECORATED_BACKGROUND_STYLES,
