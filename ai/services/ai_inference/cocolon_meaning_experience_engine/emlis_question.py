@@ -9,6 +9,7 @@ from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
 from emlis_ai_grounded_observation_plan import (
     build_final_stage1_grounded_observation_plan,
     _source_independent_performed_action,
+    _source_operator_owner_scope_is_bound,
     _source_prefix_opens_report,
     _source_self_appraisal, _source_self_appraisal_parts,
     _source_initial_personal_meaning_from_resolver,
@@ -761,12 +762,19 @@ def _next_received_reaction(nucleus, event, source, source_spans, source_positio
     return first, following, bound
 
 
-_EXPLICIT_OPEN_EXPERIENCE_REASON = re.compile(
-    r"(?:その(?:理由|わけ|決め手)(?:は|が)|(?:なぜ|どうして)"
-    r"(?:なのか|(?P<action>そうした)のか|(?P<feeling>そう感じた)のか)(?:は|が)?)[、，,]?[ \t　]*"
-    r"(?:(?:私|わたし|自分|僕|ぼく|俺|おれ)(?:でも|にも|には))?(?:まだ|よく|はっきり){0,2}"
-    r"(?:分かりません|わかりません|分からない|わからない)(?:です)?"
-)
+def _open_experience_reason_pattern(feeling):
+    return re.compile(
+        r"(?:その(?:理由|わけ|決め手)(?:は|が)|(?:なぜ|どうして)"
+        rf"(?:なのか|(?P<action>そうした)のか|(?P<feeling>{feeling})のか)(?:は|が)?)[、，,]?[ \t　]*"
+        r"(?:(?:私|わたし|自分|僕|ぼく|俺|おれ)(?:でも|にも|には))?(?:まだ|よく|はっきり){0,2}"
+        r"(?:分かりません|わかりません|分からない|わからない)(?:です)?"
+    )
+
+
+# The reply repair uses the original, narrower contract. A present-tense
+# question does not authorize the repair to rewrite an observation.
+_EXPLICIT_OPEN_EXPERIENCE_REASON = _open_experience_reason_pattern('そう感じた')
+_QUESTION_OPEN_EXPERIENCE_REASON = _open_experience_reason_pattern('そう感じ[たる]')
 _WRITTEN_EXPERIENCE_CAUSE = re.compile(
     r"(?:理由|わけ|決め手)(?:は|が)|(?:から|ので|ため)[、，,]|(?:た|だ|ない)(?:から|ので)|"
     r"(?:おかげ|せい)で|だから|そのため"
@@ -778,7 +786,7 @@ _REPORTED_OR_HYPOTHETICAL_EXPERIENCE = re.compile(
 
 def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, respect_control):
     """Ask about a written experience or choice whose author left its reason open."""
-    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _past_forms
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR, _SELF, _past_forms
 
     if respect_control and thread.answers:
         return None
@@ -792,9 +800,9 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
     if len(spans) < 2:
         return None
     scene, uncertainty = spans[-2:]
-    open_reason = _EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
+    open_reason = _QUESTION_OPEN_EXPERIENCE_REASON.fullmatch(uncertainty.raw_text)
     if (not open_reason
-            or any(_EXPLICIT_OPEN_EXPERIENCE_REASON.fullmatch(span.raw_text) for span in spans[:-1])
+            or any(_QUESTION_OPEN_EXPERIENCE_REASON.fullmatch(span.raw_text) for span in spans[:-1])
             or memo[uncertainty.end_index:].strip('。．.！! \t　\r\n')
             or not re.fullmatch(r'[。．.]\s*', memo[scene.end_index:uncertainty.start_index])
             or not 2 <= len(scene.raw_text) <= 74
@@ -823,6 +831,20 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
     if (not (feeling or choice) or (open_reason['action'] and not choice)
             or (open_reason['feeling'] and not feeling)):
         return None
+    if open_reason['feeling'] == 'そう感じる':
+        # The SELF in "私にも分からない" owns the uncertainty only.
+        # Separately prove the feeling's owner, retaining modifiers like
+        # 何となく (whose final なく is not a negated feeling).
+        frame = experienced.semantic_frame
+        predicate = _SELF.sub('', scene.raw_text, count=1)
+        predicate = re.sub(r'^(?:何となく|なんとなく|何だか|なんだか)[、，, ]*', '', predicate)
+        if (frame.time_scope not in {'current_input', 'present', 'continuing'}
+                or (len(spans) > 2 and not _SELF.match(scene.raw_text))
+                or 'operator:cause' in frame.attribute_codes or _NONFACT.search(scene.raw_text)
+                or not (_UNEXPLAINED_FEELING.fullmatch(predicate)
+                        or ('operator:negation' not in frame.attribute_codes
+                            and _source_operator_owner_scope_is_bound(scene.raw_text)))):
+            return None
     action = fields.get('memo_action', '').strip().rstrip('。．.')
     if action:
         other = tuple(row for row in plan.nuclei if 'memo_action' in row.source_fields)
@@ -839,9 +861,11 @@ def _explicit_experience_reason_candidate(thread, plan, *, parent_request_id, re
     decision = EmlisQuestionDecisionV1('ASK', target, PERSONAL_EXPERIENCE_REASON, evidence,
         'personal_experience_reason', affected, affected,
         control.asked_target_refs if respect_control else (), 'source_bound_experience_reason_explicitly_open')
+    # Keep the author's tense when explicit, including an ongoing feeling.
+    trigger = open_reason['feeling'] or ('そう感じた' if feeling else 'そうした')
     return decision, EmlisClarificationV1(identity('emlis-question', thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
-        f'「{scene.raw_text}」と書かれていますが、{"そう感じた" if feeling else "そうした"}きっかけに心当たりはありますか？')
+        f'「{scene.raw_text}」と書かれていますが、{trigger}きっかけに心当たりはありますか？')
 
 
 # The speaker can report an event and its effect in one sentence, or write

@@ -739,6 +739,88 @@ def test_plus_asks_about_an_explicitly_open_experience_reason(
         assert run(owner.get(user, parent)) == completed
 
 
+CURRENT_REASON = '少し怖い。なぜそう感じるのか、私にもよく分からない。'
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('memo,trigger,skip', [
+    (CURRENT_REASON, 'そう感じる', False),
+    ('何となく寂しい。なぜそう感じるのかは分からない。', 'そう感じる', False),
+    ('私は今もずっと怖い。どうしてそう感じるのか自分でも分かりません。', 'そう感じる', True),
+    ('少し怖い。なぜそう感じたのか、私にもよく分からない。', 'そう感じた', False),
+])
+def test_open_feeling_reason_keeps_the_authors_tense_across_restart(
+        natural_questions, monkeypatch, tier, memo, trigger, skip):
+    user, parent, _, calls = natural_questions(tier=tier, memo=memo)
+    scene = memo.split('。')[0]
+    explanation = '誰もいないからです。'
+    received = '誰もいないからなんですね。'
+    unresolved = '今もずっと怖くて、どうしてそう感じるのかは分からないんですね。'
+
+    async def provider(material):
+        data = json.loads(material.material_json)
+        calls.append(data)
+        return NaturalReply(received if data['current_answers'] else unresolved,
+                            'synthetic-single-provider', material.source_prefix_ref)
+
+    owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    opened = run(owner.start(user, parent))
+    assert opened['issued_count'] == 1 and opened['current_observation'] is None
+    question = opened['pending_question']
+    assert question['text'] == f'「{scene}」と書かれていますが、{trigger}きっかけに心当たりはありますか？'
+    restarted = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True)
+    assert run(restarted.get(user, parent)) == run(restarted.start(user, parent)) == opened
+    assert not calls
+    if skip:
+        closed = run(restarted.action(user, opened['thread_id'], action='skip',
+            expected_revision=opened['revision'], idempotency_key='skip-feeling-reason',
+            question_id=question['question_id']))
+        assert not any(event['kind'] == 'ANSWER' for event in closed['timeline'])
+        assert not closed['meaning_updated'] and not calls[0]['current_answers']
+    else:
+        closed = run(answer(restarted, user, opened, explanation))
+        entry, = [event for event in closed['timeline'] if event['kind'] == 'ANSWER']
+        assert (entry['question_id'], entry['text']) == (question['question_id'], explanation)
+        assert closed['meaning_updated']
+        snapshot = run(restarted.store.read(user, input_id=parent))
+        update, = [event['payload'] for event in snapshot['events'] if event['kind'] == 'MEANING_UPDATE']
+        prepared = prepare_emlis_meaning(_request(snapshot, checkpoint_ref=update['checkpoint_id']))
+        cause, = [row for row in build_updated_grounded_plan(prepared).relations if row.type == 'user_stated_cause']
+        assert cause.from_nucleus_id == prepared.accepted_nuclei[0].nucleus_id
+        assert cause.to_nucleus_id == prepared.thread.control.question_control_context.pending_question.decision.affected_meaning_refs[0]
+    assert (closed['state'], closed['issued_count'], closed['pending_question']) == ('COMPLETED', 1, None)
+    assert closed['current_observation']['text'] == (unresolved if skip else received)
+    assert run(owner.get(user, parent)) == closed and len(calls) == 1
+
+
+@pytest.mark.parametrize('tier,memo,action,enabled', [
+    ('free', CURRENT_REASON, '', True),
+    ('plus', CURRENT_REASON, '', False),
+    ('premium', '母は少し怖い。なぜそう感じるのか、私にもよく分からない。', '', True),
+    ('plus', '友人は「少し怖い」と話した。なぜそう感じるのかは分からない。', '', True),
+    ('premium', '祖父は今も怖い。なぜそう感じるのか、私にもよく分からない。', '', True),
+    ('plus', '太郎は悲しい。なぜそう感じるのかは分からない。', '', True),
+    ('plus', '私は悲しくない。なぜそう感じるのかは分からない。', '', True),
+    ('plus', 'もしそうなら怖い。なぜそう感じるのかは分からない。', '', True),
+    ('plus', '私は机を選んだ。なぜそう感じるのかは分からない。', '', True),
+    ('plus', '暗いから怖い。なぜそう感じるのかは分からない。', '', True),
+    ('plus', '暗いので怖い。なぜそう感じるのかは分からない。', '', True),
+    ('plus', '一人で歩くから怖い。なぜそう感じるのかは分からない。', '', True),
+    ('premium', CURRENT_REASON, '怖いのは、誰もいないからです。', True),
+])
+def test_present_feeling_question_requires_an_open_self_reason_and_paid_questions(
+        natural_questions, qdb, monkeypatch, tier, memo, action, enabled):
+    user, parent, service, calls = natural_questions(tier=tier, memo=memo, enabled=enabled)
+    assert 'code' not in qdb.query('update public.emotions set memo_action=$2 where id=$1', [parent, action])
+    # The opt-out switch belongs to the standalone runtime. The application
+    # uses the paid plan policy, independent of this legacy preference.
+    owner = (_active_application_owner(monkeypatch, service.natural_reply_source, 'paid', initial_follow=True)
+             if enabled else service)
+    result = run(owner.start(user, parent))
+    assert (result['state'], result['issued_count'], result['pending_question']) == ('COMPLETED', 0, None)
+    assert run(owner.get(user, parent)) == result and len(calls) == 1
+
+
 @pytest.mark.parametrize('tier,memo,action,expected', [
     ('plus', '研究会で初めてまとめ役を任された時、胸が高鳴りました。', '',
      '「まとめ役」と聞いて、どんなことをイメージしましたか？'),

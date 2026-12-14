@@ -1762,7 +1762,7 @@ async def _push_notify_followers_about_emotion(
 
             queued = await enqueue_user_push_notification_jobs(
                 recipient_user_ids=viewer_ids,
-                title="Cocolon",
+                title="Emlis",
                 body=body,
                 data={"type": "emotion_log", "target": "emotion_log"},
                 actor_user_id=owner_user_id,
@@ -1793,7 +1793,7 @@ async def _push_notify_followers_about_emotion(
     )
     targets = await _resolve_emotion_log_push_targets(current)
     if targets:
-        await _send_emotion_log_push(targets=targets, title="Cocolon", body=body, send=_send_fcm_push)
+        await _send_emotion_log_push(targets=targets, title="Emlis", body=body, send=_send_fcm_push)
 
 async def _insert_emotion_log_feed_rows(
     *,

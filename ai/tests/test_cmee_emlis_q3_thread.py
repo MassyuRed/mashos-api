@@ -5018,12 +5018,11 @@ def test_feeling_reason_self_saved_body_survives_restart(qdb, qcase, monkeypatch
     dto = run(service.start(user, parent))
     assert expected in dto['current_observation']['text']
     questions = [e for e in dto['timeline'] if e['kind'] == 'QUESTION']
-    # A paid clarification is available for the explicit "その理由" link.
-    # The present-tense "なぜそう感じるのか" is outside that question scope.
-    if tier != 'free' and 'その理由は' in memo:
+    if tier != 'free':
         assert (dto['state'], dto['body_state'], dto['issued_count']) == ('AWAITING_ANSWER', 'PRE_QUESTION', 1)
         assert questions == [dto['pending_question']]
-        assert questions[0]['text'] == '「少し怖い」と書かれていますが、そう感じたきっかけに心当たりはありますか？'
+        trigger = 'そう感じる' if 'なぜそう感じるのか' in memo else 'そう感じた'
+        assert questions[0]['text'] == f'「少し怖い」と書かれていますが、{trigger}きっかけに心当たりはありますか？'
     else:
         assert (dto['state'], dto['body_state'], dto['issued_count']) == ('COMPLETED', 'FINAL', 0)
         assert dto['pending_question'] is None and not questions

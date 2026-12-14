@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 
@@ -260,3 +262,76 @@ def test_subscription_bootstrap_keeps_sales_closed_without_an_active_setting(
     assert body["plans"]["premium"]["visible"] is False
     assert body["policy"]["restore_enabled"] is True
     assert body["policy"]["manage_enabled"] is True
+
+
+def test_subscription_bootstrap_overlaps_reads_and_refreshes_all_sources(client, monkeypatch):
+    import api_subscription as subscription_module
+    import subscription_bootstrap_store as catalog
+
+    started = []
+    started_counts_at_completion = []
+
+    async def fetch_rows(table, *, params):
+        started.append(table)
+        # Let all reads start and settings finish last, without timing the test.
+        await asyncio.sleep(0)
+        if table == catalog.SETTINGS_TABLE:
+            await asyncio.sleep(0)
+        started_counts_at_completion.append(len(started))
+        return rows[table]
+
+    monkeypatch.setattr(catalog, "_fetch_rows", fetch_rows)
+    monkeypatch.setattr(subscription_module, "is_ios_verification_configured", lambda: True)
+
+    for enabled, version, price in [(True, "v1", "月額680円"), (False, "v2", "月額700円")]:
+        started.clear()
+        started_counts_at_completion.clear()
+        url = f"https://example.com/support/{version}"
+        product = f"plus.{version}"
+        rows = {
+            catalog.SETTINGS_TABLE: [{"sales_enabled": enabled, "ios_sales_enabled": True, "support_url": url}],
+            catalog.PLAN_TABLE: [{"plan_code": "plus", "price_label": price, "purchasable": True}],
+            catalog.ALIASES_TABLE: [{
+                "plan_code": "plus", "platform": "ios", "store_product_id": product, "is_purchase_default": True,
+            }],
+        }
+        response = client.get("/subscription/bootstrap", headers={"X-Platform": "ios"})
+
+        assert response.status_code == 200, response.text
+        assert sorted(started) == sorted(rows)
+        assert started_counts_at_completion == [3, 3, 3]
+        body = response.json()
+        assert body["client_sales_enabled"] is enabled
+        assert body["links"]["support_url"] == url
+        plus = body["plans"]["plus"]
+        assert plus["purchasable"] is enabled
+        assert plus["price_label"] == price
+        assert plus["purchase_product_id"]["ios"] == product
+
+
+def test_subscription_bootstrap_official_links_and_per_field_overrides(client, monkeypatch):
+    import subscription_bootstrap_store as catalog
+
+    for field in ("TERMS", "PRIVACY", "SUPPORT"):
+        for prefix in ("COCOLON_SUBSCRIPTION", "EXPO_PUBLIC"):
+            monkeypatch.delenv(f"{prefix}_{field}_URL", raising=False)
+
+    async def no_settings(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(catalog, "_fetch_rows", no_settings)
+    response = client.get("/subscription/bootstrap")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["sales_enabled"] is False
+    for key in ("terms", "privacy", "support"):
+        assert body["links"][f"{key}_url"] == f"https://emlis.app/{key}"
+
+    monkeypatch.setenv("EXPO_PUBLIC_TERMS_URL", "https://example.com/app")
+    monkeypatch.setenv("EXPO_PUBLIC_PRIVACY_URL", "https://example.com/app-privacy")
+    monkeypatch.setenv("COCOLON_SUBSCRIPTION_PRIVACY_URL", "https://example.com/server")
+    merged = catalog._merge_settings({"support_url": " ", "privacy_url": None})
+    assert merged["terms_url"] == "https://example.com/app"
+    assert merged["privacy_url"] == "https://example.com/server"
+    assert merged["support_url"] == "https://emlis.app/support"
+    assert catalog._merge_settings({"terms_url": "https://example.com/runtime"})["terms_url"] == "https://example.com/runtime"

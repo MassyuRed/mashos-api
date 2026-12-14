@@ -345,11 +345,7 @@ def _build_warnings(snapshot: Dict[str, Any]) -> List[str]:
         warnings.append("Android package name が未設定です。Google Play 検証は動作しません。")
     if not android.get("plus_product_ids"):
         warnings.append("Android Plus product ID が未設定です。Google Play Console の subscription ID と突合できません。")
-    if not frontend.get("EXPO_PUBLIC_TERMS_URL"):
-        warnings.append("EXPO_PUBLIC_TERMS_URL が未設定です。申込画面の利用規約導線を確認してください。")
-    if not frontend.get("EXPO_PUBLIC_PRIVACY_URL"):
-        warnings.append("EXPO_PUBLIC_PRIVACY_URL が未設定です。申込画面のプライバシーポリシー導線を確認してください。")
-
+    # Legal links are optional overrides. The bootstrap audit checks the resolved URLs.
     frontend_android_pkg = frontend.get("EXPO_PUBLIC_ANDROID_PACKAGE_NAME")
     backend_android_pkg = android.get("package_name")
     if frontend_android_pkg and backend_android_pkg and frontend_android_pkg != backend_android_pkg:

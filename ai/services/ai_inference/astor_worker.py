@@ -3337,7 +3337,7 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     push_enabled state and to avoid storing tokens in astor_jobs.
     """
     body = str((payload or {}).get("body") or "").strip()
-    title = str((payload or {}).get("title") or "Cocolon").strip() or "Cocolon"
+    title = str((payload or {}).get("title") or "Emlis").strip() or "Emlis"
     if not body:
         return {"status": "skipped_empty_body", "user_id": str(user_id or "").strip()}
 

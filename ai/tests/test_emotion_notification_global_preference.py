@@ -162,6 +162,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             packet = enqueue_job.await_args.kwargs
             assert packet["job_type"] == "send_fcm_push_v1"
             assert packet["payload"]["recipient_user_ids"] == [BOB]
+            assert packet["payload"]["title"] == "Emlis"
             assert packet["payload"]["event_type"] == "emotion_log"
             assert packet["payload"]["data"] == {"type": "emotion_log", "target": "emotion_log"}
 
@@ -182,6 +183,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             assert push_send.await_args.kwargs["data"] == {
                 "type": "emotion_log", "target": "emotion_log", "user_id": BOB,
             }
+            assert push_send.await_args.kwargs["title"] == "Emlis"
             assert "喜び" in push_send.await_args.kwargs["body"]
 
             # A shared token outside the selected queue chunk must block native delivery.

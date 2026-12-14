@@ -1318,7 +1318,7 @@ def _build_report_distribution_push_payload(bundle_rows: List[Dict[str, Any]], *
         if label not in unique_labels:
             unique_labels.append(label)
 
-    title = "Cocolon"
+    title = "Emlis"
     body = "新しいレポートが届きました"
     open_mode = "home"
     report_type = ""
@@ -1386,7 +1386,7 @@ async def _send_report_distribution_bundle_push(
             else:
                 send_result = await _send_fcm_push(
                     tokens=[token],
-                    title=str(payload.get("title") or "Cocolon"),
+                    title=str(payload.get("title") or "Emlis"),
                     body=str(payload.get("body") or "新しいレポートが届きました"),
                     data=data_payload,
                 )

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -362,11 +363,21 @@ async def _fetch_alias_rows() -> list[Dict[str, Any]]:
     )
 
 
+async def _fetch_bootstrap_rows() -> tuple[Optional[Dict[str, Any]], list[Dict[str, Any]], list[Dict[str, Any]]]:
+    # Overlap independent reads within this request only. Sales and product IDs can change at any time.
+    settings, plans, aliases = await asyncio.gather(
+        _fetch_runtime_settings(),
+        _fetch_plan_catalog_rows(),
+        _fetch_alias_rows(),
+    )
+    return settings, plans, aliases
+
+
 def _default_links() -> Dict[str, Optional[str]]:
     return {
-        "terms_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_TERMS_URL", "EXPO_PUBLIC_TERMS_URL")),
-        "privacy_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_PRIVACY_URL", "EXPO_PUBLIC_PRIVACY_URL")),
-        "support_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_SUPPORT_URL", "EXPO_PUBLIC_SUPPORT_URL")),
+        "terms_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_TERMS_URL", "EXPO_PUBLIC_TERMS_URL")) or "https://emlis.app/terms",
+        "privacy_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_PRIVACY_URL", "EXPO_PUBLIC_PRIVACY_URL")) or "https://emlis.app/privacy",
+        "support_url": _string_or_none(_first_env("COCOLON_SUBSCRIPTION_SUPPORT_URL", "EXPO_PUBLIC_SUPPORT_URL")) or "https://emlis.app/support",
     }
 
 
@@ -652,9 +663,7 @@ def _plan_public(plan: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def build_subscription_bootstrap(*, client_meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    settings_row = await _fetch_runtime_settings()
-    plan_rows = await _fetch_plan_catalog_rows()
-    alias_rows = await _fetch_alias_rows()
+    settings_row, plan_rows, alias_rows = await _fetch_bootstrap_rows()
 
     settings = _merge_settings(settings_row)
     catalog = _apply_alias_rows(_merge_plan_catalog(plan_rows), alias_rows)
@@ -770,9 +779,7 @@ async def resolve_plan_code_for_purchase(
 
 
 async def audit_subscription_bootstrap_runtime() -> Dict[str, Any]:
-    settings_row = await _fetch_runtime_settings()
-    plan_rows = await _fetch_plan_catalog_rows()
-    alias_rows = await _fetch_alias_rows()
+    settings_row, plan_rows, alias_rows = await _fetch_bootstrap_rows()
     settings = _merge_settings(settings_row)
     catalog = _apply_alias_rows(_merge_plan_catalog(plan_rows), alias_rows)
 
