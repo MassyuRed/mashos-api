@@ -1094,13 +1094,17 @@ def test_legacy_refined_control_keeps_visual_save_reread_after_new_migration(
 
 def test_zero_answer_natural_control_still_reaches_same_saved_piece(
         natural_refined_db,monkeypatch):
-    from test_cmee_piece_request_saved_pipeline import _run_saved_request
+    from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
     memo='私は同僚に資料の確認を頼みました。'
     seen=_provider(monkeypatch,'original-control',[memo])
-    result=_run_saved_request(natural_refined_db,monkeypatch,dict(id='original-control',
+    # Disable questions explicitly: this is the original-only control.
+    state = _prepare_saved_request(natural_refined_db,monkeypatch,dict(id='original-control',
         created_at=natural_refined_db.query("select (now()-interval '5 seconds')::text as stamp")['rows'][0]['stamp'],
         memo=memo,memo_action='',category=['仕事'],emotions=['自己理解'],
-        emotion_details=[dict(type='自己理解',strength='medium')]),tier='premium')
+        emotion_details=[dict(type='自己理解',strength='medium')]),tier='premium',receive_questions=False)
+    assert state['initial_dto']['issued_count'] == 0
+    assert not state['initial_dto']['answer_saved']
+    result = _finish_saved_request(natural_refined_db, monkeypatch, state)
     assert len(seen)==1 and result['quota_consumptions']==1
     assert [x['role'] for x in seen[0]['prepared']['sources']]==['ORIGINAL_INPUT']
 
@@ -1252,3 +1256,44 @@ def test_first_person_setting_concern_survives_selected_piece(natural_refined_db
     result = _finish_refined_pipeline(natural_refined_db, monkeypatch, state, expected_blocks=blocks)
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['source_unchanged'] and result['emlis_unchanged'] and len(calls) == 2 and len(seen) == 1
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('stage', ['initial', 'answer', 'correction'])
+def test_private_appraisal_is_readable_but_cannot_be_issued_as_a_piece(
+        natural_refined_db, monkeypatch, tier, stage):
+    db = natural_refined_db
+    owner, parent = str(uuid4()), str(uuid4())
+    token = 'synthetic-private-appraisal'
+    _update(db, 'insert into auth.users values ($1)', [owner])
+    _update(db, 'insert into public.profiles values ($1,$2)', [owner, tier])
+    personal = '原稿が終わらなかった。僕はだめだと思った。'
+    memo = {'initial': personal, 'correction': '原稿を読み返した。', 'answer': ONE}[stage]
+    _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',"
+                "$3,'',array['仕事'],array['悲しみ'],$4::jsonb)",
+            [parent, owner, memo, json.dumps([dict(type='悲しみ', strength='strong')])])
+    _bind(db, monkeypatch, owner, token)
+    async def writer(material):
+        assert personal not in material.material_json
+        return NaturalReply('原稿を読み返したんですね。', 'synthetic-natural-provider', material.source_prefix_ref)
+    service = EmlisThreadService(runtime_profile=Q3_PROFILE, natural_reply_source=writer)
+    dto = run(service.start(owner, parent))
+    if stage == 'answer':
+        dto = run(answer_question(service, owner, dto, personal))
+    elif stage == 'correction':
+        dto = run(service.correct_interpretation(owner, dto['thread_id'],
+            target_event_id=dto['current_observation']['event_id'], target_text='原稿を読み返した',
+            explanation=personal, expected_revision=dto['revision'], idempotency_key='change-appraisal'))
+    assert dto['body_state'] == 'SAFETY' and '原稿が終わらなかった' in dto['current_observation']['text']
+    assert dto == run(service.get(owner, parent))
+    adapter = PieceSavedSourceAdapter()
+    with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+        run(adapter.resolve_original_source_ref('Bearer ' + token, parent))
+    if stage == 'answer':
+        answer_id, = [e['event_id'] for e in dto['timeline'] if e['kind'] == 'ANSWER']
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            run(adapter.resolve_refined_handoff('Bearer ' + token, parent, opted_in=True,
+                supplemental_answer_identity=answer_id))
+    if stage == 'correction':
+        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+            run(adapter.resolve_corrected_handoff('Bearer ' + token, parent))

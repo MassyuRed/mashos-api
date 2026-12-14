@@ -125,8 +125,11 @@ def corrected_case(natural_case, db, monkeypatch, *, operation='REVISE', tier='f
             timings = snapshot_request_metrics()
         finally:
             finish_request_metrics(request_metrics)
-        assert source_reads.count('emlis_thread_read') == 3
-        assert source_reads.count('emlis_thread_related_context') == 3
+        # Resolve once, then revalidate before the synchronous review. The
+        # issuer checks the source under lock, without a third network read.
+        assert source_reads == [
+            'piece_emlis_source_read_v2', 'emlis_thread_read', 'emlis_thread_related_context',
+        ] * 2
         assert timings['piece_preview_candidate_ms'] >= 0
         assert timings['piece_preview_review_ms'] >= 0
         if direct_feeling:

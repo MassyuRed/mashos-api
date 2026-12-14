@@ -52,7 +52,6 @@ import cocolon_meaning_experience_engine.emlis_stage1_composition as composition
 import cocolon_meaning_experience_engine.emlis_stage1_response as response
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
 import cocolon_meaning_experience_engine.source_kernel as source_kernel_module
-from tools.emlis_nls_v3_batch_run import load_validated_batch
 
 
 _AI_ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +165,7 @@ def _imported_roots(module: object) -> set[str]:
 class CMEENLSV3Batch001UnifiedStage1BridgeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        from tools.emlis_nls_v3_batch_run import load_validated_batch
         cls.rows, cls.manifest = load_validated_batch(
             _BATCH_PATH,
             _MANIFEST_PATH,

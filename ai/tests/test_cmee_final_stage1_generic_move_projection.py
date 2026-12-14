@@ -36,7 +36,13 @@ from cocolon_meaning_experience_engine.emlis_v1a import (
 import cocolon_meaning_experience_engine.emlis_stage1_response as response_owner
 import cocolon_meaning_experience_engine.contracts as contracts_owner
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
-from tools.emlis_nls_v3_batch_run import load_validated_batch
+
+
+def _read_validated_batch():
+    # The offline batch audit is needed by batch tests only. Importing
+    # surface helpers must not trigger a full repository scan.
+    from tools.emlis_nls_v3_batch_run import load_validated_batch
+    return load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
 
 
 _AI_ROOT = Path(__file__).resolve().parents[1]
@@ -829,7 +835,7 @@ class CMEEAnaphoricTopicOwnerTest(unittest.TestCase):
                               else "に目が留まり、それを大切に思っています", authored.text)
 
     def test_anaphoric_context_stays_visible_without_repeating_its_relation(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         exercised = 0
         for row in rows:
             if row["case_id"] not in _TYPED_RELATION_CLOSURE_CASE_IDS:
@@ -874,7 +880,7 @@ class CMEEAnaphoricTopicOwnerTest(unittest.TestCase):
         self.assertGreaterEqual(exercised, 2)
 
     def test_selected_noncollapse_governs_both_visible_objects_once(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         selected_ids = set(_TYPED_RELATION_CLOSURE_CASE_IDS + _REPRESENTATIVE_CASE_IDS)
         exercised = 0
         for row in rows:
@@ -2040,7 +2046,7 @@ class CMEEPastReportedWishTest(unittest.TestCase):
         ))
 
     def test_selected_past_wish_body_keeps_time_in_independent_inverse(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = 0
         for row in rows:
             inputs = _compile_inputs(row)
@@ -2115,7 +2121,7 @@ class CMEEPastReportedWishTest(unittest.TestCase):
     def test_past_wish_nominal_preserves_report_context_and_protection(self):
         # Use an actually selected explicit target from the unchanged loader.
         # A short synthetic input can leave this wish target unselected.
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         a = None
         for row in rows:
             inputs = _compile_inputs(row)
@@ -2442,7 +2448,7 @@ class CMEEPositiveFeelingProjectionTest(unittest.TestCase):
                 self.assertNotIn("operator:change", n.semantic_frame.attribute_codes)
 
     def test_selected_feeling_body_requires_same_target_in_independent_inverse(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = 0
         for row in rows:
             inputs = _compile_inputs(row)
@@ -2481,7 +2487,7 @@ class CMEEPositiveFeelingProjectionTest(unittest.TestCase):
         self.assertGreater(checked, 0)
 
     def test_result_body_cannot_discharge_change_duty_with_feeling(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         for row in rows:
             inputs = _compile_inputs(row)
             nuclei = {n.nucleus_id: n for n in inputs.grounded_plan.nuclei}
@@ -2597,7 +2603,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
                 ))
 
     def test_finite_plan_reaches_selected_body_and_independent_inverse(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = 0
         for row in rows:
             action = row["input"]["action_text"].rstrip("。 ")
@@ -2687,7 +2693,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
         ))
 
     def test_desired_object_time_correction_reaches_full_body_and_inverse(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = 0
         for row in rows:
             memo = next((part for part in row["input"]["thought_text"].split("。")
@@ -2744,7 +2750,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
                 self.assertEqual(replace(after, semantic_frame=before.semantic_frame), before)
 
     def test_visible_wish_and_postposed_focus_do_not_add_time(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = {"desire": 0, "postposed": 0}
         for row in rows:
             memo = row["input"]["thought_text"].rstrip("。 ")
@@ -2779,7 +2785,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
         self.assertGreater(checked["postposed"], 0)
 
     def test_unfinished_source_ellipsis_survives_body_and_inverse(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         checked = 0
         for row in rows:
             memo = row["input"]["thought_text"]
@@ -3087,7 +3093,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
         self.assertFalse(reception_owner.reception_action_is_performed(after))
 
     def test_past_action_pair_keeps_source_aspect_and_rejects_wrong_owner(self):
-        rows, _ = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _ = _read_validated_batch()
         inputs = _compile_inputs(next(row for row in rows if row["case_id"] == "nls3s_b001_0090"))
         projection, units = response_owner.compile_stage1_response(
             source=inputs.source, grounded_graph=inputs.graph,
@@ -3145,7 +3151,7 @@ class CMEESameNucleusActionStatusTest(unittest.TestCase):
 class CMEEFinalStage1GenericMoveProjectionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        rows, _manifest = load_validated_batch(_BATCH_PATH, _MANIFEST_PATH)
+        rows, _manifest = _read_validated_batch()
         rows_by_id = {str(row["case_id"]): row for row in rows}
         required_ids = (
             *_REPRESENTATIVE_CASE_IDS,

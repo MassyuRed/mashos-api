@@ -54,24 +54,31 @@ def test_mixed_answer_follow_retains_each_event_and_existing_feeling(positive,bu
     r=advance(advance(begin(),answers[0]),answers[1])
     out=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow=out.artifact.reception
-    first,second=follow.split('。')[:2]
-    retained_assertion(lambda: (follow.index('褒められた') < follow.index('誘われた') < follow.index('頼まれた')), "follow.index('褒められた') < follow.index('誘われた') < follow.index('頼まれた')")
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったこと' in first), "'褒められたのに嬉しくなかったこと' in first")
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in first), "'誘われたのに悲しかったこと' in first")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in follow), "'頼まれたのに寂しかったこと' in follow")
-    joy=second
-    weight=first
-    retained_assertion(lambda: (('褒められた' if positive_first else '誘われた') + 'ことについて' in joy), "('褒められた' if positive_first else '誘われた') + 'ことについて' in joy")
-    retained_assertion(lambda: (('嬉しかった' if '嬉しかった' in positive else '嬉しい') in joy), "('嬉しかった' if '嬉しかった' in positive else '嬉しい') in joy")
-    retained_assertion(lambda: (('その時に' if 'その時' in positive else '回答した時点で') in joy), "('その時に' if 'その時' in positive else '回答した時点で') in joy")
-    retained_assertion(lambda: ('気持ちを受け止めています' in joy and '小さくせず' not in joy), "'気持ちを受け止めています' in joy and '小さくせず' not in joy")
-    retained_assertion(lambda: (('その時の重さ' if '重かった' in burden else '回答した時点で怖くないこと') in weight), "('その時の重さ' if '重かった' in burden else '回答した時点で怖くないこと') in weight")
-    retained_assertion(lambda: ('小さくせずに受け止めています' in weight), "'小さくせずに受け止めています' in weight")
+    first, second = follow.removesuffix('。').split('。')
+    shared = positive_first and positive.startswith('今は')
+    joy, weight = (first, second) if shared else (second, first)
+    retained_assertion(lambda: follow.index('褒められた') < follow.index('誘われた') < follow.index('頼まれた'),
+                       'original event order')
+    when = 'その時は嬉しかった' if positive.startswith('その時は') else '回答した時点では嬉しい'
+    event = '褒められた' if positive_first else '誘われた'
+    anchor = '当時、褒められたことは、嬉しさにはつながらず、' if shared else event + 'ことについて、'
+    retained_assertion(lambda: joy == anchor + when + 'のですね', 'positive answer, event and time')
+    burden_time = 'その時は重かった' if burden.startswith('その時は') else '回答した時点では怖くない'
+    if positive_first:
+        original = '' if shared else '褒められたことは、嬉しさにはつながらなかったし、'
+        prefix = original + '誘われたのに、悲しかったし、'
+        following = ''
+    else:
+        prefix = '褒められたのに、嬉しくなかったし、'
+        following = '誘われたのに、悲しさを感じたし、'
+    retained_assertion(lambda: weight == prefix + burden_time + 'し、' + following + '頼まれたのに、寂しさを感じたのですね',
+                       'burden and all original reactions retain their events')
     p=prepare_emlis_meaning(r);plan=build_updated_grounded_plan(p)
     moves=plan.response_plan.human_reception_plan.moves
     positive_id = 'answer:s7' if positive_first else 'answer:s8'
     positive_move = next(m for m in moves if m.reception_act == 'recognize_lived_change')
-    burden_move = next(m for m in moves if m.reception_act == 'stay_with_current_burden')
+    burden_move, = (m for m in moves if m.reception_act == 'stay_with_current_burden'
+                    and 'nucleus:s3:reaction' in m.support_nucleus_ids)
     retained_assertion(lambda: (positive_move.target_nucleus_ids == (positive_id,)), 'positive_move.target_nucleus_ids == (positive_id,)')
     retained_assertion(lambda: ('nucleus:s3:reaction' in burden_move.support_nucleus_ids), "'nucleus:s3:reaction' in burden_move.support_nucleus_ids")
     retained_assertion(lambda: (('answer:s8' if positive_first else 'answer:s7') in burden_move.support_nucleus_ids), "('answer:s8' if positive_first else 'answer:s7') in burden_move.support_nucleus_ids")
@@ -79,16 +86,21 @@ def test_mixed_answer_follow_retains_each_event_and_existing_feeling(positive,bu
 
 
 @pytest.mark.parametrize('third,old,new',[
-    ('「重かった」ではなく「苦しかった」です。','重さ','苦しさ'),
-    ('「重かった」は誤りです。','重さ',None),
+    ('「重かった」ではなく「苦しかった」です。','重かった','苦しかった'),
+    ('「重かった」は誤りです。','重かった',None),
 ])
 @continue_assertions
 def test_mixed_answer_correction_or_withdrawal_keeps_the_other_answer(third,old,new):
     r=advance(advance(advance(begin(),'その時は重かった。'),'その時は嬉しかった。'),third)
     out=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (old not in out.artifact.text), 'old not in out.artifact.text')
-    retained_assertion(lambda: ('誘われたことについて、その時に嬉しかったという気持ち' in out.artifact.reception), "'誘われたことについて、その時に嬉しかったという気持ち' in out.artifact.reception")
-    if new is not None:retained_assertion(lambda: ('褒められたのに嬉しくなかったことと、その出来事へのその時の'+new in out.artifact.reception), "'褒められたのに嬉しくなかったことと、その出来事へのその時の' + new in out.artifact.reception")
+    retained_assertion(lambda: ('誘われたことについて、その時は嬉しかったのですね。' in out.artifact.reception), "'誘われたことについて、その時は嬉しかったのですね。' in out.artifact.reception")
+    if new is not None:
+        retained_assertion(lambda: '褒められたのに、嬉しくなかったし、その時は' + new + 'し、' in out.artifact.reception,
+                           'the correction belongs to the first event')
+    else:
+        retained_assertion(lambda: '褒められたことは、嬉しさにはつながらず' in out.artifact.reception,
+                           'withdrawal retains the original reaction')
 
 
 @continue_assertions
@@ -103,9 +115,9 @@ def test_mixed_answer_body_inverse_rejects_missing_swapped_and_changed_answers()
     retained_assertion(lambda: (passes(out.artifact.text)), 'passes(out.artifact.text)')
     follow=out.artifact.reception
     mutations=[follow.split('。',1)[1],
-        follow.replace('誘われたのに悲しかったことと、', ''),
-        follow.replace('誘われたのに悲しかったこと', '誘われたのに悲しいこと'),
-        follow.replace('その時の重さ','回答した時点の重さ'),
+        follow.replace('誘われたのに、悲しさを感じたし、', ''),
+        follow.replace('誘われたのに、悲しさを感じたし', '誘われたのに、悲しさを感じるし'),
+        follow.replace('その時は重かった','回答した時点では重かった'),
         follow.replace('嬉しかった','嬉しくなかった'),
         follow.replace('褒められた','TEMP').replace('誘われた','褒められた').replace('TEMP','誘われた')]
     for changed in mutations:
@@ -113,10 +125,10 @@ def test_mixed_answer_body_inverse_rejects_missing_swapped_and_changed_answers()
 
 
 @pytest.mark.parametrize('replacement',[
-    '回答した時点で嬉しかったという気持ち',
-    'その時に嬉しくなかったという気持ち',
-    '嬉しかったという気持ち',
-    '「その時に嬉しかったという気持ち」',
+    '回答した時点では嬉しかったのですね',
+    'その時は嬉しくなかったのですね',
+    '嬉しかったのですね',
+    '「その時は嬉しかったのですね」',
 ])
 @continue_assertions
 def test_positive_answer_time_and_source_are_checked_without_replay(replacement):
@@ -124,11 +136,23 @@ def test_positive_answer_time_and_source_are_checked_without_replay(replacement)
     plan=build_updated_grounded_plan(p);resolver=p.thread.resolver();projection=project_thread_meaning(p,plan)
     result=realize_emlis_thread_body(p)
     sentence=surface.build_grounded_sentence_plan(plan,resolver,recovery_stage='full')
-    body=result.artifact.text.replace('その時に嬉しかったという気持ち',replacement)
-    inverse=evaluate_grounded_surface_body_inverse(body=body.encode(),plan=plan,sentence_plan=sentence,
-        resolver=resolver,selected_subjective_input=projection.selected_reception)
+    body=result.artifact.text.replace('その時は嬉しかったのですね',replacement)
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    assert body != result.artifact.text
+    changed = result.artifact.reception.replace('その時は嬉しかったのですね', replacement)
+    with patch('emlis_ai_grounded_observation_gate.replay_source_grounded_human_reception_from_plan',
+               return_value=SimpleNamespace(text=changed)), patch(
+            'emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses',
+            side_effect=AssertionError('no replay')):
+        inverse=evaluate_grounded_surface_body_inverse(body=body.encode(),plan=plan,sentence_plan=sentence,
+            resolver=resolver,selected_subjective_input=projection.selected_reception)
     retained_assertion(lambda: (not inverse.passed), 'not inverse.passed')
-    retained_assertion(lambda: (any('positive_answer_source_time_missing' in reason for reason in inverse.failure_codes)), "any(('positive_answer_source_time_missing' in reason for reason in inverse.failure_codes))")
+    positive, = (m for m in plan.response_plan.human_reception_plan.moves if m.reception_act == 'recognize_lived_change')
+    failure = ('body_inverse_positive_answer_source_time_missing:' if replacement.startswith('「')
+               else 'body_inverse_reception_finite_duty_unverified:')
+    retained_assertion(lambda: failure + positive.move_id in inverse.failure_codes,
+                       'independent positive answer duty')
 
 
 def test_mixed_shared_claim_partition_keeps_complete_disjoint_source_contributions():
@@ -170,9 +194,13 @@ def test_three_distinct_answers_preserve_every_pair_and_end():
         r=advance(r,text)
         current=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (current.artifact), 'current.artifact', lambda: (current.reason_codes))
         follow=current.artifact.reception
-        for event,feeling in list(zip(('褒められた','誘われた','頼まれた'),('重さ','怖さ','苦しさ')))[:count]:
-            retained_assertion(lambda: (event in follow and feeling in follow), 'event in follow and feeling in follow')
-        retained_assertion(lambda: (follow.count('受け止めています')==1), "follow.count('受け止めています') == 1")
+        duties = ('褒められたのに、嬉しくなかったし、その時は重かった',
+                  '誘われたのに、悲しかったし、その時は怖かった',
+                  '頼まれたのに、寂しかったし、その時は苦しかった')
+        for duty in duties[:count]:
+            retained_assertion(lambda: follow.count(duty + 'のですね。') == 1, duty)
+        retained_assertion(lambda: follow.count('のですね。') == count + int(count < 3),
+                           'answered events have separate sentences and remaining reactions stay grouped')
     out=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (all(x in out.artifact.observation for x in ['褒められた','誘われた','頼まれた','重かった','怖かった','苦しかった'])), "all((x in out.artifact.observation for x in ['褒められた', '誘われた', '頼まれた', '重かった', '怖かった', '苦しかった']))")
     retained_assertion(lambda: (out.question is None), 'out.question is None')
@@ -219,23 +247,23 @@ def test_separate_source_fields_keep_pair_identity_in_coordinated_body():
 
 
 @pytest.mark.parametrize('second,fragment',[
-    ('その時は重かった。','その時の重さ'),
-    ('その時は私は怖かった。','その時に私は怖かったこと'),
-    ('その時は少し怖かった。','その時に少し怖かったこと'),
-    ('その時は怖くなかった。','その時に怖くなかったこと'),
-    ('結果だけで、そこまでの苦労は見てもらえていないと思った。','苦労は見てもらえていないという、その時の思い'),
-    ('次も同じ成果を求められるようで、重かった。','求められるようだという、その時の重さ'),
+    ('その時は重かった。','その時は重かった'),
+    ('その時は私は怖かった。','その時、あなたは怖かった'),
+    ('その時は少し怖かった。','その時は少し怖かった'),
+    ('その時は怖くなかった。','その時は怖くなかった'),
+    ('結果だけで、そこまでの苦労は見てもらえていないと思った。','その時は結果だけで、そこまでの苦労は見てもらえていないと思った'),
+    ('次も同じ成果を求められるようで、重かった。','その時は次も同じ成果を求められるようで、重かった'),
 ])
 @continue_assertions
 def test_follow_keeps_each_answer_subject_and_its_entire_expression(second,fragment):
     r=advance(advance(begin(),'その時は重かった。'),second)
     out=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow=out.artifact.reception
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったことと、その出来事へのその時の重さ' in follow), "'褒められたのに嬉しくなかったことと、その出来事へのその時の重さ' in follow")
-    retained_assertion(lambda: ('誘われたのに悲しかったことと、その出来事' in follow and fragment in follow), "'誘われたのに悲しかったことと、その出来事' in follow and fragment in follow")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in follow), "'頼まれたのに寂しかったこと' in follow")
+    retained_assertion(lambda: '褒められたのに、嬉しくなかったし、その時は重かったのですね。' in follow, "'褒められたのに、嬉しくなかったし、その時は重かったのですね。' in follow")
+    retained_assertion(lambda: '誘われたのに、悲しかったし、' + fragment + 'のですね。' in follow, "'誘われたのに、悲しかったし、' + fragment + 'のですね。' in follow")
+    retained_assertion(lambda: '頼まれたのに、寂しさを感じたのですね。' in follow, "'頼まれたのに、寂しさを感じたのですね。' in follow")
     retained_assertion(lambda: ('ことへのその時に' not in follow), "'ことへのその時に' not in follow")
-    retained_assertion(lambda: (follow.count('受け止めています')==1), "follow.count('受け止めています') == 1")
+    retained_assertion(lambda: follow.count('のですね。') == 3, "follow.count('のですね。') == 3")
 
 
 @pytest.mark.parametrize('second',['今は怖い。','その時は嬉しかった。','分からない。','その時は怖かった。別のことです。'])
@@ -254,16 +282,21 @@ def test_follow_mixed_axes_and_unresolved_parts_keep_existing_availability(secon
 
 
 @pytest.mark.parametrize('third,old,new',[
-    ('「重かった」ではなく「苦しかった」です。','重さ','苦しさ'),
-    ('「重かった」は誤りです。','重さ',None),
+    ('「重かった」ではなく「苦しかった」です。','重かった','苦しかった'),
+    ('「重かった」は誤りです。','重かった',None),
 ])
 @continue_assertions
 def test_later_correction_or_withdrawal_preserves_other_answer_follow(third,old,new):
     r=advance(advance(advance(begin(),'その時は重かった。'),'その時は怖かった。'),third)
     out=MeaningExperienceEngine().generate(r);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (old not in out.artifact.reception and '重かった' not in out.artifact.observation), "old not in out.artifact.reception and '重かった' not in out.artifact.observation")
-    retained_assertion(lambda: ('誘われた' in out.artifact.reception and '怖さ' in out.artifact.reception), "'誘われた' in out.artifact.reception and '怖さ' in out.artifact.reception")
-    if new is not None:retained_assertion(lambda: ('褒められた' in out.artifact.reception and new in out.artifact.reception), "'褒められた' in out.artifact.reception and new in out.artifact.reception")
+    retained_assertion(lambda: '誘われたのに、悲しかったし、その時は怖かったのですね。' in out.artifact.reception, "'誘われたのに、悲しかったし、その時は怖かったのですね。' in out.artifact.reception")
+    if new is not None:
+        retained_assertion(lambda: '褒められたのに、嬉しくなかったし、その時は' + new + 'のですね。' in out.artifact.reception,
+                           'corrected first answer retains its event')
+    else:
+        retained_assertion(lambda: '褒められたことは、嬉しさにはつながらなかったのですね。' in out.artifact.reception,
+                           'original feeling remains after withdrawal')
 
 
 @pytest.mark.parametrize('second',['その時は重かった。','その時は怖かった。'])
@@ -277,7 +310,7 @@ def test_repeated_event_wording_keeps_single_answer_selection_available(second):
 
 def test_collective_follow_inverse_requires_every_correct_subject_answer_time_pair():
     # The current original reaction retains the existing answer-only route.
-    from emlis_ai_grounded_observation_gate import _body_inverse_thread_answer_group
+    from emlis_ai_grounded_observation_gate import read_source_owned_discourse
     from unittest.mock import patch
     r=advance(advance(begin(MEMO.replace('寂しかった', '今は寂しい')),'その時は重かった。'),'その時は怖かった。')
     p=prepare_emlis_meaning(r);plan=build_updated_grounded_plan(p);resolver=p.thread.resolver()
@@ -285,24 +318,22 @@ def test_collective_follow_inverse_requires_every_correct_subject_answer_time_pa
     sp=surface.build_grounded_sentence_plan(plan,resolver,recovery_stage='full')
     body=out.artifact.text;follow=out.artifact.reception;move=plan.response_plan.human_reception_plan.moves[0]
     def body_pairs(text):
-        raw=text.encode();witness=surface.parse_grounded_surface_body_bytes(raw)
-        return tuple(_body_inverse_thread_answer_group(raw,witness,s,move,plan,resolver)
-                     for s in witness.sentences if s.section=='reception')
-    assert any(body_pairs(body))
+        return read_source_owned_discourse(text, move, plan, resolver, projection.selected_reception)
+    assert body_pairs(follow)
     mutations=[
         follow.replace('褒められた','TEMP').replace('誘われた','褒められた').replace('TEMP','誘われた'),
-        follow.replace('その時の重さと、','その時の怖さと、'),
-        follow.replace('褒められたことへのその時の重さと、',''),
-        follow.replace('と、','。'),follow.replace('その時の','回答した時点の',1),
-        follow.replace('重さ','重くなかったこと'),
-        follow.replace('褒められたことへのその時の重さ','「褒められたことへのその時の重さ」'),
+        follow.replace('その時は重かったし、','その時は怖かったし、'),
+        follow.replace('褒められたことについて、その時は重かったし、',''),
+        follow.replace('し、','。'),follow.replace('その時は','回答した時点では',1),
+        follow.replace('重かった','重くなかった'),
+        follow.replace('褒められたことについて、その時は重かった','「褒められたことについて、その時は重かった」'),
     ]
     for changed in mutations:
         assert changed!=follow
         altered=body.replace(follow,changed)
         # This parser must reject even without consulting the shared author.
         with patch('emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses',side_effect=AssertionError('no replay')):
-            assert not any(body_pairs(altered))
+            assert not body_pairs(changed)
         assert not evaluate_grounded_surface_body_inverse(body=altered.encode(),plan=plan,
             sentence_plan=sp,resolver=resolver,selected_subjective_input=projection.selected_reception).passed
 
@@ -329,10 +360,10 @@ def test_collective_follow_ir_checks_later_answer_slot_time_and_grammar(grammar)
 
 @pytest.mark.parametrize('memo,expected',[
     ('褒められたのに、嬉しくなかった。誘われたのに、悲しかった。',
-     ('褒められたのに嬉しくなかったこと','誘われたのに悲しかったこと')),
-    (MEMO,('褒められたのに嬉しくなかったこと','誘われたのに悲しかったこと','頼まれたのに寂しかったこと')),
+     ('褒められたことは、嬉しさにはつながらず、','誘われたのに、悲しさを感じたのですね。')),
+    (MEMO,('褒められたことは、嬉しさにはつながらず、','誘われたのに、悲しさを感じ、','頼まれたのに、寂しさを感じたのですね。')),
     ('褒められたのに、嬉しくなかった。褒められたけど、悲しかった。',
-     ('褒められたのに嬉しくなかったこと','褒められたけど悲しかったこと')),
+     ('先に書かれた方では、褒められたことは、嬉しさにはつながらず、','後に書かれた方では、褒められたけど、悲しさを感じたのですね。')),
 ])
 @continue_assertions
 def test_initial_follow_keeps_all_received_reactions_before_an_answer(memo,expected):
@@ -340,7 +371,7 @@ def test_initial_follow_keeps_all_received_reactions_before_an_answer(memo,expec
     follow=out.artifact.reception
     retained_assertion(lambda: (all(part in follow for part in expected)), 'all((part in follow for part in expected))')
     retained_assertion(lambda: ([follow.index(part) for part in expected]==sorted(follow.index(part) for part in expected)), '[follow.index(part) for part in expected] == sorted((follow.index(part) for part in expected))', evaluation_errors=(ValueError,))
-    retained_assertion(lambda: (follow.count('受け止めています')==1), "follow.count('受け止めています') == 1")
+    retained_assertion(lambda: follow == ''.join(expected), "follow == ''.join(expected)")
     retained_assertion(lambda: (out.question is not None), 'out.question is not None')
 
 
@@ -349,8 +380,8 @@ def test_initial_group_preserves_the_source_connective_and_negative_feeling(conn
     memo=f'断られた{connector}、あまり悲しくなかった。誘われたのに、とても寂しかった。'
     out=MeaningExperienceEngine().generate(begin(memo));assert out.artifact,out.reason_codes
     follow=out.artifact.reception
-    assert f'断られた{connector}あまり悲しくなかったこと' in follow
-    assert '誘われたのにとても寂しかったこと' in follow
+    assert f'断られた{connector}、あまり悲しくなく、' in follow
+    assert '誘われたのに、とても寂しかったのですね。' in follow
     assert '安心' not in follow
 
 
@@ -360,24 +391,23 @@ def test_initial_group_inverse_reads_every_pair_without_forward_replay():
     prepared=prepare_emlis_meaning(r);plan=build_updated_grounded_plan(prepared);resolver=prepared.thread.resolver()
     projection=project_thread_meaning(prepared,plan);out=realize_emlis_thread_body(prepared)
     sentence=surface.build_grounded_sentence_plan(plan,resolver,recovery_stage='full')
-    from emlis_ai_grounded_observation_gate import _body_inverse_received_contrast_group
+    from emlis_ai_grounded_observation_gate import read_received_discourse
     move=plan.response_plan.human_reception_plan.moves[0]
     def check(follow):
         body=out.artifact.text.replace(out.artifact.reception,follow).encode()
-        witness=surface.parse_grounded_surface_body_bytes(body)
-        actual=next(s for s in witness.sentences if s.section=='reception')
-        independent=_body_inverse_received_contrast_group(body,witness,actual,move,plan,resolver)
+        independent = read_received_discourse(follow, move, plan, resolver, projection.selected_reception)
         result=evaluate_grounded_surface_body_inverse(body=body,plan=plan,sentence_plan=sentence,
             resolver=resolver,selected_subjective_input=projection.selected_reception)
         return independent,result
     original=out.artifact.reception
     retained_assertion(lambda: (check(original)[0] and check(original)[1].passed), 'check(original)[0] and check(original)[1].passed')
-    mutations=[original.replace('褒められたけど','褒められたのに'),
-        original.replace('嬉しくなかった','嬉しかった'),original.replace('悲しかった','悲しい'),
-        original.replace('褒められたけど嬉しくなかったことと、',''),
-        original.replace('嬉しくなかった','TMP').replace('悲しかった','嬉しくなかった').replace('TMP','悲しかった'),
-        original.replace('誘われたのに悲しかったこと','褒められたけど嬉しくなかったこと'),
-        original.replace('誘われたのに悲しかったこと','「誘われたのに悲しかったこと」')]
+    mutations=[original.replace('誘われたのに','誘われたけど'),
+        original.replace('嬉しさにはつながらず','嬉しさにつながり'),
+        original.replace('悲しさを感じた','悲しさを感じる'),
+        original.replace('褒められたことは、嬉しさにはつながらず、',''),
+        original.replace('嬉しさ','TMP').replace('悲しさ','嬉しさ').replace('TMP','悲しさ'),
+        original.replace('誘われたのに、悲しさを感じた','褒められたことは、嬉しさにはつながらなかった'),
+        original.replace('誘われたのに、悲しさを感じた','「誘われたのに、悲しさを感じた」')]
     for changed in mutations:
         independent,inverse=check(changed)
         retained_assertion(lambda: (changed!=original and not independent and not inverse.passed), 'changed != original and (not independent) and (not inverse.passed)')
@@ -385,12 +415,11 @@ def test_initial_group_inverse_reads_every_pair_without_forward_replay():
 
 @continue_assertions
 def test_initial_group_allows_existing_answer_update_and_next_question():
-    # Current answer selection still owns the refined reception; retaining all
-    # unanswered original reactions after this point remains separate work.
+    # The answered event and the next question must keep separate owners.
     request=begin();initial_out=MeaningExperienceEngine().generate(request)
     request=advance(request,'その時は重かった。')
     out=MeaningExperienceEngine().generate(request);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
-    retained_assertion(lambda: ('その時の重さ' in out.artifact.reception), "'その時の重さ' in out.artifact.reception")
+    retained_assertion(lambda: ('褒められたのに、嬉しくなかったし、その時は重かったのですね。' in out.artifact.reception), "'褒められたのに、嬉しくなかったし、その時は重かったのですね。' in out.artifact.reception")
     retained_assertion(lambda: (initial_out.artifact.observation!=out.artifact.observation), 'initial_out.artifact.observation != out.artifact.observation')
     retained_assertion(lambda: (out.question is not None), 'out.question is not None')
 
@@ -402,9 +431,9 @@ def test_answer_follow_retains_unanswered_original_reactions(answer):
     request = advance(begin(), answer)
     out = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in out.artifact.reception), "'誘われたのに悲しかったこと' in out.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in out.artifact.reception), "'頼まれたのに寂しかったこと' in out.artifact.reception")
-    retained_assertion(lambda: (out.artifact.reception.count('小さくせずに受け止めています') == 1), "out.artifact.reception.count('小さくせずに受け止めています') == 1")
+    retained_assertion(lambda: ('誘われたのに、悲しさを感じ、' in out.artifact.reception), "'誘われたのに、悲しさを感じ、' in out.artifact.reception")
+    retained_assertion(lambda: ('頼まれたのに、寂しさを感じたのですね。' in out.artifact.reception), "'頼まれたのに、寂しさを感じたのですね。' in out.artifact.reception")
+    retained_assertion(lambda: out.artifact.reception.count('誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。') == 1, "out.artifact.reception.count('誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。') == 1")
     prepared = prepare_emlis_meaning(request)
     retained_assertion(lambda: (not prepared.checkpoint.inactive_claim_refs), 'not prepared.checkpoint.inactive_claim_refs')
     if prepared.checkpoint.assessment_status == 'PARTIAL':
@@ -414,9 +443,9 @@ def test_answer_follow_retains_unanswered_original_reactions(answer):
 
 
 @pytest.mark.parametrize('answer,removed,replacement', [
-    ('「嬉しくなかった」ではなく「寂しかった」です。', '嬉しくなかった', 'その時の寂しさ'),
+    ('「嬉しくなかった」ではなく「寂しかった」です。', '嬉しくなかった', '褒められた時は、寂しかったのですね。'),
     ('「嬉しくなかった」は誤りです。', '嬉しくなかった', None),
-    ('あの時も本当は嬉しかった。書き方を間違えた。', '嬉しくなかった', 'その時に嬉しかった'),
+    ('あの時も本当は嬉しかった。書き方を間違えた。', '嬉しくなかった', '褒められたことについて、その時は嬉しかったのですね。'),
 ])
 @continue_assertions
 def test_original_correction_keeps_unaffected_reactions_without_reviving_old_meaning(answer, removed, replacement):
@@ -425,8 +454,8 @@ def test_original_correction_keeps_unaffected_reactions_without_reviving_old_mea
     retained_assertion(lambda: ('nucleus:s1:reaction' in prepared.checkpoint.inactive_claim_refs), "'nucleus:s1:reaction' in prepared.checkpoint.inactive_claim_refs")
     out = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (removed not in out.artifact.text), 'removed not in out.artifact.text')
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in out.artifact.reception), "'誘われたのに悲しかったこと' in out.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in out.artifact.reception), "'頼まれたのに寂しかったこと' in out.artifact.reception")
+    retained_assertion(lambda: ('誘われたのに、悲しさを感じ、' in out.artifact.reception), "'誘われたのに、悲しさを感じ、' in out.artifact.reception")
+    retained_assertion(lambda: ('頼まれたのに、寂しさを感じたのですね。' in out.artifact.reception), "'頼まれたのに、寂しさを感じたのですね。' in out.artifact.reception")
     if replacement:
         retained_assertion(lambda: (replacement in out.artifact.reception), 'replacement in out.artifact.reception')
 
@@ -438,10 +467,9 @@ def test_retained_original_and_each_answer_keep_their_own_time_through_three_rou
     out = MeaningExperienceEngine().generate(request)
     assert out.artifact and not out.question
     follow = out.artifact.reception
-    assert '褒められたのに嬉しくなかったことと、その出来事へのその時の重さ' in follow
-    assert '誘われたのに悲しかったことと、その出来事について、回答した時点で怖いこと' in follow
-    assert '頼まれたのに寂しかったことと、その出来事へのその時の苦しさ' in follow
-    assert follow.count('受け止めています') == 1
+    assert follow == ('褒められたのに、嬉しくなかったし、その時は重かったのですね。'
+                      '誘われたのに、悲しかったし、回答した時点では怖いのですね。'
+                      '頼まれたのに、寂しかったし、その時は苦しかったのですね。')
 
 
 @continue_assertions
@@ -452,43 +480,44 @@ def test_three_mixed_answers_keep_original_burdens_and_the_positive_answer():
     out = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (out.artifact and not out.question), 'out.artifact and (not out.question)')
     follow = out.artifact.reception
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったことと、その出来事へのその時の重さ' in follow), "'褒められたのに嬉しくなかったことと、その出来事へのその時の重さ' in follow")
-    retained_assertion(lambda: ('頼まれたのに寂しかったことと、その出来事へのその時の怖さ' in follow), "'頼まれたのに寂しかったことと、その出来事へのその時の怖さ' in follow")
-    retained_assertion(lambda: ('誘われたことについて、回答した時点で嬉しいという気持ちを受け止めています' in follow), "'誘われたことについて、回答した時点で嬉しいという気持ちを受け止めています' in follow")
+    retained_assertion(lambda: '褒められたのに、嬉しくなかったし、その時は重かったし、' in follow, "'褒められたのに、嬉しくなかったし、その時は重かったし、' in follow")
+    retained_assertion(lambda: '誘われたのに、悲しさを感じたし、頼まれたのに、寂しかったし、その時は怖かったのですね。' in follow, "'誘われたのに、悲しさを感じたし、頼まれたのに、寂しかったし、その時は怖かったのですね。' in follow")
+    retained_assertion(lambda: '誘われたことについて、回答した時点では嬉しいのですね。' in follow, "'誘われたことについて、回答した時点では嬉しいのですね。' in follow")
 
 
 def test_retained_group_inverse_rejects_missing_crossed_quoted_and_retimed_source_without_replay():
-    from emlis_ai_grounded_observation_gate import _body_inverse_thread_received_group
+    from emlis_ai_grounded_observation_gate import read_received_discourse
     from unittest.mock import patch
     request = advance(advance(begin(), 'その時は重かった。'), '今は怖い。')
     prepared = prepare_emlis_meaning(request)
     plan = build_updated_grounded_plan(prepared)
     resolver = prepared.thread.resolver()
     out = realize_emlis_thread_body(prepared)
-    move = plan.response_plan.human_reception_plan.moves[0]
+    moves = plan.response_plan.human_reception_plan.moves
+    selected = project_thread_meaning(prepared, plan).selected_reception
     follow = out.artifact.reception
     def parsed(text):
-        raw = text.encode()
-        witness = surface.parse_grounded_surface_body_bytes(raw)
-        return tuple(_body_inverse_thread_received_group(raw, witness, sentence, move, plan, resolver)
-                     for sentence in witness.sentences if sentence.section == 'reception')
-    assert any(result is not None for result in parsed(out.artifact.text))
+        clauses = text.removesuffix('。').split('。')
+        return len(clauses) == len(moves) and all(
+            read_received_discourse(clause + '。', move, plan, resolver, selected) is not None
+            for clause, move in zip(clauses, moves, strict=True))
+    assert parsed(follow)
     mutations = [
-        follow.replace('と、頼まれたのに寂しかったこと', ''),
+        follow.replace('頼まれたのに、寂しさを感じたのですね。', ''),
         follow.replace('悲しかった', '寂しかった'),
         follow.replace('嬉しくなかった', '嬉しかった'),
         follow.replace('のに', 'から', 1),
-        follow.replace('と、その出来事へのその時の重さ', ''),
-        follow.replace('その出来事へのその時の重さ', 'その出来事への回答した時点の重さ'),
-        follow.replace('回答した時点で怖いこと', 'その時に怖いこと'),
-        follow.replace('その出来事', '別の出来事', 1),
-        follow.replace('頼まれたのに寂しかったこと', '「頼まれたのに寂しかったこと」'),
+        follow.replace('し、その時は重かった', ''),
+        follow.replace('その時は重かった', '回答した時点では重かった'),
+        follow.replace('回答した時点では怖い', 'その時は怖い'),
+        follow.replace('褒められた', '別の出来事があった', 1),
+        follow.replace('頼まれたのに、寂しさを感じた', '「頼まれたのに、寂しさを感じた」'),
         follow.replace('褒められた', 'TEMP').replace('誘われた', '褒められた').replace('TEMP', '誘われた'),
     ]
     for mutation in mutations:
         assert mutation != follow
         with patch('emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses', side_effect=AssertionError('no replay')):
-            assert all(result is None for result in parsed(out.artifact.text.replace(follow, mutation)))
+            assert not parsed(mutation)
 
 
 @pytest.mark.parametrize('change', ['time', 'grammar', 'reaction_slot', 'answer_slot'])
@@ -500,29 +529,37 @@ def test_retained_group_expression_rechecks_later_slot_ownership_and_time(change
     resolver = prepared.thread.resolver()
     projection = project_thread_meaning(prepared, plan)
     reception = plan.response_plan.human_reception_plan
-    expression = _bind_expression(plan, resolver, projection, reception.moves[0], 'FINITE')
-    codes = list(expression.nominalization_plan)
-    original = codes[2]
-    pieces = original.split(':')
-    if change == 'time': pieces[-1] = 'original_occasion'
-    elif change == 'grammar': pieces[-2] = 'PAST_FEELING'
-    elif change == 'reaction_slot': pieces[2] = codes[1].split(':')[2]
-    else: pieces[-3] = codes[1].split(':')[-3]
-    codes[2] = ':'.join(pieces)
-    assert codes[2] != original
-    changed = hr.identify_source_grounded_reception_expression(replace(expression, expression_ref='', nominalization_plan=tuple(codes)))
+    # Each event now owns a finite clause. Keep the full set of valid
+    # expressions and change only the second clause's local binding.
     sentence = surface.build_grounded_sentence_plan(plan, resolver, recovery_stage='full')
     clauses = next(line.reception_clause_plans for line in sentence.lines if line.binding.line_role == 'human_follow')
-    with pytest.raises(hr.GroundedHumanReceptionSurfaceError):
-        hr.realize_source_grounded_human_reception(reception, (changed,), {n.nucleus_id:n for n in plan.nuclei}, resolver,
+    assert tuple(c.move_ids for c in clauses) == tuple((m.move_id,) for m in reception.moves)
+    expressions = tuple(_bind_expression(plan, resolver, projection, move, 'FINITE') for move in reception.moves)
+    expression = expressions[1]
+    codes = list(expression.nominalization_plan)
+    original = codes[1]
+    pieces = original.split(':')
+    assert pieces == ['thread-received-slot', '0', '1', 'noni', '2', 'FINITE', 'answer_time']
+    if change == 'time': pieces[-1] = 'original_occasion'
+    elif change == 'grammar': pieces[-2] = 'PAST_FEELING'
+    elif change == 'reaction_slot': pieces[2] = pieces[4]
+    else: pieces[4] = pieces[2]
+    codes[1] = ':'.join(pieces)
+    assert codes[1] != original
+    changed = hr.identify_source_grounded_reception_expression(replace(expression, expression_ref='', nominalization_plan=tuple(codes)))
+    def realize(rows):
+        return hr.realize_source_grounded_human_reception(reception, rows, {n.nucleus_id:n for n in plan.nuclei}, resolver,
             plan=plan, recovery_stage='full', clause_plans=clauses, selected_subjective_input=projection.selected_reception)
+    assert realize(expressions).text == realize_emlis_thread_body(prepared).artifact.reception
+    with pytest.raises(hr.GroundedHumanReceptionSurfaceError):
+        realize((expressions[0], changed, *expressions[2:]))
 
 
 @pytest.mark.parametrize('answer,answer_phrase', [
-    ('その時は嬉しかった。', 'その時に嬉しかったという気持ち'),
-    ('今は嬉しい。', '回答した時点で嬉しいという気持ち'),
+    ('その時は嬉しかった。', '褒められたことについて、その時は嬉しかったのですね。'),
+    ('今は嬉しい。', '回答した時点では嬉しいのですね。'),
     ('その時は嬉しかった。どう表したらいいかはまだ分からない。',
-     'その時に嬉しかったという気持ち'),
+     '褒められたことについて、その時は嬉しかったのですね。'),
 ])
 @pytest.mark.parametrize('q3', [False, True])
 @continue_assertions
@@ -536,8 +573,9 @@ def test_single_event_positive_add_keeps_both_independent_meanings(answer, answe
     projection = project_thread_meaning(prepared, plan)
     result = realize_emlis_thread_body(prepared)
     follow = result.artifact.reception
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったこと' in follow), "'褒められたのに嬉しくなかったこと' in follow")
-    retained_assertion(lambda: ('褒められたことについて、' + answer_phrase in follow), "'褒められたことについて、' + answer_phrase in follow")
+    original = '褒められたことは、あなたにとって嬉しさを伴わない経験だったのですね。'
+    retained_assertion(lambda: follow.startswith(original), 'the original reaction stays negative')
+    retained_assertion(lambda: follow == original + answer_phrase, 'the positive answer retains its own time')
     decisions = projection.selected_reception.decisions
     retained_assertion(lambda: (len(decisions) == 2 and all(d.branch == 'NORMAL' for d in decisions)), "len(decisions) == 2 and all((d.branch == 'NORMAL' for d in decisions))")
     retained_assertion(lambda: (len({d.projected_claim_ref for d in decisions}) == 2), 'len({d.projected_claim_ref for d in decisions}) == 2')
@@ -565,21 +603,21 @@ def test_single_event_positive_add_inverse_rejects_lost_or_retimed_original_and_
     retained_assertion(lambda: (valid(follow)), 'valid(follow)')
     mutations = [
         follow.split('。', 1)[1], follow.split('。', 1)[0] + '。',
-        follow.replace('嬉しくなかったこと', '嬉しかったこと'),
-        follow.replace('嬉しくなかったこと', '嬉しくないこと'),
-        follow.replace('回答した時点で', 'その時に'),
-        follow.replace('褒められたことについて', '誘われたことについて'),
-        follow.replace('褒められたのに嬉しくなかったこと', '「褒められたのに嬉しくなかったこと」'),
+        follow.replace('嬉しさを伴わない', '嬉しさを伴う'),
+        follow.replace('経験だった', '経験である'),
+        follow.replace('回答した時点では', 'その時は'),
+        follow.replace('褒められたことは', '誘われたことは'),
+        follow.replace('褒められたことは、あなたにとって嬉しさを伴わない経験', '「褒められたことは、あなたにとって嬉しさを伴わない経験」'),
     ]
     for changed in mutations:
         retained_assertion(lambda: (changed != follow and not valid(changed)), 'changed != follow and (not valid(changed))')
 
 
 @pytest.mark.parametrize('answer,phrase', [
-    ('その時は重かった。', 'その出来事へのその時の重さ'),
-    ('今は怖い。', 'その出来事について、回答した時点で怖いこと'),
-    ('今は怖くない。', 'その出来事について、回答した時点で怖くないこと'),
-    ('その時は重かった。どう表したらいいかはまだ分からない。', 'その出来事へのその時の重さ'),
+    ('その時は重かった。', 'その時は重かった'),
+    ('今は怖い。', '回答した時点では怖い'),
+    ('今は怖くない。', '回答した時点では怖くない'),
+    ('その時は重かった。どう表したらいいかはまだ分からない。', 'その時は重かった'),
 ])
 @pytest.mark.parametrize('q3', [False, True])
 @continue_assertions
@@ -592,8 +630,8 @@ def test_single_event_negative_add_preserves_original_and_answer_in_body_and_sel
     result = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (not prepared.checkpoint.inactive_claim_refs), 'not prepared.checkpoint.inactive_claim_refs')
     retained_assertion(lambda: ('嬉しくなかった' in result.artifact.observation), "'嬉しくなかった' in result.artifact.observation")
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったこと' in result.artifact.reception), "'褒められたのに嬉しくなかったこと' in result.artifact.reception")
-    retained_assertion(lambda: (phrase in result.artifact.reception), 'phrase in result.artifact.reception')
+    retained_assertion(lambda: ('褒められたのに、嬉しくなかったし、' in result.artifact.reception), "'褒められたのに、嬉しくなかったし、' in result.artifact.reception")
+    retained_assertion(lambda: result.artifact.reception == '褒められたのに、嬉しくなかったし、' + phrase + 'のですね。', "result.artifact.reception == '褒められたのに、嬉しくなかったし、' + phrase + 'のですね。'")
     move, = plan.response_plan.human_reception_plan.moves
     retained_assertion(lambda: (move.target_nucleus_ids == ('nucleus:s1:event',)), "move.target_nucleus_ids == ('nucleus:s1:event',)")
     retained_assertion(lambda: (move.support_nucleus_ids == ('nucleus:s1:reaction', prepared.accepted_nuclei[0].nucleus_id)), "move.support_nucleus_ids == ('nucleus:s1:reaction', prepared.accepted_nuclei[0].nucleus_id)")
@@ -606,9 +644,9 @@ def test_single_event_negative_add_preserves_original_and_answer_in_body_and_sel
 
 
 @pytest.mark.parametrize('answer,phrase,retimed', [
-    ('その時は重かった。', 'その出来事へのその時の重さ', 'その出来事への回答した時点の重さ'),
-    ('今は怖い。', 'その出来事について、回答した時点で怖いこと', 'その出来事について、その時に怖いこと'),
-    ('今はまだよく分からない。', 'その出来事について、回答した時点でまだよく分からないこと', 'その出来事について、その時にまだよく分からないこと'),
+    ('その時は重かった。', 'その時は重かった', '回答した時点では重かった'),
+    ('今は怖い。', '回答した時点では怖い', 'その時は怖い'),
+    ('今はまだよく分からない。', '回答した時点ではまだよく分からない', 'その時はまだよく分からない'),
 ])
 @continue_assertions
 def test_single_negative_add_inverse_rejects_lost_swapped_or_retimed_meanings(answer, phrase, retimed):
@@ -636,11 +674,11 @@ def test_single_negative_add_inverse_rejects_lost_swapped_or_retimed_meanings(an
                      for row in witness.sentences if row.section == 'reception')
     with patch('emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses', side_effect=AssertionError('no replay')):
         retained_assertion(lambda: (any(row is not None for row in parsed(follow))), 'any((row is not None for row in parsed(follow)))')
-    original = '褒められたのに嬉しくなかったこと'
+    original = '褒められたのに、嬉しくなかった'
     mutations = [
-        follow.replace(original + 'と、', ''), follow.replace('と、' + phrase, ''),
-        follow.replace(original, '褒められたのに嬉しかったこと'),
-        follow.replace(original, '褒められたのに嬉しくないこと'),
+        follow.replace(original + 'し、', ''), follow.replace('し、' + phrase, ''),
+        follow.replace(original, '褒められたのに、嬉しかった'),
+        follow.replace(original, '褒められたのに、嬉しくない'),
         follow.replace(phrase, retimed), follow.replace('褒められた', '誘われた'),
         follow.replace(original, '「' + original + '」'),
     ]
@@ -674,8 +712,8 @@ def test_current_unknown_answer_keeps_original_reaction_without_becoming_a_feeli
     retained_assertion(lambda: (move.support_nucleus_ids == ('nucleus:s1:reaction', n.nucleus_id)), "move.support_nucleus_ids == ('nucleus:s1:reaction', n.nucleus_id)")
     result = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: ('嬉しくなかった' in result.artifact.observation), "'嬉しくなかった' in result.artifact.observation")
-    retained_assertion(lambda: ('褒められたのに嬉しくなかったこと' in result.artifact.reception), "'褒められたのに嬉しくなかったこと' in result.artifact.reception")
-    retained_assertion(lambda: ('その出来事について、回答した時点で' + fragment + 'こと' in result.artifact.reception), "'その出来事について、回答した時点で' + fragment + 'こと' in result.artifact.reception")
+    retained_assertion(lambda: ('褒められたのに、嬉しくなかったし、' in result.artifact.reception), "'褒められたのに、嬉しくなかったし、' in result.artifact.reception")
+    retained_assertion(lambda: result.artifact.reception == '褒められたのに、嬉しくなかったし、回答した時点では' + fragment + 'のですね。', "result.artifact.reception == '褒められたのに、嬉しくなかったし、回答した時点では' + fragment + 'のですね。'")
     retained_assertion(lambda: ('反映できていない' not in result.artifact.text), "'反映できていない' not in result.artifact.text")
 
 
@@ -1055,19 +1093,21 @@ def test_event_withdrawal_keeps_independent_original_reaction_and_untouched_pair
     retained_assertion(lambda: ('nucleus:s1:event' in prepared.checkpoint.inactive_claim_refs), "'nucleus:s1:event' in prepared.checkpoint.inactive_claim_refs")
     retained_assertion(lambda: ('nucleus:s1:reaction' not in prepared.checkpoint.inactive_claim_refs), "'nucleus:s1:reaction' not in prepared.checkpoint.inactive_claim_refs")
     retained_assertion(lambda: ('褒められた' not in result.artifact.text), "'褒められた' not in result.artifact.text")
-    retained_assertion(lambda: ('嬉しくなかったこと' in result.artifact.reception), "'嬉しくなかったこと' in result.artifact.reception")
-    retained_assertion(lambda: ('その時の気持ちとして、「嬉しくなかった」が見えます' in result.artifact.observation), "'その時の気持ちとして、「嬉しくなかった」が見えます' in result.artifact.observation")
-    for phrase in ('誘われたのに悲しかったこと', '頼まれたのに寂しかったこと')[:event_count-1]:
-        retained_assertion(lambda: (phrase in result.artifact.reception), 'phrase in result.artifact.reception')
+    retained_assertion(lambda: ('その時は嬉しくなかったのですね。' in result.artifact.reception), "'その時は嬉しくなかったのですね。' in result.artifact.reception")
+    retained_assertion(lambda: ('最初の記録からは、当時の「嬉しくなかった」という気持ちが読み取れます。' in result.artifact.observation), "'最初の記録からは、当時の「嬉しくなかった」という気持ちが読み取れます。' in result.artifact.observation")
+    remaining = ('', '誘われたのに、悲しさを感じたのですね。',
+                 '誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。')
+    retained_assertion(lambda: result.artifact.reception == 'その時は嬉しくなかったのですね。' + remaining[event_count-1],
+                       'each remaining event keeps its original feeling')
     retained_assertion(lambda: (not any('nucleus:s1:event' in (r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations)), "not any(('nucleus:s1:event' in (r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations))")
     retained_assertion(lambda: (any(m.target_nucleus_ids == ('nucleus:s1:reaction',) and not m.support_nucleus_ids
                for m in plan.response_plan.human_reception_plan.moves)), "any((m.target_nucleus_ids == ('nucleus:s1:reaction',) and (not m.support_nucleus_ids) for m in plan.response_plan.human_reception_plan.moves))")
 
 
 @pytest.mark.parametrize('answers,phrase', [
-    (('その時は重かった。',), 'その時の重さ'),
-    (('今は嬉しい。',), '回答した時点で嬉しいという気持ち'),
-    (('その時は重かった。', '今は怖い。'), 'その時の重さ'),
+    (('その時は重かった。',), 'その時は重かった'),
+    (('今は嬉しい。',), '回答した時点では嬉しい'),
+    (('その時は重かった。', '今は怖い。'), 'その時は重かった'),
 ])
 @continue_assertions
 def test_event_withdrawal_preserves_orphan_answer_time_and_other_event_answers(answers, phrase):
@@ -1078,12 +1118,17 @@ def test_event_withdrawal_preserves_orphan_answer_time_and_other_event_answers(a
     plan = build_updated_grounded_plan(prepared)
     result = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: ('褒められた' not in result.artifact.text), "'褒められた' not in result.artifact.text")
-    retained_assertion(lambda: ('嬉しくなかったこと' in result.artifact.reception and phrase in result.artifact.reception), "'嬉しくなかったこと' in result.artifact.reception and phrase in result.artifact.reception")
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in result.artifact.reception), "'誘われたのに悲しかったこと' in result.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in result.artifact.reception), "'頼まれたのに寂しかったこと' in result.artifact.reception")
+    follow = result.artifact.reception
+    retained_assertion(lambda: follow.startswith('その時は嬉しくなかった') and phrase in follow,
+                       'independent original and answer with their own times')
+    retained_assertion(lambda: '頼まれたのに、寂しさを感じたのですね。' in follow, 'last original pair')
     if len(answers) == 2:
-        retained_assertion(lambda: ('その出来事について、回答した時点で怖いこと' in result.artifact.reception), "'その出来事について、回答した時点で怖いこと' in result.artifact.reception")
-        retained_assertion(lambda: ('その時の気持ちとして、「重かった」が見えます' in result.artifact.observation), "'その時の気持ちとして、「重かった」が見えます' in result.artifact.observation")
+        retained_assertion(lambda: '誘われたのに悲しかったことと、回答した時点で怖いこと' in follow,
+                           'the later answer retains the invitation')
+        retained_assertion(lambda: 'その時の「嬉しくなかった」と、その時の「重かった」という気持ち' in result.artifact.observation,
+                           'the two independent feelings keep their times')
+    else:
+        retained_assertion(lambda: '誘われたのに、悲しさを感じ、' in follow, 'unanswered invitation')
     answer_nucleus = next(n for n in plan.nuclei if n.source_fields == ('answer_text_private',))
     retained_assertion(lambda: (not any(answer_nucleus.nucleus_id in (r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations)), 'not any((answer_nucleus.nucleus_id in (r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations))')
     selected = project_thread_meaning(prepared, plan).selected_reception
@@ -1105,9 +1150,9 @@ def test_revising_a_detached_claim_keeps_withdrawal_and_other_source_meanings(pr
     prepared = prepare_emlis_meaning(request)
     result = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: ('褒められた' not in result.artifact.text and old not in result.artifact.text), "'褒められた' not in result.artifact.text and old not in result.artifact.text")
-    retained_assertion(lambda: ('その時の苦しさ' in result.artifact.reception), "'その時の苦しさ' in result.artifact.reception")
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in result.artifact.reception), "'誘われたのに悲しかったこと' in result.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in result.artifact.reception), "'頼まれたのに寂しかったこと' in result.artifact.reception")
+    retained_assertion(lambda: ('その時は苦しかったのですね。' in result.artifact.reception), "'その時は苦しかったのですね。' in result.artifact.reception")
+    retained_assertion(lambda: ('誘われたのに、悲しさを感じ、' in result.artifact.reception), "'誘われたのに、悲しさを感じ、' in result.artifact.reception")
+    retained_assertion(lambda: ('頼まれたのに、寂しさを感じたのですね。' in result.artifact.reception), "'頼まれたのに、寂しさを感じたのですね。' in result.artifact.reception")
     retained_assertion(lambda: ('nucleus:s1:event' in prepared.checkpoint.inactive_claim_refs), "'nucleus:s1:event' in prepared.checkpoint.inactive_claim_refs")
 
 
@@ -1117,17 +1162,29 @@ def test_withdrawal_duties_over_capacity_keep_checkpoint_without_partial_body():
         request = advance(request, answer)
     outcome = MeaningExperienceEngine().generate(request)
     assert outcome.meaning_checkpoint and 'nucleus:s1:event' in outcome.meaning_checkpoint.inactive_claim_refs
-    assert outcome.body_state == 'MEANING_UPDATED_BODY_UNAVAILABLE' and outcome.artifact is None
+    # The detached pair now shares a sentence, so all duties fit in three.
+    assert outcome.body_state == 'REFINED' and outcome.artifact is not None
+    assert '褒められた' not in outcome.artifact.text
+    assert outcome.artifact.reception == (
+        'その時は嬉しくなかったし、その時は重かったのですね。'
+        '誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。'
+        '誘われたことについて、回答した時点では嬉しいのですね。')
+    # Exercise the real over-budget check with a two-sentence allowance.
+    from unittest.mock import patch
+    with patch('emlis_ai_grounded_observation_gate.reception_effective_sentence_budget', return_value=(1, 2)):
+        limited = MeaningExperienceEngine().generate(request)
+    assert limited.meaning_checkpoint == outcome.meaning_checkpoint
+    assert limited.body_state == 'MEANING_UPDATED_BODY_UNAVAILABLE' and limited.artifact is None
 
 
 @pytest.mark.parametrize('answer,phrase', [
-    ('その時は重かった。', 'その時の重さ'),
-    ('今は嬉しい。', '回答した時点で嬉しいという気持ち'),
+    ('その時は重かった。', 'その時は重かった'),
+    ('今は嬉しい。', '回答した時点では嬉しい'),
 ])
 @continue_assertions
 def test_event_withdrawal_inverse_rejects_lost_retimed_or_rebound_independent_meaning(answer, phrase):
     from unittest.mock import patch
-    from emlis_ai_grounded_observation_gate import _body_inverse_thread_received_group
+    from emlis_ai_grounded_observation_gate import read_received_discourse
     prepared = prepare_emlis_meaning(advance(advance(begin(), answer), '「褒められた」は誤りです。'))
     plan = build_updated_grounded_plan(prepared)
     resolver = prepared.thread.resolver()
@@ -1141,35 +1198,35 @@ def test_event_withdrawal_inverse_rejects_lost_retimed_or_rebound_independent_me
             plan=plan, sentence_plan=sentence_plan, resolver=resolver, selected_subjective_input=selected).passed
     retained_assertion(lambda: (valid(follow)), 'valid(follow)')
     for changed in (
-        follow.replace('嬉しくなかったこと', '嬉しかったこと'),
-        follow.replace('嬉しくなかったこと', '嬉しくないこと'),
-        follow.replace('嬉しくなかったこと', '「嬉しくなかったこと」'),
-        follow.replace('嬉しくなかったこと', '褒められたのに嬉しくなかったこと'),
+        follow.replace('その時は嬉しくなかった', 'その時は嬉しかった'),
+        follow.replace('その時は嬉しくなかった', 'その時は嬉しくない'),
+        follow.replace('その時は嬉しくなかった', '「その時は嬉しくなかった」'),
+        follow.replace('その時は嬉しくなかった', '褒められたのに、嬉しくなかった'),
         follow.replace(phrase, ''),
-        follow.replace(phrase, phrase.replace('その時の', '回答した時点の').replace('回答した時点で', 'その時に')),
-        follow.replace('誘われたのに悲しかったこと', '誘われたのに嬉しくなかったこと'),
+        follow.replace(phrase, '回答した時点では重かった' if phrase == 'その時は重かった' else 'その時は嬉しい'),
+        follow.replace('誘われたのに、悲しさを感じ', '誘われたのに、嬉しくなかった'),
     ):
         retained_assertion(lambda: (changed != follow and not valid(changed)), 'changed != follow and (not valid(changed))')
     group = next(m for m in plan.response_plan.human_reception_plan.moves if m.support_nucleus_ids)
     def parsed(text):
-        raw = text.encode()
-        witness = surface.parse_grounded_surface_body_bytes(raw)
-        return any(_body_inverse_thread_received_group(raw, witness, sentence, group, plan, resolver) is not None
-                   for sentence in witness.sentences if sentence.section == 'reception')
+        return any(read_received_discourse(clause + '。', group, plan, resolver, selected) is not None
+                   for clause in text.removesuffix('。').split('。'))
+    shortened = follow.replace('悲しさを感じ、頼まれたのに、寂しさを感じた', '悲しさを感じた')
+    assert shortened != follow and not valid(shortened)
     with patch('emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses', side_effect=AssertionError('no replay')):
-        retained_assertion(lambda: (parsed(result.artifact.text)), 'parsed(result.artifact.text)')
-        retained_assertion(lambda: (not parsed(result.artifact.text.replace('と、頼まれたのに寂しかったこと', ''))), "not parsed(result.artifact.text.replace('と、頼まれたのに寂しかったこと', ''))")
+        retained_assertion(lambda: parsed(follow), 'parsed(follow)')
+        retained_assertion(lambda: not parsed(shortened), 'omitted final event and reaction')
 
 
-@pytest.mark.parametrize('memo,first_nominal', [
-    ('何となく寂しい。なぜそう感じるのかは分からない。', '何となく寂しいこと'),
-    ('私は少し怖い。その理由はまだよく分からない。', '少し怖いというあなたの気持ち'),
-    ('僕はとても寂しい。その理由は分からない。', 'とても寂しいというあなたの気持ち'),
-    ('人が近くにいても、自分だけ離れている感じがする。どうしてそう感じるのかがわからない。', '人が近くにいても、自分だけ離れている感じがすること'),
+@pytest.mark.parametrize('memo,experience', [
+    ('何となく寂しい。なぜそう感じるのかは分からない。', '何となく寂しくて'),
+    ('私は少し怖い。その理由はまだよく分からない。', 'あなたは少し怖くて'),
+    ('僕はとても寂しい。その理由は分からない。', 'あなたはとても寂しくて'),
+    ('人が近くにいても、自分だけ離れている感じがする。どうしてそう感じるのかがわからない。', '人が近くにいても、自分だけ離れている感じがして'),
 ])
 @pytest.mark.parametrize('q3', [False, True])
 @continue_assertions
-def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, first_nominal, q3):
+def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, experience, q3):
     req = (begin if q3 else initial)(memo, 'お茶を飲んだ。')
     prepared = prepare_emlis_meaning(req)
     plan = build_updated_grounded_plan(prepared)
@@ -1177,14 +1234,21 @@ def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, 
     result = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     feeling, unknown = memo.rstrip('。').split('。')
-    expected = first_nominal + 'と、' + unknown + 'ことを小さくせずに受け止めています。お茶を飲んだことを大切に思っています。'
+    expected = experience + '、' + unknown + 'のですね。お茶を飲んだことを大切に思っています。'
     retained_assertion(lambda: (result.artifact.reception == expected), 'result.artifact.reception == expected')
     retained_assertion(lambda: (unknown + 'のですね。' in result.artifact.observation), "unknown + 'のですね。' in result.artifact.observation")
     engine = MeaningExperienceEngine()
     checkpoint = engine.prepare_emlis_update(req)
     current = replace(req, emlis_thread=replace(req.emlis_thread, prepared_meaning_checkpoint_ref=checkpoint.checkpoint_id))
     actual = engine.generate(current)
-    retained_assertion(lambda: (actual.artifact and actual.body_state == 'FINAL' and actual.question is None), "actual.artifact and actual.body_state == 'FINAL' and (actual.question is None)")
+    assert actual.artifact, actual.reason_codes
+    if q3 and unknown.startswith('その理由は'):
+        assert actual.body_state == 'PRE_QUESTION' and actual.question is not None
+        assert actual.question.prompt_private == f'「{feeling}」と書かれていますが、そう感じたきっかけに心当たりはありますか？'
+        assert actual.question.decision.affected_meaning_refs == ('nucleus:s1',)
+        assert actual.question.decision.missing_dimension == 'personal_experience_reason'
+    else:
+        assert actual.body_state == 'FINAL' and actual.question is None
     retained_assertion(lambda: (actual.artifact.reception == expected), 'actual.artifact.reception == expected')
     moves = plan.response_plan.human_reception_plan.moves
     retained_assertion(lambda: ([(m.reception_act, m.target_nucleus_ids, m.support_nucleus_ids) for m in moves] == [
@@ -1290,9 +1354,17 @@ def test_feeling_reason_discourse_saved_body_survives_author_free_restart(qdb, q
     dto = run(service.start(user, parent))
     assert dto['current_observation'] is not None
     assert 'あなたは少し怖くて、その理由はまだよく分からないのですね。' in dto['current_observation']['text']
-    assert dto['pending_question'] is None and dto['body_state'] == 'FINAL'
-    assert run(service.get(user, parent)) == dto
+    assert 'お茶を飲んだことを大切に思っています。' in dto['current_observation']['text']
+    questions = [e for e in dto['timeline'] if e['kind'] == 'QUESTION']
+    if tier == 'free':
+        assert (dto['state'], dto['body_state'], dto['issued_count']) == ('COMPLETED', 'FINAL', 0)
+        assert dto['pending_question'] is None and not questions
+    else:
+        assert (dto['state'], dto['body_state'], dto['issued_count']) == ('AWAITING_ANSWER', 'PRE_QUESTION', 1)
+        assert questions == [dto['pending_question']]
+        assert questions[0]['text'] == '「私は少し怖い」と書かれていますが、そう感じたきっかけに心当たりはありますか？'
     monkeypatch.setattr(service.engine, 'generate', lambda *_: pytest.fail('saved text regenerated'))
+    assert run(service.get(user, parent)) == dto
     assert run(service.start(user, parent)) == dto
 
 
@@ -1316,11 +1388,11 @@ def test_feeling_reason_body_inverse_rejects_loss_rebinding_or_closed_reason_wit
                 plan=plan, sentence_plan=sentence_plan, resolver=resolver, selected_subjective_input=selected).passed
     retained_assertion(lambda: (independent(follow)), 'independent(follow)')
     for changed in (
-        follow.replace('少し怖いというあなたの気持ちと、', ''), follow.replace('と、その理由はまだよく分からないこと', ''),
-        follow.replace('あなたの気持ち', '私の気持ち'), follow.replace('まだよく', ''), follow.replace('分からない', '分かった'),
+        follow.replace('あなたは少し怖くて、', ''), follow.replace('その理由はまだよく分からない', ''),
+        follow.replace('あなたは', '私は'), follow.replace('まだよく', ''), follow.replace('分からない', '分かった'),
         follow.replace('分からない', '分からなかった'), follow.replace('その理由', '行動の理由'),
-        follow.replace('気持ちと、', '気持ちが原因で、'), follow.replace('少し怖いというあなたの気持ち', '私は少し怖いこと'),
-        follow.replace('あなたの気持ち', '彼女の気持ち'), follow.replace('少し怖いというあなたの気持ち', '「少し怖いというあなたの気持ち」'),
+        follow.replace('怖くて、', '怖いから、'), follow.replace('あなたは少し怖くて', '私は少し怖いこと'),
+        follow.replace('あなたは', '彼女は'), follow.replace('あなたは少し怖くて', '「あなたは少し怖くて」'),
         follow.replace('お茶を飲んだこと', 'お茶を飲まなかったこと'),
     ):
         retained_assertion(lambda: (changed != follow and not independent(changed)), 'changed != follow and (not independent(changed))', lambda: (changed))
@@ -1336,7 +1408,7 @@ def test_feeling_reason_group_keeps_explicit_objects_without_a_supplementary_act
     checkpoint = engine.prepare_emlis_update(req)
     actual = engine.generate(replace(req, emlis_thread=replace(req.emlis_thread, prepared_meaning_checkpoint_ref=checkpoint.checkpoint_id)))
     retained_assertion(lambda: (result.artifact and actual.artifact), 'result.artifact and actual.artifact')
-    expected = '何となく寂しいことと、なぜそう感じるのかは分からないことを小さくせずに受け止めています。'
+    expected = '何となく寂しくて、なぜそう感じるのかは分からないのですね。'
     retained_assertion(lambda: (result.artifact.reception == actual.artifact.reception == expected), 'result.artifact.reception == actual.artifact.reception == expected')
 
 
@@ -1450,9 +1522,9 @@ def test_coexisting_current_material_keeps_both_feelings_and_tentative_target(me
     result = realize_emlis_thread_body(prepared)
     assert result.artifact, result.reason_codes
     first, second = memo.rstrip('。').split('。')
-    assert first + 'ことと、' + second + 'ことを小さくせずに受け止めています。' in result.artifact.reception
-    assert result.artifact.reception.index(first) < result.artifact.reception.index('お茶を飲んだ')
-    assert 'お茶を飲んだことを大切に思っています。' in result.artifact.reception
+    assert first.endswith('ある')
+    expected = first.removesuffix('ある') + 'あり、' + second + 'のですね。'
+    assert result.artifact.reception == expected + 'お茶を飲んだことを大切に思っています。'
     assert 'という制約' not in result.artifact.observation
     assert '対象は一つです' not in result.artifact.text
     engine = MeaningExperienceEngine()
@@ -1518,11 +1590,11 @@ def test_current_material_inverse_reads_both_objects_without_author_replay():
     for changed in (
         follow.replace('嬉しい感じと', ''), follow.replace('緊張する感じ', '寂しい感じ'),
         follow.replace('嬉しい感じと緊張する感じ', '緊張する感じと嬉しい感じ'),
-        follow.replace('説明できない', '説明できる'), follow.replace('同時にある', '同時にあった'),
+        follow.replace('説明できない', '説明できる'), follow.replace('同時にあり', '同時にあった'),
         follow.replace('一つではない気がする', '一つではない'),
         follow.replace('対象も', '理由も'), follow.replace('気がする', '気がした'),
-        follow.replace('ことと、対象', 'ことが原因で、対象'),
-        follow.replace('と、対象も一つではない気がすること', ''),
+        follow.replace('あり、対象', 'あるため、対象'),
+        follow.replace('あり、対象も一つではない気がする', 'ある'),
         follow.replace('お茶を飲んだこと', 'お茶を飲まなかったこと'),
     ):
         assert changed != follow and not independent(changed), changed
@@ -1554,7 +1626,7 @@ def test_current_material_without_action_keeps_both_explicit_objects(q3):
     req = (begin if q3 else initial)(memo)
     prepared = prepare_emlis_meaning(req)
     out = realize_emlis_thread_body(prepared)
-    expected = '嬉しい感じと怖い感じが同時にあることと、対象は一つではない気がすることを小さくせずに受け止めています。'
+    expected = '嬉しい感じと怖い感じが同時にあり、対象は一つではない気がするのですね。'
     assert out.artifact and out.artifact.reception == expected
     engine = MeaningExperienceEngine()
     checkpoint = engine.prepare_emlis_update(req)
@@ -1599,8 +1671,11 @@ def test_current_material_qualification_focus_reaches_both_layers(monkeypatch, q
     assert (support.semantic_frame.modality,support.semantic_frame.polarity) == ('feeling','mixed')
     out = realize_emlis_thread_body(prepared)
     first, second = memo.rstrip('。').split('。')
-    expected = second+'ことと、'+first+'ことを小さくせずに受け止めています。'
-    assert out.artifact and out.artifact.reception.startswith(expected)
+    assert second.endswith('気がする')
+    expected = second.removesuffix('気がする') + '気がして、' + first + 'のですね。'
+    if action:
+        expected += 'お茶を飲んだことを大切に思っています。'
+    assert out.artifact and out.artifact.reception == expected
     assert first in out.artifact.observation and second in out.artifact.observation
     assert bool('お茶を飲んだこと' in out.artifact.reception) == bool(action)
     engine=MeaningExperienceEngine()
@@ -1629,15 +1704,15 @@ def test_current_material_qualification_inverse_rejects_changes_without_author_r
                 plan=plan,sentence_plan=sentence,resolver=resolver,selected_subjective_input=selected).passed
     assert independent(follow)
     for changed in (
-        follow.replace('一つではない気がする','一つではない'),
-        follow.replace('気がする','気がした'),
+        follow.replace('一つではない気がして、','一つではなく、'),
+        follow.replace('気がして、','気がしたけれど、'),
         follow.replace('対象は','理由は'),
         follow.replace('嬉しい感じと',''),
         follow.replace('怖い感じ','寂しい感じ'),
         follow.replace('同時にある','同時にあった'),
-        follow.replace('と、嬉しい感じと怖い感じが同時にあること',''),
-        follow.replace('対象は一つではない気がすることと、',''),
-        follow.replace('ことと、嬉しい','ことが原因で、嬉しい'),
+        follow.replace('気がして、嬉しい感じと怖い感じが同時にある','気がする'),
+        follow.replace('対象は一つではない気がして、',''),
+        follow.replace('気がして、嬉しい','気がするから、嬉しい'),
         follow.replace('お茶を飲んだこと','お茶を飲まなかったこと'),
     ):
         assert changed != follow and not independent(changed)
@@ -1829,10 +1904,25 @@ def test_temporal_material_keeps_current_unknown_and_relief_residue(memo, q3, ac
     out = realize_emlis_thread_body(prepared)
     assert out.artifact, out.reason_codes
     resolver = prepared.thread.resolver()
-    current_text, unknown_text = [resolver.resolve(n.source_span_ids[0]).raw_text for n in group[:2]]
-    current_nominal = current_text.replace('残っています', '残っている')
-    assert any(first + 'ことと、' + second + 'こと' in out.artifact.reception
-               for first, second in ((current_nominal, unknown_text), (unknown_text, current_nominal)))
+    first, second = memo.rstrip('。').split('。')
+    current_text, unknown_text = (first, second) if first.startswith('現在は') else (second, first)
+    assert [resolver.resolve(n.source_span_ids[0]).raw_text for n in group[:2]] == [current_text, unknown_text]
+    assert current_text.endswith(('残っています', '残っている'))
+    assert unknown_text.endswith(('わからない', '分からない'))
+    # The pair alone starts with the first source. Beside an independent
+    # action the mixed change leads, with uncertainty still in its own scope.
+    unknown_first = not action and first == unknown_text
+    target, support = (unknown, current) if unknown_first else (current, unknown)
+    move = plan.response_plan.human_reception_plan.moves[0]
+    assert move.target_nucleus_ids == (target.nucleus_id,) and move.support_nucleus_ids == (support.nucleus_id,)
+    change = current_text.replace('残っています', '残っている')
+    if unknown_first:
+        expected = unknown_text.removesuffix('ない') + 'ず、' + change + 'のですね。'
+    else:
+        expected = change.removesuffix('いる') + 'いて、' + unknown_text + 'のですね。'
+    if action:
+        expected += 'お茶を飲んだことを大切に思っています。'
+    assert out.artifact.reception == expected
     assert 'いますこと' not in out.artifact.reception
     assert unknown_text + 'のですね。' in out.artifact.observation
     assert 'という感覚' not in out.artifact.observation
@@ -1888,9 +1978,12 @@ def test_temporal_material_respects_existing_requested_focus(monkeypatch, slot):
     out = realize_emlis_thread_body(prepared)
     assert out.artifact, out.reason_codes
     if slot == 1:
-        assert out.artifact.reception.startswith('今の原因が同じかはわからないことと、現在は横になると軽くなり、なお疲れも残っていること')
+        expected = ('今の原因が同じかはわからず、現在は横になると軽くなり、なお疲れも残っているのですね。'
+                    'お茶を飲んだことを大切に思っています。')
     else:
-        assert out.artifact.reception.startswith('お茶を飲んだこと')
+        expected = ('お茶を飲んだことを見過ごさず、大切に受け止めています。'
+                    '現在は横になると軽くなり、なお疲れも残っていて、今の原因が同じかはわからないのですね。')
+    assert out.artifact.reception == expected
 
 
 @pytest.mark.parametrize('unknown_focus', [False, True])
@@ -1908,8 +2001,9 @@ def test_temporal_material_inverse_rejects_scope_changes_without_author_replay(m
     resolver = prepared.thread.resolver()
     sentence = surface.build_grounded_sentence_plan(plan, resolver)
     def independent(body):
+        follow = body.split('Emlisから：', 1)[1].strip()
         with patch('emlis_ai_grounded_observation_gate.replay_source_grounded_human_reception_from_plan',
-                   return_value=SimpleNamespace(text=out.artifact.reception)), patch(
+                   return_value=SimpleNamespace(text=follow)), patch(
                    'emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses',
                    side_effect=AssertionError('no author replay')):
             return evaluate_grounded_surface_body_inverse(body=body.encode(), plan=plan,
@@ -1920,10 +2014,20 @@ def test_temporal_material_inverse_rejects_scope_changes_without_author_replay(m
         ('思い出した', '想像した'), ('今の原因が同じかはわからない', '今の原因は分からない'),
         ('わからない', 'わかる'), ('横になると', '横になったから'),
         ('軽くなり', '軽くならず'), ('なお疲れも残っている', '疲れはもうない'),
-        ('ことと、', 'ことが原因で、'), ('お茶を飲んだ', 'お茶を飲まなかった'),
+        ('わからず、', 'わからないので、') if unknown_focus else ('残っていて、', '残っているため、'),
+        ('お茶を飲んだ', 'お茶を飲まなかった'),
     ):
         changed = out.artifact.text.replace(old, new)
         assert changed != out.artifact.text and not independent(changed), (old, new)
+    # Mutate just the finite reception, leaving the observation untouched.
+    follow = out.artifact.reception
+    for old, new in (
+        ('わからず、', 'わかり、') if unknown_focus else ('わからない', 'わかる'),
+        ('今の原因が同じかは', '今の原因は'),
+        ('なお疲れも残ってい', 'もう疲れは消えてい'),
+    ):
+        changed = follow.replace(old, new, 1)
+        assert changed != follow and not independent(out.artifact.text.replace(follow, changed)), (old, new)
 
 
 def test_temporal_material_polite_attributive_is_checked_without_author_replay():
@@ -1932,7 +2036,7 @@ def test_temporal_material_polite_attributive_is_checked_without_author_replay()
     prepared = prepare_emlis_meaning(begin(TEMPORAL_MEMOS[1]))
     plan = build_updated_grounded_plan(prepared)
     out = realize_emlis_thread_body(prepared)
-    assert out.artifact and '今も緊張が残っていること' in out.artifact.reception
+    assert out.artifact and '今も緊張が残っていて、今日のきっかけが同じかもまだ分からないのですね。' in out.artifact.reception
     resolver = prepared.thread.resolver()
     sentence = surface.build_grounded_sentence_plan(plan, resolver)
     selected = project_thread_meaning(prepared, plan).selected_reception
@@ -1945,8 +2049,9 @@ def test_temporal_material_polite_attributive_is_checked_without_author_replay()
                 body=out.artifact.text.replace(out.artifact.reception, follow).encode(),
                 plan=plan, sentence_plan=sentence, resolver=resolver, selected_subjective_input=selected).passed
     assert independent(out.artifact.reception)
-    for ending in ('残っていますこと', '残っていたこと', '残っていないこと'):
-        assert not independent(out.artifact.reception.replace('残っていること', ending))
+    for ending in ('残っていますこと', '残っていた', '残っていなくて'):
+        changed = out.artifact.reception.replace('残っていて', ending)
+        assert changed != out.artifact.reception and not independent(changed)
 
 
 # A tentative comparison and the negative degree of asserting a conclusion
@@ -2302,14 +2407,21 @@ def test_independent_decision_preserves_two_unknown_objects_and_separate_action(
         prepared_meaning_checkpoint_ref=checkpoint.checkpoint_id)))
     retained_assertion(lambda: (direct.artifact and actual.artifact), 'direct.artifact and actual.artifact', lambda: ((direct.reason_codes, actual.reason_codes)))
     retained_assertion(lambda: (actual.question is None), 'actual.question is None')
-    hosts = memo.rstrip('。').replace('迷っています', '迷っている').replace('決められません', '決められない').split('。')
+    first, second = memo.rstrip('。').replace('迷っています', '迷っている').replace(
+        '決められません', '決められない').split('。それとは別に、')
     for artifact in (direct.artifact, actual.artifact):
+        observation = first + 'のですね。\nそれとは別に、' + second + 'のですね。'
+        reception = first + 'こととは別に、' + second + 'のですね。'
+        retained_assertion(lambda: artifact.observation.startswith(observation), 'independent observation clauses')
+        retained_assertion(lambda: artifact.reception.startswith(reception), 'independent reception predicates')
         for section in (artifact.observation, artifact.reception):
-            retained_assertion(lambda: (all(host in section for host in hosts)), 'all((host in section for host in hosts))')
-            retained_assertion(lambda: (section.index(hosts[0]) < section.index(hosts[1])), 'section.index(hosts[0]) < section.index(hosts[1])', evaluation_errors=(ValueError,))
-        retained_assertion(lambda: (bool('お茶を飲んだ' in artifact.reception) == bool(action)), "bool('お茶を飲んだ' in artifact.reception) == bool(action)")
+            retained_assertion(lambda: section.count(first) == section.count(second) == 1,
+                               'each undecided object appears once', lambda: section)
+            retained_assertion(lambda: section.count('お茶を飲んだ') == int(bool(action)),
+                               'performed action remains separate when supplied', lambda: section)
         if action:
-            retained_assertion(lambda: ('。' in artifact.reception[artifact.reception.index(hosts[1]) + len(hosts[1]):artifact.reception.index('お茶を飲んだ')]), "'。' in artifact.reception[artifact.reception.index(hosts[1]) + len(hosts[1]):artifact.reception.index('お茶を飲んだ')]", evaluation_errors=(ValueError,))
+            retained_assertion(lambda: artifact.reception == reception + 'お茶を飲んだことを大切に思っています。',
+                               'a separate action receives a separate sentence', lambda: artifact.reception)
         retained_assertion(lambda: (not any(x in artifact.text for x in ('迷っていますこと', '決められませんこと', '使いました', '続けました', '変える時期', '替える時期'))), "not any((x in artifact.text for x in ('迷っていますこと', '決められませんこと', '使いました', '続けました', '変える時期', '替える時期')))")
 
 
@@ -2336,10 +2448,11 @@ def test_independent_decision_keeps_explicit_focus_and_independence(monkeypatch,
         first = '今の講座を続けるか迷っている'
         second = '読む資料を替えることを考え始める時期は決められない'
         retained_assertion(lambda: (all(part in follow for part in (first, second, 'お茶を飲んだ'))), "all((part in follow for part in (first, second, 'お茶を飲んだ')))")
-        if focus == 1:
-            retained_assertion(lambda: (second + 'ことと、それとは別に、' + first in follow), "second + 'ことと、それとは別に、' + first in follow")
-        else:
-            retained_assertion(lambda: (first + 'ことと、それとは別に、' + second in follow), "first + 'ことと、それとは別に、' + second in follow")
+        left, right = (second, first) if focus == 1 else (first, second)
+        expected = left + 'こととは別に、' + right + 'のですね。'
+        retained_assertion(lambda: expected in follow, 'focus determines the order of the two intact objects')
+        retained_assertion(lambda: follow.count(first) == follow.count(second) == 1, 'no repeated decision')
+        retained_assertion(lambda: follow.startswith('お茶を飲んだ') == (focus == 2), 'action follows requested focus')
 
 
 @pytest.mark.parametrize('memo', [
@@ -2375,23 +2488,28 @@ def test_independent_decision_inverse_rejects_changed_host_nested_scope_and_acti
     resolver = prepared.thread.resolver()
     sentence = surface.build_grounded_sentence_plan(plan, resolver)
     selected = project_thread_meaning(prepared, plan).selected_reception
-    def independent(body):
+    def independent(body, follow):
         with patch('emlis_ai_grounded_observation_gate.replay_source_grounded_human_reception_from_plan',
-                   return_value=SimpleNamespace(text=out.artifact.reception)), patch(
+                   return_value=SimpleNamespace(text=follow)), patch(
                    'emlis_ai_grounded_human_reception._author_source_grounded_reception_clauses',
                    side_effect=AssertionError('no author replay')):
             return evaluate_grounded_surface_body_inverse(body=body.encode(), plan=plan,
                 sentence_plan=sentence, resolver=resolver, selected_subjective_input=selected).passed
-    retained_assertion(lambda: (independent(out.artifact.text)), 'independent(out.artifact.text)')
+    retained_assertion(lambda: (independent(out.artifact.text, out.artifact.reception)), 'independent(out.artifact.text, out.artifact.reception)')
     for section in ('observation', 'reception'):
         original = getattr(out.artifact, section)
+        binding = 'それとは別に、' if section == 'observation' else 'こととは別に、'
         for old, new in (('か迷っている', 'ことに決めた'), ('迷っている', '迷っていた'),
                          ('決められない', '決められる'), ('決められない', '決められなかった'),
                          ('ことを考え始める時期', '時期'), ('考え始める', '考え始めた'),
-                         ('それとは別に、', 'そのため、'), ('それとは別に、', ''),
+                         (binding, 'そのため、'), (binding, ''),
                          ('お茶を飲んだ', 'お茶を飲まなかった')):
-            retained_assertion(lambda: (old in original), 'old in original')
-            retained_assertion(lambda: (not independent(out.artifact.text.replace(original, original.replace(old, new)))), 'not independent(out.artifact.text.replace(original, original.replace(old, new)))', lambda: ((section, old)))
+            changed = original.replace(old, new)
+            assert changed != original, (section, old)
+            follow = changed if section == 'reception' else out.artifact.reception
+            body = out.artifact.text.replace(original, changed)
+            retained_assertion(lambda: not independent(body, follow), 'independent inverse rejects mutation',
+                               lambda: (section, old, new))
 
 
 @pytest.mark.parametrize('memo', INDEPENDENT_DECISION_MEMOS)
@@ -2460,21 +2578,33 @@ def test_action_change_contrast_receives_both_duties_in_actual_body(q3, action, 
     group = gp._source_action_change_contrast(plan.nuclei, plan.relations)
     retained_assertion(lambda: (len(group) == 3), 'len(group) == 3')
     moves = plan.response_plan.human_reception_plan.moves
-    retained_assertion(lambda: ([(m.reception_act, m.target_nucleus_ids, m.support_nucleus_ids) for m in moves] == [
+    duties = [
         ('honor_concrete_effort', (group[0],), (group[1],)),
         ('stay_with_current_burden', (group[2],), ()),
-    ]), "[(m.reception_act, m.target_nucleus_ids, m.support_nucleus_ids) for m in moves] == [('honor_concrete_effort', (group[0],), (group[1],)), ('stay_with_current_burden', (group[2],), ())]")
+    ]
+    if unfinished:
+        remaining, = (n for n in plan.nuclei if 'semantic_role:present_unfinished' in n.semantic_frame.attribute_codes)
+        duties.append(('stay_with_current_burden', (remaining.nucleus_id,), ()))
+    assert [(m.reception_act, m.target_nucleus_ids, m.support_nucleus_ids) for m in moves] == duties
     output = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (output.artifact), 'output.artifact', lambda: (output.reason_codes))
     if output.artifact is not None:
-        retained_assertion(lambda: ('窓辺の鉢を棚へ移したこと' in output.artifact.reception), "'窓辺の鉢を棚へ移したこと' in output.artifact.reception")
-        retained_assertion(lambda: ('机の上が広くなってうれしかったこと' in output.artifact.reception), "'机の上が広くなってうれしかったこと' in output.artifact.reception")
+        first, contrast, *_ = output.artifact.reception.split('。')
+        action_source = '窓辺の鉢を棚へ移した'
+        change = '机の上が広くなってうれしかった'
+        assert first in (
+            action_source + 'ら、' + change + 'のですね',
+            action_source + 'ことが支えている、' + change + 'という変化に目が留まり、それを大切に思っています',
+            action_source + 'ことが支えている、' + change + 'という変化を見過ごさず、大切に思っています',
+        )
+        assert contrast.startswith(change + ('一方で、' if unfinished else 'ことと'))
+        assert output.artifact.observation.count('お茶を飲んだ') == int(bool(action))
+        assert 'お茶を飲んだ' not in first + contrast
         retained_assertion(lambda: ('いつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていること' in output.artifact.reception), "'いつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていること' in output.artifact.reception")
         retained_assertion(lambda: ('とで、' not in output.artifact.reception), "'とで、' not in output.artifact.reception")
     if unfinished:
         if output.artifact is not None:
             retained_assertion(lambda: (unfinished[:-1] in output.artifact.observation), 'unfinished[:-1] in output.artifact.observation')
-        remaining = next(n for n in plan.nuclei if 'semantic_role:present_unfinished' in n.semantic_frame.attribute_codes)
         retained_assertion(lambda: ((remaining.kind, remaining.semantic_frame.modality, remaining.semantic_frame.polarity) == ('event', 'fact', 'negative')), "(remaining.kind, remaining.semantic_frame.modality, remaining.semantic_frame.polarity) == ('event', 'fact', 'negative')")
         retained_assertion(lambda: (remaining.nucleus_id in plan.coverage_requirements.required_nucleus_ids), 'remaining.nucleus_id in plan.coverage_requirements.required_nucleus_ids')
         retained_assertion(lambda: (all(remaining.nucleus_id not in u.affected_nucleus_ids for u in plan.unknown_boundaries
@@ -2738,15 +2868,20 @@ def test_completed_relation_attention_governs_one_object_in_actual_reception(q3,
     clauses = follow.rstrip('。').split('。')
     moves = plan.response_plan.human_reception_plan.moves
     retained_assertion(lambda: (len(clauses) == len(moves) == (3 if unfinished else 2)), 'len(clauses) == len(moves) == (3 if unfinished else 2)')
-    retained_assertion(lambda: ('窓辺の鉢を棚へ移したことが机の上が広くなってうれしかったことを支えていること' in clauses[0]), "'窓辺の鉢を棚へ移したことが机の上が広くなってうれしかったことを支えていること' in clauses[0]")
+    # One object can be received as a complete episode or as an explicit
+    # support relation. Only the ni-case attention verb resumes it with wo.
+    episode = '窓辺の鉢を棚へ移したら、机の上が広くなってうれしかったのですね'
+    support = '窓辺の鉢を棚へ移したことが支えている、机の上が広くなってうれしかったという変化'
+    assert clauses[0] in (episode, support + 'を見過ごさず、大切に思っています',
+                          support + 'に目が留まり、それを大切に思っています')
+    assert moves[0].move_role == 'attention'
+    assert clauses[0].count('窓辺の鉢を棚へ移した') == clauses[0].count('机の上が広くなってうれしかった') == 1
     if unfinished:
         retained_assertion(lambda: (clauses[1] == '机の上が広くなってうれしかった一方で、いつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていることを見過ごさず、小さくせずに受け止めています'), "clauses[1] == '机の上が広くなってうれしかった一方で、いつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていることを見過ごさず、小さくせずに受け止めています'")
     else:
         retained_assertion(lambda: ('机の上が広くなってうれしかったことといつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていること' in clauses[1]), "'机の上が広くなってうれしかったことといつも見ていた葉が遠くなり、手元に緑がない寂しさも残っていること' in clauses[1]")
         retained_assertion(lambda: ('違い' in clauses[1]), "'違い' in clauses[1]")
-    retained_assertion(lambda: (clauses[0].endswith('を見過ごさず、大切に思っています')), "clauses[0].endswith('を見過ごさず、大切に思っています')")
-    retained_assertion(lambda: ('目が留まり、それを' not in follow), "'目が留まり、それを' not in follow")
-    for move, clause in zip(moves, clauses):
+    for move, clause in zip(moves[1:], clauses[1:]):
         if move.move_role == 'attention':
             retained_assertion(lambda: (clause.count('を見過ごさず、') == 1 and 'それを' not in clause), "clause.count('を見過ごさず、') == 1 and 'それを' not in clause")
         else:
@@ -2780,20 +2915,34 @@ def test_completed_relation_attention_inverse_rejects_changed_grammar_without_au
                 plan=plan, sentence_plan=sentence, resolver=resolver, selected_subjective_input=selected).passed
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
     clauses = follow.rstrip('。').split('。')
-    for index in (0, 1):
+    action = ('見過ごしていた' if source_attention_word else '') + '窓辺の鉢を棚へ移した'
+    change = '机の上が広くなってうれしかった'
+    assert clauses[0] == action + 'ら、' + change + 'のですね'
+    support = action + 'ことが支えている、' + change + 'という変化を見過ごさず、大切に思っています'
+    explicit = '。'.join([support, *clauses[1:]]) + '。'
+    assert passes(explicit)
+
+    def reject(candidate, old, new):
+        changed = candidate.replace(old, new, 1)
+        assert changed != candidate, (old, new)
+        retained_assertion(lambda: not passes(changed), 'independent inverse rejects a changed object or act',
+                           lambda: (old, new, changed))
+
+    # The explicit action and the second clause each require their own
+    # attention predicate, regardless of an attention word in the source.
+    for candidate in (explicit, follow):
         for old, new in [('を見過ごさず、', 'を'), ('を見過ごさず、', 'を見過ごして、'),
                          ('を見過ごさず、', 'に見過ごさず、'), ('を見過ごさず、', 'を見過ごさず、それを'),
                          ('ています', 'ていません')]:
-            changed = list(clauses)
-            changed[index] = changed[index].replace(old, new)
-            retained_assertion(lambda: (changed[index] != clauses[index]), 'changed[index] != clauses[index]')
-            retained_assertion(lambda: (not passes('。'.join(changed) + '。')), "not passes('。'.join(changed) + '。')", lambda: ((index, old, new)))
-    for old, new in [('を支えていること', 'を支えていないこと'), ('一方で、', 'ので、'),
+            reject(candidate, old, new)
+    reject(explicit, 'ことが支えている、', 'ことが支えていない、')
+    reject(explicit, '大切に思っています', '小さくせずに受け止めています')
+    for old, new in [('移したら、', '移さなかったら、'), ('移したら、', '移したので、'),
+                     ('のですね。', 'わけではないのですね。'), ('一方で、', 'ので、'),
                      ('寂しさも残っている', '寂しさも残っていた'), ('うれしかった', 'うれしくなかった'),
-                     ('大切に思っています', '小さくせずに受け止めています'),
                      ('小さくせずに受け止めています', '大切に思っています'),
                      ('窓辺の鉢を棚へ移した', '弟が窓辺の鉢を棚へ移した')]:
-        retained_assertion(lambda: (not passes(follow.replace(old, new))), 'not passes(follow.replace(old, new))', lambda: ((old, new)))
+        reject(follow, old, new)
 
 
 @pytest.mark.parametrize('q3', [False, True])
@@ -2951,8 +3100,13 @@ def test_received_past_feeling_and_current_cognition_keep_independent_duties(q3,
     retained_assertion(lambda: (len(consumed) == len(set(consumed)) and all(d.selected_contribution_refs for d in selected.decisions)), 'len(consumed) == len(set(consumed)) and all((d.selected_contribution_refs for d in selected.decisions))')
     out = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
-    retained_assertion(lambda: (past + 'という気持ちを見過ごさず、受け止めています。' in out.artifact.reception), "past + 'という気持ちを見過ごさず、受け止めています。' in out.artifact.reception")
-    retained_assertion(lambda: (NOMINAL_COGNITION_FEELING + 'という気持ちを受け止めています。' in out.artifact.reception), "NOMINAL_COGNITION_FEELING + 'という気持ちを受け止めています。' in out.artifact.reception")
+    follow = out.artifact.reception
+    first = past + 'という気持ちも、'
+    second = NOMINAL_COGNITION_FEELING + 'という気持ちも、'
+    retained_assertion(lambda: follow.count(first) == follow.count(second) == 1,
+                       'the complete past feeling and current cognition each occur once')
+    retained_assertion(lambda: follow.startswith(first + second + '見過ごさず、受け止めています。'),
+                       'both feelings share the reception without losing either object')
     retained_assertion(lambda: ('机を拭いたことを大切に思っています。' in out.artifact.reception), "'机を拭いたことを大切に思っています。' in out.artifact.reception")
     retained_assertion(lambda: (out.artifact.reception.index(past) < out.artifact.reception.index(NOMINAL_COGNITION_FEELING) < out.artifact.reception.index('机を拭いた')), "out.artifact.reception.index(past) < out.artifact.reception.index(NOMINAL_COGNITION_FEELING) < out.artifact.reception.index('机を拭いた')")
     retained_assertion(lambda: ('一つの状態' not in out.artifact.observation), "'一つの状態' not in out.artifact.observation")
@@ -3008,8 +3162,15 @@ def test_received_past_pair_inverse_requires_each_complete_object_without_author
         (RECEIVED_PAST_FEELING + 'という気持ち', 'その気持ち'),
         (RECEIVED_PAST_FEELING, '弟が' + RECEIVED_PAST_FEELING),
         ('話せると思えた', '話した'),
-        (RECEIVED_PAST_FEELING + 'という気持ちを見過ごさず、受け止めています。', ''),
-        (NOMINAL_COGNITION_FEELING + 'という気持ちを受け止めています。', ''),
+        (RECEIVED_PAST_FEELING + 'という気持ちも、', ''),
+        (NOMINAL_COGNITION_FEELING + 'という気持ちも、', ''),
+        ('見過ごさず、受け止めています。', ''),
+        ('受け止めています', '受け止めていません'),
+        ('ことがうれしい', 'ことがうれしくない'),
+        (RECEIVED_PAST_FEELING + 'という気持ちも、' + NOMINAL_COGNITION_FEELING,
+         NOMINAL_COGNITION_FEELING + 'という気持ちも、' + RECEIVED_PAST_FEELING),
+        ('机を拭いた', '机を拭かなかった'),
+        ('机を拭いた', '兄が机を拭いた'),
         ('机を拭いたことを大切に思っています。', ''),
     ]:
         changed = follow.replace(old, new)
@@ -3285,8 +3446,16 @@ def test_nominal_past_pair_keeps_both_feelings_with_their_whole_objects(q3, acti
     out = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow = out.artifact.reception
-    retained_assertion(lambda: (joy + 'という気持ちを見過ごさず、受け止めています。' in follow), "joy + 'という気持ちを見過ごさず、受け止めています。' in follow")
-    retained_assertion(lambda: (NOMINAL_PAST_RELIEF + 'という気持ちを受け止めています。' in follow), "NOMINAL_PAST_RELIEF + 'という気持ちを受け止めています。' in follow")
+    first = joy + 'という気持ち'
+    second = NOMINAL_PAST_RELIEF + 'という気持ち'
+    retained_assertion(lambda: follow.count(first) == follow.count(second) == 1,
+                       'both past feelings retain their complete objects once')
+    if action:
+        expected = first + 'も、' + second + 'も、見過ごさず、受け止めています。机を拭いたことを大切に思っています。'
+    else:
+        expected = first + 'を見過ごさず、受け止めています。' + second + 'を受け止めています。'
+    retained_assertion(lambda: follow == expected, 'the action has its own reception after both feelings',
+                       lambda: (expected, follow))
     retained_assertion(lambda: (follow.index(joy) < follow.index(NOMINAL_PAST_RELIEF)), 'follow.index(joy) < follow.index(NOMINAL_PAST_RELIEF)')
     retained_assertion(lambda: ('今は' not in out.artifact.observation and '一つの状態' not in out.artifact.observation), "'今は' not in out.artifact.observation and '一つの状態' not in out.artifact.observation")
     retained_assertion(lambda: ('を背景に' not in follow and 'を支えている' not in follow), "'を背景に' not in follow and 'を支えている' not in follow")
@@ -3348,8 +3517,14 @@ def test_nominal_past_pair_inverse_preserves_each_object_without_author_replay(q
         ('嬉しかった', '嬉しくなかった'),
         (NOMINAL_PAST_RELIEF, '弟が' + NOMINAL_PAST_RELIEF),
         ('という気持ち', 'という変化'), ('受け止めています', '受け止めていません'),
-        (NOMINAL_PAST_JOY + 'という気持ちを見過ごさず、受け止めています。', ''),
-        (NOMINAL_PAST_RELIEF + 'という気持ちを受け止めています。', ''),
+        (NOMINAL_PAST_JOY + 'という気持ちも、', ''),
+        (NOMINAL_PAST_RELIEF + 'という気持ちも、', ''),
+        ('見過ごさず、受け止めています。', ''),
+        ('安心した', '安心しなかった'),
+        (NOMINAL_PAST_JOY + 'という気持ちも、' + NOMINAL_PAST_RELIEF,
+         NOMINAL_PAST_RELIEF + 'という気持ちも、' + NOMINAL_PAST_JOY),
+        ('机を拭いた', '机を拭かなかった'),
+        ('机を拭いた', '兄が机を拭いた'),
         ('机を拭いたことを大切に思っています。', ''),
     ]:
         changed = follow.replace(old, new)
@@ -3713,7 +3888,10 @@ def test_original_burden_positive_answer_keeps_current_and_original_past_feeling
     out = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow = out.artifact.reception
-    retained_assertion(lambda: (all(t in follow for t in ('誘われたのに悲しかったこと', '今は怖い', 'その時に嬉しかったという気持ち'))), "all((t in follow for t in ('誘われたのに悲しかったこと', '今は怖い', 'その時に嬉しかったという気持ち')))")
+    original = '誘われたのに、悲しさを感じたのですね。'
+    added = '誘われたことについて、その時は嬉しかったのですね。'
+    retained_assertion(lambda: follow == _CURRENT_FEAR + original + added,
+                       'current fear stays separate from the original sadness and the positive answer to the invitation')
     retained_assertion(lambda: (len(build_updated_grounded_plan(prepare_emlis_meaning(req)).response_plan.human_reception_plan.moves) == 3), 'len(build_updated_grounded_plan(prepare_emlis_meaning(req)).response_plan.human_reception_plan.moves) == 3')
 
 
@@ -3999,9 +4177,9 @@ def test_received_condition_final_source_cannot_borrow_ownership(memo):
     from unittest.mock import patch
     req = initial(memo, "机を拭いた。")
     old = owner._source_explicit_original_feeling_is_bound
-    def previous(fragment):
+    def previous(fragment, **scope):
         # Only remove this new received-conditional syntax, not old coverage.
-        return False if "れると、" in fragment else old(fragment)
+        return False if "れると、" in fragment else old(fragment, **scope)
     with patch.object(owner, "_source_explicit_original_feeling_is_bound", side_effect=previous):
         before = prepare_emlis_meaning(req).original_plan
     after = prepare_emlis_meaning(req).original_plan
@@ -4260,7 +4438,11 @@ def test_field_finite_feeling_owns_meaning_not_action_label(feeling,when):
     retained_assertion(lambda: (prepared.thread.resolver().resolve(nucleus.source_span_ids[0]).source_field=='memo_action'), "prepared.thread.resolver().resolve(nucleus.source_span_ids[0]).source_field == 'memo_action'")
     out=MeaningExperienceEngine().generate(req);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (feeling.rstrip('。') in out.artifact.observation and feeling.rstrip('。') in out.artifact.reception), "feeling.rstrip('。') in out.artifact.observation and feeling.rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('頼まれた' in out.artifact.reception and '寂しかった' in out.artifact.reception), "'頼まれた' in out.artifact.reception and '寂しかった' in out.artifact.reception")
+    follow = out.artifact.reception
+    retained_assertion(lambda: follow.count('頼まれたのに、寂しさを感じたのですね。') == 1,
+                       'the original loneliness remains bound to the request')
+    retained_assertion(lambda: follow.count(feeling.rstrip('。')) == 1,
+                       'the action-field feeling occurs once independently of the request')
     retained_assertion(lambda: ('行動に移しています' not in out.artifact.observation), "'行動に移しています' not in out.artifact.observation")
     retained_assertion(lambda: (all(m.reception_act!='honor_concrete_effort' for m in plan.response_plan.human_reception_plan.moves)), "all((m.reception_act != 'honor_concrete_effort' for m in plan.response_plan.human_reception_plan.moves))")
     retained_assertion(lambda: (not any(nucleus.nucleus_id in (r.from_nucleus_id,r.to_nucleus_id)
@@ -4284,13 +4466,27 @@ def test_field_finite_feeling_does_not_promote_unproved_owner_or_host(text):
 @continue_assertions
 def test_field_finite_feeling_survives_other_answer_correction_withdrawal(feeling):
     req=begin(memo_action=feeling)
-    for answer,removed in [(None,()),('その時は重かった。',()),
-                           ('「重かった」ではなく「苦しかった」です。',('重かった','重さ')),
-                           ('「苦しかった」は誤りです。',('重かった','重さ','苦しかった','苦しさ'))]:
+    for answer,active,removed in [
+        (None, None, ()),
+        ('その時は重かった。', '重かった', ()),
+        ('「重かった」ではなく「苦しかった」です。', '苦しかった', ('重かった','重さ')),
+        ('「苦しかった」は誤りです。', None, ('重かった','重さ','苦しかった','苦しさ')),
+    ]:
         if answer is not None:req=advance(req,answer)
         out=MeaningExperienceEngine().generate(req);retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
-        retained_assertion(lambda: (feeling.rstrip('。') in out.artifact.reception), "feeling.rstrip('。') in out.artifact.reception")
-        retained_assertion(lambda: (all(t in out.artifact.reception for t in ['褒められた','嬉しくなかった','誘われた','悲しかった','頼まれた','寂しかった'])), "all((t in out.artifact.reception for t in ['褒められた', '嬉しくなかった', '誘われた', '悲しかった', '頼まれた', '寂しかった']))")
+        follow = out.artifact.reception
+        # The field may repeat the exact negation in the first event. Check its own clause.
+        field = feeling.rstrip('。') + 'という言葉を見過ごさず、小さくせずに受け止めています。'
+        retained_assertion(lambda: follow.count(field) == 1, 'independent field feeling survives every edit')
+        if active:
+            praise = f'褒められたのに、嬉しくなかったし、その時は{active}し、'
+            invitation = '誘われたのに、悲しさを感じたし、'
+        else:
+            praise = '褒められたことは、嬉しさにはつながらず、'
+            invitation = '誘われたのに、悲しさを感じ、'
+        request = '頼まれたのに、寂しさを感じたのですね。'
+        retained_assertion(lambda: follow == field + praise + invitation + request,
+                           'only the praise gains the active answer, and withdrawal restores the original three pairs')
         retained_assertion(lambda: (not any(t in out.artifact.text for t in removed)), 'not any((t in out.artifact.text for t in removed))')
         retained_assertion(lambda: ('支える動きとして' not in out.artifact.observation), "'支える動きとして' not in out.artifact.observation")
         retained_assertion(lambda: ('その背景には' not in out.artifact.observation), "'その背景には' not in out.artifact.observation")
@@ -4598,8 +4794,12 @@ def test_independent_source_replacement_keeps_untouched_pairs(replacement, visib
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
     retained_assertion(lambda: (appraisal not in follow and visible in follow and "机を拭いた" in follow), "appraisal not in follow and visible in follow and ('机を拭いた' in follow)")
-    for clause in clauses:
-        retained_assertion(lambda: (clause.replace("、", "").rstrip("。") in follow), "clause.replace('、', '').rstrip('。') in follow")
+    # The replacement has its own time and sentence, separate from both events.
+    events = ('誘われたのに、悲しさを感じたのですね。' if pairs == 1
+              else '誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。')
+    retained_assertion(lambda: follow.startswith(events + visible), 'events precede the independent correction')
+    retained_assertion(lambda: follow.count(visible) == 1 and follow.count('誘われた') == 1
+                       and follow.count('頼まれた') == pairs - 1, 'each surviving event and appraisal occurs once')
     retained_assertion(lambda: ("ですこと" not in follow and "でしたこと" not in follow and "これまで、" not in follow), "'ですこと' not in follow and 'でしたこと' not in follow and ('これまで、' not in follow)")
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
     retained_assertion(lambda: (len(plan.response_plan.human_reception_plan.moves) == 3), 'len(plan.response_plan.human_reception_plan.moves) == 3')
@@ -4618,8 +4818,14 @@ def test_independent_source_withdrawal_preserves_other_reactions_and_action(appr
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
     retained_assertion(lambda: (appraisal not in follow and "机を拭いた" in follow), "appraisal not in follow and '机を拭いた' in follow")
-    for clause in clauses:
-        retained_assertion(lambda: (clause.replace("、", "").rstrip("。") in follow), "clause.replace('、', '').rstrip('。') in follow")
+    if pairs == 3:
+        events = ('誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じ、'
+                  '褒められたことは、嬉しさにはつながらなかったのですね。')
+        retained_assertion(lambda: follow.startswith(events), 'third feeling retains the negation and its own event')
+        retained_assertion(lambda: all(follow.count(event) == 1 for event in ('誘われた', '頼まれた', '褒められた')),
+                           'each surviving event occurs once')
+    else:
+        assert_invitation_reception(follow, two_events=pairs == 2)
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
     retained_assertion(lambda: (not any("independent_source_replacement" in c for n in
         build_updated_grounded_plan(prepare_emlis_meaning(request)).nuclei
@@ -4639,9 +4845,12 @@ def test_revising_or_withdrawing_replacement_never_revives_superseded_appraisal(
     result = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
-    retained_assertion(lambda: (all(t in follow for t in ("誘われたのに悲しかった", "頼まれたのに寂しかった", "机を拭いた"))), "all((t in follow for t in ('誘われたのに悲しかった', '頼まれたのに寂しかった', '机を拭いた')))")
-    retained_assertion(lambda: (appraisal not in follow and "不安" not in follow), "appraisal not in follow and '不安' not in follow")
-    retained_assertion(lambda: (visible is None or visible in follow), 'visible is None or visible in follow')
+    events = '誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。'
+    retained_assertion(lambda: follow.startswith(events + (visible or "机を拭いた")), 'two events precede the remaining duties')
+    retained_assertion(lambda: follow.count("机を拭いた") == 1, 'the action remains separate')
+    retained_assertion(lambda: appraisal not in follow and "不安" not in follow, 'no superseded appraisal')
+    retained_assertion(lambda: follow.count("その時の苦しさ") == int(visible is not None),
+                       'the new feeling appears once only if still active')
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
 
 
@@ -4651,9 +4860,9 @@ def test_retained_original_pairs_do_not_depend_on_a_third_feeling(with_action):
     request = begin("誘われたのに、悲しかった。頼まれたのに、寂しかった。", "机を拭いた。" if with_action else "")
     result = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
-    retained_assertion(lambda: ("誘われたのに悲しかった" in result.artifact.reception), "'誘われたのに悲しかった' in result.artifact.reception")
-    retained_assertion(lambda: ("頼まれたのに寂しかった" in result.artifact.reception), "'頼まれたのに寂しかった' in result.artifact.reception")
-    retained_assertion(lambda: (not with_action or "机を拭いた" in result.artifact.reception), "not with_action or '机を拭いた' in result.artifact.reception")
+    assert_invitation_reception(result.artifact.reception, two_events=True)
+    retained_assertion(lambda: result.artifact.reception.count("机を拭いた") == int(with_action),
+                       'the independent action appears only when written')
 
 
 @pytest.mark.parametrize("replacement", ["不安です", "不安でした"])
@@ -4683,12 +4892,11 @@ def test_independent_replacement_inverse_rejects_lost_meaning_without_author(mon
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
     for old, new in [("その時の不安", ""), ("その時の不安", "回答した時点の不安"),
                      ("その時の不安", "その時の安心"), ("その時の不安", "友人の不安"),
-                     ("悲しかった", "悲しくなかった"), ("頼まれたのに寂しかったことと、", ""),
+                     ("悲しさを感じ、", "悲しさを感じず、"),
+                     ("、頼まれたのに、寂しさを感じた", "た"),
                      ("机を拭いた", "机を拭く")]:
-        changed = follow.replace(old, new)
-        # Deleting the final pair uses its suffix-free position in this order.
-        if changed == follow and old.startswith("頼まれた"):
-            changed = follow.replace("と、頼まれたのに寂しかったこと", "")
+        retained_assertion(lambda: follow.count(old) == 1, 'one independent mutation target', lambda: (old, follow))
+        changed = follow.replace(old, new, 1)
         retained_assertion(lambda: (changed != follow), 'changed != follow')
         retained_assertion(lambda: (not passes(changed)), 'not passes(changed)', lambda: ((old, new)))
 
@@ -4750,7 +4958,9 @@ def test_independent_positive_polite_replacement_has_one_original_time_owner(rep
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
     retained_assertion(lambda: (f'その時の{nominal}という気持ち' in follow), "f'その時の{nominal}という気持ち' in follow")
-    retained_assertion(lambda: (all(x in follow for x in ('誘われたのに悲しかった', '頼まれたのに寂しかった', '机を拭いた'))), "all((x in follow for x in ('誘われたのに悲しかった', '頼まれたのに寂しかった', '机を拭いた')))")
+    assert_invitation_reception(follow, two_events=True)
+    retained_assertion(lambda: follow.count(f'その時の{nominal}') == 1 and follow.count('机を拭いた') == 1,
+                       'one independent positive replacement and one completed action')
     retained_assertion(lambda: ('これまで' not in follow and '今は' not in follow and '不安' not in follow and '情けない' not in follow), "'これまで' not in follow and '今は' not in follow and ('不安' not in follow) and ('情けない' not in follow)")
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
 
@@ -4807,7 +5017,16 @@ def test_feeling_reason_self_saved_body_survives_restart(qdb, qcase, monkeypatch
     qdb.query('update public.emotions set memo=$1,memo_action=$2 where id=$3', [memo, '', parent])
     dto = run(service.start(user, parent))
     assert expected in dto['current_observation']['text']
-    assert dto['pending_question'] is None and dto['body_state'] == 'FINAL'
+    questions = [e for e in dto['timeline'] if e['kind'] == 'QUESTION']
+    # A paid clarification is available for the explicit "その理由" link.
+    # The present-tense "なぜそう感じるのか" is outside that question scope.
+    if tier != 'free' and 'その理由は' in memo:
+        assert (dto['state'], dto['body_state'], dto['issued_count']) == ('AWAITING_ANSWER', 'PRE_QUESTION', 1)
+        assert questions == [dto['pending_question']]
+        assert questions[0]['text'] == '「少し怖い」と書かれていますが、そう感じたきっかけに心当たりはありますか？'
+    else:
+        assert (dto['state'], dto['body_state'], dto['issued_count']) == ('COMPLETED', 'FINAL', 0)
+        assert dto['pending_question'] is None and not questions
     class NoAuthor:
         def __getattr__(self, name):
             pytest.fail('saved reason body regenerated: ' + name)
