@@ -93,13 +93,24 @@ def test_past_and_nonadjacent_positive_answer_keep_their_times(prior):
 
 
 @pytest.mark.parametrize('prior', ['その時は重かったです。', 'その時は私は重かった。'])
-def test_uncomposable_source_keeps_singleton_topology(prior):
+def test_paired_clause_keeps_each_source_and_first_person_case(prior):
     context = actual(request=advance(advance(begin(), prior), WITHDRAW))
     _, plan, _, resolver, _ = context
     clauses = reception.build_grounded_reception_clause_plans(
         plan.response_plan.human_reception_plan, 'full', plan=plan, resolver=resolver)
-    assert all(len(c.move_ids) == 1 for c in clauses)
-    assert inverse(context, context[0].artifact.reception, without_author=True).passed
+    # The two timed feelings now share one sentence. They must remain
+    # independently bound, including the first-person case if supplied.
+    assert tuple(len(c.move_ids) for c in clauses) == (2, 1)
+    moves = {m.move_id: m for m in plan.response_plan.human_reception_plan.moves}
+    assert {moves[mid].target_nucleus_ids for mid in clauses[0].move_ids} == {
+        ('nucleus:s1:reaction',), ('answer:s7',)}
+    assert {mid for clause in clauses for mid in clause.move_ids} == set(moves)
+    follow = context[0].artifact.reception
+    owner = 'その時、あなたは' if '私は' in prior else 'その時は'
+    assert follow.startswith(f'その時は嬉しくなかったし、{owner}重かったのですね。')
+    assert inverse(context, follow, without_author=True).passed
+    for replacement in ('回答した時点では重かった', 'その時は友人が重かった', 'その時は重くなかった'):
+        assert not inverse(context, follow.replace(owner + '重かった', replacement), without_author=True).passed
 
 
 def test_same_source_on_different_events_is_not_coordinated():
@@ -390,7 +401,7 @@ def test_middle_withdrawal_with_distinct_feelings_retains_their_owners():
     body = context[0].artifact.text
     assert '「褒められた」の一方で「嬉しくなかった」' in body
     assert '「頼まれた」の一方で「寂しかった」' in body
-    assert 'その時の気持ちとして、「悲しかった」' in body
+    assert '最初の記録からは、当時の「悲しかった」という気持ちが読み取れます。' in body
     assert read_body(context, body).passed
 
 
@@ -401,7 +412,7 @@ def test_middle_withdrawal_keeps_an_answer_owned_by_the_first_event():
     body = context[0].artifact.text
     assert '「褒められた」のに「嬉しくなかった」、' in body
     assert '回答した時点では「重い」' in body
-    assert '褒められた時は嬉しくなく、回答した時点では重い' in context[0].artifact.reception
+    assert '褒められたのに嬉しくなかったことと、回答した時点で重いこと' in context[0].artifact.reception
     assert 'その時は悲しかった' in body and '誘われた' not in body
     assert read_body(context, body).passed
 
@@ -411,9 +422,9 @@ def test_middle_withdrawal_keeps_an_answer_owned_by_the_first_event():
     ('「少し悲しかった」', '「悲しかった」'),
     ('「少し悲しかった」', '「少し悲しい」'),
     ('「頼まれた」', '「誘われた」'),
-    ('その時の気持ちとして、', '回答した時点の気持ちとして、'),
-    ('その時の気持ちとして、', '頼まれた時の気持ちとして、'),
-    ('その時の気持ちとして、「少し悲しかった」が見えます。', ''),
+    ('最初の記録からは、当時の', '先の回答からは、回答した時点の'),
+    ('最初の記録からは、当時の', '最初の記録からは、頼まれた時の'),
+    ('最初の記録からは、当時の「少し悲しかった」という気持ちが読み取れます。', ''),
     ('「褒められた」の一方で「嬉しくなかった」、また「頼まれた」の一方で「少し悲しかった」',
      '「褒められた」の一方で「少し悲しかった」、また「頼まれた」の一方で「嬉しくなかった」'),
     ('その時は少し悲しかったのですね。', ''),
@@ -468,6 +479,10 @@ def test_middle_first_saved_series_never_replaces_original_or_renders_on_read(qc
 def test_middle_observation_accepts_an_equivalent_ending_without_either_author():
     from test_cmee_emlis_detached_observation import read_body
     context = actual(request=middle_request())
-    body = context[0].artifact.text.replace('が見えます。', 'が読み取れます。')
-    assert body != context[0].artifact.text
-    assert read_body(context, body).passed
+    original = context[0].artifact.text
+    current = '最初の記録からは、当時の「少し悲しかった」という気持ちが読み取れます。'
+    assert current in original
+    for ending in ('見えます', '読み取れます'):
+        body = original.replace(current, f'その時の気持ちとして、「少し悲しかった」が{ending}。')
+        assert body != original
+        assert read_body(context, body).passed

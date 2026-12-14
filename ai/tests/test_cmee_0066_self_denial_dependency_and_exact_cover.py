@@ -179,9 +179,19 @@ class CMEE0066SelfDenialDependencyAndExactCoverTest(unittest.TestCase):
         )
         reception_plan = plan.response_plan.human_reception_plan
         self.assertIsNotNone(reception_plan)
+        # There are two responsibilities, with a distinct reaction for
+        # each thought. Accountability belongs solely to the action field.
+        reactions = tuple(n for n in plan.nuclei if n.source_fields == ("memo",))
+        self.assertEqual(len(reactions), 2)
+        self.assertTrue(all(n.kind == "reaction" for n in reactions))
+        self.assertNotEqual(reactions[0].source_span_ids, reactions[1].source_span_ids)
         self.assertEqual(
-            tuple(move.reception_act for move in reception_plan.moves),
-            ("honor_concrete_effort", "recognize_lived_change"),
+            tuple((m.reception_act, m.target_nucleus_ids, m.required) for m in reception_plan.moves),
+            (
+                ("recognize_lived_change", (reactions[0].nucleus_id,), True),
+                ("recognize_lived_change", (reactions[1].nucleus_id,), True),
+                ("honor_concrete_effort", (action_nuclei[0].nucleus_id,), True),
+            ),
         )
         self.assertFalse(
             {"bounded_counter_self_denial", "stay_with_current_burden"}

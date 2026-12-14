@@ -13,7 +13,9 @@ from emlis_ai_grounded_observation_plan import (
     _bounded_past_activity_finite, source_proven_performed_action_status,
 )
 from test_emlis_cmee_body_inverse_protected import _final_stage1_artifacts
-from test_cmee_emlis_q3_thread import begin, initial, advance, MeaningExperienceEngine
+from test_cmee_emlis_q3_thread import (
+    begin, initial, advance, MeaningExperienceEngine, assert_invitation_reception,
+)
 
 MEMO = '準備を忘れた自分が情けない。'
 ACTIONS = ('今日は三分だけ音読した。', 'それでも今朝は二分だけ体操しました。',
@@ -99,7 +101,7 @@ def test_answer_updates_keep_independent_appraisal_and_activity(premium, action)
     retained_assertion(lambda: (req.current_input_bundle == original), 'req.current_input_bundle == original')
     retained_assertion(lambda: (MEMO.rstrip('。') in out.artifact.reception), "MEMO.rstrip('。') in out.artifact.reception")
     retained_assertion(lambda: (action.rstrip('。') in out.artifact.reception), "action.rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('その時の重さ' in out.artifact.reception), "'その時の重さ' in out.artifact.reception")
+    assert_invitation_reception(out.artifact.reception, answer='その時の重さ')
 
 @pytest.mark.parametrize('operation,removed,new', [
     ('「重かった」ではなく「苦しかった」です。', 'その時の重さ', '苦しさ'),
@@ -114,7 +116,6 @@ def test_correction_and_withdrawal_do_not_erase_untouched_activity(operation, re
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (MEMO.rstrip('。') in out.artifact.reception), "MEMO.rstrip('。') in out.artifact.reception")
     retained_assertion(lambda: (action.rstrip('。') in out.artifact.reception), "action.rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in out.artifact.reception), "'頼まれたのに寂しかったこと' in out.artifact.reception")
-    retained_assertion(lambda: (removed not in out.artifact.reception), 'removed not in out.artifact.reception')
-    if new:
-        retained_assertion(lambda: (new in out.artifact.reception), 'new in out.artifact.reception')
+    retained_assertion(lambda: removed not in out.artifact.reception, 'removed not in out.artifact.reception')
+    assert_invitation_reception(out.artifact.reception, two_events=True,
+                                answer='その時の' + new if new else None)

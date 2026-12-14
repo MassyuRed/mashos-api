@@ -21,6 +21,7 @@ from test_emlis_q2_application import run
 
 BASELINE = json.loads((Path(__file__).parent / 'fixtures' /
     'cmee_emlis_u340_contrast_degree_v1.json').read_text())
+REVERSE = {'reverse', 'reverse_degree'}
 IMPROVED = {'degree_first', 'degree_both', 'degree_second', 'degree_negative',
     'degree_untimed_first', 'degree_untimed_second', 'degree_time_also', 'degree_now'}
 
@@ -41,8 +42,14 @@ def digest(value):
 def test_degree_repairs_only_reference_realization(row):
     assert BASELINE['source_commit'] == '741463920723bae5ac81d5052a779ca838778cfe'
     req = request(row['memo'])
+    # The old reverse contrast was blocked. Reopen that exact checkpoint
+    # and check its complete snapshot separately from the later U341 repair.
+    if row['case'] in REVERSE:
+        req = replace(req, emlis_thread=replace(req.emlis_thread,
+            prepared_meaning_checkpoint_ref=row['checkpoint_id']))
     prepared = prepare_emlis_meaning(req)
     plan = build_updated_grounded_plan(prepared)
+    assert prepared.legacy_reverse_time_contrast == (row['case'] in REVERSE)
     assert digest(prepared.checkpoint) == row['checkpoint_sha']
     assert prepared.checkpoint.checkpoint_id == row['checkpoint_id']
     assert digest(plan.nuclei) == row['nuclei_sha']
@@ -88,6 +95,39 @@ def test_degree_repairs_only_reference_realization(row):
     restored_request = replace(req, emlis_thread=replace(req.emlis_thread,
         prepared_meaning_checkpoint_ref=row['checkpoint_id']))
     assert MeaningExperienceEngine().generate(restored_request).artifact == out.artifact
+    assert MeaningExperienceEngine().generate(initial(row['memo'])).artifact.text == out.artifact.text
+
+
+@pytest.mark.parametrize('row', [r for r in BASELINE['cases'] if r['case'] in REVERSE], ids=lambda r: r['case'])
+def test_reverse_degree_keeps_order_and_scopes_after_the_reverse_edge_repair(row):
+    req = request(row['memo'])
+    prepared = prepare_emlis_meaning(req)
+    assert not prepared.legacy_reverse_time_contrast
+    assert prepared.checkpoint.checkpoint_id != row['checkpoint_id']
+    plan = build_updated_grounded_plan(prepared)
+    assert digest(plan.nuclei) == row['nuclei_sha']
+    old = prepare_emlis_meaning(replace(req, emlis_thread=replace(req.emlis_thread,
+        prepared_meaning_checkpoint_ref=row['checkpoint_id'])))
+    prior = build_updated_grounded_plan(old)
+    attempt, = [edge for edge in prior.relations if edge.type == 'attempt_and_block']
+    assert plan.relations == tuple(
+        replace(edge, type='uncertain_connection', grounding_kind='bounded_structural_inference',
+                retention='should') if edge == attempt else edge for edge in prior.relations)
+    required, = [edge for edge in plan.relations if edge.retention == 'required']
+    assert required.type == 'contrast'
+    assert gp.source_owned_separate_time_contrast_ids(plan, prepared.thread.resolver()) == {required.relation_id}
+    left, right = row['memo'].rstrip('。').split('。でも、')
+    context = actual(request=req)
+    out = MeaningExperienceEngine().generate(req)
+    assert out.artifact.text == context[0].artifact.text
+    assert out.artifact.observation == f'「{left}」の一方で「{right}」とあります。'
+    assert out.artifact.reception == f'{left}ことと{right}ことの両方を、その違いも含めて小さくせずに受け止めています。'
+    assert out.question is None and out.question_decision.disposition == 'END'
+    assert not out.automatic_progression
+    assert read_body(context, out.artifact.text).passed
+    assert not read_body(context, out.artifact.text.replace('今日', '昨日', 1)).passed
+    if row['case'] == 'reverse_degree':
+        assert not read_body(context, out.artifact.text.replace('とても', '', 1)).passed
     assert MeaningExperienceEngine().generate(initial(row['memo'])).artifact.text == out.artifact.text
 
 

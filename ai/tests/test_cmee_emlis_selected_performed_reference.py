@@ -12,7 +12,9 @@ import emlis_ai_grounded_human_reception as reception
 import emlis_ai_grounded_observation_gate as gate
 from emlis_ai_grounded_observation_plan import source_proven_performed_action_status
 from test_emlis_cmee_body_inverse_protected import _final_stage1_artifacts
-from test_cmee_emlis_q3_thread import begin, initial, advance, MeaningExperienceEngine
+from test_cmee_emlis_q3_thread import (
+    begin, initial, advance, MeaningExperienceEngine, assert_invitation_reception,
+)
 
 MEMOS = ('予定を聞かれると、少し不安だ。', '予定を聞かれると、少しつらい。')
 ACTIONS = ('窓を閉めた。', '昨日は棚を拭いた。', '昨日は結論を決めず、条件を見てから連絡した。')
@@ -71,6 +73,44 @@ def test_independent_inverse_rejects_wrong_performed_action_without_reauthoring(
     assert changed != body
     assert not passes(changed)
 
+
+def test_attention_cannot_transfer_a_performed_action_to_a_different_object(monkeypatch):
+    from test_cmee_emlis_q3_thread import (
+        build_updated_grounded_plan, prepare_emlis_meaning, project_thread_meaning,
+        realize_emlis_thread_body, surface,
+    )
+
+    prepared = prepare_emlis_meaning(begin(MEMOS[0], ACTIONS[2]))
+    plan = build_updated_grounded_plan(prepared)
+    resolver = prepared.thread.resolver()
+    sentence = surface.build_grounded_sentence_plan(plan, resolver, recovery_stage='full')
+    selected = project_thread_meaning(prepared, plan).selected_reception
+    result = realize_emlis_thread_body(prepared)
+    assert result.artifact, result.reason_codes
+    follow = result.artifact.reception
+    original = '連絡したことを見過ごさず、大切に受け止めています。'
+    assert follow.endswith(original)
+
+    def forbidden(*a, **kw):
+        raise AssertionError('The independent inverse may not call the body author')
+
+    monkeypatch.setattr(reception, '_author_source_grounded_reception_clauses', forbidden)
+
+    def passes(candidate):
+        monkeypatch.setattr(gate, 'replay_source_grounded_human_reception_from_plan',
+                            lambda *a, **kw: SimpleNamespace(text=candidate))
+        return gate.evaluate_grounded_surface_body_inverse(
+            body=result.artifact.text.replace(follow, candidate).encode(), plan=plan,
+            sentence_plan=sentence, resolver=resolver, selected_subjective_input=selected).passed
+
+    assert passes(follow)
+    for binding in ('に見過ごさず、', '見過ごさず、', 'を忘れ、別の約束を見過ごさず、',
+                    'を見過ごさず、別の約束を', 'に目が留まり、別の約束を'):
+        changed = follow.replace('連絡したことを見過ごさず、', '連絡したこと' + binding)
+        assert changed != follow
+        assert not passes(changed), binding
+
+
 @pytest.mark.parametrize('changes', [
     {'actor': 'other_person'}, {'time_scope': 'future'}, {'modality': 'intention'},
     {'modality': 'uncertain'}, {'attribute_codes': ('operator:action',)},
@@ -98,7 +138,7 @@ def test_unrelated_answer_retains_original_condition_and_concrete_action(premium
     retained_assertion(lambda: (req.current_input_bundle == original), 'req.current_input_bundle == original')
     retained_assertion(lambda: (MEMOS[0].rstrip('。') in out.artifact.reception), "MEMOS[0].rstrip('。') in out.artifact.reception")
     retained_assertion(lambda: (action.rstrip('。') in out.artifact.reception), "action.rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('その時の重さ' in out.artifact.reception), "'その時の重さ' in out.artifact.reception")
+    assert_invitation_reception(out.artifact.reception, answer='その時の重さ')
     retained_assertion(lambda: (req.emlis_thread.question_control_context.question_limit == (3 if premium else 1)), 'req.emlis_thread.question_control_context.question_limit == (3 if premium else 1)')
 
 @pytest.mark.parametrize('operation,removed,new', [
@@ -114,7 +154,6 @@ def test_unrelated_correction_and_withdrawal_keep_performed_action_and_condition
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (MEMOS[0].rstrip('。') in out.artifact.reception), "MEMOS[0].rstrip('。') in out.artifact.reception")
     retained_assertion(lambda: (ACTIONS[0].rstrip('。') in out.artifact.reception), "ACTIONS[0].rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in out.artifact.reception), "'頼まれたのに寂しかったこと' in out.artifact.reception")
     retained_assertion(lambda: (removed not in out.artifact.reception), 'removed not in out.artifact.reception')
-    if new:
-        retained_assertion(lambda: (new in out.artifact.reception), 'new in out.artifact.reception')
+    assert_invitation_reception(out.artifact.reception, two_events=True,
+                                answer='その時の' + new if new else None)

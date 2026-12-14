@@ -20,6 +20,28 @@ def begin(memo=MEMO,memo_action=''):
     return replace(r,emlis_thread=replace(r.emlis_thread,capability_snapshot='Q3_PREMIUM',question_control_context=EmlisQuestionControlV1(question_limit=3)))
 
 
+_CURRENT_FEAR = '今は怖いという言葉を見過ごさず、小さくせずに受け止めています。'
+
+
+def assert_invitation_reception(follow, *, answer=None, two_events=False, prefix=''):
+    """The added feeling belongs to the invitation, never to a later request."""
+    sentences = {
+        (False, None): '誘われたのに、悲しさを感じたのですね。',
+        (True, None): '誘われたのに、悲しさを感じ、頼まれたのに、寂しさを感じたのですね。',
+        (False, '重かった'): '誘われたのに、悲しかったし、その時は重かったのですね。',
+        (True, '重かった'): '誘われたのに、悲しかったし、その時は重かったし、頼まれたのに、寂しさを感じたのですね。',
+        (True, '苦しかった'): '誘われたのに、悲しかったし、その時は苦しかったし、頼まれたのに、寂しさを感じたのですね。',
+    }
+    feeling = {'その時の重さ': '重かった', 'その時の苦しさ': '苦しかった', None: None}[answer]
+    expected = prefix + sentences[two_events, feeling]
+    retained_assertion(lambda: follow.startswith(expected), 'follow.startswith(expected)', lambda: (expected, follow))
+    retained_assertion(lambda: follow.count('誘われた') == 1, "follow.count('誘われた') == 1")
+    retained_assertion(lambda: follow.count('頼まれた') == int(two_events), "follow.count('頼まれた') == int(two_events)")
+    for verb, nominal in [('重かった', '重さ'), ('苦しかった', '苦しさ')]:
+        retained_assertion(lambda: follow.count(verb) == int(verb == feeling) and nominal not in follow,
+                           'the active answer occurs once, and withdrawn wording is absent', lambda: (feeling, follow))
+
+
 @pytest.mark.parametrize('positive,burden', [
     ('その時は嬉しかった。','その時は重かった。'),
     ('今は嬉しい。','その時は重かった。'),
@@ -3497,18 +3519,15 @@ def test_nominal_background_answer_keeps_original_feelings_and_action(q3, action
     request = (begin if q3 else initial)(memo, action)
     before = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (before.artifact and before.question), 'before.artifact and before.question', lambda: (before.reason_codes))
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in before.artifact.reception), "'誘われたのに悲しかったこと' in before.artifact.reception")
+    assert_invitation_reception(before.artifact.reception, two_events=two_events)
     retained_assertion(lambda: (NOMINAL_BACKGROUND_JOY + 'という気持ち' in before.artifact.reception), "NOMINAL_BACKGROUND_JOY + 'という気持ち' in before.artifact.reception")
     request = advance(request, 'その時は重かった。')
     after = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (after.artifact), 'after.artifact', lambda: (after.reason_codes))
-    retained_assertion(lambda: ('誘われたのに悲しかったこと' in after.artifact.reception), "'誘われたのに悲しかったこと' in after.artifact.reception")
-    retained_assertion(lambda: ('その出来事へのその時の重さ' in after.artifact.reception), "'その出来事へのその時の重さ' in after.artifact.reception")
+    assert_invitation_reception(after.artifact.reception, two_events=two_events, answer='その時の重さ')
     retained_assertion(lambda: (NOMINAL_BACKGROUND_JOY + 'という気持ち' in after.artifact.reception), "NOMINAL_BACKGROUND_JOY + 'という気持ち' in after.artifact.reception")
     if action:
         retained_assertion(lambda: ('机を拭いたこと' in before.artifact.reception and '机を拭いたこと' in after.artifact.reception), "'机を拭いたこと' in before.artifact.reception and '机を拭いたこと' in after.artifact.reception")
-    if two_events:
-        retained_assertion(lambda: ('頼まれたのに寂しかったこと' in before.artifact.reception and '頼まれたのに寂しかったこと' in after.artifact.reception), "'頼まれたのに寂しかったこと' in before.artifact.reception and '頼まれたのに寂しかったこと' in after.artifact.reception")
 
 
 @pytest.mark.parametrize('memo', [
@@ -3606,14 +3625,13 @@ def test_original_burden_is_retained_beside_received_events_and_answer(q3, actio
         out = realize_emlis_thread_body(prepared)
         retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
         follow = out.artifact.reception
-        retained_assertion(lambda: ('今は怖い' in follow and '誘われたのに悲しかったこと' in follow), "'今は怖い' in follow and '誘われたのに悲しかったこと' in follow")
-        retained_assertion(lambda: (('頼まれたのに寂しかったこと' in follow) == two_events), "('頼まれたのに寂しかったこと' in follow) == two_events")
+        retained_assertion(lambda: '今は怖い' in follow, "'今は怖い' in follow")
+        assert_invitation_reception(follow, two_events=two_events, prefix='' if action else _CURRENT_FEAR,
+                                    answer='その時の重さ' if current is not req else None)
         retained_assertion(lambda: (('机を拭いたこと' in follow) == bool(action)), "('机を拭いたこと' in follow) == bool(action)")
         retained_assertion(lambda: ('背景に' not in follow), "'背景に' not in follow")
         plan = build_updated_grounded_plan(prepared)
         retained_assertion(lambda: (len(plan.response_plan.human_reception_plan.moves) == 2 + bool(action)), 'len(plan.response_plan.human_reception_plan.moves) == 2 + bool(action)')
-        if current is not req:
-            retained_assertion(lambda: ('その出来事へのその時の重さ' in follow), "'その出来事へのその時の重さ' in follow")
 
 
 @pytest.mark.parametrize('replacement', [
@@ -3627,10 +3645,10 @@ def test_original_burden_survives_answer_correction_and_withdrawal(replacement, 
     out = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow = out.artifact.reception
-    retained_assertion(lambda: (all(t in follow for t in ('今は怖い', '誘われたのに悲しかったこと', '頼まれたのに寂しかったこと'))), "all((t in follow for t in ('今は怖い', '誘われたのに悲しかったこと', '頼まれたのに寂しかったこと')))")
+    retained_assertion(lambda: '今は怖い' in follow, "'今は怖い' in follow")
     retained_assertion(lambda: (('机を拭いたこと' in follow) == bool(action)), "('机を拭いたこと' in follow) == bool(action)")
-    retained_assertion(lambda: ('その時の重さ' not in follow), "'その時の重さ' not in follow")
-    retained_assertion(lambda: (('その時の苦しさ' in follow) == ('ではなく' in replacement)), "('その時の苦しさ' in follow) == ('ではなく' in replacement)")
+    assert_invitation_reception(follow, two_events=True, prefix='' if action else _CURRENT_FEAR,
+                                answer='その時の苦しさ' if 'ではなく' in replacement else None)
 
 
 @pytest.mark.parametrize('memo', [
@@ -3663,8 +3681,8 @@ def test_original_burden_inverse_keeps_each_source_duty_without_author_replay(q3
                 plan=plan, sentence_plan=sentence, resolver=prepared.thread.resolver(), selected_subjective_input=selected).passed
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
     for old, new in [('今は怖い', '今は怖くない'), ('今は怖い', '以前は怖かった'),
-                     ('今は怖い', '友人は怖い'), ('その時の重さ', '今の重さ'),
-                     ('悲しかったこと', '悲しいこと'), ('机を拭いたこと', '机を拭く予定')]:
+                     ('今は怖い', '友人は怖い'), ('その時は重かった', '今は重い'),
+                     ('悲しかったし', '悲しいし'), ('机を拭いたこと', '机を拭く予定')]:
         changed = follow.replace(old, new)
         retained_assertion(lambda: (changed != follow and not passes(changed)), 'changed != follow and (not passes(changed))', lambda: ((old, new)))
 
@@ -3868,11 +3886,10 @@ def test_selected_burden_priority_keeps_original_and_answer_duties(response, q3)
     out = realize_emlis_thread_body(prepared)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow = out.artifact.reception
-    retained_assertion(lambda: ('今は怖い' in follow and '誘われたのに悲しかったこと' in follow), "'今は怖い' in follow and '誘われたのに悲しかったこと' in follow")
+    retained_assertion(lambda: '今は怖い' in follow, "'今は怖い' in follow")
     retained_assertion(lambda: ('机を拭いたこと' in follow), "'机を拭いたこと' in follow")
     retained_assertion(lambda: (follow.index('今は怖い') < follow.index('机を拭いたこと')), "follow.index('今は怖い') < follow.index('机を拭いたこと')")
-    if response is not None:
-        retained_assertion(lambda: ('その時の重さ' in follow), "'その時の重さ' in follow")
+    assert_invitation_reception(follow, answer='その時の重さ' if response is not None else None)
     retained_assertion(lambda: ('背景に' not in follow), "'背景に' not in follow")
 
 
@@ -3884,10 +3901,10 @@ def test_selected_burden_priority_correction_and_withdrawal_preserve_other_meani
     out = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     follow = out.artifact.reception
-    retained_assertion(lambda: (all(s in follow for s in ('今は怖い', '誘われたのに悲しかったこと', '頼まれたのに寂しかったこと', '机を拭いたこと'))), "all((s in follow for s in ('今は怖い', '誘われたのに悲しかったこと', '頼まれたのに寂しかったこと', '机を拭いたこと')))")
+    retained_assertion(lambda: '今は怖い' in follow, "'今は怖い' in follow")
+    retained_assertion(lambda: '机を拭いたこと' in follow, "'机を拭いたこと' in follow")
     retained_assertion(lambda: (follow.index('今は怖い') < follow.index('机を拭いたこと')), "follow.index('今は怖い') < follow.index('机を拭いたこと')")
-    retained_assertion(lambda: ('その時の重さ' not in follow), "'その時の重さ' not in follow")
-    retained_assertion(lambda: (('その時の苦しさ' in follow) == ('ではなく' in replacement)), "('その時の苦しさ' in follow) == ('ではなく' in replacement)")
+    assert_invitation_reception(follow, two_events=True, answer='その時の苦しさ' if 'ではなく' in replacement else None)
 
 
 @pytest.mark.parametrize('q3', [False, True])
@@ -4003,7 +4020,8 @@ def test_received_condition_survives_answer_as_unrelated_original_duty(q3):
     req = advance(req, "その時は重かった。")
     result = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
-    for part in ("名前を突然呼ばれると、少し怖いという言葉", "誘われたのに悲しかったこと", "机を拭いたこと", "その時の重さ"):
+    assert_invitation_reception(result.artifact.reception, answer='その時の重さ')
+    for part in ("名前を突然呼ばれると、少し怖いという言葉", "机を拭いたこと"):
         retained_assertion(lambda: (part in result.artifact.reception), 'part in result.artifact.reception')
     retained_assertion(lambda: (req.emlis_thread.current_round == 1), 'req.emlis_thread.current_round == 1')
     retained_assertion(lambda: (req.emlis_thread.question_control_context.question_limit == (3 if q3 else 1)), 'req.emlis_thread.question_control_context.question_limit == (3 if q3 else 1)')
@@ -4017,10 +4035,9 @@ def test_received_condition_survives_correction_and_withdrawal(replacement):
     result = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
-    for part in ("名前を突然呼ばれると、少し怖いという言葉", "誘われたのに悲しかったこと", "頼まれたのに寂しかったこと", "机を拭いたこと"):
+    for part in ("名前を突然呼ばれると、少し怖いという言葉", "机を拭いたこと"):
         retained_assertion(lambda: (part in follow), 'part in follow')
-    retained_assertion(lambda: ("その時の重さ" not in follow), "'その時の重さ' not in follow")
-    retained_assertion(lambda: (("その時の苦しさ" in follow) == ("ではなく" in replacement)), "('その時の苦しさ' in follow) == ('ではなく' in replacement)")
+    assert_invitation_reception(follow, two_events=True, answer='その時の苦しさ' if 'ではなく' in replacement else None)
     retained_assertion(lambda: (req.emlis_thread.question_control_context.question_limit == 3), 'req.emlis_thread.question_control_context.question_limit == 3')
     retained_assertion(lambda: (req.emlis_thread.current_round == 2), 'req.emlis_thread.current_round == 2')
 
@@ -4377,10 +4394,8 @@ def test_source_self_appraisal_survives_other_answer_correction(operation, new):
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
     retained_assertion(lambda: ('準備を忘れた自分が情けない' in follow), "'準備を忘れた自分が情けない' in follow")
-    retained_assertion(lambda: ('机を拭いた' in follow and '頼まれたのに寂しかった' in follow), "'机を拭いた' in follow and '頼まれたのに寂しかった' in follow")
-    retained_assertion(lambda: ('その時の重さ' not in follow), "'その時の重さ' not in follow")
-    if new is not None:
-        retained_assertion(lambda: (new in follow), 'new in follow')
+    retained_assertion(lambda: '机を拭いたこと' in follow, "'机を拭いたこと' in follow")
+    assert_invitation_reception(follow, two_events=True, answer=new)
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
 
 
@@ -4481,9 +4496,7 @@ def test_withdraw_independent_appraisal_keeps_active_contrasts_and_action(apprai
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
     retained_assertion(lambda: (appraisal.rstrip('。') not in result.artifact.text), "appraisal.rstrip('。') not in result.artifact.text")
-    retained_assertion(lambda: ('誘われたのに悲しかった' in follow), "'誘われたのに悲しかった' in follow")
-    if '頼まれた' in pairs:
-        retained_assertion(lambda: ('頼まれたのに寂しかった' in follow), "'頼まれたのに寂しかった' in follow")
+    assert_invitation_reception(follow, two_events='頼まれた' in pairs)
     retained_assertion(lambda: ('机を拭いた' in follow), "'机を拭いた' in follow")
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
     retained_assertion(lambda: (prepared.checkpoint.answer_update.updates[0].operation == 'WITHDRAW'), "prepared.checkpoint.answer_update.updates[0].operation == 'WITHDRAW'")
@@ -4513,7 +4526,8 @@ def test_withdraw_independent_appraisal_after_answer_keeps_answer_and_original_d
     result = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     follow = result.artifact.reception
-    retained_assertion(lambda: (all(text in follow for text in ('誘われたのに悲しかった', '頼まれたのに寂しかった', '机を拭いた', required))), "all((text in follow for text in ('誘われたのに悲しかった', '頼まれたのに寂しかった', '机を拭いた', required)))")
+    retained_assertion(lambda: '机を拭いたこと' in follow, "'机を拭いたこと' in follow")
+    assert_invitation_reception(follow, two_events=True, answer=required)
     retained_assertion(lambda: (appraisal.rstrip('。') not in result.artifact.text), "appraisal.rstrip('。') not in result.artifact.text")
     retained_assertion(lambda: (request.current_input_bundle == original), 'request.current_input_bundle == original')
 
@@ -4536,11 +4550,11 @@ def test_withdraw_independent_appraisal_inverse_keeps_each_surviving_duty(monkey
     sentence = surface.build_grounded_sentence_plan(plan, resolver, recovery_stage='full')
     follow = result.artifact.reception
     changes = {
-        'first_feeling': follow.replace('誘われたのに悲しかったことと、', ''),
-        'second_feeling': follow.replace('頼まれたのに寂しかったこと', ''),
+        'first_feeling': follow.replace('誘われたのに、悲しさを感じ、', ''),
+        'second_feeling': follow.replace('、頼まれたのに、寂しさを感じた', 'た'),
         'action': follow.replace('机を拭いたこと', ''),
-        'owner': follow.replace('誘われたのに悲しかった', '友人が誘われたのに悲しかった'),
-        'time': follow.replace('悲しかった', '今は悲しい'),
+        'owner': follow.replace('誘われたのに、悲しさ', '友人が誘われたのに、悲しさ'),
+        'time': follow.replace('悲しさを感じ、', '今は悲しくて、'),
         'revive': appraisal + follow,
     }
     changed = changes[mutation]

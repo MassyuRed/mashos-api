@@ -1,13 +1,12 @@
 """Ground a later action reference in its actual, complete adjacent context.
 
-Public synthetic strings only. Existing literal expectations remain intact.
+Unrelated fields remain independent. Reciprocal references require an explicit pair.
 """
 
 from helpers.retained_assertions import continue_assertions, retained_assertion
 from dataclasses import replace
 from functools import lru_cache
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 import emlis_ai_grounded_human_reception as reception
@@ -45,11 +44,12 @@ def artifacts(memo=SOURCES[0], action=ACTIONS[0]):
 def test_complete_background_is_not_recited_as_reciprocal_context(memo, action):
     plan, sentence, body, resolver, selected = artifacts(memo, action)
     follow = body.split('Emlisから：', 1)[1].strip()
-    retained_assertion(lambda: (follow == (action.rstrip('。') + 'ことを背景に、'
-                      + memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。'
-                      + 'また、その行動を大切に思っています。')), "follow == action.rstrip('。') + 'ことを背景に、' + memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。' + 'また、その行動を大切に思っています。'")
-    retained_assertion(lambda: (follow.count('背景') == 1 and follow.count(action.rstrip('。')) == 1), "follow.count('背景') == 1 and follow.count(action.rstrip('。')) == 1")
-    retained_assertion(lambda: (follow.count(memo.rstrip('。')) == 1), "follow.count(memo.rstrip('。')) == 1")
+    # These fields contain no evidence that the action provided the
+    # background for the feeling, or that either was the other's cause.
+    assert follow == (memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。'
+                      + action.rstrip('。') + 'ことを大切に思っています。')
+    assert follow.count(action.rstrip('。')) == follow.count(memo.rstrip('。')) == 1
+    assert not any(m.support_nucleus_ids for m in plan.response_plan.human_reception_plan.moves)
     retained_assertion(lambda: (len(plan.response_plan.human_reception_plan.moves) == 2), 'len(plan.response_plan.human_reception_plan.moves) == 2')
     retained_assertion(lambda: (all(m.required for m in plan.response_plan.human_reception_plan.moves)), 'all((m.required for m in plan.response_plan.human_reception_plan.moves))')
     retained_assertion(lambda: (gate.evaluate_grounded_surface_body_inverse(
@@ -63,6 +63,7 @@ def test_complete_background_is_not_recited_as_reciprocal_context(memo, action):
     'drop_first_sentence', 'swap_sentences', 'other_action', 'generic_action',
     'invent_cause', 'drop_coordination', 'negate_reception', 'new_actor',
     'new_time', 'wrong_case', 'add_background_marker', 'drop_action_reception',
+    'missing_case', 'another_object',
 ))
 @continue_assertions
 def test_inverse_requires_actual_adjacent_sources_not_author_replay(monkeypatch, mutation):
@@ -90,9 +91,11 @@ def test_inverse_requires_actual_adjacent_sources_not_author_replay(monkeypatch,
             body=body.replace(follow, text).encode(), plan=plan, sentence_plan=sentence,
             resolver=resolver, selected_subjective_input=selected).passed
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
+    if mutation == 'wrong_case':
+        assert passes(follow.replace('ことを大切に', 'ことを、大切に'))
     first, second = follow.split('。')[:2]
     old, new = {
-        'drop_action_source': (ACTIONS[0].rstrip('。') + 'ことを背景に、', ''),
+        'drop_action_source': (ACTIONS[0].rstrip('。') + 'こと', ''),
         'source_actor': ('机の上を片づけた', '友人が机の上を片づけた'),
         'source_time': ('机の上を片づけた', '来月は机の上を片づけた'),
         'source_negation': ('片づけたこと', '片づけなかったこと'),
@@ -102,19 +105,82 @@ def test_inverse_requires_actual_adjacent_sources_not_author_replay(monkeypatch,
         'context_time': (SOURCES[0].rstrip('。'), '先月は' + SOURCES[0].rstrip('。')),
         'drop_first_sentence': (first + '。', ''),
         'swap_sentences': (follow, second + '。' + first + '。'),
-        'other_action': ('その行動', '別の行動'),
-        'generic_action': ('その行動', '実際の行動'),
-        'invent_cause': ('また、その行動', 'そのため、その行動'),
-        'drop_coordination': ('また、', ''),
+        'other_action': ('机の上を片づけたこと', '別の行動'),
+        'generic_action': ('机の上を片づけたこと', 'その行動'),
+        'invent_cause': ('。机の上を', '。そのため、机の上を'),
+        'drop_coordination': ('。机の上を', '机の上を'),
         'negate_reception': ('大切に思っています', '大切に思っていません'),
-        'new_actor': ('また、その行動', 'また、友人のその行動'),
-        'new_time': ('また、その行動', 'また、来月のその行動'),
-        'wrong_case': ('その行動を', 'その行動に'),
-        'add_background_marker': ('また、その行動', '別の背景の中で、実際の行動'),
-        'drop_action_reception': (second + '。', ''),
+        'new_actor': ('。机の上を', '。友人は机の上を'),
+        'new_time': ('。机の上を', '。先週、机の上を'),
+        'wrong_case': ('片づけたことを', '片づけたことに'),
+        'missing_case': ('片づけたことを', '片づけたこと'),
+        'another_object': ('片づけたことを', '片づけたことを忘れ、別の約束を'),
+        'add_background_marker': ('。机の上を', '。別の背景の中で、机の上を'),
+        'drop_action_reception': ('を大切に思っています。', '。'),
     }[mutation]
     changed = follow.replace(old, new, 1)
     retained_assertion(lambda: (changed != follow and not passes(changed)), 'changed != follow and (not passes(changed))')
+
+
+@pytest.mark.parametrize('role,binding', (
+    ('felt_response', 'を'), ('felt_response', 'を、'),
+    ('attention', 'に目が留まり、それを'), ('attention', 'を見過ごさず、'),
+    ('significance', 'を見失わず、'),
+))
+def test_performed_action_case_and_selected_stance_hold_through_the_predicate(role, binding):
+    read = gate._body_inverse_performed_action_tail
+    predicate = '大切に思っています。'
+    assert read(binding + predicate, role, None)
+    assert not read(binding + '別の約束を' + predicate, role, None)
+    assert not read(binding + '大切に思っていません。', role, None)
+    selected = SimpleNamespace(subjective_proposition=SimpleNamespace(
+        appraisal_content=SimpleNamespace(operation='LEAVE_UNFINISHED')))
+    guarded = binding + '結論を急がずに、' + predicate
+    assert read(guarded, role, selected)
+    assert not read(guarded, role, None)
+    assert not read(binding + predicate, role, selected)
+
+
+def _reciprocal_plan(plan):
+    independent = plan.response_plan.human_reception_plan
+    earlier, action = independent.moves
+    earlier = replace(earlier, support_nucleus_ids=action.target_nucleus_ids)
+    move = replace(action, support_nucleus_ids=earlier.target_nucleus_ids,
+                   reference_mode='anaphoric_first')
+    reception_plan = replace(independent, moves=(earlier, move))
+    return replace(plan, response_plan=replace(plan.response_plan, human_reception_plan=reception_plan))
+
+
+def test_only_a_reciprocal_pair_can_bind_the_older_action_reference():
+    # The older reading is still checked against its own input contract.
+    # Neither an unlinked pair nor a newly invented cause may reuse it.
+    plan, _, _, resolver, _ = artifacts()
+    first = '机の上を片づけたことを背景に、休憩したら、頭の切り替えができた感じという変化を見過ごさず、受け止めています。'
+    second = 'また、その行動を大切に思っています。'
+
+    def accepts(candidate, before, current):
+        rp = candidate.response_plan.human_reception_plan
+        origin, reference = rp.moves
+        body = (before + current).encode()
+        split = len(before.encode())
+        return gate._body_inverse_adjacent_action_context(
+            body, SimpleNamespace(utf8_byte_start=split, utf8_byte_end=len(body)),
+            SimpleNamespace(utf8_byte_start=0, utf8_byte_end=split),
+            SimpleNamespace(move_ids=(reference.move_id,)), SimpleNamespace(move_ids=(origin.move_id,)),
+            reference, rp, candidate, resolver)
+
+    paired = _reciprocal_plan(plan)
+    assert not accepts(plan, first, second)
+    assert accepts(paired, first, second)
+    assert not accepts(paired, first.split('、', 1)[1], second)
+    for phrase, replacement in (
+        ('また、', ''), ('また、', 'そのため、'), ('その行動', '別の行動'),
+        ('その行動', '実際の行動'), ('その行動', '友人のその行動'),
+        ('その行動', '来月のその行動'), ('その行動を', 'その行動に'),
+        ('大切に思っています', '大切に思っていません'),
+    ):
+        changed = second.replace(phrase, replacement)
+        assert changed != second and not accepts(paired, first, changed)
 
 
 @pytest.mark.parametrize('axis', (
@@ -124,11 +190,17 @@ def test_inverse_requires_actual_adjacent_sources_not_author_replay(monkeypatch,
 @continue_assertions
 def test_reference_choice_does_not_cross_source_or_recovery_boundary(axis):
     plan, _, _, resolver, _ = artifacts()
-    reception_plan = plan.response_plan.human_reception_plan
-    move = reception_plan.moves[1]
+    # The normal reading above does not authorize anaphora. Exercise
+    # its lower-level contract with a separately constructed, linked pair.
+    independent = plan.response_plan.human_reception_plan
     indices = {n.nucleus_id: n for n in plan.nuclei}
+    assert reception._source_grounded_adjacent_action_context(
+        independent, independent.moves[1], plan, indices, resolver, 'full') is None
+    plan = _reciprocal_plan(plan)
+    reception_plan = plan.response_plan.human_reception_plan
+    earlier, move = reception_plan.moves
     resolve = reception._source_grounded_adjacent_action_context
-    retained_assertion(lambda: (resolve(reception_plan, move, plan, indices, resolver, 'full') is not None), "resolve(reception_plan, move, plan, indices, resolver, 'full') is not None")
+    assert resolve(reception_plan, move, plan, indices, resolver, 'full') == earlier
     stage = 'full'
     if axis == 'first_move':
         move = reception_plan.moves[0]

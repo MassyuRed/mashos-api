@@ -44,7 +44,13 @@ def test_contrast_reference_preserves_original_meaning_and_unproved_controls(row
     assert any(groups) == improved
     if improved:
         assert out.artifact and out.artifact.text != row['body']
-        assert out.artifact.observation == row['observation']
+        if row['case'] == 'distinct_times':
+            # U339 removed the false simultaneity from this U330 fixture.
+            left, right = row['memo'].rstrip('。').split('。でも、')
+            assert '同時' in row['observation']
+            assert out.artifact.observation == f'「{left}」の一方で「{right}」とあります。'
+        else:
+            assert out.artifact.observation == row['observation']
         assert out.question is None and out.question_decision.disposition == 'END'
         follow = out.artifact.reception
         pair, = (g for g in groups if g)

@@ -9,7 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 import pytest
 from test_cmee_emlis_q3_thread import (
-    begin, initial, advance, MeaningExperienceEngine,
+    begin, initial, advance, MeaningExperienceEngine, assert_invitation_reception,
     prepare_emlis_meaning, build_updated_grounded_plan,
 )
 from test_cmee_emlis_original_cognition_retention import (
@@ -57,7 +57,7 @@ def test_unrelated_answer_does_not_replace_the_original_impression(thought, prem
     retained_assertion(lambda: (req.emlis_thread.current_round == 1), 'req.emlis_thread.current_round == 1')
     retained_assertion(lambda: (req.emlis_thread.question_control_context.question_limit == (3 if premium else 1)), 'req.emlis_thread.question_control_context.question_limit == (3 if premium else 1)')
     retained_assertion(lambda: (thought.rstrip('。') in out.artifact.reception), "thought.rstrip('。') in out.artifact.reception")
-    retained_assertion(lambda: ('その時の重さ' in out.artifact.reception), "'その時の重さ' in out.artifact.reception")
+    assert_invitation_reception(out.artifact.reception, answer='その時の重さ')
     retained_assertion(lambda: ('机を拭いた' in out.artifact.reception), "'机を拭いた' in out.artifact.reception")
     _assert_original_thought_has_required_reception_evidence(prepare_emlis_meaning(req), thought)
 
@@ -99,8 +99,8 @@ def test_unrelated_correction_and_withdrawal_keep_impression_and_action(operatio
     out = MeaningExperienceEngine().generate(req)
     retained_assertion(lambda: (out.artifact), 'out.artifact', lambda: (out.reason_codes))
     retained_assertion(lambda: (removed not in out.artifact.reception), 'removed not in out.artifact.reception')
-    if new is not None:
-        retained_assertion(lambda: (new in out.artifact.reception), 'new in out.artifact.reception')
+    assert_invitation_reception(out.artifact.reception, two_events=True,
+                                answer='その時の' + new if new else None)
     retained_assertion(lambda: (thought.rstrip('。') in out.artifact.reception), "thought.rstrip('。') in out.artifact.reception")
     retained_assertion(lambda: ('机を拭いた' in out.artifact.reception), "'机を拭いた' in out.artifact.reception")
     _assert_original_thought_has_required_reception_evidence(prepare_emlis_meaning(req), thought)

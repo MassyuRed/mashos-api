@@ -18,6 +18,8 @@ from test_cmee_emlis_q1_thread import answered, initial, prepared_request
 from test_cmee_emlis_q3_thread import advance, begin
 
 
+_ORIGINAL_REACTION = "褒められたことは、あなたにとって嬉しさを伴わない経験だったのですね。"
+_ANSWER_REACTION = "褒められたことについて、その時は嬉しかったのですね。"
 _MARKERS = ("書き方を間違えた", "記録が間違っていた")
 _QUOTES = (("「", "」"), ("『", "』"))
 
@@ -53,8 +55,8 @@ def test_quoted_meta_cannot_revise_original_or_remove_its_follow(marker, quotes,
     retained_assertion(lambda: (result.meaning_checkpoint == checkpoint), 'result.meaning_checkpoint == checkpoint')
     retained_assertion(lambda: (result.body_state == "PARTIALLY_REFINED" and result.question is None), "result.body_state == 'PARTIALLY_REFINED' and result.question is None")
     retained_assertion(lambda: ("嬉しくなかった" in result.artifact.observation), "'嬉しくなかった' in result.artifact.observation")
-    retained_assertion(lambda: ("褒められたのに嬉しくなかったこと" in result.artifact.reception), "'褒められたのに嬉しくなかったこと' in result.artifact.reception")
-    retained_assertion(lambda: ("その時に嬉しかったという気持ち" in result.artifact.reception), "'その時に嬉しかったという気持ち' in result.artifact.reception")
+    retained_assertion(lambda: _ORIGINAL_REACTION in result.artifact.reception, _ORIGINAL_REACTION)
+    retained_assertion(lambda: _ANSWER_REACTION in result.artifact.reception, _ANSWER_REACTION)
     retained_assertion(lambda: (report.rstrip("。") in result.artifact.observation), "report.rstrip('。') in result.artifact.observation")
     retained_assertion(lambda: ("今回の観測に反映できていない部分があります" in result.artifact.observation), "'今回の観測に反映できていない部分があります' in result.artifact.observation")
     retained_assertion(lambda: (marker not in result.artifact.reception), 'marker not in result.artifact.reception')
@@ -74,8 +76,9 @@ def test_self_owned_meta_still_revises_regardless_of_sentence_order(marker, mark
     request, _ = prepared_request(request)
     result = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (result.artifact is not None), 'result.artifact is not None', lambda: (result.reason_codes))
+    retained_assertion(lambda: _ORIGINAL_REACTION not in result.artifact.reception, "superseded reaction is absent")
     retained_assertion(lambda: ("嬉しくなかった" not in result.artifact.text), "'嬉しくなかった' not in result.artifact.text")
-    retained_assertion(lambda: ("その時に嬉しかった" in result.artifact.reception), "'その時に嬉しかった' in result.artifact.reception")
+    retained_assertion(lambda: _ANSWER_REACTION in result.artifact.reception, _ANSWER_REACTION)
 
 
 @pytest.mark.parametrize("quotes", _QUOTES)
@@ -106,10 +109,17 @@ def test_premium_cumulative_answer_does_not_acquire_quoted_revision_authority(ro
     result = MeaningExperienceEngine().generate(request)
     retained_assertion(lambda: (result.artifact is not None), 'result.artifact is not None', lambda: (result.reason_codes))
     retained_assertion(lambda: (result.body_state == "PARTIALLY_REFINED" and result.question is None), "result.body_state == 'PARTIALLY_REFINED' and result.question is None")
-    for original in ("褒められたのに嬉しくなかったこと", "誘われたのに悲しかったこと", "頼まれたのに寂しかったこと"):
-        retained_assertion(lambda: (original in result.artifact.reception), 'original in result.artifact.reception')
-    if round_index == 2:
-        retained_assertion(lambda: ("その時の重さ" in result.artifact.reception), "'その時の重さ' in result.artifact.reception")
+    # The first and second answers have different event anchors. A quoted
+    # correction must not move the added reaction to the previous occasion.
+    if round_index == 1:
+        retained = ("褒められたことは、嬉しさにはつながらず", "誘われたのに、悲しさを感じ",
+                    _ANSWER_REACTION)
+    else:
+        retained = ("褒められたのに、嬉しくなかったし、その時は重かったし、",
+                    "誘われたのに、悲しさを感じ", "誘われたことについて、その時は嬉しかったのですね。")
+    for original in (*retained, "頼まれたのに、寂しさを感じた"):
+        retained_assertion(lambda: original in result.artifact.reception, original)
+    retained_assertion(lambda: _MARKERS[0] not in result.artifact.reception, "reported words stay out of the response")
     retained_assertion(lambda: (request.emlis_thread.current_round == round_index), 'request.emlis_thread.current_round == round_index')
     retained_assertion(lambda: (request.emlis_thread.question_control_context.question_limit == 3), 'request.emlis_thread.question_control_context.question_limit == 3')
 
@@ -129,7 +139,8 @@ def test_body_inverse_rejects_loss_of_original_after_reported_meta():
         return evaluate_grounded_surface_body_inverse(body=text.encode(), plan=plan,
             sentence_plan=sentence, resolver=resolver, selected_subjective_input=projection.selected_reception)
     retained_assertion(lambda: (inverse(result.artifact.text).passed), 'inverse(result.artifact.text).passed')
-    original_follow = "褒められたのに嬉しくなかったことを小さくせずに受け止めています。"
-    retained_assertion(lambda: (original_follow in result.artifact.text), 'original_follow in result.artifact.text')
-    corrupted = result.artifact.text.replace(original_follow, "")
+    retained_assertion(lambda: _ORIGINAL_REACTION in result.artifact.reception, _ORIGINAL_REACTION)
+    corrupted = result.artifact.text.replace(_ORIGINAL_REACTION, "", 1)
+    assert corrupted != result.artifact.text
+    assert _ANSWER_REACTION in corrupted
     retained_assertion(lambda: (not inverse(corrupted).passed), 'not inverse(corrupted).passed')

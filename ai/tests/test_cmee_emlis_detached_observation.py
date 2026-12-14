@@ -491,16 +491,28 @@ def test_detached_burden_negative_answer_retains_degree_and_occasion(negative, c
 @pytest.mark.parametrize('event', ['褒められた', '頼まれた'])
 def test_detached_burden_does_not_drop_two_positive_duties_to_fit(event):
     from cocolon_meaning_experience_engine import MeaningExperienceEngine
-    from cocolon_meaning_experience_engine.emlis_answer_update import prepare_emlis_meaning, build_updated_grounded_plan
-    from emlis_ai_grounded_observation_plan import GroundedObservationPlanError
-    request = advance(advance(advance(begin(), '今は嬉しい。'), 'その時は嬉しかった。'), f'「{event}」は誤りです。')
+    from cocolon_meaning_experience_engine.emlis_answer_update import prepare_emlis_meaning
+
+    # This used to exhaust the allowed moves. Both answers now fit, and
+    # each has to retain its own time even when the wording overlaps.
+    request = two_positive_request(event, ('今は嬉しい。', 'その時は嬉しかった。'))
     prepared = prepare_emlis_meaning(request)
     assert len(prepared.checkpoint.accepted_update_refs) == 3
     assert not {'answer:s7', 'answer:s8'} & set(prepared.checkpoint.inactive_claim_refs)
-    with pytest.raises(GroundedObservationPlanError, match='human_reception_withdrawal_capacity_gap'):
-        build_updated_grounded_plan(prepared)
+    context = actual(request=request)
     result = MeaningExperienceEngine().generate(request)
-    assert result.artifact is None and result.reason_codes == ('emlis_refined_body_unavailable',)
+    assert result.artifact and result.artifact.text == context[0].artifact.text
+    assert event not in result.artifact.text
+    assert read_body(context, result.artifact.text).passed
+    moves = context[1].response_plan.human_reception_plan.moves
+    assert len(moves) == 3 and all(m.required for m in moves)
+    assert {m.target_nucleus_ids for m in moves if m.reception_act == 'recognize_lived_change'} == {
+        ('answer:s7',), ('answer:s8',)}
+    for answer in ('回答した時点では嬉しい', 'その時は嬉しかった'):
+        assert answer in result.artifact.reception
+        assert not read_body(context, result.artifact.text.replace(answer, '')).passed
+    assert '悲しさを感じた' in result.artifact.reception
+    assert ('当時は嬉しくなかった' if event == '褒められた' else '当時は寂しかった') in result.artifact.reception
 
 
 @pytest.mark.parametrize('replacement', ['あなたは', '友人には', ''])
@@ -566,14 +578,14 @@ def two_positive_context():
 
 
 @pytest.mark.parametrize('old,new', [
-    ('その時は嬉しくなかったのですね、また、', ''),
-    ('その時は嬉しくなかった', 'その時は嬉しかった'),
-    ('その時は嬉しくなかった', 'その時は嬉しくない'),
-    ('その時は嬉しくなかった', '今は嬉しくなかった'),
-    ('その時は嬉しくなかった', '回答した時点では嬉しくなかった'),
-    ('その時は嬉しくなかった', '嬉しくなかった'),
-    ('その時は嬉しくなかった', '友人はその時は嬉しくなかった'),
-    ('その時は嬉しくなかった', '褒められたその時は嬉しくなかった'),
+    ('最初の記録にあるとおり、当時は嬉しくなかったのですね、また、', ''),
+    ('当時は嬉しくなかった', '当時は嬉しかった'),
+    ('当時は嬉しくなかった', '当時は嬉しくない'),
+    ('当時は嬉しくなかった', '今は嬉しくなかった'),
+    ('当時は嬉しくなかった', '回答した時点では嬉しくなかった'),
+    ('当時は嬉しくなかった', '嬉しくなかった'),
+    ('当時は嬉しくなかった', '友人は当時は嬉しくなかった'),
+    ('当時は嬉しくなかった', '褒められた当時は嬉しくなかった'),
     ('、また、', 'ので、'), ('、また、', 'のに、'),
     ('、また、', '、また、そのため'),
     ('誘われたのに、悲しさを感じたのですね、また、', ''),
@@ -674,7 +686,7 @@ def test_revised_original_retains_both_positives_and_remaining_reactions(answers
     context = actual(request=request)
     result, plan, _, _, _ = context
     assert f'「{source}」と、当時の気持ちを言い直されています。' in result.artifact.observation
-    assert '言い直してくださった気持ちについては、' + ('当時、' if source.startswith('私') else '当時は') + finite + 'のですね。' in result.artifact.reception
+    assert '訂正の回答では、' + ('当時、' if source.startswith('私') else '当時は') + finite + 'のですね。' in result.artifact.reception
     assert '嬉しくなかった' not in result.artifact.text
     assert all(s in result.artifact.reception for s in ('褒められた', '誘われた', '頼まれた', '悲し', '寂し'))
     moves = plan.response_plan.human_reception_plan.moves
@@ -723,17 +735,17 @@ def test_revised_original_observation_owns_its_time_even_with_other_time_tokens(
 
 
 @pytest.mark.parametrize('old,new', [
-    ('言い直してくださった気持ちについては、当時は苦しかったのですね。', ''),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、回答した時点では苦しかった'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、苦しかった'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、当時は苦しくなかった'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、当時は苦しい'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、当時は嬉しくなかった'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '言い直してくださった気持ちについては、当時は友人が苦しかった'),
-    ('言い直してくださった気持ちについては、当時は苦しかった', '褒められたことについて、言い直してくださった気持ちについては、当時は苦しかった'),
-    ('し、', 'ので、'),
-    ('誘われたのに、悲しさを感じたし、', ''),
-    ('頼まれたのに、寂しさを感じたし、', ''),
+    ('訂正の回答では、当時は苦しかったのですね。', ''),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、回答した時点では苦しかった'),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、苦しかった'),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、当時は苦しくなかった'),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、当時は苦しい'),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、当時は嬉しくなかった'),
+    ('訂正の回答では、当時は苦しかった', '訂正の回答では、当時は友人が苦しかった'),
+    ('訂正の回答では、当時は苦しかった', '褒められたことについて、訂正の回答では、当時は苦しかった'),
+    ('感じ、', '感じたので、'),
+    ('誘われたのに、悲しさを感じ、', ''),
+    ('頼まれたのに、寂しさを感じ、', ''),
     ('誘われたことについて、その時は楽しかったのですね。', ''),
     ('褒められたことについて、回答した時点では嬉しいのですね。', ''),
 ])
@@ -788,10 +800,25 @@ def test_revised_original_current_question_target_keeps_existing_about(answers):
 
 
 @pytest.mark.parametrize('answers', TWO_POSITIVE_PAIRS)
-def test_revised_original_second_position_keeps_existing_fragmentation_gap_visible(answers):
+def test_revised_original_second_position_keeps_both_answers_and_the_revision(answers):
     from cocolon_meaning_experience_engine import MeaningExperienceEngine
-    result = MeaningExperienceEngine().generate(revised_original_request(answers=answers, old='悲しかった'))
-    assert result.artifact is None and result.reason_codes == ('emlis_refined_body_unavailable',)
+
+    # The middle revision now fits in a complete delivery. Reject revival
+    # of the superseded feeling and loss of the independent answers.
+    request = revised_original_request(answers=answers, old='悲しかった')
+    result = MeaningExperienceEngine().generate(request)
+    context = actual(request=request)
+    assert result.artifact and result.artifact.text == context[0].artifact.text
+    body = result.artifact.text
+    assert '悲しかった' not in body and '悲しさ' not in body
+    assert '訂正の回答では、当時は苦しかった' in result.artifact.reception
+    assert read_body(context, body).passed
+    assert not read_body(context, body.replace('苦しかった', '悲しかった')).passed
+    for event, answer in zip(('褒められた', '誘われた'), answers, strict=True):
+        prefix = 'その時は' if answer.startswith('その時') else '回答した時点では'
+        phrase = event + 'ことについて、' + prefix + answer.split('は', 1)[1].rstrip('。')
+        assert phrase in result.artifact.reception
+        assert not read_body(context, body.replace(phrase, '')).passed
 
 
 @pytest.mark.parametrize('answers', TWO_POSITIVE_PAIRS)
@@ -812,7 +839,7 @@ def test_revised_original_saved_reads_preserve_initial_and_all_answers(qcase, qd
             assert run(service.get(user, parent)) == current
             assert run(service.start(user, parent)) == current
     body = current['current_observation']['text']
-    assert '「少し苦しかった」と、当時の気持ちを言い直されています' in body and '言い直してくださった気持ちについては、当時は少し苦しかった' in body
+    assert '「少し苦しかった」と、当時の気持ちを言い直されています' in body and '訂正の回答では、当時は少し苦しかった' in body
     assert all(s in body for s in ('褒められた', '誘われた', '頼まれた', '悲し', '寂し', '楽し'))
     assert '嬉しくなかった' not in body
 
@@ -1001,14 +1028,11 @@ def test_current_focus_revision_reads_equivalent_reception_without_authors(curre
     assert changed != body and read_body(current_focus_revision_context, changed).passed
 
 
-@pytest.mark.parametrize('last,final_state', [
-    ('「苦しかった」ではなく「少し怖かった」です。', 'REFINED'),
-    # Withdrawing the newly reachable replacement still leaves a bare event
-    # between the contrasts. Preserve this unresolved gap and no-stale-body
-    # storage behavior; do not claim that the ABOUT composition fixes it.
-    ('「苦しかった」は誤りです。', 'MEANING_UPDATED_BODY_UNAVAILABLE'),
+@pytest.mark.parametrize('last,expected', [
+    ('「苦しかった」ではなく「少し怖かった」です。', '少し怖かった'),
+    ('「苦しかった」は誤りです。', '「誘われた」という出来事がありました。'),
 ])
-def test_current_focus_revision_saved_recorrection_and_known_withdrawal_gap(qcase, qdb, monkeypatch, last, final_state):
+def test_current_focus_revision_saved_recorrection_and_withdrawal(qcase, qdb, monkeypatch, last, expected):
     user, parent, service = qcase
     first = current = run(service.start(user, parent))
     sequence = ('今は嬉しい。', '「悲しかった」ではなく「苦しかった」です。', last)
@@ -1017,7 +1041,8 @@ def test_current_focus_revision_saved_recorrection_and_known_withdrawal_gap(qcas
             if index > 1:
                 current = run(cont(service, user, current, f'current-focus-continue-{index}'))
             current = run(answer(service, user, current, text, f'current-focus-answer-{index}'))
-            assert current['body_state'] == (final_state if index == 3 else 'REFINED'), current
+            assert current['body_state'] == 'REFINED', current
+            assert current['answer_saved'] and current['meaning_updated']
         assert current['original'] == first['original']
         with monkeypatch.context() as saved:
             saved.setattr(service.engine, 'generate', lambda *_: pytest.fail('saved reads must not regenerate'))
@@ -1027,17 +1052,11 @@ def test_current_focus_revision_saved_recorrection_and_known_withdrawal_gap(qcas
             body = current['current_observation']['text']
             assert '悲しかった' not in body
             assert '「誘われた」ことについて、その時の受け止めは「苦しかった」' in body
-    if final_state == 'MEANING_UPDATED_BODY_UNAVAILABLE':
-        assert current['current_observation'] is None
-        assert current['answer_saved'] and current['meaning_updated']
-        assert current['state'] == 'RESPONSE_FAILED'
-        return
     body = current['current_observation']['text']
+    assert expected in body
     assert '苦しかった' not in body and '悲しかった' not in body
     assert all(s in body for s in ('褒められた', '誘われた', '頼まれた', '嬉しくなかった', '寂しかった'))
     assert '回答した時点では嬉しい' in body
-    if '少し' in last:
-        assert '少し怖かった' in body
 
 
 def withdrawn_current_focus_request(positive='今は嬉しい。', order=None):
@@ -1655,7 +1674,23 @@ def test_positive_original_revision_does_not_expand_negative_group_or_move_capac
     revised, = (n for n in plan.nuclei if 'thread_subject:revised_original_reaction' in n.semantic_frame.attribute_codes)
     assert not _thread_revised_original_reaction(revised, plan.relations)
     assert _thread_revised_original_reaction(revised, plan.relations, polarity='positive')
-    assert _thread_retained_reaction_groups(plan.nuclei, plan.relations) == ()
+    # The two answers concern their own events. The equally positive
+    # correction has no event link and must occupy a separate third move.
+    assert revised.nucleus_id == 'answer:s9'
+    assert {(r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations
+            if r.type == 'evaluation_about_event'} == {
+        ('nucleus:s1:event', 'answer:s7'), ('nucleus:s2:event', 'answer:s8')}
+    assert not any(revised.nucleus_id in (r.from_nucleus_id, r.to_nucleus_id) for r in plan.relations)
+    groups = _thread_retained_reaction_groups(plan.nuclei, plan.relations)
+    assert groups == (
+        ('lived_change', ('answer:s7', 'answer:s8'), ()),
+        ('current_burden', ('nucleus:s2:event', 'nucleus:s3:event'),
+         ('nucleus:s2:reaction', 'nucleus:s3:reaction')),
+        ('lived_change', ('answer:s9',), ()),
+    )
+    moves = plan.response_plan.human_reception_plan.moves
+    assert [(m.target_nucleus_ids, m.support_nucleus_ids) for m in moves] == [
+        (targets, support) for _, targets, support in groups]
 
 
 @pytest.mark.parametrize('old,source,finite', [('嬉しくなかった', '私は楽しかったです', 'あなたは楽しかった'),

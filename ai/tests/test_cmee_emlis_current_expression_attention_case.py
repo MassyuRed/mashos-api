@@ -22,6 +22,9 @@ SOURCES = (
     '昨日は準備を忘れた自分が情けなかった。',
 )
 ACTION = '何もしなかった。'
+# A self-appraisal and its independent non-action keep separate roles.
+# Tentative tiredness is a state, not a verdict about the person.
+SELF_APPRAISALS = {'準備を忘れた自分が情けない。', '私が頼りない。', '昨日は準備を忘れた自分が情けなかった。'}
 
 
 @lru_cache(maxsize=None)
@@ -41,8 +44,13 @@ def test_complete_expression_has_one_case_and_keeps_both_reception_duties(memo):
         ('attention', 'stay_with_current_burden'),
         ('felt_response', 'stay_with_current_burden'),
     ]), "[(m.move_role, m.reception_act) for m in moves] == [('attention', 'stay_with_current_burden'), ('felt_response', 'stay_with_current_burden')]")
-    retained_assertion(lambda: (follow == (memo.rstrip('。') + 'という言葉を見過ごさず、小さくせずに受け止めています。'
-                      + ACTION.rstrip('。') + 'という言葉を小さくせずに受け止めています。')), "follow == memo.rstrip('。') + 'という言葉を見過ごさず、小さくせずに受け止めています。' + ACTION.rstrip('。') + 'という言葉を小さくせずに受け止めています。'")
+    if memo in SELF_APPRAISALS:
+        expected = (memo.rstrip('。') + '、という言葉が気になりました。'
+                    + ACTION.rstrip('。') + '、という記録を理由に、先ほどの言葉を打ち消すことはしません。')
+    else:
+        expected = (memo.rstrip('。') + 'という言葉を見過ごさず、小さくせずに受け止めています。'
+                    + ACTION.rstrip('。') + 'という言葉を小さくせずに受け止めています。')
+    retained_assertion(lambda: follow == expected, 'separate attention and non-action reception')
     inverse = gate.evaluate_grounded_surface_body_inverse(
         body=surface.text.encode(), plan=plan, sentence_plan=sentence,
         resolver=resolver, selected_subjective_input=selected,
@@ -77,7 +85,7 @@ def test_independent_inverse_requires_whole_object_and_affirmative_duties(monkey
 
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
     source = memo.rstrip('。')
-    before, after = {
+    changes = {
         'drop_source': (source + 'という言葉', '今回の気持ち'),
         'insert_actor': (source, '友人の話では、' + source),
         'insert_time': (source, 'これまでは、' + source),
@@ -86,7 +94,20 @@ def test_independent_inverse_requires_whole_object_and_affirmative_duties(monkey
         'drop_burden_guard': ('小さくせずに受け止めています', '受け止めています'),
         'negate_reception': ('受け止めています', '受け止めていません'),
         'replace_case': ('という言葉を見過ごさず、', 'という言葉に見過ごさず、'),
-    }[mutation]
+    }
+    if memo in SELF_APPRAISALS:
+        changes.update({
+            'drop_source': (source + '、という言葉', '今回の気持ち'),
+            'drop_attention': ('が気になりました。', 'です。'),
+            'negate_attention': ('気になりました', '気になりませんでした'),
+            'drop_burden_guard': ('先ほどの言葉を打ち消すことはしません。', '考えます。'),
+            'negate_reception': ('打ち消すことはしません', '打ち消します'),
+            'replace_case': ('という言葉が', 'という言葉を'),
+        })
+        equivalent = follow.replace('が気になりました', 'に目が留まりました').replace('打ち消す', '否定する')
+        assert equivalent != follow and passes(equivalent)
+        assert not passes(follow.replace('何もしなかった', '何かをした'))
+    before, after = changes[mutation]
     changed = follow.replace(before, after, 1)
     retained_assertion(lambda: (changed != follow), 'changed != follow')
     retained_assertion(lambda: (not passes(changed)), 'not passes(changed)')
@@ -118,4 +139,5 @@ def test_polite_past_feeling_preserves_existing_typed_time_outside_whole_object(
     retained_assertion(lambda: (result.artifact), 'result.artifact', lambda: (result.reason_codes))
     retained_assertion(lambda: ('これまで、怖かったですという言葉を見過ごさず、小さくせずに受け止めています。'
             in result.artifact.reception), "'これまで、怖かったですという言葉を見過ごさず、小さくせずに受け止めています。' in result.artifact.reception")
-    retained_assertion(lambda: ('頼まれたのに寂しかったこと' in result.artifact.reception), "'頼まれたのに寂しかったこと' in result.artifact.reception")
+    retained_assertion(lambda: '頼まれたのに、寂しさを感じたのですね。' in result.artifact.reception,
+                       'keep the original request and past loneliness together')

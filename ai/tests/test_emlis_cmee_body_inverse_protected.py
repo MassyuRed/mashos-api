@@ -38,7 +38,6 @@ import emlis_ai_grounded_sentence_surface as surface_owner
 from cocolon_meaning_experience_engine.emlis_v1a import (
     _build_graph, _build_experience_plan, _ordered, _planned_visible_source_ids,
 )
-from tools.emlis_nls_v3_batch_run import load_validated_batch
 from cocolon_meaning_experience_engine.contracts import GenerationRequest
 from cocolon_meaning_experience_engine.source_kernel import freeze_text_source
 import cocolon_meaning_experience_engine.emlis_stage1_response as response_owner
@@ -623,6 +622,8 @@ class GroundedBodyInverseProtectedTest(unittest.TestCase):
     def test_final_anaphoric_felt_response_uses_role_duties_without_anchor(
         self,
     ) -> None:
+        from tools.emlis_nls_v3_batch_run import load_validated_batch
+
         rows, manifest = load_validated_batch(
             _CANONICAL_BATCH001_PATH,
             _CANONICAL_BATCH001_MANIFEST_PATH,

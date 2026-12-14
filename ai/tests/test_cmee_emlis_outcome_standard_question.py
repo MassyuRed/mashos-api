@@ -117,6 +117,43 @@ def test_own_answer_not_proposal_supplies_the_wish_and_changes_real_response(rep
     assert MATERIAL in result.artifact.observation and APPRAISAL in result.artifact.text
 
 
+def test_past_wish_requires_the_original_appraisal_and_the_persons_exact_answer():
+    from test_cmee_emlis_received_discourse import actual as body_context
+    from test_cmee_emlis_detached_observation import read_body
+
+    context = body_context(request=answered('違います。制作を進めたかった。', initial(MEMO)))
+    body = context[0].artifact.text
+    line = f'「{APPRAISAL}」ことについて、その時の受け止めは「制作を進めたかった」という願いと書かれています。'
+    assert line in context[0].artifact.observation
+    assert read_body(context, body).passed
+    for original, changed in (
+        (APPRAISAL, MATERIAL),
+        ('その時', '回答した時点'),
+        ('その時', '先の回答時点'),
+        ('制作を進めたかった', '制作を進めたくなかった'),
+        ('制作を進めたかった', '友人は制作を進めたかった'),
+        ('制作を進めたかった', '休みたかった'),
+        ('という願い', 'という事実'),
+        ('という願い', ''),
+        ('という願い', 'という願いが原因だ'),
+    ):
+        mutated = body.replace(line, line.replace(original, changed), 1)
+        assert mutated != body
+        assert not read_body(context, mutated).passed
+
+
+def test_ordinary_feeling_cannot_acquire_a_wish_marker():
+    from test_cmee_emlis_received_discourse import actual as body_context
+    from test_cmee_emlis_detached_observation import read_body
+
+    context = body_context(request=answered('今は寂しい。', initial(MEMO)))
+    body = context[0].artifact.text
+    assert read_body(context, body).passed
+    changed = body.replace('「寂しい」と書かれています。', '「寂しい」という願いと書かれています。', 1)
+    assert changed != body
+    assert not read_body(context, changed).passed
+
+
 @pytest.mark.parametrize('text', ['はい。', 'そうです。', 'いいえ。', '違います。', '分からない。'])
 def test_bare_feedback_never_manufactures_a_goal_or_withdraws_original(text):
     req, checkpoint, result = actual(text)

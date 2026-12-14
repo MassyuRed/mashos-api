@@ -1,4 +1,4 @@
-"""One subjective-change object with complete independent-action context.
+"""Independent subjective change and action, plus the linked grammar contract.
 
 Public synthetic sources extend test_cmee_emlis_subjective_change_reception.
 The original saved singleton expectation is not overwritten by these tests.
@@ -51,12 +51,16 @@ def contextual_artifacts(memo):
 def test_contextual_subjective_change_keeps_background_and_separate_action(memo):
     plan, sentence, body, resolver, selected, realization = contextual_artifacts(memo)
     follow = body.split('Emlisから：', 1)[1].strip()
-    retained_assertion(lambda: (realization.reference_mode == 'COMPOSITE'), "realization.reference_mode == 'COMPOSITE'")
-    retained_assertion(lambda: (realization.target_slot_count == 1 and realization.context_slots == (1,)), 'realization.target_slot_count == 1 and realization.context_slots == (1,)')
-    retained_assertion(lambda: (len(realization.semantic_fragments) == 2 and not realization.relations), 'len(realization.semantic_fragments) == 2 and (not realization.relations)')
-    retained_assertion(lambda: (follow == (ACTION.rstrip('。') + 'ことを背景に、'
-                      + memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。'
-                      + 'その反応を背景に、実際の行動を大切に思っています。')), "follow == ACTION.rstrip('。') + 'ことを背景に、' + memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。' + 'その反応を背景に、実際の行動を大切に思っています。'")
+    moves = plan.response_plan.human_reception_plan.moves
+    assert [(m.move_role, m.reception_act) for m in moves] == [
+        ('attention', 'recognize_lived_change'), ('felt_response', 'honor_concrete_effort')]
+    assert all(m.required and not m.support_nucleus_ids for m in moves)
+    assert realization.reference_mode == 'EXPLICIT'
+    assert realization.target_slot_count == 1 and not realization.context_slots
+    assert realization.semantic_fragments == (memo.rstrip('。'),) and not realization.relations
+    assert not reception._source_grounded_contextual_subjective_change(realization, 0)
+    assert follow == (memo.rstrip('。') + 'という変化を見過ごさず、受け止めています。'
+                      + ACTION.rstrip('。') + 'ことを大切に思っています。')
     retained_assertion(lambda: (gate.evaluate_grounded_surface_body_inverse(
         body=body.encode(), plan=plan, sentence_plan=sentence,
         resolver=resolver, selected_subjective_input=selected).passed), 'gate.evaluate_grounded_surface_body_inverse(body=body.encode(), plan=plan, sentence_plan=sentence, resolver=resolver, selected_subjective_input=selected).passed')
@@ -87,13 +91,13 @@ def test_contextual_inverse_reads_both_sources_without_author_replay(monkeypatch
             resolver=resolver, selected_subjective_input=selected).passed
 
     retained_assertion(lambda: (passes(follow)), 'passes(follow)')
-    context = ACTION.rstrip('。') + 'ことを背景に、'
+    context = ACTION.rstrip('。') + 'こと'
     before, after = {
         'drop_background': (context, ''),
         'background_actor': (context, '友人が' + context),
         'background_time': (context, '来月は' + context),
         'background_negation': ('片づけたこと', '片づけなかったこと'),
-        'invent_cause': ('ことを背景に、', 'ことが原因で、'),
+        'invent_cause': (memo.rstrip('。'), context + 'が原因で、' + memo.rstrip('。')),
         'drop_subjectivity': ('できた感じ', 'できた'),
         'target_actor': (memo.rstrip('。'), '友人が' + memo.rstrip('。')),
         'target_time': (memo.rstrip('。'), '先月は' + memo.rstrip('。')),
@@ -101,7 +105,7 @@ def test_contextual_inverse_reads_both_sources_without_author_replay(monkeypatch
         'negate_attention': ('見過ごさず、', '見過ごして、'),
         'negate_reception': ('受け止めています', '受け止めていません'),
         'replace_case': ('という変化を', 'という変化に'),
-        'drop_action': ('その反応を背景に、実際の行動を大切に思っています。', ''),
+        'drop_action': (context + 'を大切に思っています。', ''),
     }[mutation]
     changed = follow.replace(before, after, 1)
     retained_assertion(lambda: (changed != follow and not passes(changed)), 'changed != follow and (not passes(changed))')
@@ -115,15 +119,24 @@ def test_contextual_inverse_reads_both_sources_without_author_replay(monkeypatch
 ))
 @continue_assertions
 def test_contextual_object_requires_proven_single_target_and_performed_background(axis):
-    *_, realization = contextual_artifacts(SOURCES[0])
-    if len(realization.semantic_profiles) != 2:
-        # The source-owned path now keeps the two sources independent. Retain
-        # the old positive-setup failure; do not fabricate a COMPOSITE object.
-        # The same inputs are exercised through the active path in the
-        # retained-failure recovery tests, including actual meaning mutations.
-        retained_assertion(lambda: len(realization.semantic_profiles) == 2,
-                           'legacy contextual positive setup requires two profiles')
-        return
+    # The two real sources above are independent. Only a plan with a
+    # declared support edge can exercise the lower-level context grammar.
+    plan, _, _, resolver, _, independent = contextual_artifacts(SOURCES[0])
+    assert not reception._source_grounded_contextual_subjective_change(independent, 0)
+    original = plan.response_plan.human_reception_plan
+    change, action = original.moves
+    linked = replace(change, support_nucleus_ids=action.target_nucleus_ids,
+                     source_evidence_span_ids=change.source_evidence_span_ids + action.source_evidence_span_ids)
+    linked_plan = replace(original, moves=(linked, action))
+    plan = replace(plan, response_plan=replace(plan.response_plan, human_reception_plan=linked_plan))
+    realization = reception._project_source_grounded_reception_move_realization(
+        linked_plan, linked, {n.nucleus_id: n for n in plan.nuclei}, resolver,
+        plan=plan, recovery_stage='full', clause_form='FINITE')
+    reception._validate_source_grounded_move_ir(realization)
+    assert realization.reference_mode == 'COMPOSITE'
+    assert realization.target_slot_count == 1 and realization.context_slots == (1,)
+    assert realization.semantic_fragments == (SOURCES[0].rstrip('。'), ACTION.rstrip('。'))
+    assert not realization.relations
     target, background = realization.semantic_profiles
     changes = {
         'reference': dict(reference_mode='ANAPHORIC'),

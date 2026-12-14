@@ -2,7 +2,7 @@
 
 The initial engine must not drop an outcome appraisal merely because another
 sentence has the same reception family. A non-cancelling stance preserves both
-sources without inventing a personal goal, diagnosis, cause or extra question.
+sources without inventing a personal goal, diagnosis, cause or extra question. A tentative question is separate from the reply.
 """
 
 from helpers.retained_assertions import continue_assertions, retained_assertion
@@ -88,7 +88,21 @@ def test_initial_engine_keeps_both_sources_and_does_not_use_material_to_deny_app
     retained_assertion(lambda: (follow.index(appraisal) < follow.index(material)), 'follow.index(appraisal) < follow.index(material)')
     retained_assertion(lambda: ('打ち消すことはしません' in follow), "'打ち消すことはしません' in follow")
     retained_assertion(lambda: ('小さくせずに受け止めています' not in follow), "'小さくせずに受け止めています' not in follow")
-    retained_assertion(lambda: (result.question is None and not result.automatic_progression), 'result.question is None and (not result.automatic_progression)')
+    # The Q1 control may ask once about the writer's standard. Its
+    # hypothesis may never enter the observation as a personal goal.
+    question = result.question
+    assert question is not None and question.decision.target_kind == 'PERSONAL_OUTCOME_STANDARD'
+    assert question.answer_limit == 1 and question.skip_allowed
+    assert question.decision.missing_dimension == 'personal_outcome_standard'
+    assert appraisal in question.prompt_private and '違っていたら' in question.prompt_private
+    assert question.prompt_private.count('でしょうか') == 1
+    assert not result.automatic_progression and request.emlis_thread.question_control_context.issued_count == 0
+    assert 'やりたかった' not in result.artifact.text and question.prompt_private not in result.artifact.text
+    control = replace(request.emlis_thread.question_control_context, stop=True)
+    stopped = replace(request.emlis_thread, question_control_context=control)
+    no_questions = MeaningExperienceEngine().generate(replace(request, emlis_thread=stopped))
+    assert no_questions.question is None and not no_questions.automatic_progression
+    assert no_questions.artifact.text == result.artifact.text
     retained_assertion(lambda: (request == before), 'request == before')
     retained_assertion(lambda: (not any(word in follow for word in ('本当は', '進めたかった', '価値がない', 'うつ病'))), "not any((word in follow for word in ('本当は', '進めたかった', '価値がない', 'うつ病')))")
 

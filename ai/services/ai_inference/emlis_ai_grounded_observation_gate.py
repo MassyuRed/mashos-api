@@ -2122,6 +2122,37 @@ def _body_inverse_observation_change_reference(
     return frozenset((support.relation_id,)), ()
 
 
+def _body_inverse_performed_action_tail(tail: str, role: str, decision) -> bool:
+    """Keep the performed action as the object of the final affirmative act."""
+    binding = {
+        "felt_response": r"を[、，]?",
+        "attention": r"(?:を見過ごさず、|に目が留まり、それを)",
+        "significance": r"を見失わず、",
+    }.get(role)
+    if not binding:
+        return False
+    # Only the selected stance may intervene between the governed action
+    # and the predicate. A fresh object would transfer the act elsewhere.
+    proposition = decision.subjective_proposition if decision else None
+    stance = ""
+    if proposition:
+        if proposition.appraisal_content:
+            stance = {"PRESERVE_BOTH_ENDPOINTS": "どちらの側も残したまま、",
+                      "LEAVE_UNFINISHED": "結論を急がずに、",
+                      "RESPECT_CHOICE": "あなた自身の向きとして、"}.get(proposition.appraisal_content.operation, "")
+        elif proposition.affect_content:
+            stance = {"RELIEF": "ほっとしながら、", "JOY": "うれしく、", "SADNESS": "悲しく、",
+                      "DISCOMFORT": "ひっかかりを感じながら、"}.get(proposition.affect_content.category, "")
+        elif proposition.relational_position:
+            stance = {"PROTECT_USER_AGENCY": "あなた自身の向きとして、",
+                      "HOLD_UNFINISHED_OPEN": "結論を急がずに、",
+                      "WELCOME_BOUNDED_CHANGE": "変わった点として、"}.get(proposition.relational_position.stance_operator, "")
+    return re.fullmatch(
+        binding + re.escape(stance)
+        + r"大切に(?:(?:思って|気にかけて|受け止めて)(?:います|いて)|(?:思い|気にかけ|受け止め)たいです)。",
+        tail) is not None
+
+
 def _body_inverse_adjacent_action_context(
     body, parsed_sentence, previous_sentence, clause, previous_clause,
     move, reception_plan, plan, resolver,
@@ -7107,6 +7138,32 @@ def _body_inverse_snapshot_v2(body, witness, line, planned_line, plan, resolver)
     return tuple(sources), frozenset(consumed)
 
 
+def _body_inverse_answer_owned_standard(visible, relation, plan, nucleus_index, resolver):
+    """Read a single self-appraisal and the person's stated past wish."""
+    from emlis_ai_grounded_observation_plan import source_owned_relational_focus
+
+    parsed = re.fullmatch(
+        r"「([^「」『』\n]+)」ことについて、その時の受け止めは"
+        r"「([^「」『』\n]+)」という願いと書かれています。", visible)
+    reception = plan.response_plan.human_reception_plan
+    if parsed is None or reception is None:
+        return None
+    appraisal = nucleus_index[relation.from_nucleus_id]
+    wish = nucleus_index[relation.to_nucleus_id]
+    if (len(wish.source_span_ids) != 1
+        or relation.source_span_ids != appraisal.source_span_ids + wish.source_span_ids
+        or {c for c in wish.semantic_frame.attribute_codes if c.startswith("thread_time:")}
+            != {"thread_time:original_occasion"}
+        or not any(source_owned_relational_focus(move, plan) == ("answer_owned_standard", appraisal, wish)
+                   for move in reception.moves)):
+        return None
+    sources = tuple(final_reception_source_anchor_text(n.nucleus_id, nucleus_index, resolver)
+                    for n in (appraisal, wish))
+    if parsed.groups() != sources:
+        return None
+    return "", parsed[1], "その時", parsed[2]
+
+
 def evaluate_grounded_surface_body_inverse(
     *,
     body: bytes,
@@ -7766,6 +7823,14 @@ def evaluate_grounded_surface_body_inverse(
                 # added cause or actor between them, nor borrow another
                 # clause's time when the two answers have identical text.
                 evaluation_clauses = []
+                # The typed wish marker belongs only to this source-bound
+                # answer. Never allow it as a generic evaluation suffix.
+                if (final_stage1_plan and planned_line.binding.relation_ids == (relation_id,)
+                    and nucleus_index[relation.to_nucleus_id].kind == "wish"):
+                    standard = _body_inverse_answer_owned_standard(
+                        _body_inverse_visible_text(body, parsed_line), relation, plan, nucleus_index, resolver)
+                    if standard is not None:
+                        evaluation_clauses.append(standard)
                 shared_time_relation_ids = set()
                 grammars = (
                     (r"((?:先|間|後)に書かれた)?「([^「」]+)」ことについて、(先の回答時点|回答した時点|その時)"
@@ -8597,11 +8662,10 @@ def evaluate_grounded_surface_body_inverse(
                                     # A source-internal or earlier positive marker
                                     # cannot discharge a negated final predicate.
                                     response_tail = raw_sentence[len(nominal_bytes):].decode("utf-8")
-                                    affirmative_act = re.search(
-                                        r"大切に(?:(?:思って|気にかけて|受け止めて)(?:います|いて)|"
-                                        r"(?:思い|気にかけ|受け止め)たいです)。\Z", response_tail)
                                     nominal_target_visible = bool(
-                                        nominal_target_visible and offset == 0 and affirmative_act)
+                                        nominal_target_visible and offset == 0
+                                        and _body_inverse_performed_action_tail(
+                                            response_tail, move.move_role, selected_decision))
                                 if thread_answer_nominal is not None:
                                     _, source, grammar, when, nominal = thread_answer_nominal
                                     actual_nominal = body[start:end].decode("utf-8")

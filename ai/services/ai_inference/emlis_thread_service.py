@@ -37,6 +37,9 @@ from cocolon_meaning_experience_engine.emlis_thread_contracts import (
     EmlisQuestionDecisionV1, SupplementalAnswerSource, InterpretationCorrectionSource, SEMANTIC_SCHEMA,
     DIRECT_FEELING_CORRECTION_POLICY,
 )
+from cocolon_meaning_experience_engine.self_appraisal import (
+    SCHEMA as SELF_APPRAISAL_SCHEMA, receive_self_appraisal,
+)
 from emlis_thread_store import EmlisThreadStore, ThreadStoreError
 from emlis_thread_config import APPLICATION_EXECUTION_MODE, MAX_ANSWER_CHARS, writes_enabled
 from user_text import has_user_text
@@ -770,6 +773,18 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
+def _is_private_reception(snapshot, event):
+    # A SAFETY marker alone does not authorize displaying a previous body.
+    thread = snapshot["thread"]
+    payload = event["payload"]
+    return (thread["state"] == "COMPLETED" and thread["data"].get("body_state") == "SAFETY"
+            and not thread["data"].get("failure_code") and event["kind"] == "OBSERVATION"
+            and event["id"] == thread.get("last_observation_event_id")
+            and payload.get("artifact", {}).get("schema_version") == SELF_APPRAISAL_SCHEMA
+            and payload.get("source_prefix_ref") == thread["source_prefix_ref"]
+            and _observation_context_current(snapshot, payload))
+
+
 def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, application=False,
                viewing_history=False):
     t = _check(snapshot, viewing_history=viewing_history)
@@ -793,6 +808,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
     archived_readable = bool(archived_initial and _saved_context_dependencies_current(snapshot))
     current = _find(snapshot, t.get("last_observation_event_id")) if body_state in {
         "PRE_QUESTION", "FINAL", "REFINED", "PARTIALLY_REFINED", "UNCHANGED"} else None
+    if body_state == "SAFETY" and latest_body and _is_private_reception(snapshot, latest_body):
+        current = latest_body
     # Existing sessions may have saved an opening or an intermediate
     # interpretation. Keep the underlying events for replay and source checks.
     waiting_for_person = (application and d.get("response_profile") == NATURAL_REPLY_PROFILE
@@ -814,6 +831,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
                   "round_index": event["round_index"]}
         if event["kind"] == "OBSERVATION":
             if waiting_for_person:
+                continue
+            if p.get("artifact", {}).get("schema_version") == SELF_APPRAISAL_SCHEMA and not _is_private_reception(snapshot, event):
                 continue
             if (p.get('artifact', {}).get('schema_version') == ARTIFACT_SCHEMA
                     and not (archived_readable and event is archived_initial)
@@ -862,7 +881,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         **({"saved_original_piece_available": True} if archived_initial else {}),
         "correction_saved": bool(correction_events),
         "correction_assessment": correction_events[-1]["payload"]["assessment"] if correction_events else None,
-        "can_correct": bool(can_write and state == "COMPLETED" and not failure
+        "can_correct": bool(can_write and state == "COMPLETED" and body_state != "SAFETY" and not failure
             and d.get("response_profile") == NATURAL_REPLY_PROFILE and _generation_current(snapshot)
             and (current or body_state == "CORRECTION_UNREFLECTED" and target_visible)),
         "correction_target": ({"event_id": t["last_observation_event_id"],
@@ -1809,6 +1828,22 @@ class EmlisThreadService:
         if not safety.normal_observation_allowed:
             # Non-emergency self-denial has its own owner, distinct from
             # support/emergency. Neither is sent to the ordinary provider.
+            if safety.safe_state_answer_allowed:
+                text = receive_self_appraisal(json.loads(material.material_json), safety)
+                if text:
+                    # Keep the existing SAFETY exclusion from Piece and analysis.
+                    # This is an authored-source reception, not a model receipt.
+                    observation = _event("OBSERVATION", {
+                        "text": text, "artifact": {"schema_version": SELF_APPRAISAL_SCHEMA},
+                        "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
+                        "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
+                        "context_guards": t["data"].get("context_guards", []),
+                    }, t)
+                    if t.get("latest_answer_event_id"):
+                        snapshot = copy.deepcopy(snapshot)
+                        snapshot["thread"]["data"].update(answer_assessment="NOT_APPLICABLE", meaning_updated=False)
+                    return await self._finish(user_id, snapshot, body_state="SAFETY", state="COMPLETED",
+                                              observation=observation)
             code = "safe_state_answer_owner_required" if safety.safe_state_answer_allowed else "separate_safety_owner_required"
             return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="COMPLETED", failure=code)
         if correcting:
