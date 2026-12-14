@@ -29,10 +29,25 @@ from test_emlis_q2_application import run
     ('準備している！　何をするかはまだ分からない', '準備しています！　何をするかはまだ分からないのですね'),
     ('友人の「うれしいな。ありがとう！」という言葉が残っている。', '友人の「うれしいな。ありがとう！」という言葉が残っています。'),
     ('「今はつらい」と伺いました。\nEmlisも覚えています。', '「今はつらい」と伺いました。\nEmlisも覚えています。'),
+    ('乗り換えがとても心配なんだね。\nどうか迷わずに着けますように。',
+     '乗り換えがとても心配なんですね。\nどうか迷わずに着けますように。'),
+    ('「また来てね」と言われたのですね。また会えますように！',
+     '「また来てね」と言われたのですね。また会えますように！'),
 ])
 def test_only_change_the_enclosing_voice(before, after):
     assert polite_text(before) == after
     assert polite_text(after) == after
+
+
+@pytest.mark.parametrize('text', [
+    'また会えるように。',
+    'また会えますようにと。',
+    '以前にもお伝えしましたように。',
+    'また会えますように\nと伝えたのですね。',
+    '一人で悩んでいたのか。どうか少しでも不安が和らぎますように。',
+])
+def test_only_a_complete_polite_wish_can_close_an_observation(text):
+    assert polite_text(text) is None
 
 
 def application(memo, action='', **kw):

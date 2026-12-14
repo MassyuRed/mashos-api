@@ -59,7 +59,7 @@ _DAY_OFFSET = {"一昨日": -2, "昨日": -1, "今日": 0, "明日": 1, "明後�
 _REPORTED_AVAILABILITY = re.compile(
     r"(?P<content>(?:今日|きょう|明日|あした|あす|明後日|来週|来月|翌日)(?:は|から|に)"
     r"[、，,]?" + _NOUN_PHRASE + r"(?:を|が)(?:使え|使用でき|利用でき)(?:る|ない))"
-    r"と(?:今朝|昨日|きのう|昨夜|今日|きょう|さっき)(?:知らされ|聞かされ)(?:て)?")
+    r"と(?P<when>今朝|昨日|きのう|昨夜|今日|きょう|さっき)(?:知らされ|聞かされ)(?:て)?")
 
 
 def source_context_allows_finite_hints(*texts: str) -> bool:
@@ -88,12 +88,17 @@ def read_past_self_assessment(text: str) -> str | None:
     return match['view']
 
 
-def read_reported_availability(text: str) -> str | None:
+def read_timed_availability(text: str) -> tuple[str, str] | None:
     """Read the contents of an explicit notice with both times stated."""
     match = _REPORTED_AVAILABILITY.fullmatch(text)
     if match is None or not source_context_allows_finite_hints(match['content']):
         return None
-    return match['content']
+    return match['content'], match['when']
+
+
+def read_reported_availability(text: str) -> str | None:
+    notice = read_timed_availability(text)
+    return notice[0] if notice else None
 
 
 def _part(source_text: str, start: int, end: int) -> dict:

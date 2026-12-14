@@ -22,6 +22,14 @@ from .emlis_self_understanding import (
     _SELF_UNDERSTANDING_WISH_ACTION, _SELF_UNDERSTANDING_WISH_CONDITION,
 )
 from .natural_reply_cognition import read_past_self_assessment
+from .answered_observation_scope import answered_reception_scenes as answered_reception_scenes, receive_answered_feelings
+from .observation_speakers import (
+    SELF_UNDERSTANDING_REPORT_SPEAKER as _SELF_UNDERSTANDING_REPORT_SPEAKER,
+    REPORTED_JOY_SPEAKER as _REPORTED_JOY_SPEAKER,
+    OTHER_JOY_SPEAKER,
+    DECISION_RELATIVES as _DECISION_RELATIVES,
+    NAMED_DECISION_ACTOR as _NAMED_DECISION_ACTOR,
+)
 
 PROFILE = "natural_reply.v1"
 ACTIVE_MEANING_PROFILE = "source_grounded_active_meaning.v1"
@@ -1890,10 +1898,6 @@ _SELF_UNDERSTANDING_CHANGED_VIEW = re.compile(
     r'(?:(?:いた(?:けれど|けど)|いましたが)[、，]|いました。)(?P<now>今は[、，]?)?'
     rf'(?P<condition>{_SELF_UNDERSTANDING_CLAUSE})なら[、，]?'
     rf'(?P<after>{_SELF_UNDERSTANDING_CLAUSE})と(?:分かった|分かりました|わかった|わかりました)[。．.]?')
-_SELF_UNDERSTANDING_REPORT_SPEAKER = {
-    '姉': 'お姉さん', '妹': '妹さん', '兄': 'お兄さん', '弟': '弟さん',
-    '友人': 'ご友人', '同僚': '同僚の方',
-}
 _SELF_UNDERSTANDING_REPORTED_WISH = re.compile(
     rf'(?P<speaker>{"|".join(_SELF_UNDERSTANDING_REPORT_SPEAKER)})[はが][、，]?[ \t　]*'
     rf'(?P<quoted>「)?{_SELF_UNDERSTANDING_WISH_CONDITION}{_SELF_UNDERSTANDING_WISH_ACTION}'
@@ -3471,7 +3475,6 @@ _INITIAL_RELIEF_UNWRITTEN_CONCLUSION = re.compile(
     r'\nその積み重ねが[、，][^。！？\r\n]+につながっているのかもしれません。'
     r'\nEmlis[ \t]*も[、，]あなたが自分のペースでコツコツと[^。！？\r\n]+[、，]'
     r'それが周囲に良い影響を与えていることを知って[、，]とても嬉しいです。\Z')
-_REPORTED_JOY_SPEAKER = r'[ぁ-ゖァ-ヺ一-鿿々ー]{1,20}さん'
 _REPORTED_JOY_CLAUSE = r'[^。！？「」『』\r\n]{2,108}'
 _REPORTED_JOY_ASSESSMENT = re.compile(
     r'(?P<choice>決めた|選んだ|考えた|工夫した)[^、，。！？「」『』\r\n]{2,45}'
@@ -3483,9 +3486,6 @@ _REPORTED_JOY_ORIGINAL = re.compile(
 _REPORTED_JOY_ATTRIBUTION = re.compile(
     rf'(?P<speaker>{_REPORTED_JOY_SPEAKER})から[、，](?:あなた|ご自身)[がで]'
     rf'(?P<assessment>{_REPORTED_JOY_CLAUSE})と教えてもらえて[、，](?:嬉|うれ)しかった(?:ん)?ですね。')
-OTHER_JOY_SPEAKER = (
-    r'(?:同僚|上司|先輩|後輩|友人|友達|友だち|彼女|彼|相手|家族|夫|妻|息子|娘|子ども|子供|先生|'
-    rf'{_REPORTED_JOY_SPEAKER})')
 JOY_BENEFACTIVE_ACTION = r'[^はがもをに。！？、，\r\n]{1,48}を[^はがもをに。！？、，\r\n]{1,30}[てで]くれた'
 _OTHER_JOY_SOURCE = re.compile(
     rf'(?P<time>(?:(?:昨日|今朝|今日|先週|先日|その日)[、，])?)(?P<speaker>{OTHER_JOY_SPEAKER})は[、，]?'
@@ -4086,7 +4086,6 @@ _EXTRA_DECISION_INTERPRETATION = re.compile(
 _DECISION_CONTEXT = re.compile(
     r'(?:(?P<reason>[^「」『』。!?！？、，,\r\n]{2,48}ので)[、，,]|'
     r'(?P<other>姉|妹|兄|弟|友達|友人|同僚|先輩|後輩|上司)(?:が|は)[、，,]?)\s*')
-_DECISION_RELATIVES = {'母': 'お母さん', '父': 'お父さん', **_SELF_UNDERSTANDING_REPORT_SPEAKER}
 
 
 def _decision_words(decision):
@@ -4180,7 +4179,6 @@ def _receive_explained_change(memo, original, visible):
     return None
 
 
-_NAMED_DECISION_ACTOR = r'同僚|上司|部下|先輩|後輩|友人|友達|家族|先生'
 
 
 def _invitation_context(memo, action):
@@ -8025,180 +8023,10 @@ _RECEIVED_CHOICE_BLENDING = re.compile(
     r'|矛盾した感情の裏には[^。！？\n]{0,72}(?:自分の状態|重圧)が働いていた')
 
 
-_TOOL_NOUNS = ('道具', '工具', '器具', '機材', '機器', '装置')
-_WEIGHT_PREDICATE = r'(?:重(?:た?かった|たい|い|た?くて|た?く感じ)|ずっしり)'
-_WEIGHT_NOUN = r'(?:重た?さ|重量)'
-_WEIGHT_QUALIFIER = r'(?:実際に|物理的に|物理的な|ずいぶん|思ったより(?:も)?|かなり|とても|少し)?'
-_WEIGHT_DISCLAIMER = re.compile(
-    r'(?:わけ|訳|ということ|という意味|のこと|の話)?(?:ではな|ではありませ|じゃな|とは限ら)'
-    r'|については(?:書|触|述|分か|わか)|かどうか|とは(?:断定|言え)|と(?:は)?書かれていま(?:せん|せぬ)')
-
-
-def _tool_weight_relation(material):
-    from emlis_watashi_map_context import _current_choice
-
-    current = material['current']
-    choice = _current_choice(current)
-    nouns = list(_TOOL_NOUNS)
-    if choice and choice[0] + 'を使' in (current.get('memo') or ''):
-        nouns.append(choice[0])
-    tool = '(?:' + '|'.join(re.escape(noun) for noun in nouns) + ')'
-    return re.compile(
-        rf'{tool}(?:自体|そのもの)?(?:の{_WEIGHT_QUALIFIER}{_WEIGHT_NOUN}'
-        rf'|(?:が|は|って)[、， ]?{_WEIGHT_QUALIFIER}{_WEIGHT_PREDICATE}'
-        rf'|を(?:持つと|持ったら|持ってみると|持ち上げると|運ぶと)[、， ]?{_WEIGHT_QUALIFIER}{_WEIGHT_PREDICATE}'
-        rf'|(?:の練習を(?:され|して)|を(?:手に取り|持って|使い|使って))[、，] ?その{_WEIGHT_NOUN})'
-        rf'|(?:重たい|重い|ずっしり(?:と)?した){tool}')
-
-
-_REPORTED_TOOL_WEIGHT = re.compile(
-    rf'(?:持ち上げ|手に持|持つと|持ったら|持ってみると|抱え|運ん)[^。！？\n]{{0,12}}(?:{_WEIGHT_PREDICATE}|{_WEIGHT_NOUN})'
-    r'|(?:重量|物理的な重さ)|[0-9０-９]+(?:[.．][0-9０-９]+)?[ 　]*(?:キログラム|キロ|[kｋ][gｇ])')
-_INFERRED_WEIGHT_MEANING = re.compile(
-    r'(?:重さ|重み|重量)(?:の先に|の奥に|の裏に)[^。！？\n]{0,24}(?:怖|恐|不安|悲し|寂し|苦し)'
-    r'|(?:重さ|重み|重量)(?:こそ)?が[^。！？\n]{0,28}特別な証'
-    r'|(?:重さ|重み|重量)[^。！？\n]{0,58}(?:内面|価値観|大切にしている何か)[^。！？\n]{0,24}(?:象徴|表し|結びつ|結び付|表れ)')
-_ANSWER_FEELING_TIME = re.compile(
-    r'(?P<time>(?:その|あの)(?:時|とき)|当時|今|現在)(?:は|も)[、，, 　]*'
-    r'(?P<feeling>(?:少し|とても|本当は|まだ|全然|あまり|かなり)?'
-    r'(?:嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|重|楽し|軽)(?:い|かった|くない|くなかった))(?:です)?[。．.]?')
-
-
-def _answered_reception_scene(answer, claims, memo):
-    from .emlis_question import _FACTUAL_RECEIVED, _RECEIVED_REACTION
-
-    event = received_question_event(answer.get('ai_question_context', ''))
-    feeling = _ANSWER_FEELING_TIME.fullmatch(answer['text'].strip())
-    if (not event or not re.fullmatch(r'[^「」。！？\n]{2,80}', event)
-            or not feeling or not _FACTUAL_RECEIVED.search(event)):
-        return None
-    expressed = feeling['feeling']
-    scope = 'present' if feeling['time'] in ('今', '現在') else 'past'
-    if not any(c['time_scope'] == scope and c['claim_anchor'].removesuffix('です') == expressed and any(
-            f['source_role'] == 'SUPPLEMENTAL_ANSWER' and f.get('answer_id') == answer['answer_id']
-            and f['text'] == answer['text'].strip().rstrip('。．.') for f in c['source_fragments']) for c in claims):
-        return None
-    # A long memo can keep a contrast in a single feeling claim. Its exact
-    # original source span still identifies the event and its written feeling.
-    matches = []
-    for claim in claims:
-        for f in claim['source_fragments']:
-            if (f['source_role'] != 'CURRENT_INPUT' or f['field'] != 'memo' or not f['text'].startswith(event)
-                    or memo[f['scalar_start']:f['scalar_end']] != f['text']):
-                continue
-            rest = f['text'][len(event):]
-            parsed = _RECEIVED_REACTION.fullmatch(rest)
-            if not parsed or claim['claim_anchor'] not in (f['text'], parsed['stem'] + parsed['ending']):
-                continue
-            degree = re.search(r'(?:あまり|少し|ちょっと|まだ|全然|とても|かなり|本当に)$', rest[:parsed.start('stem')])
-            original = (degree[0] if degree else '') + parsed['stem'] + parsed['ending']
-            if original.endswith('かった'):
-                matches.append((f['scalar_start'], original))
-    if len(set(matches)) != 1:
-        return None
-    if event.endswith('ました'):
-        event = event.removesuffix('ました') + 'た'
-    return event, matches[0][1], scope, expressed
-
-
-def answered_reception_scenes(material):
-    """Return the distinct received occasions tied to this thread’s resolved answers."""
-    answers = material.get('current_answers') or []
-    meaning = material.get('answer_meaning') or {}
-    if (material.get('response_purpose', {}).get('stage') != 'REFINED' or not 1 <= len(answers) <= 3
-            or meaning.get('assessment') != 'RESOLVED' or meaning.get('inactive_claims')
-            or meaning.get('unresolved_parts') or material.get('user_frame_feedback')):
-        return ()
-    claims = [c for c in meaning.get('active_claims', ()) if c['kind'] == 'reaction'
-              and c['actor'] == 'current_user' and c['modality'] == 'feeling']
-    scenes = [_answered_reception_scene(a, claims, material['current'].get('memo') or '') for a in answers]
-    if any(scene is None for scene in scenes) or len({scene[0] for scene in scenes}) != len(answers):
-        return ()
-    return scenes
-
-
-def _reverses_written_feeling(visible, scenes):
-    for event, original, _, _ in scenes:
-        negated = re.search(r'(嬉し|うれし|悲し|寂し|さびし|苦し|怖|こわ|楽し)くなかった$', original)
-        if not negated:
-            continue
-        stem = negated[1]
-        names = [stem + 'さ', stem + 'かった']
-        if stem in ('嬉し', 'うれし'):
-            names.extend(('嬉しさ', 'うれしさ', '喜び', '嬉しかった', 'うれしかった'))
-        elif stem == '悲し':
-            names.append('悲しみ')
-        # Require the same occasion and its positive predicate. A different
-        # occasion may legitimately have a different feeling.
-        event_link = (re.escape(event) + r'(?:こと(?:自体)?(?:への|は|で)|とき(?:に|は)?|時(?:に|は)?|のは)'
-                      + '|' + re.escape(event.removesuffix('た')) + 'て')
-        positive = re.compile(rf'(?:{event_link})[、， ]?(?:' + '|'.join(names) + ')')
-        for match in positive.finditer(visible):
-            if not re.match(r'(?:ではな|はな|はありませ|と(?:は)?言え|(?:わけ|訳)ではな)', visible[match.end():]):
-                return True
-    return False
-
-
-def _scene_reception(scene):
-    event, original, scope, expressed = scene
-    if scope == 'present':
-        return f'{event}ときは{original}んですね。今は{expressed}と聞かせてくださって、ありがとうございます。'
-    if original == expressed:
-        return f'{event}ときは、{expressed}んですね。'
-    feeling = expressed.removesuffix('重かった') + '重く感じた' if expressed.endswith('重かった') else expressed
-    return f'{event}ときは、{original.removesuffix("かった")}くて、{feeling}んですね。'
-
-
-def _prior_scene_receptions(scenes):
-    previous = []
-    for scene in scenes:
-        event, original, scope, expressed = scene
-        if scope == 'present':
-            previous.append(f'{event}ときは{original}ことと、今は{expressed}ことも聞かせてくださいました。')
-        else:
-            previous.append(_scene_reception(scene))
-    return ''.join(previous)
-
-
 def _receive_answered_feelings_in_scope(reply, request, *, final_answer=False):
-    """Receive the latest answer when a draft reverses a feeling or invents what its weight means."""
-    from emlis_ai_grounded_observation_plan import _top_level_text
-
-    if reply.model != QWEN_9B_NATURAL_ALIAS or not re.search('重|ずっしり|嬉し|うれし|喜び|悲し|寂し|さびし|苦し|怖|こわ|楽し', reply.text):
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
         return reply
-    material = json.loads(request.material_json)
-    visible = _top_level_text(reply.text)
-    scenes = answered_reception_scenes(material)
-    if not visible or not scenes:
-        return reply
-    latest = _scene_reception(scenes[-1])
-    thanks = 'そのときの気持ちを聞かせてくださって、ありがとうございます。'
-    # A pre-validation recovery may already contain the clean latest answer.
-    # A terminal observation must also retain the earlier answered occasions.
-    if final_answer and len(scenes) > 1:
-        event, _, scope, expressed = scenes[-1]
-        simple_latest = (scope == 'past' and re.fullmatch(
-            re.escape(event) + r'(?:とき|時)(?:は|も|に)?[、， ]?' + re.escape(expressed)
-            + r'(?:んですね|のですね|のです(?:ね)?)。[ 　]*(?:' + re.escape(thanks) + r')?', reply.text))
-        if reply.text in (latest, latest + thanks) or simple_latest:
-            return replace(reply, text=_prior_scene_receptions(scenes[:-1]) + reply.text)
-    if not _reverses_written_feeling(visible, scenes):
-        if not any(scope == 'past' and feeling.endswith('重かった') for _, _, scope, feeling in scenes):
-            return reply
-        relation = _tool_weight_relation(material)
-        physical = any(not _WEIGHT_DISCLAIMER.search(clause[match.end():])
-                       for clause in re.split(r'[。！？\n]', visible) for match in relation.finditer(clause))
-        if not physical and not _INFERRED_WEIGHT_MEANING.search(visible):
-            return reply
-        originals = [material['current'], *(row['original'] for row in material.get('past_user_records', []))]
-        for row in originals:
-            for field in ('memo', 'memo_action'):
-                authored = row.get(field) or ''
-                if relation.search(authored) or _REPORTED_TOOL_WEIGHT.search(authored) or _INFERRED_WEIGHT_MEANING.search(authored):
-                    return reply
-    if final_answer and len(scenes) > 1:
-        return replace(reply, text=_prior_scene_receptions(scenes[:-1]) + latest)
-    return replace(reply, text=latest if scenes[-1][2] == 'present' else latest + thanks)
+    return receive_answered_feelings(reply, request, final_answer=final_answer)
 
 
 def preserve_received_choice_with_history(reply, request, prepared, thread_request):

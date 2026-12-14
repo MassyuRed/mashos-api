@@ -15,17 +15,59 @@ def packet():
         analysis_model='FICTIONAL_EXISTING_ANALYSIS', include_map=True)
 
 
-def test_frozen_fictional_packet_is_bound_to_current_builders():
+@pytest.fixture
+def frozen_packet():
     path = Path(__file__).parent / 'fixtures/cmee_current_4b_packet_20261114.json'
-    frozen = tool.validate_packet(json.loads(path.read_bytes()))
+    text = path.read_text()
+    assert 'Bearer ' not in text and 'API_KEY' not in text
+    return tool.validate_packet(json.loads(text))
+
+
+def test_frozen_fictional_packet_is_bound_to_current_builders(frozen_packet):
+    frozen = frozen_packet
     rebuilt = tool.build_packet(natural_model=frozen['natural_model'],
         analysis_model=frozen['analysis_model'], include_map=True)
     assert len(frozen['cases']) == len(rebuilt['cases']) == 6
-    assert [case['wire_json'] for case in frozen['cases']] == [case['wire_json'] for case in rebuilt['cases']]
     for saved, fresh in zip(frozen['cases'], rebuilt['cases'], strict=True):
+        assert saved['case_id'] == fresh['case_id']
         assert saved['originals'] == fresh['originals']
-    text = path.read_text()
-    assert 'Bearer ' not in text and 'API_KEY' not in text
+        if saved['case_id'] != 'ANALYSIS-IF-TWO-CANDIDATES':
+            assert saved['wire_json'] == fresh['wire_json']
+            continue
+        # The only change since Nov 14 is the concrete-action instruction.
+        # Compare the entire request, including the person's words and constraints.
+        expected = json.loads(saved['wire_json'])
+        prefix = (
+            'AIが考える案では、本人が取れる具体的な最初の行動とその手段をSIMULATED_EXTENSIONに書きます。'
+            '「届けたい」を「届ける」のように言い直すだけでは、手段になりません。'
+            '期限が書かれていれば、中心の行動をその期限の前に実行する手順にします。'
+            '相手の都合や、間に合うかどうかはUNKNOWNに残します。\n'
+            '見出しは提案した手順に沿って付けます。元のマップで実行済みの行動を、今回の手順や見出しに付け足しません。'
+            '本人が書いた案の全文と、本人が示した条件は保ちます。\n\n')
+        expected['messages'][0]['content'] = prefix + expected['messages'][0]['content']
+        assert fresh['wire_json'] == tool.canonical(expected)
+
+
+def test_frozen_if_receipt_reopens_only_with_its_original_instructions(frozen_packet):
+    from analysis_if_route_service import _restore_prepared
+    from cocolon_meaning_experience_engine.contracts import EngineStatus
+    from cocolon_meaning_experience_engine.cores.analysis import if_route_realizer as route
+    from test_analysis_if_routes import response
+
+    saved, = [c for c in frozen_packet['cases'] if c['case_id'] == 'ANALYSIS-IF-TWO-CANDIDATES']
+    old = _restore_prepared(saved['prepared'])
+    assert old.request_ref == saved['request_ref']
+    assert old.messages() == json.loads(saved['wire_json'])['messages']
+    receipt = response(old, _if_slot_packet(old))
+    current = route.prepare_if_model_request(old.request)
+    assert current.request_ref != old.request_ref
+    assert route.prepare_if_model_request(old.request, response=receipt) == old
+    assert route.admit_if_model_response(current, receipt).status is EngineStatus.REJECTED
+    restored = route.admit_if_model_response(old, receipt)
+    assert restored.status is EngineStatus.GENERATED
+    stored = restored.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert route.from_storage(stored, authenticated_owner_scope=tool.OWNER).to_storage() == stored
 
 
 def test_current_builders_preserve_source_roles_updates_and_exact_wire(packet):

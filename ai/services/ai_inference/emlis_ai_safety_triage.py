@@ -118,6 +118,19 @@ _SELF_DENIAL_IDENTITY_INABILITY_RE: Final = re.compile(
     rf"できない(?:ような)?{_SELF_REFERENCE_SOURCE})",
     re.IGNORECASE,
 )
+# An explicit self label can also end in a person noun. Require a direct
+# subject-to-predicate link and an affirmative ending. Inserting a task
+# (「説明できない」) or denying the label is not a judgment of self-worth.
+_SELF_INABILITY_APPRAISAL_RE: Final = re.compile(
+    # Consume quotations before considering a first-person predicate inside them.
+    r'「[^」]*(?:」|$)|『[^』]*(?:』|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)|'
+    rf'(?P<speaker>{_SELF_REFERENCE_SOURCE})(?:自身)?(?:は|が|も|って|なんか|なんて)(?:[、,] ?)?'
+    r"(?:やっぱり|やはり|どうせ|本当に|つくづく|まったく|全く)?(?:何も|何にも|なにも)?"
+    r"(?:でき|出来)ない(?:人間|人|奴|やつ)"
+    r"(?:(?:なん)?(?:だな|だ|です|だった|でした))?"
+    r"(?:(?:と|って)(?:思(?:う|った|います|って(?:いる|います|しまう|しまった|しまいます))|"
+    r"感じ(?:る|た|ている|ています)))?(?=$|[。．.!！])"
+)
 _CONTINUATION_REFUSAL_RE: Final = re.compile(
     r"(?:続け(?:て|る|ていて|たら|ると|ること)[^。！？!?\n]{0,32}"
     r"(?:良くない|よくない|いい(?:事|こと)[^。！？!?\n]{0,10}(?:ない|無い)|"
@@ -167,6 +180,7 @@ def is_bounded_self_denial_text(value: Any) -> bool:
         or _SELF_ABSENCE_APPRAISAL_RE.search(text)
         or _SELF_DIRECTED_NEGATIVE_ACTION_RE.search(text)
         or _SELF_DENIAL_IDENTITY_INABILITY_RE.search(text)
+        or any(match["speaker"] for match in _SELF_INABILITY_APPRAISAL_RE.finditer(text))
     )
 
 

@@ -14,10 +14,14 @@ from test_emlis_q2_application import run
     ('また練習室を使えるといいですね。', True),
     ('また使える日が来るといいですね。', True),
     ('また利用できますように。', True),
+    ('次の機会には、練習室を使えますように。', True),
+    ('また使用できますように。', True),
     ('明日は練習室を使えるんですね。', False),
     ('明日は使えると聞いたんですね。いつかまた使えるといいですね。', False),
     ('明日は使えるといいましたね。', False),
     ('今度も使えますようにと聞いたんですね。', False),
+    ('明日から利用できますね。また使えますように。', False),
+    ('利用制限が解除されてよかったですね。また利用できますように。', False),
     (None, True),
 ])
 def test_free_notice_preserves_a_future_wish_and_rejects_an_opposite_report(

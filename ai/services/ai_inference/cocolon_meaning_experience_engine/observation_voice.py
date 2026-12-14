@@ -11,6 +11,9 @@ _SENTENCE = re.compile(r'[^。．.！？!?\r\n]+')
 _POLITE = re.compile(
     r'(?:です|ます|でした|ました|ません(?:でした)?|でしょう|ましょう|ください|ございます|'
     r'いただければ幸いです|いたします|おります)(?:ね|よ|よね|なあ|なぁ)?[。!！…・〜～]*$')
+# A closing wish is polite. A bare ように, or one introducing a later
+# clause (including across a line break), is not a complete closing.
+_POLITE_WISH = re.compile(r'\Sますように[。．.!！\s]*\Z')
 _ENDINGS = (
     ('んだろうな', 'のでしょうね'), ('のだろうな', 'のでしょうね'),
     ('のだな', 'のですね'), ('んだな', 'んですね'), ('んだね', 'んですね'),
@@ -39,6 +42,7 @@ def polite_text(text: str) -> str | None:
     visible = _top_level_text(text)
     if visible is None:
         return None
+    wish = _POLITE_WISH.search(visible)
     changes = []
     count = 0
     for part in _SENTENCE.finditer(visible):
@@ -50,7 +54,7 @@ def polite_text(text: str) -> str | None:
                 return None
             continue
         count += 1
-        if _POLITE.search(line):
+        if _POLITE.search(line) or (wish and part.start() <= wish.start() < part.end()):
             continue
         end = part.start() + len(line)
         # A past verb such as 読んだね is not the explanatory ～んだね.
@@ -194,12 +198,16 @@ def _source_reception(source):
 
 _PERSONAL_CONCERN = re.compile(
     r'(?:私|わたし|僕|ぼく|俺|おれ|自分)は[、，,]?'
-    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48}(?:が|か))[、，,]?'
+    # A が inside the object of concern (言葉が出ないのが…) is not a
+    # change of speaker. Preserve the entire clause, including any negation.
+    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48}'
+    r'(?:が[^はもが。！？、，,「」『』\s]{1,30}(?:(?:の|こと)が|か)|が|か))[、，,]?'
     r'(?P<degree>少し|ちょっと|とても|すごく|かなり)?(?P<feeling>心配|不安)(?:です|だ)?')
 _OTHER_EXPECTATION = re.compile(
     r'(?P<person>妹|弟|姉|兄|母|父|娘|息子|友達|友人|友だち|同僚|先輩|後輩|先生|上司|家族|子ども)は[、，,]?'
-    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48})が楽しみ'
-    r'(?:だ|です)?(?P<reported>と(?:言って|話して)(?:いた|いました))?')
+    r'(?P<topic>[^はもが。！？、，,「」『』\s]{1,48})'
+    r'(?:が楽しみ(?:だ|です)?|(?P<awaiting>を楽しみにして(?:いる|います)))'
+    r'(?P<reported>と(?:言って|話して)(?:いた|いました))?')
 _RELATIVE_ADDRESS = {'妹': '妹さん', '弟': '弟さん', '姉': 'お姉さん', '兄': 'お兄さん',
                      '父': 'お父さん', '母': 'お母さん', '息子': '息子さん', '娘': '娘さん',
                      '子ども': 'お子さん', '友達': 'お友達', '友だち': 'お友だち', '友人': 'ご友人',
@@ -333,19 +341,29 @@ def separate_concern(current, text, *, comparison=None):
     if re.search(r'自分|私|わたし|僕|俺|うちの|不安|心配|楽しみ|ため|ので', author['topic'] + other['topic']):
         return None
     person = _RELATIVE_ADDRESS.get(other['person'], other['person'])
-    report = 'だと話していて' if other['reported'] else 'で'
-    concern = author['topic'] + ('、' if author['topic'].endswith('か') else '')
-    opening = (f'{person}は{other["topic"]}が楽しみ{report}、'
-               f'ご自身は{concern}{author["degree"] or degree}{author["feeling"]}なのですね。')
+    if other['awaiting']:
+        expectation = 'を楽しみにしていると話していて' if other['reported'] else 'を楽しみにしていて'
+    else:
+        expectation = 'が楽しみだと話していて' if other['reported'] else 'が楽しみで'
+    degree = author['degree'] or degree
+    concern = author['topic'] + ('、' if degree and author['topic'].endswith('か') else '')
+    opening = (f'{person}は{other["topic"]}{expectation}、'
+               f'ご自身は{concern}{degree}{author["feeling"]}なのですね。')
     follow = f'その{author["feeling"]}が少しでも和らぐよう、Emlisも願っています。'
     if comparison is not None:
         if author['degree']:
             return None
         return _with_anxiety_comparison(text, opening, follow, strength, comparison)
-    mismatch = _wrong_degree(author['degree'] or degree, visible)
+    mismatch = _wrong_degree(degree, visible) or re.search(r'中程度の(?:心配|不安)', visible)
     motive = re.search(r'しようと|心配り|距離感|思いやり|慎重|ために|を[想思]って|かけたくない|整理し|抱えながら|感じながら', visible)
+    if action and re.search(r'準備(?:は|が)(?:整|万端)|準備を進め|備えた証拠', visible):
+        motive = True
+    # Do not carry one speaker across the other speaker's predicate. The
+    # writer may have explicitly named who the concern is about (e.g. 兄が…か).
+    actor = r'は' if any(name + 'が' in concern for name in (person, other['person'])) else r'[はが]'
     misplaced = ('楽しみ' in visible and not any(name in visible for name in (person, other['person']))) or re.search(
-        rf'(?:あなた|ご自身)[はが][^。！？、]{{0,50}}楽しみ|(?:{person}|{other["person"]})[はが][^。！？、]{{0,50}}(?:不安|心配)', visible)
+        rf'(?:あなた|ご自身)[はが]、?(?:(?!{other["person"]})[^。！？、\n]){{0,50}}楽しみ'
+        rf'|(?:{person}|{other["person"]}){actor}、?(?:(?!ご自身|あなた)[^。！？、\n]){{0,50}}(?:不安|心配)', visible)
     if mismatch or misplaced or motive or not re.search(r'心配|不安', visible):
         return opening + follow
     return None
@@ -356,7 +374,8 @@ _JOYOUS_EVENT = re.compile(
     r'(?P<event>(?:(?P<when>今日|今朝|きょう|昨日|今回)(?:の|は|[、，,])?)?'
     r'(?:[^はがも。！？、，,「」『』\s]{1,18}で[、，,])?[^はがも。！？、，,「」『』\s]{1,56}?'
     r'(?P<stem>でき|歩け|走れ|泳げ|行け|帰れ|会え|話せ|言え|伝えられ|買え|取れ|書け|読め|'
-    r'歌え|弾け|作れ|描け|乗れ|見られ|食べられ|届けられ|終えられ|間に合っ))'
+    r'歌え|弾け|作れ|描け|乗れ|見られ|食べられ|届けられ|終えられ|間に合っ|'
+    r'(?<=を)[一-鿿々][一-鿿々ぁ-ん]{0,9}[えけげせぜてでねへべめれ]られ))'
     r'(?:て|た(?:の|こと)が)[、，,]?(?P<degree>とても|少し|すごく|ちょっと|本当に)?'
     r'(?:嬉し|うれし)(?P<tense>い|かった)(?:です)?[。．.！!]?')
 _UNWRITTEN_PROGRESS = re.compile(
@@ -484,7 +503,9 @@ def _receive_joy_event(current, records, text, *, comparison=None):
     wrong_degree = ((degree in ('すごく', 'とても') and (not strong or mild))
                     or (degree in ('少し', 'ちょっと') and (not mild or strong))
                     or (not degree and (strong or mild)))
-    if not (unsupported or crossed or wrong_degree or joy['event'] not in text):
+    faithful_event = joy['event'] in text or re.search(
+        re.escape(joy['event'][:-1]) + r'て[、，,]?(?:とても|少し|すごく|ちょっと|本当に)?(?:うれし|嬉し)', writer)
+    if not (unsupported or crossed or wrong_degree or not faithful_event):
         return None
     return f'{joy["event"]}ことが、{degree}{reaction}のですね。Emlisも一緒に喜んでいます。'
 
@@ -708,7 +729,9 @@ def respectful_observation(text, request, *, initial):
             return joy
     if initial and not any(source.get(field) for field in (
             'current_answers', 'past_user_records', 'interpretation_corrections', 'user_frame_feedback')):
-        received = separate_concern(current, text)
+        from .initial_observation_scope import receive_initial_scope
+
+        received = receive_initial_scope(current, text) or separate_concern(current, text)
         if received:
             return received
     if initial and unresolved_wish(source):
