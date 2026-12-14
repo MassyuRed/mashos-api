@@ -1218,15 +1218,15 @@ def test_event_withdrawal_inverse_rejects_lost_retimed_or_rebound_independent_me
         retained_assertion(lambda: not parsed(shortened), 'omitted final event and reaction')
 
 
-@pytest.mark.parametrize('memo,experience', [
-    ('何となく寂しい。なぜそう感じるのかは分からない。', '何となく寂しくて'),
-    ('私は少し怖い。その理由はまだよく分からない。', 'あなたは少し怖くて'),
-    ('僕はとても寂しい。その理由は分からない。', 'あなたはとても寂しくて'),
-    ('人が近くにいても、自分だけ離れている感じがする。どうしてそう感じるのかがわからない。', '人が近くにいても、自分だけ離れている感じがして'),
+@pytest.mark.parametrize('memo,experience,trigger', [
+    ('何となく寂しい。なぜそう感じるのかは分からない。', '何となく寂しくて', 'そう感じる'),
+    ('私は少し怖い。その理由はまだよく分からない。', 'あなたは少し怖くて', 'そう感じた'),
+    ('僕はとても寂しい。その理由は分からない。', 'あなたはとても寂しくて', 'そう感じた'),
+    ('人が近くにいても、自分だけ離れている感じがする。どうしてそう感じるのかがわからない。', '人が近くにいても、自分だけ離れている感じがして', None),
 ])
 @pytest.mark.parametrize('q3', [False, True])
 @continue_assertions
-def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, experience, q3):
+def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, experience, trigger, q3):
     req = (begin if q3 else initial)(memo, 'お茶を飲んだ。')
     prepared = prepare_emlis_meaning(req)
     plan = build_updated_grounded_plan(prepared)
@@ -1242,9 +1242,9 @@ def test_current_feeling_and_its_reason_unknown_remain_one_reception_duty(memo, 
     current = replace(req, emlis_thread=replace(req.emlis_thread, prepared_meaning_checkpoint_ref=checkpoint.checkpoint_id))
     actual = engine.generate(current)
     assert actual.artifact, actual.reason_codes
-    if q3 and unknown.startswith('その理由は'):
+    if q3 and trigger:
         assert actual.body_state == 'PRE_QUESTION' and actual.question is not None
-        assert actual.question.prompt_private == f'「{feeling}」と書かれていますが、そう感じたきっかけに心当たりはありますか？'
+        assert actual.question.prompt_private == f'「{feeling}」と書かれていますが、{trigger}きっかけに心当たりはありますか？'
         assert actual.question.decision.affected_meaning_refs == ('nucleus:s1',)
         assert actual.question.decision.missing_dimension == 'personal_experience_reason'
     else:
