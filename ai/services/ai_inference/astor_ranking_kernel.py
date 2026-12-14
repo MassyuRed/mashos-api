@@ -293,7 +293,6 @@ _METRIC_CONFIG: Dict[str, Dict[str, Any]] = {
         "normalizer": _normalize_input_length_rows,
     },
     "mymodel_questions": {
-        "rpc_fn": "rank_mymodel_questions_v2",
         "uses_limit": True,
         "normalizer": _normalize_mymodel_questions_rows,
     },
