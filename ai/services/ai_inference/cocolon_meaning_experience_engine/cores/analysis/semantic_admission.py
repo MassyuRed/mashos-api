@@ -3803,6 +3803,8 @@ def _read_choice_clauses(condition, action, *, causal, attendance=False):
                 target = r'[一-鿿々ァ-ヺー]{0,12}(?:試験|検定|テスト|入試)'
             elif ending.startswith('申請'):
                 target = r'(?:休み|休暇|有休|有給|有給休暇|代休|振替休日|育休|育児休業|介護休暇)'
+            elif ending.startswith(('提出', '共有')):
+                target = r'[一-鿿々ァ-ヺー]{0,12}(?:資料|報告書|申請書|申込書|書類|レポート|課題|原稿|企画書|議事録|作品)'
             if particle == _choice_particle(ending) and re.fullmatch(target, subject):
                 return condition, action, _ACTIVITY_FORMS[ending], ''
         if event := _ATTENDANCE.fullmatch(written):
@@ -4345,6 +4347,8 @@ _ACTIVITY_OUTCOMES = (
     ('受講した', '受講しました'), ('受講しなかった', '受講しませんでした'),
     ('受験した', '受験しました'), ('受験しなかった', '受験しませんでした'),
     ('申請した', '申請しました'), ('申請しなかった', '申請しませんでした'),
+    ('提出した', '提出しました'), ('提出しなかった', '提出しませんでした'),
+    ('共有した', '共有しました'), ('共有しなかった', '共有しませんでした'),
 )
 _ACTIVITY_FORMS = {word: pair for pair in _ACTIVITY_OUTCOMES for word in pair}
 _ACTIVITY_ENDING = '|'.join(_ACTIVITY_FORMS)
@@ -4360,6 +4364,8 @@ _COMPARED_CHOICE_FORMS = (
     ('受講した', ('受講しなかった',), '受講する'),
     ('受験した', ('受験しなかった',), '受験する'),
     ('申請した', ('申請しなかった',), '申請する'),
+    ('提出した', ('提出しなかった',), '提出する'),
+    ('共有した', ('共有しなかった',), '共有する'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'

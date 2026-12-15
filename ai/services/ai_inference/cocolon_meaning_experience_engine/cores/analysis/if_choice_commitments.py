@@ -287,10 +287,55 @@ class _UnaskedAdvice:
         return False
 
 
+# Check the duration itself. Moving an activity or waking up earlier does
+# not establish that the person will sleep or rest for less time.
+_KEEP_TIME = re.compile(
+    r'(?:私は、?)?(?P<time>睡眠時間|睡眠|寝る時間|休憩時間|休憩|休む時間)(?:を|は)'
+    r'(?:削り|減らし|短くし|短縮し)(?:たくない(?:です)?|たくありません)')
+_DURATION = r'(?:(?:少し|ちょっと|ほんの少し|[0-9０-９一二三四五六七八九十]+(?:分|時間))(?:だけ)?)?'
+
+
+def _shortens_time(sleep):
+    period = r'(?:睡眠時間|睡眠|寝る時間)' if sleep else r'(?:休憩時間|休憩|休む時間)'
+    return re.compile(
+        rf'(?:^|[。、 ]|私は|自分の|いつもの|普段の|まず|そのために){period}(?:を|は){_DURATION}'
+        r'(?:(?:削り|減らし|短くし|短縮し)(?:ます|、)|'
+        r'(?:削っ|減らし|短くし|短縮し)て(?!も|は|いな|いま|しまわ|ほし)|'
+        r'(?:削る|減らす|短くする|短縮する)(?=。|、|$|自分))')
+
+
+# Do not turn an invitation into a requirement. A rule about introductions
+# does not bind unrelated activities or prevent the host introducing themself.
+_OPTIONAL_ACTION = re.compile(
+    r'(?:(?:みんな|皆|全員)の前で|(?:参加者)?全員に)?'
+    r'(?P<activity>自己紹介|発言|発表|参加|発表会への参加|感想の発表|意見の発表|スピーチ)(?:を|は)'
+    r'(?:強制したくない|強制しない|強制しません|必須にしたくない|義務にしたくない|任意にしたい)(?:です)?')
+
+
+def supports_action_reflection(condition):
+    """Only an explicit time limit or voluntary action licenses this reading."""
+    part = condition.strip().removesuffix('。')
+    return bool(_KEEP_TIME.fullmatch(part) or _OPTIONAL_ACTION.fullmatch(part))
+
+
+def _requires_action(activity):
+    return re.compile(
+        rf'(?:(?:参加者全員|全員|みんな)(?:に|で|は|が)(?:一人ずつ|順番に|必ず|一言ずつ|一言|[、 ])*'
+        rf'{activity}を?(?:します|する|してもら(?:う|います)|していただ(?:く|きます)|求め(?:ます|る))|'
+        rf'{activity}を(?:(?:必須に|義務に|強制)(?:します|する)|義務[づ付]け(?:ます|る)))(?=。|！|、|$|自分)')
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in re.split(r'[。\n]', limit):
+            if period := _KEEP_TIME.fullmatch(part.strip()):
+                sleep = period['time'] in ('睡眠時間', '睡眠', '寝る時間')
+                when = '睡眠時間' if sleep else '休憩時間'
+                yield _shortens_time(sleep), f'{when}をそのままにすると、ほかにどんな時間が使えそうですか？'
+            if optional := _OPTIONAL_ACTION.fullmatch(part.strip()):
+                activity = optional['activity']
+                yield _requires_action(activity), f'{activity}をするかどうかを一人ひとりが自分で選べるように、どんな工夫ができそうですか？'
             if own := _OWN_REPLY.fullmatch(part.strip()):
                 peer = own['peer']
                 yield _answers_for(peer), f'{peer}の返事は本人に任せて、ご自身の希望をどう伝えたいですか？'

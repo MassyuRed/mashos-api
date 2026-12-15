@@ -1413,7 +1413,8 @@ _UNSAID = re.compile(
     r'声をかけ|謝れ|謝ら|決められ|ごめんと言え)なかった|'
     r'(?:言え|言い|言い出せ|言い出し|話せ|話し|伝えられ|伝え|相談でき|相談し|聞け|聞き|声をかけられ|'
     r'声をかけ|謝れ|謝り|決められ|ごめんと言え)ませんでした|'
-    r'(?:(?:言う|話す|伝える|相談する|声をかける)のを)?ためらった))')
+    r'迷って(?:言え|伝えられ|話せ)(?:なかった|ませんでした)|'
+    r'(?:(?:言う|話す|伝える|相談する|声をかける)のを)?ためら(?:った|ってしまった|いました|ってしまいました)))')
 _RECIPIENT = {'母': 'お母さん', '父': 'お父さん', '兄': 'お兄さん', '姉': 'お姉さん',
               '祖母': 'おばあさん', '祖父': 'おじいさん', '弟': '弟さん', '妹': '妹さん',
               '娘': '娘さん', '息子': '息子さん', '家族': 'ご家族', '両親': 'ご両親', '親': '親御さん',
@@ -1440,12 +1441,13 @@ def _unsaid_reply(silent):
         stem = act.removesuffix('ませんでした')
         plain = {'言い': '言わ', '言い出し': '言い出さ', '話し': '話さ', '聞き': '聞か', '謝り': '謝ら'}
         response = response.removesuffix(act) + plain.get(stem, stem) + 'なかった'
-    response = response.replace('帰りました', '帰った').replace('いました', 'いた')
+    response = (response.replace('帰りました', '帰った').replace('ためらいました', 'ためらった')
+                .replace('しまいました', 'しまった').replace('いました', 'いた'))
     link = topic.removesuffix('迷った') + '迷って' if topic.endswith('迷った') else topic + 'けれど'
     event = f'{when}{name}に{link}、{response}'
     if response.endswith('決められなかった'):
         prompt = f"{when}{name}に{topic.removesuffix('迷った')}どうか迷っていたとき、何が気になっていましたか？"
-    elif response.endswith('ためらった'):
+    elif response.endswith(('ためらった', 'ためらってしまった')):
         prompt = f'{event}とき、何が気になっていましたか？'
     elif response.endswith(('帰った', '黙っていた')):
         prompt = f'{event}とき、どんな思いがありましたか？'
@@ -2494,12 +2496,34 @@ _INVITED = re.compile(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outi
 _ASKED_TO_REPLY = re.compile(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)')
 _ASKED_TO_SPEAK = re.compile(
     _DECISION_SELF + _REQUEST_DATE +
-    rf'(?:(?:会議|授業|面談|打ち合わせ|ミーティング)で(?:{_ADDRESSEE}(?:に|から))?|{_ADDRESSEE}(?:に|から))'
-    r'(?:(?:意見|考え|理由|感想|希望|気持ち|本音)を(?:求められ|聞かれ|尋ねられ)|質問され|注意され|叱られ|怒られ)(?:た|ました)')
+    rf'(?:(?:(?:職場の|会社の|学校の)?(?:会議|授業|面談|打ち合わせ|ミーティング))で(?:{_ADDRESSEE}(?:に|から))?|{_ADDRESSEE}(?:に|から))'
+    r'(?:(?:意見|考え|理由|感想|希望|気持ち|本音)を(?:求められ|聞かれ|尋ねられ)|'
+    r'どう(?:思う|したい|感じた)か(?:聞かれ|尋ねられ)|質問され|注意され|叱られ|怒られ)(?:た|ました)')
 _UNABLE_TO_SPEAK = re.compile(
-    _DECISION_SELF + r'(?P<then>その場では|そのときは|その時は|結局)?[、，,]?'
+    _DECISION_SELF + r'(?P<then>その場では|そのときは|その時は|結局|すぐには|すぐに)?[、，,]?'
     r'(?P<act>(?:何も|なんにも|うまく|上手く)?(?:言え|話せ|答えられ|伝えられ|返せ)(?:なかった|ませんでした)'
-    r'|黙って(?:しまった|しまいました))')
+    r'|(?:答え|返事|発言)をためら(?:った|いました)|黙って(?:しまった|しまいました))')
+
+
+# A preferred alternative in hindsight does not establish what actually
+# happened. Keep it distinct from a stated omission or inability. Do not
+# absorb a different actor, an embedded quote or a reason into the event.
+_REFLECTION_WHEN = r'(?:(?:あのとき|あの時|その場で|会議で|昨日|当時)[、，,]?)?'
+_REFLECTION_TIMING = r'(?:(?:もう少し|もっと)?早く|先に|すぐに?|その場で|ちゃんと|きちんと|最後まで|もう少し|もっと|無理せず|一度考えてから)'
+_REFLECTION_CONTEXT = (
+    rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:{_REFLECTION_TIMING}[、，,]?)?'
+    rf'(?:{_ADDRESSEE}(?:に|と|の))?(?:{_REFLECTION_TIMING}[、，,]?)?'
+    r'(?:(?:自分の|本当の|正直な)?(?:気持ち|考え|意見|本音|お礼|話|仕事|残業|依頼|誘い|当番|役割|手伝い|事情)を|ありがとうと)?')
+_PREFERRED_IN_HINDSIGHT = re.compile(
+    rf'(?P<reflection>{_REFLECTION_CONTEXT}(?:(?:相談|確認|連絡|返信|発言|返事を?)(?:すれ|しておけ)|'
+    r'(?:断|謝|帰)(?:れ|っておけ)|聞(?:け|いておけ)|話(?:せ|しておけ)|'
+    r'休(?:め|んでおけ)|(?:伝え|任せ|引き受け)(?:れ|ておけ))ば(?:よ|良)かった)'
+    r'(?:な[あぁ]?|です|と(?:思う|思った|思っています|思いました|思っている))?')
+_REPORTED_REGRET = re.compile(
+    rf'(?P<reflection>{_REFLECTION_CONTEXT}(?:何も)?(?:言わ|言え|聞か|聞け|謝ら|謝れ|話さ|話せ|伝え|伝えられ|'
+    r'任せ|任せられ|(?:相談|確認|連絡|返信|発言|返事を?)(?:し|でき))なかったこと|'
+    rf'{_REFLECTION_CONTEXT}(?:言い|話し|引き受け|頼み)すぎたこと)'
+    r'を(?P<degree>今も|少し|とても)?後悔(?P<tense>している|しています|してる|した|しました)')
 
 
 class OpenExperience(NamedTuple):
@@ -2508,6 +2532,7 @@ class OpenExperience(NamedTuple):
     subject: str
     feeling: str
     pending: bool = False
+    hindsight: bool = False
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -2545,6 +2570,17 @@ def open_experience(memo, action, *, anxiety_degree=''):
     if not action and memo.count('。') == 1:
         memo, action = (part.strip() for part in memo.split('。'))
     if not action:
+        if preferred := _PREFERRED_IN_HINDSIGHT.fullmatch(memo):
+            focus = preferred['reflection']
+            tense = '思っている' if memo.endswith(('思う', '思っている', '思っています')) else '思った'
+            return OpenExperience(f'「{focus}」と思うきっかけになったのは、どんなことですか？',
+                                  f'「{focus}」と{tense}のですね。', focus, tense, hindsight=True)
+        if regret := _REPORTED_REGRET.fullmatch(memo):
+            focus = regret['reflection']
+            tense = '後悔した' if regret['tense'] in ('した', 'しました') else '後悔している'
+            feeling = (regret['degree'] or '') + tense
+            return OpenExperience(f'「{focus}」を{feeling}のは、どんな理由からですか？',
+                                  f'「{focus}」を{feeling}のですね。', focus, feeling, hindsight=True)
         named = _TOPIC_FEELING.fullmatch(memo)
         if not named or re.search(r'誰|何|失敗|不合格|遅刻|心配|不安|事故|理由|仮定|伝聞', named['topic']):
             return None
@@ -2561,7 +2597,8 @@ def open_experience(memo, action, *, anxiety_degree=''):
         if not _ASKED_TO_SPEAK.fullmatch(memo):
             return None
         event = memo.replace('ました', 'た')
-        response = (unsaid['then'] or '') + unsaid['act'].replace('ませんでした', 'なかった').replace('ました', 'た')
+        response = ((unsaid['then'] or '') + unsaid['act'].replace('ませんでした', 'なかった')
+                    .replace('ためらいました', 'ためらった').replace('しまいました', 'しまった'))
         context = f'{event[:-1]}て、{response}'
         return OpenExperience(f'{context}とき、どんなことが頭に浮かびましたか？',
                               f'{context}のですね。', event, response)

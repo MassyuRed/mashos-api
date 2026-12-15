@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .if_choice_commitments import proposal_in_context, time_choices
+from .if_choice_commitments import _KEEP_TIME, _OPTIONAL_ACTION, proposal_in_context, time_choices
 
 _LANGUAGE = r'(?:[一-龥々ァ-ヴー]{1,10}語|英会話)'
 _HOME = re.compile(r'(?:家|自宅)で(' + _LANGUAGE + r')の(?:勉強|学習|練習)を(?:続け|し)たい(?:です)?。?')
@@ -69,6 +69,96 @@ def _in_a_group(action):
     return None
 
 
+# The choice of duration, tools or a place is independent of the activity.
+# A proposal may mention a cafe or a journey, but a person who specified
+# home did not offer to go there. Retain only a separable decision.
+_LOCATION = re.compile(
+    r'(?:(?:忙しい日|平日|休日|休みの日)(?:に|は|にも|でも)、?)?(家|自宅)で'
+    r'((?:好きな)?(?:[一-龥々ァ-ヴー]{1,12}を(?:描く|書く|読む|作る|弾く|練習する)|'
+    r'[一-龥々ァ-ヴー]{1,12}の(?:練習|勉強)をする))'
+    r'(?:時間を(?:持ち|作り|取り|つくり|確保し)たい|ことを続けたい)(?:です)?。?')
+_START = {'描く': '描き', '書く': '書き', '読む': '読み', '作る': '作り', '弾く': '弾き', 'する': 'し'}
+
+
+def outside_home(intent, words):
+    """Do not admit a partial set which still moves the activity elsewhere."""
+    return _LOCATION.fullmatch(intent) is not None and any(
+        re.search(r'(?:カフェ|喫茶店|公園|職場|通勤電車|図書館|入浴中|浴室)(?:の(?:隅|席))?[でに]', text)
+        for text in words)
+
+
+def _at_a_fixed_place(intent, label, action, period):
+    goal = _LOCATION.fullmatch(intent or '')
+    if intent is not None and not goal:
+        return None
+    where, activity = goal.groups() if goal else ('', '')
+    if activity:
+        stem = next((_START[k] for k in _START if activity.endswith(k)), None)
+        if (not stem or stem + 'ます' not in action or stem + 'ません' in action
+                or re.search(r'たくない|と書いて|「|」', action)):
+            return None
+    if re.search(r'早起き|早く起き|夜更かし|延長|でしか|でなければ|必ず|やめ|諦め|断念|禁止', action):
+        return None
+    rest = '寝る時間' if period in ('睡眠時間', '睡眠', '寝る時間') else '休憩の時間'
+    if re.search(r'短時間|少しずつ|短く区切', label) and re.search(r'少し|だけ|短時間|短く', action):
+        return ('その日にできる分を決める自分',
+                f'{rest}を確保したうえで、{where}で{activity}時間がどれくらいあるか確かめます。'
+                '忙しい日にも、その日にできる分を決めて少しずつ続ける自分を、どう感じますか？',
+                '今日はどれくらい時間を取れるかは分かりません。',
+                'その日の予定を見て区切りを決めること', 'その日に使える時間')
+    if re.search(r'道具|用具|手段', label) and re.search(r'アプリ|スマホ|端末|道具|用具|手元', action):
+        return ('準備の手間で道具を選ぶ自分',
+                f'{where}で{activity}とき、準備や片付けにかかる時間も考えて、すぐに使える道具を選びます。'
+                f'{rest}を守るために、やり方を工夫して準備の時間を短くします。これからもそんな自分でいたいですか？',
+                'すぐに使える道具が手元にあるかは分かりません。',
+                '手元の道具を見比べること', '家にある道具と準備にかかる時間')
+    if re.search(r'場所|空間|環境', label) and re.search(r'場所|部屋|机|席|隅|カフェ|自宅|家の中', action):
+        return ('すぐに始められる場所を整える自分',
+                f'{rest}を変えずに、{where}の中で{activity}場所を探します。'
+                '少し時間が空いたらすぐに始められるように、その場所を整えておきます。'
+                'やりたいことのために、先に環境を整える自分をどう思いますか？',
+                '使いたいときにその場所が空いているかは分かりません。',
+                '使える場所を見つけて整えること', '家の中で場所を使える時間帯')
+    return None
+
+
+def _invitation(intent, action):
+    # Keep the size of a group or the invitation. Knowing anyone's name,
+    # interests or response in advance is not a condition of participation.
+    if intent is not None and (not re.search(r'集まり|会合|交流会|勉強会|ワークショップ|イベント|集会', intent)
+            or not re.search(r'参加しやす|話しやす|過ごしやす|入りやす|初めて|初参加', intent)
+            or re.search(r'たくな|たくありま|禁止|避け|やめ|必要はない', intent)):
+        return None
+    if re.search(r'必ず|強制|全員に求め|義務|無理やり|禁止|話しかけません|提案しません|話しません|やめます|「|」', action):
+        return None
+    small = re.search(r'(?:グループ分け|小グループ|少人数)[^。]{0,16}提案します', action)
+    if small:
+        topics = re.search(r'((?:[一-龥々ァ-ヴー]{2,10}や)?[一-龥々ァ-ヴー]{2,10})を(?:テーマ|話題)に', action)
+        theme = f'{topics[1]}のように、' if topics and all(t in ('音楽', '映画', '読書', 'スポーツ', '料理', '旅行', '本', 'ゲーム', '美術', '写真')
+                                           for t in topics[1].split('や')) else ''
+        return ('どこで過ごすかを相手に委ねる自分',
+                f'{theme}話題ごとに小さなグループを作ることを提案します。'
+                '自己紹介は自由で、話を聞くだけでもいいと伝えます。'
+                'どこでどう過ごすかを一人ひとりに任せる自分を、どう感じますか？',
+                'いくつかのグループに分かれる場所があるかは分かりません。',
+                '選べる話題をいくつか考えておくこと', '会場の広さと席の配置')
+    if re.search(r'隣の人|二人で|一対一', action) and re.search(r'会話|話題|話し|話す', action):
+        return ('まず隣の人と話す自分',
+                '全員の前で自己紹介を求めず、まず自分から隣の人に身近な話題を一つ出します。'
+                '初めて来た人がいるときは、大勢で話す前に、二人で話せる時間をつくります。'
+                'そんな自分をどう思いますか？',
+                '隣の人と話す時間を取れるかは分かりません。',
+                '自分から話せる話題を考えること', '集まりの合間に使える時間')
+    if re.search(r'共通の|趣味|話題', action) and re.search(r'個別に話しかけます|一人ずつ声をかけます', action):
+        return ('共通の話題をきっかけに人をつなぐ自分',
+                '自己紹介の順番を決めず、自分から一人ずつ声をかけます。'
+                '同じ話題に関心がある人がいたら、一緒に話してみたいかをそれぞれに聞きます。'
+                '人をつなぐ前に、まず本人の希望を確かめる自分でいたいですか？',
+                '会話のきっかけになる共通の話題があるかは分かりません。',
+                '一緒に話したいかをそれぞれに聞くこと', 'その場で出てきた話題')
+    return None
+
+
 def situated_choices(packet, intent, *, optional_voice, check_text):
     """A saved direction has no intent text. Recover the same title and factors
     from the committed raw candidates alone. Never use a free-form saved note.
@@ -91,7 +181,15 @@ def situated_choices(packet, intent, *, optional_voice, check_text):
         label, action = check_text(row['label']), check_text(step['text'])
         for part in (unknown['text'], *row['frictions'], *row['unmodelled_factors']):
             check_text(part)
-        if _SLEEP.fullmatch(limit):
+        period = _KEEP_TIME.fullmatch(limit.rstrip('。'))
+        voluntary = _OPTIONAL_ACTION.fullmatch(limit.rstrip('。'))
+        if period and (intent is None or _LOCATION.fullmatch(intent)):
+            view = _at_a_fixed_place(intent, label, action, period['time'])
+            if not view and intent is None and _SLEEP.fullmatch(limit):
+                view = _at_home('', label, action)
+        elif voluntary and voluntary['activity'] == '自己紹介':
+            view = _invitation(intent, action)
+        elif _SLEEP.fullmatch(limit):
             goal = _HOME.fullmatch(intent or '')
             if intent is not None and not goal:
                 return None

@@ -2192,8 +2192,13 @@ def test_theme_repairs_a_closed_question_containing_its_usual_wording():
         "人間関係", draft, repair=revised, choose_theme=select_theme_angle("thanks", "change"),
     )
     assert [system for system, _ in calls] == [
-        _THEME_WRITE_SYSTEM_MESSAGE, _THEME_FORM_REPAIR_SYSTEM_MESSAGE, _THEME_READ_SYSTEM_MESSAGE,
+        _THEME_WRITE_SYSTEM_MESSAGE + deep_insight_question._THEME_EDIT_WORDING,
+        _THEME_FORM_REPAIR_SYSTEM_MESSAGE,
+        _THEME_READ_SYSTEM_MESSAGE + deep_insight_question._THEME_REVIEW_EDITED_WORDING,
     ]
+    form = THEME_EDITING_FORMS["人間関係", "thanks", "change"]
+    assert all(payload["form"] == form for _, payload in calls)
+    assert calls[-1][1]["body"] == revised
     assert result.candidate.text.endswith(revised)
 
 
@@ -2533,7 +2538,7 @@ def test_theme_removes_only_the_verified_opening_before_reading(theme, scene, an
 @pytest.mark.parametrize(("angle", "scene", "body"), [
     ("first_action", "次に身につけることを考え始めたとき", "学びたいことの候補を探すために、まず何をしますか？"),
     ("priority", "次に学んでみたいことがいくつかあるとき",
-     "先に学ぶ内容を選ぶとき、候補のどんなところを一番重視しますか？"),
+     "どれから学ぶかを決めるうえで、何を一番重視しますか？"),
 ])
 def test_theme_keeps_learning_candidate_discovery_and_selection_distinct(angle, scene, body):
     result, calls = theme_run("これからのこと", f"{scene}、{body}",
@@ -3507,3 +3512,21 @@ def test_record_non_action_keeps_the_ending_without_borrowing_an_actor_or_repeat
     ):
         rejected, calls = run(material(source(text, action=sibling)), plan)
         assert rejected.plan_rejection_reason == reason and len(calls) == 1
+
+
+@pytest.mark.parametrize('theme,scene,angle,old', [
+    ('これからのこと', 'learning_goal', 'priority', '先に学ぶ内容を選ぶとき、候補のどんなところを一番重視しますか？'),
+    ('これからのこと', 'milestone', 'outcome', '一区切りついたとき、どんな手応えがあれば、その区切りが役立ったと思いますか？'),
+    ('自分の価値観', 'change_mind', 'change', 'どんなきっかけがあれば、これまでの意見を変えますか？'),
+    ('人間関係', 'thanks', 'change', 'どんなときに、感謝を伝える言葉をいつもと変えますか？'),
+    ('日々の過ごし方', 'sleep', 'change', 'その晩の予定を途中で切り上げるのは、どんなときですか？'),
+])
+def test_theme_does_not_repeat_the_condition_already_in_the_scene(theme, scene, angle, old):
+    from cocolon_meaning_experience_engine.deep_insight_theme import THEME_DISPLAY_WORDING_CORRECTIONS
+
+    result, calls = theme_run(theme, old, choose_theme=select_theme_angle(scene, angle))
+    displayed = result.candidate.text
+    prior = calls[-1][1]['scene'] + '、' + old
+    assert displayed != prior and displayed == THEME_DISPLAY_WORDING_CORRECTIONS[theme, prior]
+    assert displayed.count('とき') == 1 and displayed.count('きっかけ') <= 1
+    assert result.candidate.question_key == _theme_position_key(theme, scene, angle)

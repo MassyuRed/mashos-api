@@ -4401,6 +4401,8 @@ def _receive_open_setting(original, visible, *, before_question):
             return f'{event}とき、黙っていたのですね。{thought}も、Emlisに伝わりました。'
     experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
     if experience and not before_question:
+        if experience.hindsight:
+            return _open_experience_response(experience, None, original=original)
         return experience.observation
     received = _receive_action_reaction(original, visible, before_question=before_question)
     if received:
@@ -9108,7 +9110,9 @@ def _revised_reply_reason(scene, words):
     return None
 
 
-def _open_experience_response(scene, answer):
+def _open_experience_response(scene, answer, *, original=None):
+    if scene.hindsight and answer is None and (feeling := _decision_feeling(original or {})):
+        return scene.observation + f'{feeling}も、Emlisに伝わりました。'
     if answer is None:
         return scene.observation
     words = answer.strip().rstrip('。．.')
@@ -9120,6 +9124,14 @@ def _open_experience_response(scene, answer):
         return revised
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
+    if scene.hindsight:
+        # Keep the reason tied to the writer's reflection, never to the
+        # counterfactual action. A later explanation is not an earlier motive.
+        why = re.fullmatch(r'([^「」『』。！？、，,\r\n]{1,56}(?:た|だ|ない|いる))から(?:です|だ)?', words)
+        if why:
+            link = 'と' if scene.feeling.startswith('思') else 'を'
+            return f'「{scene.subject}」{link}{scene.feeling}のは、{why[1]}からなのですね。'
+        return f'振り返って「{words}」とお話しくださったこと、Emlisは心に留めています。'
     if scene.feeling.startswith('まだ') and scene.pending:
         delay = re.fullmatch(r'((?:返事をするのを|返信するのを)?忘れていた|(?:まだ)?予定が(?:分からなかった|わからなかった)|'
                              r'時間がなかった|忙しかった)から(?:です)?', words)
@@ -9135,13 +9147,14 @@ def _open_experience_response(scene, answer):
         if re.fullmatch(r'(?:予定|約束|時間|日程)が重なるか気になって(?:います|いる)', words):
             return scene.observation + words.replace('います', 'いる') + 'のですね。'
     if scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
-                                '返せなかった', '黙ってしまった')):
+                                '返せなかった', '黙ってしまった', 'ためらった')):
         worry = re.fullmatch(r'((?:反対|否定|批判|誤解)されたらどうしよう|どう思われるだろう)'
                              r'と(思った|考えた|思いました|考えました)(から)?(?:です)?', words)
         if worry:
             verb = worry[2].replace('思いました', '思った').replace('考えました', '考えた')
             if worry[3]:
-                return f'{scene.subject}ときに{scene.feeling}のは、「{worry[1]}」と{verb}からなのですね。'
+                response = re.sub(r'^その(?:場では|ときは|時は)', '', scene.feeling)
+                return f'{scene.subject}とき、{response}のは「{worry[1]}」と{verb}からなのですね。'
             return scene.observation + f'そのとき、「{worry[1]}」と{verb}のですね。'
         if re.fullmatch(r'何も(?:考えられ|浮かば|思いつか)(?:なかった|ませんでした)(?:です)?', words):
             return scene.observation + words.removesuffix('です').replace('ませんでした', 'なかった') + 'と伺いました。'
@@ -9257,13 +9270,21 @@ def premium_decision_text(request, prepared):
         if not opening:
             return None
         wish = _ROLE_WISH.fullmatch(answers[1])['wish']
-        if len(answers) == 2:
-            text = opening + f'ご自身なら、{wish}というお気持ちも、Emlisに伝わりました。'
-        else:
+        reflection = f'「{wish}」というお気持ち'
+        if len(answers) == 3:
             value = _DECISION_VALUE.fullmatch(answers[2])
             priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
-            text = opening + f'「{wish}」というお気持ちと、{priority}ことも、Emlisに伝わりました。'
-        return text
+            reflection += f'と、{priority}こと'
+        if fields.get('emotions') in (['喜び'], ['不安']):
+            # The degree of a bodily response is independent of the selected
+            # feeling. Later answers do not replace either, or explain its cause.
+            selected = fields['emotions'][0]
+            degree = _selected_emotion_degree(fields, selected)
+            feeling = '不安だった' if selected == '不安' else 'うれしかった'
+            reaction = _plain_reaction(role['response'].replace('震えました', '震えた'))
+            return (opening + f'そのとき、{reaction}ことも、{degree}{feeling}ことも、Emlisに伝わりました。\n\n'
+                    f'{reflection}を聞かせてくださって、ありがとうございます。')
+        return opening + f'{reflection}も、Emlisに伝わりました。'
     if not event or not questions or not same_question_prompt(questions[0].prompt_private, event[1]):
         return None
     answers = [a.source.answer_text_private.strip().rstrip('。．.') for a in thread.answers]
@@ -9444,7 +9465,7 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         from .emlis_question import open_experience
         experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
         if experience and experience.prompt == question.prompt_private:
-            return _open_experience_response(experience, answer)
+            return _open_experience_response(experience, answer, original=original)
         pending = pending_invitation(memo, action)
         if pending and pending[1] == question.prompt_private:
             if answer is None:

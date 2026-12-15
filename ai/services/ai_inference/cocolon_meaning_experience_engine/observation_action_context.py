@@ -160,7 +160,7 @@ def _practice_actions(deed, previous):
     return actions
 
 
-def _prior_context(current, records):
+def _plain_prior(current, records):
     from publish_governance import parse_iso_utc
 
     if len(records) != 1:
@@ -169,10 +169,17 @@ def _prior_context(current, records):
     past = prior.get('original') or {}
     before, after = (parse_iso_utc(r.get('created_at')) for r in (past, current))
     if (not before or not after or before >= after or not current.get('category')
-            or current['category'] != past.get('category') or prior.get('answers')
+            or not past.get('category') or prior.get('answers')
             or prior.get('interpretation_corrections') or prior.get('user_frame_feedback')):
         return None
     return past, before, after
+
+
+def _prior_context(current, records):
+    earlier = _plain_prior(current, records)
+    if not earlier or current['category'] != earlier[0]['category']:
+        return None
+    return earlier
 
 
 def _receive_practice(current, records, visible):
@@ -232,7 +239,7 @@ _SHARED_NEWS = re.compile(
     r'(?P<event>試験|面接|発表|本番|大会|試合|審査|入試|受験|オーディション)(?:が|は)(?P<mood>心配|不安)(?:だ|です)?')
 _PREPARING = re.compile(
     r'(?P<occasion>(?:(?:今日|明日|明後日)の)?(?P<event>発表|発表会|演奏会|講演|面接|プレゼン|報告会|'
-    r'説明会|試験|大会|試合|本番|スピーチ|面談|研修|授業|オーディション)'
+    r'説明会|試験|大会|試合|本番|スピーチ|面談|研修|授業|オーディション|(?:初めての)?(?:国内|海外)?旅行)'
     r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)が楽しみ' + _CONTRAST + r'(?P<concern>.+)')
 
 
@@ -266,6 +273,31 @@ def _news_and_exam(memo, action, levels):
             f'{subject}、{worry}なのですね。')
 
 
+# A concern about making a mistake is not a correction to a previous
+# record. Only an entire explicitly prospective clause can have this sense.
+_PREPARATION_CONCERN = re.compile(
+    r'(?P<topic>(?:(?:途中|本番|人前|演奏中)で)?間違えないか|'
+    r'(?:(?:飛行機|電車|新幹線|バス|列車|船)に)?乗り遅れないか|'
+    r'(?:(?:時間|場所|行き先|乗り場|道|順番|手順)を)間違えないか)'
+    r'(?P<degree>少し|ちょっと|とても|すごく|かなり)?(?P<feeling>心配|不安)(?:です|だ)?')
+_RESEARCHED = re.compile(r'(?P<object>[^「」『』はがも。！？、，\s]{1,36})を(?P<did>調べた|確かめた)')
+_MUSIC_PREPARATION = re.compile(
+    r'(?:ピアノ|ギター|フルート|バイオリン|ヴァイオリン|楽器|演奏|課題曲|曲|歌)を練習した|'
+    r'(?:楽譜|譜面|曲順|歌詞)を(?:見直した|読んだ|読み返した|確認した|確かめた)')
+_TRIP_PREPARATION = re.compile(
+    r'(?:(?:空港|駅|港|会場|ホテル|目的地)(?:まで|へ)の(?:行き方|道順|経路|所要時間)|'
+    r'(?:(?:電車|飛行機|新幹線|バス|列車|船)の)?(?:出発時刻|出発時間|時刻表|発車時刻|乗り場|搭乗時間|乗り換え))'
+    r'を(?:確認した|調べた|見直した|確かめた)')
+
+
+def _preparation_group(event, action):
+    if event in ('演奏会', '発表会', '本番') and _MUSIC_PREPARATION.fullmatch(action):
+        return 'music'
+    if event.endswith('旅行') and _TRIP_PREPARATION.fullmatch(action):
+        return 'travel'
+    return None
+
+
 def _mixed_practice(record):
     """Two explicit first-person feelings, with a separate, completed preparation."""
     memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
@@ -273,15 +305,20 @@ def _mixed_practice(record):
     if not scene:
         return None
     levels = _two_levels(record)
-    concern, deed = _CONCERN.fullmatch(scene['concern']), _PRACTICED.fullmatch(action)
+    prospective = _PREPARATION_CONCERN.fullmatch(scene['concern'])
+    concern = prospective or _CONCERN.fullmatch(scene['concern'])
+    group = _preparation_group(scene['event'], action)
+    if (prospective or scene['event'].endswith('旅行')) and not group:
+        return None
+    deed = _PRACTICED.fullmatch(action) or (group and _RESEARCHED.fullmatch(action))
     if (not levels or not concern or concern['degree'] or not deed or not _independent_action(record)
-            or not source_context_allows_finite_hints(scene['concern'], action)
+            or not source_context_allows_finite_hints('' if prospective else scene['concern'], action)
             or re.search(rf'{_SENDER}|他人|相手|誰|彼|昨日|明日|今日|来週|今度|前回|次回|代わりに|ために',
                          concern['topic'] + deed['object'])
-            or not (scene['event'] in deed['object'] or re.fullmatch(
+            or not (group or scene['event'] in deed['object'] or re.fullmatch(
                 r'原稿|資料|台本|内容|受け答え|自己紹介|話す内容|課題曲|演奏|スピーチ', deed['object']))):
         return None
-    return scene['occasion'], concern['topic'], concern['feeling'], deed, levels
+    return scene['occasion'], concern['topic'], concern['feeling'], deed, levels, group
 
 
 def _receive_mixed_practice(current, records, text, visible):
@@ -289,13 +326,18 @@ def _receive_mixed_practice(current, records, text, visible):
     now = _mixed_practice(current)
     if not now:
         return None
-    occasion, topic, mood, deed, levels = now
+    occasion, topic, mood, deed, levels, group = now
     joy, worry = _DEGREE[levels['喜び']] + '楽しみ', _DEGREE[levels['不安']] + mood
     opening = f'{occasion}が{joy}な一方で、{topic}、{worry}なのですね。'
     if levels['不安'] != 'weak' and levels['喜び'] == 'weak':
         opening = f'{occasion}が{joy}で、{topic}、{worry}な気持ちもあるのですね。'
     actions = f'{deed[0]}と伺いました。'
     contrast = ''
+    if records and group and (prior := _plain_prior(current, records)):
+        # A related record in another category does not license a comparison.
+        # The two feelings and preparation in today's entry still stand alone.
+        if prior[0]['category'] != current['category']:
+            records = ()
     if records:
         context = _prior_context(current, records)
         if not context:
@@ -303,9 +345,16 @@ def _receive_mixed_practice(current, records, text, visible):
         earlier, before, after = context
         last = _mixed_practice(earlier)
         if (not last or not _same_occasion(occasion, last[0], after, before)
-                or last[1:3] != (topic, mood) or last[3]['object'] != deed['object']):
+                or last[1:3] != (topic, mood)):
             return None
-        actions = _practice_actions(deed, last[3])
+        if last[3]['object'] == deed['object']:
+            actions = _practice_actions(deed, last[3])
+        elif group and last[5] == group:
+            # The two deeds differ. Do not transfer yesterday's verb to
+            # today's object, or make the deed the cause of the change.
+            actions = f'前は「{last[3][0]}」、今回は「{deed[0]}」と伺いました。'
+        else:
+            return None
         prior = last[4]
         scale = ('weak', 'medium', 'strong')
 
@@ -324,12 +373,18 @@ def _receive_mixed_practice(current, records, text, visible):
             contrast = f'{same}は前と同じくらいで、{other}は前よりも{direction}なっていますね。'
         else:
             contrast = f'前の記録と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
-    wish = _practice_wish(topic) or f'その{mood}が少しでも和らぐよう、Emlisも願っています。'
+    if group == 'travel' and topic.endswith('乗り遅れないか'):
+        wish = '安心して旅に出られるよう、Emlisも願っています。'
+    elif group == 'music' and '演奏会' in occasion and topic.endswith('間違えないか'):
+        wish = '演奏を楽しめるよう、Emlisも応援しています。'
+    else:
+        wish = _practice_wish(topic) or f'その{mood}が少しでも和らぐよう、Emlisも願っています。'
     received = opening + contrast + actions + wish
     if text == received:
         return None
     if (not records and all(part in visible for part in (occasion, joy, topic, worry, deed[0], 'Emlis'))
             and not _UNWRITTEN_RESULT.search(visible) and not _INFERRED_PRACTICE.search(visible)
+            and not (group and re.search(r'慎重|前向き|自信|真剣|昨日|特別なもの|地道な努力', visible))
             and not _PRIOR.search(visible) and not adds_feeling_interpretation(visible, current['memo'])):
         return None
     return received

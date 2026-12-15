@@ -324,8 +324,7 @@ def test_role_image_is_not_an_acceptance_or_an_outcome(natural_questions, qdb, m
             text = dto['current_observation']['text']
             assert '責任感' not in text and '引き受けた' not in text and '話しやすくなった' not in text
             assert all(detail in text for _, _, detail in details[:n])
-            if n == 1:
-                assert '少し胸が高鳴った' in text and selected in text
+            assert '少し胸が高鳴った' in text and selected in text
         assert not dto['pending_question']
         assert run(owner.get(user, parent)) == dto
         if n < limit:

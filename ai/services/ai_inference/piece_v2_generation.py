@@ -2264,7 +2264,7 @@ _DIARY_OCCASION = re.compile(
     r'(?:好きな|お気に入りの)?(?:(?:音楽|曲|雨の音|波の音)を[聴聞]く|'
     r'本を読む|(?:空|星|海|夕日)を(?:見る|見上げる))')
 _DIARY_RECURRING_STATE = re.compile(
-    rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:(?:{_DIARY_REACTION_BASE})する|'
+    rf'(?:やっぱり|やはり|特に)?(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:(?:{_DIARY_REACTION_BASE}|緊張)する|'
     rf'(?:{_SHORT_FEELING_STEM}|怖|眠|つら)くなる|{_SHORT_MEMO_NOMINAL_STATE}になる|'
     r'(?:(?:心|気分|気持ち)が)?(?:落ち着く|軽くなる|楽になる)|だるい))')
 
@@ -2381,10 +2381,43 @@ def _diary_wish_in_sequence(line):
 # A date can remain unnamed in a verbatim comparison. Each state must
 # have its own complete predicate, without supplying an event or cause.
 _DIARY_TIME_STATE = re.compile(
-    rf'(?:{_DIARY_WHEN}(?:[はも]、?|、)|今でも、?)(?:(?:{_DIARY_SELF}は|毎日が)、?)?'
+    rf'(?:{_DIARY_WHEN}(?:[はも]、?|、)|今でも、?)(?:(?:{_DIARY_SELF}は|毎日が?|前ほど)、?)?'
     rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:'
     rf'(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|'
+    r'(?:少しずつ)?落ち着(?:いた|いてい?[るた]|いてきた)|'
     r'(?:よく|なかなか|あまり)?眠れ(?:なかった|るようになった)))')
+_DIARY_RECALL = re.compile(
+    r'今(?:でも|は|も)?、?(?:まだ)?(?:(?:あの|その)(?:時|とき|日|頃|ころ)のことを)?'
+    r'(?:思い出す|思い返す|振り返る|思う)と、?(?P<reaction>.+)')
+_DIARY_TIME_LINK = re.compile(r'(?:でも|それでも|だけど|けれども?|それなのに|ところが|その一方で|しかし|けど)、?')
+_DIARY_CHANGE_IN_STATE = re.compile(
+    rf'(?:(?:今|最近)(?:は|も)、?)?(?:前よりも?|以前よりも?|{_DIARY_SPEED})'
+    r'(?:楽に|元気に|穏やかに|安心できるように|眠れるように)な(?:った|ってきた)')
+# A self-contained prospect is not a report of success. Require the
+# direction or a verb that stands on its own, never bare できる or a
+# supplied object. The complete modal and degree stay in the source.
+_DIARY_FELT_POSSIBILITY = re.compile(
+    rf'(?:今|今日|最近)(?:は|も|なら)、?(?:また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
+    r'(?:前を向け|前に進め|立ち直れ|落ち着け|笑え|眠れ|踏ん張れ|頑張れ)'
+    r'(?:そう(?:です|だ|な気が(?:する|した|します|しました))?|る(?:気が(?:する|した|します|しました)|かもしれ(?:ない|ません)))')
+_DIARY_CURRENT_REACTION = re.compile(
+    rf'{_SHORT_MEMO_DEGREE}(?:(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|楽しみにしてい?[るた])')
+_DIARY_LATER_STATE = re.compile(
+    rf'(?:また)?(?:明日|明後日|来週|来月)が(?:{_SHORT_MEMO_STATE_PREDICATE}|待ち遠しい)')
+_DIARY_NEXT_STEP = re.compile(
+    rf'(?:{_PLAN_WHEN})?(?:早めに|のんびり|ゆっくり|また)'
+    rf'(?:(?:過ごし|寝|休み|挑戦し)たい|{_PLAN_VERB})')
+_DIARY_OCCASIONAL_STATE = re.compile(
+    rf'(?:時々|ときどき|たまに|たまには|時には)?{_SHORT_MEMO_DEGREE}'
+    rf'(?:{_SHORT_FEELING_STEM}い|不安な|心配な|怖い|つらい)(?:日|時|とき)[もが]あった')
+
+
+def _diary_after_recollection(clause):
+    # These are the writer's own complete statements. Keep the future
+    # marker or wish, never converting it to an action already taken.
+    return any(pattern.fullmatch(clause) for pattern in (
+        _DIARY_CHANGE_IN_STATE, _DIARY_CURRENT_REACTION, _DIARY_OCCASIONAL_STATE,
+        _DIARY_LATER_STATE, _DIARY_NEXT_STEP))
 
 
 def _diary_time_sequence(lines):
@@ -2397,19 +2430,34 @@ def _diary_time_sequence(lines):
 
     if len(lines) < 2:
         return False
-    timed = False
+    timed = linked = False
     for index, line in enumerate(lines):
-        if index == len(lines) - 1 and _DIARY_SIGN_OFF.fullmatch(line):
+        if index == len(lines) - 1 and (_DIARY_SIGN_OFF.fullmatch(line) or _DIARY_NEW_DAY.fullmatch(line)):
             continue
-        link = _DIARY_CONNECTOR.match(line) if index else None
+        link = _DIARY_TIME_LINK.match(line) if index else None
         clause = line[link.end():] if link else line
         if not _diary_voice_allowed(clause):
             return False
+        # A genuine sentence link (その一方で, それでも) refers to the
+        # preceding, already parsed thought. It cannot supply an object.
+        linked |= bool(link and _REFERENCE.search(link[0]))
+        # A present reaction to looking back is neither a second past
+        # event nor a missing object. Keep the dated memory alongside it.
+        if timed and (recall := _DIARY_RECALL.fullmatch(clause)):
+            if not _DIARY_RECURRING_STATE.fullmatch(recall['reaction']):
+                return False
+            continue
+        if timed and _DIARY_FELT_POSSIBILITY.fullmatch(clause):
+            continue
         if _REFERENCE.search(clause):
             if not (_DIARY_UNSPOKEN_STATE.fullmatch(clause) or _since_then_impression(clause)
                     or _DIARY_TIME_STATE.fullmatch(clause)):
                 return False
             timed = True
+        elif timed and re.fullmatch(
+                r'(?:今は|今も|まだ)、?(?:うまく|上手く|素直に|ちゃんと)?'
+                r'(?:話せ|伝えられ|言え|表現でき)ない', clause):
+            continue
         elif index and re.fullmatch(
                 r'(?:今|今度|次)なら、?(?:うまく|素直に|ちゃんと)?'
                 r'(?:話せ|伝えられ|言え|表現でき)るかもしれ(?:ない|ません)', clause):
@@ -2421,9 +2469,10 @@ def _diary_time_sequence(lines):
         elif not (_DIARY_OWN_STATE.fullmatch(clause) or _SHORT_MEMO_INTENTION.fullmatch(clause)
                   or _diary_wish_in_sequence(clause)
                   or _DIARY_TIME_STATE.fullmatch(clause)
-                  or re.fullmatch(r'(?:明日|明後日|来週|来月)が' + _SHORT_MEMO_STATE_PREDICATE, clause)):
+                  or _recurring_diary_thought(clause)
+                  or _diary_after_recollection(clause)):
             return False
-    return timed
+    return timed or linked
 
 
 def _diary_thoughts_together(lines, *, separate_action=False):

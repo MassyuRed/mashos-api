@@ -280,3 +280,39 @@ def test_reflection_keeps_the_stage_of_the_decision(quote, question):
 def test_external_outcome_or_replied_reason_is_not_a_personal_choice(quote, rest):
     result, _ = run(material(source(quote + rest + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
     assert result.candidate is None
+
+
+@pytest.mark.parametrize('quote,expected', [
+    ('報告書を提出した', '提出したのは、どんな理由からですか？'),
+    ('昨日、課題を提出しなかった', 'そのとき、どんな事情で提出しなかったのですか？'),
+    ('課題を提出できなかった', 'そのとき、どんな事情で提出できなかったのですか？'),
+    ('申込書を提出しようと思っていた', '提出しようと考えたきっかけは何でしたか？'),
+    ('締め切りを過ぎてしまった', '締め切りを過ぎたとき、どんな状況でしたか？'),
+    ('資料を送り直した', '送り直したのは、どんな理由からですか？'),
+    ('会議の前に資料を共有した', '共有したのは、どんな理由からですか？'),
+    ('友達に電話できなかった', 'そのとき、どんな事情で電話できなかったのですか？'),
+    ('久しぶりに家族に電話をかけた', '電話をかけたきっかけは何でしたか？'),
+    ('友人に返信した', '返信したのは、どんな理由からですか？'),
+    ('すぐに返事をした', '返事をしたのは、どんな理由からですか？'),
+    ('昨日は返事をしなかった', 'そのとき、どんな事情で返事をしなかったのですか？'),
+    ('その場で返事をするのをやめた', '返事をするのをやめたのは、どんな理由からですか？'),
+    ('昨日、写真を送らなかった', 'どんな事情で写真を送らなかったのですか？'),
+    ('合格の知らせを友人に伝えた', '知らせを伝えたのは、どんな理由からですか？'),
+])
+def test_reflection_names_the_document_or_communication_action(quote, expected):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate.text == f'「{quote}」と書いていましたが、{expected}'
+
+
+@pytest.mark.parametrize('quote,rest', [
+    ('課題を提出した', 'ら先生が褒めてくれた'), ('報告書が差し戻された', ''),
+    ('上司に報告書の修正を求められた', ''), ('修正をお願いされた', ''),
+    ('申請書が受け付けられた', ''), ('先輩の許可が出た', ''),
+    ('提出期限が延びた', ''), ('週末の予定が変わった', ''), ('急に仕事が入った', ''),
+    ('友人から電話がかかってきた', ''), ('先輩から連絡があった', ''),
+    ('上司から返事がなかった', ''), ('誘いのメールが届いた', ''),
+    ('同僚が報告書を提出した', ''), ('家族が心配だったので連絡した', ''),
+])
+def test_third_party_events_or_known_reasons_do_not_require_motives(quote, rest):
+    result, _ = run(material(source(quote + rest + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate is None

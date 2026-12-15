@@ -15,8 +15,9 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import decides_for_someone, express_limits, shared_windows, ungrounded_report
-from .if_choice_setting import situated_choices
+from .if_choice_commitments import (decides_for_someone, express_limits, shared_windows,
+                                    supports_action_reflection, ungrounded_report)
+from .if_choice_setting import outside_home, situated_choices
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
     AnalysisSimulationSource,
@@ -786,7 +787,7 @@ def _validate_receipt_binding(payload):
     if primary['candidate_set_id'] == 'scenario-set:' + _weighing_choice_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
-        packet = _weighing_choice_view(packet, intention)
+        packet = _weighing_choice_view(packet, intention, grounded_title=True)
         _require(packet is not None)
     commitments = {source['source_id']: source for source in parent['source_commitments']}
     refs = dict(enumerate(commitments, 1))
@@ -967,11 +968,16 @@ Emlisのもしもルートです。選び方を重ねていく自分を三つの
 AI案のlabelはその人の姿が浮かぶ、短く具体的な「〜する自分」。SIMULATED_EXTENSIONのtextは敬語で二文。まず今日どうするかを、具体的な手段とともに書きます。次に、選び続ける自分の日常を描きます。二文目だけを読み比べても、次に迷ったとき、何を目安にどんなふうに人と関わるかが伝わるようにします。毎回同じ前置きを使わず、日常の場面から書き始めます。
 日本語JSON、schema_versionはcocolon.analysis.if-candidates.model.v1。scenariosは固有のscenario_idで三案。全anchor→choice→unknownの順。CONSTRAINTの全文をrequired_conditionsに保持。clarificationはnull、成立しないときだけscenariosを空にして質問します。
 unknownは「〜できるかは分かりません。」と、実行の条件を一つだけ。frictionsは本人の手間だけです。unmodelled_factorsは確認できる事実を一つ。どの欄にも成功の確率、誘惑、他の人の反応・気持ちや発言は書きません。"""
-_IF_DISTINCT_REASONS = """
+_IF_DISTINCT_REASONS_V1 = """
 本人が大事にしたいことが二つあれば、どの案でも両方を守ります。本人が挙げたものを勝手にあきらめたり、関係のない人や出来事を加えたりしません。
 先に三つのlabelを考えます。labelだけで「この人は何を大事にして決めるのか」が伝わる具体的な動詞で「〜する自分」と書きます。三案で、何に目を向けて選ぶ人かが違うようにします。時刻・回数・道具の違いだけにはしません。
 各案のSIMULATED_EXTENSIONのtextは必ず句点二つ。書式は「今回は具体的にどう動くか。次も迷ったら、何を手がかりに何を決めるか。」です。二文目では手順の続きを書かず、その選び方を普段からする自分について書きます。『今回は』『次も迷ったら』をそのまま使う必要はありません。質問や本人への評価は書きません。
 unknownは実行に必要な条件が揃うかだけ。frictionsには自分がする準備を短く。unmodelled_factorsには後で確かめられる具体的な事柄を一つ。性格、気持ちの変化、周りの反応、予想される結果を補いません。"""
+_IF_OWN_ACTIONS = """
+各案で、選んだ人自身にできることだけを描きます。他の人が何かをする必要があれば、こちらから相談する、希望を聞く、といった段階までです。相手の台詞や感情、本人が今感じているとは書いていない気持ちは、どの欄にも入れません。
+きっかけが同じでも「今できる小さな行動から始める」「同じことを別の見方で捉える」「その選択ができる場や仕組みを整える」など、次も迷ったときに大事にすることを変えます。この例をそのまま写さず、希望に具体的に結びつけます。
+各案のchoiceは「〜します。〜します。」の形で二文。二文目に、似た場面で何を目安にどう動く自分かを書きます。台詞や引用符は使いません。frictionsは本人に必要な作業を一つ。unknownとunmodelled_factorsは実行の前に確かめられる同じ一つの条件です。"""
+_IF_DISTINCT_REASONS = _IF_DISTINCT_REASONS_V1 + _IF_OWN_ACTIONS
 _IF_SAME_ACTION = """
 本人は今回の行動を決めています。同じことをするにも、何を大事にするかを三通り考えたい場面です。三案とも本人が望む行動を変えません。どの案でも期限と条件を守ります。
 SIMULATED_EXTENSIONのtextは句点で区切る二文です。最初の文で今回の行動と条件を具体的に示します。次の文では、同じ選択を重ねる自分を描きます。一案は自分の望み、別の案は人との関わり、もう一案は自分の生活の中で大切にしたいことなど、本人の希望に合う別々の判断材料を使います。単なる時間帯や手段の違いにしません。
@@ -1524,6 +1530,9 @@ def prepare_if_model_request(request, *, response=None):
                 and _leaves_speaking_optional([s['text'] for s in constraints])):
             variants.insert(0, (_IF_SELF_OVER_TIME + _IF_VOLUNTARY_VOICE + _IF_DISTINCT_REASONS, selected))
         if response is not None:
+            # Preserve outstanding requests with their original guidance and anchors.
+            variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
+                             for message, branch in variants if message.endswith(_IF_OWN_ACTIONS)])
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
             material['anchors'] = [dict(node_ref=a['node_ref'], visible_label=a['visible_label']) for a in branch]
@@ -2520,13 +2529,42 @@ def _parallel_priorities(packet, intent):
     return dict(packet, scenarios=rows) if len({row['label'] for row in rows}) == 3 else None
 
 
-def _weighing_choice_view(packet, intent):
+_OPEN_REFLECTION = '同じ場面でこの選び方を続ける自分を、どう思いますか？'
+
+
+def _action_reflection(label, text, *, allow_open=False):
+    """Ask about repeating a proposed action, never assert that it is a habit.
+
+    Keep the proposed wording as-is. A heading with no support in the
+    action, or an ambiguous, quoted or negated step, cannot add a trait.
+    """
+    if (not re.fullmatch(r'[^。！？「」『』]{3,32}[うくぐすつぬぶむる]自分', label)
+            or not re.fullmatch(r'(?:[^。！？「」『』]{3,240}ます。){1,2}', text)
+            or re.search(r'ない|ません|なかった|ずに|やめ|必ず|絶対|はず|たく|嫌[いな]|断念|正しい|優秀|人になります|自分になります', label + text)):
+        return None
+    # Match content words on either side, excluding generic references to
+    # a person, schedule or the fact that this is a choice.
+    terms = re.findall(r'[一-龥々ァ-ヴー]{2,}|[一-龥々](?=[ぁ-ん])', label[:-2])
+    if not any(term in text for term in terms if term not in (
+            '相手', '自分', '私', '何', '時間', '時', '日', '人', '方', '一', '二', '今', '先', '前', '後')):
+        return _OPEN_REFLECTION if allow_open else None
+    if re.search(r'準備|用意|支度|整え|先に|備え', label):
+        return f'似た場面でも、{label}でいたいですか？'
+    if re.search(r'話す|相談する|伝える|一緒に|知らせる|声をかける', label):
+        return f'これからも、{label}でいたいですか？'
+    return f'こんなふうに{label}を想像すると、どう感じますか？'
+
+
+def _weighing_choice_view(packet, intent, *, grounded_title=False):
     """Build the question from the stated aim or from the effort of repeating
     each individual choice. Keep its conditions and unknown outcomes intact.
     """
     balanced = _parallel_priorities(packet, intent)
     if balanced is not None:
         return balanced
+    if grounded_title and _parallel_priorities(packet, None) is not None:
+        return None
+    open_questions = 0
     rows = []
     for row in packet['scenarios']:
         actions = [n for n in row['nodes'] if n['origin'] in ('USER_CHOICE', 'SIMULATED_EXTENSION')]
@@ -2540,7 +2578,15 @@ def _weighing_choice_view(packet, intent):
             idea, _ = basis
         else:
             question = _effort_in_choice(row['label'], text, row['frictions'])
-            if not question:
+            if (not question and grounded_title and not row['frictions']
+                    and len(row['required_conditions']) == 1
+                    and row['required_conditions'][0]['source_refs'] == [2]
+                    and supports_action_reflection(row['required_conditions'][0]['text'])):
+                question = _action_reflection(row['label'], text, allow_open=True)
+                # One paraphrase may have no word in common with its heading.
+                # Ask about the action in place, never repeat a generic prompt.
+                open_questions += question == _OPEN_REFLECTION
+            if not question or open_questions > 1:
                 return None
             idea = text + question
         rows.append(dict(row, nodes=[dict(n, text=idea) if n is action else n for n in row['nodes']]))
@@ -2997,6 +3043,9 @@ def _three_habits(packet):
     return True
 
 
+_REPEAT_CHOICE_QUESTION = 'この選び方を続ける自分を、どう思いますか？'
+
+
 def _imagine_choice(text):
     """Leave the decision about living this way to the person."""
     action, habit = text[:-1].split('。')
@@ -3007,7 +3056,7 @@ def _imagine_choice(text):
         return text + 'これからも、そんなふうに人と関わる自分でいたいですか？'
     if re.search(r'待ち|待つ|見守|任せ|耳を傾け', habit):
         return text + 'そんな自分を思い浮かべると、どう感じますか？'
-    return text + 'この選び方を続ける自分を、どう思いますか？'
+    return text + _REPEAT_CHOICE_QUESTION
 
 
 def _work_choice_question(text):
@@ -3101,6 +3150,8 @@ def _realize_model_set(prepared, response, packet):
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
     instruction = prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
+    grounded_title = instruction.endswith(_IF_OWN_ACTIONS)
+    instruction = instruction.removesuffix(_IF_OWN_ACTIONS)
     shared = _shared_time_hypotheses(packet) if _IF_SHARED_TIME in instruction else None
     if shared is not None:
         packet = shared
@@ -3164,13 +3215,13 @@ def _realize_model_set(prepared, response, packet):
                     or not re.search(r'演奏|合奏|楽器|合唱|音楽|楽団|バンド', intent)):
                 invalid_ai_choice = True
         packet = same_action
-    elif instruction in (_IF_SELF_OVER_TIME, _IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS) and not trim_opener:
+    elif instruction in (_IF_SELF_OVER_TIME, _IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS_V1) and not trim_opener:
         if not alternatives and len(constraint_refs) == 1:
             setting = situated_choices(packet, request.branch_intent.text,
                                        optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         if setting is None:
             in_context = _ways_of_deciding(packet, intent=request.branch_intent.text)
-        if setting is None and in_context is None and instruction.endswith(_IF_DISTINCT_REASONS):
+        if setting is None and in_context is None and instruction.endswith(_IF_DISTINCT_REASONS_V1):
             weighing = _weighing_choice_view(packet, request.branch_intent.text)
             if weighing is None and _parallel_priorities(packet, None) is not None:
                 # A recognizable set with the wrong activity or the wrong
@@ -3178,6 +3229,16 @@ def _realize_model_set(prepared, response, packet):
                 invalid_ai_choice = True
         if setting is None and in_context is None and weighing is None:
             imagine = _imagine_choice_view(packet, intent=request.branch_intent.text)
+            # Preserve earlier, more specific readings. Consider the heading
+            # only when no question or the very same generic question would
+            # appear on all three cards for this explicit condition.
+            if (grounded_title and not alternatives and len(limits) == 1
+                    and supports_action_reflection(limits[0])
+                    and (imagine is None or all(
+                        n['text'].endswith(_REPEAT_CHOICE_QUESTION)
+                        for row in imagine['scenarios'] for n in row['nodes']
+                        if n['origin'] == 'SIMULATED_EXTENSION'))):
+                weighing = _weighing_choice_view(packet, request.branch_intent.text, grounded_title=True)
         packet = setting or in_context or weighing or imagine or packet
     suffix = (_same_action_suffix(prepared.request_ref, response.raw_sha256) if same_action is not None
               else _setting_suffix(prepared.request_ref, response.raw_sha256) if setting is not None
@@ -3315,7 +3376,7 @@ def _realize_model_set(prepared, response, packet):
             if trim_opener or packet is not original:
                 decision_text = next(n['text'] for n in raw_proposal['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
             decision = _recurring_decision(decision_text, compare_wording=daily, two_sentences=two_sentences)
-            if (instruction.endswith(_IF_DISTINCT_REASONS) and decision is None
+            if (instruction.endswith(_IF_DISTINCT_REASONS_V1) and decision is None
                     and re.fullmatch(r'[^。！？「」]{3,300}。', decision_text)):
                 # A different heading cannot turn the same action into two
                 # alternatives. A separate stated reason still takes precedence.
@@ -3389,7 +3450,9 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
-                if (instruction.endswith(_IF_DISTINCT_REASONS)
+                if grounded_title and outside_home(request.branch_intent.text, proposed_words):
+                    invalid_ai_choice = True
+                if (instruction.endswith(_IF_DISTINCT_REASONS_V1)
                         and request.branch_intent.text.startswith(('家で', '自宅で'))
                         and '通勤' not in supplied_text and any(
                             re.search(r'(?:通勤(?:電車|路|途中)|通勤(?:時間|中|時|の電車)(?:に|と|を|で))(?!はしない|はしません)', part)
@@ -3402,6 +3465,11 @@ def _realize_model_set(prepared, response, packet):
                 if explicit and ungrounded_report(request.branch_intent.text, limits,
                                                   '。'.join([*proposed_words, *frictions, *factors])):
                     conflict = '名前を出さずに伝えられるのは、どんなことですか？'
+                # A change of wording must not conceal an explicit conflict
+                # in an original proposal that has been put back in context.
+                if grounded_title and setting is not None:
+                    proposed_words.extend(n['text'] for n in raw_proposal['nodes']
+                                          if n['origin'] == 'SIMULATED_EXTENSION')
                 for pattern, prompt in explicit:
                     if any(pattern.search(word) for word in proposed_words):
                         conflict = prompt

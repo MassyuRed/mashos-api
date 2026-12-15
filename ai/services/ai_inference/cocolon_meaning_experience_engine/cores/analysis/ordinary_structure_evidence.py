@@ -489,6 +489,21 @@ def _scene_reason_comparison(actions, thoughts):
                 linked=bool(link))
 
 
+def _shared_reply_basis(reply):
+    """An explicit commitment or aim can apply across otherwise unrelated topics."""
+    from .ordinary_choice_evidence import _INVITATION_SCHEDULE
+
+    if not reply.link or reply.earlier or reply.considered:
+        return None
+    reason = reply.thought
+    if (reason.endswith('たかった') and len(reason) >= 8
+            or _INVITATION_SCHEDULE.fullmatch(reason)
+            or re.fullmatch(r'(?:[一-鿿々ァ-ヺー]{1,12}との?)?(?:予定|先約|約束|用事|仕事)'
+                            r'が(?:あった|なかった|入っていた|空いていた)', reason)):
+        return reason
+    return None
+
+
 def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False):
     """Read both requests again before describing or displaying either reply."""
     from .ordinary_choice_evidence import _request_reply, _CONSIDERED_OPTION, _FORECAST, _invitation_choice, _RESPONSE_THOUGHT
@@ -500,17 +515,22 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     same_task = x.target == y.target
     same_reason = bool(x.link and y.link and x.thought == y.thought
                        and not (x.prior or y.prior or x.considered or y.considered or x.earlier or y.earlier))
-    # A shared task is a comparison in its own right. Across different
-    # tasks, require a shared aim stated as the reason on both occasions.
-    if not same_task and not (same_reason and x.thought.endswith('たかった') and len(x.thought) >= 8):
-        return None
+    # Across topics, compare the words of both explicit reasons. An
+    # earlier wish or an incidental remark does not supply a reason.
+    if not same_task:
+        basis = _shared_reply_basis(x)
+        if not basis or basis != _shared_reply_basis(y):
+            return None
+    # Keep the existing cross-task purpose wording stable when reading
+    # older maps. Other pairs need each scene, including competing wishes.
+    show_both_topics = not same_task and (invitation or x.prior or y.prior or not x.thought.endswith('たかった'))
     events = [re.sub('ました$', 'た', r.event) for r in pair]
     same_event = events[0] == events[1]
     repeated = (_invitation_choice(x.forms) == _invitation_choice(y.forms) if invitation else x.forms == y.forms)
     if same_event and (not (x.thought or y.thought) or repeated and _context_key(x.thought) == _context_key(y.thought)):
         return None
     if invitation:
-        title = x.target + 'に誘われたときの選択'
+        title = x.target + 'に誘われたときの選択' if same_task else f'{x.target}の誘いと{y.target}の誘い'
     else:
         title = x.target + 'を頼まれたときの返事' if same_task else '違う依頼に返事をしたときの共通点'
     labels = actions
@@ -528,12 +548,18 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     if standalone:
         lead = events[0] + 'とき、'
     contrast = '別のときには、' if standalone else '一方、'
+    if show_both_topics and repeated:
+        contrast = ''
     # An identical consideration can explain one reply yet be only
     # background to the other. Require the literal clause in both notes.
     shared = ''
     if same_event and not repeated and x.link and y.link and x.thought != y.thought:
         shared = next((r.prior for r, other in ((x, y), (y, x))
                        if r.prior and r.prior == other.thought), '')
+
+    def topic_lead(event):
+        return event + ('とき、' if 'では' in event else 'ときは、')
+
     summary, details, contexts, choices = [], [], [], []
     for event, r, written in zip(events, pair, thoughts, strict=True):
         first = '' if same_event else event + 'とき、'
@@ -561,7 +587,10 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
             context = ['選んだ理由', reason]
         elif r.link:
             cause = f'{r.prior}けれど、{reason}' if r.prior else reason
-            summary.append(first + cause + r.link + '、' + r.modifier + polite + '。')
+            if show_both_topics:
+                summary.append(f'{topic_lead(event)}{cause}{r.link}{r.modifier}{polite}。')
+            else:
+                summary.append(first + cause + r.link + '、' + r.modifier + polite + '。')
             if r.prior:
                 earlier = '' if r.prior == shared else r.prior + 'けれど、'
                 details.append(f'{first}{earlier}{r.modifier}{plain}のは、{reason}からです。')
@@ -587,7 +616,14 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         contexts.append(context)
     criterion = lead + summary[0]
     description = criterion + contrast + summary[1]
-    if same_reason:
+    if show_both_topics:
+        # Preserve the distinguishing event and what the person wanted
+        # before the shared condition, on the same branch as the reply.
+        contexts = [['選んだ理由', t.removesuffix(r.link)] for r, t in zip(pair, thoughts, strict=True)]
+        views = [topic_lead(event) + (f'{r.prior}けれど' if r.prior else '') + r.modifier + r.forms[1] + '。'
+                 for event, r in zip(events, pair, strict=True)]
+        detail = f'どちらの記録でも「{x.thought}」ことを理由に挙げています。' + ''.join(views)
+    elif same_reason:
         subject = '選択' if invitation else '返事'
         detail = lead + '一方、'.join(choices) + f'どちらの{subject}にも「{x.thought}」という理由がありました。'
     else:
@@ -1371,11 +1407,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     for choice in choices:
         if choice.paired_topic:
             topics[choice.kind, choice.paired_topic].append(choice)
-            if choice.kind == 'request_context':
+            if choice.kind in ('request_context', 'invitation_context'):
                 from .ordinary_choice_evidence import _request_reply
-                request = _request_reply(choice.condition, choice.action)
-                if request.link and request.thought.endswith('たかった'):
-                    related['request_aim', request.thought].append(choice)
+                invitation = choice.kind == 'invitation_context'
+                reply = _request_reply(choice.condition, choice.action, invitation=invitation)
+                if basis := _shared_reply_basis(reply):
+                    related['invitation_context' if invitation else 'request_aim', basis].append(choice)
             if allow_deliberation and choice.kind in ('scene_reason', 'scene_thought'):
                 from .ordinary_choice_evidence import _ACTIVITY_VISIT
                 if event := _ACTIVITY_VISIT.fullmatch(_action_text(choice)):

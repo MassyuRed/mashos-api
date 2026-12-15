@@ -242,6 +242,41 @@ _WORK_PERIOD = re.compile(
     r'(?:仕事|会議|打ち合わせ)が(?:長引いた|延びた))。')
 
 
+_CONTRAST = re.compile(r'(?:でも|けど|けれども?|だけど|しかし|それでも)、?(?:結局、?|実際は、?)?')
+
+
+def _contrasted_outcome(memo, wish, obj, events):
+    """Read both sides of a written contrast. Never extract the result alone."""
+    from piece_v2_generation import _ROUTINE_ACTIVITY
+
+    if len(events) != 2:
+        return False
+    earlier, result = events
+    link = _CONTRAST.match(result)
+    if not link:
+        return False
+    # A missed wish is a contrast in its own right. For a completed
+    # attempt, require an explicit concession about a work constraint.
+    if not result.endswith('なかった。') and not (
+            result.startswith('それでも') and _WORK_PERIOD.fullmatch(earlier)):
+        return False
+    # Check the literal predicate after exactly one connective. A second
+    # pointer or a change of speaker cannot supply a missing participant.
+    attempt = result[link.end():]
+    if _RESULT.match(attempt) or not _same_attempt(wish, attempt):
+        return False
+    if memo != wish and not _wish_with_context(memo, attempt):
+        return False
+    # Distinct objects may share a verb (a different drink, for example).
+    # Two versions of the same event could instead be a correction.
+    event = _DISTINCT_EVENT.fullmatch(earlier)
+    if event:
+        first = event['object'].removeprefix('お')
+        target = obj.removeprefix('お')
+        return first not in target and target not in first
+    return bool(_WORK_PERIOD.fullmatch(earlier) or _ROUTINE_ACTIVITY.fullmatch(earlier[:-1]))
+
+
 def _matching_outcome(memo, action):
     """Keep a unique outcome and any necessary context, without inferring why it happened."""
     from piece_v2_expression import _DEPENDENT_START
@@ -261,6 +296,8 @@ def _matching_outcome(memo, action):
     # missing direct object (e.g. 読んだ) as evidence of which one it was.
     if not desire[0] and desire[1] not in ('寝', '帰', '休', '歩', '眠'):
         return None
+    if desire[0] and _contrasted_outcome(memo, wish, desire[0], events):
+        return action
     matches = [i for i, event in enumerate(events) if _same_attempt(wish, event)]
     if len(matches) != 1:
         return None

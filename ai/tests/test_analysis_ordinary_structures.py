@@ -3390,7 +3390,12 @@ def test_support_background_different_reasons_do_not_create_a_common_purpose():
     ('私は講演会に出席しませんでした', '出席しなかった'),
     ('私は説明会に参加できなかった', None),
     ('私は演奏会に参加することにした', None),
-    ('私は水泳教室に申し込んだ', None),
+    # Registration is a completed choice in its own right. It is not attendance.
+    ('私は水泳教室に申し込んだ', '申し込んだ'),
+    ('私は水泳教室に申し込まなかった', '申し込まなかった'),
+    ('私は水泳教室に申し込めなかった', None),
+    ('私は水泳教室に申し込むつもりだった', None),
+    ('友人は水泳教室に申し込んだ', None),
     ('私は講演会に行った', None),
     ('私はその教室に参加した', None),
     ('私は同僚が水泳教室に参加したと聞いた', None),
