@@ -15,7 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import decides_for_someone, shared_windows
+from .if_choice_commitments import decides_for_someone, express_limits, shared_windows, ungrounded_report
 from .if_choice_setting import situated_choices
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
@@ -3129,6 +3129,8 @@ def _realize_model_set(prepared, response, packet):
     optional_voice = _leaves_speaking_optional(limits)
     commitments = tuple(shared_windows(limits))
     occupied = None
+    explicit = tuple(express_limits(limits))
+    conflict = None
     reserved = tuple(_reserved_time(limits))
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
     if two_sentences and (_IF_SHARED_TIME in instruction or _IF_TIME_TOGETHER in instruction):
@@ -3397,6 +3399,12 @@ def _realize_model_set(prepared, response, packet):
                         re.search(r'^(?:最小限|最低限)の自分$|(?:発言|発表)の義務を(?:完全に)?撤廃', part)
                         and part not in supplied_text for part in proposed_words)):
                     invalid_ai_choice = True
+                if explicit and ungrounded_report(request.branch_intent.text, limits,
+                                                  '。'.join([*proposed_words, *frictions, *factors])):
+                    conflict = '名前を出さずに伝えられるのは、どんなことですか？'
+                for pattern, prompt in explicit:
+                    if any(pattern.search(word) for word in proposed_words):
+                        conflict = prompt
                 for window in commitments:
                     if any(window.overlaps(word) for word in proposed_words):
                         occupied = window
@@ -3439,6 +3447,8 @@ def _realize_model_set(prepared, response, packet):
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')
+    if conflict is not None:
+        return _pending(request, 'analysis_if_choices_required', conflict)
     if occupied is not None:
         return _pending(request, 'analysis_if_choices_required', occupied.question)
     if forced_reply:

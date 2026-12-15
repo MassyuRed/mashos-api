@@ -4390,7 +4390,15 @@ def _receive_open_setting(original, visible, *, before_question):
     received = _decision_reception(original, memo, action, before_question=before_question)
     if received:
         return received
-    from .emlis_question import open_experience
+    from .emlis_question import _ASKED_TO_SPEAK, open_experience
+    # Silence does not tell us whether the writer wanted to speak or
+    # chose not to. Keep the selected emotion without inferring either.
+    if not before_question and _ASKED_TO_SPEAK.fullmatch(memo) and re.fullmatch(
+            r'(?:その場では|そのときは|その時は)?黙って(?:いた|いました|た)', action):
+        thought = _decision_feeling(original)
+        if thought:
+            event = memo.replace('ました', 'た')
+            return f'{event}とき、黙っていたのですね。{thought}も、Emlisに伝わりました。'
     experience = open_experience(memo, action)
     if experience and not before_question:
         return experience.observation
@@ -9076,6 +9084,11 @@ def _open_experience_response(scene, answer):
         return scene.observation + 'このことについては、ここで伺うのを終わりにします。'
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
+    if scene.feeling.startswith('まだ') and scene.pending:
+        delay = re.fullmatch(r'((?:返事をするのを|返信するのを)?忘れていた|(?:まだ)?予定が(?:分からなかった|わからなかった)|'
+                             r'時間がなかった|忙しかった)から(?:です)?', words)
+        if delay:
+            return f'{scene.subject}のですね。{scene.feeling}のは、{delay[1]}からなのですね。'
     if scene.pending:
         plan = re.fullmatch(r'((?:先約|予定|別の予定|前からの約束|ほかの予定|ほかの約束)がある|翌朝が早い)'
                             r'(?:から)?(?:です)?', words)
@@ -9083,6 +9096,17 @@ def _open_experience_response(scene, answer):
             return f'{scene.observation}{plan[1]}ことも、気になっているのですね。'
         if re.fullmatch(r'(?:予定|約束|時間|日程)が重なるか気になって(?:います|いる)', words):
             return scene.observation + words.replace('います', 'いる') + 'のですね。'
+    if scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
+                                '返せなかった', '黙ってしまった')):
+        worry = re.fullmatch(r'((?:反対|否定|批判|誤解)されたらどうしよう|どう思われるだろう)'
+                             r'と(思った|考えた|思いました|考えました)(から)?(?:です)?', words)
+        if worry:
+            verb = worry[2].replace('思いました', '思った').replace('考えました', '考えた')
+            if worry[3]:
+                return f'{scene.subject}ときに{scene.feeling}のは、「{worry[1]}」と{verb}からなのですね。'
+            return scene.observation + f'そのとき、「{worry[1]}」と{verb}のですね。'
+        if re.fullmatch(r'何も(?:考えられ|浮かば|思いつか)(?:なかった|ませんでした)(?:です)?', words):
+            return scene.observation + words.removesuffix('です').replace('ませんでした', 'なかった') + 'と伺いました。'
     detail = re.fullmatch(r'((?:友達ができる|[^、，,はがも]{2,42})か(?:どうか)?)(?:が)?(心配|不安)(?:です|だ)?', words)
     if detail and not scene.pending:
         if scene.feeling.endswith(('こわい', '怖い')):

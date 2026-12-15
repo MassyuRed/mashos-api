@@ -491,7 +491,7 @@ def _scene_reason_comparison(actions, thoughts):
 
 def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False):
     """Read both requests again before describing or displaying either reply."""
-    from .ordinary_choice_evidence import _request_reply, _CONSIDERED_OPTION, _FORECAST, _invitation_choice
+    from .ordinary_choice_evidence import _request_reply, _CONSIDERED_OPTION, _FORECAST, _invitation_choice, _RESPONSE_THOUGHT
 
     pair = [_request_reply(t, a, invitation=invitation) for t, a in zip(thoughts, actions, strict=True)]
     if not all(pair):
@@ -589,6 +589,13 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
                                    r'(?:が(?:あった|入っていた)|を(?:守り|優先し|大切にし)たかった)', r.thought) for r in pair)):
             lead = events[0] + ('とき、予定の違いで選択が分かれました。' if invitation else 'とき、予定の違いで返事が分かれました。')
         detail = lead + contrast.join(details)
+        # Keep a stated duty or expectation inside the person's own words.
+        # A repeated answer can conceal two different decision points.
+        if (not invitation and repeated and same_event and x.link and y.link
+                and not (x.considered or y.considered or x.modifier or y.modifier)
+                and any(_RESPONSE_THOUGHT.fullmatch(r.thought) for r in pair)):
+            detail = (f'{events[0]}二つの場面で、どちらも{x.forms[1]}。'
+                      f'同じ返事でも、理由は「{x.thought}」と「{y.thought}」でした。')
     if len(criterion) > 160 or max(len(description), len(detail)) > 360:
         return None
     return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, contexts=contexts)
@@ -596,10 +603,11 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
 
 def _support_background_sentence(text):
     # Restricted to the complete state predicates admitted by _support_background.
-    for suffix, ending in (('と思った', 'と思いました'), ('と考えた', 'と考えました')):
+    for suffix, ending in (('と思った', 'と思いました'), ('と考えた', 'と考えました'), ('と感じた', 'と感じました')):
         if text.endswith(suffix):
             return f'「{text.removesuffix(suffix)}」{ending}。'
-    for suffix, ending in (('があった', 'がありました'),
+    for suffix, ending in (('そうになかった', 'そうにありませんでした'),
+                           ('があまりなかった', 'があまりありませんでした'), ('があった', 'がありました'),
                            ('がなかった', 'がありませんでした'), ('だった', 'でした')):
         if text.endswith(suffix):
             return text.removesuffix(suffix) + ending + '。'
@@ -668,16 +676,20 @@ def _support_comparison(actions, thoughts):
     description = criterion + '一方、' + summaries[1]
     detail = lead + '一方、'.join(details)
     if shared:
-        common = (f'どちらでも、目的を「{x.thought}」と書いています。' if purpose else
-                  f'どちらも「{x.thought}」と同じ理由を挙げています。')
+        if x.link == 'たくて':
+            common = f'どちらも、{x.thought[:-3]}たいという思いから選んだ行動です。'
+        elif x.link == 'ために':
+            common = f'どちらも、{x.thought[:-1]}です。'
+        elif purpose:
+            common = f'どちらの場面でも「{x.thought}」と考えて行動しました。'
+        else:
+            common = f'どちらも「{x.thought}」と同じ理由を挙げています。'
         if with_background and all(r.background for r in steps):
             # Put the shared reason next to both actions. The earlier context
             # is reported independently, never joined with ので or から.
             actions_line = f'{x.scene}{x.forms[1][:-3]}、{y.scene}{y.forms[1]}。'
             if x.thought.endswith('たかった'):
                 common = f'進め方は違っても、どちらにも「{x.thought}」という思いがありました。'
-            elif x.link == 'ために':
-                common = f'どちらも、{x.thought[:-1]}です。'
             notes = [r.scene + _support_background_sentence(r.background) for r in steps]
             detail = actions_line + common + '一方、'.join(notes)
         else:

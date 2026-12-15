@@ -2467,6 +2467,23 @@ _WEIGHING_REPLY = re.compile(
     r'(?:まだ)?(?P<state>迷って|悩んで)(?:いる|います|る|ます)')
 
 
+# "Not yet" reports the state of the reply. It does not imply weighing
+# options, deciding to wait, or telling the other person to wait.
+_NO_REPLY_YET = re.compile(
+    _DECISION_SELF + r'まだ(?P<noun>返事|返信|返答|回答)(?:(?:を|は)?して|(?:が|は)?(?P<unable>できて))'
+    r'(?:いない|いません|ない|ません)')
+_INVITED = re.compile(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outing>{_OUTING})に)?誘われ(?:た|ました)')
+_ASKED_TO_REPLY = re.compile(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)')
+_ASKED_TO_SPEAK = re.compile(
+    _DECISION_SELF + _REQUEST_DATE +
+    rf'(?:(?:会議|授業|面談|打ち合わせ|ミーティング)で(?:{_ADDRESSEE}(?:に|から))?|{_ADDRESSEE}(?:に|から))'
+    r'(?:(?:意見|考え|理由|感想|希望|気持ち|本音)を(?:求められ|聞かれ|尋ねられ)|質問され|注意され|叱られ|怒られ)(?:た|ました)')
+_UNABLE_TO_SPEAK = re.compile(
+    _DECISION_SELF + r'(?P<then>その場では|そのときは|その時は|結局)?[、，,]?'
+    r'(?P<act>(?:何も|なんにも|うまく|上手く)?(?:言え|話せ|答えられ|伝えられ|返せ)(?:なかった|ませんでした)'
+    r'|黙って(?:しまった|しまいました))')
+
+
 class OpenExperience(NamedTuple):
     prompt: str
     observation: str
@@ -2521,9 +2538,25 @@ def open_experience(memo, action):
         feeling = degree + mood
         return OpenExperience(f"「{named['topic']}」について、{question}",
                               f"{named['topic']}{link}{feeling}のですね。", named['topic'], feeling)
+    if unsaid := _UNABLE_TO_SPEAK.fullmatch(action):
+        if not _ASKED_TO_SPEAK.fullmatch(memo):
+            return None
+        event = memo.replace('ました', 'た')
+        response = (unsaid['then'] or '') + unsaid['act'].replace('ませんでした', 'なかった').replace('ました', 'た')
+        context = f'{event[:-1]}て、{response}'
+        return OpenExperience(f'{context}とき、どんなことが頭に浮かびましたか？',
+                              f'{context}のですね。', event, response)
+    if missing := _NO_REPLY_YET.fullmatch(action):
+        if (not (_INVITED.fullmatch(memo) or _ASKED_TO_REPLY.fullmatch(memo))
+                or re.search(r'何|誰|仮定|伝聞', memo)):
+            return None
+        event = memo.replace('ました', 'た')
+        response = 'まだ' + missing['noun'] + ('ができていない' if missing['unable'] else 'をしていない')
+        context = f'{event[:-1]}て、{response}のですね。'
+        return OpenExperience(context + '何か気になっていることはありますか？', context, event, response, True)
     if weighing := _WEIGHING_REPLY.fullmatch(action):
-        invitation = re.fullmatch(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outing>{_OUTING})に)?誘われ(?:た|ました)', memo)
-        request = re.fullmatch(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)', memo)
+        invitation = _INVITED.fullmatch(memo)
+        request = _ASKED_TO_REPLY.fullmatch(memo)
         if not ((invitation and not weighing['option'].startswith(('引き受け', '断')))
                 or (request and weighing['option'].startswith(('引き受け', '断')))):
             return None

@@ -1358,6 +1358,20 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "change_place", "outcome"): "毎日にどんな変化があれば、新しい場所を選んでよかったと思えそうですか？",
     ("これからのこと", "change_habits", "boundary"): "新しい暮らしでも、無理なく続けられそうな習慣はいくつありますか？",
     ("これからのこと", "change_habits", "outcome"): "毎日にどんな変化があれば、その習慣を続けてよかったと思えますか？",
+    ("人間関係", "distance", "priority"): "無理なく会い続けるには、何を目安に会う間隔を決めますか？",
+    ("人間関係", "farewell", "priority"): "引っ越し前に一緒に過ごせるなら、どんな時間を大切にしたいですか？",
+    ("人間関係", "farewell", "cue"): "引っ越し後の連絡の取り方について、相手に何を聞きたいですか？",
+    ("自分の価値観", "change_mind", "change"): "どんなきっかけがあれば、これまでの意見を変えますか？",
+    ("自分の価値観", "outside_expectations", "priority"): "周りの期待と自分の希望のどちらを優先するか、何が決め手になりますか？",
+    ("自分の価値観", "useful_gift", "cue"): "相手がふだん必要としているものについて、事前に何を確かめますか？",
+    ("仕事・学び", "teach", "boundary"): "最初にどこまで説明するか、何を目安にしますか？",
+    ("仕事・学び", "collaboration", "priority"): "誰が何を担当するか、何を基準に決めますか？",
+    ("仕事・学び", "collaboration", "boundary"): "自分が無理なく引き受けられるのは、どこまでですか？",
+    ("日々の過ごし方", "free_morning", "change"): "朝の過ごし方を途中で変えたくなるのは、どんなときですか？",
+    ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
+    ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
+    ("これからのこと", "route_change", "change"): "何をきっかけに、別の方法に切り替えますか？",
+    ("これからのこと", "milestone", "cue"): "区切りを決める前に、今の進み具合や残りの作業について何を確かめますか？",
 }
 
 
@@ -1587,6 +1601,16 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("これからのこと", "change_place", "outcome"),
     ("これからのこと", "change_habits", "boundary"),
     ("これからのこと", "change_habits", "outcome"),
+    ("人間関係", "distance", "priority"),
+    ("人間関係", "farewell", "priority"),
+    ("自分の価値観", "change_mind", "change"),
+    ("自分の価値観", "outside_expectations", "priority"),
+    ("自分の価値観", "useful_gift", "cue"),
+    ("仕事・学び", "collaboration", "priority"),
+    ("仕事・学び", "collaboration", "boundary"),
+    ("日々の過ごし方", "short_day", "boundary"),
+    ("これからのこと", "community", "boundary"),
+    ("これからのこと", "route_change", "change"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

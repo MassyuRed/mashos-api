@@ -903,8 +903,22 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      'この前、私は水泳教室に参加しなかった。時間に余裕がなかったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は水泳教室に参加した／時間に余裕がなかった → 私は水泳教室に参加しなかった'),
+    ('これからのこと', 'community', 'ひと月に何回くらいまでなら、無理なく参加できそうですか？',
+     '無理なく参加できるのは、月に何回くらいまでですか？', '読書会に申し込んだ',
+     '申し込んだのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は読書会に申し込まなかった。',
+     '私は読書会に申し込んだ。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は読書会に申し込んだ／時間に余裕がなかった → 私は読書会に申し込まなかった'),
+    ('これからのこと', 'community', 'ひと月に何回くらいまでなら、無理なく参加できそうですか？',
+     '無理なく参加できるのは、月に何回くらいまでですか？', '発表会に応募できなかった',
+     'そのとき、どんな事情で応募できなかったのですか？',
+     '先月、時間に余裕があったので、私は発表会に応募した。',
+     'この前、私は発表会に応募しなかった。時間に余裕がなかったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は発表会に応募した／時間に余裕がなかった → 私は発表会に応募しなかった'),
 ], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
-        'wanted_swap', 'class_participation'])
+        'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -966,6 +980,10 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         assert node['evidence_refs'][0]['literal_sha256'] == hashlib.sha256(evidence.encode()).hexdigest()
     private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
     text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
+    if scene == 'community':
+        event = '読書会に申し込む' if '読書会' in quote else '発表会に応募する'
+        assert event in text and event in axis['title']
+        assert '参加した' not in text + str(graph) and '参加しなかった' not in text + str(graph)
     rid = call('analysis_cumulative_commit', p_guard=snapshot['guard'], p_artifact_id=artifact.artifact_id,
                p_private_evidence=private, p_projection=graph, p_text=text,
                p_start=snapshot['period_start'], p_end=snapshot['period_end'])
@@ -979,6 +997,29 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
     if passages:
         assert '次は' not in str(graph) and '次は' not in text
         assert '来月も' not in str(graph) and '来月も' not in text
+
+
+@pytest.mark.parametrize('other', [
+    '私は水泳教室に参加しなかった。',  # Attendance is not registration.
+    '私は水泳教室に応募しなかった。',  # The writer used another verb.
+    '私は水泳教室に申し込めなかった。',
+    '私は水泳教室に申し込まないつもりだった。',
+    '妹は水泳教室に申し込まなかった。',
+    '私は書道教室に申し込まなかった。',
+])
+def test_registration_and_participation_are_not_the_same_choice(other):
+    snapshot = source_snapshot(4, tier='premium')
+    first = '先月、時間に余裕があったので、私は水泳教室に申し込んだ。'
+    second = f'この前、{other}時間に余裕がなかったからです。'
+    _as_answer(snapshot['members'][0], first, '新しい集まりに参加するとしたら、何を大切にしますか？')
+    record = snapshot['members'][1]
+    _as_answer(record, second, '「水泳教室に申し込まなかった」と書いていましたが、そのとき、どんな事情で申し込まなかったのですか？')
+    record['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert not graph['overview']['primary_structures'] and not graph['edges']
 
 
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):

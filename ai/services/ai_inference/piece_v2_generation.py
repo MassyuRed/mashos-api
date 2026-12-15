@@ -1207,7 +1207,7 @@ def _separate_diary_action(source, memo, action, arguments):
         if (not body or any(argument in body for argument in arguments)
                 or _shares_diary_term(memo, body) or _shares_diary_term(body, memo)):
             return False
-        if (_SHORT_INTRANSITIVE.fullmatch(body) or _ACTION_FINITE.fullmatch(body)
+        if (_ROUTINE_ERRAND.fullmatch(event) or _SHORT_INTRANSITIVE.fullmatch(body) or _ACTION_FINITE.fullmatch(body)
                 or (_DIARY_INFLECTION.fullmatch(body) and body.endswith(('た', 'んだ')))):
             continue
         if (_ACTION_WITH_SURU.fullmatch(body)
@@ -1441,7 +1441,8 @@ def _personal_reflection_source(source):
         return False
     words = parts[0].strip().removesuffix('。')
     return fields[0][0] == 'memo' and (_complete_personal_reflection(words)
-        or (len(fields) == 2 and _verbatim_reflection(words))
+        or (len(fields) == 2 and (_verbatim_reflection(words)
+            or _dated_diary_beside_routine(parts[0], parts[1])))
         or (len(fields) == 1 and (bool(_DEICTIC_WISH.fullmatch(words)) or _unsettled_doubt(words)
                                   or _written_self_question(words) or _negative_regret(words)
                                   or _retained_reappraisal(words)
@@ -1954,7 +1955,11 @@ def _intact_diary_thought(words):
         predicate = before[_DIARY_CLAUSE_START.match(before).end():]
         if not (_verbatim_diary_clause(before) or re.fullmatch(_DIARY_CAPABILITY + 'なかった', predicate)):
             return False
-    return bool(_DIARY_PROSPECT.fullmatch(after[_DIARY_CLAUSE_START.match(after).end():]))
+    # 少しずつ describes the pace of the prospect. Stripping only 少し
+    # as a degree leaves a spurious fragment at the start of the verb.
+    pace = re.match(_DIARY_SPEED + r'(?:前に)?', after)
+    return bool(_DIARY_PROSPECT.fullmatch(after[_DIARY_CLAUSE_START.match(after).end():])
+                or (pace and _DIARY_PROSPECT.fullmatch(after[pace.end():])))
 
 
 def _verbatim_diary_clause(words):
@@ -2293,6 +2298,44 @@ def _recalled_and_current_state(text):
                 and re.fullmatch(r'(?:今でも|今も|今は)、?' + _SHORT_MEMO_STATE_PREDICATE, current))
 
 
+# The writer can refer to an earlier time without identifying a past event.
+# Beside such a thought, allow only a separately timed, completed routine.
+# An undated event, decision, interaction or change may supply its context.
+_ROUTINE_TIME = (rf'(?:(?:今日|昨日)(?:の|は|も)?、?)?'
+                 rf'(?:{_ACTION_CLOCK}(?:から(?:{_ACTION_CLOCK}まで)?|まで|[にはも])|'
+                 r'(?:(?:仕事|学校|会社|買い物)の)?帰り(?:道)?に|帰宅後に)、?')
+_ROUTINE_ERRAND = re.compile(
+    _ROUTINE_TIME + r'(?:(?:スーパー|コンビニ|商店街|近所の店)で)?'
+    r'(?:買い物(?:を)?し(?:た|ました)|(?:[一-龥々ァ-ヴー]{1,12})を買(?:った|いました))')
+_ROUTINE_ACTIVITY = re.compile(
+    _ROUTINE_TIME + r'(?:ずっと|しばらく|少し|ゆっくり)?'
+    r'(?:働(?:いた|きました)|(?:散歩|掃除|洗濯|仕事|料理)(?:を)?し(?:た|ました))')
+
+
+def _dated_diary_beside_routine(memo, action):
+    """An exact time reference may remain unnamed. Do not supply its referent."""
+    if not memo.endswith('。') or not action.endswith('。'):
+        return False
+    event = action[:-1]
+    if not (_ROUTINE_ACTIVITY.fullmatch(event) or _ROUTINE_ERRAND.fullmatch(event)):
+        return False
+    lines = [part.strip() for part in memo[:-1].split('。')]
+    if not lines or not _diary_voice_allowed(lines[0]):
+        return False
+    if len(lines) == 2 and _recalled_and_current_state(memo):
+        return True
+    if len(lines) == 1 and _DIARY_UNSPOKEN_STATE.fullmatch(lines[0]):
+        return True
+    if not _since_then_impression(lines[0]):
+        return False
+    # Only independent feelings may follow the qualified impression.
+    for line in lines[1:]:
+        link = _DIARY_CONNECTOR.match(line)
+        if not _DIARY_OWN_STATE.fullmatch(line[link.end():] if link else line):
+            return False
+    return True
+
+
 def _diary_with_time_or_place(words):
     # Bind the apparent pointer only to the self-contained sentence that
     # licenses it. Never borrow a place or an earlier event from an action.
@@ -2385,6 +2428,9 @@ def _verbatim_diary_lines(units, *, separate_action=False):
     if len(lines) == 3:
         return bool(_DIARY_OWN_STATE.fullmatch(first)
                     and _SHORT_MEMO_INTENTION.fullmatch(second) and _DIARY_SIGN_OFF.fullmatch(lines[2]))
+    if (_DIARY_OWN_STATE.fullmatch(first)
+            and re.fullmatch(r'そろそろ' + _PLAN_VERB + r'(?:かな[あぁ]?)?', second)):
+        return True
     if _DIARY_PACE_PERMISSION.fullmatch(first) or _DIARY_CALM_INTENT.fullmatch(first):
         return bool(_DIARY_PACE_PERMISSION.fullmatch(second) or _DIARY_PACE_RESOLUTION.fullmatch(second)
                     or _DIARY_CALM_INTENT.fullmatch(second))
@@ -2393,6 +2439,9 @@ def _verbatim_diary_lines(units, *, separate_action=False):
     if _DIARY_SIGN_OFF.fullmatch(second):
         return any(form.fullmatch(first) for form in (
             _DIARY_OWN_STATE, _DIARY_DAY_END, _DIARY_DAILY_EFFORT, _DIARY_NEW_DAY, _SHORT_MEMO_THANKS))
+    if (re.fullmatch(r'今日[はも]、?もう(?:いい|良い)かな[あぁ]?', first)
+            and re.fullmatch(r'(?:また)?明日(?:は|も)?、?(?:また)?(?:頑張ろう|がんばろう|やってみよう)', second)):
+        return True
     if _DIARY_SIGN_OFF.fullmatch(first) or re.fullmatch(r'今日[はも]ここまで', first):
         return bool(re.fullmatch(r'(?:続きは|また)(?:明日|来週|今度)', second)
                     or _DIARY_NEW_DAY.fullmatch(second))
@@ -2687,7 +2736,8 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             if not action and selected == source.original_text and _verbatim_diary_lines(units):
                 single = units
             elif (action and selected == parts[0] and all(u.endswith(('。', '！', '!')) for u in units)
-                  and (_verbatim_diary_lines(units, separate_action=True) or _diary_company_wish(selected))
+                  and (_verbatim_diary_lines(units, separate_action=True) or _diary_company_wish(selected)
+                       or _dated_diary_beside_routine(selected, action))
                   and _separate_diary_action(source, selected, action, tuple(u[:-1] for u in units))):
                 # A date in the other field is not a reason to discard a
                 # complete diary. Check every event against the whole memo.

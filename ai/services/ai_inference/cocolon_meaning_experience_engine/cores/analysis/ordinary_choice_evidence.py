@@ -962,6 +962,24 @@ _REQUEST_CIRCUMSTANCE = re.compile(
     r'が(?:あった|なかった|足りなかった|ありました|ありませんでした))')
 
 
+# A role-based thought is the writer's stated reason for this response.
+# It neither establishes a duty nor establishes what the requester expects.
+# Keep the full judgment including its evidential ending in both branches.
+_RESPONSE_ROLE = r'(?:部下|先輩|後輩|同僚|担当者|責任者|リーダー|上司|新人|親|長男|長女)'
+_RESPONSE_DUTY = r'(?:役目|役割|責任|仕事|務め)'
+_RESPONSE_ACT = r'(?:応じる|引き受ける|手伝う|協力する|やる|対応する|応える)'
+_RESPONSE_THOUGHT = re.compile(
+    rf'(?:(?:{_RESPONSE_ROLE}(?:なら|だから|として|なので)(?:自分が)?(?:すぐに?|まず)?'
+    rf'(?:{_RESPONSE_ACT}(?:べきだ|ものだ|のが当然だ)|断れない|応えたい)|'
+    rf'(?:{_SELF_REFERENCE}が)?{_RESPONSE_ACT}(?:べきだ|(?:こと|の)が{_SELF_REFERENCE}の{_RESPONSE_DUTY}だ)|'
+    rf'{_SELF_REFERENCE}の{_RESPONSE_DUTY}だ|'
+    rf'(?:{_RESPONSE_ROLE}|先生|店長|課長|部長)の(?:頼み|お願い|依頼)は断れない|'
+    rf'(?:今の)?{_SELF_REFERENCE}なら(?:できる|やれる)|(?:いい|良い|よい)経験になる)'
+    r'と(?:思った|考えた|感じた)|'
+    r'(?:以前|前|ずっと前)から(?:その仕事に)?興味があった|'
+    r'自分から(?:一度)?(?:やって|挑戦して|引き受けて)みたかった)')
+
+
 # 「友人に誘われた」 does not name an activity. Keep the inviter and
 # activity in separate slots, and do not borrow either from another entry.
 _INVITATION_EDGE = '誘われたときの選択'
@@ -1056,6 +1074,7 @@ def _request_reply(context, action, *, invitation=False):
             prior, reason = parts[:2]
         elif not ((parts and not parts[0] and parts[2] == bool(link))
                 or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
+                or not invitation and link and _RESPONSE_THOUGHT.fullmatch(reason)
                 or invitation and _INVITATION_SCHEDULE.fullmatch(reason)
                 or _FORECAST.fullmatch(reason)
                 or (not considered and _CONSIDERED_OPTION.fullmatch(reason))
@@ -1115,7 +1134,11 @@ _SUPPORT_CIRCUMSTANCE = re.compile(
     r'(?:助け|手助け|協力|人手|確認)が必要だった|責任が重かった|'
     r'(?:ミス|間違い|失敗|手戻り|納期|締め?切り?)が(?:不安|心配)だった|'
     r'(?:間違え|失敗し)たくなかった|(?:分からない|わからない)ことがあった|'
-    r'(?:一人|ひとり|自分だけ)では(?:無理だ|間に合わない|難しい)と(?:思った|考えた)')
+    r'(?:一人|ひとり|自分だけ)(?:では|じゃ|だと)(?:無理だ|間に合わない|難しい)'
+    r'(?:かもしれない)?と(?:思った|考えた|感じた)|'
+    r'(?:一人|ひとり|自分だけ)(?:では|じゃ|だと)間に合いそうになかった|'
+    r'あまり(?:時間|余裕|時間に余裕)がなかった|'
+    r'(?:時間|余裕|時間に余裕)があまりなかった|時間にあまり余裕がなかった')
 
 
 def _support_separator(context):

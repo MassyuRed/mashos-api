@@ -3792,8 +3792,11 @@ def _read_choice_clauses(condition, action, *, causal, attendance=False):
         # Participation is a completed act, distinct from an application,
         # visiting the venue, or the intent to attend. Never infer it from
         # an activity named in the question.
-        from .ordinary_choice_evidence import _ATTENDANCE
-        if event := _ATTENDANCE.fullmatch(action[actor.end():]):
+        from .ordinary_choice_evidence import _ATTENDANCE, _NAMED_ACTIVITY
+        written = action[actor.end():]
+        if application := re.fullmatch(rf'{_NAMED_ACTIVITY}に({_APPLICATION_ENDING})', written):
+            return condition, action, _APPLICATION_FORMS[application[1]], ''
+        if event := _ATTENDANCE.fullmatch(written):
             stem = event['verb'] + 'し'
             endings = ('た', 'ました') if event['ending'] in ('た', 'ました') else ('なかった', 'ませんでした')
             return condition, action, tuple(stem + suffix for suffix in endings), ''
@@ -4324,12 +4327,22 @@ def _v3_read_witnessed_role_scope(prepared, material, nodes, edges, retained, *,
     return axes
 
 
+# Only compare applications with applications. Never infer attendance,
+# acceptance or a later intention from registering or applying.
+_APPLICATION_OUTCOMES = (
+    ('申し込んだ', '申し込みました'), ('申し込まなかった', '申し込みませんでした'),
+    ('応募した', '応募しました'), ('応募しなかった', '応募しませんでした'),
+)
+_APPLICATION_FORMS = {word: pair for pair in _APPLICATION_OUTCOMES for word in pair}
+_APPLICATION_ENDING = '|'.join(_APPLICATION_FORMS)
 _COMPARED_CHOICE_FORMS = (
     ('引き受けた', ('断った', '引き受けなかった'), '引き受ける'),
     ('買った', ('買わなかった', '見送った'), '買う'),
     ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
     ('参加した', ('参加しなかった',), '参加する'),
     ('出席した', ('出席しなかった',), '出席する'),
+    ('申し込んだ', ('申し込まなかった',), '申し込む'),
+    ('応募した', ('応募しなかった',), '応募する'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'
@@ -4473,7 +4486,7 @@ def _original_choice_condition(quote):
 
 
 def _choice_particle(verb):
-    return 'に' if verb in ('参加する', '出席する') else 'を'
+    return 'に' if verb in ('参加する', '出席する', '申し込む', '応募する') else 'を'
 
 
 def _named_choice_object(choice):
@@ -4481,7 +4494,7 @@ def _named_choice_object(choice):
     condition, action, forms, _ = choice
     form = next((value for value in forms if action.endswith(value)), '')
     bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
-    particle = 'に' if form.startswith(('参加し', '出席し')) else 'を'
+    particle = 'に' if form.startswith(('参加し', '出席し', '申し込', '応募し')) else 'を'
     if not form or not bare[:-len(form)].endswith(particle):
         return None
     target = bare[:-len(form) - 1]

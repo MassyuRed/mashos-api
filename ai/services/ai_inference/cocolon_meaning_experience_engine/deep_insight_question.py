@@ -765,6 +765,46 @@ _PENDING_REPLY = re.compile(
     r"(?P<hold>保留(?:に?して(?:いる|る|います)|中(?:です)?))|"
     r"(?P<wait>待ってもらって(?:いる|る|います))|して(?:いない|ない|いません))"
     r"|[がはも]?(?:まだ)?(?P<unable>でき(?:ていない|てない|ていません|ない|ません)))\Z")
+# Distinguish decisions, arrangements and outcomes. A past grammatical
+# ending alone does not say that the writer chose to cause the event.
+_RECORD_EVENT = re.compile(
+    r"(?P<assigned>ことにな(?:った|りました))|"
+    r"(?P<plan>(?:る|う|く|ぐ|す|む|ぶ|つ|ぬ)予定(?:だった|でした|です|だ)?)|"
+    r"(?P<pending>連絡|申し込み|申請|予約|応募)(?:を|は|も)?(?:まだ)?してい?(?:ない|ません)|"
+    r"(?P<forget>し忘れ|するのを忘れ|返事を忘れ)(?:た|ました|てい?(?:た|ました))|"
+    r"(?P<miss>間に合わなかった|間に合いませんでした)|"
+    r"(?P<on_time>間に合った|間に合いました)|"
+    r"(?P<failure>失敗し(?:てしまっ|てしまい)?(?:た|ました))|"
+    r"(?P<apply>申し込(?:んだ|みました))|"
+    r"(?P<activity>参加|出席|応募|出場)(?P<did>し(?:た|ました)|でき(?:た|ました))")
+_RECORD_EVENT_END = re.compile(r"(?:" + _RECORD_EVENT.pattern + r")\Z")
+
+
+def _event_question(quote):
+    event = _RECORD_EVENT_END.search(quote)
+    if not event:
+        return None
+    if event["assigned"]:
+        return "どんな経緯で、そうすることになったのですか？"
+    if event["plan"]:
+        return "どんな経緯で、その予定になったのですか？"
+    if event["pending"]:
+        return f"まだ{event['pending']}をしていないのは、どんな事情からですか？"
+    if event["forget"]:
+        return "忘れてしまったとき、どんな状況でしたか？"
+    if event["miss"]:
+        return "どんな事情で間に合わなかったのですか？"
+    if event["on_time"]:
+        return "間に合ったのは、何が大きかったですか？"
+    if event["failure"]:
+        return "そのとき、どんなことがうまくいかなかったのですか？"
+    if event["apply"]:
+        return "申し込んだのは、どんな理由からですか？"
+    if event["did"].startswith("でき"):
+        return f"{event['activity']}できたのは、何がきっかけでしたか？"
+    return f"{event['activity']}したのは、どんな理由からですか？"
+
+
 _LIMITED_TIMING = re.compile(r"(その場では|すぐには|その日のうちには)(?:[^、，,]{1,24}[をに])?\Z")
 # Not doing something is distinct from being unable to do it or deciding
 # against it. In particular, 断らなかった does not establish 引き受けた.
@@ -790,6 +830,8 @@ def _recorded_choice_question(anchor):
         return None
     if not source_context_allows_finite_hints(anchor.quote):
         return None
+    if question := _event_question(anchor.quote):
+        return question
     if pending := _PENDING_REPLY.search(anchor.quote):
         reply = pending["reply"]
         if pending["hold"]:
@@ -836,6 +878,9 @@ def _stated_reason(anchor):
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
+    if (_RECORD_EVENT_END.search(anchor.quote) or _DIFFICULTY_END.search(anchor.quote)) and re.search(
+            r"忙しくて|間に合わなくて|都合が(?:合わず|つかず)|余裕がなくて|時間がなくて|体調が悪くて", prefix + anchor.quote):
+        return True
     if _NOT_DONE_END.search(anchor.quote) and re.search(r"(?:ので|だから|たくなくて|なくて|たため)", prefix + anchor.quote):
         return True
     if (reflection := _REFLECTION_END.search(anchor.quote)) and reflection["wish"]:
@@ -844,7 +889,7 @@ def _stated_reason(anchor):
                      prefix + anchor.quote[:reflection.start()]):
             return True
     if ((_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
-         or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
+         or _PENDING_REPLY.search(anchor.quote) or _RECORD_EVENT_END.search(anchor.quote) or _options_question(anchor.quote)
          or _REFLECTION_END.search(anchor.quote))
             and not suffix.strip()
             and _CHOICE_GROUND.search(prefix + anchor.quote)):
@@ -916,14 +961,14 @@ def _foreign_reason_anchor(anchor):
     # The invitation or request is the other person's act. A generic
     # reason question would ask the recipient to supply their motive.
     if _FOREIGN_ACTOR.match(anchor.quote) or re.search(
-            r"(?:誘われ|頼まれ|勧められ|褒められ|招待され|断られ)(?:た|ました)\Z", anchor.quote):
+            r"(?:誘われ|頼まれ|勧められ|薦められ|任され|褒められ|招待され|断られ)(?:た|ました)\Z", anchor.quote):
         return True
     # The quote may begin after the explicit subject in the same clause.
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
     choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
-              or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
+              or _PENDING_REPLY.search(anchor.quote) or _RECORD_EVENT_END.search(anchor.quote) or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote)
               or _UNWILLING_END.search(anchor.quote) or _WISH_END.search(anchor.quote))
@@ -1005,6 +1050,19 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     break
             if _REFLECTION_END.search(quote) and _state_reason_question(anchor) is None:
                 return "quote_unbound"
+            # Bind 申し込んだ / 参加した only after checking whether the
+            # same sentence ends in a wish, an arrangement or reported speech.
+            if prefix or tail:
+                event = _RECORD_EVENT_END.search(prefix + quote + tail)
+                if event and event.start() <= len(prefix + quote):
+                    anchor = _bind_anchor(selected, prefix + quote + tail)
+                    if anchor is None or _recorded_choice_question(anchor) is None:
+                        return "quote_unbound"
+                    quote, tail, prefix = anchor.quote, "", ""
+                elif (_RECORD_EVENT_END.search(prefix + quote) and tail
+                      and not (_WISH_END.search(quote + tail) or _UNWILLING_END.search(quote + tail)
+                               or _REGRET_END.search(quote + tail))):
+                    return "quote_unbound"
             # A choice can be attributed to someone else beyond a short clip.
             if (_PURCHASE_STATE.search(prefix + quote) or _PENDING_REPLY.search(prefix + quote) or
                     ((choice := _CHOICE_END.search(prefix + quote)) and
@@ -1140,7 +1198,7 @@ _DIFFICULTY_END = re.compile(
     r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
     r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
-    r"引き受けられ|予約でき|申し込め|楽しめ|"
+    r"引き受けられ|予約でき|申し込め|楽しめ|出席でき|応募でき|出場でき|受け入れられ|行け|"
     r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
@@ -1300,7 +1358,7 @@ def _state_reason_question(anchor):
         return "そう感じたきっかけは何でしたか？"
     if quote.endswith(("心配だ", "心配です", "不安だ", "不安です")):
         return "そう感じるようになったきっかけは何ですか？"
-    if quote.endswith(("つもりだった", "つもりでした", "つもりです", "つもりだ")):
+    if quote.endswith(("つもり", "つもりだった", "つもりでした", "つもりです", "つもりだ")):
         return "そうしようと考えたきっかけは何でしたか？"
     if quote.endswith(("ことにした", "ことにしました")):
         return "そう決めたのは、どんな理由からですか？"

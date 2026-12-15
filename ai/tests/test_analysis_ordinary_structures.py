@@ -1080,6 +1080,14 @@ SUPPORT_BACKGROUND = (
     ('職場では、一人では間に合わないと思った。期限に間に合わせたかったので', '同僚に相談した。'),
     ('自宅では、時間に余裕があった。期限に間に合わせたかったので', '一人で進めた。'),
 )
+SUPPORT_SPOKEN = (
+    ('職場では、一人じゃ間に合わないと思った。期限に間に合わせたかったので', '同僚に相談した。'),
+    ('自宅では、時間に余裕があった。期限に間に合わせたかったので', '一人で進めた。'),
+)
+REQUEST_ROLE = (
+    ('上司から会議の進行を頼まれた。部下ならすぐ応じるものだと思ったので', '引き受けた。'),
+    ('上司から会議の進行を頼まれた。一度やってみたかった仕事だったので', '引き受けた。'),
+)
 SUPPORT_AIM = (
     ('仕事では、期限に間に合わせたかったので', '同僚に手伝いを頼んだ。'),
     ('家では、期限に間に合わせたかったので', '自分でやった。'),
@@ -3426,3 +3434,85 @@ def test_support_background_preview_does_not_resolve_an_open_qualification():
     assert unit['unknowns'] and not paired()
     unit['unknowns'] = []
     assert paired()
+
+
+@pytest.mark.parametrize('reason', [
+    '部下ならすぐ応じるものだと思ったので', '自分の役目だと思ったから',
+    '自分が引き受けるべきだと思ったので', '部下だから断れないと思ったので', '上司の頼みは断れないと思ったので',
+    '引き受けるのが自分の役割だと思ったので', '担当者だから応えたいと思ったので',
+])
+def test_matching_request_and_reply_can_hide_a_different_reason(reason):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import _request_comparison
+
+    notes = (('上司から会議の進行を頼まれた。' + reason, '引き受けた。'), REQUEST_ROLE[1])
+    pair = _request_comparison([a[:-1] for _, a in notes], [m for m, _ in notes])
+    assert '同じ返事でも、理由は' in pair['detail']
+    for (thought, _), context in zip(notes, pair['contexts'], strict=True):
+        exact = thought.split('。')[1][:-2]
+        assert exact in pair['description'] and '「' + exact + '」' in pair['detail']
+        assert context == ['選んだ理由', exact]
+
+
+@pytest.mark.parametrize('reason', [
+    '後輩が引き受けるべきだと思ったので', '部下ならすぐ応じるものだと言われたので',
+    '上司が自分の役目だと思ったので', '担当者なのに断れないと先輩が思ったので',
+    '自分の役割だとは思わなかったので', '自分の役割だと思ったと聞いたので',
+    '部下ならすぐ応じるものだと思ったけど違ったので',
+])
+def test_anothers_role_or_report_cannot_stand_in_for_a_personal_judgment(reason):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_choice_evidence import _request_reply
+
+    assert not _request_reply('上司から会議の進行を頼まれた。' + reason, '引き受けた')
+
+
+@pytest.mark.parametrize('background,spoken', [
+    ('一人じゃ間に合わないと思った', '「一人じゃ間に合わない」と思いました'),
+    ('ひとりでは難しいと感じた', '「ひとりでは難しい」と感じました'),
+    ('一人だと間に合わないと考えた', '「一人だと間に合わない」と考えました'),
+    ('一人では間に合いそうになかった', '一人では間に合いそうにありませんでした'),
+    ('時間があまりなかった', '時間があまりありませんでした'),
+    ('あまり時間がなかった', 'あまり時間がありませんでした'),
+    ('時間にあまり余裕がなかった', '時間にあまり余裕がありませんでした'),
+])
+def test_support_spoken_background_keeps_the_qualifier_and_only_the_stated_reason(background, spoken):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import _support_comparison
+
+    notes = ((f'職場では、{background}。期限に間に合わせたかったので', '同僚に相談した。'), SUPPORT_BACKGROUND[1])
+    pair = _support_comparison([a[:-1] for _, a in notes], [m for m, _ in notes])
+    assert spoken in pair['description'] and spoken in pair['detail']
+    assert pair['contexts'][0] == ['選んだ理由', '期限に間に合わせたかった']
+    assert '進め方は違っても' in pair['detail'] and '間に合いました' not in pair['detail']
+
+
+@pytest.mark.parametrize('reading,records', [
+    ('request_context', REQUEST_ROLE),
+    ('support_context', SUPPORT_SPOKEN),
+])
+def test_role_or_spoken_setting_is_bound_to_the_actual_reply_in_each_branch(reading, records):
+    view = _choices_for_view(reading, records)
+    plus, summary = map_projection_for_plan(view, 'plus')
+    premium, detail = map_projection_for_plan(view, 'premium')
+    assert plus['edges'] == premium['edges'] and len(plus['edges']) == 1
+    assert all(not node['context'] for node in plus['nodes'])
+    for (thought, action), node in zip(records, premium['nodes'], strict=True):
+        reason = thought.split('。')[1][:-2]
+        assert node['context'] == ['選んだ理由', reason]
+        assert node['title'] == action[:-1] and node['explanation'] == thought + '、' + action
+        assert reason in detail and reason in summary
+    if records == REQUEST_ROLE:
+        assert '同じ返事でも、理由は' in detail
+    else:
+        assert '「一人じゃ間に合わない」と思いました' in summary and '進め方は違っても' in detail
+    assert map_projection_for_plan(view, 'plus') == (plus, summary)
+    view['nodes'][0]['explanation'] = view['nodes'][1]['explanation']
+    assert map_projection_for_plan(view, 'premium') == map_projection_for_plan(view, 'plus')
+
+
+def test_shared_support_wish_stays_a_wish_in_the_text_and_a_literal_span_in_the_figure():
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import _support_comparison
+
+    thoughts = [t.replace('たかったので', 'たくて') for t, _ in SUPPORT_SPOKEN]
+    pair = _support_comparison([a[:-1] for _, a in SUPPORT_SPOKEN], thoughts)
+    assert 'どちらも、期限に間に合わせたいという思いから選んだ行動です。' in pair['detail']
+    assert '間に合いました' not in pair['detail']
+    assert pair['contexts'] == [['行動の目的', '期限に間に合わせたくて']] * 2

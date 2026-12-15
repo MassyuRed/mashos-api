@@ -165,3 +165,110 @@ def time_choices(packet, intent, check_text):
         rows.append(dict(row, label=title, nodes=[anchor, dict(step, text=when + idea),
                          dict(unknown, text=point)], frictions=[effort], unmodelled_factors=[factor]))
     return dict(packet, scenarios=rows)
+
+
+# Reject a simulated proposal only when it contradicts an express limit.
+# An acknowledgement is not an acceptance; an example without names is fine.
+_LATER = re.compile(
+    r'(?:(?:私|わたし)は、?)?(?:その場で|すぐに?|今すぐ|即座に)(?:は、?)?'
+    r'(?:(?:行く|参加する|出席する|受ける|引き受ける)か(?:どうか)?(?:を|は)?)?'
+    r'(?:決め|返事を?し|答え|即答し)(?:たくない(?:です)?|たくありません|ません|ない)。?')
+_EARLY = (r'(?:その場で|今すぐ|即座に|すぐに?|(?:予定|日程)(?:を|も)?(?:見|確認す|確かめ)る前に)'
+          r'(?:は)?[、 ]*(?:(?:誘い|依頼|参加|出席|返事|参加するか|行くか)(?:どうか)?(?:に|は|を)?)?')
+_REPLY_WORDS = r'(?:行く|行ける|行きます|行けます|参加する|参加します|出席する|断る|引き受ける|行かない|参加しない)'
+_ANSWER = (r'(?:引き受け|承諾し|断り|決め|即答し|参加し|出席し|返事を?し)(?:ます|て(?:から)?|、)'
+           rf'|(?:「{_REPLY_WORDS}」|{_REPLY_WORDS})と(?:返事を?し|伝え|答え)(?:ます|て)'
+           r'|(?:行く|参加する|即答する|引き受ける|断る|返事を?する|決める)(?=自分|。|$)')
+_NOW = re.compile(_EARLY + r'(?:' + _ANSWER + r')(?=。|、|$|自分|伝え|から|予定|しま)')
+_NAME_LIMIT = re.compile(
+    rf'(?:私は、?)?(?P<peer>{_PERSON}|相手|その人|知人|部下|上司|同級生)の(?:名前|実名|氏名)(?:を|は|だけは)'
+    r'(?:(?:出し|明かし|言い|伝え|挙げ|公表し|書き)(?:たくない(?:です)?|たくありません|ません)|'
+    r'(?:出さ|明かさ|言わ|伝え|挙げ|公表し|書か)ない(?:でほしい)?(?:です)?)。?')
+_DISCLOSE = re.compile(
+    r'(?:名前|氏名|実名)(?:を|は|も)(?:(?:資料|スライド|メモ|画面|会議|みんな|全員)(?:で|に|にも))?'
+    r'(?:(?:出す|明かす|言う|伝える|挙げる|公表する|書く|載せる|共有する)(?=自分|。|$)|'
+    r'(?:出し|明かし|言い|伝え|挙げ|あげ|公表し|書き|記載し|載せ|共有し|紹介し|書い|言っ)'
+    r'(?:ます|て(?:から|おきます)?|、)(?=[。、 ]|$|自分|説明|紹介|話|報告|共有|伝え|相談|明確に))')
+
+
+def express_limits(limits):
+    """Return a check and a specific clarification for each explicit condition."""
+    for limit in limits:
+        for part in re.split(r'[。\n]', limit):
+            if _LATER.fullmatch(part.strip()):
+                yield _NOW, 'その場で決めずに、いつ、どんなふうに返事をしたいですか？'
+            named = _NAME_LIMIT.fullmatch(part.strip())
+            if named:
+                peer = named['peer']
+                subject = rf'(?:{peer}|その人|相手|本人)の'
+                yield re.compile(subject + _DISCLOSE.pattern), f'{peer}の名前を出さずに伝えるとしたら、どんな言い方ができそうですか？'
+
+
+_INVITATION = re.compile(
+    rf'(?:{_PERSON})(?:から|に)(?:[^、。！？「」]{{1,12}}に)?誘われた(?:ので|から)[、 ]*'
+    r'(?:予定|日程|スケジュール)を(?:確かめ|見|確認し)てから(?:返事|返信)を?したい(?:です)?。?')
+_MEETING = re.compile(
+    r'(?:(?:仕事|業務|作業)で)?(?:気付いた|気づいた)ことを'
+    r'(?:会議|ミーティング|打ち合わせ)で(?:伝え|話し|共有し)たい(?:です)?。?')
+
+
+def _reply_after_checking(action, effort):
+    if re.search(r'断り|承諾し|参加します|行きます|誘いを断|返事をしない|予定を見ず|確認せず|しません|伝えず|忘れてしまい', action):
+        return None
+    if re.search(r'後で|後ほど|改めて|あとで', action) and re.search(r'連絡|返事|返信', action):
+        if re.search(r'メモ|書き留め|書きとめ|忘れないよう', action + effort):
+            return ('返事を忘れないようにする自分',
+                    '予定を確かめてから連絡すると伝えて、返事をすることをメモに残します。'
+                    'その場では決めずに、後で連絡する約束を大切にする自分をどう感じますか？',
+                    '相手がいつまで返事を待てるかは分かりません。', '後でメモを見返すこと', '相手が返事を必要とする時期')
+    if (re.search(r'少し時間|時間を(?:置|お)|その場(?:を|から)離れ|ひとりで考え', action)
+            and re.search(r'考え|後で|改めて|あとで', action)):
+        return ('考える時間を取る自分',
+                '少し時間がほしいと伝えます。後で予定を確かめ、自分が行きたいかどうかも考えてから答えます。'
+                '誘われたときに、自分の気持ちを確かめる時間も取る自分をどう思いますか？',
+                '考える時間をどれだけ取れるかは分かりません。', '落ち着いて考える時間を取ること', '返事までに使える時間')
+    if (re.search(r'予定|日程|スケジュール', action) and re.search(r'確認|確かめ|見直', action)
+            and re.search(r'早く|早めに|速やかに|すぐに', action)):
+        return ('予定が分かり次第、返事をする自分',
+                'その場では決めずに、予定が分かったら早めに返事をすると伝えます。'
+                '自分の予定を確かめながら、相手をどれだけ待たせるかも考えます。これからもそういう自分でいたいですか？',
+                'いつ予定を確認できるかは分かりません。', '先に入っている予定を確かめること', '予定が分かる時期')
+
+
+def _without_naming(action, peer):
+    # What to talk about survives independently of an invented culprit,
+    # defect or explanation. An instruction to change the facts never does.
+    if re.search(r'捏造|でっち上げ|偽[るり]|うそ|嘘|なすりつけ|名指し(?:し|する)|責任を負わせ|書き換え|しません|伝えず|話さず', action):
+        return None
+    if re.search(r'気づいた点|事実|データ|傾向|見たこと', action) and re.search(r'伏せ|匿名|出さず|特定できない', action):
+        return ('自分で確かめたことを話す自分',
+                f'{peer}の名前は出さず、自分で確かめられたことに絞って伝えます。'
+                '誰が言ったかよりも、何を確かめられたかを大事にする自分をどう感じますか？',
+                'その場でどこまで詳しく話せるかは分かりません。', '確かめたことと推測を分けること', '共有できる情報の範囲')
+    if (re.search(r'担当者|個人|誰か|誰の', action) and re.search(r'全体|仕事の流れ|手順|進め方', action)
+            and re.search(r'避け|取り上げず|ではなく|向けず|伏せ', action)):
+        return ('仕事の流れに目を向ける自分',
+                f'{peer}の名前は出さず、仕事のどの段階で何に気づいたかを順に話します。'
+                '誰か一人に焦点を当てず、仕事の流れをみんなで確かめようとする自分をどう思いますか？',
+                '仕事の流れをどこまで一緒に振り返れるかは分かりません。', '気づいた場面を順に整理すること', '会議で話せる時間')
+    if re.search(r'どう直|次にどう|解決策|改善案|工夫', action) and re.search(r'伝え|話|提案|提示', action):
+        return ('次にできることを提案する自分',
+                f'{peer}の名前は出さず、気づいた点と、次に試せそうなことを一つ伝えます。'
+                '何かに気づいたときは、そこからどうするかまで考えて話します。これからもそういう自分でいたいですか？',
+                'その場で案を試せるかは分かりません。', '試せそうなことを考えておくこと', '提案を試すために必要な時間')
+
+
+def proposal_in_context(limit, intent, action, effort):
+    """Only used for the three matched AI extensions, never for authored choices."""
+    if any(pattern.search(action) for pattern, _ in express_limits([limit])):
+        return None
+    if _LATER.fullmatch(limit) and (intent is None or _INVITATION.fullmatch(intent)):
+        return _reply_after_checking(action, effort)
+    if (named := _NAME_LIMIT.fullmatch(limit)) and (intent is None or _MEETING.fullmatch(intent)):
+        return _without_naming(action, named['peer'])
+
+
+def ungrounded_report(intent, limits, proposal):
+    if not _MEETING.fullmatch(intent) or not any(_NAME_LIMIT.fullmatch(limit) for limit in limits):
+        return False
+    return bool(re.search(r'ミス|不具合|失敗|責任|書き換え|名指しされた|捏造|虚偽|拒否する権限', proposal))

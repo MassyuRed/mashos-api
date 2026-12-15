@@ -121,3 +121,42 @@ def test_record_restores_the_writers_wish_and_preserves_tense(quote, rest, expec
 def test_record_does_not_ask_a_recipients_motive_or_ignore_a_connected_reason(quote, rest):
     result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
     assert result.candidate is None
+
+
+@pytest.mark.parametrize("quote,rest,expected", [
+    ("発表会に参加する", "ことになった", "どんな経緯で、そうすることになったのですか？"),
+    ("来月の講座に申し込む", "予定だ", "どんな経緯で、その予定になったのですか？"),
+    ("来年も発表会に出るつもり", "", "そうしようと考えたきっかけは何でしたか？"),
+    ("今日は友人にまだ連絡していない", "", "まだ連絡をしていないのは、どんな事情からですか？"),
+    ("昨日、連絡するのを忘れた", "", "忘れてしまったとき、どんな状況でしたか？"),
+    ("申し込みの締め切りに間に合わなかった", "", "どんな事情で間に合わなかったのですか？"),
+    ("発表会に応募した", "", "応募したのは、どんな理由からですか？"),
+    ("研修に参加できました", "", "参加できたのは、何がきっかけでしたか？"),
+    ("水泳教室に申し込んだ", "", "申し込んだのは、どんな理由からですか？"),
+    ("町内の集まりに行けなかった", "", "そのとき、どんな事情で行けなかったのですか？"),
+    ("会議に出席できませんでした", "", "そのとき、どんな事情で出席できなかったのですか？"),
+    ("写真展に応募できなかった", "", "そのとき、どんな事情で応募できなかったのですか？"),
+])
+def test_questions_about_arrangements_and_outcomes_keep_the_actual_predicate(quote, rest, expected):
+    full = quote + rest
+    result, calls = run(material(source(full + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{full}」と書いていましたが、{expected}"
+    assert result.candidate.receipt["end"] == len(full)
+    assert calls[-1][1].get("body", calls[-1][1].get("question")) in (expected, result.candidate.text)
+
+
+@pytest.mark.parametrize("quote,rest", [
+    ("来月の発表会に出ることになった", "のは私の妹です。"),
+    ("先週、同僚は講座に申し込んだ", "。"),
+    ("昨日、友達は研修に参加できた", "。"),
+    ("研修に参加した", "とは言っていない。"),
+    ("発表会に応募した", "のは妹だ。"),
+    ("先月は新しい仕事を任された", "。"),
+    ("職場の上司に研修を薦められた", "。"),
+    ("忙しくて申し込みに間に合わなかった", "。"),
+    ("講演会に申し込んだ", "。時間に余裕があったからです。"),
+    ("会議に出席できなかった", "。時間がなかったからです。"),
+])
+def test_recall_does_not_guess_anothers_reason_or_repeat_authored_explanation(quote, rest):
+    result, _ = run(material(source(quote + rest)), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate is None

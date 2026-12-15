@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .if_choice_commitments import time_choices
+from .if_choice_commitments import proposal_in_context, time_choices
 
 _LANGUAGE = r'(?:[一-龥々ァ-ヴー]{1,10}語|英会話)'
 _HOME = re.compile(r'(?:家|自宅)で(' + _LANGUAGE + r')の(?:勉強|学習|練習)を(?:続け|し)たい(?:です)?。?')
@@ -106,7 +106,7 @@ def situated_choices(packet, intent, *, optional_voice, check_text):
                 return None
             view = _in_a_group(action)
         else:
-            return None
+            view = proposal_in_context(limit, intent, action, ' '.join(row['frictions']))
         if not view:
             return None
         title, idea, point, effort, factor = view
