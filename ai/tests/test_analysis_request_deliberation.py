@@ -30,9 +30,13 @@ def test_weighing_a_reply_does_not_hide_or_reverse_the_decision(entries, combine
     notes = tuple(t + '、' + a for t, a in entries) if combine else entries
     assert not _recorded_pairs(entries, 'support_context')
     projection = _choices_for_view('request_deliberation', notes)
+    _, short = map_projection_for_plan(projection, 'free')
     plus, first = map_projection_for_plan(projection, 'plus')
     premium, detail = map_projection_for_plan(projection, 'premium')
     assert len(plus['edges']) == 1 and plus['edges'] == premium['edges']
+    assert short.split('\n', 1)[1].startswith('上司から発表会の受付を頼まれたとき、')
+    assert short == first.split('別のときには、')[0] and entries[1][0].split('、')[-1][:-2] not in short
+    assert '別のときには、' in detail and plus['edges'][0]['explanation'] == first.split('\n', 1)[1]
     assert all(not node['context'] for node in plus['nodes'])
     assert '引き受けたのは、時間に余裕があったからです。' in detail
     assert '断ったのは、先約があったからです。' in detail
@@ -43,6 +47,23 @@ def test_weighing_a_reply_does_not_hide_or_reverse_the_decision(entries, combine
         assert reason in node['explanation'] and choice in node['explanation']
     projection['nodes'][0]['explanation'] = projection['nodes'][1]['explanation']
     assert map_projection_for_plan(projection, 'premium') == map_projection_for_plan(projection, 'plus')
+
+
+def test_earlier_saved_opening_still_requires_both_matching_records():
+    saved = _choices_for_view('request_deliberation', REPLIES)
+    axis, = saved['overview']['primary_structures']
+    edge, = saved['edges']
+    axis['criterion'] = edge['explanation'] = (
+        'どちらも、上司から発表会の受付を頼まれた場面です。「断ろうか」と考えましたが、時間に余裕があったので、引き受けました。')
+    axis['description'] = axis['criterion'] + '一方、「引き受けようか」と考えましたが、先約があったから、断りました。'
+    original = json.dumps(saved)
+    plus, body = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert body.endswith(axis['description']) and '断ったのは、先約があったからです。' in detail
+    assert premium['edges'] == plus['edges'] and premium['nodes'][1]['context'] == ['選んだ理由', '先約があった']
+    assert json.dumps(saved) == original
+    axis['description'] = axis['description'].replace('断りました。', '引き受けました。')
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
 
 
 def test_a_reservation_and_prediction_remain_the_writers_own_thoughts():

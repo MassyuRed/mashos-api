@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import re
 
+from .observation_feeling_time import (
+    DEGREE as _DEGREE, FEELING_STEM, adds_feeling_interpretation, contradicts_feeling,
+)
 from .natural_reply_cognition import read_timed_availability, source_context_allows_finite_hints
 
 
@@ -18,12 +21,12 @@ _OTHER_OR_REASON = re.compile(
 _INFERENCE = re.compile(
     r'証拠|象徴|姿勢|成長|前向き|前を向|本心|本音|本当は|あなたらし|自分のペース|'
     r'乗り越え|からこそ|の裏に|の表れ|弱々し|中程度|かもしれません|準備が整|に違いない')
-_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり)'
+_TIME_TOPIC = r'[^「」『』。！？、，はが\s]{1,48}'
 _THEN_NOW = re.compile(
-    r'(?P<then>[^「」『』。！？、，はが\s]{2,48}(?:た|だ))(?:時|とき)は[、，]?'
-    rf'(?P<past>{_DEGREE}?(?:嬉し|うれし|楽し|たのし)かった)(?:です)?。\s*'
-    r'今は[、，]?(?P<now>[^「」『』。！？、，はが\s]{2,48}(?:る|く|す|む|う))と[、，]?'
-    rf'(?P<present>{_DEGREE}?(?:寂し|さびし|さみし|悲し|かなし|つら|辛)い)(?:です)?')
+    rf'(?P<then>{_TIME_TOPIC}(?:た|だ)(?:時|とき)は|(?:当時|前|以前|あの頃)は(?:{_TIME_TOPIC}のが)?)[、，]?'
+    rf'(?P<past>{_DEGREE}?{FEELING_STEM}かった)(?:です)?。\s*'
+    rf'(?:今|現在|いま)は[、，]?(?P<now>{_TIME_TOPIC}(?:(?:る|く|す|む|う|つ|ぶ|ぐ)と|のが))?[、，]?'
+    rf'(?P<degree>{_DEGREE})?(?P<stem>{FEELING_STEM})い(?:です)?')
 _NEXT_WISH = re.compile(
     r'(?P<then>(?:あの日|その日|あの時|あのとき|前回|今回|昨日|今日)は?[、，]?'
     r'[^「」『』。！？、，はが\s]{2,48}(?:なくて|て)(?:残念だった|悲しかった|悔しかった))'
@@ -55,6 +58,43 @@ def _notice_reception(memo, visible):
             f'また{verb}る日が来るといいですね。')
 
 
+def _receive_then_now(pair, current, text, visible, inferred):
+    from .natural_reply import _selected_emotion_degree
+    from .observation_voice import polite_text
+
+    stem = pair['stem']
+    if stem in ('嬉し', 'うれし', '楽し', 'たのし'):
+        label = '喜び'
+    elif stem in ('寂し', 'さびし', 'さみし', '悲し', 'かなし', 'つら', '辛', '苦し'):
+        label = '悲しみ'
+    else:
+        return None
+    if label not in current['emotions'] or set(current['emotions']) - {'悲しみ', '喜び', '不安'}:
+        return None
+    # An explicit degree belongs to its own clause, not to both moments.
+    degree = pair['degree'] or _selected_emotion_degree(current, label)
+    present = degree + stem + 'い'
+    source = pair[0] + '。' + (current.get('memo_action') or '')
+    # If the model left a sentence unfinished the generic fallback would
+    # quote the entire memo. Use the two known reactions only in this case.
+    if not (inferred or adds_feeling_interpretation(visible, source)
+            or contradicts_feeling(visible, pair['past'], now=False, require_degree=True)
+            or contradicts_feeling(visible, present, now=True, require_degree=True)
+            or not polite_text(text) or pair[0] in text):
+        return None
+    then, now, past = pair['then'], pair['now'] or '', pair['past']
+    if now.endswith('のが') and then.endswith(now):
+        then, now = now + '、' + then.removesuffix(now), ''
+    if now.endswith('と') and degree.startswith('と'):
+        now += '、'
+    if stem in ('楽し', 'たのし'):
+        return f'{then}{past}のですね。今は{now}{present}と聞けて、Emlisもうれしいです。'
+    if label == '喜び' and not past.endswith(('楽しかった', 'たのしかった', '嬉しかった', 'うれしかった')):
+        return (f'{then}{past}けれど、今は{now}{present}んですね。'
+                'どちらのお気持ちも聞かせてくださって、ありがとうございます。')
+    return f'{then}{past}のですね。今は{now}{present}というお気持ちも、Emlisに伝わってきました。'
+
+
 def receive_initial_scope(current, text):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .natural_reply import _decision_reception
@@ -76,6 +116,10 @@ def receive_initial_scope(current, text):
     if _INFERENCE.search(memo) or _INFERENCE.search(action):
         return None
     inferred = _INFERENCE.search(visible)
+    if (pair := _THEN_NOW.fullmatch(memo)) and _independent_action(current):
+        timed = _receive_then_now(pair, current, text, visible, inferred)
+        if timed:
+            return timed
     if action:
         motive = inferred or re.search(r'たかったから|たいから|ために|理由は|優先し|ようとし', visible)
         if motive and _independent_action(current) and re.search(r'頼まれ|依頼され|お願いされ', memo):
@@ -93,12 +137,6 @@ def receive_initial_scope(current, text):
             return f'{pair["event"]}なかったんですね。{pair["comparison"]}のですね。'
     if action or '悲しみ' not in emotions or set(emotions) - {'悲しみ', '喜び'}:
         return None
-    if pair := _THEN_NOW.fullmatch(memo):
-        if inferred or re.search(r'(?:時|とき)は[^。]{0,16}(?:寂し|悲し|さびし|さみし|つら|辛)|'
-                                  r'今(?:は|も|でも)[^。]{0,54}(?:うれし|嬉し|楽し|たのし)', visible):
-            return (f'{pair["then"]}ときは{pair["past"].removesuffix("かった")}くて、'
-                    f'今は{pair["now"]}と{pair["present"]}んですね。'
-                    'どちらのお気持ちも、Emlisに伝わってきました。')
     if wish := _NEXT_WISH.fullmatch(memo):
         if inferred or _WISH_AS_DECISION.search(visible):
             goal = re.sub(r'^自分の', 'ご自分の', wish['goal'])

@@ -2544,3 +2544,64 @@ def test_optional_voice_keeps_an_invitation_or_a_question(line):
     assert not if_route._requires_everyone_to_speak(line)
     assert not if_route._leaves_speaking_optional(['発言する時間は参加者本人に任せたい。'])
     assert if_route._leaves_speaking_optional(['発言は任意にしたい。'])
+
+
+def _reading_pace(event='輪読会'):
+    return _everyday_options(f'友人と{event}を開きたい。', '発言は任意にしたい。', (
+        ('聞き役の自分', f'{event}で各自のペースで読み、必要なら短く話す。', '参加者が満足できる'),
+        ('場を作る自分', f'{event}は自由な会話にして、発言の義務を撤廃する。話す内容は流れに任せる。', '全員が喜ぶ'),
+        ('最小限の自分', f'{event}では読書に絞り、話すかどうかは自由にする。', '全員が満足する')))
+
+
+def _home_practice(language='フランス語'):
+    return _everyday_options(f'自宅で{language}の練習を続けたい。', '寝る時間は削りたくない。', (
+        (f'朝に{language}を話す自分', f'起床後に{language}の練習をする。', '習慣になる'),
+        (f'夜に{language}を浸る自分', f'夜は{language}の短い話を聞く。', '睡眠の質が上がる'),
+        (f'通勤路で{language}を覚える自分', 'すきま時間に単語を復習する。通勤電車で見た風景に結びつける。', '成果が出る')))
+
+
+@pytest.mark.parametrize('fixture, words, excluded', [
+    (_reading_pace, ('希望する人', '聞くだけ', '一緒に読む'), ('最小限', '義務', '全員が')),
+    (_home_practice, ('朝の支度', '短い話を聞きます', '目に入ったもの'), ('通勤', 'を浸る', '睡眠の質')),
+])
+def test_each_repeated_action_keeps_the_setting_on_the_map_and_saved_choice(fixture, words, excluded):
+    prepared, value = fixture()
+    value['scenarios'].reverse()
+    receipt = response(prepared, value)
+    result = if_route.admit_if_model_response(prepared, receipt)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for row, focus in zip(stored['safe_projection']['scenarios'], reversed(words), strict=True):
+        visible = json.dumps(row, ensure_ascii=False)
+        assert not any(word in visible for word in excluded)
+        assert row['required_conditions'] == [prepared.request.constraints[0].text]
+        action = row['nodes'][1]
+        assert action['origin'] == 'SIMULATED_EXTENSION' and focus in action['visible_label']
+        assert action['visible_label'].endswith('？')
+        assert row['nodes'][0]['origin'] == 'OBSERVED_ANCHOR' and row['nodes'][2]['origin'] == 'UNKNOWN'
+        ref = row['scenario_ref']
+        chosen = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('selected', ref),
+            saved_at='2026-12-15T01:00:00+00:00').to_storage()
+        assert if_route.from_storage(chosen, authenticated_owner_scope=OWNER).to_storage() == chosen
+
+
+@pytest.mark.parametrize('problem', ['language', 'missing', 'forced', 'duplicate', 'different place'])
+def test_no_completion_by_filling_an_absent_or_conflicting_choice(problem):
+    prepared, value = _reading_pace() if problem == 'forced' else _home_practice()
+    rows = value['scenarios']
+    if problem == 'language':
+        rows[1]['nodes'][1]['text'] = '寝る前にドイツ語の短い物語を聴く。'
+    if problem == 'missing':
+        rows[1]['nodes'][1]['text'] = '夜はどうするか考えてみます。'
+    if problem == 'forced':
+        rows[1]['nodes'][1]['text'] += '全員に発言してもらいます。'
+    if problem == 'duplicate':
+        rows[0]['nodes'][1]['text'] = rows[1]['nodes'][1]['text']
+        rows[0]['label'] = rows[1]['label']
+    if problem == 'different place':
+        rows[2]['nodes'][1]['text'] = '通勤電車でしかできない方法で、空き時間に単語を復習する。景色と結びつける。'
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.artifact is None

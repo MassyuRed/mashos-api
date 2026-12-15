@@ -489,7 +489,7 @@ def _scene_reason_comparison(actions, thoughts):
                 linked=bool(link))
 
 
-def _request_comparison(actions, thoughts, *, invitation=False):
+def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False):
     """Read both requests again before describing or displaying either reply."""
     from .ordinary_choice_evidence import _request_reply, _CONSIDERED_OPTION, _FORECAST, _invitation_choice
 
@@ -521,6 +521,12 @@ def _request_comparison(actions, thoughts, *, invitation=False):
     # A shared role need not refer to the same individual. Describe the
     # two occasions without assigning a fixed rule to the writer.
     lead = f'どちらも、{events[0]}場面です。' if same_event else ''
+    # The opening statement can be read on its own, including from a
+    # short edge description. Introduce the other occasion only with it.
+    standalone = same_event and (x.considered or y.considered) and not saved_pair_lead
+    if standalone:
+        lead = events[0] + 'とき、'
+    contrast = '別のときには、' if standalone else '一方、'
     summary, details, contexts, choices = [], [], [], []
     for event, r, written in zip(events, pair, thoughts, strict=True):
         first = '' if same_event else event + 'とき、'
@@ -567,19 +573,22 @@ def _request_comparison(actions, thoughts, *, invitation=False):
             details.append(choices[-1])
         contexts.append(context)
     criterion = lead + summary[0]
-    description = criterion + '一方、' + summary[1]
+    description = criterion + contrast + summary[1]
     if same_reason:
         subject = '選択' if invitation else '返事'
         detail = lead + '一方、'.join(choices) + f'どちらの{subject}にも「{x.thought}」という理由がありました。'
     else:
         if repeated and x.link and y.link and _context_key(x.thought) != _context_key(y.thought):
-            lead += f'どちらも{x.forms[1]}。その理由は場面によって違います。'
+            if standalone:
+                lead = f'{events[0]}二つの場面で、どちらも{x.forms[1]}。その理由は場面によって違います。'
+            else:
+                lead += f'どちらも{x.forms[1]}。その理由は場面によって違います。'
         elif (not repeated and x.link and y.link and same_event and not (x.considered or y.considered)
               and any(re.fullmatch(r'(?:予定が空いていた|(?:先約|予定|用事)がなかった)', r.thought) for r in pair)
               and any(re.fullmatch(r'(?:[一-鿿々ァ-ヺー]{1,12}との?)?(?:予定|先約|約束|用事)'
                                    r'(?:が(?:あった|入っていた)|を(?:守り|優先し|大切にし)たかった)', r.thought) for r in pair)):
             lead = events[0] + ('とき、予定の違いで選択が分かれました。' if invitation else 'とき、予定の違いで返事が分かれました。')
-        detail = lead + '一方、'.join(details)
+        detail = lead + contrast.join(details)
     if len(criterion) > 160 or max(len(description), len(detail)) > 360:
         return None
     return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, contexts=contexts)

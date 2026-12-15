@@ -996,9 +996,10 @@ _FRIEND = (r'(?:(?:昔の|以前の|学生時代の|地元の|高校の|大学�
 _REQUEST_OCCASION = (r'(?:(?:今度|今回|次回|来週|来月|週末)の)?'
                      r'[一-鿿々ァ-ヺー]{0,12}(?:会|式|式典|研修|祭|教室|行事|イベント|セミナー|催し)で')
 _REQUEST_PERSON = rf'(?:(?:職場の|会社の)?{_WORK_PERSON}|{_FRIEND}|{_FAMILY_PERSON}|先生)'
-_REQUESTED_TASK = (rf'(?:(?P<person>{_REQUEST_PERSON})(?:に|から)[、，,]?[ 　]*)?'
-                   rf'(?:(?P<occasion>{_REQUEST_OCCASION})[、，,]?[ 　]*)?'
+_REQUEST_FROM = rf'(?:(?P<person>{_REQUEST_PERSON})(?:に|から)[、，,]?[ 　]*)?'
+_REQUEST_OBJECT = (rf'(?:(?P<occasion>{_REQUEST_OCCASION})[、，,]?[ 　]*)?'
                    rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)')
+_REQUESTED_TASK = _REQUEST_FROM + _REQUEST_OBJECT
 # A decision is not necessarily a reply. Keep an explicitly stated intention
 # to take something on separate from having done so or having given an answer.
 _REPLY_TIMING = r'(?:その場で|すぐに?|今回は|その日は)[、，,]?'
@@ -1011,7 +1012,14 @@ _REPLY_DECISION = (rf'(?:(?:結局|最終的に)[、，,]?)?(?:(?P<object>{_REPL
 # immediately after the date so e.g. 昨日の会議 stays part of the task.
 _REQUEST_DATE = (r'(?:(?P<request_date>今日|昨日|一昨日|今朝|昨夜|先日|先週|先月|前回)'
                  rf'(?:は[、，,]?|[、，,]|(?=[ 　]*{_REQUEST_PERSON}(?:に|から)))[ 　]*)?')
-_REQUEST_WITH_DATE = (_REQUEST_DATE + rf'(?:(?:職場|会社)で[、，,]?(?={_WORK_PERSON}(?:に|から)))?' + _REQUESTED_TASK)
+# The adverb qualifies the incoming request, not how quickly the writer replied.
+# Adjacent kanji (e.g. 突然仕事) may already be part of a saved task
+# identifier. Require a visible boundary to keep those bindings intact.
+_SUDDEN_REQUEST = rf'急に|急きょ|(?:突然|急遽)(?=[、，,]|{_REQUEST_PERSON}(?:に|から))'
+_REQUEST_WITH_DATE = (
+    _REQUEST_DATE + rf'(?:(?:職場|会社)で[、，,]?(?={_WORK_PERSON}(?:に|から)))?'
+    rf'(?:(?P<before_person>{_SUDDEN_REQUEST})[、，,]?)?' + _REQUEST_FROM +
+    rf'(?(before_person)|(?:(?P<before_task>{_SUDDEN_REQUEST})[、，,]?)?)' + _REQUEST_OBJECT)
 _REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUEST_WITH_DATE}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*)))?'
                       r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?')
 _REPLIED = re.compile(_REPLY_OPENING + _REPLY_DECISION)
@@ -1302,32 +1310,77 @@ def decision_boundary(event, answer, work):
 # evidence for that reading are three different things. The recorded choice
 # alone does not tell us whether the speaker wanted advice.
 _CONSULTEE = r'友人|友達|友だち|同僚|後輩|先輩|家族|同級生|部下|知人|妹|弟|姉|兄'
+_CONSULT_TOPIC = r'仕事|進路|勉強|転職|人間関係|学校|将来|部活|就職|異動|退職|進学|育児|子育て|介護|家族|職場'
 _CONSULTATION = (
     _DECISION_SELF + rf'(?P<person>{_CONSULTEE})(?:に|から|(?P<heard>の))[、，,]? *'
-    r'(?P<topic>(?:仕事|進路|勉強|転職|人間関係|学校|将来|部活|就職)の)?'
+    rf'(?P<topic>(?:{_CONSULT_TOPIC})の)?'
     r'相談(?(heard)を(?:聞|聴)(?:いて|いた|きました)|(?:され(?:て|た|ました)|を受け(?:て|た|ました)?))(?:[。、，,] *)?')
 _LISTENER = re.compile(
     _CONSULTATION + r'(?P<reply>(?P<advice>アドバイス|助言|提案)(?:を|は)?'
     r'(?:(?P<only>せず(?:に)?|しないで|控えて)[、，,]? *(?P<how>ただ|黙って|最後まで|じっくり|ゆっくり)?'
     r'(?P<listen>話(?:だけ)?を(?:聞|聴)(?:いた|きました))|(?P<held>控えた|控えました|しなかった|しませんでした)))')
+# A deliberate way of listening can be the missing decision even if the
+# writer never mentioned advice. A bare 話を聞いた does not establish that
+# distinction. Keep decisions (ことにした) separate from performed actions.
+_LISTEN_HOW = r'ただ|黙って|最後まで|じっくり|ゆっくり|静かに|遮らずに|さえぎらずに'
+_LISTEN_OBJECT = r'(?:(?:相手|その人)の)?話(?:だけ)?を'
+_FOCUSED_LISTENER = re.compile(
+    _DECISION_SELF + _REQUEST_DATE +
+    rf'(?:(?P<subject>{_CONSULT_TOPIC})のことで[、，,]?|'
+    rf'(?P<reported>(?:{_CONSULT_TOPIC})(?:で|に)(?:迷っている|悩んでいる))と[、，,]?)?'
+    rf'(?P<person>{_CONSULTEE})'
+    rf'(?:(?P<initiated>が)|から|に)(?P<topic>(?:{_CONSULT_TOPIC})の)?相談'
+    r'(?(initiated)を?してき(?:た|て|ました)|(?:を?され(?:た|て|ました)|を受け(?:た|て|ました)))'
+    r'[。、，,]? *'
+    r'(?P<reply>(?P<held>(?:助言|アドバイス|提案|(?:自分の)?意見を言うの)[をは]控え(?:た|ました))|'
+    r'(?P<without>(?:(?:アドバイス|助言|提案)(?:を|は)?(?:せずに?|しないで|控えて)'
+    r'|解決策を提案せずに?|(?:自分の)?意見を言わずに?)[、，,]? *)?'
+    r'(?P<first>まずは?|ひとまず|とりあえず)?[、，,]? *'
+    rf'(?P<before>{_LISTEN_HOW})?(?P<object>{_LISTEN_OBJECT})?(?P<after>{_LISTEN_HOW})?(?:聞|聴)'
+    r'(?:(?P<choice>く(?:ことに(?:徹)?|だけに)(?:した|しました))|いた|きました))')
+
+
+def _focused_listener(source, action):
+    heard = _FOCUSED_LISTENER.fullmatch(source)
+    if (not heard or (action and action != heard['reply'])
+            or (not action and '。' in source and not source.endswith('。' + heard['reply']))
+            or (heard['before'] and heard['after']) or ((heard['subject'] or heard['reported']) and heard['topic'])
+            or (not heard['held'] and not heard['object'] and not (heard['reported'] and heard['choice']))
+            or not any(heard[key] for key in ('held', 'without', 'first', 'before', 'after', 'choice'))):
+        return None
+    who = _RECIPIENT.get(heard['person'], heard['person'])
+    topic = heard['topic'] or (heard['subject'] + 'の' if heard['subject'] else '')
+    when = heard['request_date'] + '、' if heard['request_date'] else ''
+    report = '、' + heard['reported'] + 'という' if heard['reported'] else ''
+    scene = f'{when}{who}から{report}{topic}相談を受け'
+    response = heard['reply'].replace('きました', 'いた').replace('しました', 'した').replace('控えました', '控えた')
+    if heard['held']:
+        response = response.replace('は控えた', 'を控えた')
+    prompt = f'{scene}たとき、{response}のはどうしてですか？'
+    return f'{scene}て、{response}', prompt, dict(
+        task=None, weighed=None, consultation=heard['person'], topic=heard['reported'] or topic or None, response=response)
+
+
 _SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULTEE})(?:は|が)[、，,]?)?'
 _LISTENER_REASON_END = r'(?:から(?:です)?|ので|んです)?'
 _LISTENER_IMPRESSION = re.compile(
     _SPEAKER + r'(?P<reading>(?:(?:助言|アドバイス|答え|解決策|解決方法)(?:を|は)?(?:求めてい?ない|望んでい?ない)'
-    r'|(?:ただ)?話を(?:聞|聴)いて(?:ほ|欲)しい(?:だけ(?:だ)?)?))(?P<opinion>のかな|のだ|んだ)?と'
+    r'|(?:まずは?|ただ)?(?:話|気持ち)を(?:聞|聴)いて(?:ほ|欲)しい(?:だけ(?:だ)?)?))(?P<opinion>のかな|のだ|んだ|んじゃないか|のではないか)?と'
     r'(?P<thought>思った|感じた|思いました|感じました)' + _LISTENER_REASON_END)
 _LISTENER_CUE = re.compile(
     _SPEAKER + r'(?P<cue>(?:(?:解決策|解決方法|対処法|アドバイス|助言|意見)(?:を|は|も)?(?:一度も|特に)?'
     r'(?:聞か|尋ね|求め)(?:ず(?:に)?|ないで)[、，,]?)?'
     r'(?:ずっと|何度も)?(?:どんなに|どれだけ)?(?:つらかった|辛かった|困った|大変だった|苦しかった)'
     r'(?:こと|か|気持ち|話)(?:を|ばかり|だけを)(?:ずっと|何度も)?(?:話していた|話してた|話していました|繰り返していた)'
-    r'|(?:解決策|解決方法|対処法|意見)(?:を|は|も)?(?:一度も|特に)?(?:聞いてこなかった|尋ねなかった|求めなかった))'
+    r'|(?:何度も)?(?:同じ話|同じこと|そのときの気持ち|自分の気持ち)(?:を|ばかり|だけを)(?:何度も|ずっと)?'
+    r'(?:話していた|話してた|話していました|繰り返していた)'
+    r'|(?:解決策|解決方法|対処法|意見|アドバイス|助言)(?:を|は|も)?(?:一度も|特に)?(?:聞いてこなかった|尋ねなかった|求めなかった))'
     + _LISTENER_REASON_END)
 _LISTENER_PRIORITY = re.compile(
     r'(?P<value>(?:相談してくれた(?:のだから|から|ので)[、，,]?)?'
     r'(?:(?:(?:相手|その人)の(?:求めること|望み|気持ち|期待)(?:に応え|に寄り添い|を大切にし)'
     r'|(?:相手|その人)が(?:求めていること|望んでいること)に応え|力になり)たかった'
-    r'|(?:自分の)?(?:意見|考え)を押し付けたくなかった))' + _LISTENER_REASON_END)
+    r'|(?:自分の)?(?:意見|考え)を押し(?:付け|つけ)たくなかった))' + _LISTENER_REASON_END)
 
 
 def listening_detail(event, words, number):
@@ -1517,6 +1570,32 @@ def _reschedule_next(event, answers):
         verb = activity[meeting['wish'].removesuffix('たかった')]
         return 'shared_time', f"{name}と{meeting['how'] or ''}{verb}なら、どんな時間にしたいと思っていましたか？"
     return None
+
+
+# A delayed reply is a choice only when the writer explicitly postponed
+# it. Silence or not answering a call does not establish that decision.
+_DEFERRED_REPLY = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?P<person>{_ADDRESSEE})から[、，,]?'
+    r'(?P<interval>久しぶりに|久々に|また)?(?P<channel>連絡|メッセージ|メール|LINE|電話|着信)が'
+    r'(?P<received>来|来まし|あっ|ありまし|届い|届きまし)(?:た|て)[。、，,]? *'
+    r'(?P<reply>(?P<verb>返事|返信|折り返し|連絡)(?:を|は)(?:後回しに|後に|あとに)(?:した|しました))')
+
+
+def _deferred_reply(source, action):
+    found = _DEFERRED_REPLY.fullmatch(source)
+    if not found or (action and found['reply'] != action):
+        return None
+    if ((found['channel'] in ('電話', '着信') and found['verb'] not in ('折り返し', '連絡'))
+            or (found['channel'] in ('メッセージ', 'メール', 'LINE') and found['verb'] == '折り返し')):
+        return None
+    date = found['request_date'] + '、' if found['request_date'] else ''
+    who = _RECIPIENT.get(found['person'], found['person'])
+    contact = f"{date}{who}から{found['interval'] or ''}{found['channel']}が"
+    received = {'来まし': '来', '届きまし': '届い', 'ありまし': 'あっ'}.get(found['received'], found['received'])
+    choice = found['reply'].replace('しました', 'した').replace('は', 'を').replace('折り返しを', '折り返すのを')
+    scene = f'{contact}{received}'
+    return f'{scene}て、{choice}', f'{scene}たとき、{choice}のはどうしてですか？', dict(
+        task=None, weighed=None, deferred=True)
 
 
 # A writer may ask for help, receive it, or keep working alone. Bind a
@@ -1735,6 +1814,98 @@ def _help_scene(memo, action):
     return event, prompt, dict(task=None, weighed=None, help_request=who, recipient=recipient, topic=subject, response=act)
 
 
+# A short scene and a separate action can leave the author's perspective
+# open. Bind both entire clauses. No inferred decision from silence, a
+# failed attempt or another person's action, and no inferred outcome.
+_SETBACK = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?P<context>{_HELP_TASK}|会議|授業|部活|試合|アルバイト|バイト|実習)で'
+    r'(?:失敗|ミスを?)(?:した|しました|してしまった|してしまいました)')
+_DISAGREEMENT = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?P<person>{_ADDRESSEE})と'
+    r'(?P<conflict>(?:口論|言い合い|けんか|喧嘩|ケンカ)に(?:なった|なりました)|'
+    r'(?:けんか|喧嘩|ケンカ|口論)を?(?:した|しました)|意見が(?:合わなかった|ぶつかった))')
+_AFTER_DISAGREEMENT = re.compile(
+    _DECISION_SELF + r'(?P<act>(?:先に|自分から|こちらから|私から|まずは?|私が先に|自分から先に)?'
+    r'(?:謝った|謝りました|謝ることにした|謝ることにしました|謝罪した|謝罪しました|'
+    r'連絡した|連絡しました|話し合いを提案した|話し合いを提案しました))')
+_DISTRESS = re.compile(
+    _REQUEST_DATE + rf'(?P<person>{_ADDRESSEE})が(?P<state>泣いて|困って|落ち込んで|悩んで|黙り込んで)'
+    r'(?:いた|いました)')
+_WATCHED = re.compile(
+    _DECISION_SELF + r'(?P<act>(?:しばらく|少し|まずは?|ひとまず|そっと|静かに)'
+    r'(?:様子を見た|様子を見ました|見守った|見守りました))')
+_HELP_REQUESTED = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?P<person>{_ADDRESSEE})(?:から|に)(?P<task>{_HELP_TASK})を'
+    r'手伝って(?P<wish>ほしい|欲しい|くれないか)?と(?P<asked>言われ|頼まれ)(?:た|ました)')
+_HELP_REPLY = re.compile(
+    _DECISION_SELF + r'(?P<act>手伝うことに(?:した|しました|決めた|決めました)|手伝うと(?:答えた|伝えた)|'
+    r'引き受けた|引き受けました|断った|断りました)')
+_DECLINED_TODAY = re.compile(
+    _INVITATION_SCENE + r'(?P<reply>(?P<today>今日は|今夜は|今日のところは)[、，,]?(?:断った|断りました|遠慮した|遠慮しました))')
+
+
+def _paired_reply(memo, action):
+    if not action and '。' not in memo and '誘われ' in memo:
+        # The contrast still has to contain the exact same invitation and reply.
+        memo = re.sub(r'(誘われ(?:た|ました))(?:が|けど|けれど)[、，,]?', r'\1。', memo)
+    if not action and memo.count('。') == 1:
+        memo, action = (part.strip() for part in memo.split('。'))
+    if not action:
+        return None
+    if setback := _SETBACK.fullmatch(memo):
+        request = _HELP_ACT.fullmatch(action)
+        if not request or request['request_date'] or not request['act'].startswith(('相談', '助けを')):
+            return None
+        person = request['person']
+        who = _RECIPIENT.get(person, person)
+        act = request['act'].replace('しました', 'した').replace('ました', 'た')
+        context = memo.replace('しました', 'した').replace('しまいました', 'しまった')
+        event = f'{context}とき、{who}に{act}'
+        return event, f'{event}のはどうしてですか？', dict(
+            task=None, weighed=None, help_request=person, recipient=who, topic=setback['context'], response=act)
+
+    if (scene := _DISAGREEMENT.fullmatch(memo)) and (reply := _AFTER_DISAGREEMENT.fullmatch(action)):
+        conflict = scene['conflict'].replace('なりました', 'なった').replace('しました', 'した')
+        situation = 'と' + conflict
+        choice = reply['act'].replace('謝りました', '謝った').replace('しました', 'した')
+    elif (scene := _DISTRESS.fullmatch(memo)) and (reply := _WATCHED.fullmatch(action)):
+        situation = f"が{scene['state']}いた"
+        choice = reply['act'].replace('見ました', '見た').replace('見守りました', '見守った')
+    elif (scene := _HELP_REQUESTED.fullmatch(memo)) and (reply := _HELP_REPLY.fullmatch(action)):
+        situation = f"から{scene['task']}を手伝って{scene['wish'] or ''}と{scene['asked']}た"
+        choice = _plain_invitation_reply(reply['act'])
+    elif (scene := _DECLINED_TODAY.fullmatch(memo + '。' + action)) and scene['reply'] == action:
+        # The reply happened today. The invitation may have been earlier.
+        name = _RECIPIENT.get(scene['person'], scene['person'])
+        if scene['request_date'] or _INVITATION_MODIFIER.fullmatch(scene['outing']):
+            date = scene['request_date'] + '、' if scene['request_date'] else ''
+            invitation = f"{date}{name}から{scene['outing']}に誘われて、"
+        else:
+            invitation = f"{name}からの{scene['outing']}の誘いを"
+        choice = _plain_invitation_reply(action)
+        event = invitation + choice
+        return event, f'{event}のは、どうしてですか？', dict(
+            task=None, weighed=None, paired=True, today=scene['today'])
+    else:
+        return None
+    date = scene['request_date'] + '、' if scene['request_date'] else ''
+    name = _RECIPIENT.get(scene['person'], scene['person'])
+    if scene['person'] in ('子ども', '子供'):
+        name = scene['person']
+    event = f'{date}{name}{situation}とき、{choice}'
+    return event, f'{event}のはどうしてですか？', dict(task=None, weighed=None, paired=True)
+
+
+def _sudden_request_question(reply, choice):
+    sudden = reply['before_person'] or reply['before_task']
+    if not sudden:
+        return None
+    when = reply['request_date'] + '、' if reply['request_date'] else ''
+    who = reply['person'] + 'から' if reply['person'] else ''
+    scene = f"{when}{who}{sudden}{reply['occasion'] or ''}{reply['task']}を頼まれたとき"
+    return f'{scene}、{choice}のはどうしてですか？'
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
@@ -1765,6 +1936,10 @@ def completed_reply(memo, action):
                  else f"{listener['person']}から{listener['topic'] or ''}相談を受けて")
         return f'{scene}、{response}', f'そのとき、{response}のはどうしてですか？', dict(
             task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
+    if focused := _focused_listener(source, action):
+        return focused
+    if delayed := _deferred_reply(source, action):
+        return delayed
     invite = _INVITATION_DECISION.fullmatch(source)
     if invite and (not action or action == invite['reply']):
         act = _plain_invitation_reply(invite['reply'])
@@ -1802,6 +1977,8 @@ def completed_reply(memo, action):
         focus = act.replace('は', 'を')
         return (f'{request}て、{act}', f'{request}たとき、{focus}のはどうしてですか？',
                 dict(task=None, weighed=None, cover=cover['task']))
+    if paired := _paired_reply(memo, action):
+        return paired
     if action and not re.fullmatch(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)', memo):
         return None
     if not action and (daily := daily_decision(source)):
@@ -1810,8 +1987,13 @@ def completed_reply(memo, action):
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = _plain_invitation_reply(held['act'])
+        if (held['before_person'] or held['before_task'] or held['short_hold']) and held['task'] and re.search(
+                r'何|誰|仮定|伝聞', (held['occasion'] or '') + held['task']):
+            return None
+        if prompt := _sudden_request_question(held, event):
+            return event, prompt, held
         if held['short_hold']:
-            if not held['task'] or re.search(r'何|誰|仮定|伝聞', (held['occasion'] or '') + held['task']):
+            if not held['task']:
                 return None
             return event, f"{held['task']}を頼まれて、{event}のはどうしてですか？", held
         if held['task']:
@@ -1828,6 +2010,8 @@ def completed_reply(memo, action):
     if not done['task'] and ('手伝う' in decision or '承諾' in decision):
         return None
     event = f'{task}を{decision}'
+    if prompt := _sudden_request_question(done, decision):
+        return event, prompt, done
     if decision.endswith('ことに決めた'):
         when = f"{done['request_date']}頼まれた" if done['request_date'] else ''
         return event, f'{when}{event}のは、どうしてですか？', done
@@ -2000,7 +2184,7 @@ def decision_step(event, answers, work, *, issued_prompt=None):
             if limit:
                 return 'criterion', f'「{last}」とのことですが、{focus}ときに何を大切にしていますか？'
         return None
-    if isinstance(event[2], dict) and any(event[2].get(key) for key in ('alone', 'received_help', 'not_yet')):
+    if isinstance(event[2], dict) and any(event[2].get(key) for key in ('alone', 'received_help', 'not_yet', 'deferred', 'paired')):
         return None
     if isinstance(event[2], dict) and event[2].get('help_request'):
         return _help_next(event, answers) if answers else None

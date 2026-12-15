@@ -10,6 +10,7 @@ import json
 import re
 
 from .emlis_question_wording import received_question_event
+from .observation_feeling_time import adds_feeling_interpretation, contradicts_feeling
 from .observation_speakers import DECISION_RELATIVES, NAMED_DECISION_ACTOR, OTHER_JOY_SPEAKER
 
 
@@ -201,13 +202,16 @@ _ANSWER_INTERPRETATION = re.compile(
 def _adds_answer_interpretation(material, visible):
     """Neither the question nor a simple feeling supplies a reason or hidden motive."""
     source = material['current']['memo'] + material['current_answers'][0]['text']
-    return any(hit[0] not in source for hit in _ANSWER_INTERPRETATION.finditer(visible))
+    return (adds_feeling_interpretation(visible, source)
+            or any(hit[0] not in source for hit in _ANSWER_INTERPRETATION.finditer(visible)))
 
 
 def _misstates_answer(visible, scope, answer, original=None):
     """Check only the answered feeling, excluding quoted and unrelated statements."""
     from .emlis_question import _FEELING_ALIASES
 
+    if contradicts_feeling(visible, answer, now=scope == 'present', original=original):
+        return True
     expected = re.fullmatch(_ANSWER_STATE, answer)
     stem = _FEELING_ALIASES.get(expected['stem'], expected['stem'])
     for state in _REPLIED_STATE.finditer(visible):

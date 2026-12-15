@@ -20,6 +20,11 @@ _SPACE_RE = re.compile(r"\s+")
 _TEXT_BOUNDARY_RE = re.compile(r"[\n\r。.!！?？；;]+")
 _SOFT_BOUNDARY_RE = re.compile(r"[、,]")
 _RELATION_PREFIX_RE = re.compile(r"^(でも|だけど|けど|ただ|とはいえ|その中で|一方)(?=.+)")
+# In a standalone action, ただ can modify the verb ("just listened").
+# A comma, ただし, another clause or a question leaves segmentation unchanged.
+_JUST_LISTENED_ACTION_RE = re.compile(
+    r"\s*(ただ(?:(?:相手|その人)の)?話(?:だけ)?を(?:聞|聴)(?:いた|きました))[。.!！]?\s*"
+)
 
 _SELF_AWARENESS_RE = re.compile(r"(分かって|わかって|分かる|分かっ|自分でも|ちゃんと見|理解して|気づいて)")
 _LIMIT_RE = re.compile(r"(逃げ出|投げ出|もう無理|限界|休みたい|疲れ|しんど|苦し|分からな|わからな|泣き|ボロボロ|崩れ|気が抜け|抱えるのも限界|面倒にな)")
@@ -299,8 +304,13 @@ def build_evidence_ledger(current_input: Dict[str, Any] | None) -> List[Evidence
     spans: List[EvidenceSpan] = []
 
     def add_text_field(field: str) -> None:
-        for raw in _split_source_text(data.get(field)):
+        source = str(data.get(field) or "")
+        action = _JUST_LISTENED_ACTION_RE.fullmatch(source) if field == "memo_action" else None
+        rows = [_RawSpan(action[1], *action.span(1))] if action else _split_source_text(source)
+        for raw in rows:
             detected = _detect_type(raw.text, selected_emotions)
+            if action and detected == "relation_marker":
+                detected = "event"
             spans.append(
                 EvidenceSpan(
                     span_id=f"s{len(spans) + 1}",

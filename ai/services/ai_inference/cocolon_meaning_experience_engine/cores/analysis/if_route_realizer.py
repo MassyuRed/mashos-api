@@ -15,6 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
+from .if_choice_setting import situated_choices
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
     AnalysisSimulationSource,
@@ -771,6 +772,11 @@ def _validate_receipt_binding(payload):
     if primary['candidate_set_id'] == 'scenario-set:' + _same_action_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
         packet = _specific_considerations(packet) or _same_action_view(packet)
+        _require(packet is not None)
+    if primary['candidate_set_id'] == 'scenario-set:' + _setting_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
+        packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     if primary['candidate_set_id'] == 'scenario-set:' + _weighing_choice_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
@@ -2290,6 +2296,10 @@ def _imagined_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'imagine-recurring-choice-v1'])[7:]
 
 
+def _setting_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'keep-persons-choice-setting-v1'])[7:]
+
+
 def _weighing_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'weighing-a-choice-v1'])[7:]
 
@@ -3079,7 +3089,7 @@ def _realize_model_set(prepared, response, packet):
     trim_opener = not settled and (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
-    in_context = imagine = weighing = None
+    in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
     same_action = specific or (_same_action_view(packet) if settled else None)
     if same_action is not None:
@@ -3095,17 +3105,22 @@ def _realize_model_set(prepared, response, packet):
                 invalid_ai_choice = True
         packet = same_action
     elif instruction in (_IF_SELF_OVER_TIME, _IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS) and not trim_opener:
-        in_context = _ways_of_deciding(packet, intent=request.branch_intent.text)
-        if in_context is None and instruction.endswith(_IF_DISTINCT_REASONS):
+        if not alternatives and len(constraint_refs) == 1:
+            setting = situated_choices(packet, request.branch_intent.text,
+                                       optional_voice=_leaves_speaking_optional, check_text=_model_surface)
+        if setting is None:
+            in_context = _ways_of_deciding(packet, intent=request.branch_intent.text)
+        if setting is None and in_context is None and instruction.endswith(_IF_DISTINCT_REASONS):
             weighing = _weighing_choice_view(packet, request.branch_intent.text)
             if weighing is None and _parallel_priorities(packet, None) is not None:
                 # A recognizable set with the wrong activity or the wrong
                 # intention cannot fall through to a less specific rewrite.
                 invalid_ai_choice = True
-        if in_context is None and weighing is None:
+        if setting is None and in_context is None and weighing is None:
             imagine = _imagine_choice_view(packet, intent=request.branch_intent.text)
-        packet = in_context or weighing or imagine or packet
+        packet = setting or in_context or weighing or imagine or packet
     suffix = (_same_action_suffix(prepared.request_ref, response.raw_sha256) if same_action is not None
+              else _setting_suffix(prepared.request_ref, response.raw_sha256) if setting is not None
               else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
               else _imagined_choice_suffix(prepared.request_ref, response.raw_sha256) if imagine is not None
@@ -3316,8 +3331,12 @@ def _realize_model_set(prepared, response, packet):
                 if (instruction.endswith(_IF_DISTINCT_REASONS)
                         and request.branch_intent.text.startswith(('家で', '自宅で'))
                         and '通勤' not in supplied_text and any(
-                            re.search(r'通勤(?:時間|中|時|の電車)(?:に|と|を|で)(?!はしない|はしません)', part)
+                            re.search(r'(?:通勤(?:電車|路|途中)|通勤(?:時間|中|時|の電車)(?:に|と|を|で))(?!はしない|はしません)', part)
                             for part in proposed_words)):
+                    invalid_ai_choice = True
+                if (optional_voice and setting is None and any(
+                        re.search(r'^(?:最小限|最低限)の自分$|(?:発言|発表)の義務を(?:完全に)?撤廃', part)
+                        and part not in supplied_text for part in proposed_words)):
                     invalid_ai_choice = True
             if other and any(_takes_over_choice(part, other) or _unobserved_support_detail(part)
                              for part in [*proposed_words, *frictions, *factors]):
@@ -3354,7 +3373,7 @@ def _realize_model_set(prepared, response, packet):
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
         route_key = _action_route_key(raw_proposal if in_context is not None or same_action is not None
-                                      or weighing is not None else proposal)
+                                      or weighing is not None or setting is not None else proposal)
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')

@@ -371,7 +371,9 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
             if links[0]['label'] == _SUPPORT_EDGE:
                 branches = _support_comparison(actions, thoughts)
             else:
-                branches = _request_comparison(actions, thoughts, invitation=links[0]['label'] == _INVITATION_EDGE)
+                # Preserve the exact wording check for older saved pairs.
+                branches = _request_comparison(actions, thoughts, invitation=links[0]['label'] == _INVITATION_EDGE,
+                                               saved_pair_lead=axis['criterion'].startswith('どちらも、'))
             if (not branches or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
                 continue

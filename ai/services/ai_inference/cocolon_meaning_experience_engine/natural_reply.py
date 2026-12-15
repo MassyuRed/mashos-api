@@ -4298,6 +4298,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if detail['task']:
             when = detail['request_date'] + '、' if detail['request_date'] else ''
             who = when + (detail['person'] + 'から' if detail['person'] else '')
+            who += detail['before_person'] or detail['before_task'] or ''
             how = detail['weighed'] + '末に' if detail['weighed'] else ''
         if detail['task'] and re.fullmatch(_CHOICE_PAST, detail['act']):
             if detail['occasion']:
@@ -8893,11 +8894,16 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
 
 
 def _listening_text(event, answers):
-    from .emlis_question import listening_detail
+    from .emlis_question import _RECIPIENT, listening_detail
+
     act = event[2]['response']
-    if re.fullmatch(r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?[。．.]?', answers[-1]):
+    last = answers[-1].strip().rstrip('。．.')
+    if re.fullmatch(r'(?:今は|まだ)?(?:答え|話し|言い)たく(?:ありません|ない(?:です)?)', last):
+        prior = _listening_text(event, answers[:-1]) if len(answers) > 1 else f'{event[0]}のですね。'
+        return prior + 'このことについては、ここで伺うのを終わりにします。' if prior else None
+    if re.fullmatch(r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?', last):
         if len(answers) == 1:
-            return f'{act}理由は、今は分からないのですね。'
+            return f'{event[0]}理由は、今は分からないのですね。'
         prior = _listening_text(event, answers[:-1])
         unknown = 'そう思った手がかり' if len(answers) == 2 else '相手の望みを考えた理由'
         return prior + f'{unknown}は、今は分からないのですね。' if prior else None
@@ -8907,19 +8913,21 @@ def _listening_text(event, answers):
     reading = impression['reading'] + (impression['opinion'] or '')
     verb = '感じた' if impression['thought'].startswith('感じ') else '思った'
     if len(answers) == 1:
-        return f'{act}のは、相手が{reading}と{verb}からなのですね。'
+        return f'{event[0]}のは、相手が{reading}と{verb}からなのですね。'
     cue = listening_detail(event, answers[1], 2)
     if not cue:
         return None
     evidence = cue['cue'].replace('話していました', '話していた')
+    who = _RECIPIENT.get(event[2]['consultation'], event[2]['consultation'])
+    link = '感じて' if verb == '感じた' else '思って'
+    words = f'{who}が{evidence}ので、「{reading}」と{link}、{act}のですね。'
     if len(answers) == 2:
-        link = '感じて' if verb == '感じた' else '思って'
-        return f'相手が{evidence}ので、「{reading}」と{link}、{act}のですね。'
-    words = f'相手が{evidence}ので、「{reading}」と{verb}のですね。'
+        return words
     value = listening_detail(event, answers[2], 3)
     if not value:
         return None
-    return words + f"「{value['value']}」という思いがあって、{act}のですね。"
+    return (f'{who}が{evidence}ので、「{reading}」と{verb}のですね。'
+            f"「{value['value']}」という思いから、相手の望みを考えて、{act}のですね。")
 
 
 def _personal_reply(detail):
@@ -9304,10 +9312,22 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                 text = _listening_text(decision, (answer,))
                 if text:
                     return text
+            paired = isinstance(decision[2], dict) and decision[2].get('paired')
+            if paired or (isinstance(decision[2], dict) and decision[2].get('consultation')):
+                # Keep another person's account separate from the writer's motives.
+                from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+                if _OTHER_ACTOR.search(answer):
+                    if len(answer) <= 92 and not re.search(r'[「」『』\r\n]', answer):
+                        return f'「{answer.rstrip("。．.")}」と、お話しくださってありがとうございます。'
+                    return None
             reason = authored_decision_reason(answer)
             if reason:
                 from .emlis_question import _RECIPIENT, _REST_BEFORE_PLANS
 
+                if paired and (timing := decision[2].get('today')) and reason.startswith(timing):
+                    reason = reason[len(timing):].lstrip('、，, ')
+                    if reason.endswith('たかった'):
+                        return f'{decision[0]}のですね。{reason}のですね。'
                 declined = re.fullmatch(r'([^。、「」]{1,12})からの(.{1,42})の誘いを断った', decision[0])
                 if declined and _REST_BEFORE_PLANS.fullmatch(reason):
                     # The early start explains wanting rest. Declining the
