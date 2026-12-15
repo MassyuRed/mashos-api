@@ -86,3 +86,38 @@ def test_record_state_is_not_a_deliberate_action(quote, expected):
 def test_record_state_does_not_borrow_the_speaker_or_repeat_the_reason(text):
     result, _ = run(material(source(text)), ask(quote=text.split("。")[0]), "そうしたのはなぜですか？")
     assert result.candidate is None
+
+
+@pytest.mark.parametrize("quote,rest,expected", [
+    ("演奏会に参加した", "いと思っていた", "そうしたいと思ったきっかけは何でしたか？"),
+    ("演奏会に参加した", "くありませんでした", "そう感じたのは、どんな理由からですか？"),
+    ("帰り道に責任を感じ", "ていなかった", "責任を感じなかったのは、どんな理由からですか？"),
+    ("本番は楽しみにしていた", "", "どんなところを楽しみにしていましたか？"),
+    ("新しい担当のことを心配していた", "", "どんな点を心配していましたか？"),
+    ("新しい担当のことを心配しています", "", "どんな点を心配していますか？"),
+    ("昼間に強い不安を感じていた", "", "どんなことに不安を感じていましたか？"),
+    ("会場を予約できなかった", "", "そのとき、どんな事情で予約できなかったのですか？"),
+    ("本音を言い出すことができなかった", "", "そのとき、どんな事情で言い出すことができなかったのですか？"),
+    ("本番を楽しめなかった", "", "楽しめなかったのは、どんな理由からですか？"),
+])
+def test_record_restores_the_writers_wish_and_preserves_tense(quote, rest, expected):
+    full = quote + rest
+    result, _ = run(material(source(full + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{full}」と書いていましたが、{expected}"
+    assert result.candidate.receipt["end"] == len(full)
+
+
+@pytest.mark.parametrize("quote,rest", [
+    ("その日は参加したくなかった", "と姉は言った"),
+    ("演奏会に参加した", "いと思っていたのは妹だ"),
+    ("帰り道に責任を感じた", "のは姉だ"),
+    ("仲間と走りたい", "とは言っていない"),
+    ("私は姉に誘われた", ""),
+    ("帰りに立ち寄れなくて残念だった", ""),
+    ("迎えに来てくれてありがたかった", ""),
+    ("昨日、駅前の様子が気になって", "強い不安を感じていた"),
+    ("思うようにいかなくて悔しかった", ""),
+])
+def test_record_does_not_ask_a_recipients_motive_or_ignore_a_connected_reason(quote, rest):
+    result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate is None

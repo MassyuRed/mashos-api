@@ -3,6 +3,7 @@ from __future__ import annotations
 """Pure Emlis question selection from grounded input meaning, never prose."""
 
 from dataclasses import replace
+from typing import NamedTuple
 import re
 
 from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
@@ -2258,7 +2259,16 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
                 return None
         next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
     else:
-        next_step = role_exchange(fields, issued, answers)
+        scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
+        if scene and scene.pending and issued and issued[0].prompt_private == scene.prompt:
+            if count == 2:
+                previous = schedule_prompt(scene, answers[:1])
+                if not previous or previous[1] != issued[1].prompt_private:
+                    return None
+            next_step = schedule_prompt(scene, answers)
+            event = scene
+        else:
+            next_step = role_exchange(fields, issued, answers)
     if not next_step:
         return None
     answer = thread.answers[count - 1]
@@ -2427,6 +2437,140 @@ def _open_action_reaction(memo, action):
     return occasion, statement, prompt
 
 
+# A feeling written on its own line may be the open part of the record.
+# Match both whole fields. Adjacency gives context, not a cause or a decision.
+_SCENE_NOUN = (r'(?:(?:初めての|新しい|今の|次の|[一-鿿々ァ-ヺー]{1,12}の)){0,2}'
+               r'(?:[一-鿿々ァ-ヺー]{2,18}|打ち合わせ|引っ越し|人前)')
+_SCENE_START = r'(?:(?:今日|明日|明後日|週末|来週|来月|来年|今度)(?:から|に)?[、，,]?)?'
+_SCENE_DEGREE = r'(?P<degree>少し|ちょっと|すごく|とても|かなり)?'
+_TOPIC_FEELING = re.compile(
+    _DECISION_SELF + rf'(?P<topic>(?:今日|明日|明後日|週末|来週|来月|来年|今度)の{_SCENE_NOUN})'
+    r'(?:が|のことを考えると)[、，,]?' + _SCENE_DEGREE +
+    r'(?P<feeling>(?:怖い|こわい)(?:です)?|緊張(?:する|します|しています|している))')
+_SCENE_FUTURE = re.compile(
+    _DECISION_SELF + _SCENE_START + r'(?:初めて|一人で|ひとりで){0,2}'
+    rf'(?:{_SCENE_NOUN}が始ま(?:る|ります)|{_SCENE_NOUN}で働(?:く|きます)|'
+    rf'(?:{_SCENE_NOUN}で)?(?:急に|突然|急きょ|急遽)?[一-鿿々ァ-ヺー]{{2,12}}することにな(?:った|りました)|'
+    r'(?:出張|発表|参加|登壇|出演|転職|異動)(?:する|します))')
+_SCENE_EVENT = re.compile(
+    _DECISION_SELF + _REQUEST_DATE + rf'(?:初めて)?(?:{_SCENE_NOUN}で)?'
+    rf'(?:(?:{_SCENE_NOUN}を)?(?:発表|説明|報告|挨拶|演奏|自己紹介|発言|登壇|出演|参加)(?:した|しました)|'
+    rf'話(?:した|しました)|歌(?:った|いました)|{_SCENE_NOUN}に異動(?:した|しました)|'
+    rf'{_SCENE_NOUN}を(?:受け|任され)(?:た|ました)|'
+    rf'{_ADDRESSEE}(?:に|から)(?:(?:ほめ|褒め)られ|「[^「」『』。！？!?]{{1,24}}」と言われ)(?:た|ました))')
+_SCENE_AFFECT = re.compile(
+    r'(?P<vague>なんとなく|何となく|なぜか|なんだか)?[、，,]?' + _SCENE_DEGREE +
+    r'(?P<feeling>(?:不安|心配)(?:だ|です)?|緊張(?:した|しました|しています|している|する)|'
+    r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
+_WEIGHING_REPLY = re.compile(
+    r'(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう)か(?:どうか)?'
+    r'(?:まだ)?(?P<state>迷って|悩んで)(?:いる|います|る|ます)')
+
+
+class OpenExperience(NamedTuple):
+    prompt: str
+    observation: str
+    subject: str
+    feeling: str
+    pending: bool = False
+
+
+# The calendar constraint is explicit. Whether it can move and what
+# should come first are separate answers, never a completed decision.
+_SCHEDULE_ANSWERS = (
+    re.compile(r'(?P<plan>先約|予定|別の予定|前からの約束|ほかの予定|ほかの約束)がある(?:から)?(?:です)?'),
+    re.compile(r'(?P<check>(?:先約|予定|約束|日程|時間)(?:を変更できる|を変えられる|をずらせる|が重なる)か)'
+               r'(?:どうか)?(?:を)?(?:確認したい|確かめたい)(?:です)?'),
+    re.compile(r'(?P<value>(?:先約|先にした約束|前からの約束|相手との約束|自分の予定)(?:を守る|を優先する|を大切にする)こと)'
+               r'(?:です|を大切にしています)?'),
+)
+
+
+def schedule_steps(scene, answers):
+    if not scene or not scene.pending or not 1 <= len(answers) <= 3:
+        return None
+    rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(_SCHEDULE_ANSWERS, answers)]
+    return rows if all(rows) else None
+
+
+def schedule_prompt(scene, answers):
+    rows = schedule_steps(scene, answers)
+    if rows and len(rows) == 1:
+        return 'pending_plan', f"{rows[0]['plan']}があるなかで、返事をする前に何か確かめたいことはありますか？"
+    if rows and len(rows) == 2:
+        return 'pending_priority', '返事を決めるときに、何を大切にしたいですか？'
+    return None
+
+
+def open_experience(memo, action):
+    """Return a bounded question and a noncausal observation of the same evidence."""
+    memo = memo.strip().rstrip('。．.！!')
+    action = action.strip().rstrip('。．.')
+    if not action and memo.count('。') == 1:
+        memo, action = (part.strip() for part in memo.split('。'))
+    if not action:
+        named = _TOPIC_FEELING.fullmatch(memo)
+        if not named or re.search(r'誰|何|失敗|不合格|遅刻|心配|不安|事故|理由|仮定|伝聞', named['topic']):
+            return None
+        degree = named['degree'] or ''
+        afraid = named['feeling'].startswith(('怖', 'こわ'))
+        question = 'どんなことに怖さを感じますか？' if afraid else 'どんなことに緊張しますか？'
+        mood = named['feeling'].removesuffix('です') if afraid else (
+            '緊張している' if named['feeling'].startswith('緊張して') else '緊張する')
+        link = 'が' if afraid and '考えると' not in memo else 'のことを考えると、'
+        feeling = degree + mood
+        return OpenExperience(f"「{named['topic']}」について、{question}",
+                              f"{named['topic']}{link}{feeling}のですね。", named['topic'], feeling)
+    if weighing := _WEIGHING_REPLY.fullmatch(action):
+        invitation = re.fullmatch(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outing>{_OUTING})に)?誘われ(?:た|ました)', memo)
+        request = re.fullmatch(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)', memo)
+        if not ((invitation and not weighing['option'].startswith(('引き受け', '断')))
+                or (request and weighing['option'].startswith(('引き受け', '断')))):
+            return None
+        if re.search(r'何|誰|仮定|伝聞', memo):
+            return None
+        considering = action[:weighing.end('state')] + 'いる'
+        event = memo.replace('ました', 'た')
+        context = event[:-1] + 'て、' + considering
+        return OpenExperience(f'{context}のですね。どんなことが気になっていますか？',
+                              f'{context}のですね。', event, considering, True)
+    mood = _SCENE_AFFECT.fullmatch(action)
+    if not mood or re.search(r'誰|何|仮定|伝聞|想像|予定変更|例えば', memo):
+        return None
+    if not (_SCENE_EVENT.fullmatch(memo) or _SCENE_FUTURE.fullmatch(memo)):
+        return None
+    event = memo
+    for polite, plain in (('しました', 'した'), ('歌いました', '歌った'), ('働きます', '働く'),
+                          ('始まります', '始まる'), ('なりました', 'なった'), ('します', 'する'), ('ました', 'た')):
+        if memo.endswith(polite):
+            event = memo.removesuffix(polite) + plain
+            break
+    feeling = mood['feeling'].replace('しました', 'した').replace('しています', 'している').removesuffix('です')
+    qualifier = (mood['vague'] or '') + (mood['degree'] or '')
+    if feeling.removesuffix('だ') in ('不安', '心配'):
+        feeling = feeling.removesuffix('だ')
+        ask = f'どんなことが{feeling}ですか？'
+        feeling += 'な'
+    else:
+        ask = f'{feeling}のはどんなときでしたか？' if feeling.endswith('た') else f'{feeling}のはどんなときですか？'
+    if mood['vague']:
+        ask = f'「{action}」とのことですが、何か心当たりはありますか？'
+    elif feeling in ('緊張している', '緊張する') and _SCENE_FUTURE.fullmatch(memo):
+        ask = f'{event}とのことですが、どんなことに緊張していますか？'
+    elif '喜べなかった' in feeling:
+        ask = f'{event}とのことですが、{feeling}のはどうしてですか？'
+    else:
+        ask = f'{event}とのことですが、{ask}'
+    reaction = qualifier + feeling
+    if feeling in ('不安な', '心配な'):
+        thought = reaction + 'お気持ち'
+    elif feeling.startswith('緊張'):
+        thought = reaction + 'こと'
+    else:
+        thought = reaction + 'というお気持ち'
+    return OpenExperience(ask, f'{event}のですね。{thought}も、Emlisに伝わりました。', event, reaction)
+
+
 def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_control,
                                  replay_received_target, replay_experience_reason):
     """Bind a single unresolved interpretation without inventing a cause or a speaker."""
@@ -2459,6 +2603,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     reply = completed_reply(memo, action) if respect_control or replay_experience_reason else None
     invitation = (pending_invitation(memo, action)
                   if not reply and (respect_control or replay_experience_reason) else None)
+    experience = (open_experience(memo, action) if not reply and not invitation
+                  and (respect_control or replay_experience_reason) else None)
+    if experience and not respect_control and replay_experience_reason != experience.prompt:
+        experience = None
     linked = performed_span = None
     if len(spans) == 1 and action and (
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
@@ -2470,7 +2618,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 or re.search(r'[はがも]', _SELF.sub('', linked['lead']))):
             return None
         spans.insert(0, events[0])
-    elif action and (reply or invitation):
+    elif action and (reply or invitation or experience):
         events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
         if (reply and isinstance(reply[2], dict) and reply[2].get('hesitation') and len(events) == 2
                 and events[0].raw_text in ('でも', 'けれど')
@@ -2525,6 +2673,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         prompt = reply[1] if reply else invitation[1]
         kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
         purpose = 'completed_reply' if reply else 'pending_choice'
+    elif experience:
+        if action:
+            spans.append(performed_span)
+        prompt = experience.prompt
+        kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
+        purpose = 'open_experience'
     elif role and role['separate']:
         # Retain both the assignment and the explicitly linked response.
         # The writer has named the emotion already. Only their view of the role is open.
@@ -2659,7 +2813,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         bound.append(rows[0].nucleus_id)
     control = thread.control.question_control_context
     envelope = thread.original.envelope.envelope_id
-    if asks_background or action_reaction or reply or invitation:
+    if asks_background or action_reaction or reply or invitation or experience:
         bound = bound[-1:]
     target = identity('emlis-target', envelope, bound[0], purpose)
     if target in control.asked_target_refs or replay_received_target not in (None, target):

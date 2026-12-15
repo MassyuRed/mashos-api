@@ -758,6 +758,13 @@ async function verifyDurableAnswerRefresh() {
   assert.equal(coalesced.payload.force, true);
   assert.equal(coalesced.last_error, 'map_updated_while_running');
   assert.notEqual(coalesced.updated_at, running.updated_at);
+  // The snapshot excludes events at its own upper bound. PGlite can
+  // complete the save and the read in the same millisecond. Move past the
+  // answer timestamp before making the single read a worker would perform.
+  if (await value(`select max(answered_at) >= statement_timestamp() as v
+      from public.deep_insight_questions where user_id=$1`, [owner])) {
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
   const snapshot = await value('select public.analysis_cumulative_source_snapshot($1) as v', [owner]);
   const answers = snapshot.members.filter((m) => m.deep_insight);
   assert.deepEqual(answers.map((m) => [m.original.id, m.original.memo]), [

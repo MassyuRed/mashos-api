@@ -594,6 +594,18 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, contexts=contexts)
 
 
+def _support_background_sentence(text):
+    # Restricted to the complete state predicates admitted by _support_background.
+    for suffix, ending in (('と思った', 'と思いました'), ('と考えた', 'と考えました')):
+        if text.endswith(suffix):
+            return f'「{text.removesuffix(suffix)}」{ending}。'
+    for suffix, ending in (('があった', 'がありました'),
+                           ('がなかった', 'がありませんでした'), ('だった', 'でした')):
+        if text.endswith(suffix):
+            return text.removesuffix(suffix) + ending + '。'
+    return text + 'です。'
+
+
 def _support_comparison(actions, thoughts):
     """Compare approaches without inferring that asking changed the outcome."""
     from .ordinary_choice_evidence import _support_step
@@ -620,14 +632,17 @@ def _support_comparison(actions, thoughts):
     if not _short_text(title, 60):
         return None
     lead = f'どちらも、{x.scene[:-1]}ときのことです。' if task else ''
+    with_background = any(r.background for r in steps)
     summaries, details, choices, contexts = [], [], [], []
     for step, written in zip(steps, thoughts, strict=True):
         scene = '' if task else step.scene
         first = scene + '、' if scene else ''
         reason, (plain, polite) = step.thought, step.forms
-        choices.append(scene + polite + '。')
+        if step.background:
+            first += _support_background_sentence(step.background)
+        choices.append((first if step.background else scene) + polite + '。')
         if step.link:
-            cause = written.removeprefix(step.scene).lstrip('、，, ')
+            cause = written.removeprefix(step.scene).lstrip('、，, ').removeprefix(step.background + '。')
             summaries.append(first + cause + '、' + polite + '。')
             if step.link == 'たくて':
                 details.append(f'{first}{reason[:-3]}たいという思いから、{polite}。')
@@ -635,11 +650,12 @@ def _support_comparison(actions, thoughts):
                 details.append(f'{first}{plain}のは、{reason.removesuffix("に")}です。' if step.link == 'ために'
                                else f'{first}「{reason}」と考え、{polite}。')
             else:
-                details.append(f'{scene}{polite}。{reason}からです。')
+                details.append(f'{first if step.background else scene}{polite}。{reason}からです。')
             # Retain the setting when it distinguishes two otherwise
             # identical reasons in the app's two branches.
             branch = written[:-2] if step.link in ('から', 'ので') else written
-            contexts.append(['行動の目的' if purpose else '選んだ理由', branch if scene else reason])
+            # A circumstance in a separate sentence is not a causal link.
+            contexts.append(['行動の目的' if purpose else '選んだ理由', branch if scene and not with_background else reason])
         elif reason:
             summaries.append(f'{first}{polite}。「{reason}」とも書いています。')
             details.append(f'{first}「{reason}」と書いています。そのときの行動は「{plain}」です。')
@@ -654,7 +670,18 @@ def _support_comparison(actions, thoughts):
     if shared:
         common = (f'どちらでも、目的を「{x.thought}」と書いています。' if purpose else
                   f'どちらも「{x.thought}」と同じ理由を挙げています。')
-        detail = lead + '一方、'.join(choices) + common
+        if with_background and all(r.background for r in steps):
+            # Put the shared reason next to both actions. The earlier context
+            # is reported independently, never joined with ので or から.
+            actions_line = f'{x.scene}{x.forms[1][:-3]}、{y.scene}{y.forms[1]}。'
+            if x.thought.endswith('たかった'):
+                common = f'進め方は違っても、どちらにも「{x.thought}」という思いがありました。'
+            elif x.link == 'ために':
+                common = f'どちらも、{x.thought[:-1]}です。'
+            notes = [r.scene + _support_background_sentence(r.background) for r in steps]
+            detail = actions_line + common + '一方、'.join(notes)
+        else:
+            detail = lead + '一方、'.join(choices) + common
     if len(criterion) > 160 or max(len(description), len(detail)) > 360:
         return None
     return dict(title=title, criterion=criterion, description=description, labels=actions, detail=detail, contexts=contexts)

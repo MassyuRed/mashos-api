@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .if_choice_commitments import time_choices
+
 _LANGUAGE = r'(?:[一-龥々ァ-ヴー]{1,10}語|英会話)'
 _HOME = re.compile(r'(?:家|自宅)で(' + _LANGUAGE + r')の(?:勉強|学習|練習)を(?:続け|し)たい(?:です)?。?')
 _SLEEP = re.compile(r'(?:睡眠時間|寝る時間)[はを]削りたくない(?:です)?。?')
@@ -73,6 +75,9 @@ def situated_choices(packet, intent, *, optional_voice, check_text):
     """
     if len(packet['scenarios']) != 3:
         return None
+    meeting = time_choices(packet, intent, check_text)
+    if meeting is not None:
+        return meeting
     rows, conditions = [], set()
     for row in packet['scenarios']:
         if ([n['origin'] for n in row['nodes']] != ['OBSERVED_ANCHOR', 'SIMULATED_EXTENSION', 'UNKNOWN']

@@ -4390,6 +4390,10 @@ def _receive_open_setting(original, visible, *, before_question):
     received = _decision_reception(original, memo, action, before_question=before_question)
     if received:
         return received
+    from .emlis_question import open_experience
+    experience = open_experience(memo, action)
+    if experience and not before_question:
+        return experience.observation
     received = _receive_action_reaction(original, visible, before_question=before_question)
     if received:
         return received
@@ -9062,6 +9066,63 @@ def _proposed_time_text(event, thoughts, feeling):
     return text + f'{words}というお気持ちも伝わってきました。'
 
 
+def _open_experience_response(scene, answer):
+    if answer is None:
+        return scene.observation
+    words = answer.strip().rstrip('。．.')
+    if re.fullmatch(r'(?:今は)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+        return scene.observation + '今はまだ、はっきりしないのですね。'
+    if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
+        return scene.observation + 'このことについては、ここで伺うのを終わりにします。'
+    if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
+        return None
+    if scene.pending:
+        plan = re.fullmatch(r'((?:先約|予定|別の予定|前からの約束|ほかの予定|ほかの約束)がある|翌朝が早い)'
+                            r'(?:から)?(?:です)?', words)
+        if plan:
+            return f'{scene.observation}{plan[1]}ことも、気になっているのですね。'
+        if re.fullmatch(r'(?:予定|約束|時間|日程)が重なるか気になって(?:います|いる)', words):
+            return scene.observation + words.replace('います', 'いる') + 'のですね。'
+    detail = re.fullmatch(r'((?:友達ができる|[^、，,はがも]{2,42})か(?:どうか)?)(?:が)?(心配|不安)(?:です|だ)?', words)
+    if detail and not scene.pending:
+        if scene.feeling.endswith(('こわい', '怖い')):
+            return f'{scene.subject}のことで、{detail[1]}、{detail[2]}なのですね。'
+        return f'{scene.subject}のですね。{detail[1]}、{detail[2]}なのですね。'
+    feeling = re.sub(r'^(?:なんだか|なぜか|なんとなく|何となく)', '', scene.feeling)
+    if feeling.endswith(('緊張する', '緊張している')) and words.endswith(('たくないからです', 'たくないから')):
+        why = words.removesuffix('です').removesuffix('から')
+        if not re.search(r'は|が|と聞|と言|もし|仮に|なら|たら', why):
+            return f'{scene.subject}のことを考えると{feeling}のは、{why}からなのですね。'
+    if feeling.endswith('た'):
+        when = re.fullmatch(r'([^、，,]{2,42}(?:とき|時|瞬間))(?:です|でした)?', words)
+        if when:
+            return f'{scene.subject}のですね。{feeling}のは、{when[1]}だったのですね。'
+        reason = re.fullmatch(r'([^、，,]{2,50}(?:た|だ|ない))から(?:です|だ)?', words)
+        if reason:
+            return f'{scene.subject}のですね。{feeling}のは、{reason[1]}からなのですね。'
+    return f'「{words}」と、お話しくださってありがとうございます。'
+
+
+def _pending_reply_response(scene, questions, answers):
+    from .emlis_question import schedule_prompt, schedule_steps
+    if not questions or not scene or questions[0].prompt_private != scene.prompt:
+        return None
+    rows = schedule_steps(scene, answers)
+    if not rows or len(questions) not in (len(rows), len(rows) + 1):
+        return None
+    for n, question in enumerate(questions[1:], 1):
+        step = schedule_prompt(scene, answers[:n])
+        if not step or step[1] != question.prompt_private:
+            return None
+    if len(rows) == 1:
+        return _open_experience_response(scene, answers[0])
+    text = (f"{scene.observation}{rows[0]['plan']}があるので、返事の前に"
+            f"{rows[1]['check']}確認したいのですね。")
+    if len(rows) == 3:
+        text += f"「{rows[2]['value']}」を大切にしたいというお気持ちも、Emlisに伝わりました。"
+    return text
+
+
 def premium_decision_text(request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
     from .emlis_question import (decision_step, decision_boundary, authored_decision_reason, completed_reply,
@@ -9084,6 +9145,12 @@ def premium_decision_text(request, prepared):
     if control.admitted_history and not earlier:
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+    if not event and not control.admitted_history:
+        from .emlis_question import open_experience
+        scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
+        if (scene and scene.pending and len(questions) >= len(thread.answers)
+                and all(q.question_id == a.source.question_id for q, a in zip(questions, thread.answers))):
+            return _pending_reply_response(scene, questions, [a.source.answer_text_private for a in thread.answers])
     personal = event and _personal_reply(event[2])
     listening = event and isinstance(event[2], dict) and event[2].get('consultation')
     if single_answer and not (personal or listening):
@@ -9283,6 +9350,10 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         )
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
+        from .emlis_question import open_experience
+        experience = open_experience(memo, action)
+        if experience and experience.prompt == question.prompt_private:
+            return _open_experience_response(experience, answer)
         pending = pending_invitation(memo, action)
         if pending and pending[1] == question.prompt_private:
             if answer is None:

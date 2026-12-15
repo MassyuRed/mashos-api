@@ -3747,7 +3747,8 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allo
             and (trailing := _CHOICE_WITH_TRAILING_REASON.fullmatch(quote)) is not None):
         # Bind the explicit second-sentence reason to its completed first-person choice.
         if _CHOICE_SELF_ACTOR.match(trailing['action']) and source_context_allows_finite_hints(quote):
-            return _read_choice_clauses(*trailing.group('condition', 'action'), causal=True)
+            return _read_choice_clauses(*trailing.group('condition', 'action'), causal=True,
+                                        attendance=allow_answer_reason)
         return None
     if quote not in sentences.get(field['field'], ()):
         # A complete form entry can omit its final punctuation. An excerpt
@@ -3772,10 +3773,11 @@ def _bound_choice(field, quote, sentences, *, allow_written_negative=False, allo
         return None
     condition = _CHOICE_LOCATION.sub('', quote[:link.start()]).strip()
     action = quote[link.end():].strip('、，, \t。．.')
-    return _read_choice_clauses(condition, action, causal=causal_link is not None)
+    return _read_choice_clauses(condition, action, causal=causal_link is not None,
+                                attendance=allow_answer_reason)
 
 
-def _read_choice_clauses(condition, action, *, causal):
+def _read_choice_clauses(condition, action, *, causal, attendance=False):
     from .intent_compiler import _FINITE_PREDICATES, _PAST_DECISION_PREDICATES, _proposition
 
     if not condition or not action or _CHOICE_LINK.search(action):
@@ -3786,6 +3788,15 @@ def _read_choice_clauses(condition, action, *, causal):
         bare_action = _CHOICE_SELF_ACTOR.sub('', action, count=1)
         if 'が' in bare_action or 'は' in bare_action:
             return None
+    if attendance and causal and (actor := _CHOICE_SELF_ACTOR.match(action)):
+        # Participation is a completed act, distinct from an application,
+        # visiting the venue, or the intent to attend. Never infer it from
+        # an activity named in the question.
+        from .ordinary_choice_evidence import _ATTENDANCE
+        if event := _ATTENDANCE.fullmatch(action[actor.end():]):
+            stem = event['verb'] + 'し'
+            endings = ('た', 'ました') if event['ending'] in ('た', 'ました') else ('なかった', 'ませんでした')
+            return condition, action, tuple(stem + suffix for suffix in endings), ''
     reading = _proposition(action)
     if (reading is not None and reading.actor in ('SELF', 'UNSPECIFIED')
             and (reading.modality, reading.temporal_scope) == ('fact', 'past')
@@ -4317,6 +4328,8 @@ _COMPARED_CHOICE_FORMS = (
     ('引き受けた', ('断った', '引き受けなかった'), '引き受ける'),
     ('買った', ('買わなかった', '見送った'), '買う'),
     ('選んだ', ('選ばなかった', '見送った'), '選ぶ'),
+    ('参加した', ('参加しなかった',), '参加する'),
+    ('出席した', ('出席しなかった',), '出席する'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'
@@ -4459,12 +4472,17 @@ def _original_choice_condition(quote):
     return _CHOICE_SELF_TOPIC.sub('', condition, count=1).strip()
 
 
+def _choice_particle(verb):
+    return 'に' if verb in ('参加する', '出席する') else 'を'
+
+
 def _named_choice_object(choice):
     """Resolve the direct object only within its own written choice."""
     condition, action, forms, _ = choice
     form = next((value for value in forms if action.endswith(value)), '')
     bare = _CHOICE_SELF_ACTOR.sub('', action, count=1)
-    if not form or not bare[:-len(form)].endswith('を'):
+    particle = 'に' if form.startswith(('参加し', '出席し')) else 'を'
+    if not form or not bare[:-len(form)].endswith(particle):
         return None
     target = bare[:-len(form) - 1]
     if not target or not _CHOICE_ARGUMENT.fullmatch(target + 'を'):
@@ -4926,15 +4944,16 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
         if any(ref in exact_meanings for ref in refs):
             continue
         _, _, verb, factor, _ = pairs[0]
-        title = f'{target}を{verb}条件'
+        particle = _choice_particle(verb)
+        title = f'{target}{particle}{verb}条件'
         title_key = _primary_structure_text_key(title)
         if (title_key in existing_titles and (existing_choice is None
                 or title_key != _primary_structure_text_key(existing_choice['title']))):
             continue
         scene_count = {2: '二つ', 3: '三つ', 4: '四つ'}[len(witnesses)]
         condition_labels = 'や'.join(dict.fromkeys(pair[4] for pair in pairs))
-        criterion = f'この{scene_count}の場面では、{condition_labels}によって、{target}を{verb}かが分かれました。'
-        case_lines = [f'{choice[0]}ので、{target}を{ending}。' for choice, ending in zip(choices, endings, strict=True)]
+        criterion = f'この{scene_count}の場面では、{condition_labels}によって、{target}{particle}{verb}かが分かれました。'
+        case_lines = [f'{choice[0]}ので、{target}{particle}{ending}。' for choice, ending in zip(choices, endings, strict=True)]
         case_reading = ''.join(case_lines)
         visible = dict(scope='across_records', title=title, criterion=criterion,
             description=criterion + case_reading, node_refs=list(refs))
@@ -4965,7 +4984,7 @@ def _v3_read_original_choice_groups(prepared, material, nodes, edges, retained, 
             graph_edges.extend(added_edges)
             axes.append((visible, dict(anchors=list(anchors), scope='across_records', heading=title,
                 decision_factor=factor, criterion=criterion, case_reading=case_reading,
-                witnessed_original_choice_group=f'{target}を{verb}',
+                witnessed_original_choice_group=f'{target}{particle}{verb}',
                 witnessed_original_choice_pairs=[[left[1], right[1]] for left, right, *_ in pairs])))
             exact_meanings.update({ref: {'', quote, line}
                                    for ref, quote, line in zip(refs, quotes, case_lines, strict=True)})
@@ -8088,7 +8107,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                                            _SWAPPED_REASON_EDGE, _ROUTINE_RESULT, _ACTIVITY_STATE,
                                            _SCENE_REASON_EDGE, _scene_reason, _SCENE_REASON, _ACTIVITY_TIMING,
                                            _DECISION_SETTING, _SCENE_THOUGHT_EDGE, _REQUEST_EVENT, _REQUEST_EDGE,
-                                           _INVITATION_EVENT, _INVITATION_EDGE, _SUPPORT_ACTION, _SUPPORT_EDGE,
+                                           _INVITATION_EVENT, _INVITATION_EDGE, _SUPPORT_ACTION, _SUPPORT_EDGE, _SUPPORT_SETTING,
                                            _CARRY_OBJECT, _HELP_REPLY, _TRANSIT, _AVAILABLE_TIME, _saved_context_parts,
                                            _written_decision, _ROLE_IN_SETTING, _SELF, _SETTING_DECISION, _STOPS, _action_experience)
     from .ordinary_structure_evidence import _selected_feelings, ordinary_structure_candidates
@@ -8328,7 +8347,14 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     supports = []
     if len({f['record'] for f in material['fields'] if f['field_path'] in ('memo', 'memo_action')
             and len(f['text']) <= 120 and _SUPPORT_ACTION.search(f['text'].strip(_STOPS))}) >= 2:
-        supports = candidates('support_context')
+        # Some plans ask to review the complete thought together with
+        # an independently stated action. Preview only this exact two-
+        # sentence memo. OPEN qualifications still block final admission.
+        support_reviews = {(f['field'], f['text']) for f in material['fields']
+                           if f['field_path'] == 'memo' and len(f['text']) <= 120
+                           and '。' in f['text'] and _SUPPORT_SETTING.match(f['text'])}
+        supports = ordinary_structure_candidates(prepared, material, nodes,
+            pending_appraisals=support_reviews, **_ordinary_reading_options('support_context'))
         if not any(item['connection'] and item['connection'][1] == _SUPPORT_EDGE for item in supports):
             supports = []
     if not (reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished

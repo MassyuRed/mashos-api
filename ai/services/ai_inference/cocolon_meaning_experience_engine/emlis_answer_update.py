@@ -1965,6 +1965,17 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         fields = thread.original.normalized_current_input
         event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
         completed = event and same_question_prompt(event[1], question.prompt_private)
+        if not event:
+            from .emlis_question import open_experience, schedule_steps, schedule_prompt
+            scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
+            words = [row.source.answer_text_private for row in thread.answers]
+            issued = thread.control.question_control_context.issued_questions
+            if (schedule_steps(scene, words) and len(issued) == len(words)
+                    and issued[0].prompt_private == scene.prompt
+                    and all(issued[n].prompt_private == schedule_prompt(scene, words[:n])[1]
+                            for n in range(1, len(words)))):
+                decision_detail = 'pending_reply'
+
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
         reschedule = event and isinstance(event[2], dict) and event[2].get('reschedule')
         help_request = event and isinstance(event[2], dict) and event[2].get('help_request')

@@ -889,7 +889,22 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      'この前、私は陶芸教室の受付を断った。時間に余裕がなかったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は陶芸教室の受付を引き受けた／時間に余裕がなかった → 私は陶芸教室の受付を断った'),
-], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions'])
+    ('自分の価値観', 'fairness', '事情に合わせるとしたら、どこまで対応を変えても公平だと思いますか？',
+     '一人ひとりへの対応に、どこまで違いがあっても公平だと思いますか？', '家事当番の交代を引き受けたいと思っていた',
+     'そうしたいと思ったきっかけは何でしたか？',
+     'この前、私は家事当番の交代を断った。時間に余裕がなかったからです。',
+     '先月、時間に余裕があったので、私は家事当番の交代を引き受けた。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は家事当番の交代を引き受けた／時間に余裕がなかった → 私は家事当番の交代を断った'),
+    ('日々の過ごし方', 'move', 'ほかの用事に無理が出ないように、一回に何分くらいまで体を動かしますか？',
+     'ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？', '水泳教室には参加したくありませんでした',
+     'そう感じたのは、どんな理由からですか？',
+     '先月、時間に余裕があったので、私は水泳教室に参加した。',
+     'この前、私は水泳教室に参加しなかった。時間に余裕がなかったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は水泳教室に参加した／時間に余裕がなかった → 私は水泳教室に参加しなかった'),
+], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
+        'wanted_swap', 'class_participation'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run

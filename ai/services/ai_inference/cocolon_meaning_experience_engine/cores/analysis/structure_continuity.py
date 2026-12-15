@@ -209,7 +209,7 @@ def _reproves(new, old, *, require_compared_expansion=True):
 def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope_roots):
     """Find old exact-choice comparisons undermined by an explicit new outcome."""
     from .semantic_admission import (
-        _COMPARED_CHOICE_FORMS, _bound_role_choice, _choice_condition_key, _original_choice_condition,
+        _COMPARED_CHOICE_FORMS, _bound_role_choice, _choice_condition_key, _original_choice_condition, _choice_particle,
         _original_complete_choice,
         _primary_structure_text_key, _scoped_choice_outcome_key, _scoped_concession_to_choice,
         _semantic_display_sentences, _semantic_map_evidence,
@@ -270,7 +270,7 @@ def _choice_counterevidence(prepared, previous, omitted_fields, additional_scope
             if target != right[0]:
                 continue
             for positive, negatives, verb in _COMPARED_CHOICE_FORMS:
-                if _primary_structure_text_key(f'{target}を{verb}') != old['choice_group']:
+                if _primary_structure_text_key(f'{target}{_choice_particle(verb)}{verb}') != old['choice_group']:
                     continue
                 accepted, refused = (left, right) if left[2] == positive else (right, left)
                 if accepted[2] != positive or refused[2] not in negatives:

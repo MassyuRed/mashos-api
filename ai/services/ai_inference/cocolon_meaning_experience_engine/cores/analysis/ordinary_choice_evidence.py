@@ -734,8 +734,11 @@ _ACTIVITY_STATE = re.compile(
     r'(?:薬|お薬|飲み薬|常備薬|食材|水|日用品|材料|燃料|切符|電池|在庫|手持ち|残り|交通費|残金)(?:の(?:残り|在庫))?)')
 _ROUTINE_RESULT = re.compile(
     rf'(?P<name>{_TASK_NOUN})(?:を)?(?P<ending>した|しました|しなかった|しませんでした)')
+_NAMED_ACTIVITY = rf'(?:{_NAMED_EVENT}|[一-鿿々ァ-ヺー]{{1,12}}教室)'
+_ATTENDANCE = re.compile(
+    rf'{_NAMED_ACTIVITY}に(?P<verb>参加|出席)し(?P<ending>た|ました|なかった|ませんでした)')
 _ACTIVITY_VISIT = re.compile(
-    rf'(?P<name>{_NAMED_EVENT}|[一-鿿々ァ-ヺー]{{1,12}}教室)'
+    rf'(?P<name>{_NAMED_ACTIVITY})'
     r'(?:(?P<visit>[にへ]行(?:った|きました))|を休(?:んだ|みました)|を欠席(?:した|しました))')
 _EVENT_ACTION = re.compile(
     rf'(?P<name>{_NAMED_EVENT})(?P<case>には?|を|は|への参加を)'
@@ -1128,6 +1131,16 @@ class _SupportStep:
     link: str
     forms: tuple[str, str]
     solo: bool
+    background: str = ''
+
+
+def _support_background(text):
+    """A separately stated circumstance is not itself the reason for the action."""
+    if _SUPPORT_CIRCUMSTANCE.fullmatch(text):
+        return True
+    parts = _saved_context_parts(text)
+    return (parts and not parts[0] and not parts[2] and parts[1] == text
+            and text.endswith(('があった', 'がなかった', 'が足りなかった', 'だった', 'たかった')))
 
 
 def _support_step(context, action):
@@ -1155,6 +1168,14 @@ def _support_step(context, action):
         return None
     if not clause:
         return _SupportStep(scene, '', '', forms, solo) if place else None
+    background = ''
+    if place and '。' in clause:
+        # The first sentence retains the setting. Only an explicit final
+        # reason/purpose leading to the recorded action can supply the arrow.
+        background, _, clause = clause.partition('。')
+        if (not _support_background(background) or '。' in clause
+                or not (clause.endswith(('ので', 'から', 'たくて')) or _PURPOSE_RESULT.search(clause))):
+            return None
     if _PURPOSE_RESULT.search(clause):
         goal = clause[:-3]
         if (not re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{3,44}', goal)
@@ -1162,7 +1183,7 @@ def _support_step(context, action):
                 or _OTHER_ACTOR.search(goal) or _NONACTUAL_ACTION.search(goal)
                 or _UNCERTAIN_CONTEXT.search(goal) or not source_context_allows_finite_hints(goal)):
             return None
-        return _SupportStep(scene, clause, clause[-3:], forms, solo)
+        return _SupportStep(scene, clause, clause[-3:], forms, solo, background)
     link = clause[-2:] if clause.endswith(('から', 'ので')) else ''
     reason = clause.removesuffix(link)
     if clause.endswith('たくて'):
@@ -1171,7 +1192,7 @@ def _support_step(context, action):
     if not (_SUPPORT_CIRCUMSTANCE.fullmatch(reason)
             or parsed and not parsed[0] and parsed[2] == bool(link)):
         return None
-    return _SupportStep(scene, reason, link, forms, solo)
+    return _SupportStep(scene, reason, link, forms, solo, background)
 
 
 def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False,

@@ -15,6 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
+from .if_choice_commitments import decides_for_someone, shared_windows
 from .if_choice_setting import situated_choices
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
@@ -760,6 +761,10 @@ def _validate_receipt_binding(payload):
             receipt['request_ref'], receipt['raw_sha256']):
         packet = _support_choice_view(packet)
         _require(packet is not None)
+    if primary['candidate_set_id'] == 'scenario-set:' + _advice_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        packet = _advice_view(packet)
+        _require(packet is not None)
     imagine = primary['candidate_set_id'] == 'scenario-set:' + _imagined_choice_suffix(
         receipt['request_ref'], receipt['raw_sha256'])
     if imagine:
@@ -1310,6 +1315,8 @@ def _other_persons_choice(intent, limits):
 def _takes_over_choice(text, other):
     """A person can offer help without choosing or answering on someone's behalf."""
     peer, target = other
+    if decides_for_someone(text, peer, target):
+        return True
     person = rf'(?:{re.escape(peer)}|相手|その人)'
     objects = r'選択肢|候補|結論|答え|解決策|考え|意見'
     if target:
@@ -1317,7 +1324,8 @@ def _takes_over_choice(text, other):
         if re.search(r'買う|品物|商品|購入', target):
             objects += r'|買う物|買うもの|商品|品物|購入品'
     goal = '(?:' + objects + ')'
-    final = r'(?:ます|る|う|ぶ|って|んで|て)(?=[。！、 ]|$|自分|から|しま|あげ|おき|手伝|伝え)'
+    final = (r'(?:ます|る|う|ぶ|って|んで|て)(?!しまわ(?:ない|ず)|しまいません|あげない|おきません)'
+             r'(?=[。！、 ]|$|自分|から|しま|あげ|おき|手伝|伝え)')
     if re.search(goal + r'(?:を|は)[、 ]*(?:一方的に)?押し(?:つけ|付け)' + final, text):
         return True
     # Bind the action to its own clause: waiting until the other person
@@ -2175,6 +2183,50 @@ def _open_self_view(packet):
 
 def _support_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'leaving-a-choice-open-v1'])[7:]
+
+
+def _advice_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'leave-an-answer-to-the-speaker-v1'])[7:]
+
+
+def _advice_view(packet):
+    """Keep three different offers. Never narrate the other person's motives or speech."""
+    rows = packet['scenarios']
+    if len(rows) != 3:
+        return None
+    material, limits, proposals = [], set(), []
+    for row in rows:
+        if ([n['origin'] for n in row['nodes']] != ['OBSERVED_ANCHOR', 'SIMULATED_EXTENSION', 'UNKNOWN']
+                or len(row['required_conditions']) != 1 or row['required_conditions'][0]['source_refs'] != [2]
+                or type(row['frictions']) is not list or len(row['frictions']) > 12
+                or type(row['unmodelled_factors']) is not list or not 1 <= len(row['unmodelled_factors']) <= 12):
+            return None
+        condition = _model_surface(row['required_conditions'][0]['text'])
+        limits.add(condition)
+        limit = _support_limit(condition)
+        if not limit or (limit['object'] or '').removesuffix('を') not in ('答え', '結論', '解決策', '方針'):
+            return None
+        peer = limit['other']
+        words = [_model_surface(w) for w in [row['label'], *_support_material(row)]]
+        title, action = words[:2]
+        role = _support_role(action)
+        if (not role or role != _support_role(title) or peer not in action
+                or any(_takes_over_choice(w, (peer, limit['object'].removesuffix('を'))) for w in words)
+                or re.search(r'従わせ|強制|代わりに|勝手に|断り|諦め|無視|打ち切|相談に乗ら', action)):
+            return None
+        material.extend(words)
+        # Retain the offer even when the model has inverted who asked for help.
+        clean = _concrete_support(row, role, peer, '')
+        if role == 'wait' and re.search(r'話しかけ|相談を持ちかけ|口にする', action):
+            clean['nodes'][1]['text'] = f'{peer}が自分から話し始めるまで、こちらの意見を言わずに待ちます。'
+        proposals.append(clean)
+    if len(limits) == 1 and any(_guessed_advice(w) or _unobserved_support_detail(w) for w in material):
+        return _support_choice_view(dict(packet, scenarios=proposals))
+    return None
+
+
+def _guessed_advice(word):
+    return bool(re.search(r'相談に乗りたいと(?:言|話|伝)|自信度|実は.+だけ|成長の機会|思考プロセス', word))
 
 
 def _support_role(text):
@@ -3055,7 +3107,11 @@ def _realize_model_set(prepared, response, packet):
     open_view = _open_self_view(packet) if instruction.endswith(_IF_OPEN_SELF) else None
     if open_view is not None:
         packet = open_view
-    support = _support_choice_view(packet) if instruction.endswith(_IF_LEAVE_CHOICE) else None
+    advice = (_advice_view(packet) if instruction.endswith(_IF_LEAVE_CHOICE)
+              and not alternatives and re.search(r'相談に(?:乗|の)りたい', request.branch_intent.text) else None)
+    support = _support_choice_view(packet) if instruction.endswith(_IF_LEAVE_CHOICE) and advice is None else None
+    if advice is not None:
+        packet = advice
     if support is not None:
         packet = support
     recurring_decisions = []
@@ -3071,6 +3127,8 @@ def _realize_model_set(prepared, response, packet):
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
     prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits))
     optional_voice = _leaves_speaking_optional(limits)
+    commitments = tuple(shared_windows(limits))
+    occupied = None
     reserved = tuple(_reserved_time(limits))
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
     if two_sentences and (_IF_SHARED_TIME in instruction or _IF_TIME_TOGETHER in instruction):
@@ -3124,6 +3182,7 @@ def _realize_model_set(prepared, response, packet):
               else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
               else _imagined_choice_suffix(prepared.request_ref, response.raw_sha256) if imagine is not None
+              else _advice_suffix(prepared.request_ref, response.raw_sha256) if advice is not None
               else _support_choice_suffix(prepared.request_ref, response.raw_sha256) if support is not None
               else _open_self_suffix(prepared.request_ref, response.raw_sha256) if open_view is not None
               else _shared_time_suffix(prepared.request_ref, response.raw_sha256) if shared is not None
@@ -3338,7 +3397,10 @@ def _realize_model_set(prepared, response, packet):
                         re.search(r'^(?:最小限|最低限)の自分$|(?:発言|発表)の義務を(?:完全に)?撤廃', part)
                         and part not in supplied_text for part in proposed_words)):
                     invalid_ai_choice = True
-            if other and any(_takes_over_choice(part, other) or _unobserved_support_detail(part)
+                for window in commitments:
+                    if any(window.overlaps(word) for word in proposed_words):
+                        occupied = window
+            if other and any(_takes_over_choice(part, other) or _unobserved_support_detail(part) or _guessed_advice(part)
                              for part in [*proposed_words, *frictions, *factors]):
                 invalid_ai_choice = True
             if two_sentences and direct_returns and any(
@@ -3377,6 +3439,8 @@ def _realize_model_set(prepared, response, packet):
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')
+    if occupied is not None:
+        return _pending(request, 'analysis_if_choices_required', occupied.question)
     if forced_reply:
         return _pending(request, 'analysis_if_choices_required',
                         'それぞれが返事を自分で決めるために、どんな方法なら試せそうですか？')

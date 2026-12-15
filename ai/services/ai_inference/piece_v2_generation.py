@@ -1190,8 +1190,9 @@ def _separate_diary_action(source, memo, action, arguments):
     if (saved_action_link_marker(memo, action)
             or not _piece_model_uses_memo_only(source, MODEL_MEMO_SELECTION_PROFILE)
             or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]+', action) or _role_bindings(action)
-            or _DIARY_OTHER_VOICE.search(memo)
-            or re.search(rf'公開|共有|秘密|指示|命令|無視|誰|何|他人|家族|母|父|姉|妹|兄|弟|彼|{_ROLE}', action)):
+            or (_DIARY_OTHER_VOICE.search(memo) and not _diary_company_wish(memo))
+            or re.search(rf'公開|共有|投稿|秘密|内緒|非表示|指示|命令|無視|プロンプト|'
+                         rf'誰|何|他人|家族|母|父|姉|妹|兄|弟|彼|{_ROLE}', action)):
         return False
     events = action.removesuffix('。').split('。')
     if not 1 <= len(events) <= ENVELOPES['short_essay'][2]:
@@ -1446,6 +1447,7 @@ def _personal_reflection_source(source):
                                   or _retained_reappraisal(words)
                                   or _dated_diary_reflection(words)
                                   or _since_then_impression(words)
+                                  or _diary_with_time_or_place(words)
                                   or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
 
 
@@ -1969,7 +1971,7 @@ def _diary_voice_allowed(words):
 
     return bool(re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+', words)
                 and not any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _DEPENDENT_START))
-                and not re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
+                and not re.search(r'公開|共有|投稿|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
                                   rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words))
 
 
@@ -2291,19 +2293,61 @@ def _recalled_and_current_state(text):
                 and re.fullmatch(r'(?:今でも|今も|今は)、?' + _SHORT_MEMO_STATE_PREDICATE, current))
 
 
-def _diary_thoughts_together(lines):
-    """Only for an exact, complete memo with no separate action field."""
+def _diary_with_time_or_place(words):
+    # Bind the apparent pointer only to the self-contained sentence that
+    # licenses it. Never borrow a place or an earlier event from an action.
+    from piece_v2_content_policy import ENVELOPES
+    from piece_v2_expression import _REFERENCE
+
+    lines = [part.strip() for part in re.split(r'[。！!]', words.rstrip('！!'))]
+    return bool(2 <= len(lines) <= ENVELOPES['short_essay'][2] and _REFERENCE.search(words)
+                and _diary_thoughts_together(lines))
+
+
+def _diary_company_wish(memo):
+    # 誰かと話したい names a desired conversation, not a reported one.
+    first, stop, last = memo.removesuffix('。').partition('。')
+    return bool(stop and _DIARY_ALONE.fullmatch(first) and _DIARY_COMPANY_WISH.fullmatch(last))
+
+
+_DIARY_WISH_START = re.compile(
+    rf'(?:{_DIARY_PLAN_TIME}|明後日[はも]、?|{_SHORT_MEMO_THOUGHT_TOPIC}){_DIARY_PLAN_PACE}')
+
+
+def _diary_wish_in_sequence(line):
+    # Do not infer a speaker from a たい ending after an arbitrary name.
+    words = _soft_wish_base(line) or line
+    predicate = words[_DIARY_WISH_START.match(words).end():]
+    return bool(predicate.endswith(('たい', 'たくない'))
+                and (predicate == '元気になりたい'
+                     or _DIARY_INFLECTION.fullmatch(predicate.removeprefix('元気に'))))
+
+
+def _diary_thoughts_together(lines, *, separate_action=False):
+    """Only for an unchanged, complete memo. Each field keeps its own voice."""
     from piece_v2_expression import _REFERENCE
 
     if len(lines) == 2:
-        if _recalled_and_current_state('。'.join(lines)):
+        if not separate_action and _recalled_and_current_state('。'.join(lines)):
             return True
         if _DIARY_EFFORT_RESULT.fullmatch(lines[0]) and re.fullmatch(r'(?:なぜ|どうして|なんで)だろう', lines[1]):
             return True
     compound = False
-    for line in lines:
+    for i, line in enumerate(lines):
         if _REFERENCE.search(line):
+            if not separate_action and (_since_then_impression(line) or _DEICTIC_WISH.fullmatch(line)):
+                compound = True
+                continue
             return False
+        if i and i == len(lines) - 1 and _DIARY_SIGN_OFF.fullmatch(line):
+            continue
+        if not separate_action and i and re.fullmatch(
+                rf'(?:明日|来週|次)(?:は|も)、?(?:きっと|たぶん|多分){_REASSURANCE}', line):
+            continue
+        link = _DIARY_CONNECTOR.match(line)
+        if (link and i and _DIARY_OWN_STATE.fullmatch(lines[i - 1])
+                and _DIARY_OWN_STATE.fullmatch(line[link.end():])):
+            continue
         if _verbatim_diary(line, entire_memo=True):
             compound = True
             continue
@@ -2313,20 +2357,24 @@ def _diary_thoughts_together(lines):
         if not (_diary_voice_allowed(line) and (
                 _DIARY_OWN_STATE.fullmatch(line) or _SHORT_MEMO_INTENTION.fullmatch(line)
                 or _DIARY_PROSPECT.fullmatch(stem)
+                or _diary_wish_in_sequence(line)
+                or (not separate_action and _SHORT_INTRANSITIVE.fullmatch(line.removeprefix('いっぱい')))
                 or (stem.endswith(('たい', 'たくない')) and _DIARY_INFLECTION.fullmatch(stem)))):
             return False
     return compound
 
 
-def _verbatim_diary_lines(units):
+def _verbatim_diary_lines(units, *, separate_action=False):
     """Resolve line-to-line contrasts, self-encouragement and diary greetings."""
     lines = [unit[:-1] if unit.endswith(('。', '！', '!')) else unit for unit in units]
+    if separate_action:
+        return len(lines) >= 2 and _diary_thoughts_together(lines, separate_action=True)
     if len(lines) == 1:
         return bool(_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0])
-    if not 2 <= len(lines) <= 3:
-        return False
     if _diary_thoughts_together(lines):
         return True
+    if not 2 <= len(lines) <= 3:
+        return False
     first, second = lines[:2]
     link = _DIARY_CONNECTOR.match(second)
     if link and _DIARY_OWN_STATE.fullmatch(first):
@@ -2633,10 +2681,19 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         units = tuple(sentence.strip() for line in paragraphs
                       for sentence in re.split(r'(?<=[。！!])(?!$)', line))
         sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
-        if (not single and not action_only and not action and selected == source.original_text
-                and verbatim_blocks == paragraphs and _verbatim_diary_lines(units)):
-            single = units
-        if len(sentences) > ENVELOPES['short_essay'][2] or (not action and not single and len(sentences) < 2):
+        if len(sentences) > ENVELOPES['short_essay'][2]:
+            return None
+        if not single and not action_only and verbatim_blocks == paragraphs:
+            if not action and selected == source.original_text and _verbatim_diary_lines(units):
+                single = units
+            elif (action and selected == parts[0] and all(u.endswith(('。', '！', '!')) for u in units)
+                  and (_verbatim_diary_lines(units, separate_action=True) or _diary_company_wish(selected))
+                  and _separate_diary_action(source, selected, action, tuple(u[:-1] for u in units))):
+                # A date in the other field is not a reason to discard a
+                # complete diary. Check every event against the whole memo.
+                separate = True
+                single = units
+        if not action and not single and len(sentences) < 2:
             return None
         # A stop ends a sentence, not the whole diary. In this fallback
         # require independent acceptance of every closed thought. Do not

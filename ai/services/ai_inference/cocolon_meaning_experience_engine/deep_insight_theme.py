@@ -1343,6 +1343,21 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "music", "outcome"): "聴いたあとにどんな気分なら、その曲を聴いてよかったと思えますか？",
     ("これからのこと", "six_months", "outcome"): "今と比べて何が変わっていたら、前進したと思えますか？",
     ("これからのこと", "time_budget", "first_action"): "時間を確保するために、まずどの予定を見直しますか？",
+    ("人間関係", "introduce", "outcome"): "二人のどんなやり取りを見たら、紹介してよかったと思えますか？",
+    ("人間関係", "contact_channel", "boundary"): "どこまでなら、文章だけで伝えられそうですか？",
+    ("人間関係", "conflict_repair", "change"): "何をきっかけに、別の言葉や例を使って説明し直しますか？",
+    ("自分の価値観", "custom", "priority"): "相手に合わせるかどうかの決め手は何ですか？",
+    ("自分の価値観", "fairness", "boundary"): "一人ひとりへの対応に、どこまで違いがあっても公平だと思いますか？",
+    ("自分の価値観", "unpopular_choice", "priority"): "その場で口にするかどうか、何が決め手になりますか？",
+    ("仕事・学び", "scope", "change"): "どんな場合なら、もとの作業手順を組み直しますか？",
+    ("仕事・学び", "sources", "outcome"): "どんな結果が出れば、選んだ手順が課題に合っていたと思えますか？",
+    ("仕事・学び", "transfer", "outcome"): "どんな変化が作業に表れたら、学びが役立ったと感じますか？",
+    ("日々の過ごし方", "move", "boundary"): "ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？",
+    ("日々の過ごし方", "move", "change"): "暮らしにどんな変化があれば、運動する時間帯を変えますか？",
+    ("日々の過ごし方", "sleep", "priority"): "夜の用事と休息のどちらを優先するか、何が決め手になりますか？",
+    ("これからのこと", "change_place", "outcome"): "毎日にどんな変化があれば、新しい場所を選んでよかったと思えそうですか？",
+    ("これからのこと", "change_habits", "boundary"): "新しい暮らしでも、無理なく続けられそうな習慣はいくつありますか？",
+    ("これからのこと", "change_habits", "outcome"): "毎日にどんな変化があれば、その習慣を続けてよかったと思えますか？",
 }
 
 
@@ -1557,6 +1572,21 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("日々の過ごし方", "music", "outcome"),
     ("これからのこと", "six_months", "outcome"),
     ("これからのこと", "time_budget", "first_action"),
+    ("人間関係", "introduce", "outcome"),
+    ("人間関係", "contact_channel", "boundary"),
+    ("人間関係", "conflict_repair", "change"),
+    ("自分の価値観", "custom", "priority"),
+    ("自分の価値観", "fairness", "boundary"),
+    ("自分の価値観", "unpopular_choice", "priority"),
+    ("仕事・学び", "scope", "change"),
+    ("仕事・学び", "sources", "outcome"),
+    ("仕事・学び", "transfer", "outcome"),
+    ("日々の過ごし方", "move", "boundary"),
+    ("日々の過ごし方", "move", "change"),
+    ("日々の過ごし方", "sleep", "priority"),
+    ("これからのこと", "change_place", "outcome"),
+    ("これからのこと", "change_habits", "boundary"),
+    ("これからのこと", "change_habits", "outcome"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

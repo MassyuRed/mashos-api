@@ -714,6 +714,11 @@ def respectful_observation(text, request, *, initial):
     if initial and not any(source.get(field) for field in (
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         from .natural_reply import receive_named_concern
+        from .observation_action_context import receive_action_context
+
+        action = receive_action_context(current, text, source.get("past_user_records") or ())
+        if action:
+            return action
 
         visit = receive_visit(current, text, source.get('past_user_records') or ())
         if visit:

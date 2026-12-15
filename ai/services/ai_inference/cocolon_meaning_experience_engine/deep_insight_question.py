@@ -183,14 +183,17 @@ _FEELING_CHANGE = (
     r"|(?P<concern>が気にな)(?:った|りました)|(?P<drop>落ち込)(?:んだ|みました)")
 # Explicitly experienced feelings need a question about their trigger, even
 # when the planner supplies a generic question about the reason for an act.
+_FELT_NOUN = rf"不安|緊張|安心感?|責任|負担|違和感|達成感|(?:{_FEELING_STEM})さ"
 _FELT_STATE = (
-    rf"(?P<felt>不安|緊張|安心|安心感|(?:{_FEELING_STEM})さ)を感じ"
+    rf"(?P<felt>{_FELT_NOUN})を感じ"
     r"(?P<time>た|ました|ていた|ていました|ている|ています)"
     r"|(?P<uneasy>安心でき|落ち着け)(?:なかった|ませんでした)"
     r"|(?P<ongoing>緊張し|戸惑っ)て(?:いる|います)"
     r"|(?P<confused>戸惑っ)て(?:いた|いました)"
+    r"|(?P<attitude>楽しみに|心配)して(?P<aspect>いた|いました|いる|います)"
+    r"|(?P<evaluation>残念(?:だった|でした)|ありがたかった)(?:です)?"
     r"|(?P<absent>緊張|安心|ほっと|ホッと)し(?:なかった|ませんでした)"
-    rf"|(?P<unfelt>不安|緊張|安心感|(?:{_FEELING_STEM})さ)を感じ(?:てい)?(?:なかった|ませんでした)")
+    rf"|(?P<unfelt>{_FELT_NOUN})を感じ(?:てい)?(?:なかった|ませんでした)")
 _FEELING_END = re.compile(
     rf"(?P<stem>{_FEELING_STEM})(?P<ending>{_FEELING_ENDING})(?:です)?\Z"
     rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z|(?:{_FEELING_CHANGE}|{_FELT_STATE})\Z")
@@ -198,8 +201,8 @@ _FEELING_END = re.compile(
 # A topic (〜について) or a change of sentence does not give its reason.
 _FEELING_IN_SAME_EVENT = re.compile(
     r"(?:(?:て|[んい]で)(?<!そして)(?<!そうして)(?<!について)(?<!に関して)(?<!どうして)[、,，]\s*"
-    r"|(?:[いえきけげせぜてでねへべぺめれっ]て|[んい]で)(?<!について))(?P<feeling>"
-    r"(?:(?:少し|ちょっと|とても|かなり|すごく|本当に|なんだか|やや)\s*)?"
+    r"|(?:[いえきくけげせぜてでねへべぺめれっ]て|[んい]で)(?<!について))(?P<feeling>"
+    r"(?:(?:少し|ちょっと|とても|かなり|すごく|本当に|なんだか|やや|強い|大きな)\s*)?"
     rf"(?:(?:{_FEELING_STEM}|辛)(?:{_FEELING_ENDING})|不安(?:だ|に|を)|"
     rf"(?:{_FEELING_RELIEF})し|{_FEELING_CHANGE}|{_FELT_STATE})[^、,，]*)"
 )
@@ -879,7 +882,7 @@ def _stated_reason(anchor):
     # A reason-only follow-up has no new target when this feeling is already
     # written as part of the preceding event in the same sentence.
     start, end = len(prefix), len(prefix) + len(anchor.quote)
-    return any(start < match.end("feeling") and match.start("feeling") < end
+    return any(start < match.end("feeling") and match.start() < end
                for match in _FEELING_IN_SAME_EVENT.finditer(prefix + anchor.quote + suffix))
 
 
@@ -910,7 +913,10 @@ def _reason_in_matching_record_field(anchor, sources):
 
 
 def _foreign_reason_anchor(anchor):
-    if _FOREIGN_ACTOR.match(anchor.quote):
+    # The invitation or request is the other person's act. A generic
+    # reason question would ask the recipient to supply their motive.
+    if _FOREIGN_ACTOR.match(anchor.quote) or re.search(
+            r"(?:誘われ|頼まれ|勧められ|褒められ|招待され|断られ)(?:た|ました)\Z", anchor.quote):
         return True
     # The quote may begin after the explicit subject in the same clause.
     preceding = anchor.source.text[anchor.span_start:anchor.start]
@@ -919,7 +925,8 @@ def _foreign_reason_anchor(anchor):
     choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
               or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
-              or _REFLECTION_END.search(anchor.quote))
+              or _REFLECTION_END.search(anchor.quote)
+              or _UNWILLING_END.search(anchor.quote) or _WISH_END.search(anchor.quote))
     feeling = _feeling_reason_question(anchor)
     if choice or _practice_or_difficulty(anchor.quote) or feeling:
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
@@ -1013,7 +1020,15 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     if anchor is None or _recorded_choice_question(anchor) is None:
                         return "quote_unbound"
                     quote, tail = anchor.quote, ""
-            endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END, _PRACTICE_END, _DIFFICULTY_END)
+            # A clipped 参加した may be a wish. Likewise a feeling may
+            # continue into a negation or a report of someone else's words.
+            if tail and (felt := _FEELING_END.search(quote + tail)) and felt.start() <= len(quote):
+                anchor = _bind_anchor(selected, quote + tail)
+                if anchor is None:
+                    return "quote_unbound"
+                quote, tail = anchor.quote, ""
+            endings = (_PAST_HESITATION, _CURRENT_HESITATION, _REGRET_END, _PRACTICE_END, _DIFFICULTY_END,
+                       _WISH_END, _UNWILLING_END)
             if tail and any((match := end.search(quote + tail)) and match.start() <= len(quote) for end in endings):
                 anchor = _bind_anchor(selected, quote + tail)
                 if anchor is None or _state_reason_question(anchor) is None:
@@ -1105,8 +1120,11 @@ def _record_alternative(plan):
 
 # みたい may describe an impression, and いたい may mean pain.
 _WISH_STEM = r"(?:[しきぎえ見れべけびちりせめねげ出寝]|[てで休読飲住頼]み|楽しみ|[会買使思習笑歌言]い)"
-_WISH_END = re.compile(_WISH_STEM + r"た(?:い|かった)(?:です)?\Z")
-_UNWILLING_END = re.compile(_WISH_STEM + r"たく(?:ない|なかった)(?:です)?\Z")
+_WISH = _WISH_STEM + r"た(?:い|かった)(?:です|と思って(?:いた|いました|いる|います))?"
+_UNWILLING = _WISH_STEM + r"たく(?:(?:ない|なかった)(?:です)?|ありません(?:でした)?)"
+_WISH_PREDICATE = re.compile(rf"{_WISH}|{_UNWILLING}")
+_WISH_END = re.compile(_WISH + r"\Z")
+_UNWILLING_END = re.compile(_UNWILLING + r"\Z")
 _REFLECTION_PREDICATE = re.compile(
     rf"(?P<wish>{_WISH_STEM}たく(?P<negative>なく)?な(?:った|りました|ってきた|ってきました))"
     r"|(?:(?P<alternative>[えけげせてねべめれ]ば)|[いえきくけげしせぜてでねへべぺめれっ]て|[んい]で)"
@@ -1122,7 +1140,8 @@ _DIFFICULTY_END = re.compile(
     r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
     r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
-    r"引き受けられ|(?:引き受ける|断る|決める|選ぶ|伝える|話す|頼む|参加する)ことができ)"
+    r"引き受けられ|予約でき|申し込め|楽しめ|"
+    r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
 _CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|では|なら|たら|れば|ても|でも|けれども?|けど|のに)[、，,]\s*\Z")
@@ -1149,6 +1168,8 @@ def _difficulty_reason(quote):
         # Do not choose a recipient from a different clause or assign
         # them an emotion, and do not read a passive as a voluntary act.
         stem = match['stem']
+        if stem == "楽しめ":
+            return "楽しめなかったのは、どんな理由からですか？"
         if stem in {"声をかけられ", "声を掛けられ"}:
             return "そのとき、どんな事情がありましたか？"
         if contrast := _DIFFICULTY_CONTRAST.search(quote[:match.start()]):
@@ -1193,8 +1214,21 @@ def _feeling_reason_question(anchor, *, draft=None):
     if not match:
         return None
     if match["felt"]:
-        tense = "ていますか" if match["time"] in ("ている", "ています") else "ましたか"
+        tense = "ましたか"
+        if match["time"] in ("ている", "ています"):
+            tense = "ていますか"
+        elif match["time"] in ("ていた", "ていました"):
+            tense = "ていましたか"
         return f"どんなことに{match['felt']}を感じ{tense}？"
+    if match["attitude"]:
+        tense = "いましたか" if match["aspect"] in ("いた", "いました") else "いますか"
+        if match["attitude"] == "心配":
+            return f"どんな点を心配して{tense}？"
+        return f"どんなところを楽しみにして{tense}？"
+    if match["evaluation"]:
+        if match["evaluation"].startswith("残念"):
+            return "どんなところが残念でしたか？"
+        return "どんなところがありがたかったですか？"
     if match["uneasy"]:
         return f"そのとき、どんな事情で{match['uneasy']}なかったのですか？"
     if match["ongoing"]:
@@ -1412,6 +1446,15 @@ def _unique_correction_reason_citation(question, plan, sources):
 def _confirm_reading(raw, plan, *, citation_verified=False):
     value = _json_object(raw)
     anchor = plan.anchor
+    if plan.is_record_reason and not plan.condition:
+        # A reader can accept a literal quote yet miss that its continuation
+        # changes the speaker or negates the wish. Do not issue that fragment.
+        tail = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0].strip()
+        quote = anchor.quote
+        if tail and (_FEELING_END.search(quote) or any(
+                wish.start() < len(quote) <= wish.end() < len(quote + tail)
+                for wish in _WISH_PREDICATE.finditer(quote + tail))):
+            return False
     if value and anchor and anchor.source.field == "answer" and value.get("source") == plan.source:
         quote = value.get("quote")
         if isinstance(quote, str) and len(quote) > len(anchor.quote) and quote.startswith(anchor.quote):
