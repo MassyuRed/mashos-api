@@ -9272,6 +9272,64 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
     return text + follow
 
 
+def _routine_reply(event, answers, original):
+    """Keep the decision, alternative and priority on their respective turns."""
+    from .emlis_question import _DECISION_VALUE, authored_decision_reason, decision_boundary, routine_reason
+
+    first = routine_reason(event[2], answers[0])
+    words = answers[-1].strip().rstrip('。．.')
+    unknown = re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words)
+    refused = re.fullmatch(r'(?:今は)?(?:答え|話し|言い)たく(?:ない|ありません)(?:です)?', words)
+    feeling = _decision_feeling(original)
+    follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    if first:
+        if first.endswith('のため'):
+            text = f'{first}に、{event[0]}のですね。'
+        elif 'から' in event[0] or first.endswith('だ'):
+            text = f'{event[0]}のは、{first}からなのですね。'
+        else:
+            text = _receive_daily_reason(event[0], first)
+    if len(answers) == 1:
+        if first:
+            return text + follow
+        if unknown:
+            return f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
+        if authored_decision_reason(words):
+            return None  # The usual single-answer path still receives this reason.
+        text = f'{event[0]}のですね。'
+    elif first:
+        choice = decision_boundary(event[0], answers[1].strip().rstrip('。．.'), False)
+        if choice:
+            act = choice['act']
+            for polite, plain in (('します', 'する'), ('寝ます', '寝る'), ('休みます', '休む'),
+                                  ('走ります', '走る'), ('歩きます', '歩く'), ('読みます', '読む'),
+                                  ('聴きます', '聴く'), ('見ます', '見る')):
+                if act.endswith(polite):
+                    act = act.removesuffix(polite) + plain
+                    break
+            alternative = choice['condition'] + act
+            if len(answers) == 3 and (value := _DECISION_VALUE.fullmatch(words)):
+                priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
+                return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + follow
+            text += f'{alternative}というお考えも伺いました。'
+            if len(answers) == 2:
+                return text + follow
+        if unknown:
+            focus = 'どんなときに変えるか' if len(answers) == 2 else '何を大切にしたいか'
+            return text + f'{focus}は、今はまだはっきりしないのですね。' + follow
+    else:
+        return None
+    if refused:
+        return text + 'このことについては、ここで伺うのを終わりにします。' + follow
+    # A supplement may not describe a condition or priority. Keep the
+    # answered prefix, without making a later clarification its cause.
+    if re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', words):
+        if re.search(r'やっぱり|やはり|訂正|取り消|違いま|間違', words):
+            return f'先ほどのお話について、「{words}」と伝えてくださったのですね。' + follow
+        return text + f'「{words}」とも伺いました。' + follow
+    return text + follow
+
+
 def premium_decision_text(request, prepared):
     """Keep each reply on its own question. A condition is not an actual exception."""
     from .emlis_question import (decision_step, decision_boundary, authored_decision_reason, completed_reply,
@@ -9353,6 +9411,8 @@ def premium_decision_text(request, prepared):
             return _personal_reply_reception(event, fields, answers)
         observed = _receive_listening(event, answers, fields)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
+    if isinstance(event[2], dict) and event[2].get('routine'):
+        return _routine_reply(event, answers, fields)
     first, second = answers[:2]
     reason = authored_decision_reason(first)
     outing = _INVITATION_DECISION.fullmatch(event[0])
@@ -9536,6 +9596,10 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         if decision and same_question_prompt(decision[1], question.prompt_private):
             if answer is None:
                 return _decision_reception(original, memo, action)
+            if isinstance(decision[2], dict) and decision[2].get('routine'):
+                text = _routine_reply(decision, [answer], original)
+                if text:
+                    return text
             if _personal_reply(decision[2]):
                 text = _personal_reply_reception(decision, original, (answer,))
                 if text:

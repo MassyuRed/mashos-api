@@ -1364,8 +1364,32 @@ def _support_step(context, action):
     return _SupportStep(scene, reason, link, forms, solo, background)
 
 
+_REPLY_EXPLANATION = re.compile(
+    r'(?P<reply>[^、，,。]{2,48}?)(?:のは|理由は|。)[、，, ]*'
+    r'(?P<why>[^。]+)から(?:だ|です)?')
+
+
+def _reply_explanation(memo, *, invitation):
+    """A complete reply followed by an explicit explanation in the same entry."""
+    event = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(memo)
+    if not event or not memo[event.end():].startswith('。'):
+        return None
+    match = _REPLY_EXPLANATION.fullmatch(memo[event.end() + 1:].rstrip('。．.'))
+    if not match:
+        return None
+    # Keep the original order for both evidence and display. Only the
+    # comparison parser receives the same logical pair as AからB.
+    context = event[0] + '。' + match['why'] + 'から'
+    action = _SELF.sub('', match['reply'], count=1)
+    reply = _request_reply(context, action, invitation=invitation)
+    if (not reply or reply.prior or reply.earlier or reply.considered
+            or not reply.link or not reply.thought):
+        return None
+    return context, action
+
+
 def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False,
-                    request_deliberation=False, reply_chain=False):
+                    request_deliberation=False, reply_chain=False, reply_explanation=False):
     from .semantic_admission import _semantic_qualification_spans
 
     first, last = roots[0], roots[-1]
@@ -1381,6 +1405,14 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
         context, action = memo.strip(_STOPS), last['quote'].rstrip('。．.')
         if (last['field'], action) not in events:
             return None
+        selected = thoughts
+    elif reply_explanation and not support and (explained := _reply_explanation(memo, invitation=invitation)):
+        # The event and the completed answer both need a recorded owner.
+        # A separate wish cannot establish the action that preceded it.
+        if ((number, memo.strip(_STOPS)) not in memo_events
+                and not all((number, span.strip(_STOPS)) in memo_events for span in spans[:2])):
+            return None
+        context, action = explained
         selected = thoughts
     else:
         # Either a separately written reply or an explicit causal
@@ -1446,7 +1478,8 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
-                      invitation_context=False, support_context=False, request_deliberation=False, reply_chain=False):
+                      invitation_context=False, support_context=False, request_deliberation=False, reply_chain=False,
+                      reply_explanation=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1465,11 +1498,13 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
         if choice := _context_choice(record, roots, thoughts, events, memo_events, support=True):
             return choice
     if invitation_context and _INVITATION_EVENT.match(roots[0]['quote']):
-        if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True, reply_chain=reply_chain):
+        if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True,
+                                    reply_chain=reply_chain, reply_explanation=reply_explanation):
             return choice
     if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
         return _context_choice(record, roots, thoughts, events, memo_events,
-                               request_deliberation=request_deliberation, reply_chain=reply_chain)
+                               request_deliberation=request_deliberation, reply_chain=reply_chain,
+                               reply_explanation=reply_explanation)
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
     bridge = _NEXT_THOUGHT.search(written) if linked_context else None
@@ -1960,7 +1995,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                      allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
-                     allow_reply_chain=False):
+                     allow_reply_chain=False, allow_reply_explanation=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2017,7 +2052,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         deliberation=allow_deliberation, request_context=allow_request_context,
                                         invitation_context=allow_invitation_context, support_context=allow_support_context,
                                         request_deliberation=allow_request_deliberation,
-                                        reply_chain=allow_reply_chain)
+                                        reply_chain=allow_reply_chain, reply_explanation=allow_reply_explanation)
             if context:
                 choices.append(context)
         all_sentences = []

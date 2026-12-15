@@ -1133,7 +1133,7 @@ _DECISION_BOUNDARY = re.compile(
     rf'(?P<act>断ります|断る|引き受けます|引き受ける|返事を保留します|返事を保留する|{_OUTING_OPTION}|'
     r'行きます|行きません|参加します|参加しません|出席します|出席しません|'
     r'(?P<postpone>(?:延期|先送り)(?:する|します))|'
-    r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)(?:する|します)|'
+    r'(?P<daily_act>(?:家|自宅|外|公園)で(?:運動|体操|散歩|ストレッチ)を?(?:する|します)|'
     r'(?:早く|早めに|ゆっくり)?(?:寝る|寝ます|休む|休みます|走る|走ります|歩く|歩きます))|'
     r'(?P<schedule>(?:まず|先に|最初に|ひとまず|一度)?(?:自分の)?(?:予定|スケジュール)を'
     r'(?:確認(?:する|します)|確かめ(?:る|ます)|見(?:る|ます)|'
@@ -1290,6 +1290,69 @@ def daily_decision(text):
     return selected
 
 
+# A stated choice of routine leaves its reason open. A report of a walk,
+# an intention, or a relative's plan cannot supply this first-person choice.
+_WALK = (r'(?:(?:一|二|1|2|１|２)駅(?:分|手前で降りて)|(?:近所|家の周り|会社の周り|職場の周り|'
+         r'公園|川沿い|遊歩道|いつもの道)を|(?:自宅|家|駅|会社|学校|職場)まで)'
+         r'(?:少し|ゆっくり)?(?:歩く|走る|散歩を?する|ジョギングを?する)')
+_EXERCISE = (rf'(?:{_WALK}|(?:家|自宅|部屋|公園|外|近所|ジム)で'
+             r'(?:少し|軽く)?(?:運動|体操|ストレッチ|散歩|ジョギング|ランニング)を?する)')
+_EVENING = (r'(?:(?:(?:スマホ|スマートフォン|携帯|携帯電話)を(?:見|触ら|使わ)|'
+            r'(?:テレビ|動画|メール|仕事のメール|SNS)を見|(?:パソコン|メール|仕事のメール|SNS)を開か)'
+            r'(?:ない|ずに(?:早く|早めに)?寝る)|(?:本|小説|漫画)を読む|日記を書く|読書をする|音楽を聴く)')
+_ROUTINE = re.compile(
+    _DECISION_SELF + r'(?P<choice>'
+    rf'(?:{_DAILY_DATE}(?:から|に|は)?[、，,]?){{0,2}}'
+    r'(?:(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中)|登校前|出勤前|寝る前|就寝前|'
+    r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事)の?(?:前|後|あと))(?:に|は)?[、，,]?)?'
+    rf'(?:(?P<exercise>{_EXERCISE})|(?P<evening>{_EVENING})))'
+    r'(?P<ending>ことに(?:し|決め)|と決め)(?:た|ました)')
+_MOVEMENT_REASON = re.compile(
+    r'(?:(?:少し|もっと|毎日|また)?(?:体|身体)を動かし|運動不足を解消し|気分転換し|'
+    r'(?:歩く|運動する)習慣をつけ|運動を続け)た(?:い|かった)|運動不足(?:だ|だった|が気にな(?:る|った))')
+_EVENING_REASON = re.compile(
+    r'(?:(?:ゆっくり|ぐっすり|よく|早く|早めに)?(?:眠り|休み|寝)|気持ちを落ち着け|'
+    r'自分の時間を(?:作り|持ち)|睡眠時間を確保し|睡眠の質を上げ)た(?:い|かった)')
+_MOVEMENT_ALTERNATIVE = re.compile(
+    r'(?P<condition>(?:雨の日|雪の日|晴れの日|休日|休みの日|平日)(?:は|なら)|'
+    r'(?:雨|雪)が(?:降ったら|降る日は|降っているときは)|(?:時間がない|疲れている|忙しい)(?:日|とき)は)[、，,]?'
+    r'(?P<act>(?:家|部屋|自宅|ジム|公園|外)で(?:軽く|少し)?(?:運動|体操|ストレッチ|散歩|ジョギング|ヨガ)を?(?:する|します)|'
+    r'(?:少し|ゆっくり)?(?:休む|休みます|歩く|歩きます|走る|走ります))')
+_EVENING_ALTERNATIVE = re.compile(
+    r'(?P<condition>(?:休みの前日|休日の前日|休日|休みの日|平日|週末|眠れない夜|眠れないとき|疲れている日)(?:は|なら)|'
+    r'(?:翌日|明日)が休み(?:なら|のときは))[、，,]?'
+    r'(?P<act>本を(?:読む|読みます)|音楽を(?:聴く|聴きます)|(?:早めに|早く)?(?:寝る|寝ます|休む|休みます)|'
+    r'(?:スマホ|テレビ|動画)を(?:少し)?(?:見る|見ます))')
+
+
+def routine_reason(detail, answer):
+    """Require a whole, explicit purpose of this choice, not a bare goal or a later outcome."""
+    moving = detail['routine'] == 'exercise'
+    motive = _MOVEMENT_REASON if moving else _EVENING_REASON
+    words = answer.strip().rstrip('。．.')
+    purpose = r'(?:健康|運動不足解消|気分転換)' if moving else r'(?:睡眠|気分転換|リラックス)'
+    if named := re.fullmatch(rf'({purpose}のため)(?:です|でした)?', words):
+        return named[1]
+    if reason := re.fullmatch(r'(.{1,40})(?:から(?:です)?|ので)', words):
+        if motive.fullmatch(reason[1]):
+            return reason[1]
+    return None
+
+
+def _routine_step(detail, answers):
+    if not 1 <= len(answers) <= 2 or not routine_reason(detail, answers[0]):
+        return None
+    moving = detail['routine'] == 'exercise'
+    if len(answers) == 1:
+        focus = '体の動かし方' if moving else '過ごし方'
+        return 'boundary', f"「{detail['activity']}」とのことですが、{focus}を変えるとしたら、どんなときですか？"
+    words = answers[1].strip().rstrip('。．.')
+    if (_MOVEMENT_ALTERNATIVE if moving else _EVENING_ALTERNATIVE).fullmatch(words):
+        focus = '体の動かし方を選ぶ' if moving else '過ごし方を決める'
+        return 'criterion', f'「{words}」とのことですが、{focus}ときに何を大切にしていますか？'
+    return None
+
+
 def _daily_next(choice, reason):
     """Ask how the choice could vary only after the writer explains it."""
     if reason in _REST_REASONS or re.fullmatch(
@@ -1309,6 +1372,8 @@ def _daily_next(choice, reason):
 
 def decision_boundary(event, answer, work):
     """Use the same context for saving the answer, asking again and rendering it."""
+    if (routine := _ROUTINE.fullmatch(event)) and not daily_decision(event):
+        return (_MOVEMENT_ALTERNATIVE if routine['exercise'] else _EVENING_ALTERNATIVE).fullmatch(answer)
     limit = _DECISION_BOUNDARY.fullmatch(answer)
     if not limit:
         return None
@@ -2027,6 +2092,11 @@ def completed_reply(memo, action):
     if not action and (daily := daily_decision(source)):
         event = daily['choice'] + daily['ending'] + 'た'
         return event, f'「{daily["choice"]}」と決めたのは、どんな理由からですか？', dict(task=None, weighed=None, daily=True)
+    if not action and (routine := _ROUTINE.fullmatch(source)):
+        event = routine['choice'] + routine['ending'] + 'た'
+        topic = 'exercise' if routine['exercise'] else 'evening'
+        return event, f"{event}のは、どんな理由からですか？", dict(
+            task=None, weighed=None, daily=True, routine=topic, activity=routine[topic])
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = _plain_invitation_reply(held['act'])
@@ -2205,6 +2275,8 @@ _PRIOR_COMMITMENT = re.compile(
 
 
 def decision_step(event, answers, work, *, issued_prompt=None):
+    if isinstance(event[2], dict) and event[2].get('routine'):
+        return _routine_step(event[2], answers)
     # Ask about timing only when the writer has made it relevant. A plan
     # or a request to cover a shift by itself implies no schedule conflict.
     if isinstance(event[2], dict) and (event[2].get('planned') or event[2].get('cover')):

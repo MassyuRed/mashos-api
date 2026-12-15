@@ -4759,8 +4759,13 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
         nodes.extend(dict(node, node_ref=ref) for node, ref in zip(scenes, refs, strict=True))
         if connection:
             relation, label = connection
+            # The opening line can describe only one branch. Store both
+            # scenes when this reading has checked the complete comparison.
+            caption = visible['criterion']
+            if candidate.get('paired_summary') and len(visible['description']) <= 160:
+                caption = visible['description']
             edges.append(dict(edge_ref=f'e{len(edges) + 1}', from_ref=refs[0], to_ref=refs[1], relation_kind=relation,
-                              label=label, explanation=visible['criterion']))
+                              label=label, explanation=caption))
         axes.append(dict(visible, node_refs=refs))
         proofs.append(proof)
         original_roots.append(dict(proof, title=visible['title']))
@@ -4918,8 +4923,10 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             if ordinary:
                 graph, axes = _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, ordinary, review)
                 if review.get('original_ordinary_structure_roots'):
+                    paired = {entry['visible']['description'] for entry in ordinary if entry.get('paired_summary')}
                     overview.update(title=axes[0]['title'] if len(axes) == 1 else '記録に表れた選び方',
-                                    summary=''.join(axis['criterion'] for axis in axes), primary_structures=axes)
+                                    summary=''.join(axis['description'] if axis['description'] in paired else axis['criterion']
+                                                    for axis in axes), primary_structures=axes)
             # The ordinary Plus comparison is complete. Existing relation
             # evidence may refer only to this final set of visible axes.
             # Keep the same stored base when a person changes plans.

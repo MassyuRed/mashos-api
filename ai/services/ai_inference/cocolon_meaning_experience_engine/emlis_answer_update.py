@@ -1957,7 +1957,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
-                                 next_day_outing_reason,
+                                 next_day_outing_reason, routine_reason,
                                  listening_detail, hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
@@ -2226,7 +2226,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
                 continue
             offset = (then.end() if then else now.end() if now else 0)
-            reason = received_reason is not None or bool(explicit_experience_reason and not now and not hesitation and not reschedule and not help_request
+            routine = (completed and len(thread.answers) == 1 and isinstance(event[2], dict)
+                       and event[2].get('routine') and routine_reason(event[2], text))
+            reason = received_reason is not None or bool(routine) or bool(explicit_experience_reason and not now and not hesitation and not reschedule and not help_request
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or

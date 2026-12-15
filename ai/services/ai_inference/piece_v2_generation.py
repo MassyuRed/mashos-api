@@ -525,7 +525,14 @@ def _matches_written_memo(candidate, blocks, paragraphs):
 def _diary_blocks(lines, breaks, *, max_blocks=3):
     """Preserve written stanza breaks when they fit in the three visible blocks."""
     if not breaks:
-        breaks = list(range(2, len(lines), 2))
+        # Start a fresh block before a past/prospect pair rather than
+        # splitting it in half to balance the line count.
+        breaks = []
+        start = 0
+        while start + 2 < len(lines):
+            pair = [s.removesuffix('。') for s in lines[start + 1:start + 3]]
+            start += 1 if _DIARY_OUTLOOK_PAST.fullmatch(pair[0]) and _diary_outlook_comparison(pair) else 2
+            breaks.append(start)
     # Keep complete groups together. If there are too many, combine the
     # shortest neighbours first, never skipping or reordering a line.
     boundaries = [0, *breaks, len(lines)]
@@ -2379,7 +2386,8 @@ def _diary_with_time_or_place(words):
     from piece_v2_content_policy import ENVELOPES
     from piece_v2_expression import _REFERENCE
 
-    lines = [part.strip() for part in re.split(r'[。！!]', words.rstrip('！!'))]
+    lines = [part.strip() for paragraph in SAVED_PIECE_PARAGRAPH_BREAK.split(words)
+             if paragraph.strip() for part in re.split(r'[。！!]', paragraph.strip().rstrip('。！!'))]
     return bool(_REFERENCE.search(words) and (
         _diary_outlook_comparison(lines) or
         (2 <= len(lines) <= ENVELOPES['short_essay'][2] and _diary_thoughts_together(lines))))
@@ -2579,11 +2587,80 @@ def _diary_time_sequence(lines):
     return timed or linked
 
 
+# Here a time in one sentence does not establish the subject of the next.
+# Bind non-person subjects and the writer's activity separately. A name
+# followed by が, a reported instruction or a bare 読んだ is not an event
+# we can attach to a neighbouring reflection.
+_DIARY_ACTIVITY_TOPIC = r'(?:仕事|勉強|作業|会議|授業|練習|予定|試合|発表|面接|試験|旅行)'
+_DIARY_UPCOMING_STATE = re.compile(
+    rf'(?:明日|来週|来月|今日|週末)の{_DIARY_ACTIVITY_TOPIC}[がはも]、?{_SHORT_MEMO_STATE_PREDICATE}')
+_DIARY_EVENT = re.compile(
+    rf'(?:{_ROUTINE_TIME}|{_SHORT_MEMO_RECENT}|{_SHORT_MEMO_INTERVAL})?'
+    rf'(?:(?:雨|雪|風|{_DIARY_ACTIVITY_TOPIC})[がはも]、?'
+    r'(?:ずっと|また|早く|なかなか|思うように|予定より|少し)?'
+    r'(?:降|吹|や|止|始ま|終わ|進|長引|続|延び|遅れ|早ま|うまくい)[ぁ-ん]{1,10}|'
+    rf'(?:{_DIARY_SELF}[はが]、?)?{_DIARY_PLAN_PACE}'
+    r'(?:(?:部屋|家|机|台所|洗濯物|荷物)を(?:片[付づ]け|掃除し|整理し)[ぁ-ん]{1,8}|'
+    r'(?:(?:公園|外|近所|川沿い|海辺|街|道)を|(?:駅|学校|家|会社)まで)(?:歩|走|散歩し)[ぁ-ん]{1,8}|'
+    r'(?:散歩|掃除|洗濯|仕事|料理|運動|読書|勉強|練習|買い物)を?し[ぁ-ん]{1,8}|'
+    r'(?:本|小説|絵本|漫画|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買[ぁ-ん]{1,8}))')
+
+
+def _mixed_diary_sequence(lines):
+    """Keep a comparison local to its own sentences inside a complete diary."""
+    from piece_v2_content_policy import ENVELOPES
+    from piece_v2_expression import _REFERENCE
+
+    if not 2 <= len(lines) <= ENVELOPES['short_essay'][2]:
+        return False
+    index = 0
+    event = reflection = False
+    while index < len(lines):
+        line = lines[index]
+        # A new topic cannot supply a missing object or complete a thought
+        # several sentences later. Match only a self-contained comparison
+        # or the immediately adjacent past and prospect.
+        if _diary_outlook_comparison([line], beside_routine=True):
+            reflection = True
+            index += 1
+            continue
+        if index + 1 < len(lines) and _diary_outlook_comparison(lines[index:index + 2], beside_routine=True):
+            reflection = True
+            index += 2
+            continue
+        clause = _DIARY_TIME_LINK.sub('', line, count=1) if index else line
+        index += 1
+        if not _diary_voice_allowed(clause):
+            return False
+        if _REFERENCE.search(clause):
+            if not (_DIARY_TIME_STATE.fullmatch(clause) or _DIARY_UNSPOKEN_STATE.fullmatch(clause)
+                    or _since_then_impression(clause)):
+                return False
+            reflection = True
+            continue
+        if (_DIARY_OWN_STATE.fullmatch(clause) or _DIARY_TIME_STATE.fullmatch(clause)
+                or _DIARY_UPCOMING_STATE.fullmatch(clause) or _recurring_diary_thought(clause)
+                or _diary_after_recollection(clause)):
+            # A contrast can start a new line even without a full stop.
+            reflection |= clause != line
+            continue
+        if _DIARY_WEATHER.fullmatch(clause) or _ROUTINE_ACTIVITY.fullmatch(clause):
+            event = True
+            continue
+        # A separate activity is not an outcome inferred for the previous thought.
+        if not (_DIARY_EVENT.fullmatch(clause) and _DIARY_PAST.search(clause)
+                and _diary_predicate(clause + '。')
+                and _short_memo_written_argument(clause + '。', thought=True, memo_only=True)):
+            return False
+        event = True
+    return event and reflection
+
+
 def _diary_thoughts_together(lines, *, separate_action=False):
     """Only for an unchanged, complete memo. Each field keeps its own voice."""
     from piece_v2_expression import _REFERENCE
 
-    if not separate_action and _diary_time_sequence(lines):
+    if not separate_action and (_diary_time_sequence(lines) or _mixed_diary_sequence(lines)):
         return True
     if len(lines) == 2:
         # Only an adjacent, complete first-person recollection can supply

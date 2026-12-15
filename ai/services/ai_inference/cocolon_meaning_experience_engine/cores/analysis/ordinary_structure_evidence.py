@@ -38,6 +38,11 @@ def _reading(choice):
     if choice.kind == 'action_reaction':
         # The complete action is already named in this sentence.
         return context if context.endswith(('！', '!')) else context + '。'
+    if choice.kind in ('request_context', 'invitation_context') and len(choice.roots) == 1:
+        from .ordinary_choice_evidence import _reply_explanation
+        memo = choice.roots[0]['quote']
+        if _reply_explanation(memo, invitation=choice.kind == 'invitation_context') == (choice.condition, choice.action):
+            return memo.rstrip('。．.') + '。'
     if choice.kind in ('recorded_context', 'scene_reason', 'scene_thought', 'request_context', 'invitation_context',
                         'support_context'):
         from .ordinary_choice_evidence import _context_separator, _support_separator
@@ -514,7 +519,7 @@ def _reply_grounds(reply):
     return ()
 
 
-def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False):
+def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False, explained=False):
     """Read both requests again before describing or displaying either reply."""
     from .ordinary_choice_evidence import (
         _CONSIDERED_OPTION, _FORECAST, _RESPONSE_THOUGHT, _invitation_choice, _request_reply, _schedule_basis,
@@ -532,6 +537,7 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     basis, other = _shared_reply_basis(x), _shared_reply_basis(y)
     common_schedule = None
     common = []
+
     def reasons(items):
         if len(items) > 2:
             return '、'.join(items[:-1]) + '、そして' + items[-1]
@@ -650,7 +656,7 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         elif r.link:
             cause = f'{r.prior}けれど、{reason}' if r.prior else reason
             if show_both_topics:
-                pause = '、' if extended else ''
+                pause = '、' if extended or explained else ''
                 summary.append(f'{topic_lead(event)}{cause}{r.link}{pause}{r.modifier}{polite}。')
             else:
                 summary.append(first + cause + r.link + '、' + r.modifier + polite + '。')
@@ -774,13 +780,41 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
                 and any(_RESPONSE_THOUGHT.fullmatch(r.thought) for r in pair)):
             detail = (f'{events[0]}二つの場面で、どちらも{x.forms[1]}。'
                       f'同じ返事でも、理由は「{x.thought}」と「{y.thought}」でした。')
-    if extended:
+    if (explained and x.link and y.link and not common and not common_schedule
+            and not any(r.earlier or r.considered or r.prior for r in pair)):
+        # Keep each reason beside the occasion where the writer gives
+        # it. The reader should not need to align two lists by position.
+        if (not invitation and repeated and same_task and not same_event
+                and not (x.modifier or y.modifier) and x.forms[0] in ('引き受けた', '断った')
+                and x.thought != y.thought and all(x.target + 'を' in e for e in events)):
+            short = [e.replace(x.target + 'を', '', 1) for e in events]
+            title = f'{x.target}を{x.forms[0]}理由'
+            criterion = f'{x.target}を{x.forms[0]}二つの場面で、理由に違いがありました。'
+            description = (criterion + f'{short[0]}ときは「{x.thought}」と、'
+                           f'{short[1]}ときは「{y.thought}」と書いています。')
+            sentences = []
+            for event, r in zip(events, pair, strict=True):
+                if _RESPONSE_THOUGHT.fullmatch(r.thought) and r.thought.endswith('と思った'):
+                    sentences.append(f'{topic_lead(event)}「{r.thought[:-4]}」と考えて{r.forms[1]}。')
+                elif r.thought.endswith('たかった'):
+                    sentences.append(f'{topic_lead(event)}{r.thought[:-4]}たいという気持ちで{r.forms[1]}。')
+                else:
+                    sentences.append(f'{event}ときに{r.forms[0]}のは、{r.thought}からです。')
+            detail = ''.join(sentences)
+        elif same_event and not repeated:
+            criterion = f'{events[0]}とき、{x.thought}ので、{x.modifier}{x.forms[1]}。'
+            description = criterion + f'別のときは、{y.thought}ので、{y.modifier}{y.forms[1]}。'
+            detail = (f'{events[0]}とき、{x.modifier}{x.forms[0]}のは、{x.thought}からです。'
+                      f'別のときに{y.modifier}{y.forms[0]}のは、{y.thought}からです。')
+    if extended or explained and x.link and y.link:
         # The event belongs in the heading, outside the reason arrow.
         # Keep the literal reason, excluding any earlier wish or answer.
         contexts = [['選んだ理由', r.thought] for r in pair]
         flow_titles = []
         for event, r in zip(events, pair, strict=True):
             heading = '' if same_event else f'{event}ときは'
+            if explained and not same_event and not r.earlier and event.endswith(('頼まれた', '依頼された', '誘われた')):
+                heading = event[:-1] + 'て'
             if r.earlier:
                 heading += f'最初は{r.earlier}が、その後' if same_event else f'、{r.earlier}後で'
             elif same_event and repeated and r.prior:
@@ -903,11 +937,13 @@ def _paired_context(mode, topic, choices, records, scenes):
             return None
         return branches['title'], branches['criterion'], branches['description'], _SUPPORT_EDGE, scenes
     if mode in ('request_context', 'request_aim', 'invitation_context'):
-        from .ordinary_choice_evidence import _REQUEST_EDGE, _INVITATION_EDGE
+        from .ordinary_choice_evidence import _REQUEST_EDGE, _INVITATION_EDGE, _reply_explanation
         # A category cannot establish a setting or veto an explicitly
         # shared task or purpose in the two complete original passages.
         invitation = mode == 'invitation_context'
-        branches = _request_comparison([s[1] for s in scenes], [c.condition for c in choices], invitation=invitation)
+        explained = any(_reply_explanation(s[2], invitation=invitation) for s in scenes)
+        branches = _request_comparison([s[1] for s in scenes], [c.condition for c in choices],
+                                       invitation=invitation, explained=explained)
         if not branches:
             return None
         scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
@@ -1410,7 +1446,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                                   allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                                   allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
-                                  allow_reply_chain=False, pending_appraisals=()):
+                                  allow_reply_chain=False, allow_reply_explanation=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -1508,7 +1544,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_situated_context=allow_situated_context, allow_scene_reason=allow_scene_reason,
                                    allow_deliberation=allow_deliberation, allow_request_context=allow_request_context,
                                    allow_invitation_context=allow_invitation_context, allow_support_context=allow_support_context,
-                                   allow_request_deliberation=allow_request_deliberation, allow_reply_chain=allow_reply_chain):
+                                   allow_request_deliberation=allow_request_deliberation, allow_reply_chain=allow_reply_chain,
+                                   allow_reply_explanation=allow_reply_explanation):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -1639,6 +1676,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                 continue
             if (entry := _structure(comparison, (left, right), records)) is None:
                 continue
+            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context'):
+                entry['paired_summary'] = True
             candidates.append(entry)
             used.update((left.record, right.record))
             break

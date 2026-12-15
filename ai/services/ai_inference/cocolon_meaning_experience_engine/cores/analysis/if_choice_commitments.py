@@ -414,8 +414,57 @@ def _scheduling_peer(limit, intent):
     return None
 
 
-def waits_for_peer(limit, intent):
-    return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent))
+# When it is my schedule that is still unknown, a friend's availability
+# is not enough to make a promise. A promise to get back in touch is fine.
+_CALENDAR = r'(?:予定|シフト|勤務予定|休みの日|休日|都合)'
+_OWN_CALENDAR = re.compile(
+    rf'(?:(?:次|今後|自分|私|来週|来月)の)?(?P<calendar>{_CALENDAR})'
+    r'(?:が(?:分かる|わかる|決まる|確定する|出る)|を(?:確認する|確かめる))'
+    rf'(?:まで|前に)(?:は)?[、 ]*{_MEETING_DAY}(?:を|は)'
+    r'(?:決め|確定し|約束し)(?:たくない(?:です)?|たくありません|ません|ない)')
+_MEET_ANOTHER_DAY = re.compile(
+    rf'(?:(?:仕事|急用|用事|都合)で)?(?P<peer>{_SPEAKER})と(?:の約束に(?:行け|いけ)|会え)'
+    r'なくなった(?:ので|から)[、 ]*(?:別の日に|ほかの日に|他の日に|改めて|また)'
+    r'会いたい(?:と|ことを|気持ちを)(?:伝え|話し)たい(?:です)?。?')
+_PROMISE_DATE = re.compile(
+    rf'(?:(?:{_MEETING_DAY}(?:を|は)|{_DAY_VALUE}に会(?:う|える)と)[、 ]*(?:先に|すぐに)?'
+    r'約束(?:します|する|して|し、)|'
+    rf'(?:{_DAY_VALUE}に)?会う約束を(?:します|する|して|取り付けます))'
+    r'(?:(?<=、)|(?=[、。！ ]|$|から|ことにし|自分))')
+
+
+@dataclass(frozen=True)
+class _PromiseBeforeSchedule:
+    calendar: str
+
+    def search(self, text):
+        ready = (
+            rf'(?:^|[。、 ]|自分の|私の|次の|来週の|来月の|まず){self.calendar}'
+            r'(?:が(?:(?:分かっ|わかっ|決まっ|出|確定し)た(?:ら|後|あと|時点で)|'
+            r'(?:分かり|わかり|決まり|出|確定し)次第)|'
+            r'を(?:確認し|確かめ)(?:て(?:から|[、 ]|$)|た(?:ら|後|あと|上で|うえで)|ます。|、))')
+        for commitment in (_SET_DATE, _PROMISE_DATE):
+            for choice in commitment.finditer(text):
+                before = text[:choice.start()]
+                if re.search(r'(?:候補(?:の|として)?|仮の|仕事の|勤務の|出張の)$', before):
+                    continue
+                if not re.search(ready, before):
+                    return True
+        return False
+
+
+def meeting_notice_peer(limit, intent):
+    if not _OWN_CALENDAR.fullmatch(limit.rstrip('。')):
+        return None
+    if intent is None:
+        # A saved direction has the committed proposal, not the session text.
+        return '相手'
+    goal = _MEET_ANOTHER_DAY.fullmatch(intent)
+    return goal['peer'] if goal else None
+
+
+def timing_condition(limit, intent):
+    return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent) or meeting_notice_peer(limit, intent))
 
 
 # Check the duration itself. Moving an activity or waking up earlier does
@@ -597,6 +646,9 @@ def express_limits(limits):
             if appointment := _CHECK_AVAILABILITY.fullmatch(part):
                 peer = appointment['peer']
                 yield _DateBeforeChecking(peer), f'{peer}の都合を聞いてから日を決めるために、まず何を伝えたいですか？'
+            if schedule := _OWN_CALENDAR.fullmatch(part):
+                calendar = schedule['calendar']
+                yield _PromiseBeforeSchedule(calendar), f'{calendar}が分かるまでは会う日を決めずに、何を先に伝えたいですか？'
             if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
             if consent := _CONSENT.fullmatch(part):
@@ -727,6 +779,70 @@ def _plan_together(peer, action):
                 '自分にも希望の日があるとき、先に相手の都合を聞く自分をどう感じますか？',
                 f'{peer}がいつ予定を確かめられるかは分かりません。',
                 '返事を待ってから自分の予定と照らし合わせること', f'{peer}が予定を確かめられる時期')
+    return None
+
+
+def _notice_from_details(peer, label, effort, factor):
+    """Some drafts repeat the wish verbatim but describe the actual action
+    in both the heading and work involved. Neither field alone is sufficient.
+    """
+    other = _participant(peer)
+    if (re.search(r'ない|ません|ずに|強引|断念|やめ|先送り|後回し', label + effort)
+            or any(not re.fullmatch(other, p) for p in re.findall(
+                rf'({_SPEAKER})(?=の|に|へ|が|と|から)', '。'.join((label, effort, factor))))):
+        return None
+    if (re.fullmatch(r'(?:すぐに|すぐ|即座に|まず)(?:状況を|変更を)?(?:共有する|知らせる|連絡する|伝える)自分', label)
+            and re.search(r'(?:すぐに|即座に|早めに)(?:連絡|伝え|知らせ)', effort)):
+        return 'notice'
+    if (re.fullmatch(r'(?:自分の)?予定(?:が確定したら|確定後に|が分かったら)(?:改めて)?連絡する自分', label)
+            and re.search(r'予定(?:が|の)確定|予定を確認', effort)
+            and re.search(r'自分の(?:予定|スケジュール)', factor)):
+        return 'follow_up'
+    if (re.fullmatch(rf'{other}の(?:都合|希望日)を(?:優先して|先に)?(?:聞く|尋ねる)自分', label)
+            and re.search(rf'{other}の(?:都合|希望日)を(?:伺う|聞く|尋ねる)', effort)):
+        return 'ask'
+    return None
+
+
+def _notify_of_change(peer, calendar, action, *, replay, detail=None):
+    """Carry over how to reach out, without inventing an appointment or a reply."""
+    if (not re.fullmatch(r'(?:[^。！？「」『』]{5,220}。){1,2}', action)
+            or re.search(r'やめ|取り消|諦め|断念|無理に|必ず|一方的|強引|延期を迫|連絡せず|伝えず|'
+                         r'(?:連絡し|伝え|知らせ)(?:ない|ません)', action)
+            or (not replay and any(not re.fullmatch(_participant(peer), p)
+                for p in re.findall(rf'({_SPEAKER})(?=の|に|へ|が|と|から)', action)))):
+        return None
+    first = action.partition('。')[0]
+    ask = re.search(r'(?:いつなら会えるか|都合の(?:いい|良い|よい)日|希望日|都合|予定)を?'
+                    r'(?:先に|まず)?(?:聞き|尋ね)ます', first)
+    follow_up = re.search(r'(?:分かっ|わかっ|決まっ|確認し|確かめ)たら|(?:分かり|決まり|確認し)次第', first)
+    if follow_up and not re.search(r'(?:改めて|また|もう一度|再度)(?:連絡|連絡を|知らせ|伝え)', first[follow_up.end():]):
+        follow_up = None
+    if ask and follow_up:
+        return None
+    if ask or detail == 'ask':
+        return ('相手が会える日を聞いておく自分',
+                f'{peer}に、約束した日に行けなくなったことと、別の日に会いたいことを伝えます。'
+                f'いつなら会えそうかを聞き、日を決めるのは自分の{calendar}が分かってからにします。'
+                '自分の都合がまだ分からないときも、先に相手の希望を聞いておく自分をどう感じますか？',
+                '相手が今の時点で会える日を挙げられるかは分かりません。',
+                '聞いた候補日と自分の予定を後で照らし合わせること', '相手が会える日')
+    if follow_up or detail == 'follow_up':
+        return ('予定が分かったら候補日を伝える自分',
+                f'約束した日に行けないことと、別の日に会いたい気持ちはすぐに{peer}に伝えます。'
+                f'自分の{calendar}が分かったら、改めて候補日を知らせると伝えておきます。'
+                'すぐに日を決められないときも、次にいつ連絡するかを伝えておく自分でいたいですか？',
+                f'自分の{calendar}をいつ確認できるかは分かりません。',
+                f'{calendar}が分かったら忘れずに連絡すること', f'自分の{calendar}が分かる時期')
+    if detail == 'notice' or (re.search(r'会えな|行けな|約束の変更|予定の変更', first)
+            and re.search(r'すぐに|早めに|まず|先に|分かった時点で', first)
+            and re.search(r'(?:伝え|知らせ|連絡し)ます', first)):
+        return ('会えないと分かった時点で知らせる自分',
+                f'約束した日に行けないと分かったら、別の日を探す前に{peer}に知らせます。'
+                'そのときに、また会いたい気持ちも伝えます。'
+                '予定が変わるたびに、まず今分かっていることから伝える自分をどう思いますか？',
+                'その場ですぐに連絡できるかは分かりません。',
+                '予定の変更と会いたい気持ちを短くまとめること', 'その場で連絡できる時間')
     return None
 
 
@@ -1030,11 +1146,11 @@ def changes_someones_choice(intent, limits, text):
 
 
 def _changes_choice(intent, condition, text):
-    if peer := _scheduling_peer(condition, intent):
+    if peer := _scheduling_peer(condition, intent) or meeting_notice_peer(condition, intent):
         person = _participant(peer)
         if re.search(rf'{person}(?:が|は)[^。]{{0,16}}(?:承諾し|納得し|同意し|喜び|安心し|合わせてくれ)ます[。！]', text):
             return True
-        roles = r'の(?:予定|都合|希望日|返事|返答)|に(?:予定|都合|いつ|希望日)|と(?:会う日|相談し|予定を)'
+        roles = r'の(?:予定|都合|希望日|返事|返答)|に(?:予定|都合|いつ|希望日|連絡し|伝え|知らせ)|と(?:会う日|相談し|予定を)'
         return any(not re.fullmatch(person, other) for other in re.findall(rf'({_SPEAKER})(?={roles})', text))
     elif _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)) and (gift := _GIVE.fullmatch(intent)):
         peer = gift['peer']
@@ -1065,7 +1181,7 @@ def _changes_choice(intent, condition, text):
         rf'({_PERSON})(?={roles})', text))
 
 
-def proposal_in_context(limit, intent, action, effort):
+def proposal_in_context(limit, intent, action, effort, *, label='', factor=''):
     """Only used for the three matched AI extensions, never for authored choices."""
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
@@ -1074,6 +1190,16 @@ def proposal_in_context(limit, intent, action, effort):
         return _after_listening(peer, action)
     if peer := _scheduling_peer(limit, intent):
         return _plan_together(peer, action)
+    if peer := meeting_notice_peer(limit, intent):
+        calendar = _OWN_CALENDAR.fullmatch(condition)['calendar']
+        detail = None
+        if echo := _MEET_ANOTHER_DAY.fullmatch(action):
+            if intent is not None and action != intent:
+                return None
+            detail = _notice_from_details(echo['peer'], label, effort, factor)
+            if not detail:
+                return None
+        return _notify_of_change(peer, calendar, action, replay=intent is None, detail=detail)
     if invitee := _INVITEE.fullmatch(condition):
         return _offer_an_outing(intent, invitee['peer'], action)
     if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)):

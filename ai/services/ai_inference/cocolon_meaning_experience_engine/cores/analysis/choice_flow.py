@@ -353,7 +353,10 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
             continue
         links = [e for e in edges if e['from_ref'] in refs or e['to_ref'] in refs]
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
-                or links[0]['explanation'] != axis['criterion']):
+                or (links[0]['explanation'] != axis['criterion']
+                    and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
+                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE)
+                             and links[0]['explanation'] == axis['description'] and len(axis['description']) <= 160))):
             continue
         pair = [by_ref[r] for r in refs]
         if any(n.get('node_kind') != 'CHOICE_OUTPUT' or n.get('perspective') != 'SELF'
@@ -362,17 +365,30 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
                 and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE)):
             from .ordinary_structure_evidence import _request_comparison, _support_comparison
-            rows = [re.fullmatch(r'(.+)([、。])([^、。]+)。', n['explanation']) for n in pair]
-            separator = _support_separator if links[0]['label'] == _SUPPORT_EDGE else _context_separator
-            if not all(rows) or any(r[2] != separator(r[1]) for r in rows):
+            from .ordinary_choice_evidence import _reply_explanation
+            support = links[0]['label'] == _SUPPORT_EDGE
+            invitation = links[0]['label'] == _INVITATION_EDGE
+            separator = _support_separator if support else _context_separator
+            thoughts, actions = [], []
+            explained = False
+            for node in pair:
+                text = node['explanation']
+                if not support and text.endswith('。') and (reading := _reply_explanation(text, invitation=invitation)):
+                    thought, action = reading
+                    explained = True
+                elif (row := re.fullmatch(r'(.+)([、。])([^、。]+)。', text)) and row[2] == separator(row[1]):
+                    thought, action = row[1], row[3]
+                else:
+                    break
+                thoughts.append(thought)
+                actions.append(action)
+            if len(actions) != 2:
                 continue
-            actions = [r[3] for r in rows]
-            thoughts = [r[1] for r in rows]
             if links[0]['label'] == _SUPPORT_EDGE:
                 branches = _support_comparison(actions, thoughts)
             else:
                 # Preserve the exact wording check for older saved pairs.
-                branches = _request_comparison(actions, thoughts, invitation=links[0]['label'] == _INVITATION_EDGE,
+                branches = _request_comparison(actions, thoughts, invitation=invitation, explained=explained,
                                                saved_pair_lead=axis['criterion'].startswith('どちらも、'))
             if (not branches or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
