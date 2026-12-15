@@ -121,7 +121,7 @@ def test_correction_context_cli_requires_shared_profile_and_forwards_explicit_op
         def server_close(self): captured['closed'] = True
     monkeypatch.setattr(probe, 'load_generator', load)
     monkeypatch.setattr(probe, 'make_handler', handler)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-natural-private-key')
@@ -459,7 +459,7 @@ def test_event_plan_base_cli_keeps_explicit_event_adapter_and_existing_budgets(m
         def server_close(self): pass
     monkeypatch.setattr(probe, 'load_generator', load)
     monkeypatch.setattr(probe, 'make_handler', handler)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setattr(sys, 'argv', ['serve', '--analysis-service', '--semantic-json',
@@ -508,7 +508,7 @@ def test_qwen_9b_requires_all_pinned_aliases_and_no_legacy_adapter(monkeypatch):
             pass
 
     monkeypatch.setattr(probe, 'load_generator', load)
-    monkeypatch.setattr(probe, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(probe, '_ServingHTTPServer', Server)
     monkeypatch.setattr(probe.signal, 'signal', lambda *_args: None)
     monkeypatch.setenv('COCOLON_ANALYSIS_MODEL_API_KEY', 'synthetic-analysis-private-key')
     monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-natural-private-key')

@@ -948,6 +948,7 @@ class _RequestReply:
     prior: str = ''
     considered: str = ''
     earlier: str = ''
+    grounds: tuple[str, ...] = ()
 
 
 # A book, a route or a task can be the object of a feeling. Do not
@@ -1061,6 +1062,34 @@ def _schedule_basis(reason):
     return None
 
 
+def _reply_ground(text):
+    if re.fullmatch(r'(?:少し|すでに|もう)?疲れていた', text):
+        return text + 'こと'
+    return _schedule_basis(text)
+
+
+def _joint_reply_reasons(text):
+    """Read both reasons in AしBので. Keep the full original for each branch."""
+    clauses = _CONCESSION.split(text)
+    if len(clauses) > 2:
+        return None
+    wish = clauses[0] if len(clauses) == 2 else ''
+    if len(clauses) == 2 and not re.fullmatch(
+            r'(?:本当は|ほんとは)?(?:行き|見|会い|話し|参加し|出席し|手伝い|引き受け)たかった', wish):
+        return None
+    reason = clauses[-1].lstrip('、，, ') if wish else text
+    parts = re.split(r'(?<=[たい])し[、，, ]*', reason)
+    if len(parts) != 2:
+        return None
+    # Never take just the familiar half of a statement. In particular
+    # a denial, another person's plans or a guess invalidate the pair.
+    parts[1] = re.sub(r'^(先約|翌朝|翌日の朝|次の朝|次の日の朝)も', r'\1が', parts[1])
+    grounds = tuple(_reply_ground(part) for part in parts)
+    if not all(grounds) or grounds[0] == grounds[1] or not any(_schedule_basis(part) for part in parts):
+        return None
+    return wish, reason, grounds
+
+
 def _reply_contrast(text, *, invitation):
     # A wish, a schedule and a role-based thought can each occur on
     # either side of an explicit contrast. Validate each in full: never
@@ -1101,6 +1130,7 @@ def _request_reply(context, action, *, invitation=False):
     thought = re.sub(r'^(?:。|(?:とき|時|日)は)[、，, ]*', '', tail)
     link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
     prior = considered = earlier = ''
+    grounds = ()
     if change := _CHANGED_PLANS.fullmatch(thought):
         earlier = change['reply']
         if (invitation and earlier == '引き受けた'
@@ -1120,7 +1150,9 @@ def _request_reply(context, action, *, invitation=False):
         # the original phrase, including 少し, in the explanation.
         check = re.sub(r'^(?:少し|ちょっと)(?=(?:時間|余裕)が)', '', thought)
         parts = _saved_context_parts(check)
-        if invitation and link and parts and parts[0] and parts[2] and _CONCESSION.search(reason):
+        if link and not considered and (joint := _joint_reply_reasons(reason)):
+            prior, reason, grounds = joint
+        elif invitation and link and parts and parts[0] and parts[2] and _CONCESSION.search(reason):
             # The first desire and the expressly stated final reason can
             # point in opposite directions. Keep only the latter causal.
             prior, reason = parts[:2]
@@ -1153,7 +1185,7 @@ def _request_reply(context, action, *, invitation=False):
         if forms:
             inviter = request['inviter']
             event = (inviter + 'から' if inviter else '') + target + 'に誘われた'
-            return _RequestReply(event, target, thought, link, forms, modifier, prior, earlier=earlier)
+            return _RequestReply(event, target, thought, link, forms, modifier, prior, earlier=earlier, grounds=grounds)
         return None
     reply = re.sub(rf'^(?:{re.escape(target)}を|その依頼を|それを)', '', text)
     # 予定を確認したいと伝えた records a completed speech act, not
@@ -1167,7 +1199,8 @@ def _request_reply(context, action, *, invitation=False):
             return None
         stem = re.sub(r'し(?:た|ました)$', '', held)
         forms = (stem + 'した', stem + 'しました')
-    return _RequestReply(request[0], target, thought, link, forms, modifier, prior, considered=considered, earlier=earlier)
+    return _RequestReply(request[0], target, thought, link, forms, modifier, prior,
+                         considered=considered, earlier=earlier, grounds=grounds)
 
 
 # Asking for help and receiving it are different events. Only the

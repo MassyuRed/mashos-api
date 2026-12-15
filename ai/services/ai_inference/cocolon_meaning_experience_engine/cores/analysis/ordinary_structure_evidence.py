@@ -504,6 +504,16 @@ def _shared_reply_basis(reply):
     return None
 
 
+def _reply_grounds(reply):
+    from .ordinary_choice_evidence import _reply_ground
+
+    if reply.grounds:
+        return reply.grounds
+    if reply.link and not (reply.earlier or reply.considered) and (ground := _reply_ground(reply.thought)):
+        return (ground,)
+    return ()
+
+
 def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=False):
     """Read both requests again before describing or displaying either reply."""
     from .ordinary_choice_evidence import (
@@ -521,7 +531,18 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     # earlier wish or an incidental remark does not supply a reason.
     basis, other = _shared_reply_basis(x), _shared_reply_basis(y)
     common_schedule = None
-    if basis and other and basis != other:
+    common = []
+    if x.grounds or y.grounds:
+        # Only compare the shared reasons. Never assign one scene's
+        # extra circumstance to the other, even for identical replies.
+        if x.earlier or y.earlier or x.considered or y.considered:
+            return None
+        other_grounds = _reply_grounds(y)
+        common = [g for g in _reply_grounds(x) if g in other_grounds]
+        if not common:
+            return None
+        common_schedule = 'と、'.join(common)
+    elif basis and other and basis != other:
         schedule = _schedule_basis(basis)
         if schedule and schedule == _schedule_basis(other):
             common_schedule = schedule
@@ -533,7 +554,9 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     events = [re.sub('ました$', 'た', r.event) for r in pair]
     same_event = events[0] == events[1]
     repeated = (_invitation_choice(x.forms) == _invitation_choice(y.forms) if invitation else x.forms == y.forms)
-    if same_event and (not (x.thought or y.thought) or repeated and _context_key(x.thought) == _context_key(y.thought)):
+    same_words = _context_key(x.thought) == _context_key(y.thought)
+    qualified = common and (x.prior != y.prior or x.modifier != y.modifier)
+    if same_event and (not (x.thought or y.thought) or repeated and same_words and not qualified):
         return None
     if invitation:
         title = x.target + 'に誘われたときの選択' if same_task else f'{x.target}の誘いと{y.target}の誘い'
@@ -541,7 +564,15 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         title = x.target + 'を頼まれたときの返事' if same_task else '違う依頼に返事をしたときの共通点'
     labels = actions
     if repeated:
-        labels = events if not same_event else [r.thought for r in pair]
+        if not same_event:
+            labels = events
+        elif qualified and same_words:
+            # A different wish or timing can be the only distinction
+            # between otherwise identical replies. Keep the original span.
+            if x.modifier == y.modifier:
+                labels = [t.split('。', 1)[-1].removesuffix(r.link) for r, t in zip(pair, thoughts, strict=True)]
+        else:
+            labels = [r.thought for r in pair]
     if not all(_short_text(t, 52) for t in labels) or labels[0] == labels[1]:
         return None
 
@@ -627,7 +658,23 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     criterion = lead + summary[0]
     description = criterion + contrast + summary[1]
     same_reply = x.forms == y.forms and not (x.prior or y.prior or x.modifier or y.modifier)
-    if common_schedule and same_event and same_reply:
+    if common:
+        contexts = [['選んだ理由', t.removesuffix(r.link)] for r, t in zip(pair, thoughts, strict=True)]
+        detail = f'二つの記録に共通する理由は、{common_schedule}です。'
+        if same_reply and len(common) == 2:
+            occasions = (f'{events[0]}二つの場面で、どちらも' if same_event
+                         else f'{events[0]}ときも、{events[1]}ときも、')
+            detail += occasions + x.forms[1] + '。'
+        else:
+            if same_event:
+                detail = f'{events[0]}二つの場面に共通する理由は、{common_schedule}です。'
+            leads = ('一方では、', 'もう一方では、') if same_event else [topic_lead(event) for event in events]
+            for start, r in zip(leads, pair, strict=True):
+                extra = next((g for g in r.grounds if g not in common), '')
+                wish = f'{r.prior}けれど、' if r.prior else ''
+                circumstance = f'{extra}もあって、' if extra else ''
+                detail += start + wish + circumstance + r.modifier + r.forms[1] + '。'
+    elif common_schedule and same_event and same_reply:
         detail = f'{events[0]}ときの二つの記録では、どちらも{common_schedule}を理由に{x.forms[1]}。'
     elif show_both_topics:
         # Preserve the distinguishing event and what the person wanted
@@ -1428,7 +1475,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     topics, common, feelings = defaultdict(list), defaultdict(list), defaultdict(list)
     replies = defaultdict(list)
     parallel, repeated, related = defaultdict(list), defaultdict(list), defaultdict(list)
-    schedules = defaultdict(list)
+    schedules, joint, multiple = defaultdict(list), defaultdict(list), set()
     for choice in choices:
         if choice.paired_topic:
             topics[choice.kind, choice.paired_topic].append(choice)
@@ -1436,8 +1483,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                 from .ordinary_choice_evidence import _request_reply, _schedule_basis
                 invitation = choice.kind == 'invitation_context'
                 reply = _request_reply(choice.condition, choice.action, invitation=invitation)
+                mode = 'invitation_context' if invitation else 'request_aim'
+                for ground in _reply_grounds(reply):
+                    joint[mode, ground].append(choice)
+                    if reply.grounds:
+                        multiple.add((mode, ground))
                 if basis := _shared_reply_basis(reply):
-                    mode = 'invitation_context' if invitation else 'request_aim'
                     related[mode, basis].append(choice)
                     # Try literal matches before a pair of paraphrases.
                     if schedule := _schedule_basis(basis):
@@ -1497,8 +1548,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                   if key[0] == 'shared_action' and any('として' in c.condition for c in cases)}
     for key in role_pairs:
         del topics[key]
+    # Prefer the original single-reason readings, then compare a
+    # matching part of a multiple-reason record without splitting a node.
+    joint = {key: cases for key, cases in joint.items() if key in multiple}
     for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
-                              *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items()):
+                              *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
+                              *joint.items()):
         mode, _ = comparison
         for left, right in combinations(cases, 2):
             compared = {left.record, right.record}

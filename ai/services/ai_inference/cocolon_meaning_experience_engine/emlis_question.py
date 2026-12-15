@@ -1095,6 +1095,8 @@ _OUTING_MOTIVE = re.compile(
     r'(?:時間|余裕)があった|予定が(?:なかった|空いていた)|'
     r'(?:(?:仕事|学校|練習|部活|勉強|家事)で)?(?:少し|かなり|とても)?疲れ(?:た|てた|ていた)|'
     r'(?:(?:友人|友達|家族)との|別の|先に)?(?:約束|予定|用事)が(?:あった|入っていた)|'
+    r'先約が入っていた|(?:翌朝|次の朝|翌日|次の日|明日)(?:が早かった|は朝が早かった)|'
+    r'(?:翌日|次の日|明日)(?:は|も|が)(?:仕事|学校|試験|部活)(?:だった|があった)|'
     r'(?:(?:時間|気持ち|体力)に)?余裕がなかった)')
 _REST_REASONS = ('疲れてた', '疲れていた', '休みたかった', '一人で休みたかった', 'ゆっくりしたかった',
                  '一人でいたかった', '自分の時間がほしかった', '先約があった', '予定があった')
@@ -2523,7 +2525,8 @@ _PREFERRED_IN_HINDSIGHT = re.compile(
     r'(?:な[あぁ]?|です|と(?:思う|思った|思っています|思いました|思っている))?')
 # Having no opportunity is not an intentional refusal. An action that did
 # not happen also says nothing by itself about regret or the person's wish.
-_CONTACT_SETTING = rf'(?:(?:職場|学校|会議|授業|面談|打ち合わせ)で)?(?:{_ADDRESSEE}(?:に|と))?'
+_CONTACT_PLACE = r'(?:(?:職場|学校|会議|授業|面談|打ち合わせ)で)?'
+_CONTACT_SETTING = rf'{_CONTACT_PLACE}(?:{_ADDRESSEE}(?:に|と))?'
 _CONTACT_TOPIC = r'(?:(?:自分の|本当の|正直な)?(?:気持ち|考え|意見|本音|お礼|感謝)を|ありがとうと|思ったことを)?'
 _ATTENDANCE_EVENT = (
     rf'(?:{_ADDRESSEE}の)?(?:発表会|演奏会|試合|大会|運動会|入学式|卒業式|結婚式|勉強会|説明会|集まり|同窓会)')
@@ -2534,13 +2537,28 @@ _UNREALIZED = (
     r'(?:話せ|言え|伝えられ|会え|謝れ|質問でき|相談でき|発言でき|連絡でき|'
     r'(?:話す|謝る|会う|伝える|お礼を言う|相談する|質問する)ことができ)|'
     rf'{_MISSED_EVENT})')
+# In 後輩に声をかけられなかった the writer could be either person.
+# An explicit 自分から, an active infinitive or a matching intention
+# identifies who tried. Never treat an inability as an intentional refusal.
+_REACH_OUT = r'(?:声を|話し)(?:かけ|掛け)'
+_INITIATED = rf'{_CONTACT_PLACE}(?:自分から(?:{_ADDRESSEE}に)?|{_ADDRESSEE}に自分から){_REACH_OUT}'
+_OUTREACH = rf'(?:{_INITIATED}|{_CONTACT_PLACE}(?:{_ADDRESSEE}に)?{_REACH_OUT})る'
 _MISSED_CHANCE = (
-    rf'{_CONTACT_SETTING}(?:ゆっくり|もっと|ちゃんと)?{_CONTACT_TOPIC}'
-    r'(?:話す|会う|謝る|言う|伝える|質問する|相談する|発言する|連絡する)'
+    rf'(?:{_CONTACT_SETTING}(?:ゆっくり|もっと|ちゃんと)?{_CONTACT_TOPIC}'
+    rf'(?:話す|会う|謝る|言う|伝える|質問する|相談する|発言する|連絡する)|{_OUTREACH})'
     r'(?:(?:機会|時間|タイミング)が(?:なかった|ありませんでした|(?:取れ|作れ)(?:なかった|ませんでした))|'
     r'(?:機会|タイミング)を逃(?:した|しました))')
 _MISSING_CIRCUMSTANCE = re.compile(
-    rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:{_UNREALIZED}(?:なかった|ませんでした)|{_MISSED_CHANCE})')
+    rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:(?:{_UNREALIZED}|{_INITIATED}られ|{_OUTREACH}ことができ)'
+    rf'(?:なかった|ませんでした)|{_MISSED_CHANCE})')
+_ATTEMPT_LINK = r'(?:けれども?|けど|が|のに)[、，,]?'
+_UNFINISHED_CONTACT = re.compile(
+    rf'{_DECISION_SELF}{_REFLECTION_WHEN}{_CONTACT_SETTING}(?:'
+    rf'(?P<contact>連絡|発言|相談|質問)し(?:たかった|ようとした){_ATTEMPT_LINK}(?P=contact)?でき|'
+    rf'{_REACH_OUT}(?:たかった|ようとした){_ATTEMPT_LINK}(?:でき|(?:かけ|掛け)られ)|'
+    rf'会(?:いたかった|おうとした){_ATTEMPT_LINK}(?:でき|会え)|'
+    rf'話(?:したかった|そうとした){_ATTEMPT_LINK}(?:でき|話せ)|'
+    rf'{_CONTACT_TOPIC}言(?:いたかった|おうとした){_ATTEMPT_LINK}(?:でき|言え))(?:なかった|ませんでした)')
 _REPORTED_REGRET = re.compile(
     rf'(?P<reflection>{_REFLECTION_CONTEXT}(?:何も)?(?:言わ|言え|聞か|聞け|謝ら|謝れ|話さ|話せ|伝え|伝えられ|'
     r'任せ|任せられ|(?:相談|確認|連絡|返信|発言|返事を?)(?:し|でき))なかったこと|'
@@ -2606,7 +2624,8 @@ def open_experience(memo, action, *, anxiety_degree=''):
             feeling = (regret['degree'] or '') + tense
             return OpenExperience(f'「{focus}」を{feeling}のは、どんな理由からですか？',
                                   f'「{focus}」を{feeling}のですね。', focus, feeling, hindsight=True)
-        if _MISSING_CIRCUMSTANCE.fullmatch(memo):
+        if (_MISSING_CIRCUMSTANCE.fullmatch(memo) or
+                (_UNFINISHED_CONTACT.fullmatch(memo) and not _UNSAID.fullmatch(memo))):
             focus = (memo.replace('ありませんでした', 'なかった').replace('ませんでした', 'なかった')
                      .replace('逃しました', '逃した'))
             return OpenExperience(f'「{focus}」とのことですが、そのときはどんな状況でしたか？',
@@ -2954,6 +2973,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     related_act = (reply and isinstance(reply[2], dict) and (
         (len(spans) == 2 and reply[2].get('consultation')) or reply[2].get('hesitation')
         or reply[2].get('reschedule') or _INVITATION_DECISION.fullmatch(reply[0])))
+
+    # A joined wish and its unfulfilled action can form one relation.
+    # Require the whole span to name a matched pair, not a guessed link.
+    if experience and experience.circumstances and len(spans) == 1 and not action:
+        related_act = _UNFINISHED_CONTACT.fullmatch(spans[0].raw_text)
 
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':

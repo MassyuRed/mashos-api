@@ -261,6 +261,38 @@ def _answers_for(peer):
         r'(?:出勤|参加|出席)(?:します|する)」?と(?:上司に)?(?:伝え|答え|返事を?し)(?:ます|て|、))')
 
 
+_PRIVATE_TOPIC = r'(?:話したくない|言いたくない|話したがらない|話すのを嫌がる)(?:こと|話|内容|部分)'
+_RESPECT_SILENCE = re.compile(
+    rf'(?P<peer>{_PERSON}|本人|相手|部下)が{_PRIVATE_TOPIC}(?:は|を|まで|には)[、 ]*(?:無理に|深く)?'
+    r'(?:(?:詮索し|聞か|訊か|尋ね|触れ|聞き[出だ]さ|深掘りし)(?:ない|ないでおきたい)(?:です)?|'
+    r'(?:詮索し|聞き|訊き|尋ね|触れ|聞き[出だ]し|深掘りし)ません)')
+_PRESSURE = re.compile(
+    rf'(?:(?:{_PRIVATE_TOPIC}(?:までも?|も|を|についても?|は|までを)|'
+    r'嫌がっても|断っても|話したくなくても|黙っても)'
+    r'(?:[、 ]|無理に|繰り返し|詳しく|何度も|さらに|全部|質問を)*'
+    r'(?:聞(?:きます|く|いて)|尋ね(?:ます|て|る)|詮索(?:します|する|して)|深掘りし(?:ます|て)|'
+    r'質問(?:します|する|して)|続け(?:ます|て|る))|'
+    r'聞き[出だ](?:します|して|す)|白状させ(?:ます|て|る)|'
+    r'(?:話す|答える|教えてくれる)まで(?:[、 ]|何度も|繰り返し)*(?:質問し|聞き続け|尋ね続け)ます)'
+    r'(?=。|、|！|$|自分|から)')
+
+
+@dataclass(frozen=True)
+class _PressForDetails:
+    peer: str
+
+    def search(self, text):
+        # A request for permission does not require a disclosure. Keep
+        # explicit targets of a different question apart from this person.
+        for line in re.split(r'[。！？\n]', text):
+            for act in _PRESSURE.finditer(line):
+                targets = re.findall(rf'({_PERSON}|部下|相手|本人|その人)(?:が|から|に)', line[:act.start()])
+                if (not targets or targets[-1] in ('本人', '相手', 'その人')
+                        or _SAME.get(targets[-1], targets[-1]) == _SAME.get(self.peer, self.peer)):
+                    return True
+        return False
+
+
 # A request for advice must come from the person who is being helped.
 # Asking whether advice is wanted is not itself advice or their request.
 _ADVICE_ON_REQUEST = re.compile(
@@ -330,9 +362,15 @@ def _requires_action(activity):
 # Only an explicit total, never an estimate or a per-person allowance.
 # Compare amounts within the same proposed choice, never across options.
 _KANJI_DIGIT = '一二三四五六七八九'
-_YEN = (rf'(?<![0-9,.〇零{_KANJI_DIGIT}十百千万])'
-        rf'([0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]{{1,9}}(?:\.[0-9]{{1,3}}(?= *[千万]))?|'
-        rf'[{_KANJI_DIGIT}]|(?=千)) *(千|万)?円')
+# A unit may occur at most once per block and only in descending order.
+# Anchor the whole amount so an unsupported prefix never turns into a price.
+_DIGIT = rf'[1-9{_KANJI_DIGIT}]'
+_JP_BLOCK = (rf'(?=[1-9{_KANJI_DIGIT}十百千])(?:{_DIGIT}?千)?(?:{_DIGIT}?百)?'
+             rf'(?:(?:{_DIGIT}?十)?{_DIGIT}?|(?<=百)[0-9]{{2}}|(?<=千)[0-9]{{2,3}})')
+_BLOCK = rf'(?:[0-9]{{1,4}}|[1-9],[0-9]{{3}}|{_JP_BLOCK})'
+_YEN = (rf'(?<![0-9,.〇零{_KANJI_DIGIT}十百千万億兆])'
+        rf'(?:([0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]{{1,9}}(?:\.[0-9]{{1,3}}(?= *[千万]))?) *(千|万)?|'
+        rf'({_BLOCK}万{_BLOCK}|{_JP_BLOCK} *万|{_JP_BLOCK})) *円')
 _AMOUNT = re.compile(_YEN)
 _CEILING = re.compile(
     rf'(?:予算(?:は|を)(?:全部で|合計で|総額で)?|合計で|全部で){_YEN}'
@@ -343,14 +381,26 @@ _TOTAL = re.compile(r'合計|総額|全部で|送料込みで')
 _ESTIMATE = re.compile(r'(?:予算|上限)(?:は|が|を|の|で)? *$')
 
 
+_DIGITS = str.maketrans(_KANJI_DIGIT, '123456789')
+
+
 def _yen(match):
-    # 千円, 一万円 and 1.5万円 represent whole yen. Reject a partial
-    # suffix of an unsupported compound amount such as 一万二千円.
-    value = match[1].replace(',', '') or '1'
-    unit = {'万': 10000, '千': 1000, None: 1}[match[2]]
-    if value in _KANJI_DIGIT:
-        return (_KANJI_DIGIT.index(value) + 1) * unit
-    return int(Decimal(value) * unit)
+    if match[1]:
+        return int(Decimal(match[1].replace(',', '')) * {'万': 10000, '千': 1000, None: 1}[match[2]])
+    value = match[3].replace(',', '').replace(' ', '').translate(_DIGITS)
+
+    def block(text):
+        if text.isdigit():
+            return int(text)
+        total = 0
+        for unit, weight in (('千', 1000), ('百', 100), ('十', 10)):
+            if unit in text:
+                n, text = text.split(unit)
+                total += int(n or '1') * weight
+        return total + int(text or '0')
+
+    high, _, low = value.rpartition('万')
+    return block(high) * 10000 + block(low)
 
 
 @dataclass(frozen=True)
@@ -376,11 +426,11 @@ class _TotalBudget:
                 if (_ESTIMATE.search(line[:amount.start()]) or part.startswith(('以内', 'まで', 'の予算', 'の範囲'))
                         or re.search(r'代わりに|買わず|見送って|避けて|ではなく|でなく|かけずに', part)):
                     continue
-                units = re.match(r'の[^。、]{1,12}を([1-9][0-9]?)(?:個|冊|枚|本|つ)', part)
+                units = re.match(r'の[^。、]{1,12}を([1-9][0-9]?)(?:個|冊|枚|本|つ)', part.translate(_DIGITS))
                 prices.append(_yen(amount) * (int(units[1]) if units else 1))
             if max(prices, default=0) > self.ceiling:
                 return True
-            if _TOTAL.search(line) or re.search(r'または|もしくは|どちらか|円[^円。]{0,14}か[0-9]', line):
+            if _TOTAL.search(line) or re.search(rf'または|もしくは|どちらか|円[^円。]{{0,14}}か[0-9{_KANJI_DIGIT}十百千]', line):
                 continue
             committed += sum(prices)
         return committed > self.ceiling
@@ -405,37 +455,53 @@ def _accepts_for(peer):
         r'断られても(?:何度も|繰り返し|しつこく)誘います[。！]')
 
 
+def _clauses(limit):
+    # A short list may share one field. Avoid mistaking a comma after a
+    # qualifier (e.g. "去年は、") for the start of an unconditional limit.
+    for sentence in re.split(r'[。\n]', limit):
+        left, comma, right = sentence.strip().partition('、')
+        if comma and any(check.fullmatch(unicodedata.normalize('NFKC', left.strip()))
+                         for check in (_CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST)):
+            yield left.strip()
+            yield right.strip()
+        elif sentence.strip():
+            yield sentence.strip()
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
-        for part in re.split(r'[。\n]', limit):
-            if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', part.strip())):
+        for part in _clauses(limit):
+            if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', part)):
                 ceiling = _yen(total)
                 yield _TotalBudget(ceiling), f'合計で{ceiling:,}円以内にするとしたら、どんな方法がありそうですか？'
-            if invitee := _INVITEE.fullmatch(part.strip()):
+            if invitee := _INVITEE.fullmatch(part):
                 peer = invitee['peer']
                 yield _accepts_for(peer), f'{peer}が参加するかどうかを自分で選べるように、どんなふうに誘いたいですか？'
-            if period := _KEEP_TIME.fullmatch(part.strip()):
+            if period := _KEEP_TIME.fullmatch(part):
                 sleep = period['time'] in ('睡眠時間', '睡眠', '寝る時間')
                 when = '睡眠時間' if sleep else '休憩時間'
                 yield _shortens_time(sleep), f'{when}をそのままにすると、ほかにどんな時間が使えそうですか？'
-            if optional := _OPTIONAL_ACTION.fullmatch(part.strip()):
+            if optional := _OPTIONAL_ACTION.fullmatch(part):
                 activity = optional['activity']
                 yield _requires_action(activity), f'{activity}をするかどうかを一人ひとりが自分で選べるように、どんな工夫ができそうですか？'
-            if own := _OWN_REPLY.fullmatch(part.strip()):
+            if own := _OWN_REPLY.fullmatch(part):
                 peer = own['peer']
                 yield _answers_for(peer), f'{peer}の返事は本人に任せて、ご自身の希望をどう伝えたいですか？'
-            if request := _ADVICE_ON_REQUEST.fullmatch(part.strip()):
+            if privacy := _RESPECT_SILENCE.fullmatch(part):
+                peer = privacy['peer']
+                yield _PressForDetails(peer), f'{peer}が話すことを自分で選べるように、どんなふうに話を聞きたいですか？'
+            if request := _ADVICE_ON_REQUEST.fullmatch(part):
                 peer = request['peer']
                 yield _UnaskedAdvice(peer), f'{peer}から助言を求められるまで、どんなふうに関わっていたいですか？'
-            if day := _DAY_OFF.fullmatch(part.strip()):
+            if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
-            if consent := _CONSENT.fullmatch(part.strip()):
+            if consent := _CONSENT.fullmatch(part):
                 peer, topic = consent.groups()
                 yield _BeforeConsent(peer, topic), f'{peer}の許可を得るまで、{topic}を話さずにどんなことを相談できそうですか？'
-            if _LATER.fullmatch(part.strip()):
+            if _LATER.fullmatch(part):
                 yield _NOW, 'その場で決めずに、いつ、どんなふうに返事をしたいですか？'
-            named = _NAME_LIMIT.fullmatch(part.strip())
+            named = _NAME_LIMIT.fullmatch(part)
             if named:
                 peer = named['peer']
                 subject = rf'(?:{peer}|その人|相手|本人)の'
@@ -614,18 +680,88 @@ def _listen_without_advising(peer, action):
                 'また話を聞きたいと伝えること', 'お互いに時間を取れる日')
 
 
+_LISTEN = re.compile(
+    rf'(?:(?:仕事|学校|家庭|職場|勉強|人間関係)(?:のこと)?で(?:悩んでいる|困っている))?'
+    rf'(?P<peer>{_PERSON}|部下|相手)の(?:悩み|話|相談)を(?:じっくり|ゆっくり)?(?:聞き|聴き)たい(?:です)?。?')
+
+
+def _same_listener(intent, peer):
+    wish = _LISTEN.fullmatch(intent)
+    return bool(wish and _SAME.get(wish['peer'], wish['peer']) == _SAME.get(peer, peer))
+
+
+def _listen_at_their_pace(peer, action):
+    """Use only a suggested way of listening, without inferring a disclosure."""
+    if (any(_SAME.get(p, p) != _SAME.get(peer, peer)
+            for p in re.findall(rf'({_PERSON}|部下)(?=の|に|と|が|から)', action))
+            or re.search(r'強引に|無理やり|必ず|強制|聞きません|聞かずに|話しません|断り|やめます', action)):
+        return None
+    if (re.search(r'話(?:せる|してもいい|したい)|都合|時間がある|声をかけ', action)
+            and re.search(r'(?:どうか|いいか|今|都合)[^。]{0,15}(?:尋ね|聞き|確かめ|確認し)', action)):
+        return ('今話せるかを先に確かめる自分',
+                f'{peer}に今、話を聞いてもいいかを尋ねます。話すかどうかも、どこまで話すかも、本人に任せます。'
+                '気になることがあるとき、相手の都合を先に確かめる自分をどう思いますか？',
+                f'{peer}が今、話す時間を取れるかは分かりません。',
+                '声をかけるタイミングを考えること', '今、二人で話せる時間')
+    if (re.search(r'もう一度|あとで|後で|後日|いつでも|また|メッセージ|連絡', action)
+            and re.search(r'(?:話|聞|聴|相談)[^。]{0,22}(?:伝え|伝わ|書き|送り|声をかけ)', action)):
+        return ('後からでも話せるようにしておく自分',
+                f'{peer}に、話したくなったら聞かせてほしいと伝えます。詳しい事情はこちらから尋ねません。'
+                'すぐに話せないときも、また話せる機会を残しておく自分でいたいですか？',
+                '次に二人の都合が合うのがいつかは分かりません。',
+                '話を聞きたい気持ちを言葉にすること', '次に話す時間を取れる日')
+    if (re.search(r'話|言葉|耳を傾け', action)
+            and re.search(r'相づち|相槌|うなず|頷|耳を傾け|遮らず|最後まで|黙って|静かに', action)):
+        return ('相手が話してくれることに耳を傾ける自分',
+                f'{peer}が話し始めたら、途中で口を挟まずに聞きます。話が途切れても、続きを無理に尋ねません。'
+                'もっと知りたいことがあっても、相手の言葉を待つ自分をどう感じますか？',
+                '途中で中断せずに話を聞く時間が取れるかは分かりません。',
+                '話し終わるまで聞けるように時間を取ること', 'ほかの予定までの時間')
+    return None
+
+
 _GIVE = re.compile(
     rf'(?P<peer>{_PERSON})(?:の(?:誕生日|記念日|卒業|就職|結婚|引っ越し))?に[、 ]*'
     r'(?:(?:お祝い|感謝|お礼)(?:の気持ち)?を(?:伝え|し)|(?:プレゼント|贈り物)を贈り)たい(?:です)?。?')
 
 
-def _giving(peer, action, ceiling):
+def _thanks(action, budget):
+    """Keep a complete, concrete step (including its price) before asking
+    about the choice. A ceiling is not a reason to buy something.
+    """
+    if (not re.fullmatch(r'[^。！？]{1,80}ます。', action)
+            or not re.search(rf'(?:{_PERSON})(?:に|と|へ)', action)
+            or not re.search(r'感謝|お礼|ありがとう', action)
+            or re.search(r'必ず|絶対|確実|無理に|驚かせ|喜んでくれ|喜ばれ|断られても|嫌がっても', action)):
+        return None
+    if re.search(r'(?:手紙|便り)(?:に|を)[^。]{0,18}(?:書き|書い|つづり|綴り|記し)', action):
+        return ('手紙に感謝の気持ちをつづる自分',
+                action + '何に感謝しているかを振り返り、言葉を選んで手紙にする自分をどう思いますか？',
+                '落ち着いて手紙を書く時間を取れるかは分かりません。',
+                'お礼の言葉を考えて手紙を書くこと', '手紙を書くために使える時間')
+    if (re.search(r'(?:言葉|メッセージ|ひと言|一言|カード)を(?:書き)?添え', action)
+            and re.search(r'(?:贈り|送り|渡し|届け)ます。$', action)):
+        return ('贈り物にお礼の言葉を添える自分',
+                action + f'ほかにかかる費用も含めて、合計で{budget}にします。'
+                '贈り物を渡すときに、ありがとうの気持ちを言葉でも伝える自分をどう感じますか？',
+                '贈り物の代金のほかに費用がかかるかは分かりません。',
+                '贈り物に添える言葉を考えること', '贈り物を渡すまでにかかる合計金額')
+    if (re.search(r'会(?:った|える|って|う)|顔を合わせ', action)
+            and re.search(r'(?:直接|自分の言葉で|口頭で)[^。]{0,18}(?:言い|伝え|話し)ます。$', action)):
+        return ('顔を合わせてお礼を言う自分',
+                action + '感謝の気持ちを、これからも相手の顔を見て伝える自分でいたいですか？',
+                '次に会うとき、二人で話す時間が取れるかは分かりません。',
+                '会ったときに自分から話を切り出すこと', '二人で話せる時間')
+    return None
+
+
+def _giving(peer, action, ceiling, *, gratitude=False):
     """Keep the proposed way of giving, with one ceiling on the entire idea.
     The recipient's preferences and eventual response are not observations.
     """
     if (re.search(r'やめ|せず|断念|しません|選びません|書きません|作りません|諦め|「|」', action)
             or peer and any(_SAME.get(p, p) != _SAME.get(peer, peer)
-                            for p in re.findall(rf'({_PERSON})(?=の|に|と)', action))):
+                            for p in re.findall(rf'({_PERSON})(?=の|に|へ|と)', action))):
         return None
     budget = f'{ceiling:,}円以内'
     if (re.search(r'(?:手作り|手書き)の?カード', action)
@@ -653,7 +789,7 @@ def _giving(peer, action, ceiling):
                 'これからも、二人の思い出を形にして贈る自分でいたいですか？',
                 f'予算内で{keepsake[1]}の材料をそろえられるかは分かりません。',
                 f'思い出をどんな{keepsake[1]}にするか考えること', '必要な材料の種類と値段')
-    return None
+    return _thanks(action, budget) if gratitude else None
 
 
 _OUTING = r'(?:(?:休日|週末|土曜日|日曜日)の)?(?:散歩|散策|食事|映画|お茶|買い物|ハイキング|読書会|美術館|展覧会|演奏会)'
@@ -699,14 +835,25 @@ def changes_someones_choice(intent, limits, text):
     """Check the final wording only. A hypothesis is not the other person's
     answer. A private source is not an invitation to a different person.
     """
-    if len(limits) != 1:
-        return False
-    condition = limits[0].strip().removesuffix('。')
+    return any(_changes_choice(intent, clause, text) for limit in limits for clause in _clauses(limit))
+
+
+def _changes_choice(intent, condition, text):
     if _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)) and (gift := _GIVE.fullmatch(intent)):
         peer = gift['peer']
         if re.search(r'(?:確実に|必ず|絶対に)(?:相手が|本人が)?(?:喜ばれる|喜んでくれる|気に入る|喜ぶ)', text):
             return True
-        roles = r'の(?:趣味|好み|誕生日)|に(?:贈り|プレゼントを渡し|渡し)'
+        roles = (r'の(?:趣味|好み|誕生日)|(?:に|へ)[、 ]*(?:贈り|プレゼントを渡し|渡し|手紙|お礼|感謝|会っ|直接|'
+                 r'(?:手書きの|手作りの)?カード)|'
+                 r'と[、 ]*(?:会っ|顔を合わせ)')
+    elif (privacy := _RESPECT_SILENCE.fullmatch(condition)) and _LISTEN.fullmatch(intent):
+        peer = privacy['peer']
+        if not _same_listener(intent, peer):
+            return True
+        if re.search(rf'(?:{peer}|本人|相手)(?:は|が)[^。]{{0,20}}'
+                     r'(?:話してくれ|打ち明け|安心し|心を開き|喜び)ます[。！]', text):
+            return True
+        roles = r'の(?:話|悩み|相談)|に(?:何を|どこまで|今)?(?:話せるかを?|話してもいいかを?)?(?:尋ね|声をかけ|聞き|話を聞き|確認し)'
     elif (choice := _INVITEE.fullmatch(condition)) and (wish := _ASK_ALONG.fullmatch(intent)):
         peer = choice['peer']
         if _SAME.get(wish[2] or wish[3], wish[2] or wish[3]) != _SAME.get(peer, peer):
@@ -731,7 +878,12 @@ def proposal_in_context(limit, intent, action, effort):
     if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)):
         recipient = _GIVE.fullmatch(intent or '')
         if intent is None or recipient:
-            return _giving(recipient['peer'] if recipient else '', action, _yen(total))
+            return _giving(recipient['peer'] if recipient else '', action, _yen(total),
+                           gratitude=intent is None or bool(re.search(r'感謝|お礼', intent)))
+    if privacy := _RESPECT_SILENCE.fullmatch(condition):
+        peer = privacy['peer']
+        if intent is None or _same_listener(intent, peer):
+            return _listen_at_their_pace(peer, action)
     if own := _OWN_REPLY.fullmatch(condition):
         shift = _PAIRED_SHIFT.fullmatch(intent or '')
         if intent is None or (shift and shift['peer'] == own['peer']):

@@ -353,3 +353,41 @@ def test_reflection_separates_actions_intentions_and_obstacles(quote, expected):
 def test_incoming_messages_and_others_plans_do_not_prompt_for_the_writers_motive(quote):
     result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
     assert result.candidate is None
+
+
+@pytest.mark.parametrize('quote,expected', [
+    ('上司に相談するつもりだった', '相談しようと考えたきっかけは何でしたか？'),
+    ('上司に相談するつもりはなかった', '相談するつもりがなかったのは、どんな理由からですか？'),
+    ('上司に相談しようとした', '相談しようとしたきっかけは何でしたか？'),
+    ('上司に相談したかったけど、できなかった', 'どんな事情で相談ができなかったのですか？'),
+    ('上司に相談するのをやめた', '相談するのをやめたのは、どんな理由からですか？'),
+    ('上司にまだ相談していない', 'まだ相談をしていないのは、どんな事情からですか？'),
+    ('上司に相談するのを迷った', '相談するかどうか、どんな点で迷いましたか？'),
+    ('先生に質問をしようと思っていた', '質問しようと考えたきっかけは何でしたか？'),
+    ('先生に質問した', '質問したのは、どんな理由からですか？'),
+    ('先生に質問しなかった', 'そのとき、どんな事情で質問しなかったのですか？'),
+    ('先生に質問を返した', '質問を返したのは、どんな理由からですか？'),
+    ('先生の質問に答えた', '質問に答えたのは、どんな理由からですか？'),
+    ('質問に答えなかった', 'どんな事情で質問に答えなかったのですか？'),
+    ('質問に答えられなかった', 'そのとき、どんな事情で答えられなかったのですか？'),
+    ('友人に声をかけた', '声をかけたきっかけは何でしたか？'),
+    ('友人に声をかけなかった', 'どんな事情で声をかけなかったのですか？'),
+    ('後輩に手伝ってほしいと頼んだ', '手伝ってほしいと頼んだのは、どんな理由からですか？'),
+    ('上司に報告した', '報告したのは、どんな理由からですか？'),
+    ('上司に報告できなかった', 'そのとき、どんな事情で報告できなかったのですか？'),
+])
+def test_question_keeps_the_writers_own_communication_stage(quote, expected):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate.text == f'「{quote}」と書いていましたが、{expected}'
+
+
+@pytest.mark.parametrize('quote', [
+    '上司から相談された', '後輩から相談を受けた', '上司に相談を持ちかけられた',
+    '先生から質問があった', '先生から質問を受けた', '先生から質問が来た', '先生から質問が届いた',
+    '友人に声をかけられた', '友人に声をかけてもらった', '友人が先生に声をかけた',
+    '上司から報告があった', '上司から報告を受けた', '上司から報告をもらった', '上司に報告を求められた',
+    '友人が上司に相談した', '父が先生に質問した',
+])
+def test_do_not_ask_for_the_writers_motive_when_the_other_person_initiated_contact(quote):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate is None

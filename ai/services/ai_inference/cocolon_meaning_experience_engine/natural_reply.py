@@ -9125,6 +9125,19 @@ def _open_experience_response(scene, answer, *, original=None):
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
     if scene.hindsight or scene.circumstances:
+        # A time phrase followed by a comma can still introduce a single
+        # stated reason. Do not join separate events or supply a motive.
+        if scene.circumstances and (timed := re.fullmatch(
+                r'((?:授業|会議|打ち合わせ|試合|仕事|練習|食事|部活)の(?:あと|後|前|途中)|放課後|そのとき|その時)[、，,]'
+                r'([^「」『』。！？!?、，,\r\n]{1,48}た)から(?:です|だ)?', words)):
+            circumstance = timed[2]
+            subject = scene.subject
+            # Keep the addressee when someone else left, e.g. the writer.
+            from .emlis_question import _ADDRESSEE
+            person = re.match(rf'({_ADDRESSEE})に(?=質問|相談|連絡)', subject)
+            if person and re.fullmatch(r'(?:すぐに?)?' + re.escape(person[1]) + r'が.+', circumstance):
+                subject = subject.removeprefix(person[0])
+            return f'{timed[1]}、{circumstance}ので、{subject}のですね。' + follow
         # Keep the reason tied to the writer's reflection, never to the
         # counterfactual action. A later explanation is not an earlier motive.
         why = re.fullmatch(r'([^「」『』。！？、，,\r\n]{1,56}(?:た|だ|ない|いる))から(?:です|だ)?', words)

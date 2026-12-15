@@ -973,10 +973,24 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '私は同僚に連絡した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は同僚に連絡した／時間に余裕がなかった → 私は同僚に連絡しなかった'),
+    ('人間関係', 'asking_help', 'どんなことを手がかりに決めますか？',
+     '誰かに頼ろうと思う決め手は何ですか？', '上司に相談した',
+     '相談したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は上司に相談しなかった。',
+     '私は上司に相談した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は上司に相談した／時間に余裕がなかった → 私は上司に相談しなかった'),
+    ('仕事・学び', 'question', '分からない箇所に気づいたら、その場でまず何をしますか？',
+     '疑問を解くために、その場でまず何をしますか？', '先生に質問した',
+     '質問したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は先生に質問しなかった。',
+     '私は先生に質問した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は先生に質問した／時間に余裕がなかった → 私は先生に質問しなかった'),
 ], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
         'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application',
         'class_booking', 'course_taken', 'exam_taken', 'leave_request', 'report_submission', 'document_sharing',
-        'recipient_reply', 'recipient_contact'])
+        'recipient_reply', 'recipient_contact', 'recipient_consult', 'recipient_question'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -1001,8 +1015,9 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
     for lane, answer in [('theme', first), ('records', second)]:
         if lane == 'theme':
             context = call('deep_insight_theme_candidate_context', p_theme=theme)
+            angle = {'asking_help': 'priority', 'question': 'first_action'}.get(scene, 'boundary')
             result, _ = theme_run(theme, prior, questions=context['material']['questions'],
-                                  choose_theme=select_theme_angle(scene, 'boundary'))
+                                  choose_theme=select_theme_angle(scene, angle))
             assert theme_body in result.candidate.text
         else:
             context = call('deep_insight_candidate_context')
@@ -1042,6 +1057,7 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         '読書会に申し込んだ': '読書会に申し込む', '発表会に応募できなかった': '発表会に応募する',
         '報告書を提出した': '報告書を提出する', '会議資料を共有した': '会議資料を共有する',
         '友人に返信した': '友人に返信する', '同僚に連絡した': '同僚に連絡する',
+        '上司に相談した': '上司に相談する', '先生に質問した': '先生に質問する',
         '資格試験を受験した': '資格試験を受験する', '休みを申請した': '休みを申請する',
         '水泳教室を予約した': '水泳教室を予約する', '写真講座を受講した': '写真講座を受講する',
     }
@@ -1167,6 +1183,52 @@ def test_recipient_contrast_requires_actual_reply(other):
     artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
     graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
     assert not graph['overview']['primary_structures'] and not graph['edges']
+
+
+@pytest.mark.parametrize('other', [
+    '私は上司に相談できなかった。', '私は上司に質問しなかった。', '私は上司に報告しなかった。',
+    '私は上司に相談しようと思っていた。', '私は上司に相談しないつもりだった。',
+    '上司が私に相談しなかった。', '私は同僚に相談しなかった。', '私は上司から相談を受けなかった。',
+])
+def test_consultation_requires_the_same_action_and_recipient(other):
+    snapshot = source_snapshot(4, tier='premium')
+    first = '先月、時間に余裕があったので、私は上司に相談した。'
+    second = f'この前、{other}時間に余裕がなかったからです。'
+    _as_answer(snapshot['members'][0], first, '誰かに頼ろうと思う決め手は何ですか？')
+    row = snapshot['members'][1]
+    _as_answer(row, second, '「上司に相談した」と書いていましたが、相談したのは、どんな理由からですか？')
+    row['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert not graph['overview']['primary_structures'] and not graph['edges']
+
+
+@pytest.mark.parametrize('target,verb,question', [
+    ('上司', '相談', '相談したのは、どんな理由からですか？'),
+    ('先生', '質問', '質問したのは、どんな理由からですか？'),
+    ('友人', '返事', '返事をしたのは、どんな理由からですか？'),
+    ('先輩', '報告', '報告したのは、どんな理由からですか？'),
+    ('友人', '返信', '返信したのは、どんな理由からですか？'),
+])
+def test_recipient_choice_retains_written_particles_in_the_figure(target, verb, question):
+    snapshot = source_snapshot(4, tier='premium')
+    first = f'先月、時間に余裕がなかったので、私は{target}に{verb}をしなかった。'
+    second = f'私は{target}に{verb}した。時間に余裕があったからです。'
+    _as_answer(snapshot['members'][0], first, '人と連絡を取るとき、何を大切にしますか？')
+    row = snapshot['members'][1]
+    _as_answer(row, second, f'「{target}に{verb}をした」と書いていましたが、{question}')
+    row['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    axis, = graph['overview']['primary_structures']
+    edge, = graph['edges']
+    assert f'{target}に{verb}する' in axis['title']
+    assert edge['label'] == (f'時間に余裕があった → 私は{target}に{verb}した／'
+                             f'時間に余裕がなかった → 私は{target}に{verb}をしなかった')
 
 
 def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_raw_records(saved_map_source, monkeypatch):

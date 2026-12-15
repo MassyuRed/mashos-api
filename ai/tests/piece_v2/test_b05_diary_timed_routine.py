@@ -82,3 +82,46 @@ def test_outlook_cannot_supply_an_object_speaker_or_success(saved_piece_db, monk
 def test_dated_routine_stays_separate(saved_piece_db, monkeypatch, memo, action, eligible):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, action, None, eligible,
                                receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo,action", [
+    ("free", "あの時は緊張してうまく話せなかった。今なら少し話せる気がする。", ""),
+    ("free", "あの時は緊張してうまく話せませんでした。今なら少し話せる気がします。", ""),
+    ("plus", "あの頃は不安で眠れませんでしたが、今夜は眠れるかもしれません。", ""),
+    ("free", "あの日は忙しくて日記を書けなかったけど、今日は書けるかもしれない。\n", ""),
+    ("premium", "あの時は緊張して話せませんでした。\n今なら話せる気がします。\n", ""),
+    ("premium", "あの日は忙しくて本を読む時間がありませんでした。今日は少し読めそうです。", ""),
+    ("plus", "あの頃は不安でなかなか眠れなかった。でも、今夜は眠れるかもしれない。", ""),
+    ("premium", "あの日は忙しくて本を読めなかった。今日は少し読めそうな気がする。", ""),
+    ("free", "あの日は恥ずかしくて言えなかった。今なら素直に言えるかもしれない。", ""),
+    ("plus", "あの時は怖くて一人では無理だと思った。でも、今なら一人でもできる気がする。", ""),
+    ("premium", "あの頃は余裕がなくて心から笑えなかった。今なら笑える気がする。", "朝から働いた。"),
+    ("plus", "あの日は疲れて、日記を書けなかった。今日は日記を書けそう。", "帰宅後に掃除をした。"),
+    ("free", "あの日は忙しくて本を読む時間がなかった。今日は少し読めそうな気がする。", "帰りに牛乳を買った。"),
+    ("premium", "あの時は緊張してうまく話せなかった。今なら少し話せる気がする。でも、まだ怖い。", "今朝は散歩した。"),
+])
+def test_outlook_keeps_the_written_circumstance(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None,
+                               True, receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,action,draft", [
+    ("あの時は緊張してうまく話せなかった。今なら少し話せる気がする。", "",
+     "あの時はうまく話せなかった。今なら少し話せる気がする。"),
+    ("あの頃は不安でなかなか眠れなかった。でも、今夜は眠れるかもしれない。", "朝から仕事をした。",
+     "あの頃は不安でなかなか眠れなかった。でも、今夜は眠れる。"),
+    ("あの日は忙しくて本を読めなかった。今日は少し読めそうな気がする。", "", "今日は少し読めそうな気がする。"),
+    ("あの時は怖くて一人では無理だと思った。でも、今なら一人でもできる気がする。", "朝から働いた。", None),
+    ("あの日は忙しくて日記を書けなかった。今日は手紙を書けそう。", "", None),
+    ("あの日は忙しくて本を読めなかった。今日は少し読めそうな気がする。", "帰りに本を買った。", None),
+    ("あの日は忙しくて本を読めなかった。今日は少し読めそうな気がする。", "帰りにそれを買った。", None),
+    ("あの日は時間がなくて手紙を書けなかった。今日は少し読めそうな気がする。", "", None),
+    ("あの日は忙しくて本を読めませんでした。今日は日記を書けそうです。", "", None),
+    ("あの日は忙しくて日記を書けなかったけど、今日は書けるかもしれない。\n", "", "今日は書けます。"),
+    ("あの頃は不安で眠れませんでしたが、今夜は眠れるかもしれません。", "", "今夜は眠れます。"),
+    ("あの時は彼が緊張してうまく話せなかった。今なら少し話せる気がする。", "", None),
+    ("あの時は怖くて一人では無理だと思った。今なら一人でも話せる気がする。", "", None),
+])
+def test_outlook_cannot_replace_the_circumstance(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, action, [draft] if draft else None,
+                               False, receive_questions=False)

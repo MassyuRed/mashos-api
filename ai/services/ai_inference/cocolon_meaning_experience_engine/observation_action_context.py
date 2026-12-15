@@ -290,11 +290,25 @@ _TRIP_PREPARATION = re.compile(
     r'を(?:確認した|調べた|見直した|確かめた)')
 
 
+_RULES_PREPARATION = re.compile(
+    r'(?:ルール|規則|競技規則|競技のルール|試合の流れ|試合の手順|競技の手順)を(?:確認した|調べた|見直した|確かめた|読み返した)')
+_SPEECH_PREPARATION = re.compile(
+    r'(?:資料|原稿|台本|スライド|話す内容)を(?:(?:声に出して)?(?:読んだ|読み直した|読み返した)|'
+    r'確認した|見直した|書き直した|まとめた)')
+
+
 def _preparation_group(event, action):
     if event in ('演奏会', '発表会', '本番') and _MUSIC_PREPARATION.fullmatch(action):
         return 'music'
     if event.endswith('旅行') and _TRIP_PREPARATION.fullmatch(action):
         return 'travel'
+    # Compare distinct materials only within a single occasion. A document
+    # for another meeting or a rule from another contest is not a match.
+    material = action.removeprefix(event + 'の')
+    if event in ('試合', '大会') and _RULES_PREPARATION.fullmatch(material):
+        return 'rules'
+    if event in ('説明会', '発表', '報告会', '講演', 'プレゼン', 'スピーチ') and _SPEECH_PREPARATION.fullmatch(material):
+        return 'speech'
     return None
 
 
@@ -375,6 +389,9 @@ def _receive_mixed_practice(current, records, text, visible):
             contrast = f'前の記録と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
     if group == 'travel' and topic.endswith('乗り遅れないか'):
         wish = '安心して旅に出られるよう、Emlisも願っています。'
+    elif group == 'rules' and topic.endswith('間違えないか'):
+        event = '試合' if '試合' in occasion else '大会'
+        wish = f'少しでも落ち着いて{event}を迎えられるよう、Emlisも応援しています。'
     elif group == 'music' and topic.endswith('間違えないか'):
         if '演奏会' in occasion:
             wish = '演奏を楽しめるよう、Emlisも応援しています。'

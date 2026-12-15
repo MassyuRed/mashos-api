@@ -3677,6 +3677,7 @@ _ROLE_OTHER_ACTOR = re.compile(r'(?:姉|妹|兄|弟|母|父|友人|同僚|先輩
 _ROLE_CHOICE_WISH = re.compile(
     r'(?:引き受け|断り)(?:たい|たくない|たかった|たくなかった)(?:です|と思(?:う|います|った|いました))?'
     r'|(?:引き受け|断り)たくありません(?:でした)?')
+_RECIPIENT_ACTIONS = ('連絡', '返信', '電話', '相談', '質問', '報告', '返事')
 _CHOICE_LOCATION = re.compile(r'^[^、，,。]{1,24}(?:では|には|時は|ときは)[、，,]\s*')
 _CHOICE_TERM = re.compile(r'[一-鿿々ァ-ヺー][ぁ-ゖ一-鿿々ァ-ヺー0-9]{2}')
 _CHOICE_OBJECT_NOUN = r'[^、，,。．.をにはがで\s]{1,32}'
@@ -3805,7 +3806,7 @@ def _read_choice_clauses(condition, action, *, causal, attendance=False):
                 target = r'(?:休み|休暇|有休|有給|有給休暇|代休|振替休日|育休|育児休業|介護休暇)'
             elif ending.startswith(('提出', '共有')):
                 target = r'[一-鿿々ァ-ヺー]{0,12}(?:資料|報告書|申請書|申込書|書類|レポート|課題|原稿|企画書|議事録|作品)'
-            elif ending.startswith(('連絡', '返信', '電話')):
+            elif ending.startswith(_RECIPIENT_ACTIONS):
                 target = r'(?:友人|友達|友だち|同僚|上司|先輩|後輩|先生|家族|父|母|姉|兄|妹|弟|両親|担当者)'
             if particle == _choice_particle(ending) and re.fullmatch(target, subject):
                 return condition, action, _ACTIVITY_FORMS[ending], ''
@@ -4351,11 +4352,14 @@ _ACTIVITY_OUTCOMES = (
     ('申請した', '申請しました'), ('申請しなかった', '申請しませんでした'),
     ('提出した', '提出しました'), ('提出しなかった', '提出しませんでした'),
     ('共有した', '共有しました'), ('共有しなかった', '共有しませんでした'),
-    ('連絡した', '連絡しました'), ('連絡しなかった', '連絡しませんでした'),
-    ('返信した', '返信しました'), ('返信しなかった', '返信しませんでした'),
-    ('電話した', '電話しました'), ('電話しなかった', '電話しませんでした'),
+    # Match both 先生に質問した and 先生に質問をした. Compare the
+    # canonical action, preserving the literal spelling on each edge.
+    *((verb + 'した', verb + 'しました', verb + 'をした', verb + 'をしました')
+      for verb in _RECIPIENT_ACTIONS),
+    *((verb + 'しなかった', verb + 'しませんでした', verb + 'をしなかった', verb + 'をしませんでした')
+      for verb in _RECIPIENT_ACTIONS),
 )
-_ACTIVITY_FORMS = {word: pair for pair in _ACTIVITY_OUTCOMES for word in pair}
+_ACTIVITY_FORMS = {word: forms for forms in _ACTIVITY_OUTCOMES for word in forms}
 _ACTIVITY_ENDING = '|'.join(_ACTIVITY_FORMS)
 _COMPARED_CHOICE_FORMS = (
     ('引き受けた', ('断った', '引き受けなかった'), '引き受ける'),
@@ -4371,9 +4375,7 @@ _COMPARED_CHOICE_FORMS = (
     ('申請した', ('申請しなかった',), '申請する'),
     ('提出した', ('提出しなかった',), '提出する'),
     ('共有した', ('共有しなかった',), '共有する'),
-    ('連絡した', ('連絡しなかった',), '連絡する'),
-    ('返信した', ('返信しなかった',), '返信する'),
-    ('電話した', ('電話しなかった',), '電話する'),
+    *((verb + 'した', (verb + 'しなかった',), verb + 'する') for verb in _RECIPIENT_ACTIONS),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'
@@ -4517,7 +4519,7 @@ def _original_choice_condition(quote):
 
 
 def _choice_particle(verb):
-    return 'に' if verb.startswith(('参加', '出席', '申し込', '応募', '連絡', '返信', '電話')) else 'を'
+    return 'に' if verb.startswith(('参加', '出席', '申し込', '応募', *_RECIPIENT_ACTIONS)) else 'を'
 
 
 def _named_choice_object(choice):

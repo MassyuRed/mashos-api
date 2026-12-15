@@ -2408,16 +2408,31 @@ _DIARY_FELT_POSSIBILITY = re.compile(
     rf'(?:今|今日|最近|今夜)(?:は|も|なら)、?(?:また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
     rf'(?:{_DIARY_SELF_CAPACITY}|ぐっすり眠れ){_DIARY_PROSPECT_END}')
 _DIARY_NAMED_CAPACITY = rf'(?:{_DIARY_SELF_CAPACITY}|話せ|言え|伝えられ|表現でき|寝られ|歩け)'
+# Keep any stated circumstance on the earlier event. This form contains
+# no slot for another speaker, an unspecified event or an instruction.
+_DIARY_EARLIER_STATE = (
+    rf'{_SHORT_MEMO_DEGREE}(?:(?:緊張し|疲れ|考えすぎ)(?:て(?:い?て)?|てい?た(?:から|ので))'
+    r'|(?:不安|心配)(?:で(?:仕方なくて)?|だった(?:から|ので))'
+    r'|(?:怖|恥ずかし|寂し|忙し|つら|辛)(?:くて|かった(?:から|ので))'
+    r'|(?:時間|(?:気持ちに)?余裕)[がも](?:なくて|なかった(?:から|ので)))、?')
+_DIARY_TASKS = {'本': ('読む', '読め'), '手紙': ('書く', '書け'),
+                '日記': ('書く', '書け'), '絵': ('描く', '描け')}
+_DIARY_TASK_OBJECT = rf"(?P<object>{'|'.join(_DIARY_TASKS)})[をが]"
+_DIARY_TASK_VERB = r'(?P<task>読め|書け|描け)'
 _DIARY_OUTLOOK_PAST = re.compile(
     rf'(?:{_DIARY_PAST_WHEN}|以前|前|当時)(?:[はも]、?|、)(?:{_DIARY_SELF}(?:には?|は)、?)?'
+    rf'(?:{_DIARY_EARLIER_STATE})?'
     r'(?:一人では|ひとりでは|なかなか|どうしても|うまく|上手く|素直に|心から)?'
-    rf'(?:(?P<attempt>{_DIARY_NAMED_CAPACITY})なかった|'
+    rf'(?:{_DIARY_TASK_OBJECT}(?:{_DIARY_TASK_VERB}(?:なかった|ませんでした)|'
+    r'(?P<activity>読む|書く|描く)時間が(?:なかった|ありませんでした))|'
+    rf'(?P<attempt>{_DIARY_NAMED_CAPACITY})(?:なかった|ませんでした)|'
     rf'(?:無理だ|難しい|できない|(?P<expectation>{_DIARY_NAMED_CAPACITY})ない)'
     r'と(?:思(?:った|ってい?た|いました|っていました)|感じ(?:た|てい?た|ました|ていました)))')
 _DIARY_OUTLOOK_NOW = re.compile(
     rf'(?:今|いま|今日|最近|今夜|次|今度)(?:は|なら)、?(?:{_DIARY_SELF}(?:にも|は)、?)?'
     rf'(?:一人でも|ひとりでも|また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
-    rf'(?:うまく|上手く|素直に|心から|ぐっすり)?(?P<verb>でき|{_DIARY_NAMED_CAPACITY}){_DIARY_PROSPECT_END}')
+    rf'(?:(?:{_DIARY_TASK_OBJECT})?{_DIARY_TASK_VERB}|'
+    rf'(?:うまく|上手く|素直に|心から|ぐっすり)?(?P<verb>でき|{_DIARY_NAMED_CAPACITY})){_DIARY_PROSPECT_END}')
 _DIARY_CURRENT_REACTION = re.compile(
     rf'{_SHORT_MEMO_DEGREE}(?:(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|楽しみにしてい?[るた])')
 _DIARY_LATER_STATE = re.compile(
@@ -2435,7 +2450,7 @@ def _diary_outlook_comparison(lines, *, beside_routine=False):
     if not 1 <= len(lines) <= 3:
         return False
     if len(lines) == 1:
-        pair = re.split(r'(?:けど|けれども?|のに)、?', lines[0])
+        pair = re.split(r'(?:けど|けれども?|のに|(?<=でした)が)、?', lines[0])
         if len(pair) != 2:
             return False
         past, prospect = pair
@@ -2446,11 +2461,19 @@ def _diary_outlook_comparison(lines, *, beside_routine=False):
     after = _DIARY_OUTLOOK_NOW.fullmatch(prospect)
     if not (before and after and _diary_voice_allowed(past) and _diary_voice_allowed(prospect)):
         return False
-    # Only a stated earlier assessment of possibility can pair with
-    # generic できる. A separate action might supply its missing object.
-    verb = before['attempt'] or before['expectation']
-    if (verb or 'でき') != after['verb'] or (not verb and beside_routine):
-        return False
+    if before['object']:
+        # A task may be implicit in the second sentence only when the
+        # first already names it and both verbs still match that task.
+        activity, verb = _DIARY_TASKS[before['object']]
+        if (after['object'] not in (None, before['object']) or after['task'] != verb
+                or (before['task'], before['activity']) not in ((verb, None), (None, activity))):
+            return False
+    else:
+        # Only a stated earlier assessment of possibility can pair with
+        # generic できる. A separate action might supply its missing object.
+        verb = before['attempt'] or before['expectation']
+        if (verb or 'でき') != after['verb'] or (not verb and beside_routine):
+            return False
     if len(lines) == 3:
         closing = _DIARY_TIME_LINK.sub('', lines[2], count=1)
         return bool(_diary_voice_allowed(closing) and _DIARY_OWN_STATE.fullmatch(closing))
@@ -2898,7 +2921,12 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         if len(sentences) > ENVELOPES['short_essay'][2]:
             return None
         if not single and not action_only and verbatim_blocks == paragraphs:
-            if not action and selected == source.original_text and _verbatim_diary_lines(units):
+            # A final return has no model slot. Allow it after a closed
+            # diary only when every nonempty paragraph matches exactly.
+            # Keep the saved source and its evidence offsets untouched.
+            if (not action and len(fields) == 1
+                    and selected == source.original_text.rstrip(' \t　\r\n')
+                    and _verbatim_diary_lines(units)):
                 single = units
             elif (action and selected == parts[0] and all(u.endswith(('。', '！', '!')) for u in units)
                   and (_verbatim_diary_lines(units, separate_action=True) or _diary_company_wish(selected)
