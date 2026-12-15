@@ -532,14 +532,17 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     basis, other = _shared_reply_basis(x), _shared_reply_basis(y)
     common_schedule = None
     common = []
+    changed_with_reasons = any(r.earlier and r.grounds for r in pair)
     if x.grounds or y.grounds:
         # Only compare the shared reasons. Never assign one scene's
         # extra circumstance to the other, even for identical replies.
-        if x.earlier or y.earlier or x.considered or y.considered:
+        if x.considered or y.considered or ((x.earlier or y.earlier) and not changed_with_reasons):
             return None
         other_grounds = _reply_grounds(y)
         common = [g for g in _reply_grounds(x) if g in other_grounds]
-        if not common:
+        # For the same invitation or request we can follow each change
+        # of reply even when the final reasons have nothing in common.
+        if not common and not (changed_with_reasons and same_task and x.link and y.link):
             return None
         common_schedule = 'と、'.join(common)
     elif basis and other and basis != other:
@@ -555,7 +558,7 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     same_event = events[0] == events[1]
     repeated = (_invitation_choice(x.forms) == _invitation_choice(y.forms) if invitation else x.forms == y.forms)
     same_words = _context_key(x.thought) == _context_key(y.thought)
-    qualified = common and (x.prior != y.prior or x.modifier != y.modifier)
+    qualified = common and (x.prior != y.prior or x.modifier != y.modifier or x.earlier != y.earlier)
     if same_event and (not (x.thought or y.thought) or repeated and same_words and not qualified):
         return None
     if invitation:
@@ -601,6 +604,9 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     def topic_lead(event):
         return event + ('とき、' if 'では' in event else 'ときは、')
 
+    def initial_reply(reply):
+        return '断りました' if reply == '断った' else reply[:-1] + 'ました'
+
     summary, details, contexts, choices = [], [], [], []
     for event, r, written in zip(events, pair, thoughts, strict=True):
         first = '' if same_event else event + 'とき、'
@@ -612,9 +618,14 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         context = ['一緒に書いたこと', written]
         choices.append(first + r.modifier + polite + '。')
         if r.earlier:
-            initial = '断りました' if r.earlier == '断った' else r.earlier[:-1] + 'ました'
-            summary.append(f'{first}最初は{initial}が、{reason}{r.link}{r.modifier}{polite}。')
-            details.append(f'{first}いったん{initial}。その後、{r.modifier}{plain}のは、{reason}からです。')
+            initial = initial_reply(r.earlier)
+            pause = '、' if r.grounds else ''
+            summary.append(f'{first}最初は{initial}が、{reason}{r.link}{pause}{r.modifier}{polite}。')
+            if r.grounds:
+                why = 'と、'.join(r.grounds)
+                details.append(f'{first}いったん{initial}。その後、{r.modifier}{plain}理由は、{why}です。')
+            else:
+                details.append(f'{first}いったん{initial}。その後、{r.modifier}{plain}のは、{reason}からです。')
             context = ['選んだ理由', reason]
         elif r.considered:
             # A possibility is not a decision. Only the reason after the
@@ -658,10 +669,32 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     criterion = lead + summary[0]
     description = criterion + contrast + summary[1]
     same_reply = x.forms == y.forms and not (x.prior or y.prior or x.modifier or y.modifier)
+    flow_titles = actions
     if common:
-        contexts = [['選んだ理由', t.removesuffix(r.link)] for r, t in zip(pair, thoughts, strict=True)]
+        # A first reply belongs in the account of the scene, never in
+        # the causal arrow pointing to the writer's final choice.
+        contexts = [['選んだ理由', r.thought if r.earlier else t.removesuffix(r.link)]
+                    for r, t in zip(pair, thoughts, strict=True)]
         detail = f'二つの記録に共通する理由は、{common_schedule}です。'
-        if same_reply and len(common) == 2:
+        if same_reply and len(common) == 2 and x.earlier and y.earlier:
+            first, second = (initial_reply(r.earlier) for r in pair)
+            # If both reasons and the outcome match, the final reply
+            # alone would make the two branches indistinguishable.
+            if x.earlier != y.earlier:
+                flow_titles = [f'最初は{r.earlier}が、その後{r.forms[0]}' for r in pair]
+            elif not same_event:
+                flow_titles = [f'{event}ときは{r.forms[0]}' for event, r in zip(events, pair, strict=True)]
+            if same_event:
+                detail = f'{events[0]}二つの場面で、どちらも最終的には{x.forms[1]}。'
+                if first == second:
+                    detail += f'どちらも最初は{first}。'
+                else:
+                    detail += f'最初の返事は異なり、一方では{first}が、もう一方では{second}。'
+            else:
+                detail = f'{topic_lead(events[0])}最初に{first}。{topic_lead(events[1])}最初に{second}。'
+                detail += f'どちらも最終的には{x.forms[1]}。'
+            detail += f'共通する理由は、{common_schedule}です。'
+        elif same_reply and len(common) == 2:
             occasions = (f'{events[0]}二つの場面で、どちらも' if same_event
                          else f'{events[0]}ときも、{events[1]}ときも、')
             detail += occasions + x.forms[1] + '。'
@@ -673,7 +706,8 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
                 extra = next((g for g in r.grounds if g not in common), '')
                 wish = f'{r.prior}けれど、' if r.prior else ''
                 circumstance = f'{extra}もあって、' if extra else ''
-                detail += start + wish + circumstance + r.modifier + r.forms[1] + '。'
+                first_reply = f'最初は{initial_reply(r.earlier)}が、' if r.earlier else ''
+                detail += start + first_reply + wish + circumstance + r.modifier + r.forms[1] + '。'
     elif common_schedule and same_event and same_reply:
         detail = f'{events[0]}ときの二つの記録では、どちらも{common_schedule}を理由に{x.forms[1]}。'
     elif show_both_topics:
@@ -720,7 +754,8 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
                       f'同じ返事でも、理由は「{x.thought}」と「{y.thought}」でした。')
     if len(criterion) > 160 or max(len(description), len(detail)) > 360:
         return None
-    return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail, contexts=contexts)
+    return dict(title=title, criterion=criterion, description=description, labels=labels, detail=detail,
+                contexts=contexts, flow_titles=flow_titles)
 
 
 def _support_background_sentence(text):

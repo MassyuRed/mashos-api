@@ -750,6 +750,47 @@ def _bind_anchor(source, quote):
     return None
 
 
+# A first intention is not a first reply. Use only a complete account of
+# the two stages and ask about the later choice without inferring attendance.
+_REPLY_STAGE = (
+    r"断(?:った|りました)|引き受け(?:た|ました)|返事を保留し(?:た|ました)|"
+    r"誘いに応じ(?:た|ました)|(?:行く|行かない|参加する|参加しない)と"
+    r"(?:答え|伝え|返事を?し)(?:た|ました)"
+)
+_REPLY_OUTCOME = rf"{_REPLY_STAGE}|(?:考え|気持ち|気)が変わ(?:った|りました)"
+_REPLY_TURN = re.compile(
+    r"(?:(?:昨日|今日|先日|この前|今回)(?:は)?[、，, ]*)?"
+    r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?"
+    r"(?:(?:[一-鿿々ァ-ヺー]{1,12}(?:から)?の){0,2}(?:依頼|誘い|頼み|当番|受付|仕事|休日出勤|手伝い)を)?"
+    r"(?:(?:最初は|初めは|はじめは|一度は?|いったん|一旦)[、，, ]*)?"
+    rf"(?:{_REPLY_STAGE}|(?:断る|引き受ける|行く|行かない|参加する|参加しない)つもり(?:だった|でした)|"
+    r"(?:断ろう|引き受けよう|行こう|参加しよう)か?と(?:思った|思いました|考えた|考えました))"
+    r"(?:けれども?|けど|が|ものの)[、，, ]*"
+    r"(?:(?:最後は|最終的には?|結局|実際は|その後|あとで|後で|後から|あとから|考え直して|やっぱり|やはり)[、，, ]*){0,2}"
+    rf"(?P<final>{_REPLY_OUTCOME})"
+)
+_FINAL_REPLY = re.compile(rf"(?:{_REPLY_OUTCOME})\Z")
+_REPORTED_REPLY = re.compile(
+    rf"(?:{_REPLY_OUTCOME})(?:と(?:聞い|知っ|言われ|書かれ)(?:た|ました)|らしい|そうだ|そうです|かもしれ(?:ない|ません))\Z")
+
+
+def _reply_turn_question(turn):
+    reply = turn["final"]
+    if "が変わ" in reply:
+        return f"{reply.partition('が')[0]}が変わったきっかけは何でしたか？"
+    if reply.startswith("断"):
+        return "最終的に断る決め手になったのは何でしたか？"
+    if reply.startswith("引き受け"):
+        return "最終的に引き受ける決め手になったのは何でしたか？"
+    if reply.startswith("返事を保留"):
+        return "そのあと、返事を保留したのはどんな理由からですか？"
+    if reply.startswith("誘いに応じ"):
+        return "最終的に誘いに応じる決め手は何でしたか？"
+    content, _, verb = reply.partition("と")
+    action = "伝えた" if verb.startswith("伝え") else "答えた" if verb.startswith("答え") else "返事をした"
+    return f"そのあと、{content}と{action}のはどんな理由からですか？"
+
+
 # These are completed decisions with an explicit object. 見送った alone
 # may refer to seeing a person off, so require a named proposal or activity.
 _CHOICE_END = re.compile(
@@ -784,7 +825,7 @@ _RECORD_EVENT = re.compile(
     r"(?P<contact>連絡を入れ)(?P<contact_end>た|ました|なかった|ませんでした)|"
     r"(?P<invite>(?:食事|映画|勉強会|飲み会|集まり|旅行|遊び|お茶|ランチ|講習)に誘)(?P<invite_end>った|いました|わなかった|いませんでした)|"
     r"(?P<accepted_invite>誘いに応じ)(?:た|ました)|"
-    r"(?P<declined_invite>誘いを一度断)(?:った|りました)|"
+    r"(?P<declined_invite>誘いを(?:一度|いったん|一旦)断)(?:った|りました)|"
     r"(?P<trip>説明会|講習|研修|勉強会|面接)に行(?P<trip_end>った|きました|かなかった|きませんでした)|"
     r"(?P<expired>締め切り|締切|期限)を過ぎ(?:た|ました|てしまった|てしまいました)|"
     r"(?P<redo>送り直)(?:した|しました)|"
@@ -872,7 +913,8 @@ def _event_question(event):
     if event["accepted_invite"]:
         return "誘いに応じる決め手は何でしたか？"
     if event["declined_invite"]:
-        return "一度断ったのは、どんな理由からですか？"
+        timing = "一度" if "一度" in event["declined_invite"] else "いったん"
+        return f"{timing}断ったのは、どんな理由からですか？"
     if event["trip"]:
         if event["trip_end"] in ("った", "きました"):
             return f"{event['trip']}に行ったのは、どんな理由からですか？"
@@ -976,7 +1018,7 @@ _CHOICE_GROUND = re.compile(
     r"(?:ので|たから|ないから|だから|たくて|なくて|るために|たため|ないため)[、，,]\s*")
 _CHOICE_ACTOR = re.compile(
     r"(?:[一-鿿々ぁ-んァ-ヺー]{1,12}(?:さん|くん|ちゃん)|家族|両親|同級生|"
-    r"知人|知り合い|祖父|祖母|親戚|子ども|子供|店長)(?:は|が|も)")
+    r"知人|知り合い|祖父|祖母|親戚|叔父|伯父|叔母|伯母|子ども|子供|店長)(?:は|が|も)")
 _CHOICE_TIME = re.compile(r"^(?:今日|昨日|昨夜|先日|当時|その日|今回|前回|先週|先月)(?:は|も)?")
 
 
@@ -987,6 +1029,8 @@ def _recorded_choice_question(anchor):
     before = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1]
     if before.strip() or anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
+    if turn := _REPLY_TURN.fullmatch(anchor.quote):
+        return _reply_turn_question(turn)
     if event := _RECORD_EVENT_END.search(anchor.quote):
         context = _event_context(anchor.quote, event)
         return _event_question(event) if source_context_allows_finite_hints(context) else None
@@ -1032,12 +1076,24 @@ def _recorded_choice_question(anchor):
     return "そのとき、どんな事情で保留しましたか？"
 
 
+# Only a complete first/final account can bind a short separate explanation
+# ending in たから。 Distinguish this from a starting point such as 明日から。
+_REPLY_EXPLANATION = re.compile(
+    r"\s*。\s*(?P<cause>[^。！？!?、，,\r\n]{2,100}た)から(?:だ|だった)?[ \t　]*。?\s*\Z")
+_REPLY_GROUND = re.compile(
+    r"(?:たから|たので|なくて|たくて|時間ができて|予定が空いて|予定が空いたし|仕事が入って|"
+    r"都合が(?:合わず|つかず)|急用ができて|体調を崩して|体調不良で)[、，, ]*\Z")
+
+
 def _stated_reason(anchor):
     text = anchor.source.text
     prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
+    if (outcome := _FINAL_REPLY.search(anchor.quote)) and not suffix.strip():
+        if _REPLY_GROUND.search(prefix + anchor.quote[:outcome.start()]):
+            return True
     if (_RECORD_EVENT_END.search(anchor.quote) or _DIFFICULTY_END.search(anchor.quote)) and re.search(
             r"忙しくて|間に合わなくて|都合が(?:合わず|つかず)|余裕がなくて|時間がなくて|体調が悪くて|"
             r"体調を崩して|体調不良で|の都合で|電車が遅れて|寝坊して|急用ができて", prefix + anchor.quote):
@@ -1073,7 +1129,9 @@ def _stated_reason(anchor):
         # bind across a partial citation or a different speaker.
         whole_state = (not prefix.strip() and not _foreign_reason_anchor(anchor)
                        and (_state_reason_question(anchor) is not None or _feeling_reason_question(anchor) is not None))
-        if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)):
+        turn = _REPLY_TURN.fullmatch(sentence) if whole_state else None
+        if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)
+                                              or (turn and _REPLY_EXPLANATION.match(remainder))):
             cause = reason["cause"]
             if not (_FOREIGN_ACTOR.match(cause) or _OTHER_PERSON_STATEMENT.match(cause)
                     or _CHOICE_ACTOR.match(cause) or re.search(r"たぶん|多分|おそらく|恐らく|かもしれ", cause)):
@@ -1083,7 +1141,11 @@ def _stated_reason(anchor):
                 clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
             )
             event = _RECORD_EVENT_END.search(sentence) if whole_state else None
+            # The earlier plan (つもり) or literal final reply (と伝えた)
+            # is already bound. Check the following reason on its own.
             context = _event_context(sentence, event) if event else sentence
+            if turn:
+                context = ""
             if (source_context_allows_finite_hints(context, following["cause"], *later_sentences)
                     and not any(_LATER_REASON_QUALIFICATION.search(clause) for clause in later_sentences)):
                 return True
@@ -1153,7 +1215,7 @@ _EXTERNAL_OUTCOME = re.compile(
 
 def _foreign_reason_anchor(anchor):
     rest = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0]
-    if _EXTERNAL_OUTCOME.search(anchor.quote + rest):
+    if _EXTERNAL_OUTCOME.search(anchor.quote + rest) or _REPORTED_REPLY.search(anchor.quote + rest):
         return True
     # The invitation or request is the other person's act. A generic
     # reason question would ask the recipient to supply their motive.
@@ -1164,7 +1226,8 @@ def _foreign_reason_anchor(anchor):
     preceding = anchor.source.text[anchor.span_start:anchor.start]
     # A named actor of a difficulty/routine is distinct from the
     # subject of a prediction such as 後輩が断りづらくなると思った.
-    choice = (_CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
+    final_reply = _FINAL_REPLY.search(anchor.quote)
+    choice = (final_reply or _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
               or _PENDING_REPLY.search(anchor.quote) or _RECORD_EVENT_END.search(anchor.quote) or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote)
@@ -1176,6 +1239,8 @@ def _foreign_reason_anchor(anchor):
         # citation. A recipient (先輩には) is not a subject (先輩は).
         for part in clauses:
             subject = _CHOICE_TIME.sub("", part.strip()) if choice or feeling else part.strip()
+            if final_reply:
+                subject = re.sub(r"^(?:最初は|結局|その後|後で|あとで|後から|あとから)", "", subject)
             if (_OTHER_PERSON_STATEMENT.match(subject) or _FOREIGN_ACTOR.match(subject)
                     or ((choice or feeling) and _CHOICE_ACTOR.match(subject))):
                 return True
@@ -1247,6 +1312,14 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     break
             if _REFLECTION_END.search(quote) and _state_reason_question(anchor) is None:
                 return "quote_unbound"
+            # Recover the earlier reply or intention only for a citation
+            # of the final choice. Never redirect a question about the first one.
+            if prefix and not tail and (turn := _REPLY_TURN.fullmatch(prefix + quote)):
+                if len(prefix) <= turn.start("final"):
+                    anchor = _bind_anchor(selected, prefix + quote)
+                    if anchor is None:
+                        return "quote_unbound"
+                    quote, prefix = anchor.quote, ""
             # Bind 申し込んだ / 参加した only after checking whether the
             # same sentence ends in a wish, an arrangement or reported speech.
             if prefix or tail:
@@ -2327,6 +2400,12 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
+    if any(row.field in {"thought", "action"} and
+           any(_REPLY_TURN.fullmatch(sentence.strip()) for sentence in _RECORD_SENTENCE.findall(row.text))
+           for row in sources.values()):
+        plan_guidance += ("\n初めの考えと実際の返事を分けてください。考えが変わっても、返事を変えたとは限りません。"
+                          "最後の返事や気持ちの変化を尋ねるときは、初めの考えや返事から一続きに引用してください。"
+                          "返事どおりに行動したかどうかは推測しません。")
     if any(row.field in {"thought", "action"} and _PENDING_REPLY.search(row.text.rstrip("。！!"))
            for row in sources.values()):
         plan_guidance += ("\n保留中、まだ返事をしていない、返事ができていないという本人の言葉を区別します。"

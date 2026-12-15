@@ -1095,6 +1095,7 @@ _OUTING_MOTIVE = re.compile(
     r'(?:時間|余裕)があった|予定が(?:なかった|空いていた)|'
     r'(?:(?:仕事|学校|練習|部活|勉強|家事)で)?(?:少し|かなり|とても)?疲れ(?:た|てた|ていた)|'
     r'(?:(?:友人|友達|家族)との|別の|先に)?(?:約束|予定|用事)が(?:あった|入っていた)|'
+    rf'(?:(?:先に|前から|以前から){_REQUEST_PERSON}と|{_REQUEST_PERSON}と(?:先に|前から|以前から)?)約束を?してい?た|'
     r'先約が入っていた|(?:翌朝|次の朝|翌日|次の日|明日)(?:が早かった|は朝が早かった)|'
     r'(?:翌日|次の日|明日)(?:は|も|が)(?:仕事|学校|試験|部活)(?:だった|があった)|'
     r'(?:(?:時間|気持ち|体力)に)?余裕がなかった)')
@@ -1109,6 +1110,7 @@ _DECISION_BOUNDARY = re.compile(
     r'(?:自分|私)の担当(?:の)?|(?:家族|友人)との約束がある|疲れて(?:いる|いない)|'
     r'(?:(?:翌日|次の日)が|明日(?:も|が))(?:仕事|休み)の)(?:とき|時|場合))(?:は|なら)|'
     r'(?:先約|予定|別の予定|用事|時間|(?:(?:時間|気持ち|体力)に)?余裕)が(?:あれば|なければ|あったら|なかったら)|'
+    r'(?P<available>予定が(?:空|あ)いて(?:いたら|いれば|いるときは))|'
     r'(?:翌日|次の日|明日)が(?:仕事|休み)(?:なら|だったら)|'
     r'(?P<overlap>(?:(?:家族|親|友人|友達|子ども)との)?(?:約束|用事|予定|先約|仕事)(?:と|が)'
     r'(?:重なったら|重なるときは|重なっていたら|かぶったら))|'
@@ -1288,6 +1290,11 @@ def decision_boundary(event, answer, work):
     """Use the same context for saving the answer, asking again and rendering it."""
     limit = _DECISION_BOUNDARY.fullmatch(answer)
     if not limit:
+        return None
+    if limit['available']:
+        if (limit['act'].startswith(('行', '参加', '出席', '断'))
+                and (_INVITATION_DECISION.fullmatch(event) or event.endswith('の誘いを断った'))):
+            return limit
         return None
     if '代わって' in event and event.endswith('保留した'):
         return limit if not limit['request_condition'] and limit['act'].startswith(('断', '引き受け')) else None
@@ -2484,7 +2491,7 @@ _SCENE_AFFECT = re.compile(
     r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
 _WEIGHING_REPLY = re.compile(
     r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|返事をする|返信する)'
-    r'か(?:どうか)?[、，,]?(?(early)|(?:まだ)?)(?P<state>迷って|悩んで|決めかねて|決めて|考え中)'
+    r'か(?:どうか)?[、，,]?(?(early)|(?:まだ)?)(?P<state>迷って|悩んで|決めかねて|決めて|決められ|考え中)'
     r'(?P<ending>いる|います|る|ます|いない|いません|ない|ません|です)?')
 
 
@@ -2494,17 +2501,52 @@ _NO_REPLY_YET = re.compile(
     _DECISION_SELF + r'(?P<early>まだ)?(?P<noun>返事|返信|返答|回答)(?:'
     r'(?:を|は)?(?(early)|まだ)して|(?:が|は)?(?(early)|まだ)(?P<unable>できて))'
     r'(?:いない|いません|ない|ません)')
-_INVITED = re.compile(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outing>{_OUTING})に)?誘われ(?:た|ました)')
+_INVITED = re.compile(_DECISION_SELF + _REQUEST_DATE + _INVITER +
+                      rf'(?:(?P<outing>{_OUTING}|{_NAMED_OUTING})(?:に|へ))?誘われ(?:た|ました)')
 _ASKED_TO_REPLY = re.compile(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)')
 _ASKED_TO_SPEAK = re.compile(
     _DECISION_SELF + _REQUEST_DATE +
     rf'(?:(?:(?:職場の|会社の|学校の)?(?:会議|授業|面談|打ち合わせ|ミーティング))で(?:{_ADDRESSEE}(?:に|から))?|{_ADDRESSEE}(?:に|から))'
     r'(?:(?:意見|考え|理由|感想|希望|気持ち|本音)を(?:求められ|聞かれ|尋ねられ)|'
-    r'どう(?:思う|したい|感じた)か(?:聞かれ|尋ねられ)|質問され|注意され|叱られ|怒られ)(?:た|ました)')
+    r'どう(?:思う|したい|感じた)か(?:聞かれ|尋ねられ)|質問され|相談され|注意され|叱られ|怒られ)(?:た|ました)')
 _UNABLE_TO_SPEAK = re.compile(
     _DECISION_SELF + r'(?P<then>その場では|そのときは|その時は|結局|すぐには|すぐに)?[、，,]?'
     r'(?P<act>(?:何も|なんにも|うまく|上手く)?(?:言え|話せ|答えられ|伝えられ|返せ)(?:なかった|ませんでした)'
     r'|(?:答え|返事|発言)をためら(?:った|いました)|黙って(?:しまった|しまいました))')
+
+# The writer may put their own hesitation in the thought field and the
+# incoming request in the event field. Require both fields in full. A
+# connector in a single sentence is not itself evidence of a request.
+_JOINED_RESPONSE = re.compile(
+    r'(?P<stem>[^。．.!！?？「」『』\r\n]{1,64}?れ)(?:て|(?:た|ました)(?:けど|けれども?|が))[、，,]? *(?P<response>.+)')
+_LOW_CONFIDENCE = re.compile(r'自信が(?:ない(?:です)?|ありません)')
+
+
+def _reply_state(text):
+    return _NO_REPLY_YET.fullmatch(text) or _WEIGHING_REPLY.fullmatch(text) or _UNABLE_TO_SPEAK.fullmatch(text)
+
+
+def _reaction_in_thought(thought, event):
+    if _reply_state(thought):
+        return True  # The event and its compatibility with the response are checked below.
+    if _LOW_CONFIDENCE.fullmatch(thought):
+        return bool(_EVENT_ON_DATE.fullmatch(event))
+    mood = _SCENE_AFFECT.fullmatch(thought)
+    return bool(mood and not mood['vague'] and not mood['feeling'].removesuffix('です').endswith('た')
+                and (_EVENT_ON_DATE.fullmatch(event) or _SCENE_FUTURE.fullmatch(event)))
+
+
+def _incoming_event(text, *, rephrase):
+    event = text.removesuffix('ました') + 'た' if text.endswith('ました') else text
+    if not rephrase:
+        return event
+    # Avoid duplicate に in 友達に食事に誘われた. Keep the date and task.
+    match = _INVITED.fullmatch(event) or _ASKED_TO_REPLY.fullmatch(event)
+    if match and match['person']:
+        person = match['person']
+        return (event[:match.start('person')] + _RECIPIENT.get(person, person)
+                + re.sub(r'^(?:に|から)', 'から', event[match.end('person'):]))
+    return event
 
 
 # A preferred alternative in hindsight does not establish what actually
@@ -2610,8 +2652,18 @@ def open_experience(memo, action, *, anxiety_degree=''):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
-    if not action and memo.count('。') == 1:
+    rephrase = False
+    if action and _reaction_in_thought(memo, action):
+        memo, action = action, memo
+        rephrase = True
+    elif not action and memo.count('。') == 1:
         memo, action = (part.strip() for part in memo.split('。'))
+    elif not action and (joined := _JOINED_RESPONSE.fullmatch(memo)) and _reply_state(joined['response']):
+        memo, action = joined['stem'] + 'た', joined['response']
+        rephrase = True
+    if rephrase:
+        # The writer's 私 should not become Emlis's own first person.
+        memo = re.sub('^' + _DECISION_SELF, '', memo)
     if not action:
         if preferred := _PREFERRED_IN_HINDSIGHT.fullmatch(memo):
             focus = preferred['reflection']
@@ -2645,7 +2697,7 @@ def open_experience(memo, action, *, anxiety_degree=''):
     if unsaid := _UNABLE_TO_SPEAK.fullmatch(action):
         if not _ASKED_TO_SPEAK.fullmatch(memo):
             return None
-        event = memo.replace('ました', 'た')
+        event = _incoming_event(memo, rephrase=rephrase)
         response = ((unsaid['then'] or '') + unsaid['act'].replace('ませんでした', 'なかった')
                     .replace('ためらいました', 'ためらった').replace('しまいました', 'しまった'))
         context = f'{event[:-1]}て、{response}'
@@ -2655,7 +2707,7 @@ def open_experience(memo, action, *, anxiety_degree=''):
         if (not (_INVITED.fullmatch(memo) or _ASKED_TO_REPLY.fullmatch(memo))
                 or re.search(r'何|誰|仮定|伝聞', memo)):
             return None
-        event = memo.replace('ました', 'た')
+        event = _incoming_event(memo, rephrase=rephrase)
         response = 'まだ' + missing['noun'] + ('ができていない' if missing['unable'] else 'をしていない')
         context = f'{event[:-1]}て、{response}のですね。'
         return OpenExperience(context + '何か気になっていることはありますか？', context, event, response, True)
@@ -2673,19 +2725,21 @@ def open_experience(memo, action, *, anxiety_degree=''):
             suffix = 'な'
         elif state == '決めて' and ending in ('いない', 'いません', 'ない', 'ません'):
             suffix = 'いない'
+        elif state == '決められ' and ending in ('ない', 'ません'):
+            suffix = 'ない'
         elif state in ('迷って', '悩んで', '決めかねて') and ending in ('いる', 'います', 'る', 'ます'):
             suffix = 'いる'
         else:
             return None
         considering = action[:weighing.end('state')] + suffix
-        event = memo.replace('ました', 'た')
+        event = _incoming_event(memo, rephrase=rephrase)
         context = event[:-1] + 'て、' + considering
         # Hesitating over whether to reply is not considering attendance.
         # Do not ask a follow-up that presupposes a reply in this case.
         return OpenExperience(f'{context}のですね。どんなことが気になっていますか？',
                               f'{context}のですね。', event, considering, not about_reply)
     dated = _EVENT_ON_DATE.fullmatch(memo)
-    if dated and re.fullmatch(r'自信が(?:ない(?:です)?|ありません)', action):
+    if dated and _LOW_CONFIDENCE.fullmatch(action):
         topic = f"{dated['day']}の{dated['event']}"
         return OpenExperience(f'{topic}について、どんなところに自信が持てずにいますか？',
                               f'{topic}のことで、自信が持てずにいるのですね。', topic, '自信がない')
@@ -2856,7 +2910,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         purpose = 'completed_reply' if reply else 'pending_choice'
     elif experience:
         if action:
-            spans.append(performed_span)
+            # Bind the follow-up to the writer's response, not the request.
+            if _reaction_in_thought(first, action):
+                spans.insert(0, performed_span)
+            else:
+                spans.append(performed_span)
         prompt = experience.prompt
         kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
         purpose = 'open_experience'
@@ -2978,6 +3036,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # Require the whole span to name a matched pair, not a guessed link.
     if experience and experience.circumstances and len(spans) == 1 and not action:
         related_act = _UNFINISHED_CONTACT.fullmatch(spans[0].raw_text)
+    elif experience and len(spans) == 1 and not action and (joined := _JOINED_RESPONSE.fullmatch(first)):
+        related_act = _reply_state(joined['response'])
 
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':

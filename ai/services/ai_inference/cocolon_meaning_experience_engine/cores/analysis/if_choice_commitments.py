@@ -321,6 +321,43 @@ class _UnaskedAdvice:
         return False
 
 
+# A constraint on interrupting the speaker still permits taking one's own
+# turn, writing something down or asking for time once the speaker is done.
+_SPEAKER = rf'(?:{_PERSON}|部下|上司|相手|その人|本人|先生)'
+_LET_FINISH = re.compile(
+    rf'(?:(?P<speaker>{_SPEAKER})が話している(?:間|途中)(?:は|に|で)?[、 ]*|(?P<owner>{_SPEAKER})の)'
+    r'(?:(?:話|発言|説明)(?:を|は|に|の途中で))?(?:途中で)?'
+    r'(?:(?:遮り|さえぎり|割り込み|口を挟み)(?:たくない(?:です)?|たくありません|ません)|'
+    r'(?:遮ら|さえぎら|割り込ま|口を挟ま)ない)')
+_SPEAK_UP = re.compile(
+    r'(?:(?:打ち合わせ|会議|話し合い|ミーティング|面談)(?:では?|の場で)[、 ]*)?'
+    r'(?:自分|私)の(?:意見|考え)(?:を|も)(?:伝え|述べ|話し|言い)たい(?:です)?。?')
+
+
+def discussion_peer(limit, intent):
+    turn = _LET_FINISH.fullmatch(limit.rstrip('。'))
+    if turn and (intent is None or _SPEAK_UP.fullmatch(intent)):
+        return turn['speaker'] or turn['owner']
+    return None
+
+
+def _interrupts(peer):
+    names = {peer, '相手', 'その人', '本人'}
+    names.update(k for k, v in _SAME.items() if v == _SAME.get(peer, peer))
+    names.add(_SAME.get(peer, peer))
+    person = '(?:' + '|'.join(sorted(names)) + ')'
+    during = (rf'(?:{person}が(?:話し終(?:わる|える)前に|話している(?:途中|間)(?:に|でも|で)?)|'
+              rf'{person}の(?:話|説明|発言)の途中で)')
+    interruption = r'(?:口を挟(?:みます|む|み、|んで)|割り込(?:みます|む|み、|んで))'
+    return re.compile(
+        r'(?:^|[。、 ]|まず|私は|自分から)'
+        rf'(?:(?:{person}の)?(?:話|発言|説明)を(?:途中で)?(?:遮|さえぎ)(?:ります|る|り、|って)|'
+        rf'(?:{person}の)?(?:話|発言|説明|会話)に割り込(?:みます|む|み、|んで)|'
+        rf'途中で{interruption}|{during}[、 ]*(?:{interruption}|'
+        r'発言(?:します|する|し、|して)|(?:自分の|私の)?(?:意見|考え)を(?:伝え|述べ)(?:ます|る|、|て)))'
+        r'(?:(?<=[てで、])(?!は|いな|いま|しまわ|も)|(?=。|、|$|自分|ことにし))')
+
+
 # Check the duration itself. Moving an activity or waking up earlier does
 # not establish that the person will sleep or rest for less time.
 _KEEP_TIME = re.compile(
@@ -461,7 +498,7 @@ def _clauses(limit):
     for sentence in re.split(r'[。\n]', limit):
         left, comma, right = sentence.strip().partition('、')
         if comma and any(check.fullmatch(unicodedata.normalize('NFKC', left.strip()))
-                         for check in (_CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST)):
+                         for check in (_CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH)):
             yield left.strip()
             yield right.strip()
         elif sentence.strip():
@@ -494,6 +531,9 @@ def express_limits(limits):
             if request := _ADVICE_ON_REQUEST.fullmatch(part):
                 peer = request['peer']
                 yield _UnaskedAdvice(peer), f'{peer}から助言を求められるまで、どんなふうに関わっていたいですか？'
+            if turn := _LET_FINISH.fullmatch(part):
+                peer = turn['speaker'] or turn['owner']
+                yield _interrupts(peer), f'{peer}が話し終わるまで待つとしたら、その後、どんなふうに話したいですか？'
             if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
             if consent := _CONSENT.fullmatch(part):
@@ -537,6 +577,39 @@ def _reply_after_checking(action, effort):
                 'その場では決めずに、予定が分かったら早めに返事をすると伝えます。'
                 '自分の予定を確かめながら、相手をどれだけ待たせるかも考えます。これからもそういう自分でいたいですか？',
                 'いつ予定を確認できるかは分かりません。', '先に入っている予定を確かめること', '予定が分かる時期')
+
+
+def _after_listening(peer, action):
+    """Preserve the proposed choice, not an assumption about the listener.
+    A pause between words is not evidence that someone has finished.
+    """
+    if (not re.fullmatch(r'[^。！？「」『』]{6,180}。', action)
+            or re.search(r'ない|ません|ずに|やめ|強引|無理に|断念|誘導|必ず|割り込|口を挟|遮|さえぎ', action)
+            or any(other not in ('相手', '本人', 'その人') and _SAME.get(other, other) != _SAME.get(peer, peer)
+                   for other in re.findall(rf'({_SPEAKER})(?=の|に|が|と|から)', action))):
+        return None
+    if (re.search(r'(?:自分|私)の(?:意見|考え)(?:は|を)最後にまとめて(?:話|伝え|述べ)', action)
+            and re.search(r'言葉|発言|話', action)):
+        return ('話を最後まで聞いてから考えをまとめる自分',
+                f'{peer}が話し終えたら、自分がいちばん伝えたいことを一つに絞って話します。'
+                '途中で別の考えが浮かんだときも、話を最後まで聞いてから何を伝えるか決める自分をどう感じますか？',
+                '話を聞いた後に発言する時間が残っているかは分かりません。',
+                '伝えたいことを一つに絞ること', '相手が話し終えた後に残る時間')
+    if (re.search(r'(?:話|意見|発言)(?:を|の要点を)メモ', action)
+            and re.search(r'(?:自分|私)の(?:視点|意見|考え)を(?:補足|付け加え|添え)', action)):
+        return ('相手の話に自分の考えを添える自分',
+                f'{peer}の話を聞きながら要点をメモします。話が終わったら、メモを見て、どの点に何を付け加えたいかを伝えます。'
+                '人の意見を出発点にして自分の考えを伝える。これからもそんな自分でいたいですか？',
+                'その場でメモを取れるかは分かりません。',
+                '話を聞きながら要点を書き留めること', 'その場でメモを取れる環境')
+    if (re.search(r'(?:話|意見|発言)の(?:核心|要点|意味)を質問で(?:確認し|確かめ)', action)
+            and re.search(r'(?:自分|私)の(?:スタンス|考え|意見|立場)を(?:浮き彫りに|明らかに|伝え|話)', action)):
+        return ('自分の受け取り方を確かめてから話す自分',
+                f'{peer}が話し終えたら、話の要点を自分の言葉で言い直して、理解が合っているか尋ねます。'
+                'それから自分の意見を伝えます。意見を交わすたびに、まず自分の受け取り方を確かめる自分をどう思いますか？',
+                '質問する時間が取れるかは分かりません。',
+                '自分がどう受け取ったかを言葉にすること', '質問に使える時間')
+    return None
 
 
 def _without_naming(action, peer):
@@ -873,6 +946,8 @@ def proposal_in_context(limit, intent, action, effort):
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
     condition = limit.rstrip('。')
+    if peer := discussion_peer(limit, intent):
+        return _after_listening(peer, action)
     if invitee := _INVITEE.fullmatch(condition):
         return _offer_an_outing(intent, invitee['peer'], action)
     if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)):

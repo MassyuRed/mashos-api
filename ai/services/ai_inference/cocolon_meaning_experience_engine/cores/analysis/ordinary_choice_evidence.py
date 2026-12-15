@@ -1068,6 +1068,14 @@ def _reply_ground(text):
     return _schedule_basis(text)
 
 
+def _two_reply_clauses(reason):
+    parts = re.split(r'(?<=[たい])し[、，, ]*', reason)
+    if len(parts) != 2:
+        return None
+    parts[1] = re.sub(r'^(先約|翌朝|翌日の朝|次の朝|次の日の朝)も', r'\1が', parts[1])
+    return parts
+
+
 def _joint_reply_reasons(text):
     """Read both reasons in AしBので. Keep the full original for each branch."""
     clauses = _CONCESSION.split(text)
@@ -1078,12 +1086,11 @@ def _joint_reply_reasons(text):
             r'(?:本当は|ほんとは)?(?:行き|見|会い|話し|参加し|出席し|手伝い|引き受け)たかった', wish):
         return None
     reason = clauses[-1].lstrip('、，, ') if wish else text
-    parts = re.split(r'(?<=[たい])し[、，, ]*', reason)
-    if len(parts) != 2:
+    parts = _two_reply_clauses(reason)
+    if not parts:
         return None
     # Never take just the familiar half of a statement. In particular
     # a denial, another person's plans or a guess invalidate the pair.
-    parts[1] = re.sub(r'^(先約|翌朝|翌日の朝|次の朝|次の日の朝)も', r'\1が', parts[1])
     grounds = tuple(_reply_ground(part) for part in parts)
     if not all(grounds) or grounds[0] == grounds[1] or not any(_schedule_basis(part) for part in parts):
         return None
@@ -1112,11 +1119,36 @@ def _reply_contrast(text, *, invitation):
 # reply when the writer supplies the causal link.
 _CHANGED_PLANS = re.compile(
     r'(?:いったん|一旦|最初は|初めは|一度)?[、，, ]*'
-    r'(?P<reply>断った|引き受けた|誘いに応じた|(?:行く|行かない)と返事を?した|返事を保留した)'
-    r'(?:けれども?|けど|が|。(?:その後|あとで|後で|そのあと|でも))[、，, ]*'
-    r'(?P<reason>(?:予定|時間)が空いた|(?:先約|予定|用事)がなくなった|'
-    r'(?:別の予定|急用|用事|仕事|予定)が(?:入った|できた)|予定が変わった)'
-    r'(?:ので|から)')
+    r'(?P<reply>断った|断りました|(?:引き受け|誘いに応じ|(?:行く|行かない)と返事を?し|返事を保留し)(?:た|ました))'
+    r'(?:(?:けれども?|けど|が)[、，, ]*(?:(?:その後|あとで|後で|そのあと)[、，, ]*)?'
+    r'|。(?:その後|あとで|後で|そのあと|でも)[、，, ]*)'
+    r'(?P<reason>[^。]+)(?:ので|から)')
+_PLAN_CHANGE = re.compile(
+    r'(?:予定|時間)が空いた|(?:先約|予定|用事)がなくなった|'
+    r'(?:別の予定|急用|用事|仕事|予定)が(?:入った|できた)|予定が変わった')
+
+
+def _changed_reply_grounds(reason):
+    """Require an explicit change, keeping any second cause with the final reply."""
+    if _PLAN_CHANGE.fullmatch(reason):
+        return ()
+    parts = _two_reply_clauses(reason)
+    if not parts:
+        return None
+    changes = [part for part in parts if _PLAN_CHANGE.fullmatch(part)]
+    if len(changes) != 1:
+        return None
+    grounds = []
+    for part in parts:
+        if part in changes or re.fullmatch(r'(?:久しぶりに|ゆっくり)?(?:会い|話し|行き|参加し|手伝い)たかった', part):
+            grounds.append(part + 'こと')
+        elif ground := _reply_ground(part):
+            if ground == '先に入っていた予定' and changes[0].endswith(('空いた', 'なくなった')):
+                return None
+            grounds.append(ground)
+        else:
+            return None
+    return tuple(grounds)
 
 
 def _request_reply(context, action, *, invitation=False):
@@ -1132,11 +1164,14 @@ def _request_reply(context, action, *, invitation=False):
     prior = considered = earlier = ''
     grounds = ()
     if change := _CHANGED_PLANS.fullmatch(thought):
-        earlier = change['reply']
+        earlier = re.sub('ました$', 'た', change['reply'].replace('断りました', '断った'))
         if (invitation and earlier == '引き受けた'
                 or not invitation and earlier not in ('断った', '引き受けた', '返事を保留した')):
             return None
         thought = change['reason']
+        grounds = _changed_reply_grounds(thought)
+        if grounds is None:
+            return None
     elif not invitation and link and (initial := _RECONSIDERED_REPLY.match(thought)):
         considered = initial['option']
         thought = thought[initial.end():]

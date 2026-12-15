@@ -366,11 +366,11 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             blocks = validate_piece_model_input(request, model_candidate)
-            if len(blocks) == 2:
+            if len(blocks) in (2, 3):
                 from piece_v2_linked_diary import saved_diary_continuation
                 continuation = saved_diary_continuation(source)
                 if continuation is not None:
-                    if blocks != tuple(source.original_text.split('\n\n')):
+                    if blocks != tuple(line for line in source.original_text.splitlines() if line):
                         raise unavailable('piece_model_source_mismatch')
                     return continuation.as_candidate()
             fallback = saved_original_short_memo_piece(
@@ -2415,19 +2415,22 @@ _DIARY_EARLIER_STATE = (
     r'|(?:不安|心配)(?:で(?:仕方なくて)?|だった(?:から|ので))'
     r'|(?:怖|恥ずかし|寂し|忙し|つら|辛)(?:くて|かった(?:から|ので))'
     r'|(?:時間|(?:気持ちに)?余裕)[がも](?:なくて|なかった(?:から|ので)))、?')
-_DIARY_TASKS = {'本': ('読む', '読め'), '手紙': ('書く', '書け'),
-                '日記': ('書く', '書け'), '絵': ('描く', '描け')}
+_DIARY_TASKS = {'本': ('読む', '読め'), '小説': ('読む', '読め'),
+                '絵本': ('読む', '読め'), '漫画': ('読む', '読め'),
+                '手紙': ('書く', '書け'), '日記': ('書く', '書け'), '絵': ('描く', '描け')}
 _DIARY_TASK_OBJECT = rf"(?P<object>{'|'.join(_DIARY_TASKS)})[をが]"
 _DIARY_TASK_VERB = r'(?P<task>読め|書け|描け)'
+_DIARY_PAST_ASSESSMENT = r'と(?:思(?:った|ってい?た|いました|っていました)|感じ(?:た|てい?た|ました|ていました))'
 _DIARY_OUTLOOK_PAST = re.compile(
     rf'(?:{_DIARY_PAST_WHEN}|以前|前|当時)(?:[はも]、?|、)(?:{_DIARY_SELF}(?:には?|は)、?)?'
     rf'(?:{_DIARY_EARLIER_STATE})?'
     r'(?:一人では|ひとりでは|なかなか|どうしても|うまく|上手く|素直に|心から)?'
     rf'(?:{_DIARY_TASK_OBJECT}(?:{_DIARY_TASK_VERB}(?:なかった|ませんでした)|'
-    r'(?P<activity>読む|書く|描く)時間が(?:なかった|ありませんでした))|'
+    rf'(?P<activity>読む|書く|描く)(?:時間が(?:なかった|ありませんでした)|'
+    rf'(?:の|こと)は(?:無理だ|難しい){_DIARY_PAST_ASSESSMENT}))|'
     rf'(?P<attempt>{_DIARY_NAMED_CAPACITY})(?:なかった|ませんでした)|'
     rf'(?:無理だ|難しい|できない|(?P<expectation>{_DIARY_NAMED_CAPACITY})ない)'
-    r'と(?:思(?:った|ってい?た|いました|っていました)|感じ(?:た|てい?た|ました|ていました)))')
+    rf'{_DIARY_PAST_ASSESSMENT})')
 _DIARY_OUTLOOK_NOW = re.compile(
     rf'(?:今|いま|今日|最近|今夜|次|今度)(?:は|なら)、?(?:{_DIARY_SELF}(?:にも|は)、?)?'
     rf'(?:一人でも|ひとりでも|また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
@@ -2445,7 +2448,7 @@ _DIARY_OCCASIONAL_STATE = re.compile(
     rf'(?:{_SHORT_FEELING_STEM}い|不安な|心配な|怖い|つらい)(?:日|時|とき)[もが]あった')
 
 
-def _diary_outlook_comparison(lines, *, beside_routine=False):
+def _diary_outlook_comparison(lines, *, beside_routine=False, required_object=None):
     """Keep a past doubt and a tentative capacity together, as written."""
     if not 1 <= len(lines) <= 3:
         return False
@@ -2461,11 +2464,14 @@ def _diary_outlook_comparison(lines, *, beside_routine=False):
     after = _DIARY_OUTLOOK_NOW.fullmatch(prospect)
     if not (before and after and _diary_voice_allowed(past) and _diary_voice_allowed(prospect)):
         return False
+    if required_object is not None and before['object'] != required_object:
+        return False
     if before['object']:
-        # A task may be implicit in the second sentence only when the
-        # first already names it and both verbs still match that task.
+        # A generic できる may refer back to the single task named in
+        # this thought. An action in another field cannot supply it.
         activity, verb = _DIARY_TASKS[before['object']]
-        if (after['object'] not in (None, before['object']) or after['task'] != verb
+        if (after['object'] not in (None, before['object'])
+                or (after['task'] != verb and after['verb'] != 'でき')
                 or (before['task'], before['activity']) not in ((verb, None), (None, activity))):
             return False
     else:

@@ -149,6 +149,42 @@ def _past_event(action):
                                 r'[かがさたなばまらわえけげせてねべめれ]なかった)', event))
 
 
+_TASK_PAST = {
+    '読む': r'読(?:んだ|まなかった|め(?:た|なかった)|[みめ](?:ました|ませんでした)|んでみ(?:た|ました))',
+    '書く': r'書(?:いた|かなかった|け(?:た|なかった)|[きけ](?:ました|ませんでした)|いてみ(?:た|ました))',
+    '描く': r'描(?:いた|かなかった|け(?:た|なかった)|[きけ](?:ました|ませんでした)|いてみ(?:た|ました))',
+}
+
+
+def _named_task_outcome(memo, action):
+    """Match a separately recorded event without deciding whether the writer succeeded."""
+    from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
+
+    # A paragraph boundary can separate the two clauses of a comparison.
+    # Never join partial words or more than the three available model slots.
+    if (not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97
+            or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action)):
+        return False
+    paragraphs = [s for s in re.split(r'\r?\n', memo) if s]
+    if not 1 <= len(paragraphs) <= 2:
+        return False
+    event = _RESULT.sub('', action.rstrip('\r\n').removesuffix('。'), count=1)
+    prefix = _PREFIX.match(event)
+    obj = prefix['object']
+    if obj not in _DIARY_TASKS:
+        return False
+    activity, _ = _DIARY_TASKS[obj]
+    if not re.fullmatch(_TASK_PAST[activity], event[prefix.end():]):
+        return False
+    # The thought must name the object independently. A trial, actual
+    # outcome, inability or decision not to act keeps its original words.
+    lines = [line for part in paragraphs for line in part.removesuffix('。').split('。')]
+    if _diary_outlook_comparison(lines, required_object=obj):
+        return True
+    wish = _desire(lines[0] + '。') if len(lines) == 1 else None
+    return bool(wish and wish[:2] == (obj, activity[:-1]))
+
+
 def _written_link(memo, action):
     from piece_v2_generation import _SHORT_MEMO_JOIN
 
@@ -177,10 +213,12 @@ def linked_diary_fields(source):
         if len(fields) != 2:
             return None
         memo, action = parts
-        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
-                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
-                or _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text)
-                or not _written_link(memo, action)):
+        if _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text):
+            return None
+        if not (_named_task_outcome(memo, action) or (
+                re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
+                and re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
+                and _written_link(memo, action))):
             return None
         _selected_feeling_bindings(source, (), ())
         if _role_bindings(source.original_text) or review_piece_source_text(source.original_text).decision != 'unchanged':
@@ -194,7 +232,7 @@ def linked_diary_fields(source):
 def needs_literal_continuation(pair):
     """The ordinary source plan cannot read this boundary in isolation."""
     return (not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
-            or _wish_with_context(*pair))
+            or _wish_with_context(*pair) or _named_task_outcome(*pair))
 
 
 def _literal_artifact(blocks):
@@ -215,6 +253,8 @@ def saved_diary_continuation(source):
     pair = linked_diary_fields(source)
     if pair is None or not needs_literal_continuation(pair):
         return None
+    if _named_task_outcome(*pair):
+        return _literal_artifact(tuple(line for line in source.original_text.splitlines() if line))
     return _literal_artifact(pair if pair[0].endswith('。') else (''.join(pair),))
 
 

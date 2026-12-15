@@ -23,6 +23,14 @@ _INTERPRETATION = re.compile(
 _CONTACT = re.compile(
     rf'(?P<sender>{_SENDER})から「(?P<words>[^「」『』。!?！？\s]{{1,40}})」(?:と|って|という)'
     r'(?P<kind>連絡|メッセージ|返信|返事|メール)(?:が来た|がきた|があった|が届いた|が来ました|がありました|が届きました)')
+_REPORTED_INVITATION = re.compile(
+    rf'(?P<sender>{_SENDER})(?:に|から)「(?P<words>(?:今日|明日|明後日|来週|後で|あとで)?'
+    r'(?:少し|ちょっと)?(?:話そう|話しましょう|話せる|話せますか|時間ある|時間ありますか)[？?]?)」'
+    r'(?:と|って)(?:言われた|言われました|聞かれた|聞かれました)')
+_UNSETTLED_OUTCOME = re.compile(
+    r'(?P<topic>(?:このまま|また|これからも|次も|今後も)?(?:(?:仕事|担当|役割|発表|企画|プロジェクト|案件)を)?'
+    r'(?:任せてもらえる|続けられる|担当できる|参加できる|引き受けてもらえる|間に合う|うまくいく)(?:の)?か)'
+    r'[、，,]?(?P<degree>少し|ちょっと|すごく|かなり|とても)?(?P<mood>心配|不安)(?:です|だ)?')
 _MIND_READING = re.compile(
     r'怒っ|機嫌|嫌われ|突き放|距離を|冷たくされ|冷たくあしら|そっけなくされ|'
     r'相手の(?:気持ち|思い)|(?:つもり|意図|本心|真意)|からこそ|からです|せいで|ために|'
@@ -35,6 +43,27 @@ def _degree(record, label):
     if (record.get('emotions') == [label] and len(details) == 1 and isinstance(details[0], dict)
             and details[0].get('type') == label):
         return _DEGREE.get(details[0].get('strength'))
+
+
+def _receive_open_outcome(current, memo, action, text, visible):
+    """The timing of an invitation to talk does not date or explain a concern."""
+    thought = _UNSETTLED_OUTCOME.fullmatch(memo)
+    invitation = _REPORTED_INVITATION.fullmatch(action)
+    degree = _degree(current, '不安')
+    if not thought or not invitation or degree is None:
+        return None
+    topic = thought['topic']
+    state = (thought['degree'] or degree) + thought['mood']
+    sender = invitation['sender']
+    words = f'「{invitation["words"]}」'
+    if (words in text and all(t in visible for t in (sender, topic, state, 'Emlis'))
+            and not re.search(r'瞬間|途端|きっかけ|直後|言われて|言われたとき|ことで|からこそ|せい|おかげ|備え|'
+                              r'に違い|でしょう|安心|に決ま|はず|和らい|消え|強ま|なくな|始ま|募っ|芽生え|わいた|湧いた', visible)
+            and not _MIND_READING.search(visible)):
+        return None
+    who = sender if sender in ('先輩', '後輩', '上司') else _RELATIVE_ADDRESS[sender]
+    return (f'{who}から{words}と声をかけられたのですね。'
+            f'{topic}、{state}だというお気持ちがEmlisに伝わりました。')
 
 
 def _receive_interpretation(current, memo, action, text, visible):
@@ -234,13 +263,20 @@ _CONTRAST = r'(?:です)?(?:[。！]\s*(?:でも|ただ|けれど)?|だけど|�
 _SHARED_NEWS = re.compile(
     rf'(?P<peer>{_SENDER})(?:が(?P<result>合格|優勝|入賞|受賞|卒業)して|'
     r'の(?P<settled>就職|転職|進学|入学|採用|留学|出場|出演)が決まって)[、，,]?'
-    rf'(?:私(?:は|も))?(?:嬉しい|うれしい){_CONTRAST}'
+    rf'(?:私(?:は|も))?(?:嬉|うれ)し(?P<tense>い|かった){_CONTRAST}'
     r'(?P<day>明日|明後日|今日|来週|今度)の(?:自分|私|わたし|僕)の'
     r'(?P<event>試験|面接|発表|本番|大会|試合|審査|入試|受験|オーディション)(?:が|は)(?P<mood>心配|不安)(?:だ|です)?')
-_PREPARING = re.compile(
+_OCCASION = (
     r'(?P<occasion>(?:(?:今日|明日|明後日)の)?(?P<event>発表|発表会|演奏会|講演|面接|プレゼン|報告会|'
     r'説明会|試験|大会|試合|本番|スピーチ|面談|研修|授業|オーディション|(?:初めての)?(?:国内|海外)?旅行)'
-    r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)が楽しみ' + _CONTRAST + r'(?P<concern>.+)')
+    r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)')
+_EVENT_PREFIX = re.compile(_OCCASION)
+_PREPARING = re.compile(_OCCASION + r'(?:が|は)楽しみ' + _CONTRAST + r'(?P<concern>.+)')
+_CONCERN_FIRST = re.compile(
+    r'(?P<concern>[^。！？]{1,72}?(?:不安|心配))' + _CONTRAST + _OCCASION + r'(?:が|は)楽しみ(?:です|だ)?')
+_DATED_CONCERN = re.compile(
+    _OCCASION + r'で[、，,]?(?P<concern>[^。！？]{1,72}?(?:不安|心配))' + _CONTRAST
+    + r'(?P=event)(?:が|は)楽しみ(?:です|だ)?')
 
 
 def _two_levels(record):
@@ -263,7 +299,7 @@ def _news_and_exam(memo, action, levels):
         return None
     who = _RELATIVE_ADDRESS[news['peer']]
     heard = f'{who}から「{message["words"]}」と{message["kind"]}が届いて'
-    joy = _DEGREE[levels['喜び']] + '嬉しい'
+    joy = _DEGREE[levels['喜び']] + '嬉し' + news['tense']
     subject = f'{news["day"]}はご自身の{news["event"]}があって'
     worry = _DEGREE[levels['不安']] + news['mood']
     if levels['不安'] == 'strong':
@@ -315,8 +351,13 @@ def _preparation_group(event, action):
 def _mixed_practice(record):
     """Two explicit first-person feelings, with a separate, completed preparation."""
     memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
-    scene = _PREPARING.fullmatch(memo)
+    # Both orders refer to one occasion. When it is dated in the concern,
+    # require the second clause to repeat that event, not a different one.
+    scene = _PREPARING.fullmatch(memo) or _DATED_CONCERN.fullmatch(memo) or _CONCERN_FIRST.fullmatch(memo)
     if not scene:
+        return None
+    if scene.re is _CONCERN_FIRST and _EVENT_PREFIX.match(scene['concern']):
+        # e.g. 説明会でうまく話せるか不安。でも、発表が楽しみ。
         return None
     levels = _two_levels(record)
     prospective = _PREPARATION_CONCERN.fullmatch(scene['concern'])
@@ -456,7 +497,7 @@ def receive_action_context(current, text, records):
             return news if news != text else None
         return _receive_mixed_practice(current, records, text, visible)
     if not records:
-        for receive in (_receive_impression, _receive_interpretation):
+        for receive in (_receive_impression, _receive_interpretation, _receive_open_outcome):
             impression = receive(current, memo, action, text, visible)
             if impression:
                 return impression

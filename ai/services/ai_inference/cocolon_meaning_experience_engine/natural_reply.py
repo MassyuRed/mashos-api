@@ -4401,9 +4401,7 @@ def _receive_open_setting(original, visible, *, before_question):
             return f'{event}とき、黙っていたのですね。{thought}も、Emlisに伝わりました。'
     experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
     if experience and not before_question:
-        if experience.hindsight or experience.circumstances:
-            return _open_experience_response(experience, None, original=original)
-        return experience.observation
+        return _open_experience_response(experience, None, original=original)
     received = _receive_action_reaction(original, visible, before_question=before_question)
     if received:
         return received
@@ -9111,17 +9109,23 @@ def _revised_reply_reason(scene, words):
 
 
 def _open_experience_response(scene, answer, *, original=None):
-    feeling = _decision_feeling(original or {}) if scene.hindsight or scene.circumstances else None
+    unsaid = scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
+                                    '返せなかった', '黙ってしまった', 'ためらった'))
+    # A reason for a late reply is not evidence of what caused an emotion.
+    reply = scene.pending or scene.feeling.startswith(('返信するか', '返事をするか'))
+    feeling = _decision_feeling(original or {}) if scene.hindsight or scene.circumstances or reply or unsaid else None
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
     if answer is None:
         return scene.observation + follow
     words = answer.strip().rstrip('。．.')
-    if re.fullmatch(r'(?:今は)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-        return scene.observation + '今はまだ、はっきりしないのですね。'
+    if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+        return scene.observation + '今はまだ、はっきりしないと伺いました。' + follow
     if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
         return scene.observation + 'このことについては、ここで伺うのを終わりにします。'
     if scene.pending and (revised := _revised_reply_reason(scene, words)):
-        return revised
+        return revised + follow
+    if reply and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+        return scene.observation + '気になっていることは特にないと伺いました。' + follow
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
     if scene.hindsight or scene.circumstances:
@@ -9149,40 +9153,44 @@ def _open_experience_response(scene, answer, *, original=None):
             # An adjacent circumstance is not necessarily an explanation.
             return f'{scene.observation}そのときのことを「{words}」と聞かせてくださって、ありがとうございます。' + follow
         return f'振り返って「{words}」とお話しくださったこと、Emlisは心に留めています。'
-    if scene.feeling.startswith('まだ') and scene.pending:
+    context = scene.observation.removesuffix('のですね。')
+    if scene.pending and re.match(r'まだ(?:返事|返信|返答|回答)', scene.feeling):
         delay = re.fullmatch(r'((?:返事をするのを|返信するのを)?忘れていた|(?:まだ)?予定が(?:分からなかった|わからなかった)|'
                              r'時間がなかった|忙しかった)から(?:です)?', words)
         if delay:
-            return f'{scene.subject}のですね。{scene.feeling}のは、{delay[1]}からなのですね。'
+            return f'{context}のは、{delay[1]}からなのですね。' + follow
     if scene.pending:
         from .emlis_question import schedule_steps
         rows = schedule_steps(scene, [words])
         if rows:
-            return f"{scene.observation}{rows[0]['plan']}があることも、気になっているのですね。"
+            # A plan can be mentioned without being identified as the reason.
+            if words.endswith(('からです', 'から', 'ので')):
+                return f"{context}のは、{rows[0]['plan']}があるからなのですね。" + follow
+            return f"{scene.observation}{rows[0]['plan']}があることも伺いました。" + follow
         if re.fullmatch(r'翌朝が早い(?:から)?(?:です)?', words):
-            return f'{scene.observation}翌朝が早いことも、気になっているのですね。'
+            if 'から' in words:
+                return f'{context}のは、翌朝が早いからなのですね。' + follow
+            return scene.observation + '翌朝が早いことも伺いました。' + follow
         if re.fullmatch(r'(?:予定|約束|時間|日程)が重なるか気になって(?:います|いる)', words):
-            return scene.observation + words.replace('います', 'いる') + 'のですね。'
-    if scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
-                                '返せなかった', '黙ってしまった', 'ためらった')):
+            return scene.observation + words.replace('います', 'いる') + 'と伺いました。' + follow
+    if unsaid:
         worry = re.fullmatch(r'((?:反対|否定|批判|誤解)されたらどうしよう|どう思われるだろう)'
                              r'と(思った|考えた|思いました|考えました)(から)?(?:です)?', words)
         if worry:
             verb = worry[2].replace('思いました', '思った').replace('考えました', '考えた')
             if worry[3]:
                 response = re.sub(r'^その(?:場では|ときは|時は)', '', scene.feeling)
-                return f'{scene.subject}とき、{response}のは「{worry[1]}」と{verb}からなのですね。'
-            return scene.observation + f'そのとき、「{worry[1]}」と{verb}のですね。'
+                return f'{scene.subject}とき、{response}のは「{worry[1]}」と{verb}からなのですね。' + follow
+            return f'{context}とき、「{worry[1]}」と{verb}のですね。' + follow
         if re.fullmatch(r'何も(?:考えられ|浮かば|思いつか)(?:なかった|ませんでした)(?:です)?', words):
-            return scene.observation + words.removesuffix('です').replace('ませんでした', 'なかった') + 'と伺いました。'
+            return scene.observation + words.removesuffix('です').replace('ませんでした', 'なかった') + 'と伺いました。' + follow
     detail = re.fullmatch(r'((?:友達ができる|[^、，,はがも]{2,42})か(?:どうか)?)(?:が)?(心配|不安)(?:です|だ)?', words)
     if detail and not scene.pending:
-        if scene.feeling.endswith(('不安', '心配')):
-            from .emlis_question import _DATED_OCCASION
-            if _DATED_OCCASION.fullmatch(scene.subject):
-                if scene.feeling.endswith(detail[2]):
-                    return f'{scene.subject}で、{detail[1]}、{scene.feeling}なのですね。'
-                return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
+        from .emlis_question import _DATED_OCCASION
+        if _DATED_OCCASION.fullmatch(scene.subject):
+            if scene.feeling.endswith(detail[2]):
+                return f'{scene.subject}で、{detail[1]}、{scene.feeling}なのですね。'
+            return f'{scene.observation}{detail[1]}{detail[2]}だというお気持ちも、Emlisに伝わりました。'
         if scene.feeling.endswith(('こわい', '怖い', '自信がない')):
             return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
         if scene.feeling.endswith(('不安な', '心配な')):
@@ -9210,7 +9218,7 @@ def _open_experience_response(scene, answer, *, original=None):
     return f'「{words}」と、お話しくださってありがとうございます。'
 
 
-def _pending_reply_response(scene, questions, answers):
+def _pending_reply_response(scene, questions, answers, *, original=None):
     from .emlis_question import schedule_prompt, schedule_steps
     if not questions or not scene or questions[0].prompt_private != scene.prompt:
         return None
@@ -9220,28 +9228,37 @@ def _pending_reply_response(scene, questions, answers):
         step = schedule_prompt(scene, answers[:n])
         if not step or step[1] != question.prompt_private:
             return None
+    feeling = _decision_feeling(original or {})
+    follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
     rows = schedule_steps(scene, answers)
     if not rows:
         words = answers[-1].strip().rstrip('。．.')
         if revised := _revised_reply_reason(scene, words):
-            return revised
+            return revised + follow
         if len(answers) > 1 and len(answers) == len(questions):
             prefix = _pending_reply_response(scene, questions[:-1], answers[:-1])
             if prefix:
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-                    return prefix + '今はまだ、はっきりしないのですね。'
+                    target = '返事の前に何を確かめたいか' if len(answers) == 2 else '返事を決めるときに何を大事にしたいか'
+                    return prefix + f'{target}は、今はまだ、はっきりしないのですね。' + follow
                 if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
                     return prefix + 'このことについては、ここで伺うのを終わりにします。'
                 if len(answers) == 2 and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
-                    return prefix + '返事の前に確かめたいことは特にないのですね。'
+                    return prefix + '返事の前に確かめたいことは特にないのですね。' + follow
         return None
     if len(rows) == 1:
-        return _open_experience_response(scene, answers[0])
-    text = (f"{scene.observation}{rows[0]['plan']}があるので、返事の前に"
-            f"{rows[1]['check']}確認したいのですね。")
+        return _open_experience_response(scene, answers[0], original=original)
+    if rows[0][0].endswith(('からです', 'から', 'ので')):
+        text = _open_experience_response(scene, answers[0])
+    else:
+        text = f"{scene.observation}{rows[0]['plan']}があるなかで、"
+    text += f"返事の前に{rows[1]['check']}確認したいと伺いました。"
     if len(rows) == 3:
-        text += f"「{rows[2]['value']}」を大切にしたいというお気持ちも、Emlisに伝わりました。"
-    return text
+        value = rows[2]['value']
+        priority = value.removesuffix('すること') if value.endswith('を大切にすること') else f'「{value}」を大切に'
+        both = f'{feeling}も、' if feeling else ''
+        return text + f'{priority}したいという思いも、{both}Emlisに伝わりました。'
+    return text + follow
 
 
 def premium_decision_text(request, prepared):
@@ -9271,7 +9288,8 @@ def premium_decision_text(request, prepared):
         scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
         if (scene and scene.pending and len(questions) >= len(thread.answers)
                 and all(q.question_id == a.source.question_id for q, a in zip(questions, thread.answers))):
-            return _pending_reply_response(scene, questions, [a.source.answer_text_private for a in thread.answers])
+            return _pending_reply_response(scene, questions, [a.source.answer_text_private for a in thread.answers],
+                                           original=fields)
     personal = event and _personal_reply(event[2])
     listening = event and isinstance(event[2], dict) and event[2].get('consultation')
     if single_answer and not (personal or listening):

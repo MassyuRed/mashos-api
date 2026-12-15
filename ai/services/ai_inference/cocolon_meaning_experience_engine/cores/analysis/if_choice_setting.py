@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .if_choice_commitments import _KEEP_TIME, _OPTIONAL_ACTION, proposal_in_context, time_choices
+from .if_choice_commitments import _KEEP_TIME, _OPTIONAL_ACTION, discussion_peer, proposal_in_context, time_choices
 
 _LANGUAGE = r'(?:[一-龥々ァ-ヴー]{1,10}語|英会話)'
 _HOME = re.compile(r'(?:家|自宅)で(' + _LANGUAGE + r')の(?:勉強|学習|練習)を(?:続け|し)たい(?:です)?。?')
@@ -208,6 +208,15 @@ def situated_choices(packet, intent, *, optional_voice, check_text):
         if not view:
             return None
         title, idea, point, effort, factor = view
+        # Waiting for the speaker to finish governs the choice to speak.
+        # It is not a claim about what happens afterwards. Keep any links
+        # already supplied by the model and replay from the same receipt.
+        if discussion_peer(limit, intent) and all(edge['condition_refs'] == [] for edge in row['edges']):
+            constraint = row['required_conditions'][0]['condition_id']
+            row = dict(row, edges=[
+                dict(edge, condition_refs=[constraint])
+                if edge['from'] == anchor['node_id'] and edge['to'] == step['node_id'] else edge
+                for edge in row['edges']])
         rows.append(dict(row, label=title, nodes=[anchor, dict(step, text=idea if intent else action),
                           dict(unknown, text=point)], frictions=[effort], unmodelled_factors=[factor]))
     if len(conditions) == 1 and len({row['label'] for row in rows}) == 3:

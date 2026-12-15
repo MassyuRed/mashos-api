@@ -381,7 +381,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 links[0]['explanation'] = branches['description']
             if tier == 'premium':
                 section['description'] = branches['detail']
-                for node, action, context in zip(pair, actions, branches['contexts'], strict=True):
+                titles = branches.get('flow_titles', actions)
+                for node, action, context in zip(pair, titles, branches['contexts'], strict=True):
                     node['title'] = action
                     node['context'] = context
             continue
