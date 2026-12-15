@@ -776,7 +776,10 @@ _RECORD_EVENT = re.compile(
     r"(?P<on_time>間に合った|間に合いました)|"
     r"(?P<failure>失敗し(?:てしまっ|てしまい)?(?:た|ました))|"
     r"(?P<apply>申し込(?:んだ|みました))|"
-    r"(?P<activity>参加|出席|応募|出場)(?P<did>し(?:た|ました)|でき(?:た|ました))")
+    r"(?P<forced>欠席|延期|中止|キャンセル)せざるを得(?:なかった|ませんでした)|"
+    r"(?P<late>遅刻し|に遅れ)(?:た|ました|てしまった|てしまいました)|"
+    r"(?P<change>欠席|延期|中止|キャンセル)し(?:た|ました)|"
+    r"(?P<activity>参加|出席|応募|出場|予約|受講)(?P<did>し(?:た|ました)|でき(?:た|ました))")
 _RECORD_EVENT_END = re.compile(r"(?:" + _RECORD_EVENT.pattern + r")\Z")
 
 
@@ -800,6 +803,12 @@ def _event_question(quote):
         return "そのとき、どんなことがうまくいかなかったのですか？"
     if event["apply"]:
         return "申し込んだのは、どんな理由からですか？"
+    if event["forced"]:
+        return f"どんな事情で{event['forced']}せざるを得なかったのですか？"
+    if event["late"]:
+        return "そのとき、どんな事情で遅れたのですか？"
+    if event["change"]:
+        return f"どんな事情で{event['change']}したのですか？"
     if event["did"].startswith("でき"):
         return f"{event['activity']}できたのは、何がきっかけでしたか？"
     return f"{event['activity']}したのは、どんな理由からですか？"
@@ -828,10 +837,13 @@ def _recorded_choice_question(anchor):
     before = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1]
     if before.strip() or anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
+    # の説明会 names a briefing, not an attributed explanation (の説明).
+    # Disambiguate this noun only in the event check. Keep the citation intact.
+    if question := _event_question(anchor.quote):
+        context = anchor.quote.replace("の説明会", "説明会")
+        return question if source_context_allows_finite_hints(context) else None
     if not source_context_allows_finite_hints(anchor.quote):
         return None
-    if question := _event_question(anchor.quote):
-        return question
     if pending := _PENDING_REPLY.search(anchor.quote):
         reply = pending["reply"]
         if pending["hold"]:
@@ -879,7 +891,8 @@ def _stated_reason(anchor):
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
         return True
     if (_RECORD_EVENT_END.search(anchor.quote) or _DIFFICULTY_END.search(anchor.quote)) and re.search(
-            r"忙しくて|間に合わなくて|都合が(?:合わず|つかず)|余裕がなくて|時間がなくて|体調が悪くて", prefix + anchor.quote):
+            r"忙しくて|間に合わなくて|都合が(?:合わず|つかず)|余裕がなくて|時間がなくて|体調が悪くて|"
+            r"体調を崩して|体調不良で|の都合で|電車が遅れて|寝坊して|急用ができて", prefix + anchor.quote):
         return True
     if _NOT_DONE_END.search(anchor.quote) and re.search(r"(?:ので|だから|たくなくて|なくて|たため)", prefix + anchor.quote):
         return True
@@ -957,7 +970,19 @@ def _reason_in_matching_record_field(anchor, sources):
     return False
 
 
+# A cancellation by the organizer, a lottery result or an instruction
+# cannot supply a personal motive. Check the whole sentence when a clip
+# ends before the external outcome, but allow a later first-person reaction.
+_EXTERNAL_OUTCOME = re.compile(
+    r"(?:(?:中止|延期|キャンセル)にな(?:っ|り)|(?:変更|中止|延期|キャンセル)され|"
+    r"延期してもらっ|ように言われ|抽選に(?:当たっ|落ち)|(?:落選|当選)し)"
+    r"(?:た|ました|てしまった|てしまいました)\Z")
+
+
 def _foreign_reason_anchor(anchor):
+    rest = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0]
+    if _EXTERNAL_OUTCOME.search(anchor.quote + rest):
+        return True
     # The invitation or request is the other person's act. A generic
     # reason question would ask the recipient to supply their motive.
     if _FOREIGN_ACTOR.match(anchor.quote) or re.search(
@@ -1199,6 +1224,7 @@ _DIFFICULTY_END = re.compile(
     r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
     r"引き受けられ|予約でき|申し込め|楽しめ|出席でき|応募でき|出場でき|受け入れられ|行け|"
+    r"受講でき|申請でき|返信でき|返信ができ|通え|休みを取れ|"
     r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")

@@ -1372,6 +1372,23 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
     ("これからのこと", "route_change", "change"): "何をきっかけに、別の方法に切り替えますか？",
     ("これからのこと", "milestone", "cue"): "区切りを決める前に、今の進み具合や残りの作業について何を確かめますか？",
+    ("人間関係", "silence", "priority"): "次の話題は何を手がかりに選びますか？",
+    ("人間関係", "silence", "cue"): "声をかける前に、相手のどんな様子が気になりますか？",
+    ("人間関係", "silence", "outcome"): "どんなふうに過ごせたら、話さない時間もよかったと思えますか？",
+    ("人間関係", "conflict_repair", "first_action"): "伝え直すために、まず何をしますか？",
+    ("自分の価値観", "public_private", "first_action"): "そのルールを守るとしたら、まず何をしますか？",
+    ("自分の価値観", "useful_gift", "outcome"): "相手のどんな反応を見たら、その贈り物を選んでよかったと思えますか？",
+    ("自分の価値観", "shortcut", "outcome"): "どんな仕上がりなら、その方法を選んでよかったと思えますか？",
+    ("仕事・学び", "sources", "first_action"): "手順を比べるために、まず何をしますか？",
+    ("仕事・学び", "review", "priority"): "特に時間をかけて復習するところは、何を目安に選びますか？",
+    ("仕事・学び", "deadlines", "priority"): "何を目安に、最初に取りかかる作業を選びますか？",
+    ("仕事・学び", "collaboration", "change"): "作業を始めた後、どんなことがあれば担当を見直しますか？",
+    ("日々の過ごし方", "tired_evening", "priority"): "今の自分に合う休み方を、何を手がかりに選びますか？",
+    ("日々の過ごし方", "housework", "change"): "何をきっかけに、作業の途中で別の用事を優先しますか？",
+    ("日々の過ごし方", "between_tasks", "first_action"): "空いた時間に、まず何をしますか？",
+    ("これからのこと", "learning_goal", "boundary"): "一度にいくつまでなら、無理なく学び始められそうですか？",
+    ("これからのこと", "uncertainty", "first_action"): "まず何を準備しますか？",
+    ("これからのこと", "time_budget", "priority"): "取り組む時間帯は、何を目安に選びますか？",
 }
 
 
@@ -1611,6 +1628,17 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("日々の過ごし方", "short_day", "boundary"),
     ("これからのこと", "community", "boundary"),
     ("これからのこと", "route_change", "change"),
+    ("人間関係", "conflict_repair", "first_action"),
+    ("自分の価値観", "public_private", "first_action"),
+    ("自分の価値観", "shortcut", "outcome"),
+    ("仕事・学び", "review", "priority"),
+    ("仕事・学び", "deadlines", "priority"),
+    ("仕事・学び", "collaboration", "change"),
+    ("日々の過ごし方", "tired_evening", "priority"),
+    ("日々の過ごし方", "housework", "change"),
+    ("日々の過ごし方", "between_tasks", "first_action"),
+    ("これからのこと", "uncertainty", "first_action"),
+    ("これからのこと", "time_budget", "priority"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

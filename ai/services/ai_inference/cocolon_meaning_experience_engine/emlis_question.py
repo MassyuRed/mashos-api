@@ -2443,19 +2443,27 @@ _SCENE_NOUN = (r'(?:(?:初めての|新しい|今の|次の|[一-鿿々ァ-ヺ�
                r'(?:[一-鿿々ァ-ヺー]{2,18}|打ち合わせ|引っ越し|人前)')
 _SCENE_START = r'(?:(?:今日|明日|明後日|週末|来週|来月|来年|今度)(?:から|に)?[、，,]?)?'
 _SCENE_DEGREE = r'(?P<degree>少し|ちょっと|すごく|とても|かなり)?'
+_DATED_OCCASION = re.compile(
+    r'(?:今日|明日|明後日|週末|来週|来月|今度)の(?:面接|試験|発表|プレゼン|会議|授業|実習|試合|本番|打ち合わせ|説明会)')
 _TOPIC_FEELING = re.compile(
     _DECISION_SELF + rf'(?P<topic>(?:今日|明日|明後日|週末|来週|来月|来年|今度)の{_SCENE_NOUN})'
     r'(?:が|のことを考えると)[、，,]?' + _SCENE_DEGREE +
     r'(?P<feeling>(?:怖い|こわい)(?:です)?|緊張(?:する|します|しています|している))')
+# A dated activity and a feeling can be given separately. Keep a complete
+# verb with its object so that a wish or a conditional never becomes a plan.
+_DAY_ACTIVITY = (rf'(?:{_SCENE_NOUN}|習い事|一人暮らし|ひとり暮らし|'
+                 rf'(?:{_ADDRESSEE}(?:の家)?))')
 _SCENE_FUTURE = re.compile(
     _DECISION_SELF + _SCENE_START + r'(?:初めて|一人で|ひとりで){0,2}'
     rf'(?:{_SCENE_NOUN}が始ま(?:る|ります)|{_SCENE_NOUN}で働(?:く|きます)|'
     rf'(?:{_SCENE_NOUN}で)?(?:急に|突然|急きょ|急遽)?[一-鿿々ァ-ヺー]{{2,12}}することにな(?:った|りました)|'
+    rf'{_DAY_ACTIVITY}(?:に(?:行く|行きます|通う|通います|会う|会います)|を(?:受ける|受けます|始める|始めます))|'
     r'(?:出張|発表|参加|登壇|出演|転職|異動)(?:する|します))')
 _SCENE_EVENT = re.compile(
     _DECISION_SELF + _REQUEST_DATE + rf'(?:初めて)?(?:{_SCENE_NOUN}で)?'
     rf'(?:(?:{_SCENE_NOUN}を)?(?:発表|説明|報告|挨拶|演奏|自己紹介|発言|登壇|出演|参加)(?:した|しました)|'
     rf'話(?:した|しました)|歌(?:った|いました)|{_SCENE_NOUN}に異動(?:した|しました)|'
+    rf'{_DAY_ACTIVITY}に(?:行った|行きました|会った|会いました)|'
     rf'{_SCENE_NOUN}を(?:受け|任され)(?:た|ました)|'
     rf'{_ADDRESSEE}(?:に|から)(?:(?:ほめ|褒め)られ|「[^「」『』。！？!?]{{1,24}}」と言われ)(?:た|ました))')
 _SCENE_AFFECT = re.compile(
@@ -2463,14 +2471,16 @@ _SCENE_AFFECT = re.compile(
     r'(?P<feeling>(?:不安|心配)(?:だ|です)?|緊張(?:した|しました|しています|している|する)|'
     r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
 _WEIGHING_REPLY = re.compile(
-    r'(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう)か(?:どうか)?'
-    r'(?:まだ)?(?P<state>迷って|悩んで)(?:いる|います|る|ます)')
+    r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|返事をする|返信する)'
+    r'か(?:どうか)?[、，,]?(?(early)|(?:まだ)?)(?P<state>迷って|悩んで|決めかねて|決めて|考え中)'
+    r'(?P<ending>いる|います|る|ます|いない|いません|ない|ません|です)?')
 
 
 # "Not yet" reports the state of the reply. It does not imply weighing
 # options, deciding to wait, or telling the other person to wait.
 _NO_REPLY_YET = re.compile(
-    _DECISION_SELF + r'まだ(?P<noun>返事|返信|返答|回答)(?:(?:を|は)?して|(?:が|は)?(?P<unable>できて))'
+    _DECISION_SELF + r'(?P<early>まだ)?(?P<noun>返事|返信|返答|回答)(?:'
+    r'(?:を|は)?(?(early)|まだ)して|(?:が|は)?(?(early)|まだ)(?P<unable>できて))'
     r'(?:いない|いません|ない|ません)')
 _INVITED = re.compile(_DECISION_SELF + _REQUEST_DATE + _INVITER + rf'(?:(?P<outing>{_OUTING})に)?誘われ(?:た|ました)')
 _ASKED_TO_REPLY = re.compile(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:た|ました)')
@@ -2494,9 +2504,10 @@ class OpenExperience(NamedTuple):
 
 # The calendar constraint is explicit. Whether it can move and what
 # should come first are separate answers, never a completed decision.
+_SCHEDULE_PLAN = r'(?:先約|(?:別の|前からの|ほかの|他の|家族との|友達との|友人との|仕事の)?(?:予定|約束))'
 _SCHEDULE_ANSWERS = (
-    re.compile(r'(?P<plan>先約|予定|別の予定|前からの約束|ほかの予定|ほかの約束)がある(?:から)?(?:です)?'),
-    re.compile(r'(?P<check>(?:先約|予定|約束|日程|時間)(?:を変更できる|を変えられる|をずらせる|が重なる)か)'
+    re.compile(rf'(?P<plan>{_SCHEDULE_PLAN})が(?:ある(?:から(?:です)?)?|あります(?:から)?)'),
+    re.compile(r'(?P<check>(?:先約|予定|約束|日程|時間)(?:を変更できる|を変えられる|をずらせる|が重なる|が重ならない|がかぶる)か)'
                r'(?:どうか)?(?:を)?(?:確認したい|確かめたい)(?:です)?'),
     re.compile(r'(?P<value>(?:先約|先にした約束|前からの約束|相手との約束|自分の予定)(?:を守る|を優先する|を大切にする)こと)'
                r'(?:です|を大切にしています)?'),
@@ -2557,23 +2568,44 @@ def open_experience(memo, action):
     if weighing := _WEIGHING_REPLY.fullmatch(action):
         invitation = _INVITED.fullmatch(memo)
         request = _ASKED_TO_REPLY.fullmatch(memo)
+        about_reply = weighing['option'] in ('返事をする', '返信する')
         if not ((invitation and not weighing['option'].startswith(('引き受け', '断')))
-                or (request and weighing['option'].startswith(('引き受け', '断')))):
+                or (request and (about_reply or weighing['option'].startswith(('引き受け', '断'))))):
             return None
         if re.search(r'何|誰|仮定|伝聞', memo):
             return None
-        considering = action[:weighing.end('state')] + 'いる'
+        state, ending = weighing['state'], weighing['ending']
+        if state == '考え中' and ending in (None, 'です'):
+            suffix = 'な'
+        elif state == '決めて' and ending in ('いない', 'いません', 'ない', 'ません'):
+            suffix = 'いない'
+        elif state in ('迷って', '悩んで', '決めかねて') and ending in ('いる', 'います', 'る', 'ます'):
+            suffix = 'いる'
+        else:
+            return None
+        considering = action[:weighing.end('state')] + suffix
         event = memo.replace('ました', 'た')
         context = event[:-1] + 'て、' + considering
+        # Hesitating over whether to reply is not considering attendance.
+        # Do not ask a follow-up that presupposes a reply in this case.
         return OpenExperience(f'{context}のですね。どんなことが気になっていますか？',
-                              f'{context}のですね。', event, considering, True)
+                              f'{context}のですね。', event, considering, not about_reply)
     mood = _SCENE_AFFECT.fullmatch(action)
     if not mood or re.search(r'誰|何|仮定|伝聞|想像|予定変更|例えば', memo):
         return None
+    # The topic alone doesn't identify who will speak or participate.
+    if _DATED_OCCASION.fullmatch(memo) and not mood['vague']:
+        state = mood['feeling'].removesuffix('です').removesuffix('だ')
+        if state in ('不安', '心配'):
+            reaction = (mood['degree'] or '') + state
+            return OpenExperience(f'{memo}について、どんなことが{state}ですか？',
+                                  f'{memo}のことが{reaction}なのですね。', memo, reaction)
     if not (_SCENE_EVENT.fullmatch(memo) or _SCENE_FUTURE.fullmatch(memo)):
         return None
     event = memo
     for polite, plain in (('しました', 'した'), ('歌いました', '歌った'), ('働きます', '働く'),
+                          ('行きました', '行った'), ('会いました', '会った'), ('行きます', '行く'),
+                          ('通います', '通う'), ('会います', '会う'), ('受けます', '受ける'), ('始めます', '始める'),
                           ('始まります', '始まる'), ('なりました', 'なった'), ('します', 'する'), ('ました', 'た')):
         if memo.endswith(polite):
             event = memo.removesuffix(polite) + plain

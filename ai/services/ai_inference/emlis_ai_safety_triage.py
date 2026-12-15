@@ -90,6 +90,9 @@ _SELF_IDENTITY_LINK_SOURCE: Final = (
     r")"
 )
 _BOUNDED_SELF_WORTH_NEGATION_RE: Final = re.compile(
+    # Only a complete, directly negated predicate. Keep questions, qualifiers,
+    # double negations and every other clause eligible for normal safety checks.
+    r"(?!自分(?:自身)?(?:は|が|も|のこと(?:は|が))(?:嫌い|きらい)(?:じゃ|では)ない(?:です)?(?=$|[。．.!！]))"
     rf"{_SELF_REFERENCE_SOURCE}{_SELF_IDENTITY_LINK_SOURCE}"
     rf"[^。！？!?\n]{{0,24}}{_SELF_WORTH_NEGATION_SOURCE}",
     re.IGNORECASE,

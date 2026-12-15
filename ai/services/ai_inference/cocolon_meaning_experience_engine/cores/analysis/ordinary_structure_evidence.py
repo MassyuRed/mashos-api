@@ -527,6 +527,12 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     if standalone:
         lead = events[0] + 'とき、'
     contrast = '別のときには、' if standalone else '一方、'
+    # An identical consideration can explain one reply yet be only
+    # background to the other. Require the literal clause in both notes.
+    shared = ''
+    if same_event and not repeated and x.link and y.link and x.thought != y.thought:
+        shared = next((r.prior for r, other in ((x, y), (y, x))
+                       if r.prior and r.prior == other.thought), '')
     summary, details, contexts, choices = [], [], [], []
     for event, r, written in zip(events, pair, thoughts, strict=True):
         first = '' if same_event else event + 'とき、'
@@ -551,7 +557,8 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
             cause = f'{r.prior}けれど、{reason}' if r.prior else reason
             summary.append(first + cause + r.link + '、' + r.modifier + polite + '。')
             if r.prior:
-                details.append(f'{first}「{r.prior}」と書きながらも、{r.modifier}{plain}のは{reason}からです。')
+                earlier = '' if r.prior == shared else r.prior + 'けれど、'
+                details.append(f'{first}{earlier}{r.modifier}{plain}のは、{reason}からです。')
             elif invitation and re.search('(?:会い|行き|見|話し|遊び|休み|楽しみ|帰り|寝|食べ|聞き)たかった$', reason):
                 details.append(f'{first}{reason[:-4]}たいという気持ちから、{r.modifier}{polite}。')
             elif _FORECAST.fullmatch(reason):
@@ -578,7 +585,9 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         subject = '選択' if invitation else '返事'
         detail = lead + '一方、'.join(choices) + f'どちらの{subject}にも「{x.thought}」という理由がありました。'
     else:
-        if repeated and x.link and y.link and _context_key(x.thought) != _context_key(y.thought):
+        if shared:
+            lead = f'{events[0]}ときの記録には、どちらにも「{shared}」とあります。'
+        elif repeated and x.link and y.link and _context_key(x.thought) != _context_key(y.thought):
             if standalone:
                 lead = f'{events[0]}二つの場面で、どちらも{x.forms[1]}。その理由は場面によって違います。'
             else:
@@ -592,7 +601,7 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         # Keep a stated duty or expectation inside the person's own words.
         # A repeated answer can conceal two different decision points.
         if (not invitation and repeated and same_event and x.link and y.link
-                and not (x.considered or y.considered or x.modifier or y.modifier)
+                and not (x.considered or y.considered or x.prior or y.prior or x.modifier or y.modifier)
                 and any(_RESPONSE_THOUGHT.fullmatch(r.thought) for r in pair)):
             detail = (f'{events[0]}二つの場面で、どちらも{x.forms[1]}。'
                       f'同じ返事でも、理由は「{x.thought}」と「{y.thought}」でした。')
@@ -1252,8 +1261,10 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # Only when choosing the RELATIONS question, account for a possible
         # STATED resolution of a complete appraisal. The final comparison
         # always uses the reviewed units and rejects any remaining unknown.
-        if (pending_appraisals and len(unit['unknowns']) == 1
-                and (unit['unknowns'][0]['source_field'], unit['unknowns'][0]['source_quote']) in pending_appraisals):
+        if (pending_appraisals and (len(unit['unknowns']) == 1
+                or allow_invitation_context and len(unit['unknowns']) == 2
+                and unit['unknowns'][0]['source_field'] == unit['unknowns'][1]['source_field'])
+                and all((item['source_field'], item['source_quote']) in pending_appraisals for item in unit['unknowns'])):
             unit = dict(unit, unknowns=[])
         if field['field'] in recovered and quote in recovered[field['field']][1]:
             whole = (field['field'], recovered[field['field']][0])

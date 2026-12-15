@@ -9074,6 +9074,40 @@ def _proposed_time_text(event, thoughts, feeling):
     return text + f'{words}というお気持ちも伝わってきました。'
 
 
+def _revised_reply_reason(scene, words):
+    # Keep a newly stated explanation apart from a retracted one. Do not
+    # infer an eventual answer, or reuse the old reason on later rounds.
+    from .emlis_question import _SCHEDULE_PLAN as plan
+    reason = (r'(?:仕事が(?:何時に終わるか|終わる時間)|(?:明日|当日|週末)の予定|予定)が(?:分からない|わからない|未定)'
+              r'|疲れている|忙しい|都合がつかない|時間がない|予定が決まっていない|気が進まない')
+    correction = re.fullmatch(
+        rf'(?:いえ[、，]?|いや[、，]?)?{plan}(?:があるから|のせい)?(?:ではなくて?|じゃなくて?|はなかった。)[、， ]*'
+        rf'({reason})(だから|から)?(?:です)?', words)
+    if correction:
+        detail, because = correction.groups()
+        nominal = detail.endswith('未定')
+        if because and (because == 'だから') != nominal:
+            return None
+        if because:
+            return f'{scene.subject}のですね。{scene.feeling}のは、{detail}{because}なのですね。'
+        link = 'な' if nominal else ''
+        return f'{scene.observation}{detail}{link}のですね。'
+    mistake = re.fullmatch(rf'({plan})があると思って(?:いた|た|いました)(?:が|けど|けれど)[、， ]*'
+                           r'(?:私の)?(?:勘違い|思い違い)(?:だった|でした)', words)
+    if mistake:
+        return f'{scene.observation}{mistake[1]}があると思っていたのは勘違いだったのですね。'
+    no_plan = re.fullmatch(rf'({plan})(は|が)(ない|ありません|なかった|ありませんでした)(?:です)?', words)
+    if no_plan:
+        when = 'なかった' if no_plan[3] in ('なかった', 'ありませんでした') else 'ない'
+        return f'{scene.observation}{no_plan[1]}{no_plan[2]}{when}のですね。'
+    if scene.feeling.startswith('まだ') and '誘われ' in scene.subject:
+        unsure = re.fullmatch(rf'({plan})はない(?:けど|けれど|けれども|が)[、， ]*'
+                              r'((?:行く|行こう|参加する|参加しよう)か(?:どうか)?(?:迷って|悩んで))(?:いる|います)', words)
+        if unsure:
+            return f'{scene.observation}{unsure[1]}はないけれど、{unsure[2]}いるのですね。'
+    return None
+
+
 def _open_experience_response(scene, answer):
     if answer is None:
         return scene.observation
@@ -9082,6 +9116,8 @@ def _open_experience_response(scene, answer):
         return scene.observation + '今はまだ、はっきりしないのですね。'
     if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
         return scene.observation + 'このことについては、ここで伺うのを終わりにします。'
+    if scene.pending and (revised := _revised_reply_reason(scene, words)):
+        return revised
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
     if scene.feeling.startswith('まだ') and scene.pending:
@@ -9090,10 +9126,12 @@ def _open_experience_response(scene, answer):
         if delay:
             return f'{scene.subject}のですね。{scene.feeling}のは、{delay[1]}からなのですね。'
     if scene.pending:
-        plan = re.fullmatch(r'((?:先約|予定|別の予定|前からの約束|ほかの予定|ほかの約束)がある|翌朝が早い)'
-                            r'(?:から)?(?:です)?', words)
-        if plan:
-            return f'{scene.observation}{plan[1]}ことも、気になっているのですね。'
+        from .emlis_question import schedule_steps
+        rows = schedule_steps(scene, [words])
+        if rows:
+            return f"{scene.observation}{rows[0]['plan']}があることも、気になっているのですね。"
+        if re.fullmatch(r'翌朝が早い(?:から)?(?:です)?', words):
+            return f'{scene.observation}翌朝が早いことも、気になっているのですね。'
         if re.fullmatch(r'(?:予定|約束|時間|日程)が重なるか気になって(?:います|いる)', words):
             return scene.observation + words.replace('います', 'いる') + 'のですね。'
     if scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
@@ -9109,8 +9147,16 @@ def _open_experience_response(scene, answer):
             return scene.observation + words.removesuffix('です').replace('ませんでした', 'なかった') + 'と伺いました。'
     detail = re.fullmatch(r'((?:友達ができる|[^、，,はがも]{2,42})か(?:どうか)?)(?:が)?(心配|不安)(?:です|だ)?', words)
     if detail and not scene.pending:
+        if scene.feeling.endswith(('不安', '心配')):
+            from .emlis_question import _DATED_OCCASION
+            if _DATED_OCCASION.fullmatch(scene.subject):
+                if scene.feeling.endswith(detail[2]):
+                    return f'{scene.subject}で、{detail[1]}、{scene.feeling}なのですね。'
+                return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
         if scene.feeling.endswith(('こわい', '怖い')):
             return f'{scene.subject}のことで、{detail[1]}、{detail[2]}なのですね。'
+        if scene.feeling.endswith(('緊張する', '緊張している')):
+            return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
         return f'{scene.subject}のですね。{detail[1]}、{detail[2]}なのですね。'
     feeling = re.sub(r'^(?:なんだか|なぜか|なんとなく|何となく)', '', scene.feeling)
     if feeling.endswith(('緊張する', '緊張している')) and words.endswith(('たくないからです', 'たくないから')):
@@ -9131,13 +9177,27 @@ def _pending_reply_response(scene, questions, answers):
     from .emlis_question import schedule_prompt, schedule_steps
     if not questions or not scene or questions[0].prompt_private != scene.prompt:
         return None
-    rows = schedule_steps(scene, answers)
-    if not rows or len(questions) not in (len(rows), len(rows) + 1):
+    if not answers or len(questions) not in (len(answers), len(answers) + 1):
         return None
     for n, question in enumerate(questions[1:], 1):
         step = schedule_prompt(scene, answers[:n])
         if not step or step[1] != question.prompt_private:
             return None
+    rows = schedule_steps(scene, answers)
+    if not rows:
+        words = answers[-1].strip().rstrip('。．.')
+        if revised := _revised_reply_reason(scene, words):
+            return revised
+        if len(answers) > 1 and len(answers) == len(questions):
+            prefix = _pending_reply_response(scene, questions[:-1], answers[:-1])
+            if prefix:
+                if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+                    return prefix + '今はまだ、はっきりしないのですね。'
+                if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
+                    return prefix + 'このことについては、ここで伺うのを終わりにします。'
+                if len(answers) == 2 and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+                    return prefix + '返事の前に確かめたいことは特にないのですね。'
+        return None
     if len(rows) == 1:
         return _open_experience_response(scene, answers[0])
     text = (f"{scene.observation}{rows[0]['plan']}があるので、返事の前に"

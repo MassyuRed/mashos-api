@@ -141,19 +141,47 @@ def _practice(record):
     return concern['topic'], (concern['degree'] or degree), concern['feeling'], deed
 
 
-def _receive_practice(current, records, visible):
-    from publish_governance import parse_iso_utc
-
-    now = _practice(current)
-    if not now or len(records) > 1:
-        return None
-    topic, degree, feeling, deed = now
-    state = degree + feeling
+def _practice_wish(topic):
     wish = ('伝えたいことを話せるよう、Emlisも願っています。' if topic.endswith('うまく話せるか') else '')
     if topic.endswith('うまく答えられるか'):
         wish = 'ご自身の言葉で答えられるよう、Emlisも願っています。'
     elif topic.endswith('うまく伝えられるか'):
         wish = '伝えたいことが相手に届くよう、Emlisも願っています。'
+    return wish
+
+
+def _practice_actions(deed, previous):
+    if previous[0] == deed[0]:
+        actions = f'今回も{deed[0]}と伺いました。'
+    else:
+        verb = previous['did']
+        linked = verb[:-1] + ('で' if verb.endswith('だ') else 'て')
+        actions = f'{deed["object"]}を、前は{linked}、今回は{deed["did"]}と伺いました。'
+    return actions
+
+
+def _prior_context(current, records):
+    from publish_governance import parse_iso_utc
+
+    if len(records) != 1:
+        return None
+    prior = records[0]
+    past = prior.get('original') or {}
+    before, after = (parse_iso_utc(r.get('created_at')) for r in (past, current))
+    if (not before or not after or before >= after or not current.get('category')
+            or current['category'] != past.get('category') or prior.get('answers')
+            or prior.get('interpretation_corrections') or prior.get('user_frame_feedback')):
+        return None
+    return past, before, after
+
+
+def _receive_practice(current, records, visible):
+    now = _practice(current)
+    if not now or len(records) > 1:
+        return None
+    topic, degree, feeling, deed = now
+    state = degree + feeling
+    wish = _practice_wish(topic)
     written = current['memo'] + current['memo_action']
     unsupported = (_UNWRITTEN_RESULT.search(visible)
                    or any(match[0] not in written for match in _INFERRED_PRACTICE.finditer(visible))
@@ -168,13 +196,10 @@ def _receive_practice(current, records, visible):
 
     # Compare one strictly earlier, uncorrected record about the same concern
     # and object. No continuity or causal effect is inferred between dates.
-    prior = records[0]
-    past = prior.get('original') or {}
-    before, after = (parse_iso_utc(r.get('created_at')) for r in (past, current))
-    if (not before or not after or before >= after or not current.get('category')
-            or current['category'] != past.get('category') or prior.get('answers')
-            or prior.get('interpretation_corrections') or prior.get('user_frame_feedback')):
+    context = _prior_context(current, records)
+    if context is None:
         return None
+    past, before, after = context
     last = _practice(past)
     if (not last or last[2] != feeling or last[3]['object'] != deed['object']
             or not _same_occasion(topic, last[0], after, before)):
@@ -187,12 +212,7 @@ def _receive_practice(current, records, visible):
             and earlier in visible and state in visible
             and visible.find(earlier) <= visible.rfind(state)):
         return None
-    if previous[0] == deed[0]:
-        actions = f'今回も{deed[0]}と伺いました。'
-    else:
-        verb = previous['did']
-        linked = verb[:-1] + ('で' if verb.endswith('だ') else 'て')
-        actions = f'{deed["object"]}を、前は{linked}、今回は{deed["did"]}と伺いました。'
+    actions = _practice_actions(deed, previous)
     if earlier == state:
         opening = f'{topic}、前のときと同じように{state}なのですね。'
     elif not degree:
@@ -203,15 +223,157 @@ def _receive_practice(current, records, visible):
     return opening + actions + wish
 
 
+_CONTRAST = r'(?:です)?(?:[。！]\s*(?:でも|ただ|けれど)?|だけど|けど|ですが|けれども?)[、，,]?\s*'
+_SHARED_NEWS = re.compile(
+    rf'(?P<peer>{_SENDER})が(?P<result>合格|優勝|入賞|受賞|卒業)して[、，,]?'
+    rf'(?:私(?:は|も))?(?:嬉しい|うれしい){_CONTRAST}'
+    r'(?P<day>明日|明後日|今日|来週|今度)の(?:自分|私|わたし|僕)の'
+    r'(?P<event>試験|面接|発表|本番|大会|試合|審査|入試|受験|オーディション)(?:が|は)(?P<mood>心配|不安)(?:だ|です)?')
+_PREPARING = re.compile(
+    r'(?P<occasion>(?:(?:今日|明日|明後日)の)?(?P<event>発表|発表会|演奏会|講演|面接|プレゼン|報告会|'
+    r'説明会|試験|大会|試合|本番|スピーチ|面談|研修|授業|オーディション)'
+    r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)が楽しみ' + _CONTRAST + r'(?P<concern>.+)')
+
+
+def _two_levels(record):
+    from .natural_reply import _paired_strengths
+
+    if (record.get('emotions') not in (['不安', '喜び'], ['喜び', '不安'])
+            or not all(isinstance(item, dict) for item in record.get('emotion_details') or [])):
+        return None
+    return _paired_strengths(record, '不安')
+
+
+def _news_and_exam(memo, action, levels):
+    """Require the sender and reported result to agree with the writer's first thought."""
+    news, message = _SHARED_NEWS.fullmatch(memo), _CONTACT.fullmatch(action)
+    if not news or not message or message['sender'] != news['peer']:
+        return None
+    if not re.fullmatch(news['result'] + r'(?:した|しました)(?:よ)?', message['words']):
+        return None
+    who = _RELATIVE_ADDRESS[news['peer']]
+    heard = f'{who}から「{message["words"]}」と{message["kind"]}が届いて'
+    joy = _DEGREE[levels['喜び']] + '嬉しい'
+    subject = f'{news["day"]}はご自身の{news["event"]}があって'
+    worry = _DEGREE[levels['不安']] + news['mood']
+    if levels['不安'] == 'strong':
+        return (f'{heard}、{joy}一方で、{subject}、{worry}なのですね。'
+                f'落ち着いて{news["event"]}に臨めるよう、Emlisも願っています。')
+    return (f'{heard}、{joy}と伺い、Emlisも一緒に喜んでいます。'
+            f'{subject}、{worry}なのですね。')
+
+
+def _mixed_practice(record):
+    """Two explicit first-person feelings, with a separate, completed preparation."""
+    memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    scene = _PREPARING.fullmatch(memo)
+    if not scene:
+        return None
+    levels = _two_levels(record)
+    concern, deed = _CONCERN.fullmatch(scene['concern']), _PRACTICED.fullmatch(action)
+    if (not levels or not concern or concern['degree'] or not deed or not _independent_action(record)
+            or not source_context_allows_finite_hints(scene['concern'], action)
+            or re.search(rf'{_SENDER}|他人|相手|誰|彼|昨日|明日|今日|来週|今度|前回|次回|代わりに|ために',
+                         concern['topic'] + deed['object'])
+            or not (scene['event'] in deed['object'] or re.fullmatch(
+                r'原稿|資料|台本|内容|受け答え|自己紹介|話す内容|課題曲|演奏|スピーチ', deed['object']))):
+        return None
+    return scene['occasion'], concern['topic'], concern['feeling'], deed, levels
+
+
+def _receive_mixed_practice(current, records, text, visible):
+    """Never infer improvement from practice, nor rank two different feelings."""
+    now = _mixed_practice(current)
+    if not now:
+        return None
+    occasion, topic, mood, deed, levels = now
+    joy, worry = _DEGREE[levels['喜び']] + '楽しみ', _DEGREE[levels['不安']] + mood
+    opening = f'{occasion}が{joy}な一方で、{topic}、{worry}なのですね。'
+    actions = f'{deed[0]}と伺いました。'
+    contrast = ''
+    if records:
+        context = _prior_context(current, records)
+        if not context:
+            return None
+        earlier, before, after = context
+        last = _mixed_practice(earlier)
+        if (not last or not _same_occasion(occasion, last[0], after, before)
+                or last[1:3] != (topic, mood) or last[3]['object'] != deed['object']):
+            return None
+        actions = _practice_actions(deed, last[3])
+        prior = last[4]
+        scale = ('weak', 'medium', 'strong')
+
+        def change(label):
+            a, b = scale.index(prior[label]), scale.index(levels[label])
+            return '同じくらい' if a == b else '大きく' if a < b else '小さく'
+
+        positive, negative = change('喜び'), change('不安')
+        if positive == negative:
+            contrast = ('どちらの気持ちも、前のときと同じくらいなのですね。'
+                        if positive == '同じくらい' else
+                        f'前の記録と比べると、どちらの気持ちも{positive}なっていますね。')
+        elif '同じくらい' in (positive, negative):
+            same, other, direction = (('楽しみな気持ち', mood, negative) if positive == '同じくらい'
+                                      else (mood, '楽しみな気持ち', positive))
+            contrast = f'{same}は前と同じくらいで、{other}は前よりも{direction}なっていますね。'
+        else:
+            contrast = f'前の記録と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
+    wish = _practice_wish(topic) or f'その{mood}が少しでも和らぐよう、Emlisも願っています。'
+    received = opening + contrast + actions + wish
+    if text == received:
+        return None
+    if (not records and all(part in visible for part in (occasion, joy, topic, worry, deed[0], 'Emlis'))
+            and not _UNWRITTEN_RESULT.search(visible) and not _INFERRED_PRACTICE.search(visible)
+            and not _PRIOR.search(visible) and not adds_feeling_interpretation(visible, current['memo'])):
+        return None
+    return received
+
+
+_REFLECTED_APPRAISAL = re.compile(
+    r'(?P<time>あの頃|あのころ|その頃|そのころ|あのとき|あの時|当時)は[、，,]?'
+    r'(?P<unsaid>(?:気持ちを|本音を|思いを)?(?:素直に|うまく|正直に)?(?:言え|話せ|伝えられ)なかった)'
+    r'(?:けど|けれど|けれども|が)[、，,]?(?P<mood>(?:実は|本当は)?(?:寂し|さびし|悲し|悔し|つら)かった)(?:。\s*'
+    r'(?P<words>(?:そんな|あの頃の|当時の)自分(?:自身)?(?:も|は|のことは)'
+    r'(?:(?:嫌い|きらい)(?:じゃ|では)ない|好き)(?:です)?))?')
+_APPRAISAL_CLAIM = re.compile(r'好き|受け入れ|許せ|乗り越え|成長|前向き|肯定|自己否定|嫌い|きらい')
+
+
+def _receive_reflection(memo, text):
+    """Neither 好き nor 嫌い is interchangeable with the writer's 嫌いじゃない."""
+    statement = _REFLECTED_APPRAISAL.fullmatch(memo)
+    if not statement:
+        return None
+    words = statement['words']
+    if not words and not _APPRAISAL_CLAIM.search(text):
+        return None
+    if words:
+        quoted = f'「{words}」'
+        if (quoted in text and all(part in text for part in statement.groups())
+                and not _APPRAISAL_CLAIM.search(text.replace(quoted, ''))):
+            return None
+    opening = f'{statement["time"]}は{statement["unsaid"]}けれど、{statement["mood"]}のですね。'
+    if not words:
+        return opening + 'あのときのお気持ちを聞かせてくださって、ありがとうございます。'
+    return opening + f'「{words}」という言葉も、Emlisの心に残りました。'
+
+
 def receive_action_context(current, text, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
-    if not memo or not action:
+    if not memo or not isinstance(text, str) or not text.strip():
         return None
+    if not action:
+        return _receive_reflection(memo, text) if not records else None
     visible = _top_level_text(text)
     if not visible or not visible.strip():
         return None
+    levels = _two_levels(current)
+    if levels:
+        if not records and (news := _news_and_exam(memo, action, levels)):
+            return news if news != text else None
+        return _receive_mixed_practice(current, records, text, visible)
     if not records:
         for receive in (_receive_impression, _receive_interpretation):
             impression = receive(current, memo, action, text, visible)

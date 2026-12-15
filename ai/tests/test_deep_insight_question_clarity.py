@@ -160,3 +160,43 @@ def test_questions_about_arrangements_and_outcomes_keep_the_actual_predicate(quo
 def test_recall_does_not_guess_anothers_reason_or_repeat_authored_explanation(quote, rest):
     result, _ = run(material(source(quote + rest)), ask(quote=quote), "そうしたのはなぜですか？")
     assert result.candidate is None
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("昨日は講演会を欠席した", "どんな事情で欠席したのですか？"),
+    ("次の打ち合わせを延期した", "どんな事情で延期したのですか？"),
+    ("講座の予約をキャンセルした", "どんな事情でキャンセルしたのですか？"),
+    ("今日の会議に遅刻してしまった", "そのとき、どんな事情で遅れたのですか？"),
+    ("学校の説明会に遅れた", "そのとき、どんな事情で遅れたのですか？"),
+    ("夜の説明会を欠席せざるを得なかった", "どんな事情で欠席せざるを得なかったのですか？"),
+    ("町内の水泳教室を予約した", "予約したのは、どんな理由からですか？"),
+    ("写真講座を受講しました", "受講したのは、どんな理由からですか？"),
+    ("写真講座を受講できなかった", "そのとき、どんな事情で受講できなかったのですか？"),
+    ("水泳教室に通えなかった", "そのとき、どんな事情で通えなかったのですか？"),
+    ("その日は休みを取れなかった", "そのとき、どんな事情で休みを取れなかったのですか？"),
+    ("友人に返信できなかった", "そのとき、どんな事情で返信できなかったのですか？"),
+])
+def test_event_change_booking_and_inability_have_distinct_questions(quote, expected):
+    result, _ = run(material(source(quote + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{expected}"
+
+
+@pytest.mark.parametrize("quote,rest", [
+    ("昨日、試合が中止になった", ""),
+    ("仕事の説明会が延期になった", ""),
+    ("コンサートが中止になってしまった", ""),
+    ("担当の方に予定を変更された", ""),
+    ("昨日は締め切りを延期してもらった", ""),
+    ("先生に休むように言われた", ""),
+    ("講座の抽選に落ちた", ""),
+    ("研修に落選した", ""),
+    ("応募したら当選した", ""),
+    ("講座の抽選に当たった", ""),
+    ("体調を崩して欠席した", ""),
+    ("家族の都合で予約をキャンセルした", ""),
+    ("講座を受講した", "のは妹だ"),
+    ("会議に遅刻した", "。電車が止まっていたからです"),
+])
+def test_outside_result_or_known_reason_is_not_a_motive_for_the_writer(quote, rest):
+    result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate is None

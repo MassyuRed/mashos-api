@@ -191,10 +191,65 @@ _DISCLOSE = re.compile(
     r'(?:ます|て(?:から|おきます)?|、)(?=[。、 ]|$|自分|説明|紹介|話|報告|共有|伝え|相談|明確に))')
 
 
+# A limit on working that day includes remote work. Restrict it to the
+# stated day and a positive first-person commitment, not a family member's
+# work, an earlier event, or the mention of declining a shift.
+_DAY_OFF = re.compile(
+    r'(?:(?:私|わたし)は、?)?(?P<day>[月火水木金土日]曜)日?(?:に?は|だけは|に)[、 ]*'
+    rf'(?:(?:{_PERSON})と(?:一緒に)?(?:会い|過ごし)たい(?:から|ので)[、 ]*)?'
+    r'(?:仕事(?:を|は)入れ(?:たくない|ません|ない)|仕事(?:を|は)?し(?:たくない|ない|ません)|'
+    r'働きたくない|働かない|勤務したくない)(?:です)?')
+_POSITIVE_WORK = (
+    r'(?:(?:出勤|出社|勤務|作業|仕事を?|仕事の準備を?)(?:し(?:ます|て|、)|する)|'
+    r'働(?:きます|いて|く)|仕事を(?:入れ|引き受け)(?:ます|る|て))'
+    r'(?=。|、|$|自分|と(?:伝え|申し出)|ことにし|から|準備|手伝|資料|対応|仕事|終え)')
+
+
+def _books_work(day):
+    slot = day + r'日?(?:の?(?:午前中?|午後|朝|夜|夕方|短時間|[0-9０-９一二三四五六七八九]+時間))?'
+    return re.compile(
+        rf'(?:^|[。！？、 「])(?:私は)?{slot}(?:に?は|に|も|なら|だけ(?:でも)?|から)?[、 ]*'
+        r'(?:(?:短時間|少し)(?:だけ)?|(?:自宅|家|職場|会社|リモート|在宅)で){0,2}'
+        + _POSITIVE_WORK +
+        rf'|(?:仕事|勤務|作業)を{slot}に(?:入れ|移し|回し)(?:ます|て)(?=。|、|$|から)')
+
+
+# Permission to share is distinct from asking for it, or omitting a name.
+_CONSENT = re.compile(
+    rf'(?P<peer>{_PERSON}|本人|相手|部下|上司)(?:の|から)(?:許可|同意|了承)を?'
+    r'(?:得る|もらう|取る)まで(?:は)?[、 ]*(?P<topic>相談の?内容|相談されたこと|話の内容)(?:を|は)'
+    r'(?:話し|共有し|伝え|明かし)(?:たくない|たくありません|ません)(?:です)?')
+_SHARE = re.compile(
+    rf'(?:を|は|も)(?:(?:{_PERSON}|上司|相手)に)?(?:一部だけ|少し|すべて|全部|詳しく|具体的に|簡単に|匿名で)?'
+    r'(?:(?:話し|伝え|共有し|明かし|説明し|教え)(?:ます|て|、)|話す|伝える|共有する|明かす|説明する|教える)'
+    r'(?=。|、|$|自分|と(?:伝え|決め)|から|助言|意見|相談)')
+
+
+@dataclass(frozen=True)
+class _BeforeConsent:
+    peer: str
+    topic: str
+
+    def search(self, text):
+        topic = r'相談の?内容|相談されたこと' if self.topic.startswith('相談') else '話の内容'
+        # Only an affirmative grant from this person can qualify a disclosure.
+        grant = (rf'(?:{re.escape(self.peer)}|本人)(?:の|から)(?:許可|同意|了承)を?'
+                 r'(?:得|もら|取)(?:てから|た(?:ら|後に|上で)|ってから|った(?:ら|後に|上で)|えたら)')
+        for sharing in re.finditer(rf'(?:{topic})' + _SHARE.pattern, text):
+            if not re.search(grant, text[:sharing.start()].split('。')[-1]):
+                return True
+        return False
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in re.split(r'[。\n]', limit):
+            if day := _DAY_OFF.fullmatch(part.strip()):
+                yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
+            if consent := _CONSENT.fullmatch(part.strip()):
+                peer, topic = consent.groups()
+                yield _BeforeConsent(peer, topic), f'{peer}の許可を得るまで、{topic}を話さずにどんなことを相談できそうですか？'
             if _LATER.fullmatch(part.strip()):
                 yield _NOW, 'その場で決めずに、いつ、どんなふうに返事をしたいですか？'
             named = _NAME_LIMIT.fullmatch(part.strip())
@@ -258,10 +313,78 @@ def _without_naming(action, peer):
                 'その場で案を試せるかは分かりません。', '試せそうなことを考えておくこと', '提案を試すために必要な時間')
 
 
+_WORK_REQUEST = re.compile(
+    r'(?:上司|職場|会社)(?:から|に)(?:休日|週末)(?:の)?出勤を頼まれ(?:た|ました)。'
+    r'(?:自分の予定を大切にしながら、?)?(?:できる|出来る)範囲で(?:協力し|手伝い)たい(?:です)?。?')
+_ASK_FOR_ADVICE = re.compile(
+    rf'(?P<peer>{_PERSON}|部下|上司)(?:から|に)相談されたことについて、?'
+    r'先輩に(?:助言を求め|意見を聞き|相談し)たい(?:です)?。?')
+
+
+def _work_around_day(day, action):
+    """Keep the offered boundary, urgency or time negotiation without
+    treating a suggested shift as a day the person has offered to work.
+    """
+    if not re.search(day + r'日?', action):
+        return None
+    when = day + '日'
+    if re.search(r'緊急|急ぎ|至急', action) and re.search(r'断る|断り|拒否|難しい', action):
+        return ('まず期限を聞く自分',
+                f'{when}は働けないと伝えたうえで、どの仕事がいつまでに必要かを聞きます。'
+                'すぐには引き受けず、期限を聞いてからできることを考える自分をどう感じますか？',
+                '普段の勤務時間内で間に合うかは、仕事の期限によります。',
+                '期限と作業にかかる時間を確かめること', '仕事の期限')
+    if re.search(r'時間(?:を|帯を)?(?:相談|調整)|日程を相談', action):
+        return ('一緒に時間を調整する自分',
+                f'{when}を除いて、自分が手伝える時間を確かめます。都合が合う時間があるか、頼んだ人と相談します。'
+                'お互いに無理のない時間を一緒に探す自分をどう思いますか？',
+                '手伝える時間と、相手が手を借りたい時間が重なるかは分かりません。',
+                '手伝える時間を整理すること', '相手が手を借りたい時間')
+    if re.search(r'出勤は難しい|断り|断る', action) and re.search(r'代わり|別の日|他の日', action):
+        return ('予定を優先して断る自分',
+                f'{when}の出勤は断ります。別の日なら手伝えるかもしれないと伝え、予定を確かめてから返事をします。'
+                '大切にしたい時間を守るために、頼みを断る。これからもそういう自分でいたいですか？',
+                '別の日でも手伝える仕事かは分かりません。',
+                '引き受けられない日を伝えること', '作業する日を変えられるかどうか')
+
+
+def _ask_with_permission(peer, action):
+    """A wish to seek advice says nothing about permission to pass on details."""
+    if re.search(r'許可を取らず|無断で|許可を得ず|勝手に|許可がなくても', action):
+        return None
+    if (re.search(r'相談(?:の)?内容に(?:は)?触れず|詳細を(?:伝えず|伏せ)', action)
+            and re.search(r'一般的|接し方|聞き方', action)):
+        return ('話の聞き方を学ぶ自分',
+                f'{peer}から聞いた話は伝えず、相談を受けたときにどんなふうに話を聞いているか、先輩に尋ねます。'
+                '相手の話を他の人に伝えずに、話の聞き方を学ぼうとする自分をどう感じますか？',
+                '先輩の話を、自分の接し方にどこまで生かせるかは分かりません。',
+                '聞き方についての疑問を言葉にすること', '先輩に尋ねられること')
+    if (peer in action and re.search(r'一緒に|二人で', action) and re.search(r'話し合|整理し|確かめ', action)
+            and re.search(r'許可|了承|同意|伝えていい|話してよい', action)):
+        return (f'{peer}と伝えてよい範囲を決める自分',
+                f'先輩に何を聞きたいのかを{peer}と一緒に整理します。先輩に話すのは、{peer}の許可が得られたことだけです。'
+                '自分が相談したいことでも、どこまで話すかを相手と決める自分をどう思いますか？',
+                f'{peer}がどこまで話していいと思うかは、まだ分かりません。',
+                f'{peer}と一緒に考える時間を取ること', '話してもよい範囲')
+    if (re.search(r'許可|同意|了承', action) and re.search(r'控え|待つ|待ち', action)
+            and re.search(r'話を聞|耳を傾け', action)):
+        return (f'まず{peer}の話を聞く自分',
+                f'{peer}の許可が得られるまでは、先輩への相談は控えます。その間は{peer}が話したいことに耳を傾けます。'
+                '誰かの意見を聞きたくなったときにも、まず目の前の人の話を聞く。これからもそういう自分でいたいですか？',
+                f'{peer}が先輩に話すことを望むかは分かりません。',
+                '自分が聞きたいことをいったん脇に置くこと', f'{peer}の希望')
+
+
 def proposal_in_context(limit, intent, action, effort):
     """Only used for the three matched AI extensions, never for authored choices."""
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
+    if (day := _DAY_OFF.fullmatch(limit.rstrip('。'))) and (intent is None or _WORK_REQUEST.fullmatch(intent)):
+        return _work_around_day(day['day'], action)
+    if consent := _CONSENT.fullmatch(limit.rstrip('。')):
+        advice = _ASK_FOR_ADVICE.fullmatch(intent or '')
+        if intent is None or (advice and advice['peer'] == consent['peer']):
+            return _ask_with_permission(consent['peer'], action)
     if _LATER.fullmatch(limit) and (intent is None or _INVITATION.fullmatch(intent)):
         return _reply_after_checking(action, effort)
     if (named := _NAME_LIMIT.fullmatch(limit)) and (intent is None or _MEETING.fullmatch(intent)):

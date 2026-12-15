@@ -1044,6 +1044,23 @@ def _invitation_choice(forms):
     return '断った' if verb == 'お断りした' else verb
 
 
+def _reply_contrast(text, *, invitation):
+    # A wish, a schedule and a role-based thought can each occur on
+    # either side of an explicit contrast. Validate each in full: never
+    # discard an unknown subject or an extra claim before the last reason.
+    separator = _NEXT_THOUGHT if _NEXT_THOUGHT.search(text) else _CONCESSION
+    clauses = [part.lstrip('、，, ') for part in separator.split(text)]
+    if len(clauses) != 2 or clauses[0] == clauses[1]:
+        return None
+    specific = _INVITATION_SCHEDULE if invitation else _RESPONSE_THOUGHT
+    for clause in clauses:
+        if specific.fullmatch(clause) or _REQUEST_CIRCUMSTANCE.fullmatch(clause):
+            continue
+        if not clause or _saved_context_parts(clause) != ('', clause, False):
+            return None
+    return clauses
+
+
 def _request_reply(context, action, *, invitation=False):
     request = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(context)
     if not request or not source_context_allows_finite_hints(request[0]):
@@ -1072,6 +1089,8 @@ def _request_reply(context, action, *, invitation=False):
             # The first desire and the expressly stated final reason can
             # point in opposite directions. Keep only the latter causal.
             prior, reason = parts[:2]
+        elif link and not considered and (pair := _reply_contrast(reason, invitation=invitation)):
+            prior, reason = pair
         elif not ((parts and not parts[0] and parts[2] == bool(link))
                 or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
                 or not invitation and link and _RESPONSE_THOUGHT.fullmatch(reason)
@@ -1112,7 +1131,7 @@ def _request_reply(context, action, *, invitation=False):
             return None
         stem = re.sub(r'し(?:た|ました)$', '', held)
         forms = (stem + 'した', stem + 'しました')
-    return _RequestReply(request[0], target, thought, link, forms, modifier, considered=considered)
+    return _RequestReply(request[0], target, thought, link, forms, modifier, prior, considered=considered)
 
 
 # Asking for help and receiving it are different events. Only the

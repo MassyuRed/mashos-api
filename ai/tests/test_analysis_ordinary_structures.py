@@ -3516,3 +3516,90 @@ def test_shared_support_wish_stays_a_wish_in_the_text_and_a_literal_span_in_the_
     assert 'どちらも、期限に間に合わせたいという思いから選んだ行動です。' in pair['detail']
     assert '間に合いました' not in pair['detail']
     assert pair['contexts'] == [['行動の目的', '期限に間に合わせたくて']] * 2
+
+
+CONFLICTING_INVITATIONS = (
+    ('友人から夕食に誘われた。行きたかったけど、翌朝が早かったので', '断った。'),
+    ('友人から夕食に誘われた。翌朝が早かったけど、久しぶりに会いたかったので', '誘いに応じた。'),
+)
+CONFLICTING_REQUESTS = (
+    ('上司から会議の進行を頼まれた。引き受けたかったけど、先約があったので', '断った。'),
+    ('上司から会議の進行を頼まれた。先約があったけど、自分の役目だと思ったので', '引き受けた。'),
+)
+
+
+@pytest.mark.parametrize('reading,notes,shared,other', [
+    ('invitation_context', CONFLICTING_INVITATIONS, '翌朝が早かった', '久しぶりに会いたかった'),
+    ('request_context', CONFLICTING_REQUESTS, '先約があった', '自分の役目だと思った'),
+])
+def test_reply_contrast_only_the_final_reason_is_on_the_branch(reading, notes, shared, other):
+    saved = _choices_for_view(reading, notes)
+    plus, summary = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert plus['edges'] == premium['edges'] and len(plus['edges']) == 1
+    assert all(not node['context'] for node in plus['nodes'])
+    assert f'どちらにも「{shared}」' in detail
+    assert notes[0][0].split('。')[1].split('けど')[0] in detail
+    for (memo, action), reason, node in zip(notes, (shared, other), premium['nodes'], strict=True):
+        assert memo.split('。')[1].replace('けど', 'けれど') in summary
+        assert node['title'] == action[:-1] and node['explanation'] == memo + '、' + action
+        assert node['context'] == ['選んだ理由', reason]
+        assert f'{action[:-1]}のは、{reason}からです。' in detail
+    assert '行きました' not in detail + summary and '進行しました' not in detail + summary
+    assert map_projection_for_plan(saved, 'plus') == (plus, summary)
+    saved['nodes'][1]['explanation'] = saved['nodes'][0]['explanation']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('statement', [
+    '母が忙しかったけど、翌朝が早かったので',
+    '翌朝が早かったけど、母が忙しかったので',
+    '翌朝が早かったけど、会いたかったらしいので',
+    '行きたかったけど、先約があったけど、翌朝が早かったので',
+    '行きたかったけど、翌朝が早かった',
+    'もし行きたかったら、翌朝が早かったので',
+])
+def test_reply_contrast_rejects_unattributed_or_unlinked_claims(statement):
+    other = ('友人から夕食に誘われた。' + statement, '誘いに応じた。')
+    assert not _recorded_pairs((CONFLICTING_INVITATIONS[0], other), 'invitation_context')
+
+
+@pytest.mark.parametrize('exact', [True, False])
+def test_invitation_review_of_both_sentences_still_requires_each_to_be_resolved(exact):
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+
+    snapshot = source_snapshot(2, tier='plus')
+    for row, (memo, action) in zip(snapshot['members'], CONFLICTING_INVITATIONS, strict=True):
+        row['original'].update(memo=memo, memo_action=action, category=['人間関係'])
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    plan, bodies = dict(nodes=[]), dict(nodes={})
+    for i, (memo, action) in enumerate(zip(material['fields'][::2], material['fields'][1::2], strict=True), 1):
+        key = f'n{i}'
+        event, reason = core._semantic_qualification_spans(memo['text'])
+        evidence = [dict(field=memo['field'], quote=q) for q in (event, reason)]
+        evidence.append(dict(field=action['field'], quote=action['text']))
+        plan['nodes'].append(dict(node_id=key, units=[dict(evidence=evidence)]))
+        unknowns = [dict(source_field=memo['field'], source_quote=q) for q in (event, reason)]
+        if not exact and i == 1:
+            unknowns[1]['source_quote'] = reason.split('、')[0]
+        bodies['nodes'][key] = dict(node_kind='CHOICE_OUTPUT', perspective='SELF', title=event, meaning='',
+            units=dict(u1=dict(source_mode='RECORDED', fact=memo['text'] + action['text'], unknowns=unknowns)))
+    variants = dict(core.semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies,
+                    [dict(role='system', content=''), dict(role='user', content='{}')]))
+    assert ('invitation_context' in variants) == exact
+    options = core._ordinary_reading_options('invitation_context')
+    nodes = core._semantic_v4_join(plan, bodies)
+
+    def comparisons():
+        return [entry['connection'] for entry in ordinary_structure_candidates(prepared, material, nodes, **options)
+                if entry['connection']]
+
+    for node in nodes:
+        for _ in range(2):
+            # A fully resolved note can stand alone while the second is
+            # still under review. Neither can support a comparison yet.
+            assert not comparisons()
+            node['units'][0]['unknowns'].pop()
+    assert comparisons() == [('CONTEXT_CONTRAST', '誘われたときの選択')]

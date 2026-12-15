@@ -917,8 +917,23 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      'この前、私は発表会に応募しなかった。時間に余裕がなかったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は発表会に応募した／時間に余裕がなかった → 私は発表会に応募しなかった'),
+    ('日々の過ごし方', 'move', 'ほかの用事に無理が出ないように、一回に何分くらいまで体を動かしますか？',
+     'ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？', '水泳教室を予約した',
+     '予約したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は水泳教室を予約しなかった。',
+     '私は水泳教室を予約した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は水泳教室を予約した／時間に余裕がなかった → 私は水泳教室を予約しなかった'),
+    ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
+     '一度にいくつまでなら、無理なく学び始められそうですか？', '写真講座を受講した',
+     '受講したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は写真講座を受講しなかった。',
+     '私は写真講座を受講した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は写真講座を受講した／時間に余裕がなかった → 私は写真講座を受講しなかった'),
 ], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
-        'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application'])
+        'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application',
+        'class_booking', 'course_taken'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -980,8 +995,11 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         assert node['evidence_refs'][0]['literal_sha256'] == hashlib.sha256(evidence.encode()).hexdigest()
     private.update(coverage=coverage, source_record_refs=[row['original']['id'] for row in snapshot['members']])
     text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
-    if scene == 'community':
-        event = '読書会に申し込む' if '読書会' in quote else '発表会に応募する'
+    actions = {
+        '読書会に申し込んだ': '読書会に申し込む', '発表会に応募できなかった': '発表会に応募する',
+        '水泳教室を予約した': '水泳教室を予約する', '写真講座を受講した': '写真講座を受講する',
+    }
+    if event := actions.get(quote):
         assert event in text and event in axis['title']
         assert '参加した' not in text + str(graph) and '参加しなかった' not in text + str(graph)
     rid = call('analysis_cumulative_commit', p_guard=snapshot['guard'], p_artifact_id=artifact.artifact_id,
@@ -1015,6 +1033,29 @@ def test_registration_and_participation_are_not_the_same_choice(other):
     record = snapshot['members'][1]
     _as_answer(record, second, '「水泳教室に申し込まなかった」と書いていましたが、そのとき、どんな事情で申し込まなかったのですか？')
     record['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert not graph['overview']['primary_structures'] and not graph['edges']
+
+
+@pytest.mark.parametrize('other', [
+    '私は写真講座を受講しなかった。',
+    '私は写真講座に申し込まなかった。',
+    '私は写真講座を予約できなかった。',
+    '私は写真講座を予約しないつもりだった。',
+    '姉は写真講座を予約しなかった。',
+    '私は書道講座を予約しなかった。',
+])
+def test_booking_does_not_prove_attendance_or_the_reverse(other):
+    snapshot = source_snapshot(4, tier='premium')
+    first = '先月、時間に余裕があったので、私は写真講座を予約した。'
+    second = f'この前、{other}時間に余裕がなかったからです。'
+    _as_answer(snapshot['members'][0], first, '新しいことを学ぶとき、何を大切にしますか？')
+    row = snapshot['members'][1]
+    _as_answer(row, second, '「写真講座を予約した」と書いていましたが、予約したのは、どんな理由からですか？')
+    row['deep_insight'].update(lane='records', theme=None)
     snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
     snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
     artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)

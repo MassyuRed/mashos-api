@@ -99,6 +99,34 @@ def _same_attempt(memo, action):
     return bool(after and obj == after['object'])
 
 
+_AFTER = re.compile(r'^(?:(?:仕事|会議|授業|食事)が(?:終わって|済んで)から|(?:帰宅|退勤|授業|仕事)後に)、?')
+_ACTUAL = re.compile(r'^(?:でも|けど|だけど|けれども?)、?(?=結局|実際は)')
+_SLEEP = re.compile(r'(?:(?:昨日|昨夜|ゆうべ|今日|今夜)(?:は|も)?、?)?'
+                    r'(?:あまり|全然|ほとんど)?眠れ(?:ない|なかった)')
+
+
+def _wish_with_context(memo, action):
+    """Match one wish to the entire outcome. Other sentences must be the writer's own state."""
+    from piece_v2_generation import _DIARY_OWN_STATE
+
+    if not memo.endswith('。') or memo.count('。') > 4:
+        return False
+    event = _AFTER.sub('', _ACTUAL.sub('', action))
+    if memo.count('。') == 1 and event == action:
+        return False
+    matched = False
+    for index, words in enumerate(memo[:-1].split('。')):
+        clause = re.sub(r'^(?:でも|だけど|けれども?)、?', '', words) if index else words
+        if _same_attempt(clause + '。', event):
+            if matched:
+                return False
+            matched = True
+        elif (clause.endswith(('たい', 'たくない'))
+              or not (_DIARY_OWN_STATE.fullmatch(clause) or _SLEEP.fullmatch(clause))):
+            return False
+    return matched
+
+
 def _personal_clause(words):
     from piece_v2_generation import (
         _verbatim_diary_clause, _ACTION_WHEN, _SHORT_MEMO_NOMINAL_STATE,
@@ -124,8 +152,10 @@ def _past_event(action):
 def _written_link(memo, action):
     from piece_v2_generation import _SHORT_MEMO_JOIN
 
+    if '。' in memo[:-1] or len(memo.removesuffix('。')) > 96:
+        return _wish_with_context(memo, action)
     if memo.endswith('。'):
-        if _same_attempt(memo, action):
+        if _same_attempt(memo, action) or _wish_with_context(memo, action):
             return True
         link = re.match(r'(?:だから|そのため)(?!、)|(?:でも|だけど|けれども?)、?', action)
         return bool(link and _personal_clause(memo[:-1]) and _past_event(action[link.end():]))
@@ -147,7 +177,7 @@ def linked_diary_fields(source):
         if len(fields) != 2:
             return None
         memo, action = parts
-        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。?', memo)
+        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
                 or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
                 or _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text)
                 or not _written_link(memo, action)):
@@ -163,7 +193,8 @@ def linked_diary_fields(source):
 
 def needs_literal_continuation(pair):
     """The ordinary source plan cannot read this boundary in isolation."""
-    return not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
+    return (not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
+            or _wish_with_context(*pair))
 
 
 def saved_diary_continuation(source):

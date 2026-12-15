@@ -366,8 +366,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             blocks = validate_piece_model_input(request, model_candidate)
-            if (outcome.reason_codes in (('source_line_mid_sentence',), ('unresolved_reference',))
-                    and len(blocks) == 2):
+            if len(blocks) == 2:
                 from piece_v2_linked_diary import saved_diary_continuation
                 continuation = saved_diary_continuation(source)
                 if continuation is not None:
@@ -1860,8 +1859,8 @@ _RECALLED_POSSIBILITY = re.compile(
 _DIARY_THOUGHT_END = re.compile(r'、?' + _PLAN_THOUGHT + r'\Z')
 _DIARY_SINCE_THEN = re.compile(
     rf'(?:あれ|あの(?:時|とき|日|頃|ころ))から、?(?:{_DIARY_SELF}は、?)?'
-    rf'(?:少しずつ|ちょっとずつ|ゆっくり|前より(?:も)?|以前より(?:も)?)、?'
-    rf'(?:前に|一人で|ひとりで|自分で)?{_DIARY_CAPABILITY}て(?:い?る|い?ない|きた)')
+    rf'(?:少しずつ|ちょっとずつ|一歩ずつ|ゆっくり|前より(?:も)?|以前より(?:も)?)、?'
+    rf'(?:前に|一人で|ひとりで|自分で)?{_DIARY_CAPABILITY}(?:て(?:い?る|い?ない|きた)|るようになった)')
 
 
 def _since_then_impression(words):
@@ -2306,7 +2305,7 @@ _ROUTINE_TIME = (rf'(?:(?:今日|昨日)(?:の|は|も)?、?)?'
                  r'(?:(?:仕事|学校|会社|買い物)の)?帰り(?:道)?に|帰宅後に)、?')
 _ROUTINE_ERRAND = re.compile(
     _ROUTINE_TIME + r'(?:(?:スーパー|コンビニ|商店街|近所の店)で)?'
-    r'(?:買い物(?:を)?し(?:た|ました)|(?:[一-龥々ァ-ヴー]{1,12})を買(?:った|いました))')
+    r'(?:買い物(?:を)?し(?:た|ました)|お?[一-龥々ァ-ヴー]{1,12}を買(?:った|いました))')
 _ROUTINE_ACTIVITY = re.compile(
     _ROUTINE_TIME + r'(?:ずっと|しばらく|少し|ゆっくり)?'
     r'(?:働(?:いた|きました)|(?:散歩|掃除|洗濯|仕事|料理)(?:を)?し(?:た|ました))')
@@ -2320,6 +2319,8 @@ def _dated_diary_beside_routine(memo, action):
     if not (_ROUTINE_ACTIVITY.fullmatch(event) or _ROUTINE_ERRAND.fullmatch(event)):
         return False
     lines = [part.strip() for part in memo[:-1].split('。')]
+    if _diary_time_sequence(lines):
+        return True
     if not lines or not _diary_voice_allowed(lines[0]):
         return False
     if len(lines) == 2 and _recalled_and_current_state(memo):
@@ -2366,11 +2367,48 @@ def _diary_wish_in_sequence(line):
                      or _DIARY_INFLECTION.fullmatch(predicate.removeprefix('元気に'))))
 
 
+def _diary_time_sequence(lines):
+    """Check each temporal expression against its own complete sentence.
+
+    A named time is not a license to guess a missing object later in the
+    diary. Preserve the writer's order, uncertainty and every contrast.
+    """
+    from piece_v2_expression import _REFERENCE
+
+    if len(lines) < 2:
+        return False
+    timed = False
+    for index, line in enumerate(lines):
+        if index == len(lines) - 1 and _DIARY_SIGN_OFF.fullmatch(line):
+            continue
+        link = _DIARY_CONNECTOR.match(line) if index else None
+        clause = line[link.end():] if link else line
+        if not _diary_voice_allowed(clause):
+            return False
+        if _REFERENCE.search(clause):
+            if not (_DIARY_UNSPOKEN_STATE.fullmatch(clause) or _since_then_impression(clause)):
+                return False
+            timed = True
+        elif not (_DIARY_OWN_STATE.fullmatch(clause) or _SHORT_MEMO_INTENTION.fullmatch(clause)
+                  or _diary_wish_in_sequence(clause)
+                  or re.fullmatch(r'今でも、?' + _SHORT_MEMO_STATE_PREDICATE, clause)):
+            return False
+    return timed
+
+
 def _diary_thoughts_together(lines, *, separate_action=False):
     """Only for an unchanged, complete memo. Each field keeps its own voice."""
     from piece_v2_expression import _REFERENCE
 
+    if not separate_action and _diary_time_sequence(lines):
+        return True
     if len(lines) == 2:
+        # Only an adjacent, complete first-person recollection can supply
+        # the referent for a closing self-appraisal. Keep both lines verbatim.
+        if (not separate_action and _diary_voice_allowed(lines[0])
+                and (_DIARY_UNSPOKEN_STATE.fullmatch(lines[0]) or _since_then_impression(lines[0]))
+                and re.fullmatch(r'(?:そんな|こんな)自分(?:は|も|が)(?:好き|嫌いじゃない|嫌いではない)(?:です)?', lines[1])):
+            return True
         if not separate_action and _recalled_and_current_state('。'.join(lines)):
             return True
         if _DIARY_EFFORT_RESULT.fullmatch(lines[0]) and re.fullmatch(r'(?:なぜ|どうして|なんで)だろう', lines[1]):
